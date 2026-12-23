@@ -789,12 +789,8 @@ def test_the_report_keeps_what_every_failed_check_saw():
     assert run.record["failed_checks"] == {"fails": "the reason", "ends_the_scenario": "another reason"}
 
 
-@pytest.mark.parametrize("lost, failed", [
-    ("_staged_before_stop", {"staged_copy_read_before_stop", "staged_catalogue_is_the_new_identity"}),
-    ("_edit_before_stop", {"edit_read_before_stop", "edit_caught_up_in_the_live_catalogue"}),
-])
-def test_one_lost_reading_before_the_stop_leaves_the_other_proof_whole(monkeypatch, lost, failed):
-    run, note = _run(), "Notes/Edited 0a1b2c3d.md"
+def _finish_a_build(monkeypatch, run, manifests, edited: list[str], in_cell, after_edit=dict, **fakes) -> None:
+    """Run the completed build's scenario to its end over the two vault manifests, with every wait answered at once."""
 
     async def nothing(*_args, **_kwargs) -> None: ...
 
@@ -804,23 +800,90 @@ def test_one_lost_reading_before_the_stop_leaves_the_other_proof_whole(monkeypat
                                attempting=False, row={"hold_kind": None}, serving={"old": "serving"}, mono=0.0)
 
     async def edit(_run):
-        return {"added": [note], "changed": [], "removed": [], "note": note}
+        return {"added": edited, "changed": [], "removed": [], "note": edited[0], "after": after_edit()}
+
+    manifests = iter(manifests)
+    for name, fake in {"_begin": nothing, "_manifest": lambda _run, _when: next(manifests), "_wait_ready_on_target": nothing,
+                       "_staged_before_stop": lambda _run, _view: "new", "_edit_before_stop": edit,
+                       "_common_checks": lambda _run, _ready: None,
+                       "_after_restart": lambda _run: {"identity": "new-identity", "live_matches": True}, **fakes}.items():
+        monkeypatch.setattr(cp, name, fake)
+    run.open_window, run.watch, run.touch, run.outcome_seen = nothing, watch, lambda: True, "succeeded"
+    run.in_cell = lambda script, *args, what: {args[0]: True} if script == cp.CATALOGUED else in_cell(script, *args)
+    run.catalogue_log = lambda: {"adoption": ["adopted"], "rebuilt": [], "reconciled": []}
+    run.cellctl_lines, run.finish = lambda _text: [], lambda: None
+    asyncio.run(cp._completed_build(run, {"fixture_folder": "Seeded"}))
+
+
+def _event(kind: str = "disclosure", phase: str = "recorded", number: int = 1) -> str:
+    return json.dumps({"event_type": kind, "phase": phase, "outcomes": [], "seq": number, "timestamp": "2026-01-01T10:00:00Z"}) + "\n"
+
+
+@pytest.mark.parametrize("before, edited, after, name, error", [
+    (_event(), _event(), _event() * 3, None, None),
+    (None, None, _event() * 2, None, None),
+    (None, _event(), _event() * 2, None, None),
+    (_event(), _event(), _event() + _event("critical", "intent"), None, None),
+    (_event(), _event(), _event("token_mint") + _event(), None, "its earlier content changed"),
+    (_event() * 2, _event() * 2, _event(), None, "its earlier content changed"),
+    (_event(), _event() + _event(number=2), _event() + _event(number=3), None, "its earlier content changed"),
+    (_event(), _event(), _event() + _event()[:-9], None, "it does not end with a whole event"),
+    (_event(), _event(), _event() + "not an event\n", None, "an added line is not an event: JSONDecodeError"),
+    (_event(), _event(), _event() * 2, "other.jsonl", None),
+], ids=["grew", "new", "new-with-the-edit", "another-kind", "rewritten", "cut", "lost-a-line-of-the-edit", "half-a-line",
+        "no-event", "another-file-beside-it"])
+def test_only_disclosures_added_to_an_unchanged_journal_are_no_change_beyond_the_edit(
+        monkeypatch, tmp_path, before, edited, after, name, error):
+    """The cell's background work adds them after the save's answer, so the edit's own footprint can miss them."""
+
+    note = "Notes/Edited 0a1b2c3d.md"
+    path = f"Knowledge Base/_Governance/events/{'0a' * 16}/{name or '2026-01.jsonl'}"
+    journal = tmp_path / path
+    journal.parent.mkdir(parents=True)
+    (tmp_path / "Notes").mkdir()
+
+    def in_cell(script: str, *args: str) -> dict:
+        ran = subprocess.run([sys.executable, "-c", script, *args], capture_output=True, text=True, check=True,
+                             env={"EVERMATTER_VAULT_PATH": str(tmp_path)})
+        return json.loads(ran.stdout)
+
+    def manifest(content: str | None) -> dict:
+        if content is not None:
+            journal.write_text(content)
+        return in_cell(cp.MANIFEST)
+
+    def manifests():
+        yield manifest(before)
+        (tmp_path / note).write_text("text")
+        yield manifest(after)
+
+    run, passes = _run(), error is None and name is None and "critical" not in after
+    try:
+        _finish_a_build(monkeypatch, run, manifests(), [note], in_cell, after_edit=lambda: manifest(edited))
+    except StepFailure:
+        assert not passes
+
+    changes = run.record["vault_changes"]
+    assert run.checks["vault_changed_only_by_the_edit"] is passes
+    assert changes["unexpected"]["beyond_the_edit"] == ([] if passes else [path])
+    if name is None:
+        assert (changes["journals"][path]["accepted"], changes["journals"][path]["error"]) == (passes, error)
+        assert not passes or changes["journals"][path]["events"] == {
+            "disclosure/recorded": after.count("\n") - (before or "").count("\n")}
+
+
+@pytest.mark.parametrize("lost, failed", [
+    ("_staged_before_stop", {"staged_copy_read_before_stop", "staged_catalogue_is_the_new_identity"}),
+    ("_edit_before_stop", {"edit_read_before_stop", "edit_caught_up_in_the_live_catalogue"}),
+])
+def test_one_lost_reading_before_the_stop_leaves_the_other_proof_whole(monkeypatch, lost, failed):
+    run, note = _run(), "Notes/Edited 0a1b2c3d.md"
 
     def absent(*_args):
         raise StepFailure("the runtime is absent")
 
-    manifests = iter([{}, {} if lost == "_edit_before_stop" else {note: [1, 1, "a"]}])
-    for name, fake in {"_begin": nothing, "_manifest": lambda _run, _when: next(manifests), "_wait_ready_on_target": nothing,
-                       "_staged_before_stop": lambda _run, _view: "new", "_edit_before_stop": edit,
-                       "_common_checks": lambda _run, _ready: None,
-                       "_after_restart": lambda _run: {"identity": "new-identity", "live_matches": True}, lost: absent}.items():
-        monkeypatch.setattr(cp, name, fake)
-    run.open_window, run.watch, run.touch, run.outcome_seen = nothing, watch, lambda: True, "succeeded"
-    run.in_cell = lambda _script, path, what: {path: True}
-    run.catalogue_log = lambda: {"adoption": ["adopted"], "rebuilt": [], "reconciled": []}
-    run.cellctl_lines, run.finish = lambda _text: [], lambda: None
-
-    asyncio.run(cp._completed_build(run, {"fixture_folder": "Seeded"}))
+    after = {} if lost == "_edit_before_stop" else {note: [1, 1, "a"]}
+    _finish_a_build(monkeypatch, run, [{}, after], [note], None, **{lost: absent})
 
     assert set(run.problems) == failed and run.record["phase"] == "unrelated_state"
     assert run.record["failed_checks"][next(name for name in failed if "read_before" in name)] == "the runtime is absent"

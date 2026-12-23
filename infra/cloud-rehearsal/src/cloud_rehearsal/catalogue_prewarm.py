@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import datetime as dt
+import hashlib
 import importlib.util
 import json
 import math
@@ -146,6 +147,11 @@ REPEAT_WATCH_SECONDS = 100.0  # three of cellctl's 30-s passes, in which a faile
 LARGE_PAGE_LINES = 40000  # links or open brackets in each large page
 FILLER_FREE_FRACTION = Decimal("0.75")  # the filler leaves this share of the build's CPU request free
 MAX_LISTED_PATHS = 20
+# A cell's governance journal, and the one kind of event that its background work adds. After a committed save the cell
+# rebuilds the owner's map in the background, and each state that this reads records a disclosure. The rebuild waits until
+# a while after the last index build, so its events can come after the manifest that measures the edit.
+JOURNAL = re.compile(r"(^|/)_Governance/events/[0-9a-f]{32}/[0-9]{4}-[0-9]{2}(\.[0-9]{19})?\.jsonl$")
+JOURNAL_EVENTS = frozenset({"disclosure/recorded"})
 MAX_SAID = 1000  # characters of a failed check's detail that the report keeps
 # cellctl's own names for an upgrade hold's StatefulSet annotations (cellctl.manifests). A start beside a
 # catalogue build writes them by merge patch, and one left after the hold ends makes cellctl hold the cell
@@ -295,6 +301,34 @@ import json, os, sys
 from pathlib import Path
 root = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
 print(json.dumps([str(path.relative_to(root)) for path in root.rglob(f'*{sys.argv[1]}*.md')]))
+"""
+
+# Runs inside the cell, read-only: what was added to each journal since the first of its earlier [size, hash] pairs. The
+# content at every pair must be unchanged, so that a stop cannot lose a line unseen. `error` says why a journal did more
+# than grow by whole events.
+JOURNAL_GROWTH = """
+import hashlib, json, os, sys
+from collections import Counter
+from pathlib import Path
+root = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
+found = {}
+for name, earlier in json.loads(sys.argv[1]).items():
+    content = (root / name).read_bytes()
+    new = content[earlier[0][0]:]
+    growth = found[name] = {'events': {}, 'error': None}
+    if any(hashlib.sha256(content[:size]).hexdigest() != digest for size, digest in earlier):
+        growth['error'] = 'its earlier content changed'
+    elif not new.endswith(b'\\n'):
+        growth['error'] = 'it does not end with a whole event'
+    else:
+        try:
+            events = [json.loads(line) for line in new.splitlines()]
+            growth['events'] = Counter(event['event_type'] + '/' + event['phase'] for event in events)
+            growth['with_outcomes'] = sum(bool(event.get('outcomes')) for event in events)
+            growth['first_at'], growth['last_at'] = events[0]['timestamp'], events[-1]['timestamp']
+        except (KeyError, TypeError, ValueError) as error:
+            growth['error'] = f'an added line is not an event: {type(error).__name__}'
+print(json.dumps(found))
 """
 
 # Runs inside the cell: size, mtime and hash of every vault file, to compare across the scenario.
@@ -1465,6 +1499,20 @@ def _manifest(run: Run, when: str) -> dict[str, list]:
     return run.in_cell(MANIFEST, what=f"the vault manifest {when}")
 
 
+def _journal_growth(run: Run, touched: list[str], *manifests: dict[str, list]) -> dict[str, dict[str, Any]]:
+    """What was added to each touched journal since the first manifest, and whether the check accepts it: only whole events
+    of a named kind, after content that no later manifest saw differently."""
+
+    absent = [0, None, hashlib.sha256(b"").hexdigest()]
+    asked = {path: [[size, digest] for size, _, digest in (manifest.get(path, absent) for manifest in manifests)]
+             for path in touched if JOURNAL.search(path)}
+    if not asked:
+        return {}
+    found = run.in_cell(JOURNAL_GROWTH, json.dumps(asked), what="the journals' growth")
+    return {path: {**growth, "accepted": growth["error"] is None and set(growth["events"]) <= JOURNAL_EVENTS}
+            for path, growth in found.items()}
+
+
 async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 1) -> None:
     idle_seconds, long_build = run.plan.settings.idle_minutes * 60, run.plan.scaled(LONG_BUILD_SECONDS) * slowdown
     await _begin(run)
@@ -1568,8 +1616,10 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
 
     run.record["phase"] = "unrelated_state"
     changes = diff_manifests(baseline, _manifest(run, "after the restart"))
-    edited = set(footprint["added"]) | set(footprint["changed"])
-    touched = set(changes["added"]) | set(changes["changed"])
+    journals = _journal_growth(run, [*changes["added"], *changes["changed"]], baseline, footprint.get("after", {}))
+    accepted = {path for path, growth in journals.items() if growth["accepted"]}
+    edited = (set(footprint["added"]) | set(footprint["changed"])) - set(journals)
+    touched = (set(changes["added"]) | set(changes["changed"])) - accepted
     unexpected = {"removed": changes["removed"], "beyond_the_edit": sorted(touched - edited),
                   "edit_lost": sorted(edited - touched)}
     folder = f"/{shared['fixture_folder']}/"
@@ -1577,9 +1627,9 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
         "files_before": len(baseline), "edit": sorted(edited)[:MAX_LISTED_PATHS],
         "seeded_notes_changed_or_removed": sum(folder in f"/{path}" for path in [*changes["changed"], *changes["removed"]]),
         "unexpected": {key: value[:MAX_LISTED_PATHS] for key, value in unexpected.items()},
-        "counts": {key: len(value) for key, value in unexpected.items()}}
+        "counts": {key: len(value) for key, value in unexpected.items()}, "journals": journals}
     run.check("vault_changed_only_by_the_edit", not any(unexpected.values()),
-              said=json.dumps(run.record["vault_changes"]["counts"])
+              said=json.dumps([run.record["vault_changes"]["unexpected"], journals])
               + ("; the edit's own changes were not read, so they count here" if unread else ""))
     run.finish()
 
@@ -1780,12 +1830,14 @@ async def _edit_before_stop(run: Run) -> dict[str, Any]:
     written, said = await _save_edit(run, phrase, token, saved)
     run.check("edit_after_the_build_written", written, blocking=False, said=f"{json.dumps(saved)}; the last answer read {said}")
     # The edit's own footprint: what it wrote is the only change the vault may show after the restart.
-    footprint = diff_manifests(before_edit, _manifest(run, "after the edit"))
+    after_edit = _manifest(run, "after the edit")
+    footprint = diff_manifests(before_edit, after_edit)
     # A governed write also updates indexes and the log, so the edit is found by the harness's own random title token.
     notes = [path for path in footprint["added"] if token in path.rsplit("/", 1)[-1] and path.endswith(".md")]
     footprint["note"] = notes[0] if len(notes) == 1 else None
     run.check("edit_created_its_note", footprint["note"] is not None and not footprint["removed"], blocking=False,
               said=json.dumps({key: value[:MAX_LISTED_PATHS] for key, value in footprint.items() if key != "note"}))
+    footprint["after"] = after_edit
     return footprint
 
 
