@@ -57,9 +57,12 @@ pub fn starts_on(rules: &Rules, frontmatter: &Y) -> Result<(), Reason> {
     }
 }
 
-/// The field of a skill that starts on. `shown` holds the skills that its text links and the fields for the files in its
-/// folder. A read of the frontmatter alone shows no text, and says only how the skill is offered.
-pub fn block(rules: &Rules, shown: Option<(Vec<J>, Vec<(String, J)>)>) -> J {
+/// The skills that a skill's text links, and the fields for the files in its folder.
+type Shown = (Vec<J>, Vec<(String, J)>);
+
+/// The field of a skill that starts on. A read of the frontmatter alone shows no text, and says only how the skill is
+/// offered.
+pub fn block(rules: &Rules, shown: Option<Shown>) -> J {
     let mut fields = Vec::new();
     if let Some((skills, files)) = shown {
         fields.push(("follow".to_owned(), J::str(&rules.follow)));

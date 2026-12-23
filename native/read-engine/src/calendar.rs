@@ -14,7 +14,7 @@ pub struct Day {
     pub day: i64,
 }
 
-fn leap(year: i64) -> bool {
+pub fn leap(year: i64) -> bool {
     year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
 }
 
