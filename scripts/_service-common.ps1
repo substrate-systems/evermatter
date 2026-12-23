@@ -621,6 +621,57 @@ function Invoke-LoggedNative {
     return (Invoke-EvermatterNative -CommandArgs $CommandArgs).ExitCode
 }
 
+$script:EvermatterServicePythonTool = Join-Path (Split-Path -Parent $PSScriptRoot) "src/evermatter/service_python.py"
+$script:EvermatterOldPythonWarning = "uv could not provide a Python with the SQLite that the Rust save core needs, so saves go through Python. Update uv with 'uv self update' or allow it to download Python; the next upgrade tries again."
+
+function Invoke-EvermatterServiceVenv {
+    <#
+    .SYNOPSIS
+      Run `uv venv` for a service environment with the Python that src/evermatter/service_python.py names, and return its exit code.
+    .DESCRIPTION
+      That Python lives beside the environment. In uv's shared directory, the download would move a link that other
+      programs' environments start through, and change their Python too.
+    #>
+    param([string]$Path, [string[]]$VenvArgs = @())
+
+    $request = Select-String -Path $script:EvermatterServicePythonTool -Pattern '^REQUEST = "([^"]*)"$'
+    $shared = $env:UV_PYTHON_INSTALL_DIR
+    try {
+        $env:UV_PYTHON_INSTALL_DIR = "$Path-python"
+        return Invoke-LoggedNative (@("uv", "venv", $Path) + $VenvArgs + @("--managed-python", "--python", $request.Matches[0].Groups[1].Value))
+    } finally {
+        $env:UV_PYTHON_INSTALL_DIR = $shared
+    }
+}
+
+function New-EvermatterServiceVenv {
+    param([string]$Path)
+
+    if ((Invoke-EvermatterServiceVenv -Path $Path) -eq 0) { return }
+    Write-Warning $script:EvermatterOldPythonWarning
+    if ((Invoke-LoggedNative @("uv", "venv", $Path, "--python", "3.13")) -ne 0) { throw "uv venv failed" }
+}
+
+function Update-EvermatterServicePython {
+    <#
+    .SYNOPSIS
+      Move a stopped service's environment to the service Python when its SQLite is too old. The packages stay.
+    .DESCRIPTION
+      The release runs on the present Python too, so a failure here warns and the install goes on.
+    #>
+    param([string]$Python)
+
+    $judged = Invoke-EvermatterNative -CommandArgs @($Python, "-I", $script:EvermatterServicePythonTool) -Quiet
+    if ($judged.ExitCode -eq 0) { return }
+    $venv = Split-Path -Parent (Split-Path -Parent $Python)
+    $config = Join-Path $venv "pyvenv.cfg"
+    if (-not (Test-Path $config) -or -not (Select-String -Path $config -Pattern '^version(_info)? = 3\.13(\.|$)' -Quiet)) {
+        Write-Warning "$venv is not a Python 3.13 environment, so a move would lose its packages. It keeps an old SQLite, and saves go through Python."
+    } elseif ((Invoke-EvermatterServiceVenv -Path $venv -VenvArgs @("--allow-existing")) -ne 0) {
+        Write-Warning $script:EvermatterOldPythonWarning
+    }
+}
+
 function Get-EvermatterPackageSpec {
     <#
     .SYNOPSIS
@@ -740,6 +791,7 @@ function Install-EvermatterPackage {
         [string]$PackageVersion = ""
     )
 
+    Update-EvermatterServicePython -Python $Python
     $pkg = Get-EvermatterPackageSpec -Profile $Profile -PackageVersion $PackageVersion
     $before = Get-EvermatterInstalledVersion -PythonPath $Python
     $target = Resolve-EvermatterTargetVersion -Python $Python -PackageSpec $pkg -Installed $before

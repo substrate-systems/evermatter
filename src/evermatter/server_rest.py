@@ -543,9 +543,10 @@ def register_rest_facade(
 
             try:
                 try:
-                    from . import auth_sessions, write_intake, write_intake_access
+                    from . import auth_sessions, read_door, write_intake, write_intake_access
                     from .governance import principal as principal_module
-                    from .writer_lease import invoke_command
+
+                    invoke_command = read_door.command_dispatcher()
 
                     principal = (
                         principal_module.local_owner_principal(surface="rest")

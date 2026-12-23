@@ -1,0 +1,31 @@
+[package]
+name = "evermatter-read-engine"
+# Only the companion wheel ships this binary. Its pyproject.toml carries the release version, which the binary reports.
+version = "0.0.0"
+edition = "2021"
+rust-version = "1.90"
+publish = false
+license = "FSL-1.1-ALv2"
+
+[[bin]]
+name = "evermatter-read"
+path = "src/main.rs"
+
+[dependencies]
+libc = "=0.2.192"
+# A separate process may link its own SQLite: the worker never loads this binary.
+rusqlite = { version = "=0.44.0", default-features = false, features = ["bundled", "functions", "hooks"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+# A filter value reads as the same double that Python parses.
+serde_json = { version = "=1.0.157", features = ["float_roundtrip"] }
+# The audited RustCrypto implementation: a page's content hash and short id are SHA-256, and no hand-rolled hashing.
+sha2 = "=0.11.3"
+# NFC for the persisted title fold. Its tables must not be newer than `fold::AGES` covers.
+unicode-normalization = "=0.1.26"
+
+# The engine runs in its own process, so it may compile in its own SQLite (native/check_wheel.py).
+[package.metadata.evermatter]
+allowed-linkage = ["sqlite3"]
+
+[profile.release]
+panic = "abort"

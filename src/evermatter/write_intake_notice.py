@@ -356,6 +356,18 @@ def lines(counts: Counts) -> list[str]:
     return [*found, FULL_LINE] if counts.full else found
 
 
+def agree(one: str | None, other: str | None) -> bool | None:
+    """Whether the notices of two processes tell one caller the same. None when nobody can say: one of them could not
+    count the saves, or had no time for the names that the other gives (``Counts.named``)."""
+    if one == other:
+        return True
+    if UNKNOWN_LINE in (one, other):
+        return None
+    said = [(notice or "").split("\n") for notice in (one, other)]
+    counts = [[first, *(line for line in rest if line == FULL_LINE)] for first, *rest in said]
+    return None if counts[0] == counts[1] and counts[0] in said else False
+
+
 def _review_route() -> str:
     """The call, spelled for the serving surface, that lists every saved failure with its reason."""
     from . import write_intake
