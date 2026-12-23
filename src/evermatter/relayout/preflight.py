@@ -13,6 +13,7 @@ from ..cli_ops import OpError
 from ..collection_store import chain, connection, custody, edit_back, schema
 from ..vault_store import derivation, mode, read, rollback
 from . import disclosure as disclosure_module
+from .inventory import unheld_files
 from .plan import RelayoutPlan
 from .sampled import SAMPLE_LIMIT
 
@@ -32,7 +33,14 @@ def require_projection_empty(tx: Connection, unsettled: Mapping[str, str] | None
         path = queued[0]
         reason = None if unsettled is None else unsettled.get(path, unsettled.get("*"))
         detail = f" The projector reported: {reason}" if reason else ""
-        raise OpError("RELAYOUT_PROJECTION_QUEUED", f"Finish projecting {path} to continue the relayout.{detail}")
+        # Only the move itself passes what its own drain left, and it does so behind the marker.
+        repair = (
+            "Start the service until it has written the file, stop it, back up the store again, then run the command again."
+            if unsettled is None else
+            "Free disk space, let this user write to that file and its folder, and close each program that has the file "
+            "open. Then run the same command again."
+        )
+        raise OpError("RELAYOUT_PROJECTION_QUEUED", f"Finish projecting {path} to continue the relayout.{detail} {repair}")
 
 
 def require_nothing_held(tx: Connection) -> None:
@@ -51,7 +59,9 @@ def require_files(root: Path, view: read.StoreSnapshot, *, behind_marker: bool) 
     Nobody can resolve a hold behind the marker. The rollback's inspection judges each page as the projector does. A
     relations file without a page or a projection is no part of the move. Behind the marker of a move that this one
     takes back, a changed binary or collection view stops nothing: `--verify` names the first, and the service takes
-    the second in.
+    the second in. A file that the store does not hold is in no plan, so the move leaves it at its old place. That is
+    refused before the marker, while the service can still take it in. Behind the marker the move goes on and names it
+    (`store_change.require_membership`).
     """
     conn = view.connection
     found = rollback.inspect(root, conn)
@@ -69,6 +79,14 @@ def require_files(root: Path, view: read.StoreSnapshot, *, behind_marker: bool) 
             f"Another program changed or removed {changed[0]}{others} while the service was stopped. "
             f"{PUT_IT_ASIDE if behind_marker else TAKE_IT_IN}",
             details={"changed": changed[:SAMPLE_LIMIT], "changed_count": len(changed)},
+        )
+    if not behind_marker and (unheld := unheld_files(root, conn)):
+        shown = "; ".join(unheld[:SAMPLE_LIMIT])
+        more = f"; and {len(unheld) - SAMPLE_LIMIT} more" if len(unheld) > SAMPLE_LIMIT else ""
+        raise OpError(
+            "RELAYOUT_FILE_NOT_STORED",
+            f"The store does not hold these files ({len(unheld)}): {shown}{more}. {TAKE_IT_IN} Or move them out of the vault.",
+            details={"unheld": unheld[:SAMPLE_LIMIT], "unheld_count": len(unheld)},
         )
 
 

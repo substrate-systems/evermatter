@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
+from collections.abc import Collection
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from sqlite3 import Connection
@@ -29,6 +30,7 @@ from . import (
     collection_move,
     disclosure,
     disk_entries,
+    inventory,
     journal,
     part_move,
     preflight,
@@ -39,6 +41,7 @@ from .facts import INGESTED_INTO
 from .links import LinkEdit, quoted_text
 from .plan import READ_KEY, RelayoutPlan
 from .pointers import PointerEdit
+from .sampled import SAMPLE_LIMIT
 
 #: The audit's key for the sensitivity classes of every item before the move, each item under its new path. The commit
 #: writes it, so a run that resumes after a stop compares with the same classes.
@@ -240,16 +243,16 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
     from it, so it gives the class back. `reversing` finishes a move that the same run takes back: no reader sees it,
     so neither a class that it lost nor a page that does not derive stops the run that restores it. That run compares
     with the classes in this move's audit, so an audit without them must derive. Return the classes that the move added
-    or gave back.
+    or gave back, and the files that it did not place.
     """
     root = Path(writer.root)
     with layout.relayout_recovery(root), read.snapshot(root) as view:
         _require_projected(root, pending, view)
         audit = journal.read_audit(view, pending)
         collection = audit.get("collection_authority")
-        destinations = [row.new_path for row in journal.placed_rows(view, pending)]
-        if reverted := audit.get("reverts"):
-            destinations.extend(journal.committed_audit(view, reverted).get("retired", {}))
+        moved = {row.old_path: row.new_path for row in journal.placed_rows(view, pending)}
+        reverted = audit.get("reverts")
+        restored = {} if reverted is None else journal.committed_audit(view, reverted).get("retired", {})
     disk_entries.require_moved(root, pending.source, pending.target, pending.disk)
     revertible = pending.target is layout.Layout.ROOT and CLASSES in audit
     passes_over = reversing and revertible
@@ -260,7 +263,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
         destination = layout.bind(root)
         if destination.layout is not pending.target:
             raise OpError("RELAYOUT_LAYOUT_CHANGED", "Restore the projected layout record before deriving the relayout.")
-        disclosure.require_basis(root, audit["disclosure_basis"])
+        disclosure.require_basis(root, audit["disclosure_basis"], audit.get(disclosure.POLICY_FILES))
         if collection is not None:
             collection_move.require_authority(root, destination, collection["target"])
             with read.snapshot(root) as view:
@@ -298,11 +301,25 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
                 name: _class_sample(view.connection, found)
                 for name, found in (("classes_added", added), ("classes_given_back", kept)) if found
             }
-        try:
-            disclosure.require_membership(root, audit, destinations)
-        except OpError as error:
-            raise OpError(error.code, f"{error.message} If no file has changed since the move: {disk_entries.RESTORE_IT}") from error
+        report.update(require_membership(root, audit, moved, restored))
     return report
+
+
+def require_membership(root: Path, audit: dict, moved: dict[str, str], restored: Collection[str]) -> dict:
+    """Prove who may read the vault after a move, and report each file that the move did not place.
+
+    Such a file came after the plan, or no walk of the vault keeps it. It stands where it stood, and it takes the path
+    scopes of its place in the other layout too (`layout.places`), so a restricted reader gains nothing from it.
+    """
+    left = set(disclosure.require_membership(root, audit, moved, restored))
+    with read.snapshot(root) as view:
+        left.update(inventory.unheld_files(root, view.connection))
+    if not left:
+        return {}
+    return {"files_not_placed": {
+        "count": len(left), "sample": sorted(left)[:SAMPLE_LIMIT],
+        "note": "The relayout left these files where they are. The service takes in the ones that lie in its managed folder.",
+    }}
 
 
 def _lost_classes(conn: Connection, audit: dict) -> list[tuple[str, str]]:
@@ -380,7 +397,7 @@ def build(
     if not isinstance(reading, dict) or reading.get("store_revision") != view.revision:
         raise OpError("RELAYOUT_STORE_CHANGED", "Run relayout --plan again against the current store revision.")
     basis = draft.disclosure.basis if draft.disclosure is not None else None
-    disclosure.require_basis(root, basis)
+    disclosure.require_basis(root, basis, go_on="Run the same command again.")
     earlier = None if takes_back is None else journal.committed_audit(view, takes_back).get(CLASSES)
     underived = takes_back is not None and _owes_derivation(view.connection, root)
     classes = sensitivity_lineage.held_classes(view.connection) if earlier is None else earlier
@@ -482,6 +499,8 @@ def build(
         "target": draft.target.value,
         "basis": view.revision,
         "disclosure_basis": basis,
+        disclosure.POLICY_FILES: disclosure.policy_files(root),
+        disclosure.DISK_MEMBERSHIP: draft.disclosure.disk_membership if draft.disclosure is not None else {},
         "scope_membership": draft.disclosure.scope_membership if draft.disclosure is not None else None,
         "tier_membership": draft.disclosure.tiers.membership if draft.disclosure is not None else None,
         "path_authority": draft.disclosure.authority.membership if draft.disclosure is not None else None,

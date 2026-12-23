@@ -121,7 +121,7 @@ def apply_route(
         else:
             result = admission.store_mode_route(root, "relayout", begin)
     if result.get("layout") == layout.Layout.NESTED:
-        result = {**result, **_without_the_root_copy(root)}
+        result = {**result, **_without_the_root_copy(root), **_names_in_the_way(root)}
     return result
 
 
@@ -144,6 +144,25 @@ def _without_the_root_copy(root: Path) -> dict:
     ) as error:
         stays = f"{error} Run evermatter doctor --remove-retained-replica."
     return {"root_copy": f"The folder {folder.name} at the vault root stays and blocks the next move. {stays}"}
+
+
+def _names_in_the_way(root: Path) -> dict:
+    """Name each entry at the vault root that a finished move back left under a name that the next move needs.
+
+    A move leaves a file that it does not own, such as the relations file of a page that nobody holds any more.
+    """
+    needed = layout.product_names(root)
+    copy = authority.marker_path(root, layout=layout.Layout.ROOT).parent.name  # `root_copy` reports it
+    names = sorted(
+        entry.name for entry in root.iterdir()
+        if entry.name != copy and not entry.name.startswith(".") and held_fs.vault_name_key(entry.name) in needed
+    )
+    if not names:
+        return {}
+    return {"root_entries": (
+        f"These entries stay at the vault root: {', '.join(names)}. They hold files that the move did not place. The next "
+        "relayout --apply refuses with \"Move the existing <name>\" until you move them."
+    )}
 
 
 def verify_route(root: Path, backup: Path) -> dict:

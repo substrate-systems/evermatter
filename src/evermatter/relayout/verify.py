@@ -179,7 +179,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
         moved = {row.old_path: row.new_path for row in rows}
         recorded_ids = {row.old_path: row.exomem_id or "" for row in rows}
         audit = journal.read_audit(view, pending)
-        disclosure.require_basis(root, audit["disclosure_basis"])
+        disclosure.require_basis(root, audit["disclosure_basis"], audit.get(disclosure.POLICY_FILES))
         links, pointers, inverse = _edits(audit)
         history = {} if audit.get("reverts") is None else journal.committed_audit(view, audit["reverts"])
         # A page that this move removed is kept in its audit; a page that it restored is kept in the audit it reverts.
@@ -289,7 +289,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
         # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
         # rewritten link lost.
         store_change.require_classes(view.connection, audit, go_on=disk_entries.RESTORE_IT)
-        disclosure.require_membership(root, audit, [*moved.values(), *restored])
+        left = store_change.require_membership(root, audit, moved, restored)
     return {
         "store_revision": after[1],
         "pages_checked": len(pages - destination_records),
@@ -298,6 +298,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
         "collection_revisions_checked": collection_revisions,
         "part_pages_checked": parts,
         **graph,
+        **left,
         "kept_rows_checked": kept_rows,
     }
 
