@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections import defaultdict
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from sqlite3 import Connection
@@ -190,6 +190,17 @@ def plan_pointers(
     # The plan refuses here what the apply would: a rewritten declaration must read back as planned.
     repoint.prepare(path, data, links=(), pointers=(), scalars=edits, restore=restore)
     return [PointerEdit(path, ".".join(map(str, edit.locator)), edit.old, edit.new) for edit in edits]
+
+
+def rendered_histories(root: Path, managed: kbdir.Managed, paths: Iterable[str]) -> frozenset[str]:
+    """The pages among `paths` that hold the history of a collection in the store.
+
+    The store renders them again after the move, with each link at its new path, and nobody else can edit them.
+    """
+    marker = authority.read_marker(root, layout=managed.layout)
+    if marker is None:
+        return frozenset()
+    return authority.history_pages(authority.parse_marker(root, marker, managed=managed), paths)
 
 
 def prepare_files(root: Path, draft: RelayoutPlan, previous: dict | None, target: kbdir.Managed, history: dict) -> dict:

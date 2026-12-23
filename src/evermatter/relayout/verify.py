@@ -94,11 +94,26 @@ def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]], gone: C
     )
 
 
-def _rows(conn: Connection, table: str, columns: str) -> list[tuple]:
-    """The rows of a table that a store from an earlier release may lack."""
-    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+def _has_table(conn: Connection, table: str) -> bool:
+    """Whether the store holds the table, which one from an earlier release may lack."""
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,),
+    ).fetchone() is not None
+
+
+def _reviews(conn: Connection) -> list[tuple]:
+    if not _has_table(conn, referrer_review.TABLE):
         return []
-    return conn.execute(f"SELECT {columns} FROM {epistemic_graph.trusted_source(conn, table)}").fetchall()
+    return conn.execute(
+        "SELECT source_path, raw_target, kind, target_path, fragment "
+        f"FROM {epistemic_graph.trusted_source(conn, referrer_review.TABLE)}"
+    ).fetchall()
+
+
+def _unit_aliases(conn: Connection) -> dict[str, str]:
+    if not _has_table(conn, "store_unit_aliases"):
+        return {}
+    return dict(conn.execute("SELECT old_ref, unit_id FROM store_unit_aliases"))
 
 
 def _require_kept_rows(
@@ -129,10 +144,8 @@ def _require_kept_rows(
                 f"the record of what {path} derives from",
             )
 
-    reviews = set(_rows(current, referrer_review.TABLE, "source_path, raw_target, kind, target_path, fragment"))
-    for page, raw, kind, target, fragment in _rows(
-        saved, referrer_review.TABLE, "source_path, raw_target, kind, target_path, fragment",
-    ):
+    reviews = set(_reviews(current))
+    for page, raw, kind, target, fragment in _reviews(saved):
         edits = [edit for edit in links.get(page, ()) if edit.old.strip() == raw]
         # A link that became plain text needs no review, and neither does a link into a removed page.
         if gone.isdisjoint((page, target)) and not any(edit.unlinks for edit in edits):
@@ -142,8 +155,7 @@ def _require_kept_rows(
                 any((place[0], text, *place[1:]) in reviews for text in texts), f"the review of the link {raw} in {page}",
             )
 
-    aliases = dict(_rows(current, "store_unit_aliases", "old_ref, unit_id"))
-    before = dict(_rows(saved, "store_unit_aliases", "old_ref, unit_id"))
+    aliases, before = _unit_aliases(current), _unit_aliases(saved)
     before |= relayout_rows.moved_aliases(before.items(), ((old, new) for old, new in moved.items() if old != new))
     for reference, unit in before.items():
         require(aliases.get(reference) == unit, f"the earlier reference {reference} to a unit")
@@ -312,7 +324,7 @@ def _pages_that_an_alias_can_answer(root: Path) -> list[str]:
     """
     conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
     with closing(conn):
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'store_unit_aliases'").fetchone():
+        if not _has_table(conn, "store_unit_aliases"):
             return []
         return [path for (path,) in conn.execute(
             "SELECT DISTINCT source_path FROM graph_dependencies WHERE instr(raw_target, '#') > 0 "

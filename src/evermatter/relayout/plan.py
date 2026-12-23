@@ -483,12 +483,12 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         unmanaged = tuple(sorted(inventory.outside)) if wanted is layout.Layout.ROOT else ()
         destination = kbdir.Managed(wanted, unmanaged)
         declarations = inventory.collection_declarations
-        pages = [item for item in inventory.managed if item.markdown]
+        pages = [item for item in inventory.managed if item.markdown and item.path not in retired]
+        histories = collection_move.rendered_histories(root, source, (item.path for item in pages if not item.owned))
+        pages = [item for item in pages if item.path not in histories]
         for item, (_, data) in zip(
             pages, inventory.read_all(item.path for item in pages), strict=True
         ):
-            if item.path in retired:
-                continue
             # A collection page and a part page have another owner; its links are counted apart.
             into = scan if item.owned else foreign
             data = declarations.get(item.path, data)
