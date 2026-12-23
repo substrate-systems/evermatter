@@ -464,9 +464,12 @@ class LinkRewriter:
                 if restore is not None:
                     scan.unrestored[page] = (*scan.unrestored.get(page, ()), start)
                 return
+            meant = None if restore is None else quoted_text(quoting, restore) or restore
+            if meant is not None and not self._names_again(meant, target):
+                restore = None  # It would name another page now: the link keeps its page and gets a new text.
             new, full_path = planned if restore is None else (restore, "/" in vault.split_wikilink_target(restore)[0])
-            meant = new if restore is None else quoted_text(quoting, new)
-            self._self_check(scan, page, inner, target, new if meant is None else meant)
+            if restore is None:
+                self._self_check(scan, page, inner, target, new)
             if new == (inner if restore is None else written):
                 counts.unchanged += 1
                 return
@@ -477,6 +480,17 @@ class LinkRewriter:
             scan.edits.append(LinkEdit(
                 page, region, written, new, start, full_path, target.attachment, target.path, recorded=restore is not None,
             ))
+
+    def _names_again(self, recorded: str, target: Target) -> bool:
+        """Whether a recorded link text names the page of the link that replaced it, in the vault as it will be.
+
+        Obsidian's rule knows no titles, so a text that it finds nowhere counts when today's resolver finds the page by it.
+        """
+        match = self._match(recorded, attachment=target.attachment)
+        path = target.path or ""
+        if match.outcome is obsidian_links.Resolution.UNRESOLVED:
+            return self.target(recorded).path == path
+        return match.path == self._moved.get(path, path)
 
     def _self_check(self, scan: LinkScan, page: str, inner: str, target: Target, new: str) -> None:
         """Resolve a planned text again over the vault as it will be, and record it when it misses its page."""

@@ -1810,6 +1810,34 @@ def test_a_resumed_relayout_that_lost_a_class_keeps_readers_out_until_its_revert
     assert _classes(vault, (READING, FOLLOW_UP)) == {READING: ("health",), FOLLOW_UP: ("health",)}
 
 
+@pytest.mark.timeout(230)
+@pytest.mark.parametrize("named_by_another", [False, True], ids=["still the title of its page", "now the name of another page"])
+def test_a_revert_puts_a_link_by_title_back_unless_it_names_another_page_now(
+    vault, tmp_path, monkeypatch, capsys, named_by_another,  # noqa: F811
+):
+    """Defect: the revert checked the recorded text of a link with a rule that knows no titles, so one link by title
+    refused every revert, also the one that a lost class needs."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    scan, tide = f"{KB}/Evidence/Clinic/b/Scan.md", f"{KB}/Notes/Insights/Tide.md"
+    for path, text in {
+        scan: _page_text("Scan of the harbour").replace(b"type: note", b"type: evidence"),
+        tide: _page_text("Tide", "See [[Scan of the harbour]].").replace(b"type: note", b"type: insight"),
+    }.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_bytes(text)
+    build_indexes(vault)
+    assert migrate_apply(vault) == 0, capsys.readouterr().err
+    _settle_in_store(vault)
+
+    _relayout_flags(vault, tmp_path, capsys)
+    assert "See [[Scan]]." in (vault / "Insights/Tide.md").read_text()
+    if named_by_another:
+        _save(vault, {"Insights/Scan of the harbour.md": _page_text("A later page").replace(b"type: note", b"type: insight")})
+    _relayout_flags(vault, tmp_path, capsys, revert=True)
+
+    assert f"See [[{'Scan' if named_by_another else 'Scan of the harbour'}]]." in (vault / tide).read_text()
+
+
 @dataclass
 class _Walk:
     """The commands that walk the store-mode vault at `root` through the states of a relayout, each with a backup name
