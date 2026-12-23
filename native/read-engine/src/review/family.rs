@@ -8,8 +8,8 @@ use serde::Deserialize;
 use super::advisory::{named, replacing, state_name};
 use super::state::{self, Outcome, Place};
 use super::{
-    at, compact_if_due, entries_of, loaded, lower, micros, object, put, read_iso, reason, settled, stamp, strip, text,
-    write, Applied, Iso, Rules, J,
+    at, compact_if_due, entries_of, loaded, lower, object, put, reason, settled, stamp, strip, text,
+    write, Applied, Rules, J,
 };
 use crate::protocol::Principal;
 
@@ -100,10 +100,7 @@ pub fn decide(who: &Principal, place: &Place, call: &Call, now: &str, names: &Na
     if disposition != names.normal && reason == rules.default_reason {
         return Err(Refusal::Reason);
     }
-    let now = match read_iso(now) {
-        Ok(Some(Iso::Instant(moment))) if moment.offset.is_some() => micros(&moment).ok_or(super::Refusal::Clock)?,
-        _ => return Err(super::Refusal::Clock.into()),
-    };
+    let now = super::clock(now, rules)?;
     let mut record = vec![
         ("family", J::str(family)),
         ("disposition", J::str(&disposition)),
