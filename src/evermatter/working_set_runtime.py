@@ -3342,6 +3342,7 @@ def serve(
     registry = context_roles.load_roles(root)
     conventions_registry = activation_conventions.load_conventions(root)
     stamp = _key_text(freshness_key)
+    from . import find_corpus
     from .governance import egress
 
     # `None` for the owner, whose flags stay vault-wide; a restricted reader's
@@ -3357,6 +3358,13 @@ def serve(
             visible=view,
         )
     index_stale = index_stale or stale
+    if state == READY and index is not None:
+        try:
+            if index_stale or find_corpus.store_serves(root):
+                index.follow_the_vault(view, collections=not index_stale)
+        except Exception as error:  # noqa: BLE001 - abstains, never raises: unchecked anchors may name pages that are gone
+            log.warning("the anchors could not be checked against the vault (%s); abstaining", type(error).__name__)
+            state = UNAVAILABLE
     if state != READY or index is None:
         return working_set.abstained_packet(
             reason=state,

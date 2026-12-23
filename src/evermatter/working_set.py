@@ -2334,11 +2334,34 @@ def read_connections(
                 out.append(replace(connection, why=_reason(seed, connection)))
         return out
 
+    ordered_by_seed = {
+        seed: [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
+        for seed, targets in ranked.items()
+    }
+    titles = _titles_now(Path(vault_root), [
+        by_path[value[3].target_path] for ordered in ordered_by_seed.values() for value in ordered[:per_seed]
+    ])
     result: dict[str, tuple[list[Connection], int]] = {}
-    for seed, targets in ranked.items():
-        ordered = [value for _target, value in sorted(targets.items(), key=lambda pair: pair[1][:3])]
-        result[seed] = (_serve(seed, ordered[:per_seed]), max(0, len(ordered) - per_seed))
+    for seed, ordered in ordered_by_seed.items():
+        # The rows may be older than the vault: a target that is gone since is not named, and a changed one by its title now.
+        standing = [
+            (*key, replace(connection, title=titles.get(connection.target_path, connection.title)))
+            for *key, connection in ordered[:per_seed] if titles.get(connection.target_path, "") is not None
+        ]
+        result[seed] = (_serve(seed, standing), max(0, len(ordered) - per_seed))
     return result
+
+
+def _titles_now(vault_root: Path, entries: Iterable[Any]) -> dict[str, str | None]:
+    """The title of each page that changed since the catalogue read it, or None for one that is gone, by path."""
+    from . import context_catalogue
+
+    read = {entry.path: signature for entry in entries if (signature := getattr(entry, "source_signature", ""))}
+    return {
+        # Without its wikilinks, as the catalogue stores every title.
+        path: context_catalogue._title(_page_title(vault_root, path), Path(path).stem) if still else None  # noqa: SLF001
+        for path, still in context_catalogue.pages_behind(vault_root, read).items()
+    }
 
 
 def _conclusion_pages(
@@ -7175,11 +7198,13 @@ def _recent_context(
     # retired status or a `superseded_by` pointer, read from the request's
     # own page cache for the offered pages only (at most three sources of
     # `limit` each, and the episodes), which the statement below reads next
-    # anyway. A captured session is raw material and has no lifecycle to read.
+    # anyway. A captured session is raw material and has no lifecycle to read:
+    # it is offered while the vault still has it.
+    kept = working_set_index.page_signatures(root, [rel for rel, why in offered.items() if why == "captured"])
     offered = {
         rel: why
         for rel, why in offered.items()
-        if why == "captured" or _is_current_page(root, rel, status_basis=status_basis)
+        if kept.get(rel) or (why != "captured" and _is_current_page(root, rel, status_basis=status_basis))
     }
     unranked = len(contacts)
 
