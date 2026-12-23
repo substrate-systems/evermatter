@@ -11745,8 +11745,6 @@ def _download_outcome(handoffs: list[dict]) -> str:
             how = "can be opened in the person's own client; this server offers no link for it"
         lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
                      f"SHA-256 {found.get('sha256')}).")
-    if any(h.get("link") for h in ready):
-        lines.append("An assistant with a shell can also fetch a linked file with the skill's download step.")
     return " ".join(lines)
 
 
@@ -11974,7 +11972,7 @@ def op_transfer_artifact(
             reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
                              f"?path={quote(found['path'], safe='')}")
             reply["outcome"] = (f"The original {found['path']} is kept. The person downloads it through `link` "
-                                "while signed in, or the skill's download step fetches it.")
+                                "while signed in.")
         else:
             reply["outcome"] = (f"The original {found['path']} is kept. The person can open it in their own client; "
                                 "this server offers no download link for it.")

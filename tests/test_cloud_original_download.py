@@ -7,6 +7,7 @@ verification, governance and range handling all run.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import base64
 import hashlib
@@ -20,6 +21,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 
 import httpx2
 import pytest
+from fastmcp.client.auth import OAuth
 from test_cloud_upload_bridge import LOGIN_A, TOKEN, _mcp_origin, _run, _sign, _tool
 from test_cloud_upload_bridge import cell as cell
 from test_media_store import _configure, _offload, _preserved
@@ -28,7 +30,7 @@ from test_upload_send_line import _command_findings
 
 from evermatter import cloud_download_client, cloud_origin, media_store, package_skills
 from evermatter.cloud_download_client import CloudDownloadError
-from evermatter.cloud_import_client import CloudImportClientConfig
+from evermatter.cloud_import_client import CloudImportClientConfig, add_endpoint_arguments
 from evermatter.governance import scrubber
 
 CONTENT = "Speaker A: an exact original, long enough to slice. " * 40
@@ -211,6 +213,9 @@ def test_the_cloud_tool_returns_a_signed_in_download_link_for_a_person(cell):
     link = handed["link"]
     assert link.startswith("https://app.example.com/api/evermatter/cloud/download?")
     assert parse_qs(urlsplit(link).query)["path"] == [path]
+    # Each line can be repeated to the person as it is: nothing in it speaks to the agent.
+    for line in (result["outcome"], handed["outcome"]):
+        assert "skill" not in line and "assistant" not in line.lower()
 
 
 def test_a_gateway_that_sends_the_renamed_app_origin_header_still_gets_a_link(cell):
@@ -374,49 +379,151 @@ def test_the_cli_main_prints_json_and_is_wired_under_cloud(tmp_path, capsys, mon
 
 
 
-def _serve_cli(monkeypatch, response=_served):
-    """Point `evermatter cloud download` at a stand-in gateway; returns the requests that it makes."""
-    seen = []
+def _serve_cli(monkeypatch, serve=lambda request: _served()):
+    """Point `evermatter cloud download` at a stand-in gateway; returns its requests and the sign-ins it set up."""
+    seen, sign_ins = [], []
 
     def handler(request):
         seen.append(request)
-        return response()
+        return serve(request)
 
-    real = cloud_download_client.download_original
-    monkeypatch.setattr(cloud_download_client, "download_original",
-                        lambda config, path, out, api=None, overwrite=False: real(
-                            config, path, out, api=_client_for(handler), overwrite=overwrite))
-    return seen
+    def signed_in(config, oauth=None):
+        sign_ins.append(config)
+        return _client_for(handler)
+
+    monkeypatch.setattr(cloud_download_client, "authorized_api_client", signed_in)
+    return seen, sign_ins
+
+
+def _original(content, name):
+    headers = {"x-exomem-sha256": hashlib.sha256(content).hexdigest(), "x-exomem-size": str(len(content)),
+               "content-length": str(len(content)),
+               "content-disposition": "attachment; filename*=utf-8''" + quote(name, safe="")}
+    return httpx2.Response(200, headers=headers, stream=_Chunks(content))
 
 
 ENDPOINTS = ["--mcp-url", "https://cloud.example/mcp", "--api-base-url", "https://cloud.example"]
 ROUTE = "https://app.example.com/api/evermatter/cloud/download"
 
 
-def _cli(out, argument):
+def _link(path):
+    return f"{ROUTE}?path={quote(path, safe='')}"
+
+
+def _cli(out, *arguments):
     from evermatter.__main__ import main as exomem_main
 
-    return exomem_main(["cloud", "download", *ENDPOINTS, "--out", str(out), "--", argument])
+    return exomem_main(["cloud", "download", *ENDPOINTS, "--out", str(out), *arguments])
 
 
-@pytest.mark.parametrize(("argument", "path"), [
+def _links(*links):
+    return [part for link in links for part in ("--link", link)]
+
+
+def _reports(capsys):
+    return [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+
+
+def _files(folder):
+    return sorted(item for item in folder.rglob("*") if item.is_file())
+
+
+def test_several_links_are_fetched_under_one_sign_in_and_a_failed_file_stops_no_other(tmp_path, capsys, monkeypatch):
+    """Defect this prevents: a sign-in for each file, or one bad file that costs the rest."""
+    first, second = b"first original", b"second original"
+    answers = {
+        "Archive/a/notes.txt": lambda: _original(first, "notes.txt"),
+        "Archive/gone.txt": lambda: httpx2.Response(404, json={"code": "ORIGINAL_NOT_FOUND"}),
+        "Archive/b/notes.txt": lambda: _original(second, "notes.txt"),
+    }
+    seen, sign_ins = _serve_cli(monkeypatch, lambda request: answers[request.url.params["path"]]())
+
+    assert _cli(tmp_path, *_links(*map(_link, answers))) == 1
+
+    reports = _reports(capsys)
+    assert [(report["file"], report["ok"], report.get("error")) for report in reports] == [
+        (1, True, None), (2, False, "ORIGINAL_NOT_FOUND"), (3, True, None)]
+    assert len(sign_ins) == 1 and len(seen) == 3
+    # Two originals of one name are both kept, each in the folder that its digest names.
+    kept = [Path(report["path"]) for report in reports if report["ok"]]
+    assert kept == [tmp_path / hashlib.sha256(content).hexdigest()[:12] / "notes.txt" for content in (first, second)]
+    assert [file.read_bytes() for file in kept] == [first, second]
+
+
+def test_the_same_bytes_already_kept_count_as_success_and_other_bytes_are_never_replaced(tmp_path, capsys, monkeypatch):
+    _serve_cli(monkeypatch)
+    link = _links(_link("Archive/sample.txt"))
+    target = tmp_path / DIGEST[:12] / "sample.txt"
+    assert _cli(tmp_path, *link) == 0
+    first = target.stat().st_ino
+    capsys.readouterr()
+
+    assert _cli(tmp_path, *link) == 0
+    (report,) = _reports(capsys)
+    assert report == {"ok": True, "file": 1, "path": str(target), "bytes": len(DATA), "sha256": DIGEST}
+    assert target.stat().st_ino == first and _files(tmp_path) == [target]
+
+    target.write_bytes(b"mine")
+    assert _cli(tmp_path, *link) == 1
+    (report,) = _reports(capsys)
+    assert report["error"] == "FILE_EXISTS" and "--overwrite" not in report["message"]
+    assert target.read_bytes() == b"mine" and _files(tmp_path) == [target]
+
+
+def test_a_link_whose_bytes_do_not_match_the_digest_keeps_nothing(tmp_path, capsys, monkeypatch):
+    _serve_cli(monkeypatch, lambda request: _served(DATA[:-1] + b"X"))
+
+    assert _cli(tmp_path / "out", *_links(_link("Archive/sample.txt"))) == 1
+
+    assert [report["error"] for report in _reports(capsys)] == ["DIGEST_MISMATCH"]
+    assert list((tmp_path / "out").iterdir()) == []
+
+
+def test_a_sign_in_that_does_not_finish_is_asked_for_once(tmp_path, capsys, monkeypatch):
+    """The real browser wait of the sign-in library, cut short: it raises inside a group, and no next file asks again."""
+
+    async def nobody_signs_in(request):
+        await OAuth(mcp_url=CONFIG.mcp_url, client_id="exomem-cloud-cli", callback_host="127.0.0.1",
+                    callback_port=None, callback_timeout=0.2).callback_handler()
+
+    seen, _ = _serve_cli(monkeypatch, nobody_signs_in)
+
+    assert _cli(tmp_path / "out", *_links(_link("a"), _link("b"), _link("c"))) == 1
+
+    # The callback server logs to the same stream, so read the result lines only.
+    reports = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{"ok"')]
+    assert [(report["file"], report["error"]) for report in reports] == [
+        (1, "SIGN_IN_FAILED"), (2, "SIGN_IN_FAILED"), (3, "SIGN_IN_FAILED")]
+    assert len(seen) == 1
+
+
+@pytest.mark.parametrize(("link", "path"), [
     (f"{ROUTE}?path=Archive%2Fsample.txt", "Archive/sample.txt"),
     ("https://elsewhere.example:444/api/evermatter/cloud/download?path=Archive%2Fsample.txt", "Archive/sample.txt"),
     (f"{ROUTE}?path=Archive%2Fa%2Bb%26c%23%20d.txt", "Archive/a+b&c# d.txt"),
-    ("Re: an archive/sample.txt", "Re: an archive/sample.txt"),
-], ids=["link", "another-host", "url-active-characters", "a-plain-path-with-a-colon"])
+], ids=["link", "another-host", "url-active-characters"])
 def test_the_cli_takes_only_the_path_of_a_link_and_signs_in_only_to_the_configured_gateway(
-        tmp_path, capsys, monkeypatch, argument, path):
-    """Defect this prevents: a link whose host decides where the OAuth bearer goes, or a link read as a path."""
-    seen = _serve_cli(monkeypatch)
+        tmp_path, capsys, monkeypatch, link, path):
+    """Defect this prevents: a link whose host decides where the OAuth bearer goes."""
+    seen, _ = _serve_cli(monkeypatch)
 
-    assert _cli(tmp_path, argument) == 0, capsys.readouterr().out
+    assert _cli(tmp_path, "--link", link) == 0, capsys.readouterr().out
 
     assert [str(request.url) for request in seen] == [f"https://cloud.example/download?path={quote(path, safe='')}"]
+    assert (tmp_path / DIGEST[:12] / "sample.txt").read_bytes() == DATA
+
+
+@pytest.mark.parametrize("argument", ["Re: an archive/sample.txt", f"{ROUTE}?path=a"], ids=["a-colon", "a-link"])
+def test_the_positional_argument_is_a_vault_path_and_nothing_else(tmp_path, capsys, monkeypatch, argument):
+    seen, _ = _serve_cli(monkeypatch)
+
+    assert _cli(tmp_path, "--", argument) == 0, capsys.readouterr().out
+
+    assert [request.url.params["path"] for request in seen] == [argument]
     assert (tmp_path / "sample.txt").read_bytes() == DATA
 
 
-@pytest.mark.parametrize("argument", [
+@pytest.mark.parametrize("link", [
     "http://app.example.com/api/evermatter/cloud/download?path=a",
     "ftp://app.example.com/api/evermatter/cloud/download?path=a",
     "//app.example.com/api/evermatter/cloud/download?path=a",
@@ -429,17 +536,45 @@ def test_the_cli_takes_only_the_path_of_a_link_and_signs_in_only_to_the_configur
     f"{ROUTE}?path=a&grant=b",
     f"{ROUTE}?path=a#b",
     f"{ROUTE}?path=%FF",
+    "Archive/sample.txt",
+    scrubber.NOTICE,
 ], ids=["http", "ftp", "no-scheme", "no-host", "bad-host", "another-route", "no-query", "empty-path", "second-path",
-        "another-parameter", "fragment", "not-utf-8"])
-def test_the_cli_refuses_a_link_of_another_shape_before_it_signs_in(tmp_path, capsys, monkeypatch, argument):
-    seen = _serve_cli(monkeypatch)
+        "another-parameter", "fragment", "not-utf-8", "a-vault-path", "a-blanked-link"])
+def test_the_cli_refuses_a_link_of_another_shape_before_it_signs_in(tmp_path, capsys, monkeypatch, link):
+    seen, _ = _serve_cli(monkeypatch)
 
-    assert _cli(tmp_path / "out", argument) == 1
+    assert _cli(tmp_path / "out", "--link", link) == 1
 
-    refusal = json.loads(capsys.readouterr().out)
-    assert refusal == {"ok": False, "error": "LINK_NOT_ACCEPTED",
-                       "message": "pass the download link exactly as the reply gives it, or a vault path"}
+    assert _reports(capsys) == [{"ok": False, "file": 1, "error": "LINK_NOT_ACCEPTED",
+                                 "message": "pass each download link exactly as the reply gives it"}]
     assert seen == [] and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("arguments", [
+    [], ["a/path", "--link", f"{ROUTE}?path=a"], ["--overwrite", "--link", f"{ROUTE}?path=a"],
+], ids=["neither", "both", "overwrite-by-link"])
+def test_the_command_takes_a_vault_path_or_links_and_never_overwrites_by_link(tmp_path, monkeypatch, arguments):
+    seen, sign_ins = _serve_cli(monkeypatch)
+
+    with pytest.raises(SystemExit) as refused:
+        _cli(tmp_path, *arguments)
+
+    assert refused.value.code == 2 and seen == [] and sign_ins == []
+
+
+def test_a_client_from_before_this_change_refuses_the_link_option_before_it_signs_in():
+    """A skill may pin a release that has no `--link`. That release parses its arguments before it does anything
+    else, and this is its parser."""
+    released = argparse.ArgumentParser(prog="evermatter cloud download")
+    released.add_argument("path")
+    released.add_argument("--out", type=Path, default=Path("."))
+    released.add_argument("--overwrite", action="store_true")
+    add_endpoint_arguments(released)
+
+    with pytest.raises(SystemExit) as refused:
+        released.parse_args(["--out", "downloads", "--link", _link("Archive/sample.txt")])
+
+    assert refused.value.code == 2
 
 
 def _skill_command(release="9.9.9"):
@@ -487,7 +622,7 @@ def test_a_hostile_saved_name_stays_one_quoted_word_and_inside_the_output_folder
                    env={"HOME": str(home), "PATH": f"{tools}:/usr/bin:/bin"})
     argv = (tmp_path / "argv").read_text(encoding="utf-8").split("\0")[:-1]
     out = f"{home}/.evermatter/downloads"
-    assert argv == ["evermatter@9.9.9", "cloud", "download", "--out", out, "--", link]
+    assert argv == ["evermatter@9.9.9", "cloud", "download", "--out", out, "--link", link]
     assert list(work.iterdir()) == []
 
     def served():
@@ -495,22 +630,22 @@ def test_a_hostile_saved_name_stays_one_quoted_word_and_inside_the_output_folder
         response.headers["content-disposition"] = "attachment; filename*=utf-8''" + quote(served_name, safe="")
         return response
 
-    _serve_cli(monkeypatch, served)
+    _serve_cli(monkeypatch, lambda request: served())
     from evermatter.__main__ import main as exomem_main
 
     status = exomem_main([*argv[1:3], *ENDPOINTS, *argv[3:]])
     report = json.loads(capsys.readouterr().out)
 
-    files = sorted(item for item in home.rglob("*") if item.is_file())
+    files = _files(home)
     if kept is None:
         assert status == 1 and report["error"] == "FILE_NAME_UNAVAILABLE" and files == []
     else:
-        assert status == 0 and files == [Path(out) / kept] and files[0].read_bytes() == DATA
+        assert status == 0 and files == [Path(out) / DIGEST[:12] / kept] and files[0].read_bytes() == DATA
 
 
 def test_a_saved_name_that_looks_like_a_credential_has_its_link_blanked(cell):
     """A known limit, older than the download step: the output scrubber reads the decoded link and blanks all of
-    it. The blanked value holds spaces, so the skill's rule runs nothing with it."""
+    it. The blanked value is no web address, so the skill treats the file as one without a link."""
     key, app, vault = cell
     name = string.ascii_uppercase[:12] + string.ascii_lowercase[12:24] + string.digits + ".pdf"
     path = _preserved(vault, filename=name).relative_to(vault).as_posix()

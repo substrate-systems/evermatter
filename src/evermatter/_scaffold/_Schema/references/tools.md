@@ -231,24 +231,28 @@ downloads only what the provider rows allow, and you download nothing here.
 ## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
-2. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
+2. A file has no link when the reply gives none, or gives a `link` that is not a web address, such as a
+   blocked-credential notice. Never pass such a value on. Name the page, say that this file has no link, and say what
+   the person can do: on Evermatter Cloud, "Export everything" under "Your data" on their Home page holds every
+   stored original, when Home offers it; on a personal server, the reply's `path` names the file in their memory
+   folder.
+3. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
    SHA-256 with the reply before you say it is back.
-3. Evermatter Cloud, when you need the file yourself and your shell has network, `uvx` and a browser that the
-   person can sign in to: tell the person that a sign-in page may open, then run this for each file.
+4. Evermatter Cloud, when you need the files yourself, your shell has network and `uvx`, and there is a browser on
+   the same computer as that shell that the person can sign in to: tell the person that a sign-in page may open, then
+   run this once, with one `--link 'LINK'` for each file.
 
    ```sh
-   uvx evermatter@<exomem-release> cloud download --out "$HOME/.evermatter/downloads" -- 'LINK'
+   uvx evermatter@<exomem-release> cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
    ```
 
-   `LINK` is the reply's `link`, exactly as it gives it, in single quotes. Never put the file's name or path in the
-   command, and run nothing when the link holds a quote or a space. Each run may ask the person to sign in and waits
-   up to five minutes for that, so give the shell call that long. It keeps the file only when its size and SHA-256
-   match, and prints where it is. If it says the file exists, use that file only when its SHA-256 matches the reply.
-   On any other error, give the person the link.
-4. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
+   `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the
+   command, and leave out a link that holds a quote or a space. The command asks for one sign-in and waits up to five
+   minutes for it, and its first run installs the client: give the shell call ten minutes. It prints one result for
+   each link, in their order. A result with `ok` true names the file's `path`, and its size and SHA-256 matched. For
+   every other file, give the person its link.
+5. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
-5. When the reply carries no link, name the page and tell the person that they can open the original in their own
-   client.
 
 To look at an image, use `media.image` instead; it needs no download.
 
