@@ -207,11 +207,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # total and the add_observation ceiling up to the next 10 bytes.
 # `search_memory` also names `widen_categories` among its rare settings (relate-signals-and-widen-search D6). The
 # merged wire is 43,722 bytes, and the total is set to it.
-TOTAL_BUDGET = 43_722
+# The pack's `fact` and `constraint` entries gain a `contrast` line that a stated fact with a limit drawn from it
+# lists both keys, fact first (name-near-categories-and-list-signals task 1.2): a capture run filed such a line
+# under one key. The merged wire is 43,884 bytes, and the total and the add_observation ceiling are set to it.
+TOTAL_BUDGET = 43_884
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
-    "add_observation": 2530,
+    "add_observation": 2690,
     "add_plan_item": 680,
     # Plain wording (speak-plainly-to-agents): ceilings follow measured size; the total stays fixed.
     # `held` names the full held id, 1,577 B (2026-12-05, save-path-answers).

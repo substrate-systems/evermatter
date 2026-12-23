@@ -19,7 +19,7 @@
               "type": "array"
             }
           ],
-          "description": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact, finding, insight, constraint, requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
+          "description": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact (a line that states a fact and draws a limit from it lists fact then constraint), finding, insight, constraint (a line that states a fact and draws a limit from it lists fact then constraint), requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",

@@ -721,6 +721,9 @@ def test_the_save_text_lists_every_core_category_and_says_when_to_list_two() -> 
         assert entry.key in text
     assert "list the two keys, primary first" in text
     assert "goal (has an end; a lasting direction is not a goal)" in text
+    # A stated fact with a limit drawn from it got only `constraint` in the capture run (task 3.1).
+    for key in ("fact", "constraint"):
+        assert f"{key} (a line that states a fact and draws a limit from it lists fact then constraint)" in text
     assert public_tools.EditNote.model_fields["category"].description == (
         "Omit to keep categories. Choose keys as add_observation's category says."
     )
@@ -734,7 +737,8 @@ def test_a_pack_line_changes_the_save_text_with_no_code_change(monkeypatch: pyte
     shipped = registry.pack_text("categories.yaml")
     edited = shipped.replace(
         'contrast: "has an end; a lasting direction is not a goal"', 'contrast: "a target with an end"'
-    )
+    ).replace('contrast: "a line that states a fact and draws a limit from it lists fact then constraint"',
+              'contrast: "both keys when a limit follows from a fact"')
     assert edited != shipped
 
     def clear() -> None:
@@ -749,6 +753,7 @@ def test_a_pack_line_changes_the_save_text_with_no_code_change(monkeypatch: pyte
     clear()
     try:
         assert "goal (a target with an end)" in public_tools.category_help()
+        assert "constraint (both keys when a limit follows from a fact)" in public_tools.category_help()
     finally:
         monkeypatch.undo()
         clear()

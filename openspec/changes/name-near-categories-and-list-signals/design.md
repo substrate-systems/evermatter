@@ -115,7 +115,7 @@ The `category` description adds, after each shipped core category that carries o
 - The lines are pack data, so no wording sits in code (C4, C6). The scaffold no-leak test covers them.
 - Only shipped entries carry `contrast`. The vault overlay's loader is unchanged, so an older release still reads every overlay after a rollback.
 - A vault's own categories keep their `teach` line, served by `schema.inspect`, not by the tool text.
-- The pack fills `contrast` for `goal` and for the core pairs that the capture rerun of D6 shows agents confuse. The wording is reviewed with the pack, not in code review.
+- The pack fills `contrast` for `goal` and for the core pairs that the capture runs of D6 show agents confuse. The runs showed one: a stated fact with a limit drawn from it, filed under `constraint` alone. So `fact` and `constraint` both say that such a line lists fact then constraint. The wording is reviewed with the pack, not in code review.
 
 Rejected:
 - **Contrasts in Python strings.** C6 forbids word lists in code, and the text would drift from the registry.

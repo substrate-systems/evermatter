@@ -24,7 +24,9 @@ entries:
   fact:
     description: A verified statement taken to be true.
     aliases: [facts]
-    attributes: {heading_labels: [current_state, status, summary]}
+    attributes:
+      heading_labels: [current_state, status, summary]
+      contrast: "a line that states a fact and draws a limit from it lists fact then constraint"
   finding:
     description: Something learned from investigation or observation.
     aliases: [findings]
@@ -34,7 +36,9 @@ entries:
   constraint:
     description: A limit or boundary that must be respected.
     aliases: [constraints]
-    attributes: {traits: [standing]}
+    attributes:
+      traits: [standing]
+      contrast: "a line that states a fact and draws a limit from it lists fact then constraint"
   requirement:
     description: Something that must be satisfied.
     aliases: [requirements]
