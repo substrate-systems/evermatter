@@ -328,10 +328,9 @@ def test_relayout_keeps_page_moves_records_and_rekeyed_projections_together(stor
             "SELECT pages.rowid, store_pages.sha256 FROM pages JOIN store_pages USING(path) WHERE path = ?",
             (draft.moved[BETA],),
         ).fetchone() == (before_rowid, before_sha)
-        assert db.execute(
-            "SELECT 1 FROM graph_edges WHERE source_path = ? AND dst_key = ?",
-            (draft.moved[ALPHA], f"file:{draft.moved[BETA]}"),
-        ).fetchone() == (1,)
+        # The whole-vault pass that the commit owes writes the graph again, so no edge keeps an old path until then.
+        assert db.execute("SELECT count(*) FROM graph_edges").fetchone() == (0,)
+        assert rederive.pending(db, stored) != rederive.IDLE
 
 
 @pytest.mark.timeout(140)
@@ -379,6 +378,7 @@ def test_a_pending_store_move_resumes_without_a_second_commit(stored, writer, tm
     ))
     assert not projector.drain(stored, writer)
     assert not derivation.drain(stored, writer).failed
+    store_change.settle(writer)
     draft = plan(stored)
     assert any(edit.page == work and edit.old == f"{original_link}|the tide table" for edit in draft.collection_links.edits)
     (scope,) = draft.disclosure.scopes
@@ -544,6 +544,7 @@ def test_a_new_offline_grant_recovers_the_committed_layout(stored, tmp_path, mon
         ))
         assert not projector.drain(stored, owner)
         assert not derivation.drain(stored, owner).failed
+        store_change.settle(owner)
         draft = plan(stored)
         with read.snapshot(stored) as snapshot, closing(sqlite3.connect(backup)) as saved:
             snapshot.connection.backup(saved)
@@ -621,6 +622,7 @@ def test_a_new_offline_grant_recovers_the_committed_layout(stored, tmp_path, mon
         ))
         assert not projector.drain(stored, owner)
         assert not derivation.drain(stored, owner).failed
+        store_change.settle(owner)
         return {"status": "edited"}
 
     assert admission.store_mode_route(stored, "relayout", lambda *args: edit_after_move(*args, copy))["status"] == "edited"
@@ -1166,6 +1168,7 @@ def test_relayout_cli_reverts_a_pending_forward_move(stored, tmp_path, monkeypat
     def interrupt(_session, _token, owner):
         settle_generated_collection(stored, owner)
         assert not derivation.drain(stored, owner).failed
+        store_change.settle(owner)
         draft = plan(stored)
         with read.snapshot(stored) as snapshot, closing(sqlite3.connect(original_backup)) as saved:
             snapshot.connection.backup(saved)
@@ -1245,8 +1248,7 @@ def _settle_in_store(root: Path, change: relationships.Change | None = None, put
             ))
         assert not projector.drain(root, owner)
         assert not derivation.drain(root, owner).failed
-        while sensitivity_lineage.settle(root, owner) == rederive.ADVANCED:
-            pass
+        store_change.settle(owner)
         return {"status": "ready"}
 
     with library_scope():
