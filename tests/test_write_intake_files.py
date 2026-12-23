@@ -740,10 +740,35 @@ def test_an_owner_only_source_that_lost_its_reply_closes_its_row_only_when_it_se
     if fewer:
         assert (row["state"], row["arguments"]) == ("failed", before) and len(cards.copies()) == 1
         assert _pinned_files(vault) == pinned and len(pinned) == 2
-        assert "file list" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
+        assert "only the missing ones" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
         return
     assert (row["state"], row["arguments"]) == ("applied", None) and _pinned_files(vault) == []
     assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"} and len(cards.copies()) == 2
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+@pytest.mark.parametrize("dismissable", [True, False])
+def test_an_owner_only_source_that_dropped_a_file_is_told_to_send_only_the_missing_one(
+    vault: Path, cards: _Cards, monkeypatch, dismissable: bool,
+) -> None:
+    """Defect: the reply asked for the whole file list, and that redeem stored the file that had landed a second time."""
+    cards.sent["options"] = {"raw_protection": True}
+    ref = cards.keep(1, 2)
+    before, pinned = _kept_row(vault, ref)["arguments"], _pinned_files(vault)
+    first, second = json.loads(before)["files"]
+    monkeypatch.setattr(write_intake_kept, "person_parts_on", lambda: dismissable)
+    ending = "then dismiss the kept save." if dismissable else "then leave the kept save as it is."
+
+    for sent, copies in ((first, 1), (second, 2)):
+        reply = cards.redeem(ref, files=[sent])
+        assert reply["redeemed"] == {"ref": ref, "state": "failed"} and len(cards.copies()) == copies, reply
+        error = write_intake.read(vault, ref)["queued_write"]["error"]
+        for step in (reply["next_action"], error["remediation"]):
+            assert "`files` naming only the missing ones" in step and ending in step, step
+            assert "file list" not in step, step
+
+    row = _kept_row(vault, ref)
+    assert (row["state"], row["arguments"]) == ("failed", before) and _pinned_files(vault) == pinned
 
 
 @pytest.mark.parametrize("cards", ["save_source"], indirect=True)
