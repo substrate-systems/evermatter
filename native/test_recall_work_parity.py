@@ -428,7 +428,8 @@ def test_a_lead_is_the_newest_state_or_names_it(
     led = {lead["source_ref"] for lead in leads}
     assert last[0] in led and not led & {first[0], second[0]}
     marked = {lead["title"]: lead.get("successor_ref") for lead in leads if lead.get("current") is False and "title" in lead}
-    assert marked["Tallow rule"] == marked["Whale oil rule"] is not None, marked
+    marks = [[lead.get(name) for name in ("title", "current", "successor_ref", "reason")] for lead in leads]
+    assert marked["Tallow rule"] == marked["Whale oil rule"] is not None, marks
     assert {marked[f"{name} rule"] for name in ("Tar", "Peat", "Coal", "Wax")} == {None}
 
 

@@ -134,7 +134,8 @@ impl Corpora {
             }
         }
         corpora.silent = world.carriers.keys().filter(|path| !corpora.pages.holds(path.as_str())).cloned().collect();
-        let sql = "SELECT DISTINCT parent_path FROM semantic_units WHERE in_kb = 1";
+        // In the order of the file: by path, a cold file is read at random, and that takes longer than a load may.
+        let sql = "SELECT parent_path FROM semantic_units WHERE in_kb = 1 GROUP BY parent_path ORDER BY MIN(rowid)";
         let mut statement = conn.prepare(sql).map_err(fail)?;
         let paths = statement.query_map([], |row| row.get(0)).map_err(fail)?;
         for path in paths.collect::<rusqlite::Result<Vec<String>>>().map_err(fail)? {

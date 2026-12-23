@@ -33,8 +33,9 @@ pub struct Rules {
     broad_tags: HashSet<String>,
     /// The folders that only take new text, lower-case.
     append_only: HashSet<String>,
-    /// Whether the vault's access file closes a folder to writes, whose pages Python leaves out.
-    closed_folders: bool,
+    /// The folders that the vault's access file closes to writes, whose pages Python leaves out. Nothing when that file
+    /// hides a folder or could not be read.
+    closed_folders: Option<Vec<String>>,
     /// Whether each status is one of a page in force. A page without one goes by `""`.
     live: HashMap<String, bool>,
     /// Whether a relation of each kind says that its source replaces its target.
@@ -243,8 +244,9 @@ impl<'a> Session<'a> {
         let name = below.rsplit('/').next().unwrap_or(below).to_lowercase();
         let stem = name.strip_suffix(".md").ok_or(Reason::PageUnported)?;
         let folder = below.split('/').next().unwrap_or(below).to_lowercase();
-        if rules.closed_folders {
-            return Err(Reason::PageUnported);
+        let closed = rules.closed_folders.as_ref().ok_or(Reason::PageUnported)?;
+        if closed.iter().any(|folder| below.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))) {
+            return Ok(None);
         }
         if rules.lists.contains(&name)
             || rules.append_only.contains(&folder)

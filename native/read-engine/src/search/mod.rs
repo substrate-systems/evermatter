@@ -269,6 +269,10 @@ pub fn open(request: &Request, doors: &[&str]) -> Result<(read::State, State), R
 /// The decisions that read no store. They run before the window opens.
 pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     let (read, search) = open(request, &["mcp"])?;
+    // Python says beside such hits that pages may be missing (`commands._search_notice`): not ported.
+    if search.vectors.as_ref().is_some_and(|vectors| vectors.unchecked) {
+        return Err(Reason::VectorLane);
+    }
     let asked = arguments(&request.args, search.default_limit)?;
     let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
     query.never_rerank = asked.never_rerank;

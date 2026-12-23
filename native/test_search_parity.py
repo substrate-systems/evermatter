@@ -903,6 +903,8 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
                 if "referents" in await python_search(client, {"query": ASKED[0][0]}):
                     break
                 await asyncio.sleep(0.1)
+            # Until it has the names of the pages, a running service shows an excerpt with its links as they are stored.
+            await asyncio.to_thread(find.await_query_resolver_build, vault_root, 60)
             wrong, held = {}, []
             for query, names in ASKED[:3] if gated else ASKED:
                 served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": query})

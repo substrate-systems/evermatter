@@ -514,6 +514,8 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
     if meaning:
         install_encoder(tmp_path / "model", monkeypatch)
     if meaning == "ready":
+        # Python ranks by the vectors that it has while its pass over the pages is not done, as after each start.
+        monkeypatch.setattr(recall_migration, "coverage_unchecked", lambda _root: True)
         few = dataclasses.replace(ranking_config.DEFAULT_RANKING, working_set_semantic_min_population=3)
         monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", few)
     served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, bool(meaning))

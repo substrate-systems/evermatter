@@ -37,7 +37,8 @@ pytestmark = [
 ]
 
 CRATE = Path(__file__).resolve().parent / "read-engine"
-OWNER = {"kind": "owner", "is_owner": True, "hash": "owner"}
+OWNER = {"kind": "owner", "is_owner": True, "hash": "owner", "unrestricted": True,
+         "ceiling": {"denied_scope_ids": [], "read_view_scope": None, "restricts": False}}
 
 
 @pytest.fixture(scope="session")
@@ -127,7 +128,9 @@ def engine(runtime_dir, release, request):
 def page_read() -> dict:
     """What the frame of a page read holds beside its store, for a vault that is not there."""
     vault = Path(tempfile.gettempdir()) / "no-vault"
-    return {"state": {"read": read_engine_client.read_frame_state(vault)},
+    state = read_engine_client.read_frame_state(vault)
+    state["vault"] |= {"store_mode": True, "held_fs": True}
+    return {"state": {"read": state},
             "digests": {"connector_boundary": read_engine_client.boundary_digest(vault)}}
 
 

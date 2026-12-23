@@ -328,7 +328,6 @@ def _vectors(root: Path) -> dict[str, Any] | None:
         served is None
         or cloud_cell.resource_policy() == "service-v1"
         or recall_migration.building_sidecar(root) is not None
-        or recall_migration.coverage_unchecked(root)
     ):
         return None
     artifact = embedding_backend.artifact_dir(model, served)
@@ -354,6 +353,8 @@ def _vectors(root: Path) -> dict[str, Any] | None:
             "picture_basis": embedding_index.stamp_basis("", picture_terms.PICTURE_TERMS_VERSION),
             "picture_kind": picture_terms.PICTURE_KIND,
         },
+        # A search then says that its results may miss pages. A recall ranks by the same vectors and says nothing.
+        "unchecked": recall_migration.coverage_unchecked(root),
     }
 
 

@@ -34,6 +34,8 @@ const PROSE: usize = 40;
 pub struct Vectors {
     pub encoder: Settings,
     pub sidecar: Sidecar,
+    /// Nothing says yet that the sidecar covers the vault (`recall_migration.coverage_unchecked`).
+    pub unchecked: bool,
 }
 
 /// Pages whose recording Python scores again when a hit lists one (`find.py`, `prefer_source_passages`).

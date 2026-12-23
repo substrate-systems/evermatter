@@ -21,6 +21,7 @@ def _session(root: Path) -> dict[str, Any]:
     from . import (
         access,
         epistemic_graph,
+        layout,
         note_types,
         read_engine_search_state,
         relation_registry,
@@ -46,7 +47,11 @@ def _session(root: Path) -> dict[str, Any]:
         "broad_endings": list(structure_promotion.BREADTH_SLUG_SUFFIXES),
         "broad_tags": sorted(structure_promotion.BREADTH_TAGS),
         "append_only": sorted(area.casefold() for area in access.append_only_areas()),
-        "closed_folders": unreadable or bool(tiers["excluded"] or tiers["readonly"]),
+        # The folders whose pages nobody may write (`access.tier_in`). An unread policy or a hidden folder: Python serves.
+        "closed_folders": None if unreadable or tiers["excluded"] else [
+            folder for written in layout.read_selectors(tuple(tiers["readonly"]))
+            if (folder := written.replace("\\", "/").strip("/"))
+        ],
         # A page without a status is in force (`lifecycle_statuses.canonical_class`).
         "live": {"": True, **{token: status.live for token, status in statuses.items()}},
         "replaces": {
