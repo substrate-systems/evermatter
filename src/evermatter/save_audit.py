@@ -80,6 +80,8 @@ KEPT_AUDITS, KEPT_EXAMPLES = 14, 50
 OFF, NEVER, NO_SAVES = "off", "never", "no_saves"
 #: ``checked_pages_equal`` says nothing about the pages that the same record counts as unchecked.
 EQUAL, DIFFERENT, INCOMPLETE = "checked_pages_equal", "different", "incomplete"
+#: The receipts of a store that was put back or rewritten since the last audit, and of one that is damaged.
+_UNPROVED = ("rewritten", "broken")
 _CHECKS = ("text", "rows")
 
 
@@ -176,7 +178,7 @@ class Report:
 
     def _state(self, commands: dict[str, Any]) -> str:
         checks = [figures for command in commands.values() for figures in command.values()]
-        if any(figures["different"] for figures in checks) or (self.chain or {}).get("chain") in ("broken", "rewritten"):
+        if any(figures["different"] for figures in checks) or (self.chain or {}).get("chain") in _UNPROVED:
             return DIFFERENT
         if not self.ended or self.unread or (checks and not any(figures["checked"] for figures in checks)):
             return INCOMPLETE
@@ -362,22 +364,31 @@ def status(vault_root: Path | None) -> dict[str, Any]:
     audits = None if vault_root is None else _audits(Path(vault_root))
     last = {key: value for key, value in audits[-1].items() if key != "examples"} if audits else None
     differing = _differing(audits or [])
+    receipts = next((_day(audit) for audit in reversed(audits or []) if (audit["chain"] or {}).get("chain") in _UNPROVED), None)
     return {
         "state": last["state"] if last else NEVER if enabled() else OFF,
-        "summary": _summary(last, differing),
+        "summary": _summary(last, differing, receipts),
         "differences": differing,
         "last": last,
     }
 
 
-def _summary(last: dict[str, Any] | None, differing: dict[str, dict[str, Any]]) -> str:
-    if differing:
+def _day(audit: dict[str, Any]) -> str:
+    return dt.datetime.fromtimestamp(audit["at"], dt.UTC).date().isoformat()
+
+
+def _summary(last: dict[str, Any] | None, differing: dict[str, dict[str, Any]], receipts: str | None) -> str:
+    """What the owner reads. ``receipts`` is the last day whose audit could not follow the records' receipts: the next audit
+    starts from what then stood, so it finds nothing wrong with them."""
+    if differing or receipts:
         def named(python_too: bool) -> str:
             return ", ".join(f"{command} (last found {found['last_found'][:10]})"
                              for command, found in sorted(differing.items()) if found["python_too"] == python_too)
 
         core, both = named(False), named(True)
         return " ".join(filter(None, (
+            receipts and "The receipts of the records did not follow from the ones that an earlier audit had proved "
+                         f"(last found {receipts}).",
             core and f"The save core stored something other than Python would for {core}. "
                      "Put the save switch of each back to Python.",
             both and f"The audit found differences for {both}, and the same kinds in pages that Python wrote. "
@@ -385,13 +396,10 @@ def _summary(last: dict[str, Any] | None, differing: dict[str, dict[str, Any]]) 
         )))
     if last is None:
         return "The save core's saves have not been audited."
-    day = dt.datetime.fromtimestamp(last["at"], dt.UTC).date().isoformat()
-    if last["state"] == DIFFERENT:
-        return "The receipts of the records do not follow from the ones that the last audit proved."
     checked = sum(checks[check]["checked"] for checks in last["commands"].values() for check in _CHECKS)
     unchecked = sum(sum(checks[check]["unchecked"].values()) for checks in last["commands"].values() for check in _CHECKS)
     unread = sum(last["saves_unread"].values())
-    return (f"The last audit ({day}) made {checked} checks on the save core's pages and found no difference; "
+    return (f"The last audit ({_day(last)}) made {checked} checks on the save core's pages and found no difference; "
             f"{unchecked} checks and {unread} saves could not be judged"
             + (f", and it ended early ({last['stopped']})." if last["stopped"] else "."))
 

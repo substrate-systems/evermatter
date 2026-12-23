@@ -5253,13 +5253,18 @@ class IdempotencyStore:
         attempt = self._attempts.get(key)
         if attempt is None or attempt.reconciling or attempt.core_token is not None:
             return False
+        attempt.core_token = token  # first, because a write that fails may have reached the claim all the same
         with self._connect() as conn:
             asked = conn.execute(
                 "UPDATE mutations SET core_token = ? WHERE key = ? AND state = 'executing' AND attempt_id = ?",
                 (token, key, attempt.attempt_id)).rowcount == 1
-        if asked:
-            attempt.core_token, attempt.core_open = token, True
+        attempt.core_token, attempt.core_open = token if asked else None, asked
         return asked
+
+    def holds(self, key: str, token: str) -> bool:
+        """Whether the claim that this process executes names ``token``, so that a retry can ask the store about it."""
+        attempt = self._attempts.get(key)
+        return attempt is not None and attempt.core_token == token
 
     def core_refused(self, key: str) -> None:
         """The core can no longer commit the save of this process's claim, so its leaf runs here, and may fail here."""

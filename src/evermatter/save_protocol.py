@@ -270,7 +270,9 @@ def _confirmed(question: dict[str, Any], confirm: Callable[[int], str | None] | 
 def _read(answer: dict[str, Any], token: str) -> SaveReply:
     """The reply in a frame. One that does not say what became of this token is a failure, so it is not trusted."""
     status, reason, revision = answer.get("status"), answer.get("reason"), answer.get("revision")
-    known = answer.get("token") == token and (
+    kinds = {"intents": list, "timings": dict, "unplaced": list}
+    parts = {name: answer.get(name) or kind() for name, kind in kinds.items()}
+    known = answer.get("token") == token and all(isinstance(parts[name], kind) for name, kind in kinds.items()) and (
         status == SAVED and type(revision) is int and isinstance(answer.get("terminal"), dict)
         or status == ANSWERED
         or status in (REFUSED, UNSETTLED) and isinstance(reason, str)
@@ -282,9 +284,7 @@ def _read(answer: dict[str, Any], token: str) -> SaveReply:
         reason=reason,
         reply=answer.get("reply"),
         terminal=answer.get("terminal"),
-        intents=list(answer.get("intents") or []),
         revision=revision,
-        timings=dict(answer.get("timings") or {}),
-        unplaced=list(answer.get("unplaced") or []),
         skew=answer.get("skew"),
+        **parts,
     )

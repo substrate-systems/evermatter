@@ -130,10 +130,12 @@ def settle(vault_root: Path, token: str) -> Settled:
     try:
         return _decide(root, _token(token))
     except (OpError, sqlite3.OperationalError, projector.StoreNotServed) as error:
-        if not isinstance(error, projector.StoreNotServed) and not _kept_out(error):
+        served = not isinstance(error, projector.StoreNotServed)
+        if served and not _kept_out(error):
             raise
-        if save_door.kill(root):
-            with contextlib.suppress(OpError, sqlite3.OperationalError):
+        # No core keeps a store that is not served here from this process, so it lives on.
+        if served and save_door.kill(root):
+            with contextlib.suppress(OpError, sqlite3.OperationalError, projector.StoreNotServed):
                 return _decide(root, token)
         raise OpError(
             "MUTATION_ACKNOWLEDGEMENT_PENDING",

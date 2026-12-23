@@ -167,8 +167,11 @@ def _text(
         elif (later := bodies.get((path, revision))) is not None:
             # The next save of the core on this page kept the bytes that this one had written.
             yield {"page": path, "classes": classes if later == sha256 else [stored_rows.UNPROVED], "stands": False}
-        else:
+        elif conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision > ?", (path, revision)).fetchone():
             yield {"page": path, "unchecked": "changed_since", "stands": False}
+        else:
+            # The page is gone or shows another text, and no commit says that it did that.
+            yield {"page": path, "classes": [*classes, stored_rows.UNPROVED]}
 
 
 # --- the rows ---------------------------------------------------------------------------------
@@ -269,7 +272,11 @@ class Rows:
             "JOIN collection_manifests AS m USING (collection_id, manifest_version) "
             "WHERE i.row_id = ? AND i.retracted_txn IS NULL", (row,)).fetchone()
         if newest is None:
-            return []
+            # A row that was taken back has its own entry in the history. One that only reads so is lost to its owner.
+            taken_back = self._conn.execute(
+                "SELECT 1 FROM item_rows AS i JOIN audit_effects AS e ON e.row_id = i.row_id AND e.txn_id = i.retracted_txn "
+                "WHERE i.row_id = ? AND e.effect = 'retract'", (row,)).fetchone()
+            return [] if taken_back else ["items"]
         version, path, text = newest
         manifest = collections.parse_manifest_bytes(
             self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
