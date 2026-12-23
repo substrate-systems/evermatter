@@ -96,10 +96,8 @@ def test_the_engines_routes_are_the_workers_own():
 
 
 def page(heading, body, **fields):
-    """A page's text. A field's value stands as it is written in YAML."""
-    header = {"type": "insight", "status": "active", "updated": "2026-09-01"} | {
-        name.replace("_", "-"): value for name, value in fields.items()
-    }
+    """A page's text. A field's name and value stand as they are written in YAML."""
+    header = {"type": "insight", "status": "active", "updated": "2026-09-01"} | fields
     lines = "\n".join(f"{name}: {value}" for name, value in header.items())
     return f"---\n{lines}\n---\n\n# {heading}\n\n{body}\n"
 
@@ -158,7 +156,7 @@ LAMP = {
     ),
     f"{SKILLS}/lantern-drill/SKILL.md": page(
         "Lantern drill", "Light the lantern in the dark, with oil and wick laid out.\n", type="procedure",
-        name="lantern-drill", description="Use for the lantern drill.", disable_model_invocation="true",
+        name="lantern-drill", description="Use for the lantern drill.", **{"disable-model-invocation": "true"},
     ),
     f"{SKILLS}/lantern-polish/SKILL.md": page(
         "Lantern polish", "Polish the lantern's lens with oil and chalk.\n", type="procedure", status="superseded",
