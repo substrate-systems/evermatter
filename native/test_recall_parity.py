@@ -576,14 +576,32 @@ def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_an_index_behind_the_pages_is_left_to_python(vault_root, engine, tmp_path, monkeypatch):  # noqa: F811
     """A fold can stamp the catalogue with the store's newest state over an index that an older state gave. A recall from
-    that index names pages as they were, and Python says so."""
+    that index names pages as they were, and Python says so. And a release that changes a shipped rule moves no stamp,
+    while the rows keep the kind and the class that the rule of before gave."""
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     index_file = working_set_index.sidecar_path(vault_root)
+    catalogue_file = context_catalogue.sidecar_path(vault_root)
     older = {
-        "a build of an earlier state": ("freshness_key", "earlier"),
-        "a build with an earlier project registry": ("project_registry_hash", "earlier"),
-        "a build that could not read the store's collections": ("store_unread", "1"),
+        "a build of an earlier state": (index_file, "index_meta", "freshness_key", "earlier", "index_behind"),
+        "a build with an earlier project registry":
+            (index_file, "index_meta", "project_registry_hash", "earlier", "index_behind"),
+        "a build that could not read the store's collections": (index_file, "index_meta", "store_unread", "1", "index_behind"),
+        "a fold by earlier conventions":
+            (catalogue_file, "catalogue_meta", "conventions_hash", "earlier", "registry_behind"),
+        "a fold by the statuses of an earlier release":
+            (catalogue_file, "catalogue_meta", "status_dependency", '["public", "earlier"]', "registry_behind"),
+        "a fold by an earlier status registry of the vault":
+            (catalogue_file, "catalogue_meta", "status_dependency",
+             '["instances:v1", "[[\\"public\\",null,\\"earlier\\"]]"]', "registry_behind"),
+    }
+    # A status that only the vault's own registry knows, so that the fold records the state of that registry.
+    moored = {
+        "Knowledge Base/_Schema/statuses.yaml":
+            "schema_version: 1\nentries:\n  moored:\n    label: Moored\n    description: Held at the quay\n"
+            "    attributes: {class: live}\n",
+        f"{NOTES}/barge-lines.md":
+            "---\ntype: insight\nstatus: moored\nupdated: 2026-09-08\n---\n\n# Barge lines\n\n## Summary\n\nTwo lines hold it.\n",
     }
 
     async def told() -> tuple[str, str | None]:
@@ -596,16 +614,19 @@ def test_an_index_behind_the_pages_is_left_to_python(vault_root, engine, tmp_pat
 
     async def scenario() -> None:
         async with serving():
-            saved = await asyncio.to_thread(seed, vault_root, LOOSE)
+            saved = await asyncio.to_thread(seed, vault_root, LOOSE | moored)
             await settled(vault_root, saved, files=False)
             # The service would bring the index up again between two recalls.
             monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
-            for shape, (key, value) in older.items():
+            for shape, (file, table, key, value, reason) in older.items():
                 await asyncio.to_thread(indexed, vault_root)
                 assert await told() == ("served", None), shape
-                with closing(sqlite3.connect(index_file)) as index, index:
-                    index.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES (?, ?)", (key, value))
-                assert await told() == ("not_served", "index_behind"), shape
+                with closing(sqlite3.connect(file)) as sidecar, sidecar:
+                    if key == "status_dependency":
+                        read = sidecar.execute("SELECT value FROM catalogue_meta WHERE key = ?", (key,)).fetchone()
+                        assert "instances:v1" in read[0], read
+                    sidecar.execute(f"INSERT OR REPLACE INTO {table} (key, value) VALUES (?, ?)", (key, value))
+                assert await told() == ("not_served", reason), shape
 
     try:
         asyncio.run(scenario())

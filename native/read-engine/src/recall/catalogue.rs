@@ -118,6 +118,37 @@ pub struct Carrier {
     pub class: Option<String>,
 }
 
+/// The rules that a fold reads the kind and the class of a page by. They can change without a write of a page, as with a
+/// release, and then the rows of an older fold stand under the stamp of today.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rules {
+    /// The hash of the activation conventions.
+    conventions: String,
+    /// The digest of the status registry that is shipped, for a fold that met no other label.
+    statuses: String,
+    /// The status registry of the vault: its instance, the revision of its binding and its digest. Nothing when it
+    /// cannot be read now.
+    vault_statuses: Option<(String, Option<String>, String)>,
+}
+
+impl Rules {
+    /// Whether these are the rules of the fold that recorded `conventions` and `statuses` (`_Fold._owes_full`).
+    fn hold(&self, conventions: Option<&str>, statuses: Option<&str>) -> bool {
+        // `json.dumps(list(Basis.dependency))`, whose second text is a list of its own when the vault's registry was read.
+        let Some((form, of)) = statuses.and_then(|text| serde_json::from_str::<(String, String)>(text).ok()) else {
+            return false;
+        };
+        let same = match form.as_str() {
+            "public" => of == self.statuses,
+            "instances:v1" => serde_json::from_str::<Vec<(String, Option<String>, String)>>(&of)
+                .is_ok_and(|read| read.iter().all(|one| Some(one) == self.vault_statuses.as_ref())),
+            _ => false,
+        };
+        same && conventions == Some(self.conventions.as_str())
+    }
+}
+
 /// The state that the index and the catalogue have once they followed every commit.
 pub struct Current<'a> {
     pub freshness_key: &'a str,
@@ -125,12 +156,15 @@ pub struct Current<'a> {
     pub projects: &'a str,
     /// `json.dumps(list(index.token()))` of the activation index that the anchors mirror.
     pub activation_token: &'a str,
+    pub rules: &'a Rules,
 }
 
 /// What the index and the catalogue have not followed yet. Their rows are whole, and older than the store. It belongs to
 /// a request and not to the `World`, which many requests share.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lag {
+    /// The last whole fold read the pages by other rules, so any row can have the kind or the class of before.
+    pub rules: bool,
     /// The activation index is behind. A fold can stamp the catalogue with a newer state than its index has.
     pub index: bool,
     /// The pages of the store, or the index, have moved since the last fold.
@@ -145,6 +179,7 @@ impl Lag {
     pub fn reason(self) -> Option<Reason> {
         match self {
             Lag { entries: true, .. } => Some(Reason::EntriesBehind),
+            Lag { rules: true, .. } => Some(Reason::RegistryBehind),
             Lag { index: true, .. } => Some(Reason::IndexBehind),
             Lag { pages: true, .. } => Some(Reason::CatalogueBehind),
             _ => None,
@@ -252,7 +287,9 @@ pub fn lag(
     if !is("built", &placement.built)? || !is("entry_tags_filled", "1")? {
         return Err(Reason::IndexMissing);
     }
+    let read = |key: &str| meta(conn, key).map_err(lost);
     Ok(Lag {
+        rules: !current.rules.hold(read("conventions_hash")?.as_deref(), read("status_dependency")?.as_deref()),
         index: anchors::behind(activation, current.freshness_key, current.projects)?,
         pages: !is("freshness_key", current.freshness_key)? || !is("activation_token", current.activation_token)?,
         entries: conn.query_row("SELECT EXISTS (SELECT 1 FROM pending)", [], |row| row.get(0)).map_err(lost)?,
@@ -582,7 +619,8 @@ mod tests {
              CREATE TABLE pending (path TEXT);
              INSERT INTO meta VALUES ('schema_version', 7);
              INSERT INTO catalogue_meta VALUES
-                 ('entry_tags_filled', '1'), ('freshness_key', 'pages 2'), ('activation_token', 'index 2');",
+                 ('entry_tags_filled', '1'), ('freshness_key', 'pages 2'), ('activation_token', 'index 2'),
+                 ('conventions_hash', 'conventions 2'), ('status_dependency', '[\"public\", \"pack 2\"]');",
         )
         .unwrap();
         let index = Connection::open_in_memory().unwrap();
@@ -592,16 +630,22 @@ mod tests {
                  INSERT INTO index_meta VALUES ('freshness_key', 'pages 2'), ('project_registry_hash', 'projects 2');",
             )
             .unwrap();
+        let rules = Rules {
+            conventions: "conventions 2".into(),
+            statuses: "pack 2".into(),
+            vault_statuses: Some(("public".into(), None, "vault 2".into())),
+        };
         let of = |freshness_key: &str, activation_token: &str, projects: &str| {
-            lag(&conn, &index, &placement, &Current { freshness_key, activation_token, projects })
+            lag(&conn, &index, &placement, &Current { freshness_key, activation_token, projects, rules: &rules })
         };
         let now = || of("pages 2", "index 2", "projects 2").map(|lag| (lag.index, lag.pages, lag.entries));
         assert_eq!(now(), Err(Reason::IndexMissing), "no fold has finished");
         conn.execute("INSERT INTO catalogue_meta VALUES ('built', 'whole')", []).unwrap();
         assert_eq!(now(), Ok((false, false, false)));
-        assert_eq!(of("pages 2", "index 3", "projects 2").unwrap(), Lag { index: false, pages: true, entries: false });
-        assert_eq!(of("pages 2", "index 2", "projects 3").unwrap(), Lag { index: true, pages: false, entries: false });
-        assert_eq!(of("pages 3", "index 2", "projects 2").unwrap(), Lag { index: true, pages: true, entries: false });
+        let behind = |index, pages, entries| Lag { rules: false, index, pages, entries };
+        assert_eq!(of("pages 2", "index 3", "projects 2").unwrap(), behind(false, true, false));
+        assert_eq!(of("pages 2", "index 2", "projects 3").unwrap(), behind(true, false, false));
+        assert_eq!(of("pages 3", "index 2", "projects 2").unwrap(), behind(true, true, false));
         let stamped = |key: &str, value: &str| {
             index.execute("INSERT OR REPLACE INTO index_meta VALUES (?, ?)", [key, value]).unwrap();
         };
@@ -611,6 +655,28 @@ mod tests {
         stamped("store_unread", "1");
         assert_eq!(now(), Ok((true, false, false)), "a build that could not read the collections of the store");
         index.execute("DELETE FROM index_meta WHERE key = 'store_unread'", []).unwrap();
+        let folded_by = |key: &str, value: &str| {
+            conn.execute("UPDATE catalogue_meta SET value = ? WHERE key = ?", [value, key]).unwrap();
+            of("pages 2", "index 2", "projects 2").unwrap().reason()
+        };
+        for (key, held, others) in [
+            ("conventions_hash", "conventions 2", vec!["conventions 1"]),
+            ("status_dependency", r#"["public", "pack 2"]"#, vec![r#"["public", "pack 1"]"#, r#"["REGISTRY_UNAVAILABLE", ""]"#]),
+            (
+                "status_dependency",
+                r#"["instances:v1", "[[\"public\",null,\"vault 2\"]]"]"#,
+                vec![
+                    r#"["instances:v1", "[[\"public\",null,\"vault 1\"]]"]"#,
+                    r#"["instances:v1", "[[\"public\",\"another binding\",\"vault 2\"]]"]"#,
+                    r#"["instances:v1", "[[\"public\",null,\"vault 2\"],[\"one more\",null,\"vault 2\"]]"]"#,
+                ],
+            ),
+        ] {
+            for other in others {
+                assert_eq!(folded_by(key, other), Some(Reason::RegistryBehind), "{other}");
+            }
+            assert_eq!(folded_by(key, held), None, "{held}");
+        }
         conn.execute("INSERT INTO pending VALUES ('a page')", []).unwrap();
         assert_eq!(now(), Ok((false, false, true)));
         assert_eq!(of("pages 3", "index 3", "projects 3").unwrap().reason(), Some(Reason::EntriesBehind));

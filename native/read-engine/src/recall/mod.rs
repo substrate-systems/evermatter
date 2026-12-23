@@ -140,6 +140,8 @@ struct Stamp {
     access: String,
     /// The hash of the project registry, which the index records beside its stamp.
     projects: String,
+    /// The rules of the catalogue's rows, which it records beside its stamp.
+    rules: catalogue::Rules,
 }
 
 impl Stamp {
@@ -363,6 +365,7 @@ pub fn serve(
         freshness_key: &stamp,
         activation_token: &anchors.written_token(),
         projects: &frame.stamp.projects,
+        rules: &frame.stamp.rules,
     };
     // Python serves a lagging catalogue from the map it held before, and says so. Nothing here does that yet.
     if let Some(reason) = catalogue::lag(catalogue, activation, &frame.placement, &current)?.reason() {

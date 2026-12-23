@@ -62,7 +62,7 @@ pub enum Reason {
     DerivationBehind,
     /// The derived rows are of another parser, schema or admission rule than the worker's.
     RowsOutdated,
-    /// A vocabulary changed, and the rows that name its entries are not derived again yet.
+    /// A vocabulary or a convention changed, and the rows that were read by it are not derived again yet.
     RegistryBehind,
     /// The names that a link resolves by do not cover every page.
     LinksBehind,
