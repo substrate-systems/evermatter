@@ -148,6 +148,7 @@ class Door:
 
     def status(self) -> dict[str, Any]:
         counted = {} if self.shadow is None else self.shadow.summary()
+        handed_back = [] if self.shadow is None else self.shadow.handed_back()
         with self._lock:
             return {
                 "release": __version__,
@@ -155,6 +156,7 @@ class Door:
                 "routes": None if self.routes is None else self.routes.as_json(),
                 "shadowed": None if self.shadowed is None else self.shadowed.as_json(),
                 "shadow": counted,
+                "handed_back": handed_back,
                 "on_unproven": self.on_unproven,
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
                 "served": self._served,

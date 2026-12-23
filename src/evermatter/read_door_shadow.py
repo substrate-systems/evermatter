@@ -420,6 +420,7 @@ class Shadow:
         os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
         self._lock = threading.Lock()
         self._summary: dict[str, Any] | None = None
+        self._handed_back: list[dict[str, Any]] | None = None
         self._connection = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
         self._connection.execute("PRAGMA journal_mode=WAL")
         # A power cut may cost the last rows; a read's comparison never waits for the disk.
@@ -453,7 +454,7 @@ class Shadow:
                 " DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
                 [*((__version__, tally.command, tally.canary, tally.reason, "", "", now, tally.count) for tally in tallies),
                  *self._too_old()])
-            self._summary = None
+            self._summary = self._handed_back = None
 
     def _too_old(self) -> list[tuple[Any, ...]]:
         """Delete the rows past the two limits, and give what is still counted of them."""
@@ -491,6 +492,28 @@ class Shadow:
         with self._lock:
             found = self._of("the owner", "command = ? AND NOT canary AND release = ?", command, __version__)
         return found["blocks_a_switch"]
+
+    def handed_back(self) -> list[dict[str, Any]]:
+        """The owner's reads that the running release handed back, by command and reason, the most costly first.
+
+        The cost of a line is its count times the worker's mean time for its ``timed`` reads. Only a kept row has a
+        time, so a line without one says None, and stands last because nobody knows its cost."""
+        with self._lock:
+            if self._handed_back is None:
+                self._handed_back = sorted((
+                    {"command": command, "reason": reason, "count": count, "timed": timed,
+                     "mean_worker_ms": None if mean is None else round(mean, 1)}
+                    for command, reason, count, timed, mean in self._connection.execute(
+                        "SELECT command, reason, SUM(count), SUM(timed), SUM(ms) / SUM(timed) FROM ("
+                        "SELECT command, reason, 1 AS count, worker_ms IS NOT NULL AS timed, worker_ms AS ms FROM reads"
+                        " WHERE reason IS NOT NULL AND NOT canary AND release = :release"
+                        " UNION ALL SELECT command, reason, count, 0, NULL FROM tallies"
+                        " WHERE reason != '' AND class = '' AND NOT canary AND release = :release"
+                        ") GROUP BY command, reason", {"release": __version__})
+                    if reason not in OUTSIDE
+                ), key=lambda line: (
+                    line["timed"] == 0, -line["count"] * (line["mean_worker_ms"] or 1), line["command"], line["reason"]))
+            return self._handed_back
 
     def _of(self, reader: str, chosen: str, *values: str) -> dict[str, Any]:
         def rows(what: str, more: str = "", table: str = "reads") -> list[tuple[Any, ...]]:

@@ -238,6 +238,31 @@ def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(s
     assert (pages["canary"]["reads"], pages["canary"]["same"]["count"]) == (1, 1)
 
 
+def test_the_reads_handed_back_stand_by_reason_and_command_with_the_most_costly_first(shadow, monkeypatch) -> None:
+    """Catches a list by count alone, where ten cheap refusals hide the one that costs the worker most of its time."""
+    def refused(command, reason, count, ms, **more):
+        return [Read(command, reason=reason, input=str(n), worker_ms=ms, **more) for n in range(count)]
+
+    monkeypatch.setattr(read_door_shadow, "__version__", "1.0.0")
+    shadow.keep(refused("read_memory", "titles", 9, 900), [])
+    monkeypatch.setattr(read_door_shadow, "__version__", "1.1.0")
+    shadow.keep([
+        *refused("read_memory", "args_unported", 10, 20), *refused("ask_memory", "args_unported", 3, 400),
+        *refused("ask_memory", "titles", 2, 50, canary=True),
+        Read("read_memory", compared=Compared("same"), input="a", worker_ms=5000),
+    ], [Tally("ask_memory", "args_unported", 2), Tally("read_memory", "resting", 40), Tally("read_memory", "not_owner", 90)])
+
+    assert shadow.handed_back() == [
+        # The two counted reads without a time cost what the timed ones cost on average.
+        {"command": "ask_memory", "reason": "args_unported", "count": 5, "timed": 3, "mean_worker_ms": 400.0},
+        {"command": "read_memory", "reason": "args_unported", "count": 10, "timed": 10, "mean_worker_ms": 20.0},
+        # Nobody timed these, so nobody knows what they cost.
+        {"command": "read_memory", "reason": "resting", "count": 40, "timed": 0, "mean_worker_ms": None},
+    ]
+    shadow.keep([], [Tally("read_memory", "resting")])
+    assert shadow.handed_back()[-1]["count"] == 41
+
+
 def reads(verdict: str, count: int, *classes: str, requests: int | None = None) -> list[Read]:
     """``count`` reads of that many different requests, or of only ``requests``."""
     return [Read("read_memory", compared=Compared(verdict, classes), input=str(n % (requests or count))) for n in range(count)]

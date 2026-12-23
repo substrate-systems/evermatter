@@ -141,6 +141,8 @@ Alternative rejected: a door that forwards the request to the worker. Every live
 
 The one sentence for each command also says how many answers were not compared, and why.
 
+`handed_back`, beside these counts in the door's status, lists the reads that the running release handed back, by reason and command. The line with the most worker time stands first: its count times the worker's mean time for those of its reads that have one. A line without a time stands last and says so.
+
 **What forbids a switch.** `blocks_a_switch` names every reason that still holds:
 - a `governance` difference: the core sent what the caller may not see;
 - a `truth` difference: another body, row, total, aggregate, order, version or statement of doubt, or an entry that only one reply has;
