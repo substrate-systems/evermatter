@@ -25,6 +25,7 @@ COLUMNS = {
     (STORE, "store_pages"): ("path", "body", "sha256", "revision"),
     (STORE, "store_audit"): ("seq", "path", "sha256", "revision", "from_path", "operation"),
     (STORE, "store_meta"): ("key", "value"),
+    (STORE, "held_candidates"): ("held_id", "view_path"),
 }
 OLD, NEW = b"# Tide log\n- it was high\n", b"# Tide log\n- it was low\n"
 TOKEN = Address(STORE, "store_meta", ("revision_token",))
@@ -248,6 +249,14 @@ def test_a_repeat_is_proved_only_by_a_page_that_the_store_holds() -> None:
     # A repeated save changes nothing, and a core that lost the first one would answer the same way.
     assert "unproved" not in _judged({}, {"path": PAGE, "idempotent": True})
     assert "the reply says saved" in _judged({}, {"path": "Insights/Gone page.md", "idempotent": True})["unproved"]
+
+
+def test_a_discarded_row_is_proved_only_by_the_refusal_that_is_gone() -> None:
+    # The history says nothing of it, because it was never part of the collection.
+    row, page = Address(STORE, "held_candidates", ("a",)), "Records/Tide log/Held/a.md"
+    kept, gone = (_judged(changed, {"paths": [page]}, {row: ("a", page)}) for changed in ({}, {row: None}))
+    assert "the reply says saved" in kept["unproved"]
+    assert "unproved" not in gone
 
 
 def test_a_changed_page_without_its_audit_row_is_unproved() -> None:

@@ -275,10 +275,7 @@ CASES = [
     # Its values are the ones that it had, so the time that the call states dates nothing.
     add("back_as_it_was", item={"vessel": "Petrel", "crew": 6}, effective_at="2026-01-02"),
     add("a_wrong_row", "args_unported", item={"vessel": "Teal", "crew": "many"}),
-    change("the_wrong_row_thrown_away", "discard", held="a_wrong_row"),
-    change("thrown_away_twice", "discard", "args_unported", held="a_wrong_row"),
-    edit("a_wrong_change", "Curlew", "args_unported", changes={"crew": "many"}),
-    change("the_wrong_change_thrown_away", "discard", held="a_wrong_change"),
+    change("the_wrong_row_thrown_away", "discard", "args_unported", held="a_wrong_row"),
     plan("an_idea", "Dredge the basin"),
     plan("an_outcome", "Open the west pier", kind="outcome", priority="high", window_start="2026-01-02",
          window_end="2026-03-31", **UNDER_WAY),
@@ -495,8 +492,7 @@ def _given(after: Path, terminal: dict[str, Any] | None, held: str | None) -> di
         retired = [json.loads(install)["token"] for (install,) in conn.execute(
             "SELECT install_json FROM projection_state WHERE kind='held' AND path LIKE '%/'||?||'.md'", (held,))]
         if terminal["leaf_result"]["operation"] == "discard":
-            # The chain says nothing of it, so no row has its time.
-            return {**given, "request_id": terminal["request_id"], "receipt_id": terminal["receipt_id"], "ids": retired}
+            return given  # the chain says nothing of it, so no row has its time
         txn = conn.execute("SELECT * FROM txns ORDER BY commit_seq DESC LIMIT 1").fetchone()
         (key,) = conn.execute(
             "SELECT iif(i.natural_key IS NULL AND e.effect='insert',i.item_key,NULL) FROM audit_effects e JOIN item_rows i USING(row_id) "
@@ -532,11 +528,13 @@ def compared(kept: dict[str, Any], case: Case, held: Path) -> str:
     made = json.loads((held / f"{case.name}.made").read_text(encoding="utf-8"))
     if case.reason is not None or "refused" in made:
         return "" if made == {"refused": case.reason} else f"asked for {case.reason}: {json.dumps(made)[:300]}"
-    advice, saved = made["intents"]
-    assert advice == {"advice_skipped": ["related_pages", "due_state", "recurrence", "capture_sweep"]}
+    *advice, saved = made["intents"]
+    # Python gives no advice about a row that is taken back.
+    is_advised = kept["terminal"]["leaf_result"]["operation"] != "retract"
+    assert advice == [{"advice_skipped": ["related_pages", "due_state", "recurrence", "capture_sweep"]}] * is_advised
     assert saved["row_saved"].endswith("/_collection.md")
     python, ours = kept["terminal"], made["terminal"]
-    assert ours.pop("_worker_advice_unavailable") == "advice_skipped"
+    assert ours.pop("_worker_advice_unavailable", None) == ("advice_skipped" if is_advised else None)
     # The advice that the engine names as left out.
     leaf = python["leaf_result"]
     if "warnings" in leaf:

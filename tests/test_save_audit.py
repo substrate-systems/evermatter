@@ -31,7 +31,6 @@ from evermatter import (
     save_protocol,
     save_settle,
 )
-from evermatter import structured_collections as collections
 from evermatter.collection_store import connection, schema, typed_storage
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
@@ -215,9 +214,9 @@ def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa
     assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1, item_dates=1)}
 
 
-def test_a_row_taken_back_and_a_refused_row_thrown_away_are_judged(stored, writer):  # noqa: F811
-    """Catches an audit that calls each of them unproved, because neither has a version after the save, and a core that
-    leaves the row in the agenda or the refused row in the store."""
+def test_a_row_taken_back_is_judged(stored, writer):  # noqa: F811
+    """Catches an audit that calls it unproved, because it has no version after the save, and a core that leaves it in the
+    agenda."""
     def judged() -> dict:
         return audited(stored)["commands"]["change_records"]["rows"]
 
@@ -232,19 +231,10 @@ def test_a_row_taken_back_and_a_refused_row_thrown_away_are_judged(stored, write
     container, version = writer.current_guards(MOORINGS_ID, KEY)
     leave(stored, writer, "change_records", writer.retract_record(
         MOORINGS_ID, item_key=KEY, expected_container_hash=container, expected_item_version=version, why="it was no boat"))
-    for title in ("The dredger", "The tug"):
-        with pytest.raises(collections.CollectionError):
-            writer.append_record(MOORINGS_ID, item={"title": title, "count": "many"}, why="an invented row")
-    # The migrated vault may hold corrections of its own.
-    (refused,), (kept,) = rows(stored, "SELECT held_id FROM held_candidates WHERE collection_id=? AND kind='write-refusal' "
-                               "ORDER BY held_id", MOORINGS_ID)
-    thrown = writer.discard_held(MOORINGS_ID, held=refused, why="it was no boat")
-    leave(stored, writer, "change_records", thrown)
-    assert judged() == figures(2)
-    leave(stored, writer, "change_records", {**thrown, "held_id": kept})
+    assert judged() == figures(1)
     row = f"(SELECT row_id FROM item_rows WHERE item_key = ? AND collection_id = '{MOORINGS_ID}')"  # noqa: S608
     spoil(writer, (f"UPDATE item_dates SET row_id = {row} WHERE row_id = {row}", (KEY, OTHER)))  # noqa: S608
-    assert judged() == {**figures(3, item_dates=1, unproved=1), "different": 2}
+    assert judged() == figures(1, item_dates=1)
 
 
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811

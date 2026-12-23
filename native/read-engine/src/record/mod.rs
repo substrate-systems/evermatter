@@ -316,9 +316,11 @@ impl Asker {
     }
 }
 
-/// The plan of a save in the collection at `path`, whose rows and whose result `stage` makes.
-fn planned(request: &Request, operation: &str, path: &str, stage: Stage) -> Plan {
+/// The plan of a save in the collection at `path`, whose rows and whose result `stage` makes. `is_advised` says that
+/// Python would give advice beside it.
+fn planned(request: &Request, operation: &str, path: &str, is_advised: bool, stage: Stage) -> Plan {
     let given = request.given.clone();
+    let skipped = || J::obj([("advice_skipped", J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect()))]);
     Plan {
         operation: operation.to_owned(),
         writes: Vec::new(),
@@ -330,16 +332,13 @@ fn planned(request: &Request, operation: &str, path: &str, stage: Stage) -> Plan
         records: Some(stage),
         derived: None,
         collection_free: false,
-        intents: vec![
-            J::obj([("advice_skipped", J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect()))]),
-            J::obj([("row_saved", J::str(path))]),
-        ],
+        intents: is_advised.then(skipped).into_iter().chain([J::obj([("row_saved", J::str(path))])]).collect(),
         finish: Box::new(move |committed| {
             let leaf = &committed.records;
             let list = |name| leaf.get(name).cloned().unwrap_or_else(|| J::Arr(Vec::new()));
             let warnings = if let J::Arr(warnings) = list("warnings") { warnings.len() } else { 0 };
-            let marks = [terminal::ADVICE_SKIPPED];
-            terminal::committed(&given, ("paths", list("affected_paths")), warnings, leaf.clone(), &marks)
+            let marks: &[_] = if is_advised { &[terminal::ADVICE_SKIPPED] } else { &[] };
+            terminal::committed(&given, ("paths", list("affected_paths")), warnings, leaf.clone(), marks)
         }),
     }
 }
@@ -347,7 +346,7 @@ fn planned(request: &Request, operation: &str, path: &str, stage: Stage) -> Plan
 impl Save {
     fn plan(self, request: &Request) -> Plan {
         let (asker, operation, path) = (Asker::of(request), self.operation, self.target.found.path.clone());
-        planned(request, operation, &path, Box::new(move |tx, turn| self.commit(tx, turn, &asker)))
+        planned(request, operation, &path, true, Box::new(move |tx, turn| self.commit(tx, turn, &asker)))
     }
 
     /// Store the version and its link in the chain, and give the result that the caller of the leaf gets

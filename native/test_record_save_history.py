@@ -128,7 +128,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
 
     def missed() -> set[str]:
         """What the engine has not saved yet. Chance alone leaves a rare one out of a short history."""
-        return {"add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "throw away", "correct"} - {
+        return {"add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "correct"} - {
             what for by, what in made if by == "engine"}
 
     def asked(command: str, args: dict[str, Any]) -> save_protocol.SaveReply:

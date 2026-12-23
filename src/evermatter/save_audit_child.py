@@ -233,10 +233,6 @@ class Rows:
     def save(self, save: Save) -> list[str]:
         """How the stored history, version and row differ from the receipt and the reply of ``save``."""
         leaf = save.reply.get("leaf_result") or {}
-        if (held := leaf.get("held_id")) is not None:
-            # A refused row that was thrown away was never part of the collection, so the history says nothing of it.
-            kept = self._conn.execute("SELECT 1 FROM held_candidates WHERE held_id = ?", (held,)).fetchone()
-            return [] if kept is None else [stored_rows.UNPROVED]
         stored = self._conn.execute(
             "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
             "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()

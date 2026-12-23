@@ -160,21 +160,19 @@ def _leave_advice_out(root: Path, ref: str | None, created: Sequence[str] = ()) 
         collector.defer(advice)
 
 
-def _follow_row(root: Path, leaf: dict[str, Any], collection: str) -> None:
-    """Follow a saved row of ``collection``, its manifest's path. Python logs a record under that path, and no plan and
-    no refused row that was discarded."""
+def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised: bool) -> None:
+    """Follow a saved row of ``collection``, its manifest's path. Python logs a record under that path, and no plan."""
     from . import query_log, structured_collections
     from .collection_store import runtime
 
     if plan := leaf.get("plan_id"):
         ref = structured_collections.plan_ref(leaf["collection_id"], plan)
-    elif (key := leaf.get("item_key")) is None:
-        ref = None
     else:
-        ref = structured_collections.record_ref(leaf["collection_id"], key)
+        ref = structured_collections.record_ref(leaf["collection_id"], leaf["item_key"])
         query_log.log_write_call(tool="record_memory", written_path=collection, cited_sources=[])
     runtime.wake_store_thread(root)  # its due-state step is due now, and no page of the commit asks for the thread
-    _leave_advice_out(root, ref)
+    if is_advised:
+        _leave_advice_out(root, ref)
 
 
 def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
@@ -198,7 +196,7 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
     if (recorded := said.get("episode_recorded")) is not None:
         terminal = episode_memory.follow_recorded(root, terminal, recorded)
     elif (collection := said.get("row_saved")) is not None:
-        _follow_row(root, terminal["leaf_result"], collection)
+        _follow_row(root, terminal["leaf_result"], collection, is_advised="advice_skipped" in said)
     elif (trace := writer_lease.active_mutation_trace()) is not None:
         # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
         logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)

@@ -1,16 +1,14 @@
-//! The operations of `manage_memory` on the records of a collection that this engine makes (`writer.retract_record`,
-//! `writer.discard_held`).
+//! The operation of `manage_memory` on the records of a collection that this engine makes (`writer.retract_record`).
 //!
 //! A row that is taken back leaves the present state and the indexes, and keeps its key and its versions. A write of the
-//! same key brings it back (`append.rs`). A refused row that is discarded was never part of the collection, so the chain
-//! says nothing of it.
+//! same key brings it back (`append.rs`). A refused row is Python's to discard: its answer names the page only once the
+//! page is gone, and this engine leaves its removal to Python.
 
 use rusqlite::Connection;
 use serde::de::DeserializeOwned;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::held::Held;
 use super::row::Present;
 use super::{
     chain, edit, is_reason, object, planned, spans, timeline, totals, transition, verify, views, Asker, Named, Profile,
@@ -47,22 +45,11 @@ struct Retract {
     other: Map<String, Value>,
 }
 
-/// `records.discard`.
-#[derive(Deserialize)]
-struct Discard {
-    collection: String,
-    why: String,
-    held: String,
-    #[serde(flatten)]
-    other: Map<String, Value>,
-}
-
 pub fn decide(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let call: Call = read(&request.args)?;
     require(call.other.values().all(Value::is_null), ArgsUnported)?;
     match call.operation.as_str() {
         "records.retract" => retract(request, store, read(&call.arguments)?),
-        "records.discard" => discard(request, store, read(&call.arguments)?),
         _ => Err(back(ArgsUnported)),
     }
 }
@@ -108,7 +95,8 @@ fn retract(request: &Request, store: &Connection, call: Retract) -> Result<Plan,
         target: named.target,
         row,
     };
-    Ok(planned(request, "retract", &path, Box::new(move |tx, turn| retraction.commit(tx, turn, &asker))))
+    // Python gives no advice about a row that is gone.
+    Ok(planned(request, "retract", &path, false, Box::new(move |tx, turn| retraction.commit(tx, turn, &asker))))
 }
 
 fn version(target: &Target, row: &Present) -> String {
@@ -149,27 +137,4 @@ impl Retraction {
         result.push(("warnings", J::Arr(vec![J::str("projection_pending")])));
         Ok(object(result))
     }
-}
-
-fn discard(request: &Request, store: &Connection, call: Discard) -> Result<Plan, Refusal> {
-    require(call.other.values().all(Value::is_null) && is_reason(&call.why), ArgsUnported)?;
-    let named = Named::read(request, store, &call.collection, Profile::Records)?;
-    let held = Held::read(store, &named.rules.vault, &named.target, &call.held)?;
-    let token = request.given.ids().take()?.to_owned();
-    let collection = named.target.found;
-    let id = collection.id;
-    let stage = move |tx: &Connection, _: &Turn| {
-        held.release(tx, &token)?;
-        Ok(object(vec![
-            ("_record_receipt", J::str("exomem.records-mutation")),
-            ("receipt_version", J::Int(1)),
-            ("operation", J::str("discard")),
-            ("collection_id", J::Str(id)),
-            ("held_id", J::str(&held.id)),
-            ("affected_paths", J::Arr(vec![J::str(&held.page)])),
-            ("outcome", J::str("discarded")),
-            ("audit_correlation", J::Null),
-        ]))
-    };
-    Ok(planned(request, "discard", &collection.path, Box::new(stage)))
 }
