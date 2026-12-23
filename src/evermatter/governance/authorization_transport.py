@@ -1032,13 +1032,15 @@ class AuthorizationSessionMiddleware(Middleware):
                                if self.surface_descriptor is not None else nullcontext())
                     with surface:
                         return tool.convert_result(agent_refusal_result(
-                            error_dict(error), error, context.message.name, arguments, arguments, write=True,
+                            error_dict(error), error, context.message.name, arguments, arguments,
+                            write=not delivery.lists_receipts,
                         ))
                 except (AuthorizationContextUnavailable, connector_boundary.BoundaryUnavailable, write_intake._ReceiptUnavailable):
                     # The result stays withheld, so the reply names no receipt reference: the release
                     # check that failed is what guards it.
                     tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
-                    writes = not (tool.annotations is not None and tool.annotations.read_only_hint)
+                    writes = not (delivery.lists_receipts
+                                  or tool.annotations is not None and tool.annotations.read_only_hint)
                     surface = (capabilities.active_surface(self.surface_descriptor)
                                if self.surface_descriptor is not None else nullcontext())
                     with surface:

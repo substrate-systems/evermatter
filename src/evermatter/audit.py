@@ -16,6 +16,8 @@ Checks (all read-only; no writes ever):
   default attention set
 - `source_identity_conflict`: captured PDF Source whose `identity_check` found only DOIs other than the
   one its `url` names, and that no correction has replaced; the fix is the metadata-only correction call
+- `source_correction_unanswered`: a correction receipt that cannot be read, or whose replacement page is gone,
+  so that neither the corrected Source nor a replacement answers; the finding names the receipt
 - `uncompiled_episode` (optional): conversation recap whose live revision has a
   Decided line that no recap cited by a live page holds (citation only; items
   unassessed)
@@ -156,6 +158,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     source_closure,
+    source_corrections,
     source_coverage,
     source_taxonomy,
     temporal,
@@ -202,6 +205,8 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: A corrected Source for which nothing speaks. In the default audit: a vault whose receipts all lead on never sees it.
+SOURCE_CORRECTION_UNANSWERED = "source_correction_unanswered"
 #: An outside edit whose folder or term a governed write would have spelled another way.
 OUTSIDE_NAME_ADVICE = "outside_name_advice"
 
@@ -255,6 +260,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
+    SOURCE_CORRECTION_UNANSWERED,
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
     OUTSIDE_NAME_ADVICE,
@@ -762,7 +768,7 @@ def audit(
             )
     @lru_cache(maxsize=1)
     def backlog_resolver() -> vault_module.WikilinkResolver:
-        # One snapshot, built on first use, for both backlog checks.
+        # One snapshot, built on first use, for every check that reads a frontmatter link.
         return find_module.writer_resolver_snapshot(vault_root)
 
     # A custody-only parse admitted no derivative or predecessor: the pages a
@@ -789,7 +795,8 @@ def audit(
             findings.extend(_check_index_drift(vault_root))
     with stage('tag_inconsistency') as run:
         if run:
-            findings.extend(_check_tag_inconsistency(pages))
+            replaced = source_corrections.silence(vault_root)  # The finding lists every page that uses the tag.
+            findings.extend(_check_tag_inconsistency([page for page in pages if not replaced.covers_page(page)]))
     with stage('frontmatter_compliance') as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
@@ -871,7 +878,9 @@ def audit(
             )
     with stage('supersession_integrity') as run:
         if run:
-            findings.extend(_check_supersession_integrity(vault_root, pages))
+            findings.extend(
+                _check_supersession_integrity(vault_root, pages, resolver=backlog_resolver)
+            )
     with stage('corpus_contradictions') as run:
         if run:
             findings.extend(
@@ -928,7 +937,9 @@ def audit(
     with stage('derivation_double_counting') as run:
         if run:
             findings.extend(
-                _check_derivation_double_counting(vault_root, pages, status_basis=status_basis)
+                _check_derivation_double_counting(
+                    vault_root, pages, status_basis=status_basis, resolver=backlog_resolver
+                )
             )
     with stage('governance_receipts') as run:
         if run:
@@ -1007,6 +1018,9 @@ def audit(
     with stage('source_identity_conflict') as run:
         if run:
             findings.extend(_check_source_identity_conflicts(vault_root, pages))
+    with stage(SOURCE_CORRECTION_UNANSWERED) as run:
+        if run:
+            findings.extend(_check_unanswered_corrections(vault_root))
     semantic_categories = selected & _SEMANTIC_AUDIT_CATEGORIES
     with stage(semantic_categories) as run:
         if run:
@@ -1030,6 +1044,7 @@ def audit(
                 "truncation": {"findings_complete": False, "observation_complete": False},
             }
 
+    findings = _without_replaced_sources(findings, source_corrections.silence(vault_root))
     summary: dict[str, int] = {}
     for f in findings:
         summary[f.category] = summary.get(f.category, 0) + 1
@@ -1047,6 +1062,50 @@ def audit(
         role_state=role_state,
         backfill_cursors=backfill_cursors,
     )
+
+
+def _without_replaced_sources(
+    findings: list[AuditFinding], replaced: source_corrections.Silence,
+) -> list[AuditFinding]:
+    """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced.
+
+    A group keeps its other members, and goes when fewer than two are left. A list in `meta` keeps its other entries
+    too. A finding whose words or whose one named page would still be the replaced page goes.
+    """
+    if not replaced:
+        return findings
+    kept: list[AuditFinding] = []
+    for finding in findings:
+        members = None if finding.paths is None else [path for path in finding.paths if not replaced.covers(path)]
+        if replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2):
+            continue
+        left_out: set[str] = set()
+        meta = _meta_without(finding.meta, replaced, left_out)
+        if meta is _REPLACED_PAGE or any(path in finding.detail for path in left_out):
+            continue
+        unchanged = members == finding.paths and not left_out
+        kept.append(finding if unchanged else replace(finding, paths=members, meta=meta))
+    return kept
+
+
+#: What `_meta_without` gives for a value that a replaced page is, or that rests on one.
+_REPLACED_PAGE = object()
+
+
+def _meta_without(value: Any, replaced: source_corrections.Silence, left_out: set[str]) -> Any:
+    """`value` with each list entry that names a replaced page left out, and those pages added to `left_out`."""
+    if isinstance(value, str):
+        if not value.endswith(".md") or not replaced.covers(value):
+            return value
+        left_out.add(value)
+        return _REPLACED_PAGE
+    if isinstance(value, Mapping):
+        fields = {name: _meta_without(item, replaced, left_out) for name, item in value.items()}
+        return _REPLACED_PAGE if any(item is _REPLACED_PAGE for item in fields.values()) else fields
+    if isinstance(value, (list, tuple)):
+        entries = [entry for item in value if (entry := _meta_without(item, replaced, left_out)) is not _REPLACED_PAGE]
+        return type(value)(entries) if entries or not value else _REPLACED_PAGE
+    return value
 
 
 @call_spans.timed("audit.collection_view_corrections")
@@ -1119,6 +1178,26 @@ def _check_original_fixity(vault_root: Path) -> tuple[list[AuditFinding], str | 
     from . import original_fixity
 
     return original_fixity.attention_findings(vault_root)
+
+
+@call_spans.timed("audit.source_correction_unanswered")
+def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
+    """A corrected Source for which nothing speaks: the receipt is damaged, or the page that replaced it is gone.
+
+    The finding names the receipt and the Source's ref, never its path, which can hold the very words that the
+    correction took out of every reply.
+    """
+    return [
+        AuditFinding(
+            category=SOURCE_CORRECTION_UNANSWERED,
+            severity="warn",
+            path=path,
+            detail=f"{problem}, so neither the corrected Source nor its replacement answers",
+            proposed_fix="Restore the named file or the replacement page from the trash or a backup.",
+            meta={"source_ref": reference},
+        )
+        for path, reference, problem in source_corrections.unanswered_receipts(vault_root)
+    ]
 
 
 @call_spans.timed("audit.source_identity_conflict")
@@ -2867,6 +2946,8 @@ def _parse_all(
         and (not append_only or in_append_only_tree(rel) is not None)
         and egress.content_permits(vault_root, rel, who, snapshot=content)
         and (admitted is None or admitted(rel)),
+        # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
+        replaced=source_corrections.READS_REPLACED_PAGES,
     )
     # One unit per page. A store-mode walk holds a pooled read snapshot here, which no request waits on.
     for page in foreground_priority.yielding_in_bulk(corpus):
@@ -3806,6 +3887,7 @@ def _check_unprocessed_sources(
             # Built on first use: a vault whose Sources name no derivative never pays for it.
             return find_module.writer_resolver_snapshot(vault_root)
 
+    replaced = source_corrections.silence(vault_root)
     rows: list[tuple[int, AuditFinding]] = []  # (age_days for sort, finding)
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
@@ -3825,6 +3907,9 @@ def _check_unprocessed_sources(
             ).lifecycle_class
             == "superseded"
         ):
+            continue
+        # The same holds for a Source that a correction replaced.
+        if replaced.covers_page(page):
             continue
         # Kept for safekeeping on purpose, a custody Source never waits as `unprocessed_source`.
         custody = page.frontmatter.get("custody_only") is True
@@ -3947,11 +4032,12 @@ def _check_uncompiled_episodes(
     page the caller can see names it in `sources:`. `lookup` finds that page and
     defaults to `pages`, so a citing page the caller cannot see reads as absent.
     """
+    replaced = source_corrections.silence(vault_root)
     rows: list[AuditFinding] = []
     for coverage in episode_coverage.survey(
         vault_root, pages, lookup=lookup, resolver=resolver, status_basis=status_basis
     ):
-        if not coverage.open:
+        if not coverage.open or replaced.covers(coverage.path):
             continue
         captured = _parse_fm_date(coverage.captured)
         rows.append(
@@ -5224,7 +5310,9 @@ class _DerivationWalk:
 
 
 def _derivation_direct_sources(
+    vault_root: Path,
     pages: list[find_module.ParsedPage],
+    resolver: Callable[[], vault_module.WikilinkResolver],
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     """(direct_sources, raw_by_key).
 
@@ -5233,19 +5321,29 @@ def _derivation_direct_sources(
     self-reference is caught by cycle detection rather than silently dropped
     from the graph.
 
+    A link that writes a page's path is that page; any other link goes by the
+    vault's link rule, so `resolver` is asked only for those.
+
     `raw_by_key`: canon key -> the first raw `sources:` wikilink text observed
     for it, so an UNRESOLVED target (no matching page) can still be rendered
     as a plausible vault-relative path in a finding rather than an internal
     lowercase canon key an agent cannot open.
     """
+    from .epistemic_graph import linked_page
+
     direct: dict[str, list[str]] = {}
     raw_by_key: dict[str, str] = {}
+    known = {_relevance_canon(page.rel_path) for page in pages}
+    visible = vault_module.writer_link_visibility(vault_root)
     for page in pages:
         key = _relevance_canon(page.rel_path)
         seen: set[str] = set()
         targets: list[str] = []
         for link in _extract_wikilinks_from_value(page.frontmatter.get("sources")):
             target_key = _relevance_canon(link)
+            if target_key and target_key not in known:
+                named = linked_page(link, vault_root, resolver=resolver(), visible=visible)
+                target_key = _relevance_canon(named) if named else target_key
             if not target_key or target_key in seen:
                 continue
             seen.add(target_key)
@@ -5369,6 +5467,7 @@ def _check_derivation_double_counting(
     pages: list[find_module.ParsedPage],
     *,
     status_basis: lifecycle_statuses.Basis | None = None,
+    resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
 ) -> list[AuditFinding]:
     """Walk `sources:` chains for support-collapse and circular derivation.
 
@@ -5380,7 +5479,9 @@ def _check_derivation_double_counting(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     type_basis = note_types.Basis(vault_root)
-    direct_sources, raw_by_key = _derivation_direct_sources(pages)
+    direct_sources, raw_by_key = _derivation_direct_sources(
+        vault_root, pages, resolver or (lambda: find_module.shared_resolver(vault_root))
+    )
     pages_by_canon = {_relevance_canon(page.rel_path): page for page in pages}
     max_depth, max_edges = _derivation_traversal_limits()
     budget = _DerivationBudget(max_edges)
@@ -5388,6 +5489,7 @@ def _check_derivation_double_counting(
     truncated_reasons_seen: set[str] = set()
     findings: list[AuditFinding] = []
     cycles_reported: set[frozenset[str]] = set()
+    replaced = source_corrections.silence(vault_root)
 
     def walk(key: str) -> _DerivationWalk:
         if key not in walk_cache:
@@ -5463,7 +5565,8 @@ def _check_derivation_double_counting(
         if BREADTH_TAGS & set(page.tags):
             continue
         key = _relevance_canon(page.rel_path)
-        directs = direct_sources.get(key, [])
+        # A replaced Source is no support and no shared ancestor, but the chain still leads through it.
+        directs = [source for source in direct_sources.get(key, []) if not replaced.covers(display_path(source))]
         if len(directs) < 2:
             continue
 
@@ -5487,6 +5590,8 @@ def _check_derivation_double_counting(
         # A page can never be its own shared ancestor — a back-citing source
         # placing `key` in its own closure is a cycle, reported separately.
         collapse_roots.pop(key, None)
+        collapse_roots = {
+            root: via for root, via in collapse_roots.items() if not replaced.covers(display_path(root))}
         if not collapse_roots:
             continue
         # One converging tail (C <- D <- E, both A and B reaching all three)
@@ -7816,6 +7921,8 @@ def _supersession_link_target(raw: str) -> str:
 def _check_supersession_integrity(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *,
+    resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
 ) -> list[AuditFinding]:
     """Surface supersession pointers that do not describe a real, single-headed chain.
 
@@ -7845,14 +7952,16 @@ def _check_supersession_integrity(
 
     Measurement-only: nothing is repaired, relinked, or re-pointed.
     """
+    from .epistemic_graph import linked_page
+
     known: set[str] = set()
-    by_stem: dict[str, list[str]] = {}
     for page in pages:
         request_budget.checkpoint()
         rel = page.rel_path
         known.add(rel)
         known.add(rel[:-3] if rel.endswith(".md") else rel)
-        by_stem.setdefault(page.path.stem, []).append(rel)
+    visible = vault_module.writer_link_visibility(vault_root)
+    resolver = resolver or (lambda: find_module.shared_resolver(vault_root))
 
     def _resolve(raw: str) -> str | None:
         target = _supersession_link_target(raw)
@@ -7869,14 +7978,12 @@ def _check_supersession_integrity(
             request_budget.checkpoint()
             if candidate in known:
                 return candidate if candidate.endswith(".md") else f"{candidate}.md"
-        # A bare name is a legitimate Obsidian spelling; resolve it only when it
-        # is UNAMBIGUOUS, because guessing between two stems would invent a chain.
-        if "/" not in target:
-            matches = by_stem.get(target) or by_stem.get(
-                target[:-3] if target.endswith(".md") else target
-            )
-            if matches and len(matches) == 1:
-                return matches[0]
+        # A name or the end of a path is a legitimate spelling, and the one a writer
+        # uses in a `root` vault. The vault's link rule resolves it only when it is
+        # UNAMBIGUOUS, because guessing between two pages would invent a chain.
+        named = linked_page(target, vault_root, resolver=resolver(), visible=visible)
+        if named is not None:
+            return named
         # Last resort: the page may live outside the walked set (a curated tree),
         # so believe the filesystem before calling a pointer broken.
         for candidate in (target, f"{target}.md", prefixed, f"{prefixed}.md"):
@@ -7949,7 +8056,8 @@ def _check_supersession_integrity(
                 if older != newer:
                     resolved_edges.append((older, newer))
 
-    findings.extend(_multi_headed_chain_findings(in_scope, resolved_edges))
+    findings.extend(_multi_headed_chain_findings(
+        in_scope, resolved_edges, source_corrections.silence(vault_root)))
     # Deterministic: path, then the partition that distinguishes two defects on
     # one page. Nothing here has an age or an urgency to order by.
     findings.sort(key=lambda f: (f.path, str((f.meta or {}).get("review_partition"))))
@@ -7959,8 +8067,12 @@ def _check_supersession_integrity(
 def _multi_headed_chain_findings(
     pages: list[find_module.ParsedPage],
     edges: list[tuple[str, str]],
+    replaced: source_corrections.Silence,
 ) -> list[AuditFinding]:
-    """One finding per supersession component carrying more than one current head."""
+    """One finding per supersession component carrying more than one current head.
+
+    A replaced Source still joins the pages that supersede it, but is itself no member and no head.
+    """
     if not edges:
         return []
     by_path = {page.rel_path: page for page in pages}
@@ -7989,7 +8101,8 @@ def _multi_headed_chain_findings(
             components.setdefault(_find(node), set()).add(node)
 
     findings: list[AuditFinding] = []
-    for members in components.values():
+    for joined in components.values():
+        members = replaced.without(joined)
         heads = sorted(node for node in members if node not in superseded)
         if len(heads) < 2:
             continue
@@ -8912,13 +9025,14 @@ def _entity_recurrence_findings(
     if not pages:
         return []
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    replaced = source_corrections.silence(vault_root)
     return [
         _entity_recurrence_finding(candidate)
         for candidate in entity_recurrence_module.collect_pages(
             pages,
             vault_root=vault_root,
             entity_types=entity_types_module.load_entity_types(vault_root),
-            indexable=lambda rel_path: access.is_indexable(vault_root, rel_path),
+            indexable=lambda rel_path: not replaced.covers(rel_path) and access.is_indexable(vault_root, rel_path),
             make_resolver=_entity_recurrence_resolver(vault_root),
             attachment_probe=_entity_recurrence_attachment_probe(vault_root),
             status_basis=status_basis,

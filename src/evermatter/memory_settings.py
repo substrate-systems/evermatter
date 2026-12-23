@@ -528,7 +528,9 @@ def _save_sentences(saves: dict[str, Any], call: str, *, cloud: bool) -> list[st
         sent = (f"{_count(unmatched, 'save')} sent through this app before its access was renewed failed and "
                 f"{'is' if unmatched == 1 else 'are'} not matched to a login yet")
         found.append(f"{sent}. {OLDER_SAVES}" if cloud else f"{sent}; {host_list(unmatched)}")
-    if others := split.others:
+    if shown := split.others_listed:
+        found.append(f"{_count(shown, 'save')} sent through another sign-in of this app failed; {call} shows {them(shown)}.")
+    if others := split.others - split.others_listed:
         sent = f"{_count(others, 'save')} sent through another app or login connected to this memory failed"
         if saves["lists_all"]:
             found.append(f"{sent}; {call} shows {them(others)}.")
@@ -709,8 +711,8 @@ def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) 
         # it sends this summary and state in their place.
         write_intake.offer_reply_without_counts(
             {"user_summary": summary(without_counts, uncounted + 1), "state": without_counts})
-    # The standalone nudge hooks resolve from their environment, the saved level their own session fetch carried,
-    # then the client machine's config, so a coding-context client is told that; a conversation client has no hooks.
+    # The standalone nudge hooks resolve their level on the client machine (`prominence.hook_cadence`), so a
+    # coding-context client is told from what; a conversation client has no hooks.
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence
