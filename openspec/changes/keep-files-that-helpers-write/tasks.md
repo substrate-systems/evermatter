@@ -25,7 +25,7 @@
 - [x] 3.8 With a hundred files and long paths, the reminder stays within its ceilings and the list file holds every file. A name with quotes and a line break stays quoted data on one line.
 - [x] 3.9 The limits stop a look and the next Stop continues, also after a kill. A check that hangs costs no older reminder. A list that cannot be written gives no reminder, and an unchanged one is not written again.
 - [x] 3.10 A network or device path meets no file system call. A link does not lead past the folder rules. A later reply can name an earlier report. Evidence sent with `upload_files` counts as a save in both checks.
-- [x] 3.11 In the main reply, a path in a fence does not count and one in inline backticks does. A helper's list in a fence counts. A neighbour counts for a helper and not for the main reply.
+- [x] 3.11 In the main reply, a path inside a command in a fence does not count. One alone on its line, one in inline backticks and one after a fence of a list item or a quotation do. A helper's list in a fence counts. A neighbour counts for a helper and not for the main reply.
 - [x] 3.12 A file from before the session does not count, for the main reply and for a helper. An unknown creation time and a failing call leave the file counted. A report that an older hook stored is read as a helper's report.
 
 ## 4. Real client

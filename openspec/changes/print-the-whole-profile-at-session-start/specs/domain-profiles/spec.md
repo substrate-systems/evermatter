@@ -34,7 +34,7 @@ The service SHALL answer `POST /api/session_profile` with only the profiles of t
 
 ### Requirement: A session profile is whole or says what is missing
 
-The first bound product SHALL be served by whole lines in page order, up to 8,000 characters of printed lines without their references. A further bound product and a parent domain SHALL be served whole or named with their page. Each profile SHALL carry `live`, `omitted` and `unreadable`.
+The first bound product SHALL be served by whole lines in page order, up to 8,000 characters of printed lines without their references. A further bound product and a parent domain SHALL be served whole or named with their page. A line SHALL hold its sentence with the tags and the `(context)` at its end, and its release SHALL be decided on that whole text. Each profile SHALL carry `live`, `omitted` and `unreadable`.
 
 #### Scenario: A profile over the ceiling
 - **WHEN** the first product's live lines exceed 8,000 characters
@@ -43,6 +43,15 @@ The first bound product SHALL be served by whole lines in page order, up to 8,00
 #### Scenario: A second product does not fit
 - **WHEN** a second bound product does not fit whole in what is left
 - **THEN** it is named with its label and page, and none of its lines is served
+
+#### Scenario: A rule with an exception
+- **WHEN** a profile line ends in tags or in a `(context)`, such as the exception of a rule
+- **THEN** the served line holds them
+- **AND** a page withheld from the caller that the context links withholds the line
+
+#### Scenario: A line that goes on in a second row
+- **WHEN** a unit's sentence goes on in the next row of the page, which the grammar does not read
+- **THEN** `unreadable` counts the unit
 
 #### Scenario: A broken line
 - **WHEN** a profile page holds a unit with a parser error and an ordinary bullet

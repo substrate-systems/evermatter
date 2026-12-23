@@ -84,7 +84,7 @@ A file that a report names SHALL count when it is regular, not empty and within 
 
 ### Requirement: The file check leaves out shown, neighbouring and older files
 
-For the main reply, only the files that it names SHALL count, and a path inside a fenced code block SHALL NOT count. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
+For the main reply, only the files that it names SHALL count, and a path inside a fenced code block SHALL NOT count unless it stands alone on its line. A code block of a list item or a quotation SHALL end where Markdown ends it, so a path after it counts. A code block that never closes SHALL hide no path. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
 
 #### Scenario: The main reply names one file of several
 
@@ -98,8 +98,18 @@ For the main reply, only the files that it names SHALL count, and a path inside 
 
 #### Scenario: The main reply only shows a file
 
-- **WHEN** the main reply holds a path inside a fenced code block and nowhere else
+- **WHEN** the main reply holds a path only inside a longer line of a fenced code block, such as a command
 - **THEN** the hook does not name that file
+
+#### Scenario: The main reply lists its reports in a code block
+
+- **WHEN** the main reply lists the paths of reports in a fenced code block, each alone on its line
+- **THEN** the hook names those reports
+
+#### Scenario: A report follows a code block in a list
+
+- **WHEN** the main reply shows a code block in a list item and names a report after it
+- **THEN** the hook names that report
 
 #### Scenario: The main reply names a file in inline backticks
 

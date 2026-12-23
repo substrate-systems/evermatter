@@ -13,6 +13,7 @@ import hashlib
 import json
 import logging
 import os
+import re
 import threading
 from collections import OrderedDict
 from collections.abc import Mapping, Sequence
@@ -684,6 +685,10 @@ def _define_once(meanings: Sequence[dict[str, Any]], room: int) -> list[dict[str
     return definitions
 
 
+#: A row of a page that starts something of its own. Any other row with text goes on with the list item above it.
+_NEW_BLOCK = re.compile(r"\s*(?:[-*+](?:\s|$)|\d{1,9}[.)](?:\s|$)|#{1,6}(?:\s|$)|[>|]|```|~~~|<!--|---|\*\*\*|___)")
+
+
 @dataclass(frozen=True, slots=True)
 class _DomainLines:
     """One domain's live lines in page order, the pages that hold them and how many units could not be read."""
@@ -725,7 +730,9 @@ class _SessionDomains:
 
     def _admit(self, domains: Sequence[str]) -> None:
         paths = {path: domain for path, domain in self._domain_by_path.items() if domain in domains}
-        admitted, basis = session_units.admit(self._root, self._caller, paths, self._accepts, release_groups=paths)
+        admitted, basis = session_units.admit(
+            self._root, self._caller, paths, self._accepts, release_groups=paths, text_of=session_units.authored_text,
+        )
         by_domain: dict[str, list[working_set.LaneItem]] = {}
         for item in admitted:
             by_domain.setdefault(paths[item.path], []).append(item)
@@ -743,7 +750,11 @@ class _SessionDomains:
             )
 
     def _unreadable(self, path: str, items: Sequence[working_set.LaneItem], basis: lifecycle_statuses.Basis) -> int:
-        """The page's units that no line can show: those with a parser error, an empty text or no address of their own."""
+        """The page's units that no line shows whole.
+
+        Those with a parser error, an empty text or no address of their own, and those that go on in a second row of
+        the page: the grammar reads one row, so the line lacks the rest.
+        """
         page = self._documents.get(path)
         if page is None or page.frontmatter.get("superseded_by"):
             return 0
@@ -757,7 +768,12 @@ class _SessionDomains:
             error.line for error in document.errors
             if error.line is not None and not any(unit.line <= error.line <= unit.end_line for unit in document.units)
         }
-        return max(0, len(document.units) - shown) + len(refused)
+        rows = page.body.split("\n")
+        wrapped = sum(
+            1 for unit in document.units if unit.form == "compact" and unit.end_line < len(rows)
+            and rows[unit.end_line].strip() and not _NEW_BLOCK.match(rows[unit.end_line])
+        )
+        return max(0, len(document.units) - shown) + len(refused) + wrapped
 
     def failed(self, domain: str) -> bool:
         return self._read.get(domain) is None

@@ -1682,17 +1682,27 @@ def _path_words(text: str) -> Iterator[str]:
 
 
 def _without_fences(text: str) -> str:
-    """A Markdown text without its fenced code blocks: what stands there is shown. An open one runs to the end."""
-    fence, kept = "", []
+    """A Markdown text without its fenced code blocks: what stands there is shown.
+
+    A fenced line that is one word stays, because a list of results often stands in a fence. A fence that never closes
+    hides nothing: a needless name costs less than a lost report.
+    """
+    fence, hidden, kept = "", [], []
     for line in text.split("\n"):
-        mark = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", line)  # a backtick later in the line makes it inline code
-        if not fence and not mark:
+        if fence:
+            hidden.append(line)
+            mark = re.fullmatch(r"[ \t>]*(`{3,}|~{3,})\s*", line)
+            if mark and mark[1].startswith(fence):
+                kept += [shown for shown in hidden[1:-1] if len(shown.split()) == 1]
+                fence, hidden = "", []
+            continue
+        # A list item or a quotation can open with a fence. A backtick later in the line makes it inline code.
+        mark = re.match(r"(?:[ \t>]|[-*+][ \t]|\d{1,9}[.)][ \t])*(`{3,}(?=[^`]*$)|~{3,})", line)
+        if mark:
+            fence, hidden = mark[1], [line]
+        else:
             kept.append(line)
-        elif not fence:
-            fence = mark[1]
-        elif mark and mark[1].startswith(fence) and line.strip() == mark[1]:
-            fence = ""
-    return "\n".join(kept)
+    return "\n".join([*kept, *hidden])
 
 
 def _created(path: str, info: os.stat_result) -> float:

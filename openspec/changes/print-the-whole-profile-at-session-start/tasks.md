@@ -10,7 +10,7 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 - [x] 2.1 The path. Tests: a bound product with 24 lines is whole; a second bound product and a parent, inside and over the ceiling; a bound project without a profile; no project; missing or wrong credentials.
 - [x] 2.2 The states. Tests: an unreadable catalogue, an unreadable project registry, a pending page of the bound product and a release lost after the compile are each `unavailable`; a pending page of a second bound product or of a parent names that profile; a pending page of another product changes nothing; a new page with unknown topics counts only when no bound profile was found; the switch and a budget of 0 are `off`; a page hidden from the caller gives the same reply as a store without it.
-- [x] 2.3 The counts. Tests: `live` and `omitted` at the ceiling, with a long line in the middle; `unreadable` for a broken bracket and not for an ordinary bullet; null for a restricted caller and for a named profile; archived, expired and review-due lines as today.
+- [x] 2.3 The counts. Tests: `live` and `omitted` at the ceiling, with a long line in the middle; `unreadable` for a broken bracket and for a sentence that goes on in a second row, and not for an ordinary bullet; tags and `(context)` stay on the line; null for a restricted caller and for a named profile; archived, expired and review-due lines as today.
 - [x] 2.4 Nothing else changes. Test: the replies of `recall_context` for a profile fixture are byte-identical before and after, over REST and the connector, also in a vault that sets `domain_profile_max_chars` to 8,000 and after a call of the new path; the tool list is unchanged.
 
 ## 3. Hook, installer and plugin

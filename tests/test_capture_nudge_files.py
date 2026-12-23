@@ -551,18 +551,32 @@ def test_a_link_does_not_lead_past_the_folder_rules(session: Session) -> None:
 
 @pytest.mark.parametrize(
     "opening, closing",
-    [("```", "```"), ("```python title=x", "````  "), ("   ~~~", " ~~~"), ("````", "```\n~~~~\n```` x\n````"), ("```", None)],
-    ids=["plain", "info string", "indented tildes", "other fences inside", "never closed"],
+    [
+        ("```", "```"), ("```python title=x", "````  "), ("   ~~~", " ~~~"), ("````", "```\n~~~~\n```` x\n````"),
+        ("1. ```bash", "   ```"), ("- ```bash", "  ```"), ("   ```", "    ```"), ("> ```", "> ```"), ("```", None),
+    ],
+    ids=[
+        "plain", "info string", "indented tildes", "other fences inside",
+        "numbered item", "list item", "closed deeper", "quoted", "never closed",
+    ],
 )
 def test_a_path_in_a_fence_of_the_main_reply_does_not_count(session: Session, opening: str, closing: str | None) -> None:
-    """The fence ends where Markdown ends it, so a path after it counts again."""
+    """The fence ends where Markdown ends it, so a path after it counts again. One that never ends hides nothing."""
     before, shown, after = (session.file(name) for name in ("a/before.md", "b/shown.md", "c/after.md"))
     inside = closing.rpartition("\n")[0] if closing else ""
     end = f"\n{closing.rpartition(chr(10))[2]}\nThe rest is in {after}." if closing else ""
 
     session.stop(f"I wrote {before}.\n\n{opening}\n{inside}\ncat {shown}{end}")
 
-    assert set(session.listed()) == ({"before.md", "after.md"} if closing else {"before.md"})
+    assert set(session.listed()) == {"before.md", "after.md" if closing else "shown.md"}
+
+
+def test_a_line_that_is_only_a_path_counts_in_a_fence_of_the_main_reply(session: Session) -> None:
+    tides, gauges, shown = (session.file(name) for name in ("a/tides.md", "b/gauges.md", "c/shown.md"))
+
+    session.stop(f"The reports:\n```\n{tides}\n  {gauges}\ncat {shown}\n```\n```{shown}\nx = 1\n```")
+
+    assert set(session.listed()) == {"tides.md", "gauges.md"}
 
 
 @pytest.mark.parametrize("ticks", ["`", "```"])

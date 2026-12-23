@@ -6345,7 +6345,7 @@ def _format_session_profile(reply: dict, max_chars: int) -> tuple[str, str, dict
             return _session_profile_pages(entry, "its page is")
         parts = [f"{shown} of {entry['live']} lines are shown"]
         if broken:
-            parts.append(f"{broken} more could not be read")
+            parts.append(f"{broken} could not be read in full")
         return _session_profile_pages(entry, ", ".join(parts) + "; read the page with read_page")
 
     def render() -> str:

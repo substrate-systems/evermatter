@@ -354,6 +354,30 @@ def test_a_hidden_line_gives_the_reply_of_a_vault_without_it(bound) -> None:
     assert _ask(bound, ATLAS, who=_external())["state"] == "none"
 
 
+def test_a_line_keeps_the_exception_and_the_tags_at_its_end(bound) -> None:
+    texts = [
+        "Never ship on a Friday (except a security fix)", "Use the blue pan only for #fish",
+        "Keep the menu short #weekday #dinner (guests (four or more) excepted)",
+    ]
+    _profile(bound, "cooking", ["cooking"], _lines(texts))
+    _refresh(bound)
+
+    assert _texts(_entry(_ask(bound, ATLAS), "cooking")) == texts
+
+
+def test_a_withheld_page_named_in_a_lines_context_withholds_the_line(bound) -> None:
+    hidden = _page(bound, "hidden")
+    _withhold(bound, hidden, ceiling=0)
+    _profile(
+        bound, "cooking", ["cooking"], f"- [goal] First. ^a\n- [goal] Second (see [[{hidden.removesuffix('.md')}]]) ^b\n",
+    )
+    _refresh(bound)
+
+    entry = _entry(_ask(bound, ATLAS, who=_external()), "cooking")
+
+    assert (_texts(entry), entry["live"], entry["omitted"]) == (["First."], 1, 0)
+
+
 # --- the counts -----------------------------------------------------------------------------------------
 
 
@@ -396,6 +420,19 @@ def test_a_broken_line_is_counted_and_an_ordinary_bullet_is_not(bound) -> None:
     assert _texts(entry) == ["First."]
     # The twins share an anchor, so neither has an address to be served under.
     assert (entry["live"], entry["omitted"], entry["unreadable"]) == (1, 0, 3)
+
+
+def test_a_line_that_goes_on_in_a_second_row_is_counted(bound) -> None:
+    _profile(
+        bound, "cooking", ["cooking"],
+        "- [goal] Never ship on a Friday,\n  except a security fix. ^a\n- [goal] Second. ^b\n\nA paragraph.\n"
+        "- [goal] Third. ^c\n## A heading\n",
+    )
+    _refresh(bound)
+
+    entry = _entry(_ask(bound, ATLAS), "cooking")
+
+    assert (entry["live"], entry["omitted"], entry["unreadable"]) == (3, 0, 1)
 
 
 def test_a_page_whose_only_line_is_broken_is_told_and_not_none(bound) -> None:

@@ -358,8 +358,8 @@ def test_lines_that_the_service_cut_or_could_not_read_are_counted_with_their_pag
 
     (line,) = (line for line in cut[0].splitlines() if PAGE in line)
     assert "10 of 24 lines are shown" in line and "could not be read" not in line
-    assert "24 of 24 lines are shown, 2 more could not be read" in broken[0]
-    assert "0 of 0 lines are shown, 1 more could not be read" in only_broken[0]
+    assert "24 of 24 lines are shown, 2 could not be read in full" in broken[0]
+    assert "0 of 0 lines are shown, 1 could not be read in full" in only_broken[0]
     assert (cut[1], broken[1], only_broken[1]) == ("cut", "cut", "cut")
     assert broken[2] == {"shown": 24, "live": 24, "unreadable": 2}
 

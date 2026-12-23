@@ -59,7 +59,7 @@ A path in a report is resolved against the helper's `cwd`. A bare file name is a
 
 Three rules keep the check exact:
 
-1. **In the main reply, a path inside a fenced code block does not count.** The assistant shows commands, code and examples there, and the files in them are often not its results. A fence is a line that starts, after up to three spaces, with three or more backticks or tildes. It ends at a matching fence or at the end of the text. A path in inline backticks still counts, because an assistant often names its result that way. A helper's report is read whole, because helpers often list their files in a fence.
+1. **In the main reply, a path inside a fenced code block does not count.** The assistant shows commands, code and examples there, and the files in them are often not its results. A line in the block that is one word stays, because an assistant also lists its results in a block: a path alone on its line counts, `cat <path>` does not. A fence is a line that starts with three or more backticks or tildes, at any indentation and also behind the marker of a list item or a quotation. It ends at a matching fence at any indentation. A fence that never closes hides nothing, because a needless name costs less than a lost report. A path in inline backticks still counts, because an assistant often names its result that way. A helper's report is read whole, because helpers often list their files in a fence.
 2. **In the main reply, only the named files count, not the files beside them.** The assistant that wrote a file for the person names it. What lies beside it is often the person's own. A bare name still resolves in a folder that the same reply names.
 3. **In every report, a file that was created before the session started does not count.** An assistant that adds a line to an old log, ledger or settings file changed it but did not produce it. The start is the first time in the main transcript, also for a helper's report, because a helper can finish a file that the main conversation began. Python gives the creation time on macOS and Windows. On Linux the hook asks the system call `statx` through `ctypes`, so it needs no new package. When the creation time is unknown or the call fails, the file counts, because a needless name costs less than a lost report.
 
@@ -78,7 +78,7 @@ There is no list of file types and no list of words.
 | A draft that a later report replaced. | The agent decides. At worst one extra Source. |
 | An old file that an editing tool saved as a new file under the old name. Claude Code's own `Edit` tool did this in a test on Linux. The file system then gives a new creation time. | Names in at most two reminders. A line that a shell command appends leaves the creation time alone. |
 | An old file that was changed or recreated on a file system without creation times. The hook cannot tell the two apart. | Names in at most two reminders. |
-| A path in a code block of the main reply that is indented by more than three spaces, as in a nested list, or quoted. | Names in at most two reminders. |
+| A path that stands alone on a line of a code block in the main reply, such as a listing, or a path in a block that never closes. | Names in at most two reminders. |
 
 | Wrongly left out | Cost |
 | --- | --- |
@@ -86,7 +86,7 @@ There is no list of file types and no list of words.
 | A report that nothing names, with no named neighbour of its type. | Not kept and not mentioned, as today. |
 | A path with spaces that stands in a sentence without quotes or backticks. | Not mentioned, unless a neighbour of its type is named. |
 | A file on a network path. | Not mentioned. |
-| A file that the main reply names only in a code block, or that lies beside a file it names. | Not mentioned, unless a helper's report covers it. |
+| A file that the main reply names only inside a longer line of a code block, or that lies beside a file it names. | Not mentioned, unless a helper's report covers it. |
 | An old file that the session rewrote in place, so that it is a new report under an old name. Windows can also give a file that is recreated within seconds its old creation time. | Not mentioned. |
 | New reports beside an old file, such as an index, when a helper names only the old file. | Not mentioned. |
 | A file deleted before the Stop, or written by a helper that still ran when the session closed. | Lost, as today. |

@@ -98,6 +98,8 @@ No row holds a domain, label, reference or text, or a hash of one. An unread cou
 
 - **A second request and a second process per start.** The client already waits for the slower entry.
 - **A profile longer than the ceiling.** The first lines arrive, with the count and the page.
+- **A page whose header is broken.** Once such a page is read, nothing says any more that it is a profile, so the reply is `none` or lacks it. The same holds for an ordinary page that is being turned into a profile, until it is read again. Counting every unread page would make `unavailable` the answer in each folder without a profile.
+- **The order of the products.** The repository touched last comes first, then the folder. A new session has touched none, so its folder decides. After a compaction the last work decides.
 - **What a whole profile does to an agent's work is not shown by the code.** Task 5 checks it on a real model before the merge.
 
 ## Migration Plan
