@@ -388,6 +388,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     from . import (
         context_catalogue,
         embeddings,
+        prominence,
         read_engine_recall_day,
         read_engine_recall_units,
         read_engine_recall_work,
@@ -397,8 +398,9 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     from .vault_store import read
 
     parts = {**read_engine_recall_units.PARTS, **read_engine_recall_work.PARTS, **read_engine_recall_day.PARTS}
-    # One view of the store for every builder: a view of its own costs each read a connection.
-    with read.request_snapshot(root), basis(root) as schema:
+    # One view of the store for every builder: a view of its own costs each read a connection. The caller's saved level
+    # decides what the capture policy, the later turns and the hook's cadence say.
+    with read.request_snapshot(root), prominence.request_scope(root), basis(root) as schema:
         return {
             "schema": schema,
             "files": {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME},

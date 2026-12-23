@@ -50,6 +50,8 @@ FAILED_APPLY_REBUILD_SECONDS = 60.0
 SAVE_INTERVAL_SECONDS = 10.0
 #: How long a request worker waits for its own items before it marks its due block. An allowance.
 REPLY_WAIT_SECONDS = 0.1
+#: How long a recall's question waits for a save's items (`published`), of the 150 ms that the read engine allows.
+SETTLE_SECONDS = 0.05
 #: How long a clean stop waits for the queue to drain.
 STOP_SECONDS = 5.0
 
@@ -158,16 +160,19 @@ def payload(vault_root: Path | str) -> Any:
 def published(vault_root: Path | str) -> tuple[dict[str, Any], Points] | None:
     """The payload that in-process readers read, with the points that it covers.
 
-    None when no queue holds one, or when it may miss a commit.
+    None when no queue holds one, or when it may miss a commit. It waits up to ``SETTLE_SECONDS`` for a commit
+    whose items are not in the payload yet.
     """
     projection = _held(vault_root)
     if projection is None:
         return None
     projection.notice_replacement()
+    settled = projection.settled(time.monotonic() + SETTLE_SECONDS)
     with projection.lock:
-        if projection.lost or projection.published is None or projection.reaches is None:
+        covered = settled or projection.reaches
+        if projection.lost or projection.published is None or covered is None:
             return None
-        return projection.published, projection.reaches
+        return projection.published, covered
 
 
 def lost(vault_root: Path | str) -> bool:
@@ -505,6 +510,34 @@ class _Projection:
         return None
 
     # -- readers -----------------------------------------------------------------------
+
+    def settled(self, until: float) -> Points | None:
+        """The store's points now, once every item of the commits up to them is in the published payload.
+
+        A save that changes nothing due appends no item, a row of a collection for one, so the points of the last
+        item stay behind it. `stop` moves the covered points to the store's own by the same rule. None when a turn
+        of the store thread or an item outlasts ``until``. An item that a request worker appends after its commit's
+        turn can still be missing, as it is for every reader in the worker.
+        """
+        from .collection_store import runtime
+
+        points = _snapshot_points(self.root)
+        with self.lock:
+            if self.reaches == points and self.done == self.next_seq:
+                return points
+        # On the store thread a commit appends its items within its own turn.
+        while not runtime.between_turns(self.root):
+            if time.monotonic() >= until:
+                return None
+            time.sleep(0.001)
+        with self.lock:
+            target = self.next_seq
+            while self.done < target:
+                remaining = until - time.monotonic()
+                if remaining <= 0 or self.stopping:
+                    return None
+                self.lock.wait(remaining)
+        return points
 
     def notice_replacement(self) -> None:
         """Wake the saver when the projection file is not the one this process last read or wrote.

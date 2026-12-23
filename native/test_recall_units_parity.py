@@ -34,6 +34,9 @@ from test_recall_parity import (  # noqa: E402
 from test_search_parity import underived  # noqa: E402
 from test_vector_search_parity import install_encoder  # noqa: E402
 
+from evermatter import prominence_preferences  # noqa: E402
+from evermatter.governance.principal import request_scope  # noqa: E402
+
 pytestmark = pytest.mark.timeout(550)
 
 
@@ -301,28 +304,32 @@ def test_a_conversation_is_not_told_again_what_it_holds(vault_root, engine, tmp_
 
 
 class _Session(list):
-    """What the hook of a coding agent fetches: the session's context, and again with the token of the fetch before."""
+    """What the hook of a coding agent fetches: the session's context, and again with the token of the fetch before. Its
+    person saves a level before the last fetch."""
 
-    def __init__(self, seen: list[dict]) -> None:
+    def __init__(self, root: Path, seen: list[dict]) -> None:
         super().__init__([TOPICS[0]])
-        self.seen = seen
+        self.root, self.seen = root, seen
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         sent = {"turn": "", "client": "claude-code", "session": "ep-" + "5a" * 16, "workspace": "northern-corridor",
                 "native_skills": ["lantern-care"]}
         yield {**sent, "max_chars": 3000}
         yield {**sent, "max_chars": 3000, "continuity": self.seen[-1]["packet"]["continuity"]}
+        with request_scope(self.seen[-1]["principal"]):
+            prominence_preferences.set_preference(self.root, "light", "missing")
         yield {**sent, "turn": TOPICS[0], "continuity": self.seen[-1]["packet"]["continuity"]}
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_a_hook_fetches_what_python_gives_it(vault_root, engine, tmp_path, packets, monkeypatch):  # noqa: F811
     """Catches a session fetch that goes to Python because it comes over REST, a call that is spelled as another door
-    spells it, and a hook that never learns that its person has no saved level."""
+    spells it, and a hook that never learns its person's saved level, or that there is none."""
     monkeypatch.setenv("EVERMATTER_REST_API_KEY", "an-invented-key")
     monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(tmp_path / "machine.json"))
     monkeypatch.delenv("EVERMATTER_PROMINENCE", raising=False)
     start, held, turned = same_parts(
-        vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS | STANDING, _Session(packets), hook=True)
-    assert [packet["hook_cadence"] for packet in (start, held, turned)] == [{"source": "none"}] * 3
+        vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS | STANDING, _Session(vault_root, packets), hook=True)
+    assert start["hook_cadence"] == held["hook_cadence"] == {"source": "none"}
+    assert turned["hook_cadence"] == {"level": "light", "source": "preference"}
     assert start["stance"]["state"] == "ready" and held["stance"]["state"] == "unchanged", held

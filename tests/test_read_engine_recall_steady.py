@@ -6,9 +6,14 @@ import dataclasses
 from pathlib import Path
 
 import pytest
+from _vault_backend import (
+    _BACKEND,
+    _lease_environment,
+    initialize_backend,
+    prepare_vault,
+    write_page,
+)
 from _vault_backend import coordinator_url as coordinator_url
-from _vault_backend import write_page
-from test_activation_door_fill_wait import store_vault  # noqa: F401
 
 from evermatter import capabilities, read_engine_recall_state, read_engine_recall_steady
 from evermatter.governance.principal import library_scope
@@ -16,8 +21,26 @@ from evermatter.governance.principal import library_scope
 SCHEMA = "Knowledge Base/_Schema"
 
 
+@pytest.fixture
+def store_vault(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, coordinator_url: str) -> Path:  # noqa: F811
+    for key, value in _lease_environment(tmp_path, coordinator_url).items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "maps")
+    token = _BACKEND.set("store")
+    vault = tmp_path / "vault"
+    try:
+        initialize_backend(vault)
+        page = vault / "Knowledge Base" / "Notes" / "kiln.md"
+        page.parent.mkdir(parents=True, exist_ok=True)
+        page.write_text("---\ntype: note\n---\n\n# Kiln\n\nBisque firing.\n", encoding="utf-8")
+        prepare_vault(vault)
+        yield vault
+    finally:
+        _BACKEND.reset(token)
+
+
 def test_a_frame_holds_what_the_vault_the_settings_and_the_surface_say_now(
-    store_vault: Path, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+    store_vault: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Catches a frame that keeps a registry's, a setting's or another surface's words, so that recalls follow them
     until the service restarts."""

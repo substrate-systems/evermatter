@@ -355,6 +355,13 @@ def unread(packet: dict) -> set[str]:
     return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"}
 
 
+def loaded(root: Path) -> None:
+    """Load the encoder and the vectors, which a service has in memory. A recall loads neither, and is silent about it."""
+    embeddings.embed_texts(["lamp"], is_query=True)
+    embeddings.get_embedding_index(root).all_vectors()
+    assert embeddings.resident_page_scorer(root), (recall_migration.status(root), embeddings.activation_fingerprint())
+
+
 def same_parts(
     vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False,  # noqa: F811
 ) -> list[dict]:
@@ -370,6 +377,8 @@ def same_parts(
         for _ in range(10):
             packets.clear()
             await asyncio.to_thread(warmed, vault_root)
+            if meaning:
+                await asyncio.to_thread(loaded, vault_root)
             # The advice to save a recap follows from the number of recalls, and the engine leaves it to Python.
             episode_nudge.reset_state()
             if hook:
@@ -390,14 +399,11 @@ def same_parts(
             if meaning:
                 await embedded(vault_root)
                 for _ in range(300):
-                    if not recall_migration.coverage_unchecked(vault_root) and not recall_migration.building_sidecar(vault_root):
+                    if recall_migration.status(vault_root)["state"] not in {"starting", "building", "cutting_over"}:
                         break
                     await asyncio.sleep(0.1)
                 else:
                     raise AssertionError(recall_migration.status(vault_root))
-                # A recall reads the encoder and the vectors that a service has in memory, and loads neither.
-                embeddings.embed_texts(["lamp"], is_query=True)
-                await asyncio.to_thread(embeddings.get_embedding_index(vault_root).all_vectors)
             await asyncio.to_thread(indexed, vault_root)
             for _ in range(100):
                 warm = (await recall(client, {"turn": "warm up"}))["packet"]

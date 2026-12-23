@@ -7,6 +7,7 @@ use std::collections::HashMap;
 
 use rusqlite::OptionalExtension;
 
+use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
 
@@ -162,14 +163,41 @@ impl<'a> Links<'a> {
         if moved {
             return Ok(Found::Unsure(claimed));
         }
-        // Obsidian's own rule comes last: one file whose name differs only in case. SQLite folds ASCII only.
+        // Obsidian's own rule comes last, however the case of a name is written. SQLite folds ASCII only.
         let leaf = key.rsplit('/').next().unwrap_or(key);
         let near = if leaf.is_ascii() {
-            self.paths("SELECT path FROM wikilink_keys WHERE lower(stem_key) = ?", &[&leaf.to_lowercase()])?
+            self.paths(
+                "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
+                 WHERE lower(k.stem_key) = ? AND p.in_vault = 1",
+                &[&leaf.to_lowercase()],
+            )?
         } else {
             self.alike(leaf)?
         };
-        Ok(if near.is_empty() && !slashed { Found::Nothing } else { Found::Unsure(near) })
+        if near.is_empty() {
+            return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
+        }
+        // Python asks before this rule whether a row of a collection had this path.
+        if slashed && self.retired(key)? {
+            return Ok(Found::Unsure(near));
+        }
+        Ok(match ending(&near, key) {
+            None => Found::Unsure(near),
+            Some(named) => match named.as_slice() {
+                [path] => Found::One(self.titled((*path).clone())?),
+                _ => Found::Nothing,
+            },
+        })
+    }
+
+    /// Whether a row of a collection left this path, by which a link still names it (`aliases.retired_spellings`).
+    fn retired(&self, key: &str) -> Result<bool, Reason> {
+        let joined = format!("{}{key}", self.reader.state.vault.managed_prefix);
+        self.reader
+            .conn
+            .prepare_cached("SELECT 1 FROM items WHERE view_path IN (?1, ?2, ?1 || '.md', ?2 || '.md') LIMIT 1")
+            .and_then(|mut statement| statement.exists([key, &joined]))
+            .map_err(self.reader.fail(Reason::StoreError))
     }
 
     /// The pages whose name is `leaf` but for case and compatible characters, which is wider than Python's rule.
@@ -179,7 +207,10 @@ impl<'a> Links<'a> {
         let every: Vec<(String, String)> = self
             .reader
             .conn
-            .prepare_cached("SELECT path, stem_key FROM wikilink_keys WHERE stem_key IS NOT NULL")
+            .prepare_cached(
+                "SELECT k.path, k.stem_key FROM wikilink_keys k JOIN pages p ON p.path = k.path \
+                 WHERE k.stem_key IS NOT NULL AND p.in_vault = 1",
+            )
             .and_then(|mut statement| statement.query_map([], read)?.collect())
             .map_err(self.reader.fail(Reason::StoreError))?;
         Ok(every.into_iter().filter(|(_, stem)| words::folded(stem) == leaf).map(|(path, _)| path).collect())
@@ -207,17 +238,35 @@ impl<'a> Links<'a> {
     fn pages(&self, column: &str, key: &str) -> Result<Vec<Page>, Reason> {
         let paths =
             self.paths(&format!("SELECT path FROM wikilink_keys WHERE {column} = ? ORDER BY path LIMIT 2"), &[key])?;
-        let title = |path: String| {
-            let title = self
-                .reader
-                .conn
-                .prepare_cached("SELECT title FROM pages WHERE path = ?")
-                .and_then(|mut statement| statement.query_row([&path], |row| row.get(0)).optional())
-                .map_err(self.reader.fail(Reason::StoreError))?;
-            Ok(Page { path, title: title.flatten() })
-        };
-        paths.into_iter().map(title).collect()
+        paths.into_iter().map(|path| self.titled(path)).collect()
     }
+
+    fn titled(&self, path: String) -> Result<Page, Reason> {
+        let title = self
+            .reader
+            .conn
+            .prepare_cached("SELECT title FROM pages WHERE path = ?")
+            .and_then(|mut statement| statement.query_row([&path], |row| row.get(0)).optional())
+            .map_err(self.reader.fail(Reason::StoreError))?;
+        Ok(Page { path, title: title.flatten() })
+    }
+}
+
+/// The file at the path `key`, or else each file whose path ends with it (`obsidian_links.IndexResolver.resolve`). None
+/// where this build may fold a name otherwise.
+fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
+    let wanted = fold::name_key(key).filter(|wanted| !wanted.ends_with(".md"))?;
+    let (mut whole, mut tails) = (Vec::new(), Vec::new());
+    // Obsidian lists no file below a folder whose name starts with a dot.
+    for path in near.iter().filter(|path| !path.split('/').any(|part| part.starts_with('.'))) {
+        let place = fold::name_key(path.strip_suffix(".md")?)?;
+        match place.strip_suffix(wanted.as_str()) {
+            Some("") => whole.push(path),
+            Some(above) if above.ends_with('/') => tails.push(path),
+            _ => {}
+        }
+    }
+    Some(if whole.is_empty() { tails } else { whole })
 }
 
 /// `vault.title_key` of text whose lower case the port reads.
@@ -251,6 +300,20 @@ fn without_cut_link(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link that ends the path of one file names it. Two such files, or a part of a folder's name, name none.
+    #[test]
+    fn a_link_names_the_file_whose_path_ends_with_it() {
+        let files = ["Base/Records/Rope Stock/_collection.md", "Base/Records/Tide Log/_collection.md", "Rope/_Collection.md"];
+        let files = files.map(str::to_owned);
+        let named = |key: &str| ending(&files, key).map(|paths| paths.into_iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(named("rope stock/_collection"), Some(vec![files[0].as_str()]));
+        assert_eq!(named("Rope/_collection"), Some(vec![files[2].as_str()]));
+        assert_eq!(named("Stock/_collection"), Some(vec![]));
+        assert_eq!(named("_collection").map(|paths| paths.len()), Some(3));
+        assert_eq!(named("Stock/a.md"), None);
+        assert_eq!(ending(&["Base/.trash/Rope/_collection.md".to_owned()], "Rope/_collection"), Some(vec![]));
+    }
 
     /// A link grammar that differs from the worker's shows half a stored path, or rewrites plain text.
     #[test]
