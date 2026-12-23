@@ -918,7 +918,7 @@ class SharedSnapshot:
         """A read session over the shared snapshot, bound to the shared deadline."""
         with read_session(root, self._store, limits=self._limits, deadline=self.deadline,
                           snapshot=self._open()) as session:
-            if self._by_view is not None:
+            if self._by_view is not None and self._by_view.policy == session._authorization.policy:
                 session._by_view, session._by_view_read = self._by_view, True
             yield session
 

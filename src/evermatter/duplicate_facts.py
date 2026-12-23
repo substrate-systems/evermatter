@@ -332,8 +332,9 @@ def _collection_candidates(session, collection_id: str, item_keys: Sequence[str]
     rows = typed_storage.keyed_values(session.connection, collection_id, [key for key in item_keys if key in row_ids])
     found = []
     for item_key, values in rows:
-        released = {name: values.get(name) for name in (*named, *texts, *keys)}
-        label = reference_resolution.label_of(released, keys, item_key)
+        # As the caller reads them, so a hidden path neither shows in the label nor matches a text of the page.
+        released = session.read_by_view({name: values.get(name) for name in (*named, *texts, *keys)})
+        label = reference_resolution.label_of(released, keys, session.read_by_view(item_key))
         found += _row_candidates(lookup, row_ids[item_key], item_key, label, released, named, texts, units)
     return found
 

@@ -186,6 +186,32 @@ def test_a_caller_never_sees_a_hidden_row_or_page_named_in_an_item(world, monkey
     assert set(read) == {"Knowledge Base/Notes/Widget Service.md"}
 
 
+def test_an_item_names_a_row_as_its_reader_shows_it(world):
+    """One part of the row's key is the path of a page in a folder that shows the caller nothing."""
+    store, vault = world
+    fields = FIELDS + "    room: {type: string}\n"
+    store.create_collection(path("Rooms"), collection_text(SECRETS, "Rooms", "name, room", fields),
+                            why="declare", scaffold=False)
+    service_page(vault, "Notes/Widget Service.md", "Widget Service", WIDGET, "The Widget Service runs in the home office.")
+    with request_scope(owner_principal()):
+        store.append_record(SECRETS, item={"name": "Widget Service", "room": "Private/closed/plan.md", "location": "home office",
+                                           "page": f"exomem://memory/{WIDGET}"}, item_key=key(1), why="record")
+    _ready(store, SERVICES)
+    _ready(store, SECRETS)
+    tick(vault)
+    [owner] = served(vault, owner_principal())
+    assert "Private/closed/plan.md" in owner["why"]
+    scope = vault / "Knowledge Base/_Governance/scopes/patterns.yaml"
+    scope.parent.mkdir(parents=True, exist_ok=True)
+    scope.write_text(f'governance_version: 1\nid: {SCOPE_ID}\nname: Withheld\npaths: ["**/closed/**"]\n')
+    write_rule(vault, ceiling=0)
+    policy._CACHE.clear()
+    membership.clear_memo()
+    egress.clear_decision_memo()
+    [seen] = served(vault, _external())
+    assert "Widget Service / [unavailable]" in seen["why"] and "closed" not in json.dumps(seen)
+
+
 def test_a_page_cited_by_more_rows_than_one_read_returns_is_walked_and_a_bound_is_reported(world, monkeypatch):
     """A detector that kept the first page of citations would never compare the rows past it, and would say nothing."""
     store, vault = world

@@ -22,6 +22,7 @@ from test_collection_store_service import service as service  # noqa: F401
 from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store  # noqa: F401
+from test_governance_egress import _external, write_rule, write_scope
 
 from evermatter import command_surface, writer_lease
 from evermatter import server as server_module
@@ -207,6 +208,23 @@ def test_a_collection_the_store_does_not_hold_keeps_its_path_summary(store) -> N
     with preview_store(store.root, store.handle), request_scope(owner_principal()):
         named = egress.filter_withheld_entries(store.root, receipt, _item_receipt=True)
     assert named["user_summary"] == receipt["user_summary"]
+
+
+def test_a_receipt_names_a_row_as_its_reader_shows_it(store) -> None:  # noqa: F811
+    """The row's title is the path of a page in a folder that shows the caller nothing."""
+    with request_scope(owner_principal()):
+        store.create_collection(manifest_path(), sqlite_text(manifest_text()), why="declare", scaffold=False)
+        saved = store.append_record(CID, item={"title": "Private/closed/plan.md"}, why="record")
+    write_scope(store.root, paths="**/closed/**")
+    write_rule(store.root, ceiling=0)
+    receipt = {"paths": [manifest_path()], "collection_id": CID, "item_key": saved["item_key"],
+               "after_item_hash": saved["after_item_hash"], "operation": "update", "outcome": "committed",
+               "user_summary": f"Updated -> {manifest_path()} (personal)"}
+    named = []
+    for who in (owner_principal(), _external()):
+        with preview_store(store.root, store.handle), request_scope(who):
+            named.append(egress.filter_withheld_entries(store.root, receipt, _item_receipt=True)["user_summary"])
+    assert named == ["Updated Private/closed/plan.md in Work (personal)", "Updated [unavailable] in Work (personal)"]
 
 
 def _manifest(*, natural_key: list[str], title_field: str | None = None, fields: tuple[str, ...] = ("name", "site")):

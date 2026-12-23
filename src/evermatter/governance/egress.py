@@ -11947,6 +11947,10 @@ class StoredValuesByView:
         # As in a page's frontmatter, the marker takes the place of a key, so that a row written back loses none unseen.
         return self._gate._gate_payload(values, scan_strings=True, frontmatter=self._rows)
 
+    @property
+    def policy(self) -> policy_module.Policy:
+        return self._gate.policy
+
     def ready(self) -> None:
         """Index what the marking reads, for a caller whose own time starts after this."""
         self._gate._ensure_index()
