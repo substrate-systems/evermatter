@@ -498,7 +498,8 @@ def _provenance_rows(
     keep = egress.visible_page_filter(vault_root) if egress.caller_restricted(vault_root) else None
     for value in values:
         path = _named_path(vault_root, value)
-        if keep is not None and not (_held(vault_root, path) and keep(path)):
+        address = value.startswith(("http://", "https://"))  # It names no page, so its row tells nothing about one.
+        if keep is not None and not address and not (_held(vault_root, path) and keep(path)):
             continue
         if not path or not access.is_indexable(vault_root, path):
             continue

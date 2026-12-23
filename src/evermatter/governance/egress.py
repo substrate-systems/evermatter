@@ -7876,8 +7876,8 @@ def _with_unseen_paths_marked(
     into a page or a row in many places, so a writer that reads its own guess back would learn whether the file is there.
     This pass reads a withheld and an absent file alike, wherever the answer prints the path, and leaves the cross-check
     nothing to refuse. A path that the caller `sent` stays, and so do the rows that their reader decided. So do `path`
-    and `paths`, in which an answer names its own items, such as the files of a skill by their place in its folder. A
-    producer that fills one of these from stored text reads that text by the caller's view first.
+    and `paths`, in which an answer names its own items, such as the files of a skill by their place in its folder; a
+    key of that name that a writer chose is no such field. A producer that fills one of these from stored text reads that text by the caller's view first.
     """
     from ..collection_store import governance as canonical_governance
 
@@ -7902,7 +7902,7 @@ def _with_unseen_paths_marked(
                 here = (*place, key)
                 if key == "frontmatter":  # Not every answer took it from the reader of the page.
                     item = gate.without_whole_paths(item)
-                elif not _holds_rows(here, own_rows=own_rows) and (key not in _OWN_ITEM_FIELDS or isinstance(item, Mapping)):
+                elif not _holds_rows(here, own_rows=own_rows) and (not _names_own_item(here) or isinstance(item, Mapping)):
                     item = walked(item, here)
                 shown[UNAVAILABLE_REFERENCE if hides(key) else key] = item
             same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
@@ -13928,15 +13928,26 @@ def _directory_of(node: Mapping[str, Any]) -> str | None:
 #: cross-check decides every path in them.
 # nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
 _OWN_ITEM_FIELDS = ("path", "paths")
+#: The mappings of an answer whose keys a writer chose: the metadata of a unit, a block or a graph node, and the tags of
+#: a provenance comment. A `path` in one of them is the writer's text and no item of the answer.
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_WRITER_KEYED_FIELDS = ("metadata", "tags")
+
+
+def _names_own_item(location: tuple[Any, ...]) -> bool:
+    """Whether the value at `location` is a path by which the answer names an item of its own."""
+    names = [name for name in location if isinstance(name, str)][-2:]
+    return bool(names) and names[-1] in _OWN_ITEM_FIELDS and names[0] not in _WRITER_KEYED_FIELDS
 
 
 def _entry_candidate_paths(
     entry: Any, directory: str | None = None, *,
     reference_markup: Callable[[str, str | None], list[str]] | None = None,
-    _current_parent_binding: tuple[str, str] | None = None, own_fields: bool = False,
+    _current_parent_binding: tuple[str, str] | None = None, own_fields: bool = False, location: tuple[Any, ...] = (),
 ) -> list[str]:
     """Every vault path this entry names, whether as a field or bare string. With `own_fields`, the entry can hold text
-    of a writer's own, so a path outside the managed root counts only where `_names_a_file` reads it as one.
+    of a writer's own, so a path outside the managed root counts only where `_names_a_file` reads it as one, or where
+    the entry's `location` in the answer shows that it names an item of the answer.
 
     N1(a): `_bare_name` used to be consulted only for a list element that WAS
     a bare string, never for a bare filename sitting in a `path` field inside
@@ -13995,7 +14006,7 @@ def _entry_candidate_paths(
     if isinstance(entry, Mapping):
         for name, value in entry.items():
             if _is_identifier_key(name):
-                _add(value, own_fields and name not in _OWN_ITEM_FIELDS)
+                _add(value, own_fields and not _names_own_item((*location, name)))
             elif name in _ENTRY_TEXT_FIELDS and isinstance(value, str):
                 for target in _WIKILINK_ANYWHERE.findall(value):
                     _add(target)
@@ -14576,8 +14587,7 @@ def filter_withheld_entries(
             _current_parent_binding=_current_parent_binding,
             # An answer prints what a writer stored, which may be a guess. The paths of files are marked before this,
             # withheld or absent alike, and the reference gate judges the other texts, so this check refuses none.
-            own_fields=(_own_texts and _view_judged()
-                        and next((name for name in reversed(location) if isinstance(name, str)), None) not in _OWN_ITEM_FIELDS),
+            own_fields=_own_texts and _view_judged() and not _names_own_item(location), location=location,
         )
 
     @functools.cache

@@ -42,6 +42,11 @@ PROPERTIES: dict[str, dict[str, Any]] = {
         "path": PAGE, "source_path": FILE, "url": PAGE, "author": PAGE,
     },
 }
+#: Keys that the writer chose: the metadata of a block, and a comment, whose value ends at a space.
+KEYED = "\n".join([
+    *(f"## Decision\n\n- path: {guess}\n- paths: {guess}\n- plan: {guess}\n\nA zebra block.\n" for guess in (PAGE, TABLE, SPACED)),
+    *(f"- A tagged line. <!-- {key}:{guess} -->" for guess in (PAGE, TABLE) for key in ("path", "plan")),
+])
 _VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
 
 
@@ -112,7 +117,7 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
 
 def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  # noqa: F811
     for name, properties in PROPERTIES.items():
-        rows._page(world.root, f"{NOTES}/guess-{name}.md", f"## {PAGE}\n\n- [decision] zebra words #{STEM}\n\nMore zebra words.", title=f"Guess {name}", **properties)
+        rows._page(world.root, f"{NOTES}/guess-{name}.md", f"## {PAGE}\n\n- [decision] zebra words #{STEM}\n\nMore zebra words.\n\n{KEYED}", title=f"Guess {name}", **properties)
     whole = {"whole": PAGE, "source": PAGE, "beside": FILE, "note": PAGE, "files": [PAGE, FILE, *TEXTS], "sources": [PAGE, *TEXTS]}
     plan = {"status": "planned", "lifecycle": "active", "commitment": "considering", "horizon": "quarter"}
     items = ((ledgers.LEDGER, {"label": PAGE, "status": "settled", "path": PAGE, **whole}),
@@ -144,9 +149,11 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     for index, question in enumerate(asked):
         before, after = absent[index], withheld[index]
         # The body of a page is prose, in which a path from a folder that the caller cannot see stays as written.
+        # A provenance row prints its line, and a reference field shows no such path from any folder.
         printed = {place: text for place, text in after.items()
-                   if re.search(r"Private/closed/(plan\.md|scan\.pdf)|line of the owner", f"{place} {text}")
-                   and "zebra" not in str(text) and PAGE not in _sent(question)}
+                   if (re.search(r"Private/closed/(plan\.md|scan\.pdf)|line of the owner", f"{place} {text}")
+                       or SPACED in str(text) and re.match(r"/(supersedes|superseded_by|sources|provenance)\b", place))
+                   and not re.search("zebra|A tagged line", str(text)) and not {PAGE, SPACED} & {*map(str, _sent(question))}}
         if printed:
             wrong.append(("prints the path", question, printed))
         differs = {place: _parting(before.get(place, "-"), after.get(place, "-")) for place in sorted({*before, *after})
