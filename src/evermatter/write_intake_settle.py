@@ -595,8 +595,6 @@ def _preview_target(vault_root: Path, row: Any) -> dict[str, Any] | None:
         with request_budget.checking(checkpoint):
             target = write_intake_target.find_row(vault_root, custody, leaf, list(values))
     except request_budget.ReadBudgetExhausted:
-        if budget.remaining() > 0:
-            raise
         request_budget.checkpoint()  # the caller's own deadline still ends the call
         return None
     except Exception:  # noqa: BLE001 - a target that cannot be read is shown as unknown
