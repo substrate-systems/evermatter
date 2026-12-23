@@ -9,11 +9,17 @@
 - [x] 1.7 Join a run that wraps in a script without spaces, and leave out readings that their reader doubted.
 - [x] 1.8 Bound the pages that are checked, so that the walk ends at the last picture that holds the words.
 
+- [x] 1.9 Give the second turn to the next picture of the input, whatever its kind.
+- [x] 1.10 Decide release before the turns, so that a withheld page neither counts nor takes a turn.
+- [x] 1.11 Leave the times and labels of a transcript out, and stop the look for the words at the deadline.
+
 ## 2. Proof
 
 - [x] 2.1 Hold the cases as data that every engine can run, and show which of them fail without the rule.
 - [x] 2.2 Test a failed BM25 lane, the bounds on scored, checked and opened pages, and the depth of the walk.
 - [x] 2.3 Hold a rerank, equal similarities at two library sizes, a wrapped sign, readings on both sides of the floor, and the keyword and vector modes as shared cases.
+
+- [x] 2.4 Test the bounds on both kinds over every short list, withheld pictures and frames in files and in a store, and the deadline.
 
 ## 3. Delivery
 

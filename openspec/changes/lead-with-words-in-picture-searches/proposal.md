@@ -5,9 +5,11 @@ A person who limits a search to pictures and types a word that is written on one
 ## What Changes
 
 - In a hybrid search restricted to pictures, a picture whose own text holds every word of the query as a whole word leads. Hybrid is the default mode; keyword and vector searches keep their order.
-- Such pictures and the other pictures take turns, so a photo that shows what the query describes stays near the top, however many pictures hold a common word.
+- The next such picture and the next picture of the present order take turns. A picture with the words never falls, and a photo that shows what the query describes stays near the top, however many pictures hold a common word.
+- A page that release withholds from the reader neither counts nor takes a turn, so the order says nothing about it.
+- At the deadline of the call the look for the words stops, and the reply says so.
 - When no picture holds the words, the order stays exactly as it is.
-- A rerank scores the pictures that it scored before and, beside them, at most half a page of the next results.
+- A rerank scores the pictures that it scored before and, beside them, at most half a page of the next pictures that hold the words.
 - Pictures of equal similarity rank by path. Until now the size of the library decided.
 - The cases are JSON data that every engine can run.
 

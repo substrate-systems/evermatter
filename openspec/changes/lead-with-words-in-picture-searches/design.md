@@ -8,7 +8,8 @@ An earlier attempt let only pictures above the chance level vote. It moved the f
 
 - A. A picture whose own text holds the query's words leads.
 - B. When no picture holds them, no photo ranks lower than today.
-- When some picture does hold them, a photo keeps a guaranteed place near its present one.
+- When some picture does hold them, that picture never ranks lower than today, and a photo keeps a guaranteed place near its present one.
+- The order tells a reader nothing about a page that release withholds from that reader.
 - Two engines give one order for the same search.
 - Non-goal: a new score, weight or threshold.
 - Non-goal: a guess, from the words of a query, that a picture is wanted.
@@ -18,11 +19,16 @@ An earlier attempt let only pictures above the chance level vote. It moved the f
 The input is the final order of a hybrid search restricted to pictures: fused, multiplied by the ranking factors and, when a rerank ran, reranked.
 
 1. A picture is a **holder** when its own text holds every word of the query. Every other picture is an **other**.
-2. Holders and others each keep the order of the input.
-3. The output takes one holder, then one other, then the next holder, and so on.
-4. When one kind runs out, the rest of the other kind follows.
+2. The first turn takes the next holder. The second turn takes the next unplaced picture of the input, whatever its kind. The two turns repeat.
+3. After the last holder, the rest of the input follows.
 
-Two facts follow. Without a holder the output is the input, so B holds exactly. A photo at place `r` of the input is never below place `2r` of the output, whatever number of pictures hold a common word.
+Holders and others each keep the order of the input. Three facts follow, and a test proves the last two on every list of up to 9 pictures:
+
+- Without a holder the output is the input, so B holds exactly.
+- A holder never ranks lower than in the input.
+- A photo at place `r` of the input is never below place `2r` of the output, whatever number of pictures hold a common word.
+
+An earlier draft gave every second turn to an other. Four pictures with all the words then gave way to four with some of them, and a page of four lost two exact matches.
 
 A search is restricted to pictures when its filters require the file kind image or video, or name recognised people. That is the present condition for the raised weight.
 
@@ -37,11 +43,24 @@ Three searches keep their own order:
 A rerank scores the first `3 × limit` results of the order without turns. Turns taken before that cut would push photos out of the pool unscored, so the pool and the turns are separate:
 
 1. The pool is what it was without the rule: the first `3 × limit` results.
-2. Beside it stands the page that the turns alone would show, the first `limit` results of the output. Only results that the pool lacks are new. They are all of one kind, and there are at most half of `limit`, rounded up: 5 for a page of 10.
+2. Beside it stands the page that the turns alone would show, the first `limit` results of the output. A second turn on that page takes a picture from the first `limit` places of the input, which the pool holds. So only first turns bring new results. They are all holders, at most half of `limit`, rounded up: 5 for a page of 10.
 3. The reranker scores the pool and the new results. A caller's `rerank_max_candidates` and the ceiling of 300 bound the total. A result past that bound stays behind the scored ones, in its present order.
 4. The turns are taken over the reranked list.
 
 A search that decides by itself whether to rerank decides on the pool alone, as today. When the rerank does not run, the page is the one that a search without a rerank shows.
+
+### Withheld pages
+
+Release decides each result for its reader after the search ranked it. A page can leave there under a policy rule. Turns that counted such a page would show in the order that a withheld picture, or a withheld frame of a video, holds the words. So the search asks the same release decision before it takes turns:
+
+- A page counts only when it is released, and so is the result it stands for. It is left out before the bounds below, so it takes no place among the checked pages.
+- A withheld result takes no turn. It passes on, and release drops it as today, with the notices and counts of today.
+
+The order that a reader sees is then the rule over the released pages alone. A test proves it on every list of up to 7 pictures.
+
+This belongs in the search, before the page is cut, because all readers meet there. Files and a store both release a hit in one place after the search. Before it, the search cuts only what a content floor withholds from a reader who is not the owner, and in a store also what a rule withholds from that reader. A rule on the owner, and in file mode a rule on anyone, acts only after the search. The hosted projection refuses a search restricted to pictures.
+
+The cost: a picture search for a reader from whom something may be withheld decides up to 256 pages more, and its result is not kept in the shared cache, because the order is that reader's own.
 
 ### Own text
 
@@ -51,21 +70,24 @@ A word lane matches the whole page: title, tags and body are one index row per p
 |---|---|
 | Extracted text, as corrected | Title, file name, folder, tags |
 | Current readings by a client or a person, unless doubted | Caption, album, date and camera terms |
-| A video's transcript | Notes after the extracted text |
+| A video's transcript | Its times and speakers' labels |
 | The text of a video's frame or further part, for that video | Words that the reader was not sure of |
+| | Notes after the extracted text |
 | | Marks that stand for missing text, such as "(no text detected)" |
 
 The caption stays out because a model or a person wrote it about the picture. It still votes in the word lanes. A mark for missing text must stay out, or the query "text" would make every photo without text a holder.
 
 Each page behind a result is checked by itself. Words from two frames of one video do not add up.
 
-The stored text puts a current reading above the extracted-text heading, where a caption also stands. When a page holds the words only outside its extracted text, the rule opens the page to look for readings. The stored text writes a reading's line break as a space, so for this test alone a run may have white space in it. It opens at most 32 pages in one search. Past that number the extracted text alone decides.
+The stored text puts a current reading above the extracted-text heading, where a caption also stands. When a page holds the words only outside its extracted text, the rule opens the page to look for readings. The stored text writes a reading's line break as a space, so for this test alone a run may have white space in it. It opens at most 32 pages in one search. Past that number the extracted text alone decides. The stored row does not tell a reading from a caption, so a captioned picture without readings also uses one of the 32.
 
 A reading is **doubted** when its confidence lies under the floor that withholds a printed word from search. That floor exists (`ocr_models.word_floor`, 70 of 100 as shipped, with a setting), so the rule adds no number. A reading at the floor counts. So does a reading without a confidence: its reader measured none, and nobody doubted it. A doubted reading still replaces the printed words under it in the searched text, as today, so those words do not count either.
 
 ### Which pages are checked
 
 The rule looks for the words in at most 256 pages that the word lanes matched. Results come by their better place in the BM25 and keyword lanes, equal places by path. The pages of one result come by path. The 32 openings fall in the same order. A holder behind these bounds counts as an other: it keeps its order and is never lost.
+
+Before each page the search looks at the deadline of the call. When it has passed, the look for the words stops, and every page that it did not reach counts as an other. The reply then names `words_on_picture` among the stages that the deadline cut, as it does for other stages, and the result is not cached.
 
 ### Whole word
 
@@ -79,7 +101,7 @@ Limit: the word lanes do not join the lines. A query whose every pair of charact
 
 ### Tie-breaks
 
-The rule adds none: it compares no scores, and on each turn the holder goes before the other. The input's order must be the same in both engines, so its tie-breaks are part of the contract:
+The rule adds none: it compares no scores, and the first turn is the holder's. The input's order must be the same in both engines, so its tie-breaks are part of the contract:
 
 | Step | Order |
 |---|---|
@@ -94,7 +116,9 @@ Paths compare by code point. The picture lane had no such order before: it parti
 
 ## Alternatives
 
-- **All holders first, then the present order.** It is the simplest rule and meets A and B. It loses on a common word: with eight flyers that say "dog", the photo of a dog starts at place 9, and in a larger library it leaves the first page. Turns bound that loss at double the place. The cost is that every second place among the holders goes to a photo.
+- **All holders first, then the present order.** It is the simplest rule and meets A and B. It loses on a common word: with eight flyers that say "dog", the photo of a dog starts at place 9, and in a larger library it leaves the first page. Turns bound that loss at double the place. The cost is that a holder far down the input gives every second place to the pictures before it.
+- **Every second turn for a picture that is not a holder.** It bounds the photo in the same way, but it pushes holders down that already lead.
+- **Turns taken again after release.** The order before the turns is gone by then, and the page is already cut, so the turns could miss a holder that the reader may see.
 - **Holders in the order of the word lane.** It needs a second order with its own ties and gives no order when that lane fails. The present order already holds the word votes.
 - **An extra lane or a larger weight for holders.** It needs a tuned number, and the number that puts one holder first also puts many holders first.
 - **Votes only above the chance level** (the earlier attempt). It breaks B, as the context says.
@@ -119,11 +143,11 @@ The walk does not grow with the library. With the shipped weights, only pictures
 
 ## The native engine
 
-The rule goes into `search/mod.rs` of `native/read-engine`, in `Run::select`, between the adjusted order and the walk that builds the hits, and only when `only_visual` is set. `search/rank.rs` (`weights`, with its `only_visual` argument) and `search/images.rs` (`lane`, where `alone` sets alpha to 0 so that every picture counts) stay as they are, because the rule takes their order as input. `Passages::extracted` in `search/passage.rs` gives the own text. The engine must prove the order inside each kind, not only the first places of the mixed list. Three searches keep going to Python as they do now: a result joined through a frame or a part, a page that holds readings, and a similarity too close to the chance floor. A page that holds the words only outside its extracted text must be opened there too, so that a page with readings is seen.
+The rule goes into `search/mod.rs` of `native/read-engine`, in `Run::select`, between the adjusted order and the walk that builds the hits, and only when `only_visual` is set. `search/rank.rs` (`weights`, with its `only_visual` argument) and `search/images.rs` (`lane`, where `alone` sets alpha to 0 so that every picture counts) stay as they are, because the rule takes their order as input. `Passages::extracted` in `search/passage.rs` gives the own text, from which the port still takes the times and labels of a transcript. The engine must prove the order inside each kind, not only the first places of the mixed list. Three searches keep going to Python as they do now: a result joined through a frame or a part, a page that holds readings, and a similarity too close to the chance floor. A page that holds the words only outside its extracted text must be opened there too, so that a page with readings is seen.
 
 The picture lane there must break equal scores by path as well, and the pool of a rerank must follow the section above. The native code is not on `main` yet, so this port waits until it is.
 
-The cases in `tests/fixtures/picture_words/cases.json` hold pictures, similarities, a query, the scores of a stub reranker where one runs, and the expected order, with no term of either engine. The parity tests under `native/` can read the same file.
+The cases in `tests/fixtures/picture_words/cases.json` hold pictures, similarities, a query, the scores of a stub reranker where one runs, and the expected order, with no term of either engine. The parity tests under `native/` can read the same file. The port takes the released order too: the engine needs the release decision of each page that it checks and each result that it places.
 
 ## A separate case, not built here
 
@@ -135,6 +159,7 @@ A question about photos should return the photos, each with its path, on the fir
 - [A photo that led a search now stands second when an unrelated picture holds the word] → accepted: similarity cannot see the word, and the photo keeps the next place.
 - [A video holds a word that is only said in it] → accepted: the transcript is the only text that a video has.
 - [More than 256 pages match better in the word lanes, or more than 32 captioned pictures hold the words and a reading holds them further down] → that picture keeps its present place.
+- [32 captioned pictures without readings use every opening before a picture whose reading holds the words] → the same.
 - [Capitals on signs often drop their accents: the query "école" does not find "ECOLE", nor "έξοδος" "ΕΞΟΔΟΣ"] → that picture keeps its present place. The query without accents finds a Latin sign with or without them.
 - [In a script without spaces a word can stand inside a longer one: "京都" stands in "東京都庁"] → such a picture leads without being about the word. This is a match of characters, weaker than a whole word. The turns keep the next place for a photo.
 - [Two short lines of a menu or a list join into one run] → a query that spans both would find it; the turns limit the harm in the same way.

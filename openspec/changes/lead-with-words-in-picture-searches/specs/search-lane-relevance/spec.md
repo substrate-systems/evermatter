@@ -2,7 +2,7 @@
 
 ### Requirement: A Picture That Holds The Words Leads
 
-In a hybrid search restricted to pictures, by file kind or by recognised people, the pictures whose own text holds every word of the query SHALL take turns with the other pictures, one of them first. Each kind SHALL keep the order that the search gives it without this requirement, after a rerank too. When one kind runs out, the rest of the other SHALL follow. When no picture holds the words, the order SHALL NOT change.
+In a hybrid search restricted to pictures, by file kind or by recognised people, the first turn SHALL take the next picture whose own text holds every word of the query. The second SHALL take the next unplaced picture of the order that the search gives without this requirement, whatever it holds. The turns SHALL repeat, after a rerank too, and the rest SHALL follow the last such picture. So a picture that holds the words never ranks lower than in that order, and one at place r never below 2r.
 
 #### Scenario: One picture holds the word
 
@@ -12,8 +12,14 @@ In a hybrid search restricted to pictures, by file kind or by recognised people,
 
 #### Scenario: Many pictures hold a common word
 
-- **WHEN** a search is restricted to images and many images hold the query word
-- **THEN** every second result is an image that does not hold it, in the order those images had
+- **WHEN** a search is restricted to images and many images behind the first photos hold the query word
+- **THEN** every second result is the next of those photos, in the order they had
+
+#### Scenario: Pictures with all the words already lead
+
+- **WHEN** four images hold every word of the query, four hold some of them, and the eight stand in that order
+- **THEN** the eight keep that order
+- **AND** a page of four shows the four images that hold every word
 
 #### Scenario: No picture holds the words
 
@@ -39,9 +45,23 @@ A keyword search, a vector search and a search that is not restricted to picture
 - **WHEN** a search is not restricted to pictures and an image holds the query word
 - **THEN** the results and their order are those of the search without turns
 
+### Requirement: The Order Tells Nothing Of A Withheld Page
+
+A picture SHALL count as one that holds the words only when it is released to the reader, and so is the page that holds them. A picture that release withholds SHALL take no turn. The order that a reader sees SHALL be the order that the rule gives over the pages released to that reader.
+
+#### Scenario: A withheld picture holds the word
+
+- **WHEN** release withholds from a reader an image that holds the query word
+- **THEN** the images that the reader sees stand as if no such image existed
+
+#### Scenario: A withheld frame holds the word
+
+- **WHEN** release withholds the only frame of a video that holds the query word, and not the video
+- **THEN** that video does not lead
+
 ### Requirement: Turns Take No Picture From The Rerank
 
-When a search takes turns, the reranker SHALL score the leading results that it scores without them and, beside these, the page that the turns alone would show. That page adds at most half of the limit, rounded up. The turns SHALL be taken again after the rerank. The former results alone SHALL decide whether the rerank runs. A result that the cap leaves unscored SHALL follow the scored results of its kind.
+When a search takes turns, the reranker SHALL score the leading results that it scores without them and, beside these, the page that the turns alone would show. That page adds only pictures that hold the words, at most half of the limit, rounded up. The turns SHALL be taken again after the rerank. The former results alone SHALL decide whether the rerank runs. A result that the cap leaves unscored SHALL follow the scored results of its kind.
 
 #### Scenario: The reranker prefers a photo behind the first places
 
@@ -51,11 +71,11 @@ When a search takes turns, the reranker SHALL score the leading results that it 
 #### Scenario: Images with the word fill the first places
 
 - **WHEN** images that hold the query word fill every place that a rerank scores
-- **THEN** the next photo without the word still takes the second place
+- **THEN** they stand in the order of the reranker, and no photo behind them takes a place before them
 
 ### Requirement: A Picture's Own Text Is What Was Read Off It
 
-A picture's own text SHALL be its extracted text and its current client and person readings. For a video it is the transcript, or the text of one frame or one further part. Title, file name, folder, tags, caption, notes, words that the reader was not sure of, and marks that stand for missing text SHALL NOT count.
+A picture's own text SHALL be its extracted text and its current client and person readings. For a video it is the transcript, or the text of one frame or one further part. Title, file name, folder, tags, caption, notes, a transcript's times and speakers' labels, words that the reader was not sure of, and marks that stand for missing text SHALL NOT count.
 
 #### Scenario: Words about a picture
 
@@ -117,12 +137,22 @@ A text SHALL hold a query word only when the word stands in it whole, split and 
 
 ### Requirement: The Search For A Picture's Words Is Bounded
 
-A search SHALL look for the words in the first 256 pages that the word lanes matched. Results come by their better place in the two lanes and then by path, and the pages of one result by path. Of these pages it SHALL open at most 32 to look for readings; for any further page the extracted text alone decides. A picture outside these bounds SHALL keep its order among the pictures that do not hold the words.
+A search SHALL look for the words in the first 256 pages that the word lanes matched. Results come by their better place in the two lanes and then by path, and the pages of one result by path. Of these pages it SHALL open at most 32 to look for readings; for any further page the extracted text alone decides. A picture outside these bounds SHALL count as one that does not hold the words.
 
 #### Scenario: A word that a whole library shares
 
 - **WHEN** thousands of images hold the query word
 - **THEN** the search reads the text of 256 pages at most to find those that lead
+
+### Requirement: The Search For A Picture's Words Ends At The Deadline
+
+When the deadline of the call passes, the look for the words SHALL stop before the next page, the pages that it did not reach SHALL count as pages that do not hold the words, and the reply SHALL name the stage among those that the deadline cut.
+
+#### Scenario: The deadline passes between two images
+
+- **WHEN** the deadline passes after the search checked the first of two images that hold the query word
+- **THEN** only the first image counts as one that holds the word
+- **AND** the reply names the stage as cut
 
 ### Requirement: Equally Similar Pictures Rank By Path
 
