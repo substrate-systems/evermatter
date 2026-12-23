@@ -12,7 +12,7 @@ import functools
 import json
 import secrets
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -25,15 +25,18 @@ from . import read_door
 
 #: How many copies the door may hold at a time. A copy lasts as long as the worker takes to answer its request.
 COPIES = 8
-#: What a shadow does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
+#: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
 REST_SECONDS = 600.0
+#: The pass of a read that came during a rest. No door was asked.
+RESTING = "resting"
 _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "budget", "deadline", "engine_timeout", "late", "door_silent")
 #: Ends of a read that no engine had to answer. One between two deadlines is no sign that the machine keeps up: a door
 #: does not even ask an engine again right after it ran out of time.
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
-    "engine_unavailable", "slots", "surface", "not_owner", "not_dispatched", "not_a_read", "saves_pending")
+    "engine_unavailable", "slots", "surface", "not_owner", "not_dispatched", "not_a_read", "saves_pending",
+    "door_unreachable", "caller_left")
 
 
 async def held_body(
@@ -54,6 +57,50 @@ async def held_body(
         return read.pop(0) if read else await receive()
 
     return None, again
+
+
+class Rest:
+    """Whether a door is left alone for now. ``DEADLINES`` reads in a row that ran out of time, or one that found memory
+    short, begin a rest of ``REST_SECONDS``. After it one more such read begins the next rest, and any other answer ends
+    it."""
+
+    def __init__(self) -> None:
+        #: Why the door rests, until a read after the rest's time says that it need not.
+        self.reason: str | None = None
+        self._until = 0.0
+        self._late = 0
+        self._trying = False
+
+    def lasts(self) -> bool:
+        return self.reason is not None and time.monotonic() < self._until
+
+    def lets_in(self) -> bool:
+        """Whether a read whose caller waits goes to the door. After a rest that is one read only, until its end is
+        known. ``ended`` takes the end of every read that this lets in."""
+        if self.reason is None:
+            return True
+        if self._trying or self.lasts():
+            return False
+        self._trying = True
+        return True
+
+    def ended(self, reason: str | None) -> None:
+        """Take the end of a read that the door got: why it passed, or None when it answered."""
+        self._trying = False
+        if reason in _DEADLINE_REASONS:
+            self._late += 1
+        elif reason in _UNASKED_REASONS or self.lasts() and reason != "memory":
+            return  # An answer that began before the rest does not shorten it.
+        else:
+            self._late = 0
+        if reason == "memory" or self._late >= DEADLINES:
+            self.reason, self._until = "memory" if reason == "memory" else "deadlines", time.monotonic() + REST_SECONDS
+        else:
+            self.reason = None
+
+    def as_json(self) -> dict[str, str]:
+        ends = datetime.fromtimestamp(time.time() + self._until - time.monotonic(), UTC)
+        return {"reason": self.reason, "until": ends.isoformat(timespec="seconds")}
 
 
 @dataclass(frozen=True)
@@ -140,14 +187,16 @@ class DoorUpstream:
         #: worker answered whole, and its time for those.
         self._handed_back: dict[tuple[str, str], list[float]] = {}
         self._release: str | None = None
+        #: The rest of each command that is on. A command whose reads are quick says nothing about a slow one's.
+        self._rests: defaultdict[str, Rest] = defaultdict(Rest)
         #: The requests a door last asked copies of. They count while no door is ready, too.
         self._shadowed = read_door.Routes()
         self._shadows = False
         self._copies: set[asyncio.Task[None]] = set()
         #: The shadowed reads that no door saw, by command and reason, until the next copy tells the door.
         self._unasked: Counter[tuple[str, str]] = Counter()
-        self._late = 0
-        self._rest: tuple[str, float] | None = None
+        #: The shadow's own rest. Its copies go to no caller, so after it any number of them may try.
+        self._rest = Rest()
 
     def advertise(
         self, routes: read_door.Routes | None, shadowed: read_door.Routes | None = None, release: str | None = None,
@@ -155,6 +204,7 @@ class DoorUpstream:
         if release is not None and release != self._release:
             self._release = release
             self._handed_back.clear()
+            self._rests.clear()
         self.routes, self._shadows = routes, shadowed is not None
         if shadowed is not None:
             self._shadowed = shadowed
@@ -174,11 +224,26 @@ class DoorUpstream:
         worker's answer. The caller ends that copy in any case.
 
         A door that is gone or silent past its budget loses its routes until it answers a probe again. A reply that
-        comes later goes nowhere.
+        comes later goes nowhere. A command that rests is not asked, so nobody waits for it.
         """
         started, command = time.monotonic(), self.routes.command(scope, body)
-        request = httpx.Request(
-            scope["method"], self._client.base_url.copy_with(raw_path=target), headers=headers, content=body)
+        rest, reason = self._rests[command], RESTING
+        if rest.lets_in():
+            reason = "caller_left"
+            try:
+                reason, reply = await self._ask(httpx.Request(
+                    scope["method"], self._client.base_url.copy_with(raw_path=target), headers=headers, content=body))
+            finally:
+                rest.ended(reason)
+            if reply is not None:
+                self._served += 1
+                return reply
+        self._passes[reason] += 1
+        header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
+        return header, Copy(body, command, reason, self._count_handed_back)
+
+    async def _ask(self, request: httpx.Request) -> tuple[None, DoorReply] | tuple[str, None]:
+        """The door's reply within its budget, or why there is none."""
         try:
             async with asyncio.timeout((read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000):
                 response = await self._client.send(request, stream=True)
@@ -187,19 +252,16 @@ class DoorUpstream:
                 finally:
                     await response.aclose()
         except TimeoutError:
-            self.routes, reason = None, "door_silent"
+            self.routes = None
+            return "door_silent", None
         except httpx.HTTPError:
-            self.routes, reason = None, "door_unreachable"
-        else:
-            outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
-            if outcome == read_door.SERVED:
-                self._served += 1
-                kept = [pair for pair in response.headers.raw if pair[0].lower() != read_door.OUTCOME_HEADER]
-                return DoorReply(response.status_code, kept, content)
-            reason = read_door.pass_reason(outcome) or "door_protocol"
-        self._passes[reason] += 1
-        header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
-        return header, Copy(body, command, reason, self._count_handed_back)
+            self.routes = None
+            return "door_unreachable", None
+        outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
+        if outcome != read_door.SERVED:
+            return read_door.pass_reason(outcome) or "door_protocol", None
+        kept = [pair for pair in response.headers.raw if pair[0].lower() != read_door.OUTCOME_HEADER]
+        return None, DoorReply(response.status_code, kept, content)
 
     def _count_handed_back(self, copy: Copy, reason: str) -> None:
         """Count a read that the door passed, with the worker's time for it, once the worker let its caller in."""
@@ -247,10 +309,8 @@ class DoorUpstream:
 
     def _unseen(self) -> str | None:
         """Why the door gets no copy now."""
-        if self._rest is not None:
-            if time.monotonic() < self._rest[1]:
-                return "resting"
-            self._rest = None
+        if self._rest.lasts():
+            return RESTING
         if not self._shadows:
             return "door_not_ready"
         return "slots" if len(self._copies) >= COPIES else None
@@ -304,10 +364,7 @@ class DoorUpstream:
             # The door kept nothing of this read, nor of the ones it was told about.
             self._unasked.update(told)
             self._missed(copy, reason)
-        if reason not in _UNASKED_REASONS:
-            self._late = self._late + 1 if reason in _DEADLINE_REASONS else 0
-        if reason == "memory" or self._late >= DEADLINES:
-            self._rest = ("memory" if reason == "memory" else "deadlines", time.monotonic() + REST_SECONDS)
+        self._rest.ended(reason)
         return reason
 
     def status(self) -> dict[str, Any]:
@@ -315,17 +372,15 @@ class DoorUpstream:
             "advertised": None if self.routes is None else self.routes.as_json(),
             "served": self._served,
             "passes": dict(sorted(self._passes.items())),
+            # The worker answers these commands at once. The first read after ``until`` tries the door again.
+            "resting": {command: rest.as_json() for command, rest in sorted(self._rests.items()) if rest.reason is not None},
             "shadow": self._shadow_status(),
         }
 
     def _shadow_status(self) -> dict[str, Any]:
-        rest = self._rest if self._rest is not None and time.monotonic() < self._rest[1] else None
         return {
             "advertised": self._shadowed.as_json() if self._shadows else None,
-            "resting": None if rest is None else {
-                "reason": rest[0],
-                "until": datetime.fromtimestamp(time.time() + rest[1] - time.monotonic(), UTC).isoformat(timespec="seconds"),
-            },
+            "resting": self._rest.as_json() if self._rest.lasts() else None,
             "not_yet_counted": [
                 {"command": command, "reason": reason, "count": count}
                 for (command, reason), count in sorted(self._unasked.items())],

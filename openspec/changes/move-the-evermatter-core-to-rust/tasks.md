@@ -32,7 +32,8 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 3.5 Replay recorded requests on a copy of the service's store, and judge both replies with the shadow's judge.
 - [ ] 3.6 Run the shadow on the installed service over one night and one restart, until `this_release.blocks_a_switch` holds nothing that result 3 of design D10 does not allow, and count every hand-back by its reason.
 - [ ] 3.7 Before the first switch: compare a sample of the replies that the door has served with the worker's, and count them as the shadow does, so that every later release is judged live too.
-- [ ] 3.8 Before the first switch: let a door that is `on` rest as the shadow does after repeated deadlines, so that a slow engine cannot make every read wait.
+- [x] 3.8 Before the first switch: let a door that is `on` rest as the shadow does after repeated deadlines, so that a slow engine cannot make every read wait.
+  - Proof: `tests/test_read_door_on.py` counts how often a silent engine is asked, and `test_an_engine_that_hangs_makes_three_reads_wait_and_no_more` in `native/test_read_door_service.py` stops the real engine under the real service.
 - [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has the three results of design D10.
 - [ ] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
   - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_by_hand.py`. This stays open until a release has put the wheels on PyPI.

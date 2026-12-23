@@ -112,6 +112,8 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 
 **A late door.** The worker starts at most 1.2 seconds after the whole request came, whatever the door does. A door that is late by then can have committed its receipt. The worker writes its own, so the chain can say twice that a reply went out, and never too few times. A silent door is asked nothing until it answers the manager's probe, which comes once a second.
 
+**A door that is late again and again** rests, so that a slow engine does not make every read wait. The rule and its numbers are the shadow's: three reads in a row without an answer in time begin a rest of ten minutes. Each command that is `on` rests for itself, because the quick reads of one say nothing about the slow reads of another. During the rest the worker answers the command's reads at once, and each counts as handed back (`resting`). After it, one read tries the door while the worker answers all others. If that read is late too, the next rest begins. If the engine never got it, the next read tries. Any other answer ends the rest, and so does a door of another release. The status names the command, the reason and the end of the rest.
+
 **When something fails** while a command is `on`, the worker answers, and the caller loses only time:
 
 | What fails | The worker starts | What the status says |
@@ -123,13 +125,14 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 | The lease coordinator refuses the credential, or does not answer | after 1.2 seconds at most. A door that is still starting asks for no request | `coordinator_refused` or `coordinator_unavailable` |
 | The door is dead | at once | `door_unreachable`. The manager starts another |
 | The door hangs | after 1.2 seconds | `door_silent`. The manager ends it after three probes without an answer |
+| Three reads of a command in a row are late | at once, for ten minutes | `resting`, with the reason and the end of the rest |
 | The store has a schema that this release does not know | at once: a worker that cannot open the store gives no lease | The worker's own error, as without a door |
 | The writer changes or the store is replaced during the read | after 1.2 seconds at most, and the door writes no receipt | `gate_moved`, `gate_closed` or `store_closed` |
 | The service stops or upgrades | at once, while there is a worker | The new release starts its own engine and door |
 
 **Comparing (`shadow`)**
 - The worker answers the caller as if there were no door. The ingress sends the door a copy of the request, and then a copy of the worker's reply. The door runs the whole served flow on the copy, writes no receipt, hands the worker nothing to record, and compares the two replies.
-- The shadow rests for ten minutes after three reads in a row without an answer in time, or after one under memory pressure. The reads of that time are counted as handed back. A door that is `on` has no such rest yet, and gets one before the first switch.
+- The shadow rests for ten minutes after three reads in a row without an answer in time, or after one under memory pressure. The reads of that time are counted as handed back.
 
 Alternative rejected: a door that forwards the request to the worker. Every live read would gain a hop, and a door that hangs would hold the caller.
 

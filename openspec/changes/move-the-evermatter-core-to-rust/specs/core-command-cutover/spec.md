@@ -151,6 +151,21 @@ While a read command is `on`, Python SHALL answer each request that the core can
 - **WHEN** the switch goes from `on` to `off` and the service restarts
 - **THEN** Python answers every request, and the store needs no step for it
 
+### Requirement: A core that is late again and again rests
+
+While a read command is `on`, repeated deadlines SHALL begin a rest of that command, by the same rule as in shadow. During the rest Python SHALL answer the command's reads without a wait for the core, and the status SHALL name the rest and its end. After the rest one read SHALL try the core while Python answers all others. That read's end SHALL decide whether the next rest begins.
+
+#### Scenario: An engine is out of time
+
+- **WHEN** three reads of a command in a row get no answer of the core in time
+- **THEN** Python answers the next reads of that command at once, and the status counts them and names the end of the rest
+- **AND** the reads of another command still go to the core
+
+#### Scenario: The engine is quick again
+
+- **WHEN** the rest is over and the read that tries the core gets its answer in time
+- **THEN** the core serves the command's reads again, without a restart or a setting
+
 ### Requirement: A shadowed read costs its caller nothing
 
 While a read command is in shadow, Python SHALL answer every request as if the core did not run. The core SHALL work on a copy, and the caller MUST NOT wait for it. The core MUST NOT write a receipt or any other record of a read that Python has recorded. What the shadow keeps MUST stay in the vault's private state and MUST NOT hold a value from a reply. After repeated deadlines, or under memory pressure, the shadow SHALL rest and count the reads that it left out.

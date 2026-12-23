@@ -138,10 +138,15 @@ def status(manager: Any) -> dict[str, Any]:
         door = {**(found["door"] or {})}
         for command, reasons in (door.get("on_unproven") or {}).items():
             found["summary"] += f"; {command} is on, and its shadow in this release forbids that: {'; '.join(reasons)}"
+        ingress = manager.ingress.door.status()
+        for command, rest in (ingress.get("resting") or {}).items():
+            found["summary"] += (
+                f"; {command} rests after repeated {rest['reason']}: the worker answers it at once, and the first read after"
+                f" {rest['until']} tries the door again")
         # The door keeps what it handed back in shadow, and the ingress what it handed back of the commands that are on.
         handed_back = read_door.most_costly_first([*door.pop("handed_back", ()), *manager.ingress.door.handed_back()])
         return {
-            **found, "door": door or None, "handed_back": handed_back, "ingress": manager.ingress.door.status(),
+            **found, "door": door or None, "handed_back": handed_back, "ingress": ingress,
         }
     if not read_door.commands_in("on", "shadow"):
         reason = "switch"

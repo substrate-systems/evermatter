@@ -779,7 +779,7 @@ def test_a_worker_keeps_the_marks_of_a_read_until_no_door_can_ask(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_still_count(halves, monkeypatch):
+def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_still_count(halves):
     """Catches a shadow that loads a machine it cannot keep up with, and one that hides the reads it skipped."""
     def late(attempt):
         attempt.started -= 5
@@ -802,17 +802,19 @@ def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_sti
         found = halves.upstream.status()["shadow"]
         assert found["resting"]["reason"] == "deadlines"
         assert found["not_yet_counted"] == [{"command": "read_memory", "reason": "resting", "count": 2}]
-        halves.answer = lambda attempt: mcp(REPLY)
-        monkeypatch.setattr(read_door_ingress, "REST_SECONDS", 0)
-        halves.upstream._rest = ("deadlines", time.monotonic())
+        halves.upstream._rest._until = 0.0
+        halves.answer = unasked
         assert await halves.read() is None, "it tries again after its rest"
+        assert halves.upstream.status()["shadow"]["resting"] is None, "a read that no engine got begins no rest"
+        halves.answer = lambda attempt: mcp(REPLY)
+        assert await halves.read() is None
         assert halves.upstream.status()["shadow"]["not_yet_counted"] == []
 
     asyncio.run(scenario())
     found = halves.counted()
-    assert found["reads"] == 11 and found["answered"]["count"] == 2
+    assert found["reads"] == 12 and found["answered"]["count"] == 2
     assert {why: part["count"] for why, part in found["handed_back"].items()} == {
-        "late": 5, "resting": 2, "engine_unavailable": 2}
+        "late": 5, "resting": 2, "engine_unavailable": 3}
 
 
 def test_a_machine_short_of_memory_ends_the_shadow_before_the_engine_works(halves, monkeypatch):

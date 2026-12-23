@@ -127,7 +127,9 @@ def in_time(service: Service, call) -> tuple:
     No way at all is among these: the worker asks nothing of a door that was silent until it answers a probe."""
     for _attempt in range(20):
         reply, way = service.through(call)
-        if way not in ("budget", "deadline", "receipt", "late", "slots", "door_silent", ""):
+        if way == "resting":
+            wake(service)
+        elif way not in ("budget", "deadline", "receipt", "late", "slots", "door_silent", ""):
             break
         time.sleep(0.2)
     return reply, way
@@ -290,6 +292,39 @@ def test_a_door_or_engine_that_dies_or_hangs_mid_request_costs_the_caller_only_t
         service.until(lambda: read(service, page) == (expected, "served"), READY_SECONDS)
 
 
+def test_an_engine_that_hangs_makes_three_reads_wait_and_no_more(service):
+    """Catches a door that is on and has every read wait for an engine that is out of time."""
+    service.running(**ON)
+    page = service.page["path"]
+    expected, way = in_time(service, lambda: page_of(service, page))
+    assert way == "served"
+    rest, deadline = None, time.monotonic() + 90
+
+    def looked() -> bool:
+        """An engine that hangs for long is replaced, so the new one is suspended too."""
+        nonlocal rest
+        rest = service.door()["ingress"]["resting"].get("read_memory")
+        if rest is None:
+            os.kill(service.pid("engine"), signal.SIGSTOP)
+        return True
+
+    try:
+        service.until(looked, 90)
+        while rest is None:
+            assert time.monotonic() < deadline, service.tail()
+            assert page_of(service, page) == expected
+            time.sleep(1)
+            service.until(looked, 90)
+        assert rest["reason"] == "deadlines", service.door()
+        assert [read(service, page) for _ in range(5)] == [(expected, "resting")] * 5
+        assert f"the first read after {rest['until']} tries the door again" in service.door()["summary"]
+        assert "resting" in {line["reason"] for line in service.door()["handed_back"]}
+    finally:
+        with suppress(ProcessLookupError, TypeError):  # between two engines there is none
+            os.kill(service.pid("engine"), signal.SIGCONT)
+        service.stop()  # the rest is longer than the other tests may wait
+
+
 def test_a_new_worker_gets_a_new_door(service):
     """Catches a door that serves on under the lease of a worker that is gone."""
     service.running(**ON)
@@ -361,11 +396,12 @@ def test_a_records_query_gets_the_workers_reply(service, query):
 
 
 def wake(service: Service) -> None:
-    """Start the service again when its shadow rests. A busy machine is soon late three times in a row, and the rest is
-    longer than a test may wait."""
-    if service.door()["ingress"]["shadow"]["resting"] is not None:
+    """Start the service again when its shadow or a command that is on rests. A busy machine is soon late three times in
+    a row, and the rest is longer than a test may wait."""
+    found, settings = service.door()["ingress"], service.settings
+    if found["resting"] or found["shadow"]["resting"] is not None:
         service.stop()
-        service.running(**SHADOW)
+        service.running(**settings)
 
 
 def compared(service: Service, command: str, call, *verdicts: str) -> dict:
