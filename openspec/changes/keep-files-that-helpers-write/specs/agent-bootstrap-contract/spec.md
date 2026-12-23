@@ -2,21 +2,26 @@
 
 ### Requirement: An upload ticket is not a save
 
-A client hook SHALL count a file as kept only when a reply proves it: a committed or already stored receipt from a save, or the receipt that the upload block prints in a shell result. A reply that only issues an upload ticket SHALL NOT count as a write to the knowledge base, for the file check and for the capture reminder.
+A client hook SHALL count a file as kept only when a reply proves it: a stored file's row with its SHA-256, or an answer that carries the ticket's `status` and names the saved page. A reply that only issues an upload ticket SHALL NOT count as a write to the knowledge base, for the file check and for the capture reminder.
 
 #### Scenario: A ticket without a send
 
 - **WHEN** a turn lands work, and its only Evermatter call is a `save_source` with `upload` whose reply issues a ticket, and nothing is sent
 - **THEN** the capture reminder fires as it does for a turn without a save
 
-#### Scenario: The upload block printed a receipt
+#### Scenario: The upload block printed that the file is saved
 
-- **WHEN** the turn also ran the upload block and its output holds the receipt of the saved file
+- **WHEN** the turn also ran the upload block, and its output holds the ticket's `status` with the `ref` of the saved page
 - **THEN** the turn counts as a write and that file counts as kept
+
+#### Scenario: The file is only held
+
+- **WHEN** the output of the upload block holds the ticket's `status` and names no saved page
+- **THEN** the turn does not count as a write and that file does not count as kept
 
 ### Requirement: The Stop hook learns of files from reports
 
-On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look for files that this session's work produced and that are not proven kept. It SHALL learn of them from the last message of each helper or workflow helper that finished since the last look, and from the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the check SHALL wait.
+On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look for files that this session's work produced and that are not proven kept. It SHALL learn of them from the last message of each helper or workflow helper that finished since the last look, and from the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the hook SHALL send no file check.
 
 #### Scenario: Helpers wrote reports and the conclusions were saved
 
@@ -97,12 +102,17 @@ The check SHALL name a file that is not proven kept once more at a later Stop, a
 
 ### Requirement: The file check stays local and bounded
 
-The hook SHALL call no service for the file check. It SHALL bound the transcripts, the bytes and the time that it spends, and SHALL continue an unfinished look at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
+The hook SHALL call no service for the file check. It SHALL look for proofs at every Stop, in all rows that the transcripts gained since its last look. It SHALL bound the time that it spends and SHALL continue an unfinished look at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
 
 #### Scenario: The time limit ends a look
 
 - **WHEN** the time limit ends a look before all helper transcripts were read
 - **THEN** the next Stop reads the remaining ones
+
+#### Scenario: A file is saved while another helper runs
+
+- **WHEN** a report is saved at a Stop where another helper still runs, and many rows follow before the last helper finishes
+- **THEN** the hook does not name that report
 
 #### Scenario: The list cannot be written
 

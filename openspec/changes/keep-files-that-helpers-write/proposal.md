@@ -37,4 +37,4 @@ Not in this change: a new hook registration, a new server operation and a new up
 
 - Specs: `agent-bootstrap-contract` (six added requirements) and `generated-artifact-adoption` (one modified, one added).
 - Code: `src/evermatter/_hooks/evermatter_capture_nudge.py`, a few lines in `evermatter_tool_result.py` and `evermatter_retrieve_nudge.py` beside it, and the generated plugin copies.
-- Estimate: about 200 added lines of hook code, and 270 lines of tests and cases.
+- Size: about 280 added lines of hook code, comments and blank lines included, and about 500 lines of tests and cases.
