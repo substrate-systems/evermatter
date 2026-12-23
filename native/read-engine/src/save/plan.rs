@@ -36,7 +36,6 @@ pub struct Place {
 /// Where the bytes of a file are before the save.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Bytes {
-    #[allow(dead_code)] // the ported command gives its call back
     Here(Body),
     /// A file that Python keeps for the save. The core only reads it.
     #[allow(dead_code)] // the ported command has its text in the call
@@ -77,7 +76,6 @@ pub enum Write {
     /// A file that is no page (`super::original`). `page` is its path in the vault, which nothing has yet. The store
     /// keeps its hash and its size, and neither its bytes nor a derived row. It stands after the plan's pages, as in
     /// Python's commit.
-    #[allow(dead_code)] // the ported command gives its call back
     Original { page: PageRef, place: Place, bytes: Bytes, sha256: String, size: u64 },
 }
 

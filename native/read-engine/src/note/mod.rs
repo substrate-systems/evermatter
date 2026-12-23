@@ -23,7 +23,7 @@ pub mod page;
 mod proof;
 mod relations;
 mod review;
-mod routing;
+pub(crate) mod routing;
 mod rules;
 pub(crate) mod tags;
 mod terminal;
