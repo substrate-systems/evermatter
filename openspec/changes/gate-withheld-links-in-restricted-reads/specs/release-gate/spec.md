@@ -90,7 +90,7 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 - **AND** under load, the names in `coverage_not_measured` MAY differ
 - **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 - **AND** an entry MAY be missing when it repeats a writer's own row or mapping in a place that the gate does not know, and a field in it that has a name the product uses for paths holds the path of a withheld file; the answer without that file MAY print that path as written
-- **AND** the preview of a stored plan and the refusal to run it MAY tell a page of the plan that is withheld from one that is gone, by the health, the steps left out and the code, but not by a name
+- **AND** the preview of a stored plan and the refusal to run it MAY tell a page of the plan that is withheld from one that is gone, by the health and the code, but not by a name or by text of the page
 
 #### Scenario: The product's own examples
 
@@ -366,7 +366,7 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 
 - **WHEN** a restricted caller applies or resumes a stored plan with a step on a page that is withheld from it, and the call is refused
 - **THEN** the refusal reads `[unavailable]` in place of the page's whole path
-- **AND** the preview of that plan shows nothing of the page's stored text
+- **AND** the preview of that plan shows only the id and the kind of that step
 
 #### Scenario: A run that the owner began
 

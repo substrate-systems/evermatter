@@ -429,12 +429,12 @@ def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(
 @pytest.mark.parametrize("held", ["withheld", "absent"])
 def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault: Path, held: str) -> None:
     """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker. The
-    preview must leave out the text that the plan holds of that page, which it knows by the path."""
+    preview repeated that path in the plan's title, and the text that the plan holds of the page."""
     with library_scope():
         page = _write(root_vault, "Zebra quorum lantern", note_type="insight")
         plan = writer_lease.invoke_command(
             MAINTAIN, root_vault, mode="curation", curation_action="propose",
-            plan={"version": 1, "title": "Correct a page", "steps": [{"step_id": "s1", "kind": "edit", "args": {
+            plan={"version": 1, "title": f"Correct {page}", "steps": [{"step_id": "s1", "kind": "edit", "args": {
                 "path": page, "why": "The order changed.",
                 "operation": {
                     "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
@@ -451,7 +451,8 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault:
         with pytest.raises((OpError, ValueError)) as refused:
             _apply(root_vault, plan)
     for text in (str(shown), str(refused.value)):
-        assert not any(word in text.lower() for word in ("zebra", "quorum", "lantern"))
+        assert not any(word in text.lower() for word in ("zebra", "quorum", "lantern", "runbook", "restart", "stop order"))
+    assert [step["kind"] for step in shown["actions"]] == [step["kind"] for step in shown["binding_manifest"]] == ["edit"]
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])
