@@ -7,12 +7,43 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
-from .. import extraction_parts, kbdir, layout, note, note_types, project_keys
+from .. import extraction_parts, kbdir, layout, memory_refs, note, note_types, project_keys
 from ..cli_ops import OpError
+from ..governance import lifecycle
 from ..held_fs import vault_name_key
 from ..relayout_record import OperationRow
 from .facts import PageFact
 from .inventory import ManagedFile
+
+
+#: The reason of a file that came back to its old place after its page was deleted at the new one.
+PAGE_WAS_DELETED = "page_deleted_after_the_move"
+
+
+def deleted_pages(
+    root: Path, files: Sequence[ManagedFile], rows: Sequence[OperationRow], facts: Mapping[str, PageFact],
+    registry: layout.Registry,
+) -> list[layout.Unmappable]:
+    """Files at a former place whose page was deleted after the move to `root`.
+
+    The removal marker names the page by its place at the root and by its identity. In `nested` the file would have an
+    ordinary place that no marker names, so every reader of its folder would get the deleted page.
+    """
+    returned = [item.path for item in files if layout.at_former_place(item.path)]
+    tombstones = lifecycle.tombstoned_paths(root) if returned else frozenset()
+    if not tombstones or lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones:  # damaged markers stop the plan on their own
+        return []
+    places = {row.old_path: row.new_path for row in rows}
+    found = []
+    for path in returned:
+        old, new = layout.new_place(path, places, registry)
+        if lifecycle.is_tombstoned_in(tombstones, old):
+            continue  # its marker names the place in `nested` too
+        fact = facts.get(path)
+        identity = memory_refs.memory_ref(fact.exomem_id) if fact is not None and fact.exomem_id else ""
+        if any(lifecycle.is_tombstoned_in(tombstones, name) for name in (new, identity)):
+            found.append(layout.Unmappable(path, PAGE_WAS_DELETED, (new,)))
+    return found
 
 
 def restored_paths(

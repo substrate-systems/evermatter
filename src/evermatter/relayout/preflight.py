@@ -14,6 +14,7 @@ from ..cli_ops import OpError
 from ..collection_store import chain, connection, custody, edit_back, schema
 from ..vault_store import derivation, mode, read, rollback
 from . import disclosure as disclosure_module
+from . import reverse
 from .inventory import unheld_files
 from .plan import RelayoutPlan
 from .sampled import SAMPLE_LIMIT
@@ -129,14 +130,14 @@ def require_views_unchanged(root: Path, conn: Connection) -> None:
             )
 
 
-def require_none(unheld: list[str], problem: str, go_on: str) -> None:
-    """Refuse files that the store does not know, by name, with the `problem` and the repair `go_on`."""
-    if unheld:
-        shown = "; ".join(unheld[:SAMPLE_LIMIT])
-        more = f"; and {len(unheld) - SAMPLE_LIMIT} more" if len(unheld) > SAMPLE_LIMIT else ""
+def require_none(files: list[str], problem: str, go_on: str, *, code: str = "RELAYOUT_FILE_NOT_STORED") -> None:
+    """Refuse `files` by name, with the `problem` and the repair `go_on`. By default the store does not know them."""
+    if files:
+        shown = "; ".join(files[:SAMPLE_LIMIT])
+        more = f"; and {len(files) - SAMPLE_LIMIT} more" if len(files) > SAMPLE_LIMIT else ""
         raise OpError(
-            "RELAYOUT_FILE_NOT_STORED", f"{problem} ({len(unheld)}): {shown}{more}. {go_on}",
-            details={"unheld": unheld[:SAMPLE_LIMIT], "unheld_count": len(unheld)},
+            code, f"{problem} ({len(files)}): {shown}{more}. {go_on}",
+            details={"files": files[:SAMPLE_LIMIT], "file_count": len(files)},
         )
 
 
@@ -172,8 +173,22 @@ def require_plan(plan: RelayoutPlan) -> None:
             )
         shown = ", ".join(list(occupied)[:5]) + (f" and {len(occupied) - 5} more" if len(occupied) > 5 else "")
         raise OpError("RELAYOUT_PATH_COLLISION", f"Move the existing {shown} before relayout.")
+    again = "stop it, back up the store again, then run --revert again."
+    require_none(
+        [item.current_path for item in plan.unmappable if item.reason == reverse.PAGE_WAS_DELETED],
+        "These files came back to their old places after their pages were deleted, and the move back would show them to "
+        "every reader of their folder", f"Start the service, move each file out of the vault or delete it, {again}",
+        code="RELAYOUT_PAGE_DELETED",
+    )
     if plan.unmappable:
-        raise OpError("RELAYOUT_UNMAPPABLE", f"Resolve the placement of {plan.unmappable[0].current_path} in relayout --plan.")
+        first = plan.unmappable[0]
+        if plan.target is layout.Layout.NESTED and first.also:
+            raise OpError(
+                "RELAYOUT_UNMAPPABLE",
+                f"{first.current_path} and {first.also[0]} want the same place in the managed folder. Start the service, "
+                f"give one of the two another place, {again}",
+            )
+        raise OpError("RELAYOUT_UNMAPPABLE", f"Resolve the placement of {first.current_path} in relayout --plan.")
     if (plan.registry_findings or plan.diagnostics.get("unreadable_files")
             or plan.links.counts.unreadable_pages or plan.collection_links.counts.unreadable_pages):
         raise OpError("RELAYOUT_UNMAPPABLE", "Fix the unmappable files or unreadable inputs named by relayout --plan.")

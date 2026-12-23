@@ -402,6 +402,7 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
         restored: tuple[str, ...] = ()
         restored_bytes: dict[str, bytes] = {}
         restored_facts: dict[str, PageFact] = {}
+        deleted: list[layout.Unmappable] = []
         policy_read = read_policy(root)
         if wanted is layout.Layout.NESTED:
             reverts, rows, audit = inventory.prior_layout_move()
@@ -419,6 +420,7 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
                 reverse.placement(root, item, facts.get(item.path), recorded.get(item.path), registry, projects)
                 for item in inventory.managed
             ]
+            deleted = reverse.deleted_pages(root, inventory.managed, rows, facts, registry)
         else:
             placements = _place_all(inventory, facts, registry)
             hubs = tuple(placement.current_path for placement in placements if _is_hub(placement))
@@ -434,13 +436,15 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
                 placements = [placement for placement in placements if placement.current_path not in retired]
         allocations = layout.allocate(placements)
         moved = layout.final_paths(placements, allocations)
+        for item in deleted:
+            moved.pop(item.current_path, None)
         path_conflicts = _restored_conflicts(moved, restored)
         for conflict in path_conflicts:
             del moved[conflict.current_path]
         parent_conflicts = _file_parent_conflicts(moved)
         for conflict in parent_conflicts:
             del moved[conflict.current_path]
-        path_conflicts += parent_conflicts
+        path_conflicts += parent_conflicts + deleted
         marks["facts"] = time.monotonic()
 
         outside_markdown = [path for entry in inventory.outside.values() for path in entry.markdown]

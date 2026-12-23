@@ -73,6 +73,7 @@ from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission, authority, capability, connection, replica
 from evermatter.collection_store.connection import store_path
+from evermatter.governance import lifecycle
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.relayout import journal, plan, preflight, store_change, verify
 from evermatter.vault_store import (
@@ -2001,7 +2002,8 @@ def test_a_changed_file_and_a_page_that_does_not_derive_never_lock_the_vault(wal
 def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_the_vault_moves_back(walk):
     """An offline device brings a page back after the move, and the service takes it in. Defect: no selector names that
     place, so the page lost its scopes, and `--revert` refused because the page stood in its own way. The relayout
-    record outlives a move back, so its presence alone must not withhold the pages of a `nested` vault."""
+    record outlives a move back, so its presence alone must not withhold the pages of a `nested` vault. A removal marker
+    of a page deleted since the move names no place in `nested`, so the move back published such a page again."""
     root = walk.root
     restrict_external(root, f'paths: ["{KB}/Sources/Articles/**"]')
     _settle_in_store(root)
@@ -2018,19 +2020,21 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
                     assert str(refused).startswith("NOT_FOUND"), refused
         return found
 
-    def take_in() -> None:
-        (root / late).parent.mkdir(parents=True, exist_ok=True)
-        (root / late).write_bytes(text)
-        _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(
-            write.Origin.OUTSIDE_EDITOR, "Read the page that a device brought back", puts=(write.PagePut(late, text),),
-        )))
+    def commit(origin: write.Origin = write.Origin.GOVERNED, **change) -> None:
+        _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(origin, "Save the pages.", **change)))
+
+    def take_in(path: str) -> None:
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(text)
+        commit(write.Origin.OUTSIDE_EDITOR, puts=(write.PagePut(path, text),))
 
     walk.run(walk.command("--apply"))
-    take_in()
+    take_in(late)
     assert reads(late) == {"owner": late}
     assert reads("Alpha.md") == {"owner": "Alpha.md", "external": "Alpha.md"}
     report = layout_report.report(root)
-    assert report["former_folder"]["sample"] == [{"path": late, "repair": f"Move {late} to Late.md."}]
+    assert [item["path"] for item in report["former_folder"]["sample"]] == [late]
+    assert f"Move {late} to Late.md." in report["remedy"]
     assert not layout_report.settled(report)
 
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
@@ -2041,8 +2045,23 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     # page still leads everybody else to its new place.
     walk.run(walk.command("--apply"))
     assert reads("Late.md") == {"owner": "Late.md", "external": "Late.md"}
-    take_in()
+    take_in(late)
     assert reads(late) == {"owner": late, "external": "Late.md"}
+
+    # Two pages now want one place in `nested`, and one page came back that was deleted at its new place.
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert f"{late} and Late.md want the same place" in error and "give one of the two another place" in error, error
+    deleted, returned = "Sources/Articles/withdrawn.md", f"{KB}/Sources/Articles/withdrawn.md"
+    take_in(deleted)
+    with library_scope():
+        assert lifecycle.begin_deletion(root, source_rel=deleted, trash_rel="_trash/withdrawn.md").governed
+    commit(deletes=(write.PageDelete(deleted),))
+    take_in(returned)
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert "after their pages were deleted" in error and f"(1): {returned}. Start the service, move each" in error, error
+    commit(deletes=(write.PageDelete(late), write.PageDelete(returned)))
+    assert walk.run(walk.command("--revert"))["layout"] == "nested"
+    assert (root / late).is_file() and not (root / returned).exists()
 
 
 @pytest.mark.timeout(230)
