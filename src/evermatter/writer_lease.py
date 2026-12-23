@@ -4771,6 +4771,8 @@ class IdempotencyStore:
                     # The waiter already acquired the new attempt under the SQLite transaction.
                     break
                 disposition, stored = waited
+                if disposition == "outcome_unknown":
+                    continue  # a sweep ended the claim meanwhile, and the intake may hold the call for it
             source_result = source_result_custody.current(self)
             if source_result is not None and disposition in {"completed", "canonical_resume"}:
                 stored = source_result.decode(stored)
@@ -5340,21 +5342,52 @@ class IdempotencyStore:
         )
         return self._exact_evidence(commit_evidence, row[0], attempt)
 
-    def settle_dead_claim(self, key: str, commit_evidence: Any) -> None:
-        """Apply the retry path's transition to a dead owner's `executing` claim.
+    @contextmanager
+    def dead_claim(self, key: str, row: tuple[Any, ...]) -> Iterator[_ExecutionAttempt | None]:
+        """Hold the dead `executing` claim `row` of `key` for the body, or give None when it is no longer that claim.
+
+        A sweep reads how the save ended outside the claim's transaction, and files it. A retry that took the claim
+        between the two would save what the sweep files as never saved, so the claim has an owner until
+        `settle_dead_claim`, and a retry waits for it. A body that ends without that leaves the claim dead, for the
+        next pass. The attempt's own columns stay, so its commit evidence stays valid.
+        """
+        holder = _new_attempt()
+        holder.handle = _acquire_own_owner_lock(self.state_dir, holder.attempt_id)
+        try:
+            held = False
+            if holder.handle is not None:
+                with self._connect() as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    if self._claim_row(conn, key) == row and row[1] == "executing" and self._owner_dead(row, self.clock()):
+                        conn.execute("UPDATE mutations SET owner = ? WHERE key = ?", (holder.attempt_id, key))
+                        held = True
+            yield holder if held else None
+        finally:
+            self._release_attempt(key, holder)
+            self._notify_waiters()
+
+    @staticmethod
+    def _claim_row(conn: sqlite3.Connection, key: str) -> tuple[Any, ...] | None:
+        return conn.execute(
+            "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, commit_secret "
+            "FROM mutations WHERE key = ?", (key,),
+        ).fetchone()
+
+    def settle_dead_claim(self, key: str, holder: _ExecutionAttempt, commit_evidence: Any) -> bool:
+        """Apply the retry path's transition to the `executing` claim that `dead_claim` holds; False for any other.
 
         Its terminal update clears the claim's input.
         """
         now = self.clock()
         with self._connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT digest, state, result, updated_at, owner, attempt_id, commit_token, "
-                "commit_secret FROM mutations WHERE key = ?",
-                (key,),
-            ).fetchone()
-            if row is not None and row[1] == "executing":
-                self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+            row = self._claim_row(conn, key)
+            if row is None or row[1] != "executing" or row[4] != holder.attempt_id:
+                return False
+            # Released under the write lock: the claim reads as dead here, and no retry can take it before the end.
+            self._release_attempt(key, holder)
+            self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
+            return True
 
     def _abandon_if_dead(
         self,
@@ -6149,12 +6182,12 @@ class IdempotencyStore:
         self._notify_waiters()
         return True
 
-    def _delete_pending(self, key: str, digest: str) -> None:
+    def _delete_executing(self, key: str, digest: str, attempt: _ExecutionAttempt) -> None:
         with self._connect() as conn:
             conn.execute(
-                "DELETE FROM mutations WHERE key = ? AND digest = ? "
+                "DELETE FROM mutations WHERE key = ? AND digest = ? AND attempt_id = ? "
                 "AND state IN ('pending', 'reserved', 'executing')",
-                (key, digest),
+                (key, digest, attempt.attempt_id),
             )
         self._notify_waiters()
 
@@ -6165,7 +6198,7 @@ class IdempotencyStore:
         With the key left free, the next look would deny a save that the unknown attempt may have written.
         """
         if attempt.replaced is None or (receipted is not None and receipted()):
-            self._delete_pending(key, digest)
+            self._delete_executing(key, digest, attempt)
             return
         with self._connect() as conn:
             conn.execute(

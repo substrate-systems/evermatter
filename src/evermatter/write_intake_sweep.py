@@ -98,21 +98,23 @@ def _sweep_claims(root: Path, manager: Any, limit: int) -> int:
     for key, row, stored in claims:
         if key in owned:
             continue  # its open receipt or its redeem settles it
-        key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
-        evidence = partial(manager.exact_commit_evidence, root, key_digest)
-        committed = manager.idempotency.claim_committed(row, evidence)
-        # The executing timestamp bounds inference after a create's owner disappeared.
-        started = row[3]
-        expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
-
-        def within_window(start: float = started, end: float = expires) -> bool:
-            return start <= manager.idempotency.clock() <= end
-
-        if not _keep_claim(root, key, stored, committed, within_window=within_window):
-            continue  # no row was written: the claim keeps its input for the next pass
-        manager.idempotency.settle_dead_claim(key, evidence)
-        settled += 1
+        with manager.idempotency.dead_claim(key, row) as holder:
+            settled += holder is not None and _end_claim(root, manager, key, row, stored, holder)
     return settled
+
+
+def _end_claim(root: Path, manager: Any, key: str, row: tuple[Any, ...], stored: str, holder: Any) -> bool:
+    """End one dead claim that this sweep holds; False leaves it, with its input, for the next pass."""
+    key_digest = hashlib.sha256(key.encode("utf-8")).hexdigest()
+    evidence = partial(manager.exact_commit_evidence, root, key_digest)
+    committed = manager.idempotency.claim_committed(row, evidence)
+    # The executing timestamp bounds inference after a create's owner disappeared.
+    started = row[3]
+    expires = started + manager.config.mutation_timeout_seconds + 2 * SWEEP_INTERVAL_SECONDS
+    return (
+        _keep_claim(root, key, stored, committed, within_window=lambda: started <= manager.idempotency.clock() <= expires)
+        and manager.idempotency.settle_dead_claim(key, holder, evidence)
+    )
 
 
 def _keep_claim(vault_root: Path, key: str, stored: str, committed: bool, *,
