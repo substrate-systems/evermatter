@@ -1295,9 +1295,10 @@ def _warm_request_path(vault_root: Path) -> None:
         return
     started = time.perf_counter()
     try:
-        from . import commands, state_paths, working_set
+        from . import cited_addresses, commands, state_paths, working_set
         from .vault_store import read as store_read
 
+        cited_addresses.warm()
         # The two scopes that the activation door holds around this body. Without them, each
         # page that a rebuilt index reads resolves the state directory and opens its own reader.
         with (

@@ -1112,6 +1112,8 @@ class CreationCommit:
     undeclared_referents: dict[str, Any] | None = None
     # Diagnostics only: the owner's saving setting for this page's domains is below the vault-wide one.
     capture_scope: dict[str, Any] | None = None
+    # Advisory only: the web addresses this write added that no Source holds (`cited_addresses`).
+    unsaved_addresses: dict[str, Any] | None = None
     # Server-internal point-lookup context. The mutation terminal consumes and
     # strips it; no response detail exposes a local vault path.
     relation_advisory_context: dict[str, Any] | None = None
@@ -1155,6 +1157,8 @@ class CreationCommit:
             value["undeclared_referents"] = self.undeclared_referents
         if self.capture_scope is not None:
             value["capture_scope"] = self.capture_scope
+        if self.unsaved_addresses is not None:
+            value["unsaved_addresses"] = self.unsaved_addresses
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.vocabulary_resolution is not None:
@@ -1292,6 +1296,7 @@ class ExistingCommit:
     # A FIFTH kind, as in `CreationResult`: the names this write newly links with no page behind them.
     undeclared_referents: dict[str, Any] | None = None
     capture_scope: dict[str, Any] | None = None
+    unsaved_addresses: dict[str, Any] | None = None
     relation_advisory_context: dict[str, Any] | None = None
     # Exact canonical write bytes, not the normalized semantic source hash.
     # Absent on legacy/replay results without an exact byte proof.
@@ -1334,6 +1339,8 @@ class ExistingCommit:
             value["undeclared_referents"] = self.undeclared_referents
         if self.capture_scope is not None:
             value["capture_scope"] = self.capture_scope
+        if self.unsaved_addresses is not None:
+            value["unsaved_addresses"] = self.unsaved_addresses
         if self.relation_advisory_context is not None:
             value["_relation_advisory_context"] = self.relation_advisory_context
         if self.after_hash is not None:
@@ -3689,6 +3696,25 @@ def _capture_scope_block(vault_root: Path, state: Any) -> dict[str, Any] | None:
         return None
 
 
+def _unsaved_addresses_block(vault_root: Path, state: Any, *, previous_state: Any = None) -> dict[str, Any] | None:
+    """The web addresses this write added that no Source holds, or None. Advisory; never raises.
+
+    Shares `_structure_suggestion`'s placement: after the guarded write has returned, with no lock held.
+    `previous_state` is the page before an edit, or the predecessor of a successor page. It does no work
+    while its setting is off (`cited_addresses.enabled`). A fault here costs the caller the line, never the write.
+    """
+    try:
+        from . import cited_addresses
+
+        if not cited_addresses.enabled():
+            return None
+        with call_spans.span("post_commit.unsaved_addresses"):
+            return cited_addresses.block(vault_root, state, previous=previous_state)
+    except Exception:  # noqa: BLE001 - a line about addresses never breaks a commit
+        log.debug("cited-address advice failed (non-fatal)", exc_info=True)
+        return None
+
+
 @call_spans.timed("post_commit.entity_candidate")
 def _entity_candidate_block(
     vault_root: Path,
@@ -3848,6 +3874,9 @@ class _PageAdvice:
                 root, state, corpus, previous_state=self.referent_previous, candidate=candidate
             )
             blocks["capture_scope"] = _capture_scope_block(root, state)
+            blocks["unsaved_addresses"] = _unsaved_addresses_block(
+                root, state, previous_state=self.referent_previous
+            )
         except write_advice.AdviceSkipped:
             blocks[write_advice.SKIPPED_KEY] = True
         if unverified:
@@ -3978,6 +4007,7 @@ def commit_existing(
         entity_candidate=candidate,
         undeclared_referents=referents,
         capture_scope=_capture_scope_block(vault_root, preflight.after),
+        unsaved_addresses=_unsaved_addresses_block(vault_root, preflight.after, previous_state=preflight.before),
         relation_advisory_context=context,
     )
 
@@ -6631,6 +6661,11 @@ def _creation_post_commit(
         entity_candidate=candidate,
         undeclared_referents=referents,
         capture_scope=_capture_scope_block(vault_root, preflight.semantic_state),
+        unsaved_addresses=_unsaved_addresses_block(
+            vault_root,
+            preflight.semantic_state,
+            previous_state=_predecessor_state(preflight.corpus, predecessor_path),
+        ),
         relation_advisory_context=context,
         vocabulary_resolution=(
             preflight.vocabulary_binding.as_dict()

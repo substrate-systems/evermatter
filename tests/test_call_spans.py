@@ -708,6 +708,7 @@ _DOCUMENTED_SPAN_NAMES = frozenset(
         "post_commit.capture_sweep",
         "post_commit.entity_candidate",
         "post_commit.undeclared_referents",
+        "post_commit.unsaved_addresses",
         "command.write_advice",
         "write_advice.vocabulary_carrier",
         "write_advice.tag_advisory",

@@ -360,20 +360,22 @@ def same_url_sources(vault_root, url: str, *, limit: int = 5) -> SameUrl | None:
 
 
 def sources_by_url(
-    vault_root, url: str, *, limit: int = 5, include_protected: bool = False
+    vault_root, url: str, *, limit: int = 5, include_protected: bool = False, candidates: tuple[str, ...] | None = None
 ) -> tuple[SameUrl | None, bool]:
     """The readable Sources of `url`'s canonical form, and whether the index could answer.
 
     `include_protected` also counts raw-protected Sources, which an advisory never names: only a caller that
     may read them in full asks for it, and a page the caller may not read is dropped by `readable_page` anyway.
-    The second item is False when the index could not answer, so "no match" and "unknown" stay apart.
+    The second item is False when the index could not answer, so "no match" and "unknown" stay apart. A
+    caller that has read the index already gives the paths it found as `candidates`.
     """
     from . import lexstore, source_corrections
 
     canonical = canonical_url(url)
     if canonical is None:
         return None, True
-    candidates = lexstore.source_url_candidates(vault_root, canonical)
+    if candidates is None:
+        candidates = lexstore.source_url_candidates(vault_root, canonical)
     replaced = source_corrections.silence(vault_root)
     found: list[Duplicate] = []
     for rel in candidates or ():

@@ -1728,6 +1728,40 @@ def _capture_scope_projection(leaf: Any) -> dict[str, Any] | None:
     return None
 
 
+def _unsaved_addresses_projection(leaf: Any) -> dict[str, Any] | None:
+    """Lift the `unsaved_addresses` line out of a write leaf for the reply.
+
+    Same posture as `_undeclared_referents_projection`: a malformed or oversized block is dropped, and the
+    guidance follows the capture policy that applies now, never above the value the block was built under.
+    """
+    if not isinstance(leaf, Mapping):
+        return None
+    for container_key in ("creation", "semantic", "source", None):
+        container = leaf if container_key is None else leaf.get(container_key)
+        value = container.get("unsaved_addresses") if isinstance(container, Mapping) else None
+        if not isinstance(value, Mapping):
+            continue
+        from .cited_addresses import MAX_ADDRESS_CHARS, MAX_NAMED
+
+        addresses = value.get("addresses")
+        if (
+            isinstance(addresses, (list, tuple))
+            and 0 < len(addresses) <= MAX_NAMED
+            and all(isinstance(item, str) and 0 < len(item) <= MAX_ADDRESS_CHARS for item in addresses)
+            and (guidance := _unsaved_addresses_guidance(value.get("disposition"))) is not None
+        ):
+            return {"addresses": list(addresses), "guidance": guidance}
+    return None
+
+
+def _unsaved_addresses_guidance(disposition: Any) -> str | None:
+    from . import capture_scopes, cited_addresses, envelope
+
+    if disposition not in envelope.RANGES["proactive_capture"]:
+        return None
+    return cited_addresses.guidance(capture_scopes.lowest(capture_scopes.vault_wide(), disposition))
+
+
 #: The scope a write-time due-state block names (`due_state` produces it, and no reply carries it).
 _MAX_DUE_STATE_REF_CHARS = 256
 # The advisory protocol fixes this scope; omitted scope means historical global counts.
@@ -2884,6 +2918,7 @@ def project_terminal(
     capture_sweep = _capture_sweep_projection(raw_leaf)
     undeclared_referents = _undeclared_referents_projection(raw_leaf)
     capture_scope = _capture_scope_projection(raw_leaf)
+    unsaved_addresses = _unsaved_addresses_projection(raw_leaf)
     relation_advisory = (
         _relation_advisory_projection(raw_leaf)
         if result.get("state") == "committed"
@@ -2891,10 +2926,13 @@ def project_terminal(
     )
     leaf = _without_relation_advisory_context(
         _without_leaf_advisory(
-            _without_advisory_capture_sweep(
-                _without_advisory_due_state(_without_graph_rebuild_handoff(raw_leaf))
+            _without_leaf_advisory(
+                _without_advisory_capture_sweep(
+                    _without_advisory_due_state(_without_graph_rebuild_handoff(raw_leaf))
+                ),
+                "undeclared_referents",
             ),
-            "undeclared_referents",
+            "unsaved_addresses",
         )
     )
     advice_reason = result.get("_worker_advice_unavailable")
@@ -3266,6 +3304,8 @@ def project_terminal(
         compact["undeclared_referents"] = undeclared_referents
     if capture_scope is not None:
         compact["capture_scope"] = capture_scope
+    if unsaved_addresses is not None:
+        compact["unsaved_addresses"] = unsaved_addresses
     # The capture-sweep block carries no admission step here. Its governor is its own
     # quiet-interval ledger, which already ran at the seam where the write it measures happened
     # (see `capture_sweep`'s module docstring on why it records writes, not deliveries).

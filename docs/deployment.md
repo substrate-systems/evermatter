@@ -1931,6 +1931,28 @@ Two consequences follow:
   the English answer. This is an open gap.
 - A Japanese query written mostly in kanji reads as Han and is reranked.
 
+## Cited addresses in save replies
+
+A saved note can cite a web page that no Source holds. With this line in the service
+environment, the reply to the save names up to three such addresses under
+`unsaved_addresses` and tells the assistant how to keep the text:
+
+```bash
+EVERMATTER_UNSAVED_ADDRESSES=on
+```
+
+The setting is off by default. While it is off, a save does no work for it and every
+reply stays as it is. Any value other than `on` leaves it off. Add the line and restart
+the service as described for [the turn slice](#the-turn-slice).
+
+The save is never refused or changed. The step runs after the commit and stops after
+50 ms. It names no address when the search index cannot answer, for a queued save, for
+a batch, or for a page over 10,000 words. It names nothing where proactive capture is
+`off`. The service remembers what it named for 24 hours in its own memory, so a restart
+can name an address once more.
+
+This setting is temporary. It goes away when the line is on for every install.
+
 ## GPU notes (CUDA / Blackwell / Apple Silicon MPS)
 
 Blackwell GPUs (RTX 50-series, compute capability 12.0 / `sm_120`) need CUDA

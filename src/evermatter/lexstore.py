@@ -6721,6 +6721,11 @@ def page_content_hashes(vault_root: Path, rel_paths: Iterable[str]) -> dict[str,
 #: The two derived-column lookups of the duplicate-handling index, oldest filing first.
 _PAYLOAD_PATHS_SQL = "SELECT path FROM {pages} WHERE payload_hash = ? ORDER BY mtime_ns, path"
 _SOURCE_URL_PATHS_SQL = "SELECT path FROM {pages} WHERE source_url = ? ORDER BY mtime_ns, path"
+#: The indexed canonical URLs of one host: two ranges, one per web scheme, each read from the column's index.
+_HOST_SOURCE_URLS_SQL = (
+    "SELECT source_url FROM {pages} WHERE source_url >= ? AND source_url < ? "
+    "UNION SELECT source_url FROM {pages} WHERE source_url >= ? AND source_url < ? LIMIT ?"
+)
 #: The same two columns as groups: every value that more than one page holds, with the pages that hold it.
 _PAYLOAD_GROUPS_SQL = (
     "SELECT payload_hash, path FROM {pages} WHERE payload_hash IN "
@@ -6734,7 +6739,9 @@ _SOURCE_URL_GROUPS_SQL = (
 )
 
 
-def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> LexicalStore | None:
+def _duplicate_index_store(
+    vault_root: Path, *, verify: bool = False, repair: bool = True
+) -> LexicalStore | None:
     """The store once its catalogue is current and in step with the commits of this process, else None.
 
     A catalogue that is missing, at an older schema or built under another semantic identity is rebuilt from
@@ -6745,7 +6752,8 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
     and the lookup answers None while that apply fails. It never reconciles the whole catalogue: that pass
     walks every page and can rebuild whole, all under the door's boundary. `verify` reconciles the catalogue
     against the pages even when nothing flags it, because the audit counts every row and a row lost to a failed
-    upsert must not read as complete. None means the index cannot be proven complete, which a caller
+    upsert must not read as complete. `repair` False only reads: it schedules no rebuild and applies no missed
+    page, so an index that needs either reads as None. None means the index cannot be proven complete, which a caller
     must carry as unavailable and never as empty.
     """
     if not _catalog_usable():
@@ -6754,9 +6762,12 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
     if store._failed:
         return None
     if not store.catalogue_current():
-        if not store._reads_store():
+        if repair and not store._reads_store():
             _schedule_repair(vault_root, cause=RepairCause.DUPLICATE_INDEX_NOT_CURRENT)
         return None
+    if not repair:
+        with store._payload_lock:
+            return None if store._payload_pending else store
     if verify:
         # Only the pages pending before the reconcile began are applied by it: a commit that fails during it stays.
         with store._payload_lock:
@@ -6789,6 +6800,37 @@ def source_url_candidates(vault_root: Path, canonical_url: str) -> tuple[str, ..
     """Paths of Sources whose indexed canonical URL is `canonical_url`, oldest first; None when the index cannot answer."""
     store = _duplicate_index_store(vault_root)
     found = None if store is None else store.paths_where(_SOURCE_URL_PATHS_SQL, canonical_url)
+    return None if found is None else tuple(found)
+
+
+def indexed_source_urls(vault_root: Path, canonical_urls: Iterable[str]) -> dict[str, tuple[str, ...]] | None:
+    """`source_url_candidates` of each URL, with one check of the index for all; None when it cannot answer each.
+
+    It only reads and never repairs, so a lookup for a hint starts no rebuild.
+    """
+    store = _duplicate_index_store(vault_root, repair=False)
+    if store is None:
+        return None
+    answers: dict[str, tuple[str, ...]] = {}
+    for url in canonical_urls:
+        if (found := store.paths_where(_SOURCE_URL_PATHS_SQL, url)) is None:
+            return None
+        answers[url] = tuple(found)
+    return answers
+
+
+def host_source_urls(vault_root: Path, host: str, *, limit: int) -> tuple[str, ...] | None:
+    """At most `limit` indexed canonical URLs whose host is `host`, on any port; None when the index cannot answer.
+
+    It only reads and never repairs. The list can hold URLs of pages that the caller may not read. It only
+    proposes addresses that the caller already knows, and `duplicates.sources_by_url` decides each one.
+    """
+    store = _duplicate_index_store(vault_root, repair=False)
+    if store is None:
+        return None
+    # "/", ":" and "?" can follow a host in a canonical URL, and all three sort below "@".
+    ranges = [bound for scheme in ("http", "https") for bound in (f"{scheme}://{host}/", f"{scheme}://{host}@")]
+    found = store.paths_where(_HOST_SOURCE_URLS_SQL, *ranges, limit)
     return None if found is None else tuple(found)
 
 
@@ -15071,10 +15113,10 @@ class LexicalStore:
             self._note_query_failure(error, "lexical catalogue probe declined (%s)")
             return False
 
-    def paths_where(self, sql: str, value: str) -> list[str] | None:
-        """The paths one fixed `SELECT path FROM {pages} WHERE <derived column> = ?` returns, or None when the catalogue cannot answer.
+    def paths_where(self, sql: str, *values: str | int) -> list[str] | None:
+        """The first column of one fixed `SELECT ... FROM {pages} WHERE <derived column> ...`, or None when the catalogue cannot answer.
 
-        Read-only and non-walking: one indexed lookup, never a parse. `sql` is one of this module's two
+        Read-only and non-walking: one indexed lookup, never a parse. `sql` is one of this module's
         constants above, so no caller text reaches the statement.
         """
         if self._sidecar_unreadable():
@@ -15083,7 +15125,7 @@ class LexicalStore:
             with self._query_connection() as conn:
                 if not self._schema_is_current(conn):
                     return None
-                return [row[0] for row in conn.execute(sql.format(pages=lexical_source(conn, "pages")), (value,))]
+                return [row[0] for row in conn.execute(sql.format(pages=lexical_source(conn, "pages")), values)]
         except sqlite3.Error as error:
             self._note_query_failure(error, "lexical duplicate-index probe declined (%s)")
             return None

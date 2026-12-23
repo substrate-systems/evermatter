@@ -15,6 +15,7 @@ view: every `<!--` outside code opens a span to its first `-->`.
 from __future__ import annotations
 
 import re
+import threading
 from bisect import bisect_right
 from collections import Counter, deque
 from collections.abc import Callable, Iterable
@@ -663,6 +664,64 @@ def external_links(text: str) -> tuple[ExternalLink, ...]:
 
     visit(_LINK_PARSER.parse(text))
     return tuple(ExternalLink(url, label) for url, label in found.items())
+
+
+def _address_parser() -> MarkdownIt:
+    """CommonMark that keeps each address as written and also reads a bare `http` or `https` address in prose."""
+    parser = MarkdownIt("commonmark", {"linkify": True}).enable(["linkify", "table"])
+    # markdown-it percent-encodes a destination, which no longer equals the address as it was written.
+    parser.normalizeLink = lambda url: url  # type: ignore[method-assign]
+    parser.linkify.set({"fuzzy_link": False, "fuzzy_email": False, "fuzzy_ip": False})
+    parser.core.ruler.before("inline", "addresses_only", _keep_inline_with_addresses)
+    return parser
+
+
+def _keep_inline_with_addresses(state) -> None:  # noqa: ANN001
+    """Empty each inline block that can hold no address, so the inline rules, most of a parse, skip it."""
+    by_reference = any("://" in item["href"] for item in state.env.get("references", {}).values())
+    for token in state.tokens:
+        if token.type == "inline" and "://" not in token.content and not (by_reference and "[" in token.content):
+            token.content = ""
+
+
+_ADDRESS_PARSER = _address_parser()
+#: The address matcher keeps its match state on the instance, so one thread parses at a time.
+_ADDRESS_PARSER_LOCK = threading.Lock()
+
+
+def _address_blocks(text: str) -> str:
+    """The part of `text` that has to be parsed for its addresses: the paragraphs that hold one, or the whole text.
+
+    A paragraph that starts at the margin reads the same alone, unless a fence, raw HTML or a reference
+    definition elsewhere on the page can change what it is. An indented one can be code or continue a list.
+    """
+    if any(marker in text for marker in ("```", "~~~", "<", "]:", "\r", "\0")):
+        return text
+    blocks = [block for block in _BLANK_LINES.split(text) if "://" in block]
+    return text if any(block[0] in " \t" for block in blocks) else "\n\n".join(blocks)
+
+
+#: One or more blank lines, as CommonMark separates blocks.
+_BLANK_LINES = re.compile(r"\n(?:[ \t]*\n)+")
+
+
+def web_addresses(text: str) -> tuple[str, ...]:
+    """The `http` and `https` addresses that `text` cites, as written, in source order and first-seen each.
+
+    A Markdown link gives its destination, and a bare address in prose gives itself. An address in code, in
+    raw HTML or of an image is not cited.
+    """
+    if "://" not in text:
+        return ()
+    with _ADDRESS_PARSER_LOCK:
+        tokens = _ADDRESS_PARSER.parse(_address_blocks(text))
+    found: dict[str, None] = {}
+    for token in tokens:
+        for child in token.children or ():
+            href = child.attrGet("href") if child.type == "link_open" else None
+            if isinstance(href, str) and href.partition("://")[0].lower() in ("http", "https"):
+                found.setdefault(href)
+    return tuple(found)
 
 
 def inline_destination_spans(text: str) -> tuple[Span, ...]:
