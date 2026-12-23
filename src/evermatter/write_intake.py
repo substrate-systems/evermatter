@@ -4598,8 +4598,10 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
     if past:
+        from . import write_intake_notice
+
         sentences.append(f"{past} earlier {_plural(past, 'save', 'saves')} failed; {review_route()} lists "
-                         f"{_plural(past, 'it', 'them')}.")
+                         f"{_plural(past, 'it', 'them')}. {write_intake_notice.PAST_IS_NOT_NEWS}")
     if can_gather and not cloud:
         from .write_intake_settle import DISMISSAL_GATHER
 
@@ -5062,6 +5064,19 @@ def _later_save(conn: sqlite3.Connection, seq: int) -> bool:
                     (LATER_COUNTS,)).fetchone() is None:
         return False
     return conn.execute("SELECT 1 FROM intake WHERE seq = ? AND later_save_at IS NOT NULL", (seq,)).fetchone() is not None
+
+
+def _titles(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row], *, details: bool) -> dict[int, str]:
+    """The title that each of `rows` gave its save, for a reader of stored details only.
+
+    A reply past the naming window names no save and points at this list, so the list has to say which save it is.
+    """
+    if not details or not rows or not _has_table(conn, "intake_titles"):
+        return {}
+    marks = ", ".join("?" for _ in rows)
+    return {seq: title for seq, title in conn.execute(
+        f"SELECT seq, title FROM intake_titles WHERE seq IN ({marks})", [row["seq"] for row in rows],
+    ) if isinstance(title, str) and title.strip()}
 
 
 def _later_saves(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> set[int]:
@@ -6016,11 +6031,12 @@ def read(
             rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after)
             kept = _kept_columns(conn, rows[:cap])
             later = _later_saves(conn, rows[:cap])
+            titles = _titles(conn, rows[:cap], details=details)
             coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
             if after is not None and after[0] == _OPEN_SEGMENT and not coverage:
                 position = _open_before(conn, scopes, after[1])
     except FileNotFoundError:
-        counts, rows, kept, later, coverage = {}, [], {}, set(), {}
+        counts, rows, kept, later, titles, coverage = {}, [], {}, set(), {}, {}
     more, rows = len(rows) > cap, rows[:cap]
     # Open saves come first in arrival order, so a running count of them is each one's place in arrival order.
     # Logins take turns, so a save can run before some of the saves counted ahead of it.
@@ -6034,6 +6050,8 @@ def read(
                                kept=kept.get(row["seq"])))
             if row["seq"] in later:
                 items[-1]["later_save"] = True
+        if row["seq"] in titles:
+            items[-1]["title"] = titles[row["seq"]]
     from .write_intake_kept import KEPT
 
     page: dict[str, Any] = {

@@ -15,6 +15,8 @@
 - [x] 2.3a Read the window length once from an environment variable, 15 minutes by default, in `src/evermatter/write_intake_notice.py`, and expose no owner setting.
 - [x] 2.4 Refuse a missing `title` on a typed tool as `MISSING_ARGUMENT` naming `title`, in `src/evermatter/public_surface.py`.
 
+- [x] 2.5 After the first real-model run of 4.2: say on the count line and in the recall sentence that the save is not this conversation's news, list each save's title in the queued-write review, and word the notice with the tools of the serving surface (`src/evermatter/write_intake_notice.py`, `src/evermatter/write_intake.py`, `src/evermatter/server.py`).
+
 ## 3. Tests
 
 - [x] 3.1 In `tests/test_write_intake_notice.py`, prove that a failed save is named inside its window and on a resend or settle reply, and is a count line with no title, diagnostics or dismissal offer after it.

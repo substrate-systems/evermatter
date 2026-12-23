@@ -1724,10 +1724,43 @@ def test_a_failed_save_is_named_inside_its_window_and_only_counted_after_it(
     after = _notice_for(vault, sender)
 
     assert after.splitlines() == [
-        f"1 save failed; {write_intake.review_route()} lists them. {write_intake_settle.DISMISSAL_GATHER}"]
+        f"1 save failed; {write_intake.review_route()} lists them. {write_intake_notice.PAST_IS_NOT_NEWS} "
+        f"{write_intake_settle.DISMISSAL_GATHER}"]
     assert _named_refs(after) == [] and ref not in after
     # The save is counted and listed, and it still clears only the ways it did before.
     assert _stored_state(vault, ref) == kept.KEPT
+
+
+def test_the_review_that_the_count_line_names_says_which_save_failed(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: past the window a reply names no save and points at the review, whose list gave a reference and a
+    refusal but no title, so an agent asked which save failed could not say."""
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Stale notes")
+    untitled = _keep_as(vault, sender, None)
+
+    listed = {item["ref"]: item for item in write_intake.read(vault, principal=sender)["items"]}
+
+    assert listed[ref]["title"] == "Stale notes"
+    assert "title" not in listed[untitled]
+    # A title is stored display text: a login without the stored details reads the list without it.
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
+    assert "Stale notes" not in json.dumps(write_intake.read(vault, principal=sender))
+
+
+def test_the_count_line_names_a_tool_that_the_server_lists(vault: Path, managers, drainer, monkeypatch) -> None:
+    """Defect: the notice was worded outside the tool's own surface, so it named `review_memory`, which no agent
+    on the served tools can call."""
+    mcp = _mcp(monkeypatch)
+    _refuse_plan_item(mcp, "Ship the beta")
+    monkeypatch.setenv(write_intake_notice.NAMING_WINDOW_ENV, "0.001")
+    _end_every_grace(vault)
+
+    notice = _search(mcp)["save_notice"]
+
+    assert "inspect_memory(operation='review.queued_write') lists them." in notice
+    assert "review_memory" not in notice
 
 
 def test_the_window_can_be_shortened_by_the_environment(

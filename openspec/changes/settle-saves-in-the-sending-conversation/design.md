@@ -18,7 +18,7 @@ A queued save usually fails within seconds of its answer, while the conversation
 - Rejected: the login session (`origin_session`). A cloud client keeps one login across conversations, which is today's defect.
 - Rejected: the `episode` key. The agent carries it, and most saves have none.
 
-The count line stays on every owner reply, not once per conversation: nothing identifies a conversation, and the line is short.
+The count line stays on every owner reply, not once per conversation: nothing identifies a conversation, and the line is short. Because any conversation of the registration reads it, it says that another conversation may have sent the save and that the agent mentions it only when the person asks about their saves. Without that sentence, agents told the person about the failure in answers to unrelated questions. The review it names lists each save with its title, because past the window no reply does.
 
 ### The window starts when a failure becomes nameable, never at a reply
 

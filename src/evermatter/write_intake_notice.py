@@ -309,6 +309,12 @@ def _named_line(save: Named) -> str:
 _HELD = "The refused row is kept as a held candidate: send it again with held={held} and the corrected value."
 
 
+#: What follows the count of saves past their window, in the notice and in a recall reply: without it, agents told the
+#: person about another conversation's failure in answers to unrelated questions.
+PAST_IS_NOT_NEWS = (
+    "Another conversation may have sent it: do not mention it unless the person asks about their saves.")
+
+
 def lines(counts: Counts) -> list[str]:
     """The notice's lines for `counts`; none when nothing is unresolved and no cap is full."""
     if counts.unknown:
@@ -326,7 +332,8 @@ def lines(counts: Counts) -> list[str]:
     if groups and counts.past_window:
         # A save past its window is counted, never named: no title, reference, diagnostics or instruction to tell the
         # person. The line names the review that lists it and, when one can be dismissed together, the offer to do so.
-        found.append(f"{', '.join(groups)}; {_review_route()} lists them." + (
+        # Its reader is any conversation of the registration, so it says that the save is not this one's news.
+        found.append(f"{', '.join(groups)}; {_review_route()} lists them. {PAST_IS_NOT_NEWS}" + (
             f" {DISMISSAL_GATHER}" if counts.gather_past else ""))
     elif groups:
         found.append(", ".join(groups) + "; see review.")
