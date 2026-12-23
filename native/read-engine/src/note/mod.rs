@@ -24,7 +24,7 @@ mod proof;
 mod relations;
 mod review;
 mod routing;
-mod rules;
+pub mod rules;
 mod tags;
 mod terminal;
 mod words;

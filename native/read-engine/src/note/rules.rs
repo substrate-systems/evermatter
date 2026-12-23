@@ -275,7 +275,7 @@ impl Rules {
 }
 
 /// `registry.token`: the ASCII letters and digits of a word, the rest between them as one `-`.
-fn token(written: &str) -> String {
+pub fn token(written: &str) -> String {
     let words = written.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()));
     words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-")
 }
