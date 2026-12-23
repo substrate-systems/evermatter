@@ -56,9 +56,10 @@ def _edit(number: int) -> dict[str, Any]:
 
 
 class _Clock:
-    """The budget's clock: real time plus what a test adds, and `tick` seconds more each time a guard reads it."""
+    """The budget's clock: it moves only by what a test adds, and by `tick` seconds each time a guard reads it."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.start = time.monotonic()
         self.added = self.tick = 0.0
         self.asked = 0
         monkeypatch.setattr(request_budget, "time", SimpleNamespace(monotonic=self.monotonic))
@@ -67,7 +68,7 @@ class _Clock:
         if self.tick:
             self.asked += 1
             self.added += self.tick
-        return time.monotonic() + self.added
+        return self.start + self.added
 
 
 # -- a replayed save ------------------------------------------------------------------------
@@ -261,16 +262,11 @@ def test_a_guard_stops_inside_the_check_of_one_long_history(
     cache = governed.handle.release_cache
     cache.clear()
 
-    def stopped() -> bool:
+    def served() -> bool:
         check = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=_LIMIT))
-        try:
-            with request_budget.checking(check):
-                egress.owner_only_aggregate(governed.root, checkpoint=check)
-        except request_budget.ReadBudgetExhausted:
-            return True
-        return False
+        return tcc._aggregate_served(governed.root, check=check)  # noqa: SLF001
 
-    assert _as(governed, owner_principal(), stopped)
+    assert _as(governed, owner_principal(), served) is False
     assert 0 < len(verified) <= 5
     assert not cache.history.collections and not cache.history_windows
     assert _as(governed, owner_principal(), lambda: egress.owner_only_aggregate(governed.root)) is None
