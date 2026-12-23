@@ -255,7 +255,7 @@ cellctl:
   # whole deadline. The schema allows 5 to 120.
   upgradeReadyDeadlineMinutes: 30
   # automate-cloud-releases D10: past upgradeReadyDeadlineMinutes, an attempt keeps waiting while its target's
-  # readiness answer shows a catalogue rebuild in progress, no failed repair and no restart; this caps that
+  # readiness answer shows a catalogue rebuild in progress, no failed repair and at most one restart; this caps that
   # wait, counted from the target's start. 240 covers a rebuild of a vault several times the 20,000-page load
   # target on a node slower than the one it was measured on; task 6.1 of automate-cloud-releases revisits it from
   # a production attempt's step log. The schema allows 30 to 720, and cellctl refuses a value below

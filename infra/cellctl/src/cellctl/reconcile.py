@@ -3834,7 +3834,7 @@ def _log_upgrade_step(cell_id: str, observation: ClusterObservation, decision: D
     step = (decision.hold_kind, decision.upgrade_phase, decision.replicas, decision.image,
             decision.target_applied_at is not None, observation.pod_ready, decision.run_backup_job, restore,
             decision.create_snapshot or decision.create_clone, error, observation.target_rebuild_evidence,
-            (observation.target_pod_restarts or 0) > 0)
+            observation.target_pod_restarts or 0)
     if memory.upgrade_steps.get(cell_id) == step:
         return
     memory.upgrade_steps[cell_id] = step

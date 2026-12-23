@@ -479,22 +479,25 @@ Decision:
 3. **Decide.** Past the readiness deadline, the attempt keeps waiting while all three of these hold:
    - progress was read within the tolerance;
    - no answer since the deadline reads failed;
-   - the target pod's containers have not restarted.
+   - the target pod's containers have restarted at most once.
+
+   One restart does not prove that the release is broken: a node can reboot, and a long stall inside the process can fail its liveness probes. The restarted process rebuilds from nothing. It must show progress again before the tolerance of its last progress ends, so a restart into silence is still a miss. A second restart shows that the rebuild does not survive on this target. A release that crashes at start has restarted several times by the readiness deadline, because the kubelet's back-off starts at 10 seconds and stays at or below 5 minutes. It therefore misses at that deadline, as before. The count includes restarts before the deadline, which end nothing by themselves.
 
    A pod that the cluster replaces, for example on eviction, starts its count again at 0; the rebuild deadline bounds that case.
 
-   Otherwise the deadline applies as before: a restore and a pause, or the forward-only hold at a one-way barrier. Only positive evidence ends a wait early: a failed repair, a restart, or no progress for the whole tolerance.
+   Otherwise the deadline applies as before: a restore and a pause, or the forward-only hold at a one-way barrier. Only positive evidence ends a wait early: a failed repair, a second restart, or no progress for the whole tolerance.
 
    Known gap: a repair that fails and retries quickly inside one process returns to `queued` and reads as progress, so it can run to the cap. The cap bounds it. A later step can end the wait when `repair.age_seconds` restarts.
-4. **Tolerance.** The tolerance is at most 5 minutes after the last progress read. cellctl records the progress time at most once a minute, so a wait can end up to a minute sooner. It spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
+4. **Tolerance.** The tolerance is at most 10 minutes after the last progress read. cellctl records the progress time at most once a minute, so a wait can end up to a minute sooner. It covers the silence of one liveness restart: the failed probes, the 30-second stop, the first back-off and the startup probe's whole 5 minutes. A shorter tolerance would end the wait that point 3 allows, and a unit test keeps the sum below it. It also spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
 5. **Cap.** The rebuild deadline (`cellctl.upgradeRebuildDeadlineMinutes`) counts from the target's start, like the readiness deadline, and bounds every wait whatever the answers say. Its range is 30–720 minutes. The chart refuses to render, and cellctl refuses to start, when it is below `upgradeReadyDeadlineMinutes`. Its default, 240 minutes, covers a rebuild of a vault several times the 20,000-page load target on a slower node than the one measured. Task 6.1 revisits it once a production attempt's step log gives a real cell's page count and rebuild time.
-6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding.
+6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding. Each restart of the target adds a line.
 
 **Costs.**
 
 - **Downtime.** A large cell is fully down for its whole rebuild: readiness answers `503`, so the gateway routes nothing to it. This happens on each release that changes the catalogue's identity, until the warm-build covers large cells.
 - **Upgrade slots.** A rebuilding cell keeps its upgrade hold, and with it its node's upgrade slot (`upgradeConcurrencyPerNode`, 1 by default), for up to the cap. Cells without a local volume share one fleet-wide slot. One large network-volume cell therefore holds every such cell's rollout while it rebuilds.
 - **Alert.** `cloud-rollout-held` fires after `alerts.rollout_held_warn_seconds`, so a long rebuild pages the operator before it ends.
+- **Later restores.** A target that goes silent past the readiness deadline is restored up to 5 minutes later than with the first tolerance, and one that restarts repeatedly is restored at its second restart instead of its first.
 - **Abuse.** A cell's answer is untrusted. It can extend only its own wait, and only up to the cap. Its effect on other tenants is the slot it holds.
 
 **Wrong firing.**
@@ -506,6 +509,7 @@ Decision:
 
 - *Size the deadline from a cell's used bytes.* Media originals dominate used bytes on some cells but cost the rebuild nothing, and the time per page depends on the node.
 - *Raise `upgradeReadyDeadlineMinutes` to cover the largest cell.* It delays the restore of every release that truly fails, not only those that rebuild. It stays available as a stop-gap.
+- *Tolerate every restart while progress returns.* A target that dies late in each rebuild would keep its cell down until the cap.
 - *Let readiness answer `200` during the rebuild.* The gateway would route requests to a cell whose search refuses with `warming`.
 
 ## What "seamless" means

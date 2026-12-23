@@ -2576,7 +2576,7 @@ def _statefulset(cluster: FakeClusterGateway, cell_id: str) -> dict:
 
 
 async def _keep_reading(connection, cluster: FakeClusterGateway, cell_id: str, start: datetime, end: datetime,
-                        step: timedelta = timedelta(minutes=1)) -> None:
+                        step: timedelta = timedelta(minutes=1), **observed) -> None:
     """Passes from `start` to `end`, each reading back what the last applied, the target still not ready."""
     at = start
     while at <= end:
@@ -2584,7 +2584,7 @@ async def _keep_reading(connection, cluster: FakeClusterGateway, cell_id: str, s
         if _statefulset(cluster, cell_id)["metadata"]["annotations"].get("exomem.io/hold") != "upgrade":
             return
         cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False,
-                                                               ready_pod_image=None)
+                                                               ready_pod_image=None, **observed)
         at += step
 
 
@@ -2614,6 +2614,37 @@ async def test_a_target_rebuilding_its_catalogue_keeps_waiting_past_the_readines
         await _pass(connection, cluster, applied + 2 * deadline + timedelta(minutes=1))
         assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
         assert (await db.read_rollout(connection)).last_good_image == IMAGE_B
+    finally:
+        await connection.close()
+
+
+async def test_a_target_restarted_during_its_rebuild_still_completes_the_upgrade(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: the restarted process answers nothing for a while and then rebuilds from nothing.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    minute = timedelta(minutes=1)
+    try:
+        applied = await _waiting_target(cell_db, connection, cluster, cell_id, now)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        restarted = applied + reconcile.DEFAULT_RECONCILE_CONFIG.upgrade_ready_deadline + 5 * minute
+        await _keep_reading(connection, cluster, cell_id, applied + minute, restarted)
+
+        del cluster.target_readiness[cell_id]
+        silent_until = restarted + decide_module.REBUILD_PROGRESS_TOLERANCE - 2 * minute
+        await _keep_reading(connection, cluster, cell_id, restarted + minute, silent_until, target_pod_restarts=1)
+        cluster.target_readiness[cell_id] = _rebuild_answer("building")
+        await _keep_reading(connection, cluster, cell_id, silent_until + minute, silent_until + 60 * minute,
+                            target_pod_restarts=1)
+        assert _statefulset(cluster, cell_id)["metadata"]["annotations"]["exomem.io/hold"] == "upgrade"
+
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, target_pod_restarts=1)
+        await _pass(connection, cluster, silent_until + 61 * minute)
+        assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
+        rollout = await db.read_rollout(connection)
+        assert (rollout.paused, rollout.last_good_image) == (False, IMAGE_B)
     finally:
         await connection.close()
 
@@ -2665,7 +2696,7 @@ async def test_a_failed_batch_read_leaves_the_pass_running(cell_db: CellDatabase
         await connection.close()
 
 
-@pytest.mark.parametrize("ending", ["failed-repair", "restart", "quiet", "published-not-ready", "repair-after-publish", "cap"])
+@pytest.mark.parametrize("ending", ["failed-repair", "restarts", "quiet", "published-not-ready", "repair-after-publish", "cap"])
 async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: CellDatabase, ending: str) -> None:
     # automate-cloud-releases D10: only positive evidence ends the wait early; the cap bounds it whatever the answers.
     cell_id = "aaaaaaaaaaaaaaaa"
@@ -2684,9 +2715,10 @@ async def test_a_rebuild_wait_ends_on_failure_evidence_or_at_the_cap(cell_db: Ce
         end = past_deadline + timedelta(minutes=1)
         if ending == "failed-repair":
             cluster.target_readiness[cell_id] = _rebuild_answer("idle", "error")
-        elif ending == "restart":
+        elif ending == "restarts":
             cluster.observations[cell_id] = _observed_from_applied(
-                cluster, cell_id, pod_ready=False, ready_pod_image=None, target_pod_restarts=1)
+                cluster, cell_id, pod_ready=False, ready_pod_image=None,
+                target_pod_restarts=decide_module.REBUILD_RESTARTS_TOLERATED + 1)
         elif ending in ("quiet", "published-not-ready", "repair-after-publish"):
             # A target whose catalogue published but stays not ready for another reason is a failed release, even
             # while a targeted repair runs over its ready catalogue.

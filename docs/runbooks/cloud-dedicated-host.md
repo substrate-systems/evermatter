@@ -743,6 +743,7 @@ shows. If the restart comes close to the deadline, raise it (the chart accepts
 catalogue at the deadline keeps waiting, up to
 `cellctl.upgradeRebuildDeadlineMinutes` (240 by default), while its readiness
 answer shows the rebuild under way; cellctl's log has one line for each step.
+One restart of the target does not end that wait, a second one does.
 No alert fires while a cell waits out this deadline: `cell-unavailable` skips a
 cell under a hold, so a broken image stays down until the restore with only the
 rollout pause to show it.
