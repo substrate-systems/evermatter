@@ -84,7 +84,7 @@ A chat client may learn only from this reply what it may save without asking, so
 
 1. whole;
 2. without `rules`: `say` was written to stand alone, for the hook's small budget;
-3. the disposition with the lead sentence, below `silent` the sentence that this setting outranks every keep-unasked rule, and the owner's setting for queued relations (`link_acceptance`) with its own sentence. No tool refuses to accept a relation against that setting, so a reply that said only "save without asking" would seem to allow it. Under `off` the block has no such setting, and this form is the whole block today.
+3. the disposition with the lead sentence, below `silent` the sentence that this setting outranks every keep-unasked rule, and the owner's setting for queued relations (`link_acceptance`) with its own sentence. No tool refuses to accept a relation against that setting, so a reply that said only "save without asking" would seem to allow it. Under `off` the block has no such setting, and this form is the whole block today. The second sentence makes the smallest reply that can be given longer by its own length, so a recall for 1,500 characters that owes the policy can now be a refusal. At 2,500 characters only an unusually full status, or a long service notice beside it, comes near that.
 
 The two shorter forms end on where the rest is, `response_detail='full'` on this same call, when that call holds it. The sentence names only the argument, because it rides on every short reply. A packet that is too small for the policy has none in full detail either; there the short form ends without the sentence, and `omitted` names the policy. The packet that the engine returns does not change; the fit adds the words.
 
@@ -137,7 +137,7 @@ One once-only item stays outside this rule. The compact projection has always le
 - **A client that relied on the long default reply gets less.** It can ask for up to 8,000 characters, or for full detail.
 - **A process that stops between the release and the correction** leaves a row that claims a cut block. The row is an audit aid; the token that the caller holds is right, because it leaves only in the fitted reply.
 - **A model may read a refusal as a failure.** The refusal names the one argument to change, and only a request well below the default size meets it often.
-- **Cost.** To find what fits, the fit writes the reply as JSON about a hundred times, each time with both writers. That runs only for a reply that is too long, but in a large memory most default replies are.
+- **Cost.** To find what fits, the fit writes the reply as JSON dozens of times, each time with both writers. That runs only for a reply that is too long, but in a large memory most default replies are.
 
 ## Migration Plan
 

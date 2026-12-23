@@ -95,7 +95,7 @@ _SHORT_LIMIT_ROWS = "More may still be in memory: check query_records before say
 _SHORT_RESET = "Discard the skills and approaches you hold. "
 _RESET, _AMBIGUOUS, _METHOD, _SKILLS = "method_reset", "ambiguous", "method_selected", "skill_check"
 #: What the move to the catalogue says in place of `SKILLS_LISTED` when the reply holds a part of it.
-_SKILLS_SOME = "This reply lists only some of the owner's own skills and collections; its skills note says how to find the rest."
+_SKILLS_SOME = "Only some of the owner's skills and collections are listed; the skills note finds the rest."
 #: How the engine's summary of an ambiguous message ends, although the choices stand in a block of their own.
 _CHOICES, _CHOICES_HERE = ", and next_action lists the choices", ", and this reply lists the choices"
 _CHOICES_SOME = ", and this reply lists some of the choices"
@@ -438,7 +438,7 @@ def _forms(name: str, block: Any, rest: str) -> list[dict[str, Any]]:
         lead = prominence.capture_lead(block["disposition"])
         if setting := block.get("link_acceptance"):
             # A second setting of the owner: without it, "save without asking" would seem to allow accepting relations.
-            lead = {**lead, "link_acceptance": setting, "say": f"{lead['say']} {prominence.link_lead(setting)}"}
+            lead = {**lead, "say": f"{lead['say']} {prominence.link_lead(setting)}"}
         shorter = (lead,
                    {key: value for key, value in block.items() if key != prominence.CAPTURE_RULES_KEY})
         return [{**form, "say": form["say"] + rest} for form in shorter if form != block] + [block]

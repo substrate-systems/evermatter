@@ -41,7 +41,7 @@ from evermatter import (
 from evermatter.governance import principal
 
 TURN = "how do i price a commissioned vase for the spring fair"
-SIZES = (1500, 2500, 6000, 8000)
+SIZES = (1650, 2500, 6000, 8000)
 SUFFIX = "(personal Evermatter)"
 
 
@@ -217,7 +217,9 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert "response_detail='full'" in skills["note"]
     assert reply["next_action"]["state"] == "skill_check"
     assert read_next_action.SKILLS_LISTED in packet["next_action"]["say"]
-    assert read_next_action.SKILLS_LISTED not in reply["next_action"]["say"] and "only some" in reply["next_action"]["say"]
+    longest = read_next_action.templates("activate_context", "read_page", "search_memory")["skill_check"]
+    assert len(longest.replace(read_next_action.SKILLS_LISTED, recall_fit._SKILLS_SOME)) <= read_next_action.MAX_CHARS
+    assert read_next_action.SKILLS_LISTED not in reply["next_action"]["say"] and "Only some" in reply["next_action"]["say"]
     assert reply["task_context"]["candidates"]
 
 
@@ -233,7 +235,7 @@ def test_the_step_to_the_skills_names_no_missing_ones_when_the_reply_holds_them_
         if move.get("state") != "skill_check":
             continue
         listed = len(skills.get("turn_items") or skills.get("items") or ())
-        assert ("only some" in move["say"]) is (listed < 3) is ("not listed" in skills.get("note", "")), size
+        assert ("Only some" in move["say"]) is (listed < 3) is ("not listed" in skills.get("note", "")), size
         seen.add(listed)
     assert 3 in seen
 
@@ -291,6 +293,8 @@ def _first_lead_needs(vault: Path, replies: dict[int, dict[str, Any]]) -> int:
     # The approaches yield before the first lead, so only a block that has none keeps its field for them.
     least["task_context"] = {name: value for name, value in whole["task_context"].items() if name != "methods" or not value["items"]}
     least["task_context"]["candidates"] = whole["task_context"]["candidates"][:1]
+    if (smallest.get("standing_rules") or {}).get("items") and not _tells_of_rules(smallest):
+        least["limits"] = [*smallest["limits"], recall_fit._LIMIT_RULES]
     least["omitted"] = sorted({*smallest["omitted"], "task_context", "turn_slice", "standing_rules", "positions"})
     return len(default_serializer(least)) + _line(vault)
 
@@ -378,7 +382,7 @@ def test_the_first_lead_is_held_wherever_it_fits_beside_the_short_status(vault: 
     packet["next_action"] = read_next_action.move(packet)
     follow = "contract in the returned methods"
     assert (follow in packet["next_action"]["say"]) is bool(contract)
-    replies = {size: json.loads(reply_text(packet, max_chars=size)) for size in range(1000, 5001, 125)}
+    replies = {size: json.loads(reply_text(packet, max_chars=size)) for size in range(1000, 5501, 125)}
     replies = {size: reply for size, reply in replies.items() if "error" not in reply}
     needs = _first_lead_needs(vault, replies)
 
@@ -516,8 +520,7 @@ def test_the_saving_policy_shortens_to_its_first_sentence_and_never_goes(vault: 
         # The rest has a place, in words, and a block with nothing left out names none.
         assert ("response_detail='full'" in held["say"]) is (held != whole), size
         forms.append(tuple(held))
-    assert forms[0] == (("disposition", "say") if disposition == "off" else ("disposition", "link_acceptance", "say"))
-    assert forms[-1] == tuple(whole)
+    assert forms[0] == ("disposition", "say") and forms[-1] == tuple(whole)
 
 
 @pytest.mark.parametrize("setting", ("off", "advisory", "confirm-shortcut"))
@@ -527,7 +530,6 @@ def test_the_shortest_policy_keeps_the_owners_setting_for_queued_relations(vault
 
     held = json.loads(reply_text(packet, max_chars=1600))["capture_policy"]
 
-    assert held["link_acceptance"] == setting
     assert prominence.link_lead(setting) in held["say"] and "rules" not in held
 
 

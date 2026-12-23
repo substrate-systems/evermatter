@@ -121,7 +121,7 @@ def test_the_line_on_later_questions_comes_with_the_first_reply_of_any_size(reca
 def test_a_larger_reply_never_gives_its_leads_for_a_skill(recall) -> None:
     """Between two sizes that held leads, a reply said that memory found some and held one or two loose skills instead."""
     lost, unsaid, held_one = [], [], False
-    for size in range(1500, 2501, 25):
+    for size in range(1650, 2501, 25):
         reply = recall(KILN, size)
         if held_one and not _leads(reply):
             lost.append((size, reply.get("omitted"), sorted(reply)))
@@ -217,7 +217,7 @@ def test_every_reply_says_what_may_be_saved_unasked(recall) -> None:
     policy, quieted = whole["capture_policy"], whole["capture_scopes"]
     placed = set()
     assert policy["disposition"] == "silent" and policy["rules"] and "health" in quieted["say"]
-    for size in (1500, 2500, 3000, 6000, 8000):
+    for size in (1650, 2500, 3000, 6000, 8000):
         reply = recall(KILN, size)
         held = reply["capture_policy"]
         assert held["disposition"] == policy["disposition"], size
