@@ -10,11 +10,13 @@ import sqlite3
 import sys
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from read_conformance import (
     cases,
+    child,
     cli,
     engine,
     environment,
@@ -25,7 +27,7 @@ from read_conformance import (
     serve,
     volatile,
 )
-from read_conformance.child import _carried_out, _continued, _view
+from read_conformance.child import _carried_out, _continued
 
 from evermatter import read_door_serve, state_paths
 from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
@@ -76,13 +78,45 @@ def test_the_public_cases_load_and_every_case_names_a_fixture_and_an_operation()
     assert {case.fixture for case in loaded} <= set(fixtures.FIXTURES)
 
 
-def test_a_case_sends_its_request_metadata_to_python_and_its_read_view_to_the_engine() -> None:
+def test_a_case_sends_its_request_metadata_to_python_and_its_read_view_to_the_engine(tmp_path: Path) -> None:
     """Catches a read view case that only Python answers under its view, so the engine is compared on another read."""
+    from evermatter.collection_store import schema
+
     meta = {"io.exomem/read_view": "owner_memory"}
-    case = cases.parse(json.dumps({"id": "v", "op": "search", "args": {"query": "gull"}, "fixture": "open", "meta": meta}), 1)
-    assert case.meta == meta and case.row()["meta"] == meta
-    assert _view(case) == "owner_memory"
-    assert _view(cases.parse(json.dumps({"id": "w", "op": "search", "args": {}, "fixture": "open"}), 1)) is None
+    store = tmp_path / "store.sqlite3"
+    with closing(sqlite3.connect(store)) as link:
+        link.execute("CREATE TABLE store_meta (key TEXT PRIMARY KEY, value TEXT)")
+        link.execute("INSERT INTO store_meta VALUES (?, ?)", (schema.META_COMMIT_SEQ, "7"))
+        link.commit()
+    sent: list[tuple[str, Any, Any]] = []
+    asked: list[tuple[str, Any]] = []
+
+    class Door:
+        async def call(self, tool: str, arguments: dict[str, Any], meta: Any = None) -> serve.Outcome:
+            sent.append((tool, arguments, meta))
+            return serve.Outcome(False, {"user_summary": "Read the page."})
+
+    class Engine:
+        def ask(self, op: str, leaf: dict[str, Any], *, view: str | None = None) -> Any:
+            asked.append((op, view))
+            return SimpleNamespace(wire=lambda: {"status": "fallback", "records": [], "intents": []})
+
+    class Recorder:
+        def delta(self) -> dict[str, list[Any]]:
+            return {}
+
+    def served(**row: Any) -> dict[str, Any]:
+        case = cases.parse(json.dumps({"id": "v", "op": "read", "args": {"page": "Harbor tide log"}, "fixture": "open",
+                                       **row}), 1)
+        return asyncio.run(child._serve_case(Door(), Engine(), Recorder(), tmp_path, store, case))  # noqa: SLF001
+
+    assert "read" in engine.SERVED
+    assert served(meta=meta)["engine"]["status"] == "fallback"
+    assert sent == [("read_page", {"page": "Harbor tide log"}, meta)] and asked == [("read", "owner_memory")]
+    served()
+    assert sent[-1][2] is None and asked[-1] == ("read", None)
+    assert cases.parse(json.dumps({"id": "v", "op": "read", "args": {}, "fixture": "open", "meta": meta}), 1).row()[
+        "meta"] == meta
     with pytest.raises(cases.CaseError, match="meta must be an object"):
         cases.parse(json.dumps({"id": "x", "op": "search", "args": {}, "fixture": "open", "meta": "owner_memory"}), 1)
 
