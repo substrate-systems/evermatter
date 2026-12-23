@@ -1441,6 +1441,7 @@ def _refresh_logged(root: Path, asker: _Asker, freshness_key: str, family: tuple
     )
 
 
+@source_corrections.one_request()
 def _refresh_owner_map(
     root: Path, caller: CallerView, purpose: str | None, freshness_key: str, map_chars: int, family: tuple[Any, ...],
 ) -> bool:

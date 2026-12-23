@@ -52,6 +52,7 @@ from . import (
     note_types,
     request_budget,
     sidecar_store,
+    source_corrections,
     vault,
 )
 from .collection_store.preview import (
@@ -2214,8 +2215,12 @@ def _resolve_links(
     outbound: Mapping[str, tuple[str, ...]],
     names: Mapping[str, Sequence[str]],
     anchor_paths: Mapping[str, str],
+    replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED,
 ) -> dict[str, list[tuple[str, str, str]]]:
     """Turn wikilink names into edges between the pages the index knows.
+
+    A page that a correction replaced gets no edge: no reply may name it, and
+    it would use up a place under the cap that a page that speaks could have.
 
     Both directions are recorded. An anchor's neighbourhood is what corroborates
     it and what bounds its lanes, and a hub that is linked TO but links nowhere
@@ -2239,10 +2244,12 @@ def _resolve_links(
                 spill.append(extra)
 
     for source_rel, targets in outbound.items():
+        if replaced.covers(source_rel):
+            continue
         source_anchor = anchor_paths.get(source_rel)
         for name in targets:
             for target_rel in names.get(name) or ():
-                if target_rel == source_rel:
+                if target_rel == source_rel or replaced.covers(target_rel):
                     continue
                 if source_anchor is not None:
                     _add(source_anchor, target_rel, "outbound")
@@ -4149,7 +4156,10 @@ class WorkingSetIndex:
             for candidate in candidates
             if candidate.path
         }
-        edges = _resolve_links(outbound, names, anchor_paths)
+        # Only the pages that an index names: to look for the others would read every page of the vault,
+        # and a reply drops those by itself (`Silence.covers`).
+        replaced = replace(source_corrections.silence(self.vault_root), unplaced=frozenset())
+        edges = _resolve_links(outbound, names, anchor_paths, replaced)
         # A project anchor's member links, merged the same way a page's own
         # wikilink edges are: only for an anchor that survived the cap (the
         # same guard `_resolve_links` gets for free from `anchor_paths`
