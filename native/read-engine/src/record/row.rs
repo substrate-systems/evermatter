@@ -3,7 +3,7 @@
 use rusqlite::types::Value as Cell;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
-use super::{fields, keys, Profile, Target};
+use super::{fields, governance, keys, Profile, Target};
 use crate::cells::Memo;
 use crate::json::J;
 use crate::note::{back, require};
@@ -127,7 +127,10 @@ impl Version<'_> {
     /// Store the version in transaction `txn`, and what the audit says of it. Gives the id of its row.
     pub fn store(&self, tx: &Connection, txn: i64) -> Result<i64, Refusal> {
         let Stored::Native(layout) = &self.target.found.stored else { return Err(back(CollectionShape)) };
-        let (id, governance) = (&self.target.found.id, &self.target.governance);
+        let id = &self.target.found.id;
+        let governance = &governance::row_metadata(
+            self.target.unicode, &self.target.found.fields, self.values, &self.target.governance,
+        )?;
         let row = match self.before {
             None => {
                 tx.execute(

@@ -97,7 +97,7 @@ fn scalar(value: &V) -> Derived<(String, usize, bool)> {
             (if *value > 0.0 { ".inf" } else { "-.inf" }.into(), "!!float".len(), true)
         }
         V::Float(value) => {
-            let text = super::pyjson::float_repr(*value);
+            let text = crate::json::float_repr(*value);
             let text = if text.contains('.') { text } else { text.replacen('e', ".0e", 1) };
             (text, "!!float".len(), true)
         }

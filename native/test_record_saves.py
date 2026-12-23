@@ -23,8 +23,8 @@ import subprocess
 import threading
 import time
 import uuid
-from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import closing, contextmanager, suppress
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -298,7 +298,7 @@ CASES = [
     plan("in_an_area", "Fix the crane", area="@an_area"),
     plan("in_no_area", "Survey the piles", "args_unported", area="@an_outcome"),
     plan("wrong_parent_in_this_vault", "Survey the piles", "args_unported", kind="phase", parent="@a_child"),
-    plan("a_result", "Chart the piles", "collection_shape", parent="@a_child", results=["[[Tide log]]"], **UNDER_WAY),
+    plan("a_result", "Chart the piles", parent="@a_child", results=["[[Tide log]]"], **UNDER_WAY),
     replan("a_status", "Dredge the basin", status="waiting"),
     replan("other_values", "Étude of the piles", changes={
         "assignee": None, "Assignee": "Una", "put_off": "2026-02-15", "window_end": "2026-02-28", "priority": "critical"}),
@@ -342,8 +342,24 @@ def unknown_sources(*args: Any, plan: Any = version_sources.plan, **named: Any) 
 
 @pytest.fixture
 def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
-    """What Python did for each case, in the folder that it gives the engine."""
-    held = tmp_path / "saves"
+    async def prepare(server: Client) -> None:
+        await collection(server, WORKS, VESSELS, [])
+        await collection(server, PILOTS, LINKS, [])
+        with monkeypatch.context() as older:
+            older.setattr(version_sources, "plan", unknown_sources)
+            await collection(server, BOOK, TIDES, [{"vessel": "Skua"}])
+        await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
+        await plans(server)
+
+    return captured(vault_root, tmp_path / "saves", monkeypatch, CASES, prepare)
+
+
+def captured(
+    vault_root: Path, held: Path, monkeypatch: pytest.MonkeyPatch, cases: list[Case],  # noqa: F811
+    prepare: Callable[[Client], Awaitable[None]],
+) -> Path:
+    """What Python did for each of the ``cases``, in the folder that it gives the engine, once ``prepare`` made the
+    collections."""
     held.mkdir()
     now: dict[str, Any] = {}
     publish, terminal = views.PublicationBatch.publish, writer_lease.committed_terminal
@@ -368,7 +384,8 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
                 now["thread"] = threading.get_ident()
                 copied(f"{now['name']}.sqlite")
                 for folder in (RECORDS, PLANNING):
-                    shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder, dirs_exist_ok=True)
+                    with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
+                        shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder, dirs_exist_ok=True)
                 now["queued"] = self.connection.execute(
                     "SELECT EXISTS(SELECT 1 FROM projection_state WHERE pending_sha256 IS NOT NULL)").fetchone()[0] == 1
             return leaf(self, *args, **named)
@@ -397,17 +414,13 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
 
     async def run() -> None:
         async with Client(server_module.build_server(require_auth=False)) as server:
-            await collection(server, WORKS, VESSELS, [])
-            await collection(server, PILOTS, LINKS, [])
-            with monkeypatch.context() as older:
-                older.setattr(version_sources, "plan", unknown_sources)
-                await collection(server, BOOK, TIDES, [{"vessel": "Skua"}])
-            await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
-            await plans(server)
+            await prepare(server)
+            # The projector writes the pages of the collections, and on a busy machine it comes after the first case.
+            await asyncio.to_thread(until, lambda: all((vault_root / folder).is_dir() for folder in (RECORDS, PLANNING)), 60)
             seen: dict[str, list[str]] = {}
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}
-            for case in CASES:
+            for case in cases:
                 args = case.args.get("arguments", case.args)
                 if case.row is not None:
                     row = await row_id(server, args["collection"], case.row)
@@ -460,7 +473,7 @@ async def row_id(server: Client, name: str, named: str) -> str:
         tool, field, args = "query_plan_items", "title", {"options": {"lifecycle": "all"}}
     else:
         tool, field, args = "query_records", "vessel", {}
-    rows = (await call(server, tool, {"collection": name, **args}))["rows"]
+    rows = (await call(server, tool, {"collection": name, "limit": 100, **args}))["rows"]
     return [row["id"] for row in rows if row[field] == named][0]
 
 

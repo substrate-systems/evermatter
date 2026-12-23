@@ -313,7 +313,8 @@ def row_diffs(python: Twin, candidate: Twin, address: Address, verdict: Verdict,
         elif was_mine != was_other and not entry:
             verdict.carried += 1
         else:
-            verdict.diffs.append(Diff(f"{name}.{column}:value", f"{key}: {_apart(mine, other)}"))
+            was = f", before {_apart(was_mine, was_other)}" if entry else ""
+            verdict.diffs.append(Diff(f"{name}.{column}:value", f"{key}: {_apart(mine, other)}{was}"))
 
 
 def strings(value: Any) -> Iterator[str]:

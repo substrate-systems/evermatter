@@ -14,7 +14,7 @@ pub mod edited;
 mod existing;
 #[cfg(test)]
 mod hostile;
-mod links;
+pub(crate) mod links;
 mod logged;
 pub mod names;
 mod naming;

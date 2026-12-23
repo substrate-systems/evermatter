@@ -9,7 +9,7 @@ from typing import Any
 
 from .cases import _DREDGING, READ, SAVED, Case, Replies, Step, _plan, _plans, _reply, _rows
 
-#: A run of one command makes only its own cases, so each has a collection of its own.
+#: A run of one command makes only its own cases, so each has a collection of its own. `cases_create` makes the loans.
 _LOANS, _RETURNS = "Tool loans", "Tool returns"
 
 
@@ -34,13 +34,6 @@ def _replanned(**more: Any) -> Step:
         "collection": _DREDGING, "plan_item": replies[0]["id"], "why": "An invented turn of the weather.", **more}, SAVED)
 
 
-def _set_up(collection: str) -> Step:
-    """A collection of the case's own, to which the next rows add fields."""
-    return Step("add_record", {
-        "collection": collection, "new_collection": {"natural_key": ["tool"]}, "item": {"tool": "maul", "keeper": "Ines"},
-        "why": "An invented loan."}, SAVED)
-
-
 def _lent_from(collection: str) -> Step:
     return Step("query_records", {"collection": collection}, READ)
 
@@ -58,13 +51,16 @@ FIRST = Case("add_record/new_field_of_the_fixture", (
 CASES = (
     # Neither the names of a row nor those of a call are in the order of the alphabet, and the two orders differ.
     Case("add_record/new_fields", (
-        _set_up(_LOANS), _lent("adze", "wood", wood="ash"), _LENT,
+        _lent("adze", "wood", wood="ash"), _LENT,
         _lent("saw", "teeth", "blade", teeth=40, blade="wide"),
         _lent("plane", "sole", "weight", "back", weight=2.5, back="2026-04-03", sole=True), _LENT,
         _lent("chisel", "wood", wood="elm"), _lent("gouge"), _LENT,
     )),
     Case("edit_record/new_fields", (
-        _set_up(_RETURNS), _lent("mallet", collection=_RETURNS),
+        Step("add_record", {
+            "collection": _RETURNS, "new_collection": {"natural_key": ["tool"]}, "item": {"tool": "maul", "keeper": "Ines"},
+            "why": "An invented loan."}, SAVED),
+        _lent("mallet", collection=_RETURNS),
         _amended(1, {"seen": "2026-04-08", "keeper": "Marlowe"}, "seen"), _RETURNED,
         _amended(2, {"seen": "2026-04-09"}), _RETURNED,
     )),
