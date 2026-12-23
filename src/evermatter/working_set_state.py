@@ -113,9 +113,19 @@ def _named_current_page(
         stem = path.removesuffix(".md")
         if target in (normalize(stem), normalize(stem.rsplit("/", 1)[-1])):
             matches.append(path)
+    # A page that a correction replaced is not one of two candidates; when it is the only one, its
+    # replacement holds the state, though nothing links to that page yet.
+    replaced = source_corrections.silence(vault_root)
+    speaking = sorted(replaced.without(matches))
+    if len(matches) == 1 and not speaking:
+        try:
+            successor = source_corrections.speaking_path(vault_root, matches[0])
+        except source_corrections.SourceCorrectionUnavailable:
+            return ""
+        speaking = [successor] if visible is None or visible(successor) else []
     # A bare name shared by two pages names neither unambiguously. The author
     # can use the full path to declare which page holds current state.
-    return matches[0] if len(matches) == 1 else ""
+    return speaking[0] if len(speaking) == 1 else ""
 
 
 def _from_canonical_page(

@@ -68,6 +68,7 @@ from . import (
     lifecycle_statuses,
     procedure_approval,
     request_budget,
+    source_corrections,
     view_lag,
     working_set,
     working_set_conversation,
@@ -3522,6 +3523,8 @@ def serve(
         working_set.band_audience_allowed(root),
         quote_access,
         leads_only,
+        # A correction can land without a change that any part above counts.
+        source_corrections.silence(root),
     )
     with _CACHE_LOCK:
         cached = _PACKET_CACHE.get(cache_identity) if cacheable else None

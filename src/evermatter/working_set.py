@@ -7145,7 +7145,7 @@ def _recent_context(
     for contact in contacts:
         if contact.reason == "episode":
             # A recap page's only contact is its own `episode_page` event.
-            if not replaced.covers(contact.path) and _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
+            if _recent_reason_for(contact.path, inboxes=inboxes) == "episode" and not replaced.covers(contact.path):
                 episode_times[contact.path] = contact.ts_ns
             continue
         if min(taken.values()) >= limit:
@@ -7160,7 +7160,8 @@ def _recent_context(
         if why not in RECENT_CONTEXT_REASONS:
             continue
         bucket = "activated" if why == "activated" else "edited"
-        if taken[bucket] >= limit:
+        # A replaced Source must not use up a place: enough of them would leave no room for a page that speaks.
+        if taken[bucket] >= limit or replaced.covers(contact.path):
             continue
         taken[bucket] += 1
         offered[contact.path] = why
@@ -7174,12 +7175,11 @@ def _recent_context(
     # retired status or a `superseded_by` pointer, read from the request's
     # own page cache for the offered pages only (at most three sources of
     # `limit` each, and the episodes), which the statement below reads next
-    # anyway. A captured session is raw material and has no lifecycle to read,
-    # but a correction can replace one.
+    # anyway. A captured session is raw material and has no lifecycle to read.
     offered = {
         rel: why
         for rel, why in offered.items()
-        if not replaced.covers(rel) and (why == "captured" or _is_current_page(root, rel, status_basis=status_basis))
+        if why == "captured" or _is_current_page(root, rel, status_basis=status_basis)
     }
     unranked = len(contacts)
 
