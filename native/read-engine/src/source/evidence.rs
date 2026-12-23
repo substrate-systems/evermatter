@@ -256,20 +256,9 @@ fn ending(name: &str) -> String {
 
 /// Refuses a save whose folders or file have another spelling here, and one whose names are taken.
 fn is_free(store: &Connection, tree: &Tree, wire: &Wire, path: &str, inputs: &Inputs) -> Result<(), Refusal> {
-    // A name without what parts its words: a folder that differs from another one only by that is taken for it.
-    let words = |name: &str| spelled(name).chars().filter(|c| is_alnum(*c)).collect::<String>();
-    let (above, own) = tree.tree.rsplit_once('/').unwrap_or(("", &tree.tree));
-    let scope = format!("{}/{}", tree.tree, wire.scope);
-    for (folder, name) in
-        [(above, own), (tree.tree.as_str(), wire.scope.as_str()), (scope.as_str(), wire.category.as_str())]
-    {
-        let is_twin = |other: &String| other != name && words(other) == words(name);
-        if beside(store, &tree.vault, folder)?.iter().any(is_twin) {
-            return Err(Refusal::CaseTwin);
-        }
-    }
+    let folder = is_single(store, tree, wire)?;
     let page = format!("{}{PAGE}", wire.name);
-    for other in beside(store, &tree.vault, &format!("{scope}/{}", wire.category))? {
+    for other in beside(store, &tree.vault, &folder)? {
         require(other != wire.name && other != page, PageUnported)?;
         if [&wire.name, &page].iter().any(|name| spelled(name) == spelled(&other)) {
             return Err(Refusal::CaseTwin);
@@ -285,23 +274,59 @@ fn is_free(store: &Connection, tree: &Tree, wire: &Wire, path: &str, inputs: &In
     Ok(())
 }
 
+/// The folder of the save, once no folder on the way to it from the top of the vault has a twin
+/// (`vault.folder_split_warnings`).
+fn is_single(store: &Connection, tree: &Tree, wire: &Wire) -> Result<String, Refusal> {
+    // A name without what parts its words: a folder that differs from another one only by that is taken for it. That
+    // holds in the tree alone (`vault.separator_rule_applies`).
+    let words = |name: &str| spelled(name).chars().filter(|c| is_alnum(*c)).collect::<String>();
+    let own = tree.tree.split('/').map(|name| (name, false));
+    let mut folder = String::new();
+    for (name, is_in_tree) in own.chain([(wire.scope.as_str(), true), (wire.category.as_str(), true)]) {
+        let is_twin = |other: &String| {
+            other != name && (spelled(other) == spelled(name) || is_in_tree && words(other) == words(name))
+        };
+        if beside(store, &tree.vault, &folder)?.iter().any(is_twin) {
+            return Err(Refusal::CaseTwin);
+        }
+        folder = if folder.is_empty() { name.to_owned() } else { format!("{folder}/{name}") };
+    }
+    Ok(folder)
+}
+
 /// `vault_name_key`.
 fn spelled(name: &str) -> String {
     casefold(&nfc(name))
 }
 
+/// The paths of a table from one on. No bound that may be absent: SQLite would then read the whole index.
+fn from(table: &str) -> String {
+    format!("SELECT path FROM {table} WHERE path >= ?1 ORDER BY path")
+}
+
 /// The names in a folder, in the store and on the disk. A stored page may have no file yet, and a folder with only
-/// other files has no page.
+/// other files has no page. Of a folder in it only the first path is read.
 fn beside(store: &Connection, vault: &Path, folder: &str) -> Result<BTreeSet<String>, Refusal> {
     let below = if folder.is_empty() { String::new() } else { format!("{folder}/") };
     let mut found = BTreeSet::new();
     for table in ["store_pages", "store_binaries"] {
-        let mut rows = store.prepare(&format!(
-            "SELECT DISTINCT substr(path, length(?1) + 1, instr(substr(path, length(?1) + 1) || '/', '/') - 1) \
-             FROM {table} WHERE ?1 = '' OR path > ?1 AND path < rtrim(?1, '/') || '0'"
-        ))?;
-        for name in rows.query_map([&below], |row| row.get(0))? {
-            found.insert(name?);
+        let mut paths = store.prepare(&from(table))?;
+        let mut next = Some(below.clone());
+        while let Some(start) = next.take() {
+            let mut rows = paths.query([start])?;
+            while let Some(row) = rows.next()? {
+                let path: String = row.get(0)?;
+                let Some(rest) = path.strip_prefix(&below) else {
+                    break;
+                };
+                let (name, is_folder) = rest.split_once('/').map_or((rest, false), |(name, _)| (name, true));
+                found.insert(name.to_owned());
+                if is_folder {
+                    // `0` follows `/`, so this is the first path that is not in the folder.
+                    next = Some(format!("{below}{name}0"));
+                    break;
+                }
+            }
         }
     }
     let listed = match std::fs::read_dir(vault.join(folder)) {
@@ -333,23 +358,45 @@ fn has_room(tree: &Tree, size: u64) -> Result<(), Refusal> {
     let Some(floor) = tree.floor else {
         return Ok(());
     };
+    // First what others were promised: a checkpoint between the two looks then counts twice, and never not at all.
+    let (credit, growth) = if tree.credits.exists() { promised(&tree.credits)? } else { (0, 0) };
     let path = CString::new(tree.vault.as_os_str().as_bytes()).map_err(|_| back(StoreError))?;
     // SAFETY: an all-zero `statvfs` is a valid value, and the call fills it from a path that lives through it.
     let mut volume: libc::statvfs = unsafe { std::mem::zeroed() };
     // SAFETY: as above.
     require(unsafe { libc::statvfs(path.as_ptr(), &mut volume) } == 0, StoreError)?;
     #[allow(clippy::unnecessary_cast)] // another system has other widths
-    let free = (volume.f_bavail as u64).saturating_mul(volume.f_frsize as u64);
-    let promised = if tree.credits.exists() {
-        let credits = Connection::open_with_flags(&tree.credits, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        let sum = "SELECT (SELECT COALESCE(SUM(peak), 0) FROM credit_total) \
-                   + (SELECT COALESCE(SUM(target_bytes), 0) FROM store_pages)";
-        credits.query_row(sum, [], |row| row.get::<_, i64>(0))?.unsigned_abs()
-    } else {
-        0
+    let (blocks, fragment, block) = (volume.f_bavail as u64, volume.f_frsize as u64, volume.f_bsize as u64);
+    let unit = if fragment == 0 { block } else { fragment }.max(1);
+    let growth = growth.div_ceil(unit).saturating_mul(unit);
+    let needed =
+        [credit, growth, size.saturating_mul(2), SPARE].iter().fold(floor, |sum, part| sum.saturating_add(*part));
+    // A full volume is no fault of the store. It is a vault that this engine does not save to.
+    require(blocks.saturating_mul(fragment) >= needed, VaultLayout)
+}
+
+/// What the ledger of the uploads keeps free: the copies of the uploads under way, and what the database has still to
+/// grow at its next checkpoint (`media_capacity._store_pages`).
+fn promised(credits: &Path) -> Result<(u64, u64), Refusal> {
+    let credits = Connection::open_with_flags(credits, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let count = |bytes: i64| u64::try_from(bytes).unwrap_or(0);
+    let credit = count(credits.query_row("SELECT COALESCE(SUM(peak), 0) FROM credit_total", [], |row| row.get(0))?);
+    // An old ledger gets this table with its next reservation.
+    let has_pages = "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'store_pages'";
+    if credits.query_row(has_pages, [], |_| Ok(())).optional()?.is_none() {
+        return Ok((credit, 0));
+    }
+    let pages = "SELECT database_path, target_bytes FROM store_pages WHERE id = 1";
+    let kept = credits.query_row(pages, [], |row| Ok((row.get::<_, String>(0)?, row.get(1)?))).optional()?;
+    let Some((database, target)) = kept else {
+        return Ok((credit, 0));
     };
-    let needed = [promised, size.saturating_mul(2), SPARE].iter().fold(floor, |sum, part| sum.saturating_add(*part));
-    require(free >= needed, StoreError)
+    let size = match std::fs::metadata(database) {
+        Ok(file) => file.len(),
+        Err(error) if error.kind() == ErrorKind::NotFound => 0,
+        Err(_) => return Err(back(StoreError)),
+    };
+    Ok((credit, count(target).saturating_sub(size)))
 }
 
 /// The collection of Records that the page belongs to in part (`semantic_writes._records_routing_from_terms`).
@@ -501,11 +548,12 @@ mod tests {
 
     fn store(pages: &[&str], files: &[&str]) -> Connection {
         let store = Connection::open_in_memory().unwrap();
-        let tables = "CREATE TABLE store_pages(path TEXT); CREATE TABLE store_binaries(path TEXT, sha256 TEXT);
+        let tables = "CREATE TABLE store_pages(path TEXT PRIMARY KEY, body BLOB) STRICT;
+                      CREATE TABLE store_binaries(path TEXT PRIMARY KEY, sha256 TEXT) STRICT;
                       CREATE TABLE pages(path TEXT, payload_hash TEXT); CREATE TABLE store_derivation_queue(path TEXT);";
         store.execute_batch(tables).unwrap();
         for page in pages {
-            store.execute("INSERT INTO store_pages VALUES (?1)", [page]).unwrap();
+            store.execute("INSERT INTO store_pages(path) VALUES (?1)", [page]).unwrap();
         }
         for file in files {
             store.execute("INSERT INTO store_binaries VALUES (?1, 'digest of ' || ?1)", [file]).unwrap();
@@ -525,6 +573,57 @@ mod tests {
         assert_eq!(names("Kept/None"), [""; 0]);
         assert_eq!(names(""), ["Kept", "Kept.md", "Keptsake"]);
         std::fs::remove_dir_all(&disk).unwrap();
+    }
+
+    /// Names that sort around the `/` of a folder. A step over the folder that goes too far loses one of them, and the
+    /// file with it is overwritten or gets a twin.
+    #[test]
+    fn a_step_over_a_folder_loses_no_name_beside_it() {
+        let pages =
+            ["Kept/a b/1.md", "Kept/a.md", "Kept/a/1.md", "Kept/a/b/2.md", "Kept/a/z.md", "Kept/a0.md", "Kept/b.md"];
+        let store = store(&pages, &["Kept/a-b/1.txt", "Kept/a/1.txt", "Kept/a0", "Kept/a0b/1.txt", "Kept0"]);
+        let names = |folder| beside(&store, Path::new("/none"), folder).unwrap().into_iter().collect::<Vec<_>>();
+        assert_eq!(names("Kept"), ["a", "a b", "a-b", "a.md", "a0", "a0.md", "a0b", "b.md"]);
+        assert_eq!(names("Kept/a"), ["1.md", "1.txt", "b", "z.md"]);
+        assert_eq!(names(""), ["Kept", "Kept0"]);
+    }
+
+    /// Each save asks this of both tables for each folder on its way: a scan would read every path of the vault.
+    #[test]
+    fn the_names_beside_are_searched_in_the_index() {
+        let store = store(&[], &[]);
+        for table in ["store_pages", "store_binaries"] {
+            let plan = format!("EXPLAIN QUERY PLAN {}", from(table));
+            let mut steps = store.prepare(&plan).unwrap();
+            let steps: Vec<String> = steps.query_map([""], |row| row.get(3)).unwrap().map(Result::unwrap).collect();
+            let is_search = |step: &String| step.starts_with("SEARCH") && step.contains("COVERING INDEX");
+            assert!(steps.len() == 1 && steps.iter().all(is_search), "{steps:?}");
+        }
+    }
+
+    /// Python's answer warns of a folder that has a twin, from the top of the vault on.
+    #[test]
+    fn a_twin_of_any_folder_on_the_way_goes_back() {
+        let wire = asked(json!({})).unwrap();
+        let mut tree = tree(Path::new("/none"));
+        tree.tree = "Harbor café/Kept".to_owned();
+        let single = |page: &str| is_single(&store(&[page], &[]), &tree, &wire);
+        for twin in [
+            "harbor café/a.md",
+            "Harbor cafe\u{301}/a.md",
+            "Harbor café/kept/a.md",
+            "Harbor café/Kept/Harbor Watch/a.md",
+            "Harbor café/Kept/Harbor-watch/a.md",
+            "Harbor café/Kept/Harbor watch/lamp_logs/a.md",
+        ] {
+            assert_eq!(single(twin), Err(Refusal::CaseTwin), "{twin}");
+        }
+        // Above the tree Python takes a folder by its exact words.
+        for other in
+            ["Harbor-café/a.md", "Harborcafé/a.md", "Harbor café/Kept-/a.md", "Harbor café/Kept/Harbor watch/a.md"]
+        {
+            assert_eq!(single(other).as_deref(), Ok("Harbor café/Kept/Harbor watch/Lamp logs"), "{other}");
+        }
     }
 
     /// Python adds the family to the page that has the bytes. A second copy would be one that no later reader can tell
@@ -548,8 +647,39 @@ mod tests {
         let mut tree = tree(&std::env::temp_dir());
         assert_eq!(has_room(&tree, u64::MAX), Ok(()), "a vault without a floor");
         tree.floor = Some(0);
-        assert_eq!(has_room(&tree, u64::MAX), Err(back(StoreError)));
+        assert_eq!(has_room(&tree, u64::MAX), Err(back(VaultLayout)));
         tree.floor = Some(1 << 60);
-        assert_eq!(has_room(&tree, 1), Err(back(StoreError)));
+        assert_eq!(has_room(&tree, 1), Err(back(VaultLayout)));
+        assert_ne!(VaultLayout.status(), crate::protocol::Status::Error, "a full volume is no fault of the store");
+    }
+
+    /// The ledger keeps the size that the database is to have. Counted whole it would send every save back for good.
+    #[test]
+    fn only_what_the_database_has_still_to_grow_is_kept_free() {
+        let folder = std::env::temp_dir().join(format!("evidence-room-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let (ledger, database) = (folder.join("ledger"), folder.join("database"));
+        let credits = Connection::open(&ledger).unwrap();
+        credits.execute_batch("CREATE TABLE credit_total(peak INTEGER); INSERT INTO credit_total VALUES (7)").unwrap();
+        assert_eq!(promised(&ledger), Ok((7, 0)), "an old ledger");
+        let pages = "CREATE TABLE store_pages(id INTEGER, database_path TEXT, target_bytes INTEGER)";
+        credits.execute_batch(pages).unwrap();
+        assert_eq!(promised(&ledger), Ok((7, 0)), "a ledger without a target");
+        credits.execute("INSERT INTO store_pages VALUES (1, ?1, 5000)", [database.to_str().unwrap()]).unwrap();
+        assert_eq!(promised(&ledger), Ok((7, 5000)), "a database that is not there");
+        std::fs::write(&database, [0; 4000]).unwrap();
+        assert_eq!(promised(&ledger), Ok((7, 1000)));
+        std::fs::write(&database, [0; 6000]).unwrap();
+        assert_eq!(promised(&ledger), Ok((7, 0)));
+
+        // A target beyond any volume, of which all but a part has been grown into.
+        let mut tree = tree(&folder);
+        (tree.floor, tree.credits) = (Some(0), ledger);
+        std::fs::File::create(&database).unwrap().set_len(1 << 42).unwrap();
+        credits.execute("UPDATE store_pages SET target_bytes = ?1", [(1_i64 << 42) + 1]).unwrap();
+        assert_eq!(has_room(&tree, 1), Ok(()));
+        std::fs::write(&database, []).unwrap();
+        assert_eq!(has_room(&tree, 1), Err(back(VaultLayout)));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 }
