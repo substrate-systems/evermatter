@@ -106,6 +106,45 @@ def _search(vault: Path, **arguments: Any) -> dict:
 
 
 @needs_fts5
+def test_a_related_word_is_named_first(tmp_path: Path) -> None:
+    """Catches a tie that the owner accepted but near categories ignore: `aim` is related to `goal`, so it
+    comes before the close spelling, says why, and the first line says how to widen the search."""
+    from test_category_ties import propose_and_accept
+
+    vault = _goal_vault(tmp_path)
+    propose_and_accept(vault, {"aim-goal": ("related", "aim", "goal")})
+
+    reply = _search(vault, query="", categories=["goal"])
+
+    assert reply["hits"] == []
+    assert reply["near_categories"][:2] == [
+        {"category": "aim", "count": 12, "why": "related to goal"},
+        {"category": "shop_goal", "count": 3, "why": "spelled like goal"},
+    ]
+    assert reply["user_summary"] == (
+        "Found no matches. Categories in use near goal: aim (12), shop_goal (3), rule (4). "
+        "To include the tied categories, search again with widen_categories."
+    )
+
+
+@needs_fts5
+def test_a_proposed_tie_names_no_near_category(tmp_path: Path) -> None:
+    """Catches a tie that no review accepted reaching a reply through near categories."""
+    from test_category_ties import save_ties, tie
+
+    vault = _goal_vault(tmp_path)
+    save_ties(vault, {"aim-goal": tie("related", "aim", "goal")})
+
+    reply = _search(vault, query="", categories=["goal"])
+
+    assert reply["near_categories"][:2] == [
+        {"category": "shop_goal", "count": 3, "why": "spelled like goal"},
+        {"category": "aim", "count": 12, "why": "often used"},
+    ]
+    assert "widen_categories" not in reply["user_summary"]
+
+
+@needs_fts5
 def test_a_search_for_an_unused_category_names_the_categories_in_use_near_it(tmp_path: Path) -> None:
     """Catches a short search that leaves the agent guessing: it must name the close spelling first,
     then the most used category, each with the count the same request would return."""
@@ -692,13 +731,16 @@ def test_the_candidate_pool_never_exceeds_the_shortcut_bound() -> None:
     assert pool[0].key == "goal_099"
 
 
-def test_an_asked_category_is_never_a_candidate_and_ties_would_come_first() -> None:
+def test_an_asked_category_is_never_a_candidate_and_ties_come_first() -> None:
     """Catches the asked word suggested back, and an order that breaks when ties join."""
-    pool = category_counts.candidates(["goal"], {"goal": 9, "goal_x": 2, "aim": 7}, ties=["target"])
+    pool = category_counts.candidates(
+        ["goal"], {"goal": 9, "goal_x": 2, "aim": 7}, ties={"target": "a kind of goal"},
+    )
 
     assert [(candidate.key, candidate.source) for candidate in pool] == [
         ("target", category_counts.TIE), ("goal_x", category_counts.SPELLING), ("aim", category_counts.USE),
     ]
+    assert category_counts.near(pool, {"target": 1})[0] == {"category": "target", "count": 1, "why": "a kind of goal"}
 
 
 # --- The save tools' category text (D8) ------------------------------------------------------

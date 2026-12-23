@@ -115,7 +115,7 @@ For a restricted caller, the projected path, a query in any mode but keyword or 
 - **THEN** it runs one exact search, returns exact `goal` hits with no `related_reason`, and its first line says related categories were not added because a search ranked by its text has no complete list, and to set mode to keyword to add them
 
 ### Requirement: A Tie Comes First Among Near Categories
-Where near categories are served, which is only on an exact search, a category that a tie would add to an asked category SHALL be a near category before any spelling or use entry, with `why` the tie kind's label and the asked category, and the first line SHALL then say to search again with `widen_categories`.
+Where near categories are served, which is only on an exact search, a category that an accepted tie would add to an asked category SHALL be a near category before any spelling or use entry, and a proposed tie SHALL add none,, with `why` the tie kind's label and the asked category, and the first line SHALL then say to search again with `widen_categories`.
 
 #### Scenario: A related word is named first
 - **WHEN** `aim` is related to `goal`, a vault has 12 `aim` and 3 `shop_goal` statements and no `goal` statement, and an exact search asks for `goal`

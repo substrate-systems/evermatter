@@ -7974,7 +7974,8 @@ def _add_near_categories(reply: dict[str, Any], counting: category_counts_module
     if counting.near:
         reply["near_categories"] = counting.near
         reply["user_summary"] = (
-            f"{reply['user_summary']} {category_counts_module.near_line(counting.asked, counting.near)}"
+            f"{reply['user_summary']} "
+            f"{category_counts_module.near_line(counting.asked, counting.near, tied=counting.tied)}"
         )
     if counting.missing is not None:
         reply.setdefault("diagnostics", []).append(f"near_categories_{counting.missing}")
@@ -8287,7 +8288,14 @@ def _count_categories(
     if in_use.counts is None:
         counting.missing = in_use.missing
         return
-    pool = category_counts_module.candidates(asked, in_use.counts)
+    # A category that an accepted tie adds comes first; a proposed tie never counts.
+    try:
+        expansion = category_ties_module.expand_categories(vault_root, asked, include_proposed=False)
+        ties = {key: expansion.reasons[key] for key in expansion.added}
+    except Exception:  # noqa: BLE001 - unreadable ties leave the spelling and use candidates
+        log.debug("near categories: category ties unavailable", exc_info=True)
+        ties = {}
+    pool = category_counts_module.candidates(asked, in_use.counts, ties)
     if not pool:
         return
     outcome = category_counts_module.count(counting.store, [candidate.key for candidate in pool])
@@ -8297,6 +8305,7 @@ def _count_categories(
     entries = category_counts_module.near(pool, outcome.counts or {})
     if entries:
         counting.asked, counting.near = asked, entries
+        counting.tied = any(entry["category"] in ties for entry in entries)
 
 
 def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:

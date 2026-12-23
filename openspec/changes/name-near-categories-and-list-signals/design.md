@@ -36,7 +36,7 @@ Rejected:
    - Unregistered keys stay, because open categories are valid unregistered and the owner's word may be one. Only keys that pass the category parser (`canonicalize_category`) count, so a stored heading label that no search can name, such as a dated log heading, never joins the candidates.
    - A heading is not a statement's category. A rich unit with no category written takes its heading as its primary, which then equals its kind; that primary counts only when the registry registers it as a category, so `## Observations` or `## Counts` in every note never joins the candidates. A rich unit whose written category is exactly its own heading's key reads the same way and counts under its later categories alone.
    - The candidates are the categories within close spelling of an asked category, plus the 16 most used in the vault by that read's count, then key.
-   - Ties come first if the tie change ships.
+   - Categories that an accepted tie adds come first (`relate-signals-and-widen-search` D11).
    - An asked category is never a candidate. The pool is cut at 64 by source, vault count, then key, the bound of a shortcut list.
 2. **Counts.**
    - Each candidate gets one store count, at most 64 per request. It is the `COUNT` that the complete list already makes for its total, on the same read: the request with its category shortcut set to that candidate, through its category and kind clauses, the filter columns it needs, its scope, its parents and its released parents. It reads ids, categories and page columns only, never a unit's text.
@@ -44,7 +44,7 @@ Rejected:
    - A candidate with a count of zero is dropped. So a project-scoped search names only categories it can return, with counts it can return.
 3. **Close spelling.** Two resolved keys are close when they share a whole underscore-separated part of at least three characters (`goal` and `shop_goal`). They are also close when their edit distance is at most 1 where the shorter key has at most five characters, and at most 2 otherwise. Every length and distance counts Unicode code points, never bytes or UTF-16 units, so the Rust port counts `chars()`. Edit distance and splitting on `_` port byte for byte. A similarity ratio would depend on the library.
 4. **Order and reasons.**
-   - Sources come in this order: tie (if shipped), spelling, use. A candidate reached by several keeps the first.
+   - Sources come in this order: accepted tie, spelling, use. A candidate reached by several keeps the first.
    - Entries sort by source, count descending, then key, and the first five are kept.
    - `why` is "spelled like" plus the asked category, or "often used".
    - The first line names the entries with their counts, such as "Categories in use near goal: shop_goal (3), aim (12)."

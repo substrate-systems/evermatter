@@ -9,8 +9,9 @@ A request whose list the store does not count, such as one with query text, gets
 The categories in use are the ones that the store's statements carry (`usage.categories_in_use`), so a
 process's first search can name them. All counting runs on a clock of at most `COUNT_SECONDS` that leaves the reply its delivery reserve.
 
-The rules are fixed and read no model, so another engine can give the same bytes: candidates by close
-spelling (`close`), then by vault-wide use; each counted within the request; sorted by source, count
+The rules are fixed and read no model, so another engine can give the same bytes: candidates that an
+accepted tie adds to an asked category (`category_ties.expand_categories`), then by close spelling
+(`close`), then by vault-wide use; each counted within the request; sorted by source, count
 descending, then key. No rule branches on a category key, and no category word is written here.
 """
 
@@ -18,7 +19,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,7 +41,7 @@ SHARED_PART_CHARS = 3
 #: The longest shorter key that one edit makes close; a longer pair is close within two.
 ONE_EDIT_CHARS = 5
 
-#: Candidate sources, in reply order. A tie (`relate-signals-and-widen-search`) would come first.
+#: Candidate sources, in reply order: a category an accepted tie adds to an asked one comes first.
 TIE, SPELLING, USE = 0, 1, 2
 
 #: Why a count is missing, as a reply's `diagnostics` entry names it: the clock ran out, the store could not
@@ -80,6 +81,8 @@ class Request:
     #: The resolved asked categories of a short category search, and its near categories.
     asked: tuple[str, ...] = ()
     near: list[dict[str, Any]] | None = None
+    #: The near categories include one that an accepted tie adds to an asked category.
+    tied: bool = False
     #: Why some or all counts are missing: `SKIPPED_FOR_TIME`, `UNAVAILABLE` or `NOT_COUNTED`.
     missing: str | None = None
 
@@ -138,12 +141,17 @@ class Candidate:
     source: int
     #: The asked category a spelling candidate is close to.
     near: str | None = None
+    #: Why a tie candidate is near: its tie kind's label and the asked category ("related to goal").
+    tied_as: str | None = None
 
 
-def candidates(asked: Sequence[str], in_use: Mapping[str, int], ties: Iterable[str] = ()) -> list[Candidate]:
+def candidates(
+    asked: Sequence[str], in_use: Mapping[str, int], ties: Mapping[str, str] | None = None,
+) -> list[Candidate]:
     """The candidate pool of a short search for the resolved keys `asked`, at most `POOL_CAP`.
 
-    Ties come first (none until ties ship), then every category in use close to an asked one, then the
+    `ties` maps each category that an accepted tie adds to an asked one to its reason, in the order the
+    ties reach them. Ties come first, then every category in use close to an asked one, then the
     `MOST_USED` most used by vault count, then key. A candidate reached by several sources keeps the first;
     an asked category is never one. The pool is cut by source, vault count, then key.
     """
@@ -154,8 +162,8 @@ def candidates(asked: Sequence[str], in_use: Mapping[str, int], ties: Iterable[s
         if candidate.key not in wanted and candidate.key not in chosen:
             chosen[candidate.key] = candidate
 
-    for key in ties:
-        offer(Candidate(key, TIE))
+    for key, reason in (ties or {}).items():
+        offer(Candidate(key, TIE, tied_as=reason))
     for key in sorted(in_use):
         near = next((category for category in asked if close(key, category)), None)
         if near is not None:
@@ -167,6 +175,8 @@ def candidates(asked: Sequence[str], in_use: Mapping[str, int], ties: Iterable[s
 
 
 def _why(candidate: Candidate) -> str:
+    if candidate.source == TIE and candidate.tied_as:
+        return candidate.tied_as
     if candidate.source == SPELLING:
         return f"spelled like {candidate.near}"
     return "often used"
@@ -188,18 +198,25 @@ def near(pool: Sequence[Candidate], counts: Mapping[str, int]) -> list[dict[str,
     ]
 
 
-def near_line(asked: Sequence[str], entries: Sequence[Mapping[str, Any]]) -> str:
-    """The first-line clause that names the near categories with their counts, and says which have none."""
+#: The first-line sentence of a reply whose near categories include one that a tie adds.
+WIDEN_LINE = "To include the tied categories, search again with widen_categories."
+
+
+def near_line(asked: Sequence[str], entries: Sequence[Mapping[str, Any]], *, tied: bool = False) -> str:
+    """The first-line clause that names the near categories with their counts, and says which have none.
+
+    With `tied`, one of them is a category a tie adds, and the clause ends by saying to widen the search.
+    """
     named = ", ".join(
         entry["category"] if entry["count"] is None else f"{entry['category']} ({entry['count']})"
         for entry in entries
     )
     line = f"Categories in use near {' or '.join(asked)}: {named}."
     if all(entry["count"] is None for entry in entries):
-        return f"{line} They were not counted in this search."
-    if any(entry["count"] is None for entry in entries):
-        return f"{line} The ones without a number were not counted in this search."
-    return line
+        line = f"{line} They were not counted in this search."
+    elif any(entry["count"] is None for entry in entries):
+        line = f"{line} The ones without a number were not counted in this search."
+    return f"{line} {WIDEN_LINE}" if tied else line
 
 
 def list_pool(in_use: Mapping[str, int]) -> tuple[list[str], int]:

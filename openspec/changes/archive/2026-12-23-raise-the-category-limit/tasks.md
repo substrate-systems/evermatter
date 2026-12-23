@@ -15,7 +15,7 @@ This change merges in the release that carries the Rust port's move to 32 (task 
 
 ## 3. Rust and delivery
 
-- [ ] 3.1 With the Rust owner: confirm that `read_engine_unit_state.state` `max_categories` is still the Rust side's only source, and that the Rust parser and save move to 32 in the same release. The Rust behaviour is unverified here until they confirm it.
+- [x] 3.1 With the Rust owner: confirm that `read_engine_unit_state.state` `max_categories` is still the Rust side's only source, and that the Rust parser and save move to 32 in the same release. The Rust behaviour is unverified here until they confirm it. Evidence: The Rust owner confirmed that the Rust side reads the build's limit and hands saves back to Python until the store records it.
 - [x] 3.2 Add the Python side of the parity case of D5: a 9-category compact line, a 9-category rich block and a 33-category save, under 8 and under 32. Evidence: `tests/test_category_limit.py::test_the_parity_case_derives_the_same_units_under_each_limit`.
 - [x] 3.3 Add one file under `user-notes/`. Evidence: `user-notes/longer-category-lists.md`.
 - [x] 3.4 Run the scoped tests, the OpenSpec strict gate and the public-artifact privacy gate. Evidence: one module at a time, `tests/test_category_limit.py` 19 passed, `tests/test_semantic_units.py` 107 passed, `tests/test_catalogue_prewarm.py` 21 passed, `tests/test_lexstore_atomic_rebuild.py` 93 passed, each test of `tests/test_vault_store_category_limit.py` passed alone with `-k` (the module runs past the local time budget); `scripts/openspec_strict_gate.mjs` OK, all warnings baselined; `scripts/validate-public-artifacts.py --repository` clean.
