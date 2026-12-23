@@ -7,12 +7,15 @@
 //!
 //! Copies of one text are the exception. Nothing tells them apart but their paths, so no order of them is more right
 //! than another, and they stand here by path.
+//!
+//! A filter that most pages pass makes the lane as long as the store. Far down in it a place hardly changes a page's
+//! score, so such a page has every place that its rounded score allows (`Lane::rough`).
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::protocol::Reason;
-use crate::resident::matrix::Row;
+use crate::resident::matrix::{Row, ROUNDING};
 
 use super::parents::{self, Parents};
 use super::rank::{self, Scored};
@@ -38,6 +41,8 @@ pub struct Lane {
     edge: HashSet<String>,
     /// The page whose row a Source shows, when it has none of its own.
     lenders: HashMap<String, String>,
+    /// The pages whose best row is known only by its rounded score.
+    rough: HashSet<String>,
     /// The place of each page in `ranking`, read once the lane is whole: a filter can make it thousands long.
     held: OnceCell<HashMap<String, usize>>,
 }
@@ -83,6 +88,49 @@ impl Lane {
         lane
     }
 
+    /// The same lane when only the rows in `front` have the scores of their stored bytes. Those in `back`, which come
+    /// after them, have rounded ones, each off by `ROUNDING` at most.
+    pub fn rough(front: &[Row], back: &[Row], copied: impl Fn(usize) -> bool, most: usize) -> Lane {
+        // A row of `front` keeps its place when no row of `back` can score as much.
+        let reach = back[0].score + ROUNDING + NEAR;
+        let apart = |at: &usize| {
+            let last = front[*at - 1].score;
+            last > reach && front.get(*at).is_none_or(|next| last - next.score > NEAR)
+        };
+        let first = (1..=front.len()).rev().find(apart).unwrap_or(0);
+        let mut lane = Lane::new(&front[..first], copied, most, usize::MAX);
+        let ahead = lane.ranking.len();
+
+        let mut rest: Vec<&Row> = front[first..].iter().chain(back).collect();
+        rest.sort_by(|one, other| other.score.total_cmp(&one.score));
+        // Two rows this close can stand in either order.
+        let blur = 2.0 * ROUNDING + NEAR;
+        let room = most - first;
+        let last = if rest.len() > room { rest[room - 1].score } else { f32::NEG_INFINITY };
+        rest.retain(|row| {
+            let fresh = row.score >= last - blur && !lane.best.contains_key(&*row.path);
+            fresh && lane.best.insert(row.path.to_string(), (row.chunk, row.score)).is_none()
+        });
+        for row in &rest {
+            let places = (
+                ahead + rest.partition_point(|other| other.score > row.score + blur),
+                ahead + rest.partition_point(|other| other.score >= row.score - blur) - 1,
+            );
+            lane.spans.insert(row.path.to_string(), places);
+            if row.score <= last + blur {
+                lane.edge.insert(row.path.to_string());
+            }
+            lane.rough.insert(row.path.to_string());
+            lane.ranking.push(row.path.to_string());
+        }
+        lane
+    }
+
+    /// Whether the row that `path` shows is not known here.
+    pub fn guesses(&self, path: &str) -> bool {
+        self.rough.contains(path)
+    }
+
     /// Whether some page could hold another place.
     pub fn open(&self) -> bool {
         !self.spans.is_empty() || !self.edge.is_empty()
@@ -90,38 +138,42 @@ impl Lane {
 
     /// The lane with each part and frame of a Source as that Source.
     pub fn collapse(&self, parents: &mut Parents) -> Result<Lane, Reason> {
-        let mut lane = Lane { best: self.best.clone(), alike: self.alike.clone(), ..Lane::default() };
+        let (best, alike, rough) = (self.best.clone(), self.alike.clone(), self.rough.clone());
+        let mut lane = Lane { best, alike, rough, ..Lane::default() };
         let known: HashSet<String> = parents.joined.keys().cloned().collect();
         // The first page of each Source, and the Sources for which another one can come first.
         let mut firsts: HashMap<String, String> = HashMap::new();
         let mut doubted: Vec<String> = Vec::new();
-        let alike = |one: &str, other: &str| self.spans.get(one).is_some_and(|span| self.spans.get(other) == Some(span));
+        let either = |one: &str, behind: &str| match (self.spans.get(one), self.spans.get(behind)) {
+            (Some((_, last)), Some((first, _))) => first <= last,
+            _ => false,
+        };
         let standing = parents.standings(&self.ranking, |page, parent| {
             let first = firsts.entry(parent.to_owned()).or_insert_with(|| page.to_owned());
-            let sure = if first == page { !self.edge.contains(page) } else { !alike(first, page) };
+            let sure = if first == page { !self.edge.contains(page) } else { !either(first, page) };
             if !sure || self.edge.contains(parent) {
                 doubted.push(parent.to_owned());
             }
             if parents::give(&mut lane.best, page, parent) {
                 lane.lenders.insert(parent.to_owned(), page.to_owned());
                 parents::give(&mut lane.alike, page, parent);
+                if lane.rough.remove(page) {
+                    lane.rough.insert(parent.to_owned());
+                }
             }
         })?;
         // Pages that shared their places still do, among those that are left.
-        let places = |at: usize| {
-            let path = &self.ranking[at];
-            if self.edge.contains(path) { None } else { Some(self.spans.get(path).map_or((at, at), |span| *span)) }
-        };
-        for group in standing.chunk_by(|(one, _), (next, _)| places(*one) == places(*next)) {
-            let first = lane.ranking.len();
-            for (at, path) in group {
-                if places(*at).is_none() {
-                    lane.edge.insert(path.clone());
-                } else if group.len() > 1 {
-                    lane.spans.insert(path.clone(), (first, first + group.len() - 1));
-                }
-                lane.ranking.push(path.clone());
+        let left = |end: usize| standing.partition_point(|(at, _)| *at < end);
+        for (at, path) in &standing {
+            let page = &self.ranking[*at];
+            if self.edge.contains(page) {
+                lane.edge.insert(path.clone());
             }
+            let places = self.spans.get(page).map(|(first, last)| (left(*first), left(last + 1) - 1));
+            if let Some(places) = places.filter(|(first, last)| first < last) {
+                lane.spans.insert(path.clone(), places);
+            }
+            lane.ranking.push(path.clone());
         }
         let edge: Vec<String> = self.edge.iter().cloned().collect();
         let standing = parents.standings(&edge, |_, parent| {
@@ -130,7 +182,7 @@ impl Lane {
             }
         })?;
         for (_, path) in standing {
-            if !lane.ranking.contains(&path) {
+            if lane.place(&path).is_none() {
                 lane.edge.insert(path);
             }
         }
@@ -144,15 +196,15 @@ impl Lane {
 
     /// The best and the worst place that `path` can hold. No worst place when it can also be missing.
     fn places(&self, path: &str) -> (Option<usize>, Option<usize>) {
+        let span = self.spans.get(path).copied();
         if self.edge.contains(path) {
-            return (Some(self.sure()), None);
+            return (Some(span.map_or_else(|| self.sure(), |(first, _)| first)), None);
         }
-        if let Some((first, last)) = self.spans.get(path) {
-            return (Some(*first), Some(*last));
-        }
-        let held = self.held.get_or_init(|| self.ranking.iter().cloned().zip(0..).collect());
-        let at = held.get(path).copied();
-        (at, at)
+        span.map_or_else(|| (self.place(path), self.place(path)), |(first, last)| (Some(first), Some(last)))
+    }
+
+    fn place(&self, path: &str) -> Option<usize> {
+        self.held.get_or_init(|| self.ranking.iter().cloned().zip(0..).collect()).get(path).copied()
     }
 
     /// How many pages the lane holds in every order.
@@ -179,7 +231,7 @@ impl Lane {
 
     /// The pages that can lead the lane.
     pub fn leads(&self) -> impl Iterator<Item = &String> {
-        let absent = self.edge.iter().filter(|path| !self.ranking.contains(path));
+        let absent = self.edge.iter().filter(|path| self.place(path).is_none());
         self.ranking.iter().chain(absent).filter(|path| self.places(path).0 == Some(0))
     }
 
@@ -190,6 +242,7 @@ impl Lane {
         for (at, path) in self.ranking.iter().take(count).enumerate() {
             match self.places(path) {
                 (_, None) => return None,
+                _ if self.guesses(path) => return None,
                 (Some(first), Some(last)) if first == at && last > first => groups.push(first..last + 1),
                 _ => {}
             }
@@ -298,7 +351,7 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
-    use crate::resident::matrix::{decisive, ROUNDING};
+    use crate::resident::matrix::decisive;
 
     fn row(path: &str, chunk: i64, score: f32) -> Row {
         Row { path: Arc::from(path), chunk, score }
@@ -350,21 +403,26 @@ mod tests {
         assert!(Lane::new(&rows, |at| at == 2, 9, 9).open());
     }
 
-    /// A wide filter reads only the rows that can decide a place. One left out too many, or not counted at the cut,
-    /// would move every page behind it.
-    #[test]
-    fn a_lane_is_the_same_without_the_rows_that_decide_nothing() {
+    fn numbers() -> impl FnMut(u64) -> u64 {
         let mut state = 0x9e37_79b9_7f4a_7c15_u64;
-        let mut next = |most: u64| {
+        move |most| {
             state ^= state << 13;
             state ^= state >> 7;
             state ^= state << 17;
             state % most
-        };
-        let sorted = |mut rows: Vec<Row>| {
-            rows.sort_by(|one, other| other.score.total_cmp(&one.score).then((&one.path, one.chunk).cmp(&(&other.path, other.chunk))));
-            rows
-        };
+        }
+    }
+
+    fn sorted(mut rows: Vec<Row>) -> Vec<Row> {
+        rows.sort_by(|one, other| other.score.total_cmp(&one.score).then((&one.path, one.chunk).cmp(&(&other.path, other.chunk))));
+        rows
+    }
+
+    /// A wide filter reads only the rows that can decide a place. One left out too many, or not counted at the cut,
+    /// would move every page behind it.
+    #[test]
+    fn a_lane_is_the_same_without_the_rows_that_decide_nothing() {
+        let mut next = numbers();
         let mut left = 0;
         for most in [1, 7, 60, 150, 299, 300, 900] {
             let exact: Vec<Row> = (0..300)
@@ -385,6 +443,42 @@ mod tests {
             }
         }
         assert!(left > 300, "{left}");
+    }
+
+    /// A lane that knows only its first rows says of each page which places it can hold. One that says too little gives
+    /// a hit the place, the row or the neighbour that a rounded score suggests.
+    #[test]
+    fn a_lane_with_rounded_scores_allows_the_places_of_the_stored_ones() {
+        let mut next = numbers();
+        let (mut sure, mut open, mut missing) = (0, 0, 0);
+        for (read, most) in [(0, 300), (1, 300), (40, 60), (40, 150), (120, 299), (299, 300)] {
+            let exact: Vec<Row> = (0..300)
+                .map(|chunk| row(&format!("page {}", next(90)), chunk, 0.5 + next(10_000) as f32 * 4.0e-6))
+                .collect();
+            let blur = |score: f32, by: u64| score + ROUNDING * 0.99 * (by as f32 / 500.0 - 1.0);
+            let near = sorted(exact.iter().map(|held| Row { score: blur(held.score, next(1001)), ..held.clone() }).collect());
+            let stored = |rows: &[Row]| sorted(rows.iter().map(|held| exact[held.chunk as usize].clone()).collect());
+            let whole = lane_of(&stored(&near), most, usize::MAX);
+            let lane = Lane::rough(&stored(&near[..read]), &near[read..], |_| false, most);
+            for path in whole.ranking.iter().chain(&lane.ranking) {
+                let ((best, worst), at) = (lane.places(path), whole.places(path));
+                match at {
+                    (Some(first), Some(last)) => {
+                        assert!(best.is_some_and(|best| best <= first), "{path}");
+                        assert!(worst.is_none_or(|worst| worst >= last), "{path}");
+                    }
+                    // Not all of the pages that share the end fit, or this one is behind it.
+                    (at, _) => assert!(worst.is_none() && at.is_none_or(|at| best <= Some(at)), "{path}"),
+                }
+                if !lane.guesses(path) {
+                    assert_eq!((at, whole.rows(path), &whole.best[path]), ((best, worst), lane.rows(path), &lane.best[path]));
+                    sure += 1;
+                }
+                open += usize::from(best < worst);
+                missing += usize::from(worst.is_none());
+            }
+        }
+        assert!(sure > 40 && open > 200 && missing > 10, "{sure} {open} {missing}");
     }
 
     /// The best chunk decides which text a hit shows, so two chunks of a page that score alike are both named.

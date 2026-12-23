@@ -195,8 +195,9 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
     # Later ranking reads this row, so a wrong one changes what the owner finds next.
     [intent] = served.intents
     expected = {"kind": "query_log", **logged}
-    assert {key: (intent.get(key), expected.get(key)) for key in intent | expected
-            if intent.get(key) != expected.get(key)} == {}, shape
+    wrong = [key for key in intent | expected if intent.get(key) != expected.get(key)]
+    ours, theirs = (json.dumps({key: row.get(key) for key in wrong}, indent=1).splitlines() for row in (intent, expected))
+    assert not wrong, "\n".join([shape, *unified_diff(theirs, ours, "python", "engine", n=9, lineterm="")])
 
 
 async def same_deep_search(client, engine_client, root: Path, log: Path, args: dict) -> dict:
@@ -522,11 +523,18 @@ def unprojected(root: Path) -> bool:
         return store.execute("SELECT 1 FROM store_projection_queue").fetchone() is not None
 
 
+async def link_names(root: Path) -> bool:
+    """Have the names that Python resolves links by. Each commit drops them and a search does not build them: without them
+    it reads a short link as a path and shows no titles, and it keeps that answer for the next search."""
+    return await asyncio.to_thread(find.await_query_resolver_build, root, 60) is not None
+
+
 async def settled(root: Path, paths, files: bool = True) -> None:
-    """Wait for the rows and the files of these pages, and for the pass that a new category starts over every page."""
+    """Wait for the rows and the files of these pages, for the pass that a new category starts over every page, and for
+    the names of the links."""
     for _ in range(1200):
         if (not any(underived(root, path) for path in paths) and not (files and unprojected(root))
-                and mode.status(root)["registry"] == rederive.CURRENT):
+                and mode.status(root)["registry"] == rederive.CURRENT and await link_names(root)):
             return
         await asyncio.sleep(0.1)
     raise AssertionError("the derivation did not finish")

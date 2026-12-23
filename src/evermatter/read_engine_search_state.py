@@ -308,6 +308,11 @@ def _images(root: Path) -> dict[str, Any]:
     }
 
 
+#: The stored vectors that a filtered search reads before it reads the rest. Without a limit, a filter that most pages
+#: pass would read a vector of every page.
+FIRST_ROWS = 1000
+
+
 def _vectors(root: Path) -> dict[str, Any] | None:
     """The encoder and the vector sidecar that a search ranks by, or None when only the worker can use them."""
     from . import (
@@ -355,6 +360,7 @@ def _vectors(root: Path) -> dict[str, Any] | None:
         },
         # A search then says that its results may miss pages. A recall ranks by the same vectors and says nothing.
         "unchecked": recall_migration.coverage_unchecked(root),
+        "first_rows": FIRST_ROWS,
     }
 
 

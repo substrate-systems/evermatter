@@ -40,6 +40,7 @@ from test_search_parity import (  # noqa: E402
     engine_search,
     extracted,
     file_page,
+    link_names,
     logged_searches,
     public_call,
     python_search,
@@ -56,6 +57,7 @@ from evermatter import (  # noqa: E402
     media_models,
     ranking_config,
     read_engine_client,
+    read_engine_search_state,
     readiness,
     recall_space,
 )
@@ -260,21 +262,35 @@ def pages() -> dict[str, str]:
     return texts
 
 
-def scores(hits: list[dict], name: str) -> list[float | None]:
-    """Take the scores out. The rank among hits that score alike is the worker's or the engine's own, so it goes too."""
-    held = [(hit["signals"], hit["signals"].get(name)) for hit in hits]
-    for signals, score in held:
-        if sum(score is not None and other is not None and abs(score - other) <= 1e-6 for _, other in held) > 1:
-            signals.pop(name.replace("score", "rank"))
-    return [hit["signals"].pop(name, None) for hit in hits]
+def scores(name: str, ours: list[dict], theirs: list[dict]) -> list[list[float | None]]:
+    """Take the scores out of the hits of each side, and each rank that no rule decides: pages that score alike stand in the
+    worker's or the engine's own order, which moves one of them by fewer places than there are of them. A copy has such a
+    neighbour also when the search does not show it."""
+    found = [[hit["signals"].pop(name, None) for hit in hits] for hits in (ours, theirs)]
+    rank = name.replace("score", "rank")
+    for at, pair in enumerate(zip(ours, theirs, strict=False)):
+        alike = max(sum(None not in (side[at], other) and abs(side[at] - other) <= 1e-6 for other in side) for side in found)
+        alike = max(alike, 2 * (" copy/" in pair[0]["path"]))
+        places = [hit["signals"].get(rank) for hit in pair]
+        if alike > 1 and None not in places and abs(places[0] - places[1]) < alike:
+            for hit in pair:
+                del hit["signals"][rank]
+    return found
+
+
+def seeded(patch, most: int) -> None:
+    """Let the graph start from this many pages of each lane."""
+    patch.setattr(ranking_config, "_ACTIVE_RANKING", dataclasses.replace(ranking_config.DEFAULT_RANKING, graph_seed_cap=most))
+    patch.setattr(ranking_config, "_ACTIVE_RANKING_LOADED", True)
 
 
 async def embedded(root: Path) -> None:
-    """Wait for the vectors of every page. The server embeds them on a thread of its own as well."""
+    """Wait for the vectors of every page, and again for the names of the links. The server embeds on a thread of its own
+    as well."""
     for _ in range(1200):
         drained = await asyncio.to_thread(vectors.drain, root)
         assert drained.blocked is None, drained
-        if not (drained.more or drained.owed):
+        if not (drained.more or drained.owed) and await link_names(root):
             return
         await asyncio.sleep(0.05)
     raise AssertionError("the pages were not embedded")
@@ -300,7 +316,7 @@ async def compared(client, engine_client, root: Path, log: Path, args: dict) -> 
     [row] = logged_searches(log)[before:]
     assert (served.status, served.reason) == ("served", None), (args, oracle)
     for name in ("vector_score", "clip_score"):
-        ours, theirs = scores(served.intents[0]["top_k"], name), scores(row["top_k"], name)
+        ours, theirs = scores(name, served.intents[0]["top_k"], row["top_k"])
         assert [score is None for score in ours] == [score is None for score in theirs], (args, name)
         assert all(a is None or abs(a - b) <= 2e-4 for a, b in zip(ours, theirs, strict=True)), (args, name)
     same_search(oracle, served, row, str(args))
@@ -346,6 +362,19 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
             row = await compared(client, engine_client, vault_root, log, {"query": query})
             signals |= {name for hit in row["top_k"] for name in hit["signals"]}
         assert {"vector_rank", "bm25_rank"} <= signals
+        # Under a filter the engine reads the first rows alone, and the rest when the reply depends on them. A hit that it
+        # takes from a rounded score then states another score or place than the engine that reads every row.
+        with monkeypatch.context() as patch:
+            seeded(patch, 2)
+            for query in SEARCHES:
+                await compared(client, engine_client, vault_root, log, {"query": query, "types": ["insight"]})
+                for limit in (1, 3, 10):
+                    args, replies = {"query": query, "types": ["insight"], "detail": "full", "limit": limit}, []
+                    for rows in (1000, 3, 8, 20):
+                        patch.setattr(read_engine_search_state, "FIRST_ROWS", rows)
+                        reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+                        replies.append((reply.status, reply.reason, reply.reply, reply.records, reply.intents))
+                    assert all(reply == replies[0] for reply in replies), args
         # A detailed hit states its place and its score, so the engine refuses it when two pages can change places.
         served, copies = 0, {path for path in texts if " copy/" in path}
         for query in SEARCHES:
@@ -357,7 +386,7 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
         assert served > len(SEARCHES) // 2
         # A vault can hold one text twice. The worker ranks the copies in either order, the engine by path, and all else
         # is the same. Refused, each such search would wait for the worker, however often it is asked.
-        args = {"query": "lantern pilot", "detail": "full", "limit": 4}
+        args = {"query": "lantern pilot", "detail": "full", "limit": len(texts)}
         reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
         assert (reply.status, reply.reason) == ("served", None)
         oracle = await python_search(client, args)
@@ -368,13 +397,10 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
         alike = {hit["path"] for hit in row["top_k"] if "vector_rank" not in hit["signals"]}
         assert copies <= alike, "the search shows both copies"
         # The graph starts from one of the two copies, and the worker can take the other one than the engine. Neither
-        # leads to a page that the lanes lack, so the reply is the same. Every page is shown, because the row in the log
-        # keeps the place of a copy by meaning, and `scores` can only set that aside beside the other copy.
+        # leads to a page that the lanes lack, so the reply is the same. A short list shows one copy alone.
         with monkeypatch.context() as patch:
-            narrow = dataclasses.replace(ranking_config.DEFAULT_RANKING, graph_seed_cap=1)
-            patch.setattr(ranking_config, "_ACTIVE_RANKING", narrow)
-            patch.setattr(ranking_config, "_ACTIVE_RANKING_LOADED", True)
-            await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": len(texts)})
+            seeded(patch, 1)
+            await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": 4})
 
         # The engine follows an edited page: its old rows must not answer, and its new ones must.
         edited = next(iter(texts))
@@ -429,9 +455,11 @@ def test_the_engine_places_a_cited_recording_after_its_note_as_python_does(vault
             await settled(vault_root, [note])
             await embedded(vault_root)
             assert await follows(2) is placed, link
-        # The same words in a video count too. Without times they do not, and neither do other words with times.
+        # The same words in a video count too. Without times they do not, and neither does one word of the search in a talk
+        # about something else: chance brings a recording that near to it.
+        apart = "[00:01] pilot rope lantern pilot rope kelp lantern pilot.\n[00:02] rope lantern pilot rope lantern rope."
         for spoken, kind, placed in ((timed, "video", True), (re.sub(r"\[.*?\] ", "", timed), "audio", False),
-                                     (talks["far"][1], "audio", False)):
+                                     (apart, "audio", False)):
             await asyncio.to_thread(save, vault_root, own, recording("near", spoken, kind))
             await settled(vault_root, [own])
             await embedded(vault_root)
