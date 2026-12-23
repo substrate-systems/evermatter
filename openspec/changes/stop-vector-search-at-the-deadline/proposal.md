@@ -6,13 +6,13 @@ A search asks for its deadline before the statement vector lane starts, and neve
 
 ## What Changes
 
-- The statement vector lane asks for the deadline while it waits for its matrix, between release decisions and after scoring. At the deadline the lane gives no candidates, and the word matches answer.
+- The statement vector lane asks for the deadline while it waits for its matrix, between release decisions and after scoring. At the deadline the lane gives no candidates, and the word matches of a statement search answer. A mixed search whose page half still needs a needed read ends with the refusal below.
 - The matrix load runs once on a background thread. It goes on when the search that began it has stopped waiting.
 - When a search is cut inside this lane, it starts no wider rerun and reads no more pages than its reply can show.
 - When the deadline cut or skipped a stage, the notice says that time ran out, also while the service is still starting.
 - When `budget` names no stage, the reply is byte-identical to the reply before this change.
 
-The reply form of a search cut in this lane is the existing one: `budget.truncated` holds `vector`. In vector mode a managed reader with word matches to read gets the existing refusal `SEARCH_DEADLINE_REACHED`. No field is added.
+The reply form of a search cut in this lane is the existing one: `budget.truncated` holds `vector`. In vector mode a managed reader with word matches to read, and a mixed search whose page half still needs a needed read, get the existing refusal `SEARCH_DEADLINE_REACHED`. No field is added.
 
 ## Impact
 

@@ -42,9 +42,10 @@ The statement vector lane SHALL ask for the deadline while it waits for its matr
 
 #### Scenario: The deadline passes inside a hybrid search
 
-- **WHEN** the deadline passes in the statement vector lane of a hybrid search whose word matches are ready
+- **WHEN** the deadline passes in the statement vector lane of a hybrid search at statement level whose word matches are ready
 - **THEN** the word matches answer, each under its own release decision, for a managed and an unmanaged reader alike
 - **AND** the search starts no wider rerun
+- **AND** a mixed search ends with `SEARCH_DEADLINE_REACHED` when its page half still needs a needed read
 
 #### Scenario: The deadline passes inside a search by vectors alone
 
