@@ -2,21 +2,24 @@
 
 ## Why
 
-A search asks for its deadline before the statement vector lane starts, and never again inside it. The current rule allows this: a read that began before the deadline runs whole. On a cold or busy service three steps of that lane can each take minutes: the load of the statement matrix, the wait for another search's load, and the release decision for each parent page. The caller then waits with no answer, although word matches were ready.
+A search asks for its deadline before the statement vector lane starts, and never again inside it. The current rule allows this: a read that began before the deadline runs whole. Three steps of that lane can each take minutes on a cold or busy service: the load of the statement matrix, the wait for another search's load, and the release decision for each parent page. The caller then waits with no answer, although word matches were ready.
 
 ## What Changes
 
-- The statement vector lane asks for the deadline between blocks of the matrix load, while it waits for another load, and between release decisions. At the deadline the lane ends and the other lanes answer.
-- A load that a search no longer waits for goes on by itself on one background thread, so that a later search finds it ready.
-- A release decision that was not reached means that the page is left out. It never means that the page is allowed.
-- After the deadline has ended a needed read of statement metadata, the search reads no more pages than its reply can show.
-- When time ran out, the reply says so first, also while the service is still starting.
-- With time left, every reply stays byte-identical to the reply before this change.
+- The statement vector lane asks for the deadline while it waits for its matrix, between release decisions and after scoring. At the deadline the lane gives no candidates, and the word matches answer.
+- The matrix load runs once on a background thread. It goes on when the search that began it has stopped waiting.
+- When a search is cut inside this lane, it starts no wider rerun and reads no more pages than its reply can show.
+- When the deadline cut or skipped a stage, the notice says that time ran out, also while the service is still starting.
+- When `budget` names no stage, the reply is byte-identical to the reply before this change.
 
-The reply form of a search that ran out of time is the existing one: `budget` names the lane `vector` as truncated. No field is added.
+The reply form of a search cut in this lane is the existing one: `budget.truncated` holds `vector`. No field is added.
 
 ## Impact
 
 - Spec: `connector-request-budget`, two modified and two new requirements.
 - Code: `find.py`, `embedding_index.py`, `commands.py` (`_search_notice`).
-- Not in this change: one release decision for many pages at once, and the page vector lane, which already loads its matrix in the background.
+
+## Not in this change
+
+- The cost of the release decisions. Each search decides each parent page alone and keeps nothing, so a statement search without a filter on a large vault can reach the deadline every time and answer by words. A retry does not help there; a filter does. Deciding fewer pages is a change of its own.
+- The page vector lane.
