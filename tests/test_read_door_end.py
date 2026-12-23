@@ -46,6 +46,44 @@ time.sleep(600)
 """
 
 
+#: A door that starts three children where it would connect to its worker, and prints what each of them inherited.
+_PARENT = """
+import asyncio, json, os, subprocess, sys
+from evermatter import read_door_process as process
+from evermatter.writer_lease import LeaseConfig
+
+child = [sys.executable, "-I", "-c", "import json, os; print(json.dumps(dict(os.environ)))"]
+
+async def through_asyncio():
+    started = await asyncio.create_subprocess_exec(*child, stdout=subprocess.PIPE)
+    return (await started.communicate())[0]
+
+def start_children(control):
+    found = [subprocess.run(child, stdout=subprocess.PIPE).stdout, asyncio.run(through_asyncio()),
+             subprocess.run(child, stdout=subprocess.PIPE, env=dict(os.environ)).stdout]
+    print(json.dumps([bool(LeaseConfig.from_env().token), *map(json.loads, found)]), flush=True)
+
+process._connect = start_children
+sys.exit(process.main(["--socket", "s", "--runtime-dir", "r", "--host", "127.0.0.1", "--port", "1"]))
+"""
+
+
+def test_a_child_of_the_door_starts_without_the_lease_settings(tmp_path):
+    """Catches a program that the door starts and that could take the writer's lease."""
+    lease = {"EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host", "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:1",
+             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main", "EVERMATTER_WRITER_LEASE_REPLICA_ID": "service",
+             "EVERMATTER_WRITER_LEASE_TOKEN": "invented", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN": "invented"}
+    kept = {"EVERMATTER_WRITER_LEASE_STATE_DIR": str(tmp_path), "EVERMATTER_BASE_URL": "http://127.0.0.1:2"}
+    door = subprocess.Popen([sys.executable, "-c", _PARENT], stdin=subprocess.PIPE, stdout=subprocess.PIPE, cwd=tmp_path,
+                            env={**os.environ, **lease, **kept, read_door.CONTROL_ENV: str(tmp_path / "control")})
+    with door:
+        holds, *children = json.loads(door.stdout.readline())
+    assert (door.returncode, holds, len(children)) == (3, True, 3)
+    for inherited in children:
+        assert not lease.keys() & inherited.keys()
+        assert inherited.items() >= kept.items()
+
+
 def _append(vault: Path) -> int:
     return receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"]
 

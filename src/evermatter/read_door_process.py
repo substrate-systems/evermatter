@@ -18,10 +18,12 @@ import json
 import logging
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
 from collections import Counter, deque
+from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -429,6 +431,16 @@ def _connect(control: Path) -> Any:
             return None
 
 
+class _Child(subprocess.Popen):
+    """A child of the door. Only the door's own records read asks who holds the lease, so no child gets the settings
+    for that, whether its starter names an environment or not."""
+
+    def __init__(self, *args: Any, env: Mapping[str, str] | None = None, **settings: Any) -> None:
+        from .writer_lease import without_lease_authority
+
+        super().__init__(*args, env=without_lease_authority(os.environ if env is None else env), **settings)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="evermatter-door")
     parser.add_argument("--socket", type=Path, required=True)
@@ -440,6 +452,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # First, before anything can spawn a child that would inherit it.
     local_ingress.claim_proof_key()
+    subprocess.Popen = _Child  # type: ignore[misc] -- `run` and asyncio start their children through this name too
     # Uvicorn takes both while it runs, stops the server, and then raises the signal here.
     for sent in (signal.SIGTERM, signal.SIGINT):
         signal.signal(sent, _end_on_a_signal)
