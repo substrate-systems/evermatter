@@ -101,7 +101,7 @@ BLOCKS = (
 
 #: The pages that short links name, some of them by a page of the same name too, and some later or no longer.
 ADA = "---\ntype: entity\nentity_type: person\n---\n# Ada Lovelace\n"
-MET = "# Quay meeting\n\nAda Lovelace met the Harbor Master.\n"
+MET = "# Quay meeting\n\nAda Lovelace met the Harbor Master.\n\n- [finding] The quay stays open\n"
 NAMED = {
     "Notes/Harbor/Pier-nine.md": None, "Notes/Harbor/Tide-chart.md": None, "Sources/Log-sheet.md": None, "Entities/Log-sheet.md": None,
     "Notes/ Quay/Mooring-list.md": None, "Notes/Quay.md/Mooring-list.md.md": None, "Notes/Quay/Deep/\u1e9eTRA\u1e9eE \u0130.MD": None,
@@ -301,15 +301,16 @@ def test_a_raised_limit_asks_for_the_mark_and_then_takes_the_longer_list(engine,
 
 
 @pytest.mark.parametrize("change", [
-    "UPDATE semantic_units SET tags_json = '[\"other\"]' WHERE rowid = (SELECT min(rowid) FROM semantic_units)",
-    "UPDATE title_fts SET stemmed = 'other' WHERE rowid = (SELECT min(rowid) FROM title_fts)",
+    "UPDATE semantic_units SET tags_json = '[\"other\"]' WHERE parent_path LIKE '%/quay-meeting.md'",
+    "UPDATE title_fts SET stemmed = 'other' WHERE rowid = (SELECT rowid FROM pages WHERE path LIKE '%/quay-meeting.md')",
     "DELETE FROM wikilink_keys WHERE path = (SELECT min(path) FROM wikilink_keys)",
     "INSERT INTO unit_row_keys SELECT parent_path, unit_ref, 'verdict' FROM semantic_units WHERE rowid NOT IN "
     "(SELECT u.rowid FROM semantic_units u JOIN unit_row_keys k ON k.occurrence_key = u.unit_ref) LIMIT 1",
     "INSERT INTO fts(rowid, stemmed) VALUES (999999, 'left over')",
 ])
 def test_a_changed_row_is_found(engine, derived, tmp_path, change):
-    """A comparison that skips a table, a column or a left-over row would report a broken writer as equal."""
+    """A comparison that skips a table, a column or a left-over row would report a broken writer as equal. The changed page
+    is one that the engine derives: it leaves the rows of a refused page to Python, and does not compare them."""
     store, inputs = derived
     copy = tmp_path / "store.sqlite"
     copy.write_bytes(store.read_bytes())

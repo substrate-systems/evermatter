@@ -10,16 +10,18 @@ from __future__ import annotations
 import datetime as dt
 import logging
 import threading
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any, Protocol
 
 from .collection_store import connection
 
 if TYPE_CHECKING:
     from .save_protocol import SaveReply
+    from .semantic_contract import SemanticCorpusContext
 
 logger = logging.getLogger(__name__)
 
@@ -107,29 +109,47 @@ def kill(vault_root) -> bool:
 
 
 @dataclass
-class _LeftOut:
-    """The advice about a page that the core changed (`write_advice.Advice`): none, and the reply says so.
+class _LinkAdvice:
+    """The advice about a page that the core changed (`write_advice.Advice`): of the names that the page newly links and
+    that no page answers to, and nothing else, which the reply says. About a row it says nothing.
 
     What the advice stores is no advice. A page that the save created has its question whose it is opened here too.
     """
 
     vault_root: Path
+    path: str
     ref: str | None
     created: Sequence[str] = ()
+    #: What the page linked before the save, or None when the save links no new name of that kind.
+    named_before: Sequence[str] | None = None
     owes_due: bool = False
 
     def before(self) -> None:
         from . import capture_sweep
 
-        # The next save's advice counts from this one, and names its page.
-        capture_sweep.note_write(self.vault_root, ref=self.ref)
+        # The next save's advice counts from this one, and names its page: a unit's reference counts for its page.
+        capture_sweep.note_write(self.vault_root, ref=(self.ref or "").partition("#")[0] or None)
         for path in self.created:
             _ask_whose(self.vault_root, path)
 
     def inside(self) -> dict[str, Any]:
-        from . import write_advice
+        from . import semantic_writes, write_advice
 
-        raise write_advice.AdviceSkipped
+        blocks: dict[str, Any] = {write_advice.SKIPPED_KEY: True}
+        if self.named_before is None:
+            return blocks
+        corpus = _corpus_at_hand(self.vault_root)
+        state = None if corpus is None else corpus.pages.get(self.path)
+        if state is None:
+            return blocks
+        # Of the page before the save the advice reads its links alone.
+        before = SimpleNamespace(body_wikilinks=[(name, 0) for name in self.named_before])
+        candidate = blocks["entity_candidate"] = semantic_writes._entity_candidate_block(
+            self.vault_root, state, corpus, previous_state=before)
+        if not write_advice.out_of_time():
+            blocks["undeclared_referents"] = semantic_writes._undeclared_referents_block(
+                self.vault_root, state, corpus, previous_state=before, candidate=candidate)
+        return blocks
 
     def due(self) -> dict[str, Any]:
         return {}
@@ -149,15 +169,43 @@ def _ask_whose(root: Path, path: str) -> None:
         ownership_rotation.mark_asked(root, [ownership_rotation.page_key(path, page.frontmatter)], on=dt.date.today())
 
 
-def _leave_advice_out(root: Path, ref: str | None, created: Sequence[str] = ()) -> None:
-    """Give no advice about the page or the row that ``ref`` names. A unit's reference counts for its page."""
+def _corpus_at_hand(root: Path) -> SemanticCorpusContext | None:
+    """The generation that this process keeps, which followed the save, or None: a reply waits for no build of the vault,
+    and its names then wait for the audit."""
+    from . import semantic_contract
+
+    published = semantic_contract.borrow_published_corpus(root)
+    return None if published is None else published.corpus
+
+
+def _advised(root: Path, terminal: Mapping[str, Any], said: Mapping[str, Any]) -> dict[str, Any]:
+    """The answer of a page's save, with the place that the request's worker puts the advice in."""
     from . import write_advice
 
-    advice = _LeftOut(root, (ref or "").partition("#")[0] or None, created)
+    leaf = terminal["leaf_result"]
+    advice = _LinkAdvice(root, terminal["path"], leaf.get("unit_ref") or leaf.get("ref"), said.get("created", ()),
+                         said.get("named_before"))
+    slot = _defer(root, advice)
+    if slot is None or advice.named_before is None:
+        return leaf
+    holder = "creation" if "creation" in leaf else "semantic"
+    return {**leaf, holder: {**leaf[holder], write_advice.SLOT_KEY: slot}}
+
+
+def _leave_advice_out(root: Path, ref: str | None) -> None:
+    """Give no advice about the row that ``ref`` names."""
+    _defer(root, _LinkAdvice(root, "", ref))
+
+
+def _defer(root: Path, advice: _LinkAdvice) -> str | None:
+    """Leave ``advice`` to the request's worker, and return its place in the answer. Without one only what it stores is
+    done here."""
+    from . import write_advice
+
     if (collector := write_advice.current(root)) is None:
         write_advice._guarded("advice before", advice.before)
-    else:
-        collector.defer(advice)
+        return None
+    return collector.defer(advice)
 
 
 def _follow_row(root: Path, leaf: dict[str, Any], collection: str, *, is_advised: bool) -> None:
@@ -203,8 +251,7 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         if logged is not None:
             query_log.log_write_call(written_path=terminal["path"], **logged)
             working_set_heat.note_citations(root, logged["cited_sources"])
-        leaf = terminal["leaf_result"]
-        _leave_advice_out(root, leaf.get("unit_ref") or leaf.get("ref"), said.get("created", ()))
+        terminal["leaf_result"] = _advised(root, terminal, said)
     if wrote:
         # The rows of the pages are in the commit, and the report says so of each path that has them.
         writer_lease.defer_until_terminal_persisted(lambda: batch._derived_report(root, wrote))

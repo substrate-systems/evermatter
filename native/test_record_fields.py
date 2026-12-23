@@ -432,12 +432,10 @@ FAULTS = {
 }
 
 
-def test_a_revision_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client, grant, tmp_path, monkeypatch):  # noqa: F811
+def test_a_revision_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client, grant, tmp_path):  # noqa: F811
     """Catches a revision that Python's verifier refuses for ever, and one that stays although the save refuses. Catches
     a store that Python cannot go on from once the engine added a field."""
     (tmp_path / "journal").mkdir()
-    for name, fault in FAULTS.items():
-        monkeypatch.setitem(saves.FAULTS, f"revision_{name}", fault)
 
     def is_quiet() -> bool:
         with closing(sqlite3.connect(store[0])) as conn:
@@ -454,8 +452,8 @@ def test_a_revision_that_stored_a_wrong_row_leaves_nothing(vault_root, store, cl
         async with Client(server_module.build_server(require_auth=False)) as server:
             await collection(server, WORKS, HARBOR, [{"vessel": "Heron", "crew": 1}])
             await asyncio.to_thread(saves.until, is_quiet, 60)
-            for name in FAULTS:
-                with saves.wrong(store[0], f"revision_{name}"):
+            for name, fault in FAULTS.items():
+                with saves.wrong(store[0], fault):
                     kept = tables(store[0])
                     reply = await asyncio.to_thread(saved, saves.asked, "Brent", "draught")
                     assert (reply.status, reply.reason) == (save_protocol.REFUSED, "store_error"), name

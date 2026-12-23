@@ -30,10 +30,12 @@ from evermatter import (
     find_corpus,
     memory_refs,
     ownership_rotation,
+    review_state,
     save_door,
     save_protocol,
     save_settle,
     semantic_contract,
+    write_advice,
     writer_lease,
 )
 from evermatter.collection_store import connection, core_witness, runtime
@@ -279,6 +281,44 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
     contextvars.copy_context().run(follow)
     page_id = memory_refs.read_identity(find_corpus.parse_page(root / tide, 0, root).frontmatter).id
     assert list(ownership_rotation.asked(root)) == ([page_id] if created else [])
+
+
+@pytest.mark.parametrize("linked", ["for the first time", "before the save too", "while no corpus is at hand"])
+def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, writer, monkeypatch, linked):  # noqa: F811
+    """The core asks nobody whether a name deserves a page, so a question that the door drops is lost, and one without a
+    record cannot be dismissed. A page that linked the name before would ask again at each edit. Without a corpus the
+    reply must say that advice is missing, or it passes for one with nothing to ask."""
+    root, _dropped = followed
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    tide = PAGE.format("Tide table")
+    write.commit(writer, put(tide, page("Tide table")))
+    if linked != "while no corpus is at hand":
+        semantic_contract.warm_corpus_context(root)
+    with another_process(monkeypatch, marked=True):
+        write.commit(writer, put(tide, page("Tide table", "See the [[Lantern ferry]].")))
+    terminal = {"_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed", "path": tide,
+                "leaf_result": {"path": tide, "semantic": {"kept": True}}}
+    reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=terminal, intents=[
+        {"wrote": [tide], "created": [], "named_before": ["lantern ferry"] if linked == "before the save too" else []}])
+
+    def answered() -> dict:
+        writer_lease._ACTIVE_MUTATION_TRACE.set(("a-request", "edit_note", "none"))
+        with write_advice.collecting(root) as collector:
+            run = write_advice.Run(collector, save_door.follow_saved(root, reply))
+            run.before()
+            with read.snapshot(root):
+                run.inside()
+        return run.merged(with_due=True)
+
+    given = contextvars.copy_context().run(answered)
+    offered = given["leaf_result"]["semantic"].pop("undeclared_referents", {"names": []})["names"]
+    recorded = [row["family"] for row in review_state.ReviewStateStore(root).load()["surfaced"].values()]
+    is_new = linked == "for the first time"
+    assert [(name["name"], name["origin"]) for name in offered] == [("Lantern ferry", tide)] * is_new
+    assert recorded == ["undeclared_referents"] * is_new
+    assert given["_worker_advice_unavailable"] == write_advice.ADVICE_SKIPPED
+    assert given["leaf_result"] == terminal["leaf_result"]
 
 
 def test_no_number_of_core_saves_makes_a_page_save_wait_for_a_whole_build(followed, writer, monkeypatch):  # noqa: F811

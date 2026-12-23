@@ -37,6 +37,7 @@ from . import (
     save_protocol,
     save_settle,
 )
+from .cli_ops import OpError
 from .collection_store import connection
 
 if TYPE_CHECKING:
@@ -422,6 +423,11 @@ def _request(
         state = _state(route, public, call=wire)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
+    except OpError as error:
+        if error.code != "MUTATION_BUSY":
+            raise
+        # The core commits only while it holds the same boundary, and names it so.
+        raise _Passed("boundary_busy") from None
     request_id, _name, receipt = trace
     given = save_protocol.Given.here(
         request_id=request_id, receipt_id=None if receipt == "none" else receipt, idempotency_key=public_key)

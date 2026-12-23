@@ -41,7 +41,7 @@ from .collection_store import chain, connection, date_index, history, tokens, ty
 from .governance.principal import library_scope
 from .planning_values import PlanningValues
 from .save_audit import MEMORY_BYTES, PYTHON, Order
-from .stored_rows import DECLARED, STORE, Address, Declared, Field, Twin, Verdict
+from .stored_rows import DECLARED, STORE, Address, Columns, Declared, Field, Twin, Verdict
 from .vault_store import derivation, derive, read
 
 
@@ -209,11 +209,28 @@ class Again:
         self._touched.clear()
         _names, (derived, columns) = self._derive([path])
         stored, _columns = stored_rows.read(self._conn, STORE, self._touched)
+        self._keep_time_of_save(path, derived, stored, columns)
         ours, theirs = (Twin(columns, rows, dict.fromkeys(rows), AGAIN) for rows in (derived, stored))
         verdict = Verdict()
         for address in dict.fromkeys((*derived, *stored)):
             stored_rows.row_diffs(ours, theirs, address, verdict)
         return verdict
+
+    def _keep_time_of_save(self, path: str, derived: stored_rows.Rows, stored: stored_rows.Rows, columns: Columns) -> None:
+        """Give the derived page the stored one's time, where the projector has overwritten the time of the save.
+
+        The page's row keeps the time that its commit gave it. Once the projector has written the file, it puts the file's
+        own time into the stored page, and nothing says the first one any more. So the row is only asked to be no later
+        than the file; `benchmarks/write_conformance` compares the time itself, on a clock that both writers share.
+        """
+        address = Address(STORE, "pages", (path,))
+        if address not in derived or address not in stored:
+            return  # a file of the review state, for one, has no such row
+        at = columns[STORE, "pages"].index("mtime_ns")
+        file = self._conn.execute("SELECT mtime_ns FROM store_manifest JOIN store_pages USING (path, revision, sha256, mtime_ns) "
+                                  "WHERE path = ?", (path,)).fetchone()
+        if file and stored[address][at] < file[0]:
+            derived[address] = (*derived[address][:at], stored[address][at], *derived[address][at + 1:])
 
 
 class Rows:

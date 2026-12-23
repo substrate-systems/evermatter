@@ -8,6 +8,7 @@ pub mod args;
 mod claim;
 mod create;
 mod created;
+mod draft;
 mod edit;
 pub mod edited;
 mod existing;
@@ -43,6 +44,7 @@ use self::rules::Rules;
 use crate::derive::inputs::Inputs;
 use crate::derive::interpret::recognised;
 use crate::derive::page::{Page, STORED_MEMORY};
+use crate::derive::parse::Reading;
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::derive::temporal::DateTime;
 use crate::derive::units::{is_anchor, Form, Unit};
@@ -136,8 +138,12 @@ pub fn create_note(request: &Request, store: &Connection) -> Result<Decision, Re
 }
 
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
-    let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
-    Ok(recognised(&semantics.units, &page.inputs.headings))
+    units_in(page.reading, page.inputs)
+}
+
+fn units_in<'a>(reading: &'a Reading, inputs: &Inputs) -> Result<Vec<&'a Unit>, Refusal> {
+    let semantics = reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
+    Ok(recognised(&semantics.units, &inputs.headings))
 }
 
 /// An edit of a stored note: of its text, or of one claim.
@@ -167,8 +173,8 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
     let linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
-    require(args::is_plain(&linked, rules), ArgsUnported)?;
-    call.observation.content = linked;
+    require(args::is_plain(&linked.text, rules), ArgsUnported)?;
+    call.observation.content = linked.text;
 
     let held = Held::load(store, inputs, path)?;
     let before = held.page(store, &vault, &held.text)?;
@@ -241,6 +247,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         unit: added,
         suffix,
         dates: call.dates,
+        warnings: &linked.warnings,
         body: &new.text.body,
         before: &held.base.sha256,
         after: &after.source_hash,
@@ -256,6 +263,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         review: call.review.as_ref(),
         named: unnamed,
         relations,
+        warnings: &linked.warnings,
     };
     let (vault, held, before, after) = (&vault, &held, &before, &after);
     let sides = Sides { request, store, vault, held, before, after, note };
@@ -275,11 +283,13 @@ fn written(time: &DateTime) -> String {
     time.iso('T').replace("+00:00", "Z")
 }
 
-/// The advice that Python may add to the answer of this save and that the save goes without: what every save of a note
-/// names, and `more` of this command.
-fn advice_skipped(more: &[&str]) -> J {
+/// What the plan leaves to the door: the advice that Python may add to the answer and that the save goes without, which
+/// is what every save of a note names and `more` of this command, and the names that `links::named_before` found.
+fn intents(more: &[&str], named_before: Option<Vec<String>>) -> Vec<J> {
     let names = ADVICE_SKIPPED.iter().chain(more);
-    J::obj([("advice_skipped", J::Arr(names.map(|name| J::str(*name)).collect()))])
+    let skipped = ("advice_skipped", J::Arr(names.map(|name| J::str(*name)).collect()));
+    let named = named_before.map(|names| ("named_before", terminal::texts(&names)));
+    vec![J::obj([Some(skipped), named].into_iter().flatten())]
 }
 
 /// Whether another page than `path` has this id too.

@@ -103,6 +103,9 @@ def test_a_run_in_which_the_engine_could_not_save_is_no_result() -> None:
     # A call that the engine does not serve says nothing against the run, as long as the engine made another of its kind.
     assert told("args_unported", None) == told(READS) == ([], [])
     assert told("args_unported")[0] == [] and "edit_note" in told("args_unported")[1][0]
+    # A step that another command's case needs on its way asks nothing about its own command.
+    on_the_way = _twins({"tool": "create_note"}, {"tool": "create_note", "python_made": "args_unported"})
+    assert idle([score("open", *on_the_way, "served")]) == []
 
 
 def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:

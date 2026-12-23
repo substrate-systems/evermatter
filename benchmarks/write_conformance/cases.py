@@ -268,11 +268,11 @@ def _page(title: str, number: int, name: str | None = None, *, front: str = "", 
                 f"# {title}\n\n{text}\n{_OBSERVATIONS}- [finding] The ice came late #harbor\n")
 
 
-def _letter(title: str, number: int) -> Edit:
+def _letter(title: str, number: int, front: str = "") -> Edit:
     """Another writer's new source, in a folder of its own that no index page names yet."""
     return Edit(f"Sources/Ice letters/{title}", None,
                 f"---\ntype: source\nsource_type: letter\ntitle: {title}\n"
-                f"evermatter_id: 00000000-0000-4000-8000-{number:012x}\n---\n# {title}\n\nThe ice is a foot thick.\n")
+                f"evermatter_id: 00000000-0000-4000-8000-{number:012x}\n{front}---\n# {title}\n\nThe ice is a foot thick.\n")
 
 
 def _renamed(page: str, to: str) -> Edit:
@@ -508,25 +508,30 @@ CASES: tuple[Case, ...] = (
     Case("create_note/taken_title", (_create(_TIDE, "The same name again.\n\n## Observations\n- [finding] Twice"),)),
     # Another writer left three pages that name one which nobody has written: a field and a text by the end of its path, and
     # a field by its file name alone. The save that writes the page has to lead all three to it, though it changes no byte
-    # of them.
+    # of them. A fourth names another such page in a field that states its relation from the other end.
     Case("create_note/named_before", (
         _observe(_ROSTER, "The pump rota was agreed", meanwhile=(
             _page("Pump repair log", 0xE2, front='sources:\n  - "[[Insights/Bilge pump method]]"\n'),
             _page("Pump valve order", 0xE3, text="Ordered as [[Insights/Bilge pump method]] says."),
-            _page("Pump crew briefing", 0xE4, front='sources:\n  - "[[Bilge pump method]]"\n'))),
-        # The index pages do not count the three yet, so Python makes the next page and counts them.
+            _page("Pump crew briefing", 0xE4, front='sources:\n  - "[[Bilge pump method]]"\n'),
+            _page("Old pump parts", 0xE6, front='superseded_by: "[[Insights/Pump spare parts]]"\n'))),
+        # The index pages do not count the four yet, so Python makes the next page and counts them.
         _create("Pump spare parts", "Two valves are left.\n\n## Observations\n- [finding] Two valves are left #harbor"),
         _create("Bilge pump method", "Prime it first.\n\n## Observations\n- [finding] A primed pump draws #harbor"),
+        # Each answer about the page tells of the two that cite it.
+        _observe("Bilge pump method", "The pump drew after one fill"), _edit("Bilge pump method", "set_tags", tags=["harbor"]),
+        # Each answer about this one would tell of the page that it replaced.
+        _observe("Pump spare parts", "One valve went to the bilge"),
         _read("Bilge pump method"), _read("Pump repair log"), _read("Pump valve order"), _read("Pump crew briefing"),
     )),
-    # Another writer left a page of a class, and a save cites it by the end of its path. A core that does not know that name
+    # Another writer left a source of a class, and a save cites it by the end of its path. A core that does not know that name
     # would write the page without the class, and another reader would see it.
     Case("create_note/cites_a_class", (
-        _observe(_ROSTER, "The bell rota was agreed", meanwhile=(_page("Fog bell log", 0xE5, front="sensitivity: health\n"),)),
+        _observe(_ROSTER, "The bell rota was agreed", meanwhile=(_letter("Fog bell letter", 0xE5, "sensitivity: health\n"),)),
         _create("Bell rope stock", "One rope is left.\n\n## Observations\n- [finding] One rope is left #harbor"),
         _create("Fog bell summary", "The bell rang twice.\n\n## Observations\n- [finding] The bell rang twice #harbor",
-                sources=["[[Insights/Fog bell log]]"]),
-        _read("Fog bell summary"), _read("Fog bell log"),
+                sources=["[[Ice letters/Fog bell letter]]"]),
+        _read("Fog bell summary"), _read("Fog bell letter"),
     )),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
@@ -725,8 +730,8 @@ CASES: tuple[Case, ...] = (
                 meanwhile=(_page("Ice cover notes", 0xE0),)),
         _read("Ice store method"), _read("Ice cover notes"),
     )),
-    Case("edit_note/meanwhile_same_page", (
-        _edit(_CHECKLIST, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_CHECKLIST),)), _read(_CHECKLIST),
+    Case("edit_note/meanwhile_same_page", (  # not a page that is alone in its folder: Python makes that save
+        _edit(_TIDE, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_TIDE),)), _read(_TIDE),
     )),
     Case("edit_note/meanwhile_linked_page", (
         _edit(_ROSTER, "replace_section", heading="Ice watch", new_text="Told in [[Ice guard notes]].", create_missing=True,
@@ -738,7 +743,8 @@ CASES: tuple[Case, ...] = (
 # Below the helpers and the names above, which each file of further cases takes from here.
 from .cases_changes import CASES as _CHANGES  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
+from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 
-CASES += _CHANGES + _FIELDS + _TOTALS
+CASES = (_FIRST, *CASES, *_CHANGES, *_FIELDS, *_TOTALS)
 BY_ID = {case.id: case for case in CASES}

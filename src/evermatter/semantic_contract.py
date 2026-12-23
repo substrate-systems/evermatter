@@ -2740,6 +2740,11 @@ class PublishedCorpusSnapshot:
     _owns: Callable[[str], bool] | None = field(default=None, repr=False)
     store_revision: int | None = None
 
+    @property
+    def corpus(self) -> SemanticCorpusContext:
+        """The whole generation. Files that the proof does not cover are in it as of the last build."""
+        return self._corpus
+
     def pages(self, *, path_prefix: str = "") -> Iterator[tuple[str, SemanticPageState]]:
         """Expose only pages covered by this publication's proof."""
         if not path_prefix:
@@ -3139,7 +3144,7 @@ def borrow_link_snapshot(
         if published is None:
             decline(CORPUS_ABSENT)
             return None, CORPUS_ABSENT
-        return _link_snapshot(published._corpus, published._corpus.identity_census._reference_owners), None
+        return _link_snapshot(published.corpus, published.corpus.identity_census._reference_owners), None
     if not _CORPUS_CONTEXT_UPDATE_LOCK.acquire(blocking=False):
         decline(LOCK_BUSY)
         return None, LOCK_BUSY

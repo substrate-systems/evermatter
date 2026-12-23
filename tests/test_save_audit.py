@@ -35,11 +35,14 @@ from evermatter.collection_store import connection, schema, typed_storage
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
-from evermatter.vault_store import default_migration, derivation, write
+from evermatter.vault_store import default_migration, derivation, projector, write
 
 pytestmark = pytest.mark.timeout(600)
 
 GAMMA, DELTA, OMEGA, SIGMA = (f"Knowledge Base/Notes/{name} log.md" for name in ("Gamma", "Delta", "Omega", "Sigma"))
+
+#: A file of the review state, which no page row is derived from.
+TIDES = "Knowledge Base/_Schema/invented-tides.json"
 
 
 def body(title: str, text: str) -> bytes:
@@ -100,6 +103,14 @@ def spoil(writer, *statements: tuple[str, tuple[str, ...]]) -> None:  # noqa: F8
             assert tx.execute(statement, arguments).rowcount != 0, statement
 
 
+def exported(writer, path: str) -> None:  # noqa: F811
+    """What the projector records after it wrote the file of ``path``: from then on the stored page has the file's time."""
+    with writer.handle.transaction(collection_free=True) as tx:
+        (sha256, size, at, revision), = tx.execute(
+            "SELECT sha256, size, mtime_ns, revision FROM store_pages WHERE path = ?", (path,)).fetchall()
+        projector.record_file(tx, path, sha256, size, at + 5_000_000, revision)
+
+
 def held(root: Path) -> dict[str, str]:
     """Every file of the vault and of its state, but for the audit's own folder and the memory that readers share (`-shm`)."""
     return {
@@ -121,23 +132,26 @@ def audited(root: Path) -> dict:
 
 def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, writer):  # noqa: F811
     """Catches a core that derives wrong rows, one that stores other bytes than it committed, and an audit that counts
-    a page it could not judge as an equal one."""
+    a page it could not judge as an equal one. Catches one, too, that finds each page different whose file was written
+    after its rows, and one that ends at a file without a page row."""
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide in [[Beta]]."))
     # The bytes of the save before this one stand in this one's journal, so the audit can still prove them.
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the wind in [[Beta]]."))
     core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table by [[Alpha]]."))
+    core_save(stored, writer, "create_note", TIDES, b'{"tide": "high"}\n')
     core_save(stored, writer, "edit_note", DELTA, body("Delta log", "The keeper logs rain."))
     core_save(stored, writer, "save_episode", BETA, body("Beta", "The tide table."), journal=False)
     core_save(stored, writer, "save_source", OMEGA, body("Omega log", "The keeper logs snow."))
     commit(writer, "a later save of Python", OMEGA, body("Omega log", "The keeper logs hail."))
     commit(writer, "a save of Python", SIGMA, body("Sigma log", "The harbour master reads [[Gamma log]]."))
     derivation.drain(stored, writer)
+    exported(writer, GAMMA)
     sound = audited(stored)
     print(json.dumps(sound, indent=1))
     later = {"changed_since": 1}
     assert sound["commands"] == {
         "add_observation": {"text": figures(2), "rows": figures(1, unchecked=later)},
-        "create_note": {"text": figures(1), "rows": figures(1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
+        "create_note": {"text": figures(2), "rows": figures(2)}, "edit_note": {"text": figures(1), "rows": figures(1)},
         "save_source": {"text": figures(0, unchecked=later), "rows": figures(0, unchecked=later)},
     }
     assert sound["python"]["rows"]["checked"] and not sound["python"]["rows"]["different"]
@@ -147,6 +161,7 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     spoil(writer,
           ("UPDATE pages SET title = 'Other' WHERE path = ?", (GAMMA,)),
           ("DELETE FROM inbound_links WHERE source_path = ?", (ALPHA,)),
+          ("UPDATE pages SET mtime_ns = mtime_ns - 1 WHERE path = ?", (ALPHA,)),
           ("UPDATE store_meta SET value = ? WHERE key = ?", ("0" * 64, schema.META_STORE_HEAD_HASH)),
           ("UPDATE store_pages SET body = CAST(replace(CAST(body AS TEXT), 'rain', 'fog') AS BLOB) WHERE path = ?", (DELTA,)))
     before = held(stored)
@@ -155,7 +170,7 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     assert (made["state"], made["chain"]["chain"]) == (save_audit.DIFFERENT, "broken")
     found = {command: {check: set(checks[check]["classes"]) for check in checks} for command, checks in made["commands"].items()}
     assert found["create_note"] == {"text": set(), "rows": {"pages.title:value"}}
-    assert found["add_observation"] == {"text": set(), "rows": {"inbound_links:missing"}}
+    assert found["add_observation"] == {"text": set(), "rows": {"inbound_links:missing", "pages.mtime_ns:value"}}
     assert found["edit_note"]["text"] == {"unproved"}
     assert made["python"]["rows"] == sound["python"]["rows"]
     assert held(stored) == before

@@ -160,8 +160,9 @@ pub struct Destination {
 
 /// What the names of all pages make of a target.
 pub enum Found {
-    /// The pages of the first step that finds any, in order. Several of them leave the target open.
-    Pages(Vec<String>),
+    /// The pages of the first step that finds any, in order, and that step as Python names it. Several of them leave
+    /// the target open.
+    Pages(&'static str, Vec<String>),
     /// No page answers. The best spelling of the name; empty for a target that names nothing.
     Nothing(String),
 }
@@ -342,7 +343,7 @@ impl<'s> Names<'s> {
     /// names nothing.
     pub fn resolve(&self, target: &str, layout: &Layout) -> Derived<Destination> {
         let (key, is_page) = match self.find(target, layout)? {
-            Found::Pages(paths) => match paths.as_slice() {
+            Found::Pages(_, paths) => match paths.as_slice() {
                 [path] => (path_key(path).to_owned(), true),
                 _ => (page_key(target).to_owned(), false),
             },
@@ -354,9 +355,9 @@ impl<'s> Names<'s> {
     /// The steps of `normalize_wikilink`, in order.
     pub fn find(&self, target: &str, layout: &Layout) -> Derived<Found> {
         let cleaned = page_key(target);
-        fn found(mut paths: Vec<String>) -> Derived<Found> {
+        fn found(step: &'static str, mut paths: Vec<String>) -> Derived<Found> {
             paths.sort_unstable();
-            Ok(Found::Pages(paths))
+            Ok(Found::Pages(step, paths))
         }
         let unresolved = |key: String| Ok(Found::Nothing(key));
         if cleaned.is_empty() {
@@ -379,29 +380,29 @@ impl<'s> Names<'s> {
                 let mut claimed = self.live(&self.left, key)?;
                 claimed.retain(|path| !held.contains(path));
                 if !claimed.is_empty() {
-                    return found(claimed);
+                    return found("prior path", claimed);
                 }
             }
-            return found(held);
+            return found("path", held);
         }
         if !is_path {
             let filed = self.stemmed(cleaned)?;
             if !filed.is_empty() {
-                return found(filed);
+                return found("stem", filed);
             }
             let titled = self.titled(cleaned)?;
             if !titled.is_empty() {
-                return found(titled);
+                return found("title", titled);
             }
             let claimed = self.live(&self.left_stems, cleaned)?;
             if !claimed.is_empty() {
-                return found(claimed);
+                return found("prior stem", claimed);
             }
         } else {
             for key in keys {
                 let claimed = self.live(&self.left, key)?;
                 if !claimed.is_empty() {
-                    return found(claimed);
+                    return found("prior path", claimed);
                 }
             }
             for key in keys {
@@ -411,11 +412,11 @@ impl<'s> Names<'s> {
             }
             let titled = self.titled(cleaned)?;
             if !titled.is_empty() {
-                return found(titled);
+                return found("title", titled);
             }
         }
         if let [path] = self.listed(cleaned)?.as_slice() {
-            return found(vec![path.clone()]);
+            return found("obsidian rule", vec![path.clone()]);
         }
         let head = cleaned.split('/').next().unwrap_or(cleaned);
         if is_path && head.contains('\\') {

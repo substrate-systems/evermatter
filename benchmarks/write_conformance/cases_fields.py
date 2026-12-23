@@ -34,7 +34,6 @@ def _replanned(**more: Any) -> Step:
         "collection": _DREDGING, "plan_item": replies[0]["id"], "why": "An invented turn of the weather.", **more}, SAVED)
 
 
-
 def _set_up(collection: str) -> Step:
     """Python sets the collection up, and the engine adds the fields."""
     return Step("add_record", {
@@ -48,6 +47,14 @@ def _lent_from(collection: str) -> Step:
 
 _LENT, _RETURNED = _lent_from(_LOANS), _lent_from(_RETURNS)
 
+#: A new field of the fixture's own collection. It comes before all others: a later case leaves a refused row there, and
+#: the engine adds no field beside one.
+FIRST = Case("add_record/new_field_of_the_fixture", (
+    Step("add_record", {
+        "collection": "Harbor deliveries", "item": {"item": "oars", "date": "2026-04-01", "quantity": 1, "wood": "ash"},
+        "why": "An invented delivery.", "options": {"new_fields": ["wood"]}}, SAVED), _rows(),
+))
+
 CASES = (
     # Neither the names of a row nor those of a call are in the order of the alphabet, and the two orders differ.
     Case("add_record/new_fields", (
@@ -60,11 +67,6 @@ CASES = (
         _set_up(_RETURNS), _lent("mallet", collection=_RETURNS),
         _amended(1, {"seen": "2026-04-08", "keeper": "Marlowe"}, "seen"), _RETURNED,
         _amended(2, {"seen": "2026-04-09"}), _RETURNED,
-    )),
-    Case("add_record/new_field_of_the_fixture", (
-        Step("add_record", {
-            "collection": "Harbor deliveries", "item": {"item": "oars", "date": "2026-04-01", "quantity": 1, "wood": "ash"},
-            "why": "An invented delivery.", "options": {"new_fields": ["wood"]}}, SAVED), _rows(),
     )),
     Case("add_plan_item/window", (
         _plan("Survey the bar", window_start="2026-05-01", window_end="2026-05-04"), _plans(),

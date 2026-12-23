@@ -130,8 +130,8 @@ def score(
 
 
 def idle(runs: list[Run]) -> list[str]:
-    """The commands that the engine was asked for in these runs of one layout and never made."""
-    asked = [step for run in runs for step in run.steps if step.at != OPENING and step.python_made != READS]
+    """The commands whose own cases asked the engine for a save in these runs of one layout, and that it never made."""
+    asked = [step for run in runs for step in run.steps if step.tool == step.command and step.python_made != READS]
     made = {step.tool for step in asked if step.python_made is None}
     return [f"{tool}: the engine made none of these saves, so the run proves nothing about them"
             for tool in dict.fromkeys(step.tool for step in asked) if tool not in made]

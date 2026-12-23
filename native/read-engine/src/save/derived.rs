@@ -26,7 +26,7 @@ use crate::protocol::Reason;
 /// `lexstore.SCHEMA_VERSION`: the catalogue whose rows this engine writes. A test compares the two.
 pub const CATALOGUE_SCHEMA: &str = "23";
 /// How many pages outside the save, whose links it moves, one save derives again (`derivation.BATCH_PAGES`).
-const DEPENDENTS: usize = 32;
+pub const DEPENDENTS: usize = 32;
 /// The full-text tables whose rows take the number of the page's row.
 const PAGE_TEXTS: [&str; 4] = ["fts", "name_mention_fts", "title_fts", "tri"];
 /// The key of a full-text row, which its number stands for.
