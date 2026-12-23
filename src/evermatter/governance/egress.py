@@ -11049,16 +11049,24 @@ class _ArtifactReferenceGate:
 
     def _names_readable_row(self, page: str) -> bool:
         """Whether a link writes the file path that a row had before its collection moved to the store, and the caller
-        may read that row. A withheld row and a path that no row had both answer no.
+        may read that row. A withheld row, a path that no row had and a store that cannot answer all say no.
 
         The rows of all links in the prepared texts are decided together, one release decision for each collection.
         """
+        from .. import structured_collections as collections
         from ..collection_store import aliases
 
         if page not in self._rows_named:
             asked = {page, *self._unread_rows} - self._rows_named.keys()
             keys = {text: vault.wikilink_page_key(_context_path(text)) for text in asked}
-            named = aliases.stored_link_targets(self.vault_root, {key for key in keys.values() if key})
+            try:
+                named = aliases.stored_link_targets(
+                    self.vault_root, {key for key in keys.values() if key}, reader=(self.who, self.purpose))
+            except ValueError as error:
+                # Only a path that a collection owns asks the store, so an error would say that the row exists.
+                if getattr(error, "code", None) != collections.STORE_UNAVAILABLE:
+                    raise
+                named = {}
             self._rows_named.update((text, key in named) for text, key in keys.items())
             self._unread_rows.clear()
         return self._rows_named[page]

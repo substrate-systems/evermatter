@@ -40,6 +40,7 @@ from test_governance_egress import EXTERNAL, SCOPE_ID, write_rule, write_scope
 from evermatter import commands, records, state_migration, writer_lease
 from evermatter import structured_collections as collections
 from evermatter.collection_store import (
+    aliases,
     capability,
     connection,
     conversion,
@@ -49,6 +50,7 @@ from evermatter.collection_store import (
     runtime,
     summary,
 )
+from evermatter.governance import egress
 from evermatter.governance.principal import RequestPrincipal, request_scope
 
 FLOOR = "collections-sqlite-only-v1"
@@ -345,6 +347,39 @@ def test_a_guest_reads_an_old_item_path_only_as_far_as_the_row_is_released(serve
     write_rule(root, ceiling=6, extra="# The guest reads the collection whole.\n")
     page = as_guest(root, "read_memory", path=item)
     assert (page["store_row"]["record_id"], page["body"]) == (KEY, "Authored body\n")
+
+
+GUEST = RequestPrincipal(audience_id=EXTERNAL, surface="mcp")
+
+
+@pytest.mark.parametrize(("scope", "ceiling", "shown"), [
+    ("Records/Work/**", 6, True), ("Records/Work/**", 0, False), ("Records/Work/Items/Original*", 0, False),
+], ids=["readable-row", "withheld-collection", "withheld-row"])
+def test_a_link_to_an_old_item_path_stays_only_for_a_reader_who_may_read_the_row(served, monkeypatch, scope, ceiling, shown):
+    """Defect: a guest's text lost a link to a row that they may read. And the provider of a model got the link to a
+    withheld row, because the owner who made the request decided it."""
+    root = served
+    (item,) = item_files(root, WORK)
+    convert(root, WORK)
+    write_scope(root, paths=scope)
+    write_rule(root, ceiling=ceiling)
+    link, missing = (f"See [[{path.removesuffix('.md')}]]." for path in (item, item.replace("Original", "Never-written")))
+
+    def read(text, caller, **reader):
+        with request_scope(caller):
+            return egress.redact_withheld_references(root, text, by_view=True, **reader)
+
+    assert read(missing, GUEST) == read(missing, OWNER, principal=GUEST) == "See [unavailable]."
+    assert read(link, GUEST) == (link if shown else "See [unavailable].")
+    # The store decides for the caller of the request only, so another reader never gets the name.
+    assert read(link, OWNER, principal=GUEST) == "See [unavailable]."
+    assert read(link, OWNER) == link
+
+    def unavailable(*_args):
+        raise collections.CollectionError(collections.STORE_UNAVAILABLE, "The collection store is unavailable.")
+
+    monkeypatch.setattr(aliases, "_stored_link_targets", unavailable)
+    assert read(link, GUEST) == "See [unavailable]."
 
 
 def test_conversion_refuses_while_a_view_edit_is_unsettled(served, monkeypatch):

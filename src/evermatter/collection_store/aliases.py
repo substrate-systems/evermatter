@@ -109,8 +109,12 @@ def retired_spellings(target):
 
 
 @canonical_read
-def stored_link_targets(vault_root, targets):
-    """Map each requested name reserved by a readable row to its retired item path."""
+def stored_link_targets(vault_root, targets, *, reader=None):
+    """Map each requested name reserved by a readable row to its retired item path.
+
+    The rows are decided for the caller of the request. A `reader`, its principal and purpose, that is not that caller,
+    such as the provider of a model, gets no name.
+    """
     from . import ownership, runtime
 
     if _CHECKING_LINK.get():
@@ -125,10 +129,10 @@ def stored_link_targets(vault_root, targets):
         if not paths:
             return {}
     # A named, owned path needs a decision even if the serving store has released its idle writer.
-    return runtime.read_served(vault_root, lambda: _stored_link_targets(vault_root, spellings, paths), queue=True)
+    return runtime.read_served(vault_root, lambda: _stored_link_targets(vault_root, spellings, paths, reader), queue=True)
 
 
-def _stored_link_targets(vault_root, spellings, paths):
+def _stored_link_targets(vault_root, spellings, paths, reader):
     from .. import request_budget
     from ..query_engine import reference_resolution, runtime
     writer = bound_writer(vault_root)
@@ -136,6 +140,8 @@ def _stored_link_targets(vault_root, spellings, paths):
         raise collections.CollectionError(
             collections.STORE_UNAVAILABLE, "The collection store could not check the retired link paths.",
         )
+    if reader is not None and reader != (writer._operation.who, writer._operation.purpose):
+        return {}
     checking = _CHECKING_LINK.set(True)
     try:
         rows = writer.connection.execute(
