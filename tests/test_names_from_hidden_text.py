@@ -469,21 +469,52 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault:
     assert [step["kind"] for step in shown["actions"]] == [step["kind"] for step in shown["binding_manifest"]] == ["edit"]
 
 
-@pytest.mark.parametrize("committed", [False, True])
-def test_a_stored_step_on_a_page_the_caller_may_read_stays_whole(root_vault: Path, committed: bool) -> None:
+@pytest.mark.parametrize("since", ["nothing", "applied", "edited"])
+def test_a_stored_step_on_a_readable_page_shows_until_the_page_changes(root_vault: Path, since: str) -> None:
+    """A page can be opened to a caller because a line was taken out of it. The plan still holds that line."""
     with library_scope():
         page, plan = _planned_edit(root_vault)
-        if committed:
+        if since == "applied":
             _apply(root_vault, plan)
+        elif since == "edited":
+            (root_vault / page).write_text("---\ntitle: Zebra quorum lantern\n---\n\nCleaned.\n", encoding="utf-8")
     find.clear_cache()
     _withhold_from_external(root_vault, HIDDEN)
 
     with request_scope(RESTRICTED_WRITER):
-        (step,) = _curate(root_vault, "preview", run_id=plan["run_id"])["actions"]
-    assert (step["args"]["path"], step["args"]["operation"]["old_string"]) == (page, "restart order")
+        shown = _curate(root_vault, "preview", run_id=plan["run_id"])
+    (step,) = shown["actions"]
+    if since == "nothing":
+        assert (step["args"]["path"], step["args"]["operation"]["old_string"]) == (page, "restart order")
+    else:
+        assert step["args"] == egress.UNAVAILABLE_REFERENCE
+        assert not any(word in str(shown).lower() for word in TEXT)
 
 
-def test_the_undo_of_a_link_correction_shows_no_line_of_a_page_the_caller_cannot_see(root_vault: Path) -> None:
+def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_vault: Path) -> None:
+    """The plan keeps the endings of neighbour names that start with the page's name, to tell its links apart. The
+    short answer leaves the plan out, so ask the module that builds the long one."""
+    steps = [{"step_id": "move", "kind": "move", "args": {
+                 "old_path": "Insights/Quay runbook.md", "new_path": "Insights/Pier runbook.md"}},
+             {"step_id": "repoint", "kind": "repoint-links", "args": {}}]
+    with library_scope():
+        moved = _write(root_vault, "Quay runbook", note_type="insight")
+        (root_vault / f"{moved} zebra.md").write_text("---\ntitle: Zebra\n---\n\nText.\n", encoding="utf-8")
+        with (root_vault / _write(root_vault, "Tide table", note_type="insight")).open("a", encoding="utf-8") as page:
+            page.write(f"\nSee [[{moved.removesuffix('.md')}]].\n")
+        find.clear_cache()
+        whole = curation.propose(root_vault, {"version": 1, "title": "Rename", "steps": steps})
+    _withhold_from_external(root_vault, "Insights/Quay runbook.md zebra.md")
+
+    with request_scope(RESTRICTED_WRITER):
+        planned = curation.propose(root_vault, {"version": 1, "title": "Rename it", "steps": steps})
+    assert "zebra" in str(whole)
+    assert "zebra" not in str(planned)
+    sealed = curation.CurationStore(root_vault).load_plan(planned["run_id"])
+    assert "zebra" in str(sealed["binding_manifest"])
+
+
+def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:
     """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back."""
     with library_scope():
         moved = _write(root_vault, "Quay runbook", note_type="insight")
@@ -507,8 +538,9 @@ def test_the_undo_of_a_link_correction_shows_no_line_of_a_page_the_caller_cannot
         undo = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     assert "zebra lantern" in str(whole["steps"])
     assert "zebra lantern" not in str([undo["steps"], undo["binding_manifest"]])
-    assert [step["kind"] for step in undo["steps"]] == ["unrepoint-links", "unmove"]
-    assert undo["steps"][1] == whole["steps"][1]
+    # The moved page is readable, but the owner can have opened it because the plan took a line out.
+    assert [(step["kind"], step["args"]) for step in undo["steps"]] == [
+        ("unrepoint-links", egress.UNAVAILABLE_REFERENCE), ("unmove", egress.UNAVAILABLE_REFERENCE)]
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])
