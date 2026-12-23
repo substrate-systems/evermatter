@@ -68,6 +68,32 @@ async def _named(door: Any, case: Case) -> Case:
     return replace(case, args={**case.args, "page": reply[field]})
 
 
+async def _continued(door: Any, case: Case, built: Sequence[tuple[str, Any, Any]]) -> Case:
+    """The case with a `more` that it names as ``{"page": n}`` or ``{"built": true}`` by that search's continuation.
+
+    A continuation carries the revision of the memory it was cut at, so the case file cannot hold one. ``{"page": n}``
+    is the continuation that page n - 1 of the search returns now: of the case's own search, or of the one in ``"of"``.
+    ``{"built": true}`` is the one that the same search returned while the fixture was built, before its last save.
+    """
+    more = case.args.get("more")
+    if not isinstance(more, dict):
+        return case
+    asked = {name: value for name, value in case.args.items() if name != "more"}
+    if more.get("built"):
+        replies = [reply for tool, arguments, reply in built if tool == case.tool and arguments == asked]
+        token = replies[-1].get("continuation") if replies and isinstance(replies[-1], dict) else None
+    else:
+        first, token = more.get("of", asked), None
+        for _ in range(1, int(more["page"])):
+            reply = (await door.call(case.tool, {**first, **({"more": token} if token else {})})).reply
+            token = reply.get("continuation") if isinstance(reply, dict) else None
+            if token is None:
+                break
+    if not isinstance(token, str):
+        raise RuntimeError(f"case {case.id}: the search it continues returned no continuation")
+    return replace(case, args={**asked, "more": token})
+
+
 async def _serve_case(
     door: Any, engine: Any, recorder: Any, vault: Path, store: Path, case: Case,
 ) -> dict[str, Any]:
@@ -138,7 +164,11 @@ async def run(arguments: argparse.Namespace) -> int:
                     await door.rest()  # the preview of a policy reads page files, and crashes on one that is being replaced
                 return await door.call(tool, step)
 
-            await fixtures.build(call, arguments.fixture)
+            replies = await fixtures.build(call, arguments.fixture)
+            built = [(tool, step, reply)
+                     for (tool, step), reply in zip(fixtures.steps(arguments.fixture), replies, strict=True)]
+        else:
+            built = []
         warm = await door.warm()
         if not arguments.vault and not all(warm.values()):
             # Work that an earlier write left would look like something that a case wrote.
@@ -156,7 +186,8 @@ async def run(arguments: argparse.Namespace) -> int:
         context = engine_module.Engine(Path(arguments.engine), vault) if arguments.engine else nullcontext()
         with context as engine, Path(arguments.out).open("w", encoding="utf-8") as out:
             for case in cases:
-                result = await _serve_case(door, engine, recorder, vault, store, await _named(door, case))
+                named = await _continued(door, await _named(door, case), built)
+                result = await _serve_case(door, engine, recorder, vault, store, named)
                 out.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")
                 out.flush()
     # The child's own high-water mark, in MiB (ru_maxrss is KiB on Linux): what a profile costs in memory.

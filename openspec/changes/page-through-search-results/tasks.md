@@ -14,5 +14,6 @@
 - [x] 2.1 Add the user note.
 - [x] 2.2 Prove that a hybrid or vector unit filter search, which `list-every-unit-filter-match` gives no total, takes this ranked next page.
 - [ ] 2.3 Blind review, CI, and merge after the `search_memory` reply freeze ends.
-- [ ] 2.4 Port the reply keys, first lines and `next_action` states to the Rust search with a parity case.
+- [x] 2.4 Add the Python side of the parity: one read conformance case per changed `search_memory` reply, and frozen token values. Evidence: `benchmarks/read_conformance/public_cases.jsonl` cases `search-unit-list-first-page`, `search-unit-list-continued-page`, `search-unit-list-changed`, `search-ranked-first-page`, `search-ranked-continued-page`, `search-unit-list-continuation-not-minted`, `search-ranked-continuation-not-minted` and `search-continuation-of-another-search` on the `signals` fixture, which resolve `more` at run time; `tests/test_search_token_vectors.py` and design D7; `tests/test_read_conformance.py::test_a_search_case_continues_the_page_that_the_search_returns_at_run_time`.
+- [ ] 2.6 Port the reply keys, first lines and `next_action` states to the Rust search, against the cases and values of 2.4.
 - [ ] 2.5 Check paging against the upgraded personal service, then sync and archive this change.

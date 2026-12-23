@@ -25,7 +25,7 @@ from read_conformance import (
     serve,
     volatile,
 )
-from read_conformance.child import _carried_out
+from read_conformance.child import _carried_out, _continued
 
 from evermatter import read_door_serve, state_paths
 from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
@@ -376,6 +376,29 @@ def test_a_fixture_write_is_resent_only_when_the_store_could_not_take_it_yet() -
     with pytest.raises(RuntimeError, match="MUTATION_ACKNOWLEDGEMENT_PENDING"):
         asyncio.run(fixtures.build(call, "file"))
     assert len(sent) == 1
+
+
+def test_a_search_case_continues_the_page_that_the_search_returns_at_run_time() -> None:
+    """A continuation carries the memory's revision: a frozen one in the case file would continue nothing."""
+    asked, sent = {"options": {"categories": ["finding"]}, "limit": 2}, []
+
+    class Pages:
+        async def call(self, tool: str, arguments: dict[str, Any]) -> serve.Outcome:
+            sent.append(arguments.get("more"))
+            return serve.Outcome(False, {"continuation": f"ul1.after-{len(sent)}"})
+
+    def case(more: Any, **args: Any) -> cases.Case:
+        return cases.Case("c", "search", "owner", {**(args or asked), "more": more}, "signals", "search_memory")
+
+    third = asyncio.run(_continued(Pages(), case({"page": 3}), []))
+    assert third.args == {**asked, "more": "ul1.after-2"} and sent == [None, "ul1.after-1"]
+    other = asyncio.run(_continued(Pages(), case({"page": 2, "of": asked}, options={"categories": ["sighting"]}), []))
+    assert other.args["more"] == "ul1.after-3" and other.args["options"] == {"categories": ["sighting"]}
+    built = [("search_memory", asked, {"continuation": "ul1.before-the-last-save"})]
+    assert asyncio.run(_continued(Pages(), case({"built": True}), built)).args["more"] == "ul1.before-the-last-save"
+    assert fixtures.EARLIER_LIST in fixtures.steps("signals")
+    with pytest.raises(RuntimeError, match="returned no continuation"):
+        asyncio.run(_continued(Pages(), case({"built": True}), []))
 
 
 # An engine that takes every connection and every grant, and refuses each read, as one does whose frame has drifted.

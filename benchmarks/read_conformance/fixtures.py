@@ -248,6 +248,39 @@ JUST_SAVED: Sequence[Step] = (
 )
 
 
+# A second category, tied to the first as a kind of it, for a widened search and its tiers. A tie is saved proposed and
+# then accepted, as an owner saves one, each save against the overlay's hash that the inspect before it read.
+_TIES = "category-ties"
+
+
+def _inspected_ties() -> Step:
+    return "inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": _TIES}}
+
+
+def _saved_ties(entry: dict[str, Any], why: str) -> Step:
+    return "manage_memory", lambda replies: {"operation": "schema.save", "arguments": {
+        "subject": _TIES, "expected_hash": replies[-1]["content_hash"],
+        "proposal": {"upsert": {"sighting-finding": entry}}, "why": why,
+    }}
+
+
+TIED: Sequence[Step] = (
+    _note(
+        "Quay sighting notes",
+        "Birds were counted on the invented quay.\n\n## Observations\n- [sighting] Two terns on the quay #harbor",
+    ),
+    _inspected_ties(),
+    _saved_ties({"attributes": {"tie_kind": "kind_of", "from": "sighting", "to": "finding", "review": "proposed"}},
+                "Invented tie for the conformance fixtures."),
+    _inspected_ties(),
+    _saved_ties({"attributes": {"review": "accepted"}}, "Invented acceptance for the conformance fixtures."),
+)
+
+# The first page of a complete list, asked before the last save: a case continues it after that save, so the list changed
+# under it. A case names it as `"more": {"built": true}` with the same arguments.
+EARLIER_LIST: Step = ("search_memory", {"options": {"categories": ["finding"]}, "limit": 2})
+
+
 @dataclass(frozen=True)
 class Fixture:
     """``layout`` is the vault's own; a run that serves one fixture in both says which to `build`."""
@@ -265,6 +298,8 @@ FIXTURES: dict[str, Fixture] = {
         lambda at: (*OPEN_PAGES, LETTER, *RECORDS, *_charts(at), *_cited(at, "Long fog watch journal"), *_trashed(at),
                     *JUST_SAVED), STORE, NESTED),
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
+    # The pages of `open` without its records, a tie between two categories, and a list asked before the last save.
+    "signals": Fixture(lambda at: (*OPEN_PAGES, *TIED, EARLIER_LIST, *JUST_SAVED), STORE),
 }
 
 

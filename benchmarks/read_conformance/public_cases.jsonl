@@ -76,6 +76,18 @@
 {"args": {"query": "Old tide chart"}, "fixture": "open", "id": "search-trashed-title", "op": "search", "principal": "owner"}
 {"args": {"query": "mooring checklist"}, "fixture": "governed", "id": "search-withheld-page", "op": "search", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "governed", "id": "search-in-governed-vault", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-first-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"page": 2}, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-continued-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"built": true}, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-changed", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-first-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"page": 2}, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-continued-page", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["findng"]}}, "fixture": "signals", "id": "search-near-categories", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true}}, "fixture": "signals", "id": "search-list-categories", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-tiers", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": "ul1.notminted", "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-continuation-not-minted", "op": "search", "principal": "owner"}
+{"args": {"more": "rp1.notminted", "query": "harbor"}, "fixture": "signals", "id": "search-ranked-continuation-not-minted", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"of": {"limit": 2, "options": {"categories": ["finding"]}}, "page": 2}, "options": {"categories": ["sighting"]}}, "fixture": "signals", "id": "search-continuation-of-another-search", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "list_categories": true, "widen_categories": true}}, "fixture": "signals", "id": "search-widen-with-list-categories", "op": "search", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": [{"column": "item", "op": "eq", "value": "anchor"}]}, "fixture": "open", "id": "records-filter-no-match", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": [{"column": "no_such_column", "op": "eq", "value": "x"}]}, "fixture": "open", "id": "records-filter-unknown-column", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": {"item": "rope"}}, "fixture": "open", "id": "records-filter-wrong-shape", "op": "records", "principal": "owner"}

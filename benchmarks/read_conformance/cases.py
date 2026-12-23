@@ -1,7 +1,8 @@
 """The case file: one JSON object per line, the same shape for the public and the private half.
 
 A public page read may name its page as ``{"ref": <title>}`` or ``{"id": <title>}``: the child puts in what the page has
-in the vault that it built.
+in the vault that it built. A search may name its ``more`` as ``{"page": n}`` or ``{"built": true}``: the child puts in
+the continuation that the search returns at run time (README, "Run the public half").
 """
 
 from __future__ import annotations

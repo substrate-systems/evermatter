@@ -33,6 +33,7 @@ Merge after 1 January, in the programme's one pull request. Widened search is bu
 ## 4. Parity and delivery
 
 - [ ] 4.1 Before merge, confirm with the Rust owner that the Rust search hands back every request with `options.categories`. This is unverified here.
-- [ ] 4.2 Add a Python-side parity fixture per changed reply and for the registry inventory.
+- [x] 4.2 Add a Python-side parity fixture per changed search reply. Evidence: the `signals` fixture in `benchmarks/read_conformance/fixtures.py` saves and accepts a tie as an owner does; cases `search-widened-tiers` (tiers and `related_reason`), `search-near-categories`, `search-list-categories` and `search-widen-with-list-categories` (`INVALID_ARGUMENT`) in `benchmarks/read_conformance/public_cases.jsonl`; the tie expansion digest is frozen in `tests/test_search_token_vectors.py` and in `page-through-search-results` design D7.
+- [ ] 4.5 Add a parity case for the registry inventory and for the tie save and inspect replies once the Rust side serves `schema.inspect`. The read conformance cases cover only read, records, recall and search.
 - [x] 4.3 Add one file under `user-notes/`. Evidence: `user-notes/search-can-include-related-kinds.md`.
 - [ ] 4.4 Run the scoped tests, the OpenSpec strict gate and the public-artifact privacy gate. Record a C4 verdict in the review.
