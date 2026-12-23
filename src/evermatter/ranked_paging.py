@@ -195,14 +195,18 @@ def decode(token: object, request: str) -> Cursor:
             or not (after == "" or _is_hex(after, length=_HIT_DIGEST_CHARS))
         ):
             raise ValueError
+        cursor = Cursor(
+            seen=tuple(seen[index:index + _HIT_DIGEST_CHARS] for index in range(0, len(seen), _HIT_DIGEST_CHARS)),
+            position=position, fingerprint=fingerprint, after=after, changed=bool(payload.get("c")),
+        )
+        # Only the exact bytes that encode writes pass: no other spelling, key order, key or number form.
+        if encode(cursor, payload["r"]) != token:
+            raise ValueError
     except (ValueError, TypeError, KeyError, UnicodeError, RecursionError):
         raise unit_listing_module.not_returned() from None
     if payload["r"] != request:
         raise unit_listing_module.different_search()
-    return Cursor(
-        seen=tuple(seen[index:index + _HIT_DIGEST_CHARS] for index in range(0, len(seen), _HIT_DIGEST_CHARS)),
-        position=position, fingerprint=fingerprint, after=after, changed=bool(payload.get("c")),
-    )
+    return cursor
 
 
 def for_request(request: str, *, limit: int, continuation: str | None) -> RankedPage:

@@ -151,3 +151,6 @@
 {"args": {"options": {"list_categories": true, "result_level": "page"}}, "fixture": "signals", "id": "search-list-categories-not-countable", "op": "search", "principal": "owner"}
 {"args": {"options": {"categories": ["finding"], "relations": ["part_of"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-relation-check", "op": "search", "principal": "owner"}
 {"args": {"filters": {"unit.dimension": {"$eq": "order"}}, "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-dimension-check", "op": "search", "principal": "owner"}
+{"args": {"limit": 100, "options": {"result_level": "unit"}, "query": "gull"}, "fixture": "signals", "id": "search-ranked-first-page-at-pool-depth", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"]}, "projects": ["nowhere"]}, "fixture": "signals", "id": "search-unit-list-empty", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-whole-without-near", "op": "search", "principal": "owner"}

@@ -253,15 +253,12 @@ def spell(payload: Mapping[str, Any]) -> str:
 
 
 def unspell(token: str, prefix: str) -> Any:
-    """The payload of a `more` value that starts with `prefix`; ValueError for one past the size bound, and
-    for a body that `spell` would not write: upper case, padding, or unused bits that are not zero."""
+    """The payload of a `more` value that starts with `prefix`; ValueError for one past the size bound, checked
+    before the body is decoded. A decoder then requires that the cursor it read encodes back to `token`."""
     body = token.removeprefix(prefix)
     if len(body) > _MAX_BODY_CHARS:
         raise ValueError("payload too large")
-    raw = base64.b32decode(body.upper() + "=" * (-len(body) % 8))
-    if base64.b32encode(raw).decode("ascii").rstrip("=").lower() != body:
-        raise ValueError("not the spelling that search_memory writes")
-    return json.loads(raw)
+    return json.loads(base64.b32decode(body.upper() + "=" * (-len(body) % 8)))
 
 
 def _refusal(message: str, remediation: str) -> cli_ops.OpError:
@@ -358,6 +355,9 @@ def decode(token: object, request: str) -> Cursor:
             after=(after[0], after[1], after[2], after[3]), changed=bool(payload.get("c")),
             tier=payload.get("t"),
         )
+        # Only the exact bytes that encode writes pass: no other spelling, key order, key or number form.
+        if encode(cursor, payload["r"]) != token:
+            raise ValueError
     except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError):
         raise not_returned() from None
     if payload["r"] != request:

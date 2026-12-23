@@ -10,6 +10,7 @@ back to the cursor, and its base32 body decodes to the exact payload.
 from __future__ import annotations
 
 import base64
+import json
 from types import MappingProxyType
 from types import SimpleNamespace as Hit
 from typing import Any
@@ -170,6 +171,70 @@ def test_a_token_decodes_only_in_the_spelling_that_encode_writes(
         module.decode(respelled, digest)
     assert refused.value.code == "INVALID_CONTINUATION"
     assert refused.value.message.startswith("more is not a value that search_memory returned")
+
+
+def _token_of(prefix: str, raw: bytes) -> str:
+    """A token in the spelling encode writes, around any payload bytes."""
+    return prefix + base64.b32encode(raw).decode("ascii").rstrip("=").lower()
+
+
+#: Payloads that read as the same cursor, or one a decoder could take, but that encode never writes.
+_UNWRITTEN: dict[str, Any] = {
+    "compact separators": lambda text: json.dumps(json.loads(text), sort_keys=True, separators=(",", ":")).encode(),
+    "keys out of order": lambda text: json.dumps(dict(reversed(json.loads(text).items()))).encode(),
+    "an extra key": lambda text: json.dumps({**json.loads(text), "x": 1}, sort_keys=True).encode(),
+    "a duplicate key": lambda text: text.replace("{", '{"v": 1, ', 1).encode(),
+    "whitespace": lambda text: f" {text.replace('{', '{ ', 1)}\n".encode(),
+    "a version of true": lambda text: text.replace('"v": 1', '"v": true').encode(),
+    "a version of 1.0": lambda text: text.replace('"v": 1', '"v": 1.0').encode(),
+    "a changed mark of 0": lambda text: json.dumps({**json.loads(text), "c": 0}, sort_keys=True).encode(),
+    "a needless escape": lambda text: text.replace('"r": "a', '"r": "\\u0061', 1).encode(),
+    "UTF-16": lambda text: text.encode("utf-16-le"),
+    "a byte order mark": lambda text: b"\xef\xbb\xbf" + text.encode(),
+}
+#: The same for a payload with escaped characters, which only a list's key carries.
+_UNWRITTEN_ESCAPES: dict[str, Any] = {
+    "an escape in upper-case hex": lambda text: text.replace("\\u00ef", "\\u00EF", 1).encode(),
+    "a character left unescaped": lambda text: json.dumps(json.loads(text), sort_keys=True, ensure_ascii=False).encode(),
+}
+
+
+@pytest.mark.parametrize(("module", "vector", "digest", "form"), [
+    *(pytest.param(ul, UL_VECTORS[0], LIST_DIGEST, form, id=f"ul1-{form}") for form in _UNWRITTEN),
+    *(pytest.param(ul, UL_VECTORS[1], LIST_DIGEST, form, id=f"ul1-{form}") for form in _UNWRITTEN_ESCAPES),
+    *(pytest.param(rp, RP_VECTORS[0], RANKED_DIGEST, form, id=f"rp1-{form}") for form in _UNWRITTEN),
+])
+def test_a_token_decodes_only_from_the_payload_bytes_that_encode_writes(
+    module: Any, vector: tuple[Any, str, str], digest: str, form: str,
+) -> None:
+    """Catches a decoder that takes any JSON once its base32 is right: each form here is one it took."""
+    _, payload, token = vector
+    raw = {**_UNWRITTEN, **_UNWRITTEN_ESCAPES}[form](payload)
+    assert raw != payload.encode("ascii") and json.loads(raw)["r"] == digest
+    with pytest.raises(ul.cli_ops.OpError) as refused:
+        module.decode(_token_of(token[:4], raw), digest)
+    assert refused.value.code == "INVALID_CONTINUATION"
+    assert refused.value.message.startswith("more is not a value that search_memory returned")
+
+
+@pytest.mark.parametrize("module", [ul, rp], ids=["ul1", "rp1"])
+def test_a_token_past_the_payload_bound_is_refused_before_it_is_decoded(
+    module: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a decoder without its size bound: a token that encode wrote, but longer than any page mints,
+    must be refused without decoding its body."""
+    if module is ul:
+        cursor: Any = ul.Cursor(1, "0123456789abcdef", (0, "2026-03-01", "Notes/" + "a" * 9000 + ".md", 0))
+    else:
+        cursor = rp.Cursor(seen=tuple(f"{index:012x}" for index in range(700)))
+    token, digest = module.encode(cursor, "a" * 16), "a" * 16
+    assert len(token) - 4 > ul._MAX_BODY_CHARS
+    decoded: list[str] = []
+    real = base64.b32decode
+    monkeypatch.setattr(ul.base64, "b32decode", lambda text: decoded.append(text) or real(text))
+    with pytest.raises(ul.cli_ops.OpError) as refused:
+        module.decode(token, digest)
+    assert refused.value.code == "INVALID_CONTINUATION" and decoded == []
 
 
 @pytest.mark.parametrize(("expansion", "digest"), [

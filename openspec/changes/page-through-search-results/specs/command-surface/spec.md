@@ -152,7 +152,12 @@ A ranked page's `more` value SHALL be versioned, spelled in lower-case base32 so
 
 ### Requirement: A More Value's Decoding Is Bounded
 
-The decoder SHALL refuse a value whose body would decode to more than a fixed small size before it decodes the body, SHALL refuse a body in any spelling other than the one the encoder writes, and SHALL refuse a deeply nested payload, each with the edited-value refusal.
+The decoder SHALL refuse a value whose body would decode to more than a fixed small size before it decodes the body, SHALL accept only a canonical value, one whose decoded cursor the encoder writes back byte for byte, and refuse every other spelling or payload form that decodes to it, and SHALL refuse a deeply nested payload, each with the edited-value refusal.
+
+#### Scenario: Only the bytes the encoder writes are accepted
+
+- **WHEN** an owner passes a value whose payload reads as a cursor of their own search but is spelled other than the encoder writes it, such as with compact separators, keys out of order or an upper-case letter
+- **THEN** the call fails with `INVALID_CONTINUATION` and "more is not a value that search_memory returned."
 
 #### Scenario: A hostile value is refused cheaply
 
