@@ -355,14 +355,15 @@ def test_a_stored_record_step_shows_its_row_only_to_a_reader_of_the_collection(
     collection = f"Knowledge Base/Records/{folder}/_collection.md"
     with request_scope(owner_principal(surface="mcp")):
         _collection(vault, collection)
-        added = _leaf(vault, collection=collection, expected_container_hash=_container(vault, collection))["args"]
+        added = {"collection": collection, "item": dict(READING), "why": "The episode logged a vat reading.",
+                 "expected_container_hash": _container(vault, collection)}
         if kind == "update-record":
             commands.op_record_memory(vault, action="append", **added)
         args = added if kind == "append-record" else _correction(vault, 14, collection=collection)["args"]
         run = curation.propose(vault, _plan(kind, args), allow_records=True)["run_id"]
     _withhold_records_from(vault, "client-a")
 
-    with request_scope(RequestPrincipal(audience="client-a", surface="mcp")):
+    with request_scope(RequestPrincipal(audience_id="client-a", surface="mcp")):
         shown = curation.preview(vault, run_id=run)
     (step,), (bound,) = shown["actions"], shown["binding_manifest"]
     if folder == "Vat Readings":
