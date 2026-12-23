@@ -1645,9 +1645,10 @@ GALLERY = f"{KB}/Notes/Insights/Gallery.md"
 CLIP_FILE = CLIP.removesuffix(".md")
 
 
-def _page_text(title: str, body: str = "", *, label: str = "") -> bytes:
+def _page_text(title: str, body: str = "", *, label: str = "", identity: str = "") -> bytes:
     sensitivity = f"sensitivity: [{label}]\n" if label else ""
-    return f"---\ntitle: {title}\ntype: note\n{sensitivity}---\n# {title}\n\n{body}\n".encode()
+    exomem_id = f"exomem_id: {identity}\n" if identity else ""
+    return f"---\n{exomem_id}title: {title}\ntype: note\n{sensitivity}---\n# {title}\n\n{body}\n".encode()
 
 
 def _save(root: Path, pages: dict[str, bytes]) -> None:
@@ -2173,9 +2174,10 @@ def test_a_deleted_page_never_comes_back_with_a_move_and_never_closes_the_way(wa
 
 @pytest.mark.timeout(230)
 def test_restricted_reads_and_recoveries_work_directly_after_a_move(walk):
-    """A move takes the receipts along and leaves their head at the old place, as each earlier release did. Defect: the
+    """A move takes the receipts along and leaves their head at the old place, as each earlier release did. Defects: the
     product refused that head, so after a move it answered no restricted caller and recovered no restricted page until
-    somebody ran a reconcile."""
+    somebody ran a reconcile. `--revert` knew a page by its identity alone, so it brought a page deleted since the move
+    back to its folder, and it put a page recovered since the move into the trash again."""
     root = walk.root
     notes, moved = f"{KB}/Notes", "Notes/Harbour"  # a folder of no page type, so a recovery takes a plain note there
     folder = f"{KB}/{moved}"
@@ -2183,17 +2185,16 @@ def test_restricted_reads_and_recoveries_work_directly_after_a_move(walk):
     restrict_external(root, f'paths: ["{folder}/**"]')
     _settle_in_store(root)
     walk.take_in({
-        f"{notes}/First.md": _page_text("First"), f"{notes}/Second.md": _page_text("Second"),
+        f"{notes}/First.md": _page_text("First", "Amberglass.", identity="00000000-0000-4000-8000-000000000935"),
+        f"{notes}/Second.md": _page_text("Second"),
         f"{folder}/Third.md": _page_text("Third"),
+        f"{notes}/Fourth.md": _page_text("Fourth", "Amberglass.", identity="00000000-0000-4000-8000-000000000936"),
     })
     # Everybody may read these two, so their copies in the trash stop no move.
     first, second = [walk.use(delete, path=f"{notes}/{name}.md", confirm=True).trash_path for name in ("First", "Second")]
     walk.use(recover, trash_path=walk.use(delete, path=f"{folder}/Third.md", confirm=True).trash_path)
 
-    for action, page, copy, restored in (
-        ("--apply", "Alpha.md", first.removeprefix(f"{KB}/"), f"{moved}/First.md"),
-        ("--revert", ALPHA, second, f"{folder}/Second.md"),
-    ):
+    def recover_directly_after(action: str, page: str, copy: str, restored: str) -> None:
         head = walk.receipt_head()
         assert (root / head).is_file()
         walk.run(walk.command(action))
@@ -2202,6 +2203,15 @@ def test_restricted_reads_and_recoveries_work_directly_after_a_move(walk):
         assert walk.receipt_head() == head
         assert walk.use(recover, trash_path=copy, restore_path=restored).restored_path == restored
         assert (root / walk.receipt_head()).is_file() and (root / restored).is_file()
+
+    recover_directly_after("--apply", "Alpha.md", first.removeprefix(f"{KB}/"), f"{moved}/First.md")
+    withdrawn = walk.use(delete, path="Fourth.md", confirm=True).trash_path
+    recover_directly_after("--revert", ALPHA, second, f"{folder}/Second.md")
+    places = (f"{folder}/First.md", first, f"{notes}/Fourth.md", f"{KB}/{withdrawn}")
+    assert [(root / path).is_file() for path in places] == [True, False, False, True]
+    with library_scope():
+        found = commands.op_find(root, query="amberglass", mode="keyword", graph=False, rerank=False)
+    assert {hit["path"] for hit in found["hits"]} == {f"{folder}/First.md"}
 
 
 @pytest.mark.timeout(230)
