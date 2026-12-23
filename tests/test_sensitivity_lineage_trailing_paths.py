@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
@@ -24,6 +24,7 @@ from test_sensitivity_lineage import (
     SUMMARY,
     TWIN,
     UNLABELLED,
+    assess,
     cites,
     classes,
     delete,
@@ -41,7 +42,7 @@ from test_vault_store_write_path import served  # noqa: F401
 from evermatter import kbdir, sensitivity_classes
 from evermatter.governance import store
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import rederive, sensitivity_lineage, write
+from evermatter.vault_store import derivation, rederive, sensitivity_lineage, write
 
 pytestmark = pytest.mark.timeout(120)
 
@@ -53,6 +54,10 @@ SCAN, REMOVED_SCAN = f"{CLINIC}/Scans/chart.png", f"{CLINIC}/Scans/sketch.png"
 TOWN_PLAN, GARDEN_PLAN = "Knowledge Base/Notes/Town/plan.md", "Knowledge Base/Projects/Garden/Notes/Town/plan.md"
 PLAIN = note("title: Harbour Walk\ntype: note\n")
 GARDEN = note(f"title: Garden Plan\ntype: note\n{HEALTH}\n")
+#: It embeds one file by a trailing path and the other by its full path.
+SPRING_WITH_SCANS = note(
+    f"title: Spring Visit\ntype: note\n{HEALTH}\n", f"![[Scans/chart.png]]\n\n![[{REMOVED_SCAN}]]\n",
+)
 
 
 def record_scan(root, bound, path=SCAN):
@@ -223,21 +228,36 @@ def test_a_record_that_links_a_trailing_path_is_withheld_with_the_page(served, w
     assert query["total_matched"] >= 1, "the caller still reads the collection's other rows"
 
 
-@contextmanager
-def earlier_release(monkeypatch, root, bound):
-    """Store and derive as the release before the trailing paths did, then leave the claim-rules digest that it left."""
-    def leave(digest):
-        with bound.handle.transaction() as tx:
-            tx.execute("UPDATE store_meta SET value = ? WHERE key = ?", (digest, sensitivity_lineage.DIGEST))
+def naming_proof(bound):
+    """The naming rule that the store proves for all its lineage, or None."""
+    row = bound.connection.execute("SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule'").fetchone()
+    return None if row is None else row[0]
 
+
+@contextmanager
+def earlier_release(monkeypatch, *, first_store=None):
+    """Save, derive and serve as a release before the trailing paths does. It writes the same rows by its own names, and
+    it neither asks for the naming proof nor writes it back. `first_store` has never met a later release."""
+    finish = sensitivity_lineage._finish
+
+    def finish_without_the_proof(batch, **kept):
+        with suppress(AttributeError):  # the batch of a release without the proof has no such field
+            batch.named = False
+        finish(batch, **kept)
+
+    if first_store is not None:
+        with first_store.handle.transaction() as tx:
+            for (name,) in tx.execute("SELECT name FROM sqlite_master WHERE type = 'trigger' "
+                                      "AND name LIKE 'sensitivity_name_rule_%'").fetchall():
+                tx.execute(f"DROP TRIGGER {name}")
+            tx.execute("DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
     with monkeypatch.context() as earlier:
         # It gave an item no trailing path as a name, and it gave a full path the key of its part below the root too.
-        earlier.setattr(sensitivity_lineage, "NAME_RULE", 1, raising=False)
         earlier.setattr(sensitivity_lineage, "_trailing", lambda key: {key}, raising=False)
         earlier.setattr(sensitivity_lineage, "_full_path", lambda text: False, raising=False)
-        leave(sensitivity_lineage.claim_rules(root).digest())
+        earlier.setattr(sensitivity_lineage, "_finish", finish_without_the_proof)
+        earlier.setattr(sensitivity_lineage, "_follows_name_rule", lambda conn: True, raising=False)
         yield
-        leave(sensitivity_lineage.claim_rules(root).digest().rpartition(":")[2])
 
 
 def finish_upgrade(root, bound):
@@ -275,13 +295,11 @@ def test_a_store_of_an_earlier_release_derives_its_lineage_again_once(
     }
     pages = [*citers, TWIN, *open_pages]
     protocols = f"{notes}/Protocols.md"
-    with earlier_release(monkeypatch, stored, writer):
+    with earlier_release(monkeypatch, first_store=writer):
         record_scan(stored, writer)
         record_scan(stored, writer, REMOVED_SCAN)
         commit(writer, {
-            SPRING: note(
-                f"title: Spring Visit\ntype: note\n{HEALTH}\n", f"![[Scans/chart.png]]\n\n![[{REMOVED_SCAN}]]\n",
-            ),
+            SPRING: SPRING_WITH_SCANS,
             AUTUMN: LABELLED,
             WINTER: note("title: Winter Visit\ntype: note\nsensitivity: [helth]\n"),
             GARDEN_PLAN: GARDEN,
@@ -309,7 +327,7 @@ def test_a_store_of_an_earlier_release_derives_its_lineage_again_once(
         withheld_from_external(stored, pages)
     assert classes(stored, SPRING) == ("health",)
 
-    # The new naming rule starts no registry pass. A pass that was left half done starts again and ends once.
+    # The new naming rule starts no registry pass. A pass that was left half done ends once.
     assert finish_upgrade(stored, writer) == int(pass_left_half_done)
     assert withheld_from_external(stored, pages) == {*citers, TWIN}
     for path in citers:
@@ -327,11 +345,159 @@ def test_a_store_of_an_earlier_release_derives_its_lineage_again_once(
     assert unresolved == len(removed["names"])
 
 
+def seasonal_citers():
+    """Pages that cite two pages and two files by a trailing path, which only this release follows."""
+    return {
+        SUMMARY: cites("Visit Summary", "Spring/visit"),
+        DIGEST: cites("Visit Digest", "Scans/chart.png"),
+        REVIEW: cites("Visit Review", "Autumn/visit"),
+        TWIN: cites("Visit Twin", "Scans/sketch.png"),
+    }
+
+
+def upgrade_again(root, bound, citers):
+    """The newer release refuses filtered reads until it has derived all lineage again, with no registry pass."""
+    with pytest.raises(store.LineageUnsettled):
+        withheld_from_external(root, [*citers, OPEN])
+    assert finish_upgrade(root, bound) == 0
+    assert withheld_from_external(root, [*citers, OPEN]) == set(citers)
+    assert naming_proof(bound) == str(sensitivity_lineage.NAME_RULE)
+    reads_as_fresh(root)
+
+
+def test_an_earlier_release_that_ends_an_interrupted_pass_does_not_settle_the_store(
+    stored, writer, monkeypatch,  # noqa: F811
+):
+    """Defect: the upgrade stops in the middle of its pass, and the earlier release clears the debt under its own names.
+    The next upgrade then reads the store as settled and serves the pages that cite by a trailing path."""
+    restrict_external(stored, HEALTH)
+    citers = seasonal_citers()
+    with earlier_release(monkeypatch, first_store=writer):
+        record_scan(stored, writer)
+        record_scan(stored, writer, REMOVED_SCAN)
+        commit(writer, {SPRING: SPRING_WITH_SCANS, AUTUMN: LABELLED, OPEN: PLAIN, **citers})
+        settle_lineage(stored, writer)
+        delete(writer, AUTUMN)
+        delete_scan(writer, REMOVED_SCAN)
+        settle_lineage(stored, writer)
+
+    assert sensitivity_lineage.settle(stored, writer) == rederive.ADVANCED
+    assert naming_proof(writer) == str(sensitivity_lineage.NAME_RULE), "the pass has begun, and it owes every item"
+
+    with earlier_release(monkeypatch):
+        assert finish_upgrade(stored, writer) == 0
+        assert withheld_from_external(stored, [SUMMARY, DIGEST]) == set(), "the older names fit no trailing path"
+    upgrade_again(stored, writer, citers)
+
+
+def test_an_upgrade_after_a_revert_derives_what_the_earlier_release_wrote(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: after a finished pass and a revert, the earlier release names what it saves and removes by its own rule.
+    The next upgrade finds no debt and serves the pages that cite those pages and files by a trailing path."""
+    restrict_external(stored, HEALTH)
+    citers = seasonal_citers()
+    commit(writer, {OPEN: PLAIN, **citers})
+    settle_lineage(stored, writer)
+
+    with earlier_release(monkeypatch):
+        record_scan(stored, writer)
+        record_scan(stored, writer, REMOVED_SCAN)
+        commit(writer, {SPRING: SPRING_WITH_SCANS, AUTUMN: LABELLED})
+        settle_lineage(stored, writer)
+        delete(writer, AUTUMN)
+        delete_scan(writer, REMOVED_SCAN)
+        assert finish_upgrade(stored, writer) == 0
+        assert withheld_from_external(stored, [*citers, OPEN]) == set()
+    upgrade_again(stored, writer, citers)
+
+
+@pytest.mark.parametrize("removed", [
+    LABELLED,
+    # Its class comes from a page whose save still waits, so the delete stores no class, only a removal to resolve.
+    cites("Autumn Visit", "Spring Visit"),
+])
+def test_a_page_that_an_earlier_release_removed_before_it_derived_it_gives_its_class(
+    stored, writer, monkeypatch, removed,  # noqa: F811
+):
+    """Defect: the earlier release saves and deletes a page before it derives the page. It writes only the names that
+    the page leaves, so the next upgrade misses them and serves the page that cites it by a trailing path."""
+    restrict_external(stored, HEALTH)
+    citers = {REVIEW: cites("Visit Review", "Autumn/visit")}
+    commit(writer, {OPEN: PLAIN, **citers})
+    settle_lineage(stored, writer)
+
+    with earlier_release(monkeypatch), monkeypatch.context() as paused:
+        paused.setattr(derivation, "committed", lambda *_arguments: None)
+        commit(writer, {SPRING: note(f"title: Spring Visit\ntype: note\n{HEALTH}\n"), AUTUMN: removed})
+        delete(writer, AUTUMN)
+    derivation.drain(stored, writer)
+    upgrade_again(stored, writer, citers)
+
+
+def test_each_write_of_this_release_keeps_the_naming_proof(served, writer):  # noqa: F811
+    """Defect: a save, a delete or an assessment of this release withdraws the proof. The store then refuses filtered
+    reads and derives all its lineage again after each one."""
+    restrict_external(served, HEALTH)
+    rule = str(sensitivity_lineage.NAME_RULE)
+    assert naming_proof(writer) == rule, "a new store follows the rule from the start"
+    record_scan(served, writer)
+    commit(writer, {
+        SPRING: SPRING_WITH_SCANS,
+        WINTER: note("title: Winter Visit\ntype: note\nsensitivity: [helth]\n"),
+        OPEN: PLAIN,
+        **seasonal_citers(),
+    })
+    assert naming_proof(writer) == rule
+    settle_lineage(served, writer)
+    append_linked_record(served, writer, "Spring/visit")
+    assert naming_proof(writer) == rule
+    move(writer, SPRING, SUMMER)
+    for path in (SUMMER, WINTER):
+        delete(writer, path)
+        assert naming_proof(writer) == rule, path
+    delete_scan(writer)
+    assert naming_proof(writer) == rule
+    settle_lineage(served, writer)
+    with request_scope(OWNER):
+        (unreadable,) = sensitivity_lineage.owner_view(served)["retired_unreadable_items"]
+    assess(served, ["health"], name_id=unreadable["names"][0]["name_id"])
+    settle_lineage(served, writer)
+    assert naming_proof(writer) == rule
+
+
+def test_the_naming_proof_needs_every_trigger(stored, writer):  # noqa: F811
+    """Defect: a store whose tables an earlier release created again keeps the proof but not the triggers, so the
+    writes of that release leave the proof in place."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {OPEN: PLAIN})
+    triggers = [name for (name,) in writer.connection.execute(
+        "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sensitivity_name_rule_%'",
+    )]
+    assert len(triggers) == 3
+    for name in triggers:
+        with writer.handle.transaction() as tx:
+            tx.execute(f"DROP TRIGGER {name}")
+        upgrade_again(stored, writer, {})
+
+
+def test_a_batch_that_ends_early_leaves_no_naming_proof(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a batch fails after it wrote an item, its caller commits, and the store still proves the rule."""
+    commit(writer, {SPRING: LABELLED})
+
+    def fail(*_arguments, **_named):
+        raise RuntimeError("the batch ends early")
+
+    with writer.handle.transaction() as tx, monkeypatch.context() as broken:
+        broken.setattr(sensitivity_lineage, "_finish", fail)
+        with pytest.raises(RuntimeError, match="ends early"):
+            sensitivity_lineage.derive_pages(tx, stored, [SPRING], sensitivity_lineage.stored_page_source(tx))
+    assert naming_proof(writer) is None
+
+
 def test_the_upgrade_gives_an_unchanged_row_no_earlier_version(served, writer, monkeypatch):  # noqa: F811
     """Defect: the upgrade reads the key that a full path no longer gives as a claim that the row dropped, and the
     row's history takes the classes of a page that the row never named."""
     restrict_external(served, HEALTH)
-    with earlier_release(monkeypatch, served, writer):
+    with earlier_release(monkeypatch, first_store=writer):
         commit(writer, {TOWN_PLAN: note("title: Town Plan\ntype: note\n"), GARDEN_PLAN: GARDEN})
         append_linked_record(served, writer, TOWN_PLAN.removesuffix(".md"))
 
