@@ -303,7 +303,7 @@ gh workflow run cloud-rehearsal.yml --ref <branch> -f mode=catalogue-prewarm -f 
 The estimates are rough. The upper ends add the waits for a UTC hour that has enough time left, and for `vault-size` a build time in proportion to the notes. The step time of the two new sets is unmeasured.
 `vault-size` at 30,000 notes is the run with a larger vault than task 3.1's. `memory-limit` is the run near the memory limit.
 
-**Why the run near the limit lowers the limit instead of adding notes.** A vault whose build fills 1536 MiB would be many times larger than the default one. Its build could reach its own timeout, and its seeding and restarts would pass the step limit. The set therefore measures what the completed build cannot reclaim and sets the limit from it: 1.3 times that for the near-limit build and 0.7 times that for the killed build.
+**Why the run near the limit lowers the limit instead of adding notes.** A vault whose build fills 1536 MiB would be many times larger than the default one. Its build could reach its own timeout, and its seeding and restarts would pass the step limit. The set therefore measures what the completed build cannot reclaim and sets the limit from it: 1.3 times that for the near-limit build and 0.7 times that for the killed build. Every finished build gives that measurement, also when another check of the completed-build scenario fails.
 These runs do not prove a build that needs close to 1536 MiB. That vault size stays an extrapolation from the builds of 12,000 and 30,000 notes.
 
 Each release's image holds the same product with the parser version raised by one, so the cell's catalogue identity changes as it does for a release that changes how pages are parsed.
@@ -314,7 +314,7 @@ The stage reads adoption and rebuilds from the cell's structured log events `sta
 
 | Scenario | Precondition the stage sets up | What the stage asserts |
 |---|---|---|
-| Completed build | An idle cell with a running build. The stage keeps the cell busy until the build pod runs, then lets it go idle. | The idle attempt waits for the build. The new pod logs adoption outcome `adopted` and no catalogue build with route `rebuilt`. Its live catalogue holds a page for a note written after the build. The vault manifest (size, mtime and SHA-256 of every file) taken before the window opens differs from the one after the restart only in the paths that the edit wrote. Manifests just before and after the edit measure those paths: they must add the edited note and remove nothing, and a governed write may also update indexes and the log. |
+| Completed build | An idle cell with a running build. The stage keeps the cell busy until the build pod runs, then lets it go idle. | The idle attempt waits for the build. The new pod logs adoption outcome `adopted` and no catalogue build with route `rebuilt`. Its live catalogue holds a page for a note written after the build. The vault manifest (size, mtime and SHA-256 of every file) taken before the window opens differs from the one after the restart only in the paths that the edit wrote. Manifests just before and after the edit measure those paths: they must add the edited note and remove nothing, and a governed write may also update indexes and the log. The cell may accept a save and write it later, so the second manifest waits up to 120 s for the save to be applied and for its note to be on disk. |
 | Unfinished build | A forced-attempt boundary that falls while the build runs. The stage keeps the cell busy so only the boundary can start the attempt. | cellctl cancels the build. One pod watch on the cell's namespace shows every build pod deleted before the serving pod begins to stop. The new pod adopts nothing and logs a catalogue build with route `rebuilt`. |
 | Insufficient capacity | A filler pod that leaves the node less free CPU than the build requests, so the build pod stays unschedulable. | The waiting build does not defer the idle attempt, which starts before the hour's forced boundary. The pod watch shows the build pod deleted before the stop. The new pod adopts nothing and logs a catalogue build with route `rebuilt`. |
 | Near-limit build | A build memory limit 1.3 times what the completed build could not reclaim. | Everything the completed build asserts, and that the build reached its limit: the kernel reclaimed page cache there and the build still completed inside its timeout. |
@@ -332,7 +332,9 @@ After each scenario, a gate reads whether the cell is fit for the next one. The 
 
 The gate rereads for up to 75 s, two cellctl passes, so a state that the next pass converges does not count. A paused rollout fails it at once, because only an operator resumes one.
 Each scenario records the gate's result as the check `cell_settled_after_the_scenario`. A failed gate also marks every scenario left `BLOCKED` with the gates that failed, so none waits 25 minutes for a cell that will not settle.
-The harness never resumes the rollout or clears a hold. A scenario that fails before its cell reaches the release also fails the gate, so the rest are blocked; such a run is repeated anyway.
+The harness never resumes the rollout or clears a hold.
+
+A scenario that stops early can leave its published release untaken. Before the gate, the stage then opens the cell's window and waits up to 25 minutes for the cell to run that release, and records the result as `recovery`. A cell that is held, or that never takes the release, fails the gate.
 
 The stage keeps its diagnostics in `catalogue-prewarm/` in the run's diagnostics artifact:
 - `<cellctl pod>.log`: cellctl's log for the whole stage, one file per pod, because changing the force minutes or the build's resources replaces the pod;
