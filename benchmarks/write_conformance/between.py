@@ -12,12 +12,15 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .cases import TIDE, Edit, Row
+from .cases import BACK, TIDE, Edit, Row
 
 if TYPE_CHECKING:
     from evermatter.vault_store.write import StoreChange
 
 _OPERATION = "write_conformance"
+
+#: The path and the text of each page that an edit of this name removed.
+_removed: dict[str, tuple[str, str]] = {}
 
 
 def _change(conn: sqlite3.Connection, edits: Sequence[Edit]) -> StoreChange:
@@ -37,12 +40,17 @@ def _change(conn: sqlite3.Connection, edits: Sequence[Edit]) -> StoreChange:
 
     puts, deletes, moves = [], [], []
     for name, old, new, to in edits:
+        if new == BACK:
+            path, text = _removed[name]
+            puts.append(PagePut(path, text.encode()))
+            continue
         if old is None and new is not None:
             is_path = name.startswith("Sources/")
             puts.append(PagePut(managed_join(f"{name}.md") if is_path else beside(stored(TIDE)[0], name), new.encode()))
             continue
         path, text = stored(name)
         if new is None:
+            _removed[name] = path, text
             deletes.append(PageDelete(path))
             continue
         if old not in text:

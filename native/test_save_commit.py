@@ -182,7 +182,7 @@ def test_a_save_leaves_what_the_store_says_about_its_names_as_pythons_save_does(
                 if case == "a trigger is gone":
                     in_store(root, "DROP TRIGGER sensitivity_name_rule_retired")
                 call = (*_note(f"Kelp survey {number}", f"Kelp was counted on day {number}.")[1:], f"kelp-{number}")
-                asked = ("call", *call) if writer == "derive" else ("none", save_protocol.new_token(), None, *call)
+                asked = ("call", *call) if writer == "derive" else ("core", "none", save_protocol.new_token(), None, *call)
                 with Process(writer, root, url) as process:
                     answer = process.ask(*asked)
                 saved = in_store(root, "SELECT count(*) FROM store_pages WHERE path = ?", f"Insights/Kelp survey {number}.md")
@@ -206,7 +206,7 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save(tem
                 in_store(root, "INSERT INTO store_meta(key, value) VALUES (?, ?)", *mark)
             call = (*_note(f"Kelp survey {number}", f"Kelp was counted on day {number}.")[1:], f"kelp-{number}")
             with Process("core", root, url) as process:
-                said = process.ask("none", save_protocol.new_token(), None, *call)
+                said = process.ask("core", "none", save_protocol.new_token(), None, *call)
             assert "revision" in said if is_saved else said == {"refused": "store_schema"}, (marks, said)
 
 

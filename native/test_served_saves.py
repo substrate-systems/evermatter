@@ -28,10 +28,13 @@ pytestmark = [
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
 @pytest.mark.parametrize(("command", "python_keeps"), [
-    ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "registry_skew"}),
-    ("create_note", {"args_unported", "derivation_behind", "vault_layout", "Python: add_observation page_unported"}),
-    ("edit_note", {"args_unported", "name_unresolved", "not_owner"}),
-    ("save_episode", {"args_unported", "derivation_behind"}),
+    ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "page_unported", "registry_skew"}),
+    # A case in which another writer leaves a page, or cites a source of a class, hands saves back; so do its other steps.
+    ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
+                     "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
+    ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner"}),
+    ("save_episode", {"args_unported", "class_scope", "derivation_behind", "registry_skew",
+                      "Python: add_observation args_unported", "Python: add_observation page_unported"}),
     ("add_record", {"args_unported"}),
     ("edit_record", {"args_unported"}),
     ("add_plan_item", {"args_unported", "registry_skew"}),
@@ -46,11 +49,13 @@ def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
     assert (board["different"], board["broken"]) == (0, [])
     made = board["layouts"][layout]["commits"]
-    assert made.pop("core") > 0
-    if (command, layout) == ("add_observation", "nested"):  # its link lands on a page outside the knowledge folder
-        python_keeps = {*python_keeps, "page_unported"}
+    by_core = made.pop("core")
     assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps
     # The daily audit judges the same saves from the store and the journal alone, and Python's own pages beside them.
-    for audit in board["audits"].values():
-        assert (audit["state"], audit["saves_unread"], audit["python"]["rows"]["different"]) == ("checked_pages_equal", {}, 0), audit
-        assert audit["commands"][command]["rows"]["checked"] > 0
+    # A fixture in which the engine hands every save back has none to judge.
+    audits = board["audits"].values()
+    for audit in audits:
+        assert (audit["state"], audit["saves_unread"], audit["python"]["rows"]["different"]) == (
+            "checked_pages_equal" if audit["saves"] else "no_saves", {}, 0), (audit["examples"], audit)
+    assert sum(sum(audit["saves"].values()) for audit in audits) == by_core > 0
+    assert any(audit["saves"].get(command) and audit["commands"][command]["rows"]["checked"] for audit in audits)

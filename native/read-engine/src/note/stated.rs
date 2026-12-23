@@ -198,7 +198,8 @@ fn leads(words: &Words, by: &str, names: &Names, inputs: &Inputs) -> Result<Lead
     })
 }
 
-/// Where a link of a call leads: to a page, or to the unit with this name there.
+/// Where a link of a call leads: to a page, or to the unit with this name there. Python finds no page by its short id
+/// here and refuses the call.
 pub fn end(
     store: &Connection,
     written: &str,

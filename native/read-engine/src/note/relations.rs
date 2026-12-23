@@ -212,6 +212,8 @@ pub fn added(
         let told = [Some(label), Some(path.as_str()), unit.as_deref(), Some(page_ref.as_str())];
         targets.push(told.map(|part| part.map(str::to_owned)));
     }
+    // One page can have two names in the call, and Python's token binds each.
+    require(wanted.len() == links.len(), ArgsUnported)?;
     let mut edges = Vec::new();
     for (label, link, target) in wanted.into_values() {
         let id = ids.take()?.to_owned();

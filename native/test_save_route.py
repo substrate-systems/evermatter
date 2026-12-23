@@ -275,7 +275,8 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
         }, service.owner)
         assert reply.get("state") == "queued", reply
         # The queue's own turn meets the busy store too, and has to wait for the next one, which finds the store free.
-        service.until(lambda: (last := _queue(service)[-1])[0] == "queued" and last[1], 60)
+        # One turn waits for the store several times, so a slow machine needs more than a minute for it.
+        service.until(lambda: (last := _queue(service)[-1])[0] == "queued" and last[1], 180)
         if stops != "nowhere":
             (service.root / "fault").write_text(stops)
     if stops != "nowhere":
@@ -284,7 +285,8 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
     assert _queue(service)[-1][0] == "applied"
     if stops == "nowhere":
         now = _made(service) - before
-        assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy"}, now  # what the core gives back while it is busy
+        # What the core gives back while it is busy.
+        assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy"}, (now, service.tail())
     assert _times(service, page, text) == 1
 
 
@@ -321,13 +323,24 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
                                            "item": {"buoy": buoy, "tons": 3}, **more}, service.owner)
         assert "error" not in reply, (reply, service.tail())
 
+    def recap(summary: str, **more: object) -> str:
+        """The episode of a save, which a slow machine queues first."""
+        def sent() -> dict:
+            return service.mcp("save_episode", {
+                "subject": "Tiller care", "summary": summary, "worked_on": ["Opened the oil"], **more,
+            }, service.owner, key=summary.lower().replace(" ", "-"))
+
+        if (reply := sent()).get("state") == "queued":
+            service.until(lambda: not {"queued", "applying"} & {state for state, _ in _queue(service)}, 60)
+            reply = sent()
+        assert "episode" in reply, (reply, service.tail())
+        return reply["episode"]
+
     page = service.pages[2]
     _on_core(service, page)
     made = _observe(service, page, "The invented tiller creaked.", key="tiller-creaked")
-    summary = {"subject": "Tiller care", "summary": "Oiled the invented tiller", "worked_on": ["Opened the oil"]}
     before = _made(service, "save_episode")
-    episode = service.mcp("save_episode", summary, service.owner)
-    assert "episode" in episode, (episode, service.tail())
+    episode = recap("Oiled the invented tiller")
     assert _made(service, "save_episode") - before == Counter(core=1)
     moor("red", new_collection={"natural_key": ["buoy"]})  # Python's, with the store to itself, so the core closes
     moor("green")
@@ -338,8 +351,7 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     assert _observe(service, page, "The invented tiller creaked.", key="tiller-creaked") == {**made, "replayed": True}
     _observe(service, page, "The invented tiller was oiled.")
     print(f"switched off: Python answered within {time.monotonic() - began:.1f} s of the command")
-    assert service.mcp("save_episode", {**summary, "summary": "Oiled it twice", "episode": episode},
-                       service.owner)["episode"] == episode
+    assert recap("Oiled it twice", episode=episode) == episode
     _observe(service, page, "The invented tiller is quiet.")
     moor("white")
     assert _made(service) == kept, "a command that is off is still counted, so its saves still reach the route"
@@ -353,8 +365,7 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     assert _made(service, "add_record") - before == Counter(core=1)
     held = service.mcp("query_records", {"collection": "Invented moorings"}, service.owner)["rows"]
     assert sorted(row["buoy"] for row in held) == ["black", "green", "red", "white"]
-    assert service.mcp("save_episode", {**summary, "summary": "Oiled it a third time", "episode": episode},
-                       service.owner)["episode"] == episode
+    assert recap("Oiled it a third time", episode=episode) == episode
     for text in ("creaked.", "was oiled.", "is quiet.", "creaks again."):
         assert _times(service, page, f"The invented tiller {text}") == 1, text
 

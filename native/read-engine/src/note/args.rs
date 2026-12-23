@@ -351,16 +351,16 @@ pub fn verdict(written: Option<String>, inputs: &Inputs) -> Result<Option<String
     given(written).map(known).transpose()
 }
 
-/// `_canonical_relations`, each edge once.
+/// `_canonical_relations`. Python's token binds a relation as often as the call states it, so a repeated one gives the
+/// call back.
 pub fn links(written: Vec<WireLink>) -> Result<Vec<(String, String)>, Refusal> {
     let (mut links, mut seen) = (Vec::new(), BTreeSet::new());
     for link in written {
         let link = (units::registry_label(&link.relation), strip(&link.page).to_owned());
         let is_named = !link.0.is_empty() && !link.1.is_empty() && !link.1.contains(|c| is_space(c) && c != ' ');
         require(is_named, ArgsUnported)?;
-        if seen.insert(link.clone()) {
-            links.push(link);
-        }
+        require(seen.insert(link.clone()), ArgsUnported)?;
+        links.push(link);
     }
     Ok(links)
 }

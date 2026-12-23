@@ -167,19 +167,27 @@ def _text(
         elif (later := bodies.get((path, revision))) is not None:
             # The next save of the core on this page kept the bytes that this one had written.
             yield {"page": path, "classes": classes if later == sha256 else [stored_rows.UNPROVED], "stands": False}
-        else:
+        elif conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision > ?", (path, revision)).fetchone():
             yield {"page": path, "unchecked": "changed_since", "stands": False}
+        else:
+            # The page is gone or shows another text, and no commit says that it did that.
+            yield {"page": path, "classes": [*classes, stored_rows.UNPROVED]}
 
 
 # --- the rows ---------------------------------------------------------------------------------
+
+#: The time of a page. After a save the projector puts the time of the page's file on the stored page, which is later than
+#: the save when it wrote the file, and earlier when the save repeated the file's bytes. The row that was derived in the save
+#: keeps the time of the save, and nothing in the store says that one any more. Python's own pages differ in it too, so the
+#: audit counts it and judges it for no writer. `benchmarks/write_conformance` compares it, on a clock that both writers share.
+TIME = Field(STORE, "pages", "*", "mtime_ns")
 
 #: What deriving an unchanged page again moves by itself, beside the values that two saves of one request may differ in.
 AGAIN: dict[Field, Declared] = {
     **DECLARED,
     Field(STORE, "graph_meta", "generation", "value"): Declared("counts how often graph rows were written", True),
     Field(STORE, "graph_meta", "unit_links_generation", "value"): Declared("a copy of graph_meta.generation", True),
-    Field(STORE, "pages", "*", "mtime_ns"): Declared(
-        "the projector gives `store_pages` the file's time once it wrote the file, often after this row was derived", False),
+    TIME: Declared("the projector puts the time of the file on the stored page after the save", False),
 }
 
 
@@ -252,7 +260,11 @@ class Rows:
             "JOIN collection_manifests AS m USING (collection_id, manifest_version) "
             "WHERE i.row_id = ? AND i.retracted_txn IS NULL", (row,)).fetchone()
         if newest is None:
-            return []
+            # A row that was taken back has its own entry in the history. One that only reads so is lost to its owner.
+            taken_back = self._conn.execute(
+                "SELECT 1 FROM item_rows AS i JOIN audit_effects AS e ON e.row_id = i.row_id AND e.txn_id = i.retracted_txn "
+                "WHERE i.row_id = ? AND e.effect = 'retract'", (row,)).fetchone()
+            return [] if taken_back else ["items"]
         version, path, text = newest
         manifest = collections.parse_manifest_bytes(
             self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
@@ -329,7 +341,9 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
                 yield {**line, "unchecked": "not_derived_yet"}
                 continue
             again = again or Again(conn, Path(order.vault))
-            yield {**line, "classes": [diff.cls for diff in again.page(page).diffs]}
+            verdict = again.page(page)
+            yield {**line, "classes": [diff.cls for diff in verdict.diffs],
+                   "unjudged": [f"{TIME.table}.{TIME.column}"] if verdict.declared[TIME] else []}
     yield {"end": True}
 
 

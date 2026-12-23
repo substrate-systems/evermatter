@@ -168,12 +168,6 @@ class SaveClient(read_engine_client.ReadEngineClient):
         returns ``digests.governance`` as it is now, and raises when this process does not hold the lease any more.
         """
         deadline = time.monotonic() + (budget_ms + self.hard_bound_ms) / 1000
-        try:
-            connection = self._checkout(deadline)
-        except (EngineFailure, OSError) as failure:
-            reason = getattr(failure, "reason", "engine_exit")
-            self._fail(None, reason)
-            return SaveReply(REFUSED, reason)  # nothing was sent
         frame = {
             "id": f"s{os.getpid()}-{next(self._save_ids)}",
             "op": "save",
@@ -187,8 +181,19 @@ class SaveClient(read_engine_client.ReadEngineClient):
             "state": state or {},
             "given": vars(given),
         }
+        # Nothing was sent when one of these two fails.
         try:
-            answer = connection.call(frame, deadline)
+            body = read_engine_client._encoded(frame)
+        except (ValueError, TypeError):
+            return SaveReply(REFUSED, "unencodable")
+        try:
+            connection = self._checkout(deadline)
+        except (EngineFailure, OSError) as failure:
+            reason = getattr(failure, "reason", "engine_exit")
+            self._fail(None, reason)
+            return SaveReply(REFUSED, reason)
+        try:
+            answer = connection.call(frame, deadline, body)
             if answer.get("op") == "confirm":
                 answer = connection.call(_confirmed(answer, confirm), deadline)
             reply = _read(answer, token)
@@ -236,7 +241,7 @@ class SaveClient(read_engine_client.ReadEngineClient):
         with self._grant_turn:
             try:
                 if self._grant is None:
-                    self._grant = read_engine_client._connect(self.socket_path, deadline)
+                    self._grant = self._reach(deadline)
                 answer = self._grant.call(frame, deadline)
             except (EngineFailure, OSError) as failure:
                 self._drop_grant()
@@ -270,7 +275,9 @@ def _confirmed(question: dict[str, Any], confirm: Callable[[int], str | None] | 
 def _read(answer: dict[str, Any], token: str) -> SaveReply:
     """The reply in a frame. One that does not say what became of this token is a failure, so it is not trusted."""
     status, reason, revision = answer.get("status"), answer.get("reason"), answer.get("revision")
-    known = answer.get("token") == token and (
+    kinds = {"intents": list, "timings": dict, "unplaced": list}
+    parts = {name: answer.get(name) or kind() for name, kind in kinds.items()}
+    known = answer.get("token") == token and all(isinstance(parts[name], kind) for name, kind in kinds.items()) and (
         status == SAVED and type(revision) is int and isinstance(answer.get("terminal"), dict)
         or status == ANSWERED
         or status in (REFUSED, UNSETTLED) and isinstance(reason, str)
@@ -282,9 +289,7 @@ def _read(answer: dict[str, Any], token: str) -> SaveReply:
         reason=reason,
         reply=answer.get("reply"),
         terminal=answer.get("terminal"),
-        intents=list(answer.get("intents") or []),
         revision=revision,
-        timings=dict(answer.get("timings") or {}),
-        unplaced=list(answer.get("unplaced") or []),
         skew=answer.get("skew"),
+        **parts,
     )

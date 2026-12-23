@@ -34,11 +34,14 @@ from evermatter.collection_store import connection, schema, typed_storage
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
-from evermatter.vault_store import default_migration, derivation, write
+from evermatter.vault_store import default_migration, derivation, projector, write
 
 pytestmark = pytest.mark.timeout(600)
 
 GAMMA, DELTA, OMEGA, SIGMA = (f"Knowledge Base/Notes/{name} log.md" for name in ("Gamma", "Delta", "Omega", "Sigma"))
+
+#: A file of the review state, which no page row is derived from.
+TIDES = "Knowledge Base/_Schema/invented-tides.json"
 
 
 def body(title: str, text: str) -> bytes:
@@ -94,6 +97,14 @@ def spoil(writer, *statements: tuple[str, tuple[str, ...]]) -> None:  # noqa: F8
             assert tx.execute(statement, arguments).rowcount != 0, statement
 
 
+def exported(writer, path: str, *, later_ns: int) -> None:  # noqa: F811
+    """What the projector records once the file of ``path`` holds the page: the stored page then has the file's time."""
+    with writer.handle.transaction(collection_free=True) as tx:
+        (sha256, size, at, revision), = tx.execute(
+            "SELECT sha256, size, mtime_ns, revision FROM store_pages WHERE path = ?", (path,)).fetchall()
+        projector.record_file(tx, path, sha256, size, at + later_ns, revision)
+
+
 def held(root: Path) -> dict[str, str]:
     """Every file of the vault and of its state, but for the audit's own folder and the memory that readers share (`-shm`)."""
     return {
@@ -103,8 +114,9 @@ def held(root: Path) -> dict[str, str]:
     }
 
 
-def figures(checked: int, *, unchecked: dict[str, int] | None = None, **classes: int) -> dict:
-    return {"checked": checked, "different": int(bool(classes)), "classes": classes, "unchecked": unchecked or {}}
+def figures(checked: int, *, unchecked: dict[str, int] | None = None, times: int = 0, **classes: int) -> dict:
+    return {"checked": checked, "different": int(bool(classes)), "classes": classes, "unchecked": unchecked or {},
+            "unjudged": {"pages.mtime_ns": times} if times else {}}
 
 
 def audited(root: Path) -> dict:
@@ -115,25 +127,26 @@ def audited(root: Path) -> dict:
 
 def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, writer):  # noqa: F811
     """Catches a core that derives wrong rows, one that stores other bytes than it committed, and an audit that counts
-    a page it could not judge as an equal one."""
+    a page it could not judge as an equal one. Catches one, too, that finds each page different whose file was written
+    after its rows, and one that ends at a file without a page row."""
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide in [[Beta]]."))
     # The bytes of the save before this one stand in this one's journal, so the audit can still prove them.
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the wind in [[Beta]]."))
     core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table by [[Alpha]]."))
+    core_save(stored, writer, "create_note", TIDES, b'{"tide": "high"}\n')
     core_save(stored, writer, "edit_note", DELTA, body("Delta log", "The keeper logs rain."))
     core_save(stored, writer, "save_episode", BETA, body("Beta", "The tide table."), journal=False)
     core_save(stored, writer, "save_source", OMEGA, body("Omega log", "The keeper logs snow."))
     commit(writer, "a later save of Python", OMEGA, body("Omega log", "The keeper logs hail."))
     commit(writer, "a save of Python", SIGMA, body("Sigma log", "The harbour master reads [[Gamma log]]."))
     derivation.drain(stored, writer)
-    # The projector gives a page the time of its file (`projector.record_file`), here after the rows were derived.
-    spoil(writer, ("UPDATE store_pages SET mtime_ns = mtime_ns + 1 WHERE path IN (?, ?)", (GAMMA, SIGMA)))
+    exported(writer, GAMMA, later_ns=5_000_000)
     sound = audited(stored)
     print(json.dumps(sound, indent=1))
     later = {"changed_since": 1}
     assert sound["commands"] == {
         "add_observation": {"text": figures(2), "rows": figures(1, unchecked=later)},
-        "create_note": {"text": figures(1), "rows": figures(1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
+        "create_note": {"text": figures(2), "rows": figures(2, times=1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
         "save_source": {"text": figures(0, unchecked=later), "rows": figures(0, unchecked=later)},
     }
     assert sound["python"]["rows"]["checked"] and not sound["python"]["rows"]["different"]
@@ -156,6 +169,18 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     assert made["python"]["rows"] == sound["python"]["rows"]
     assert held(stored) == before
     assert not list(connection.store_path(stored).with_name(save_audit.STORE_DIRNAME).glob("scratch-*"))
+
+
+@pytest.mark.parametrize("later_ns", [5_000_000, -5_000_000], ids=["a new file", "the file of the same bytes"])
+def test_the_time_of_a_page_is_counted_and_blamed_on_no_writer(stored, writer, later_ns):  # noqa: F811
+    """Catches an audit that calls the core's pages different in a value that differs in a store which Python alone saved.
+    There, no save of the core exists: the page's row keeps the time of its save, and the stored page has the file's."""
+    commit(writer, "a save of Python", ALPHA, body("Alpha", "The keeper logs the tide."))
+    derivation.drain(stored, writer)
+    exported(writer, ALPHA, later_ns=later_ns)
+    made = audited(stored)
+    assert (made["state"], made["commands"]) == (save_audit.NO_SAVES, {})
+    assert (made["python"]["rows"]["different"], made["python"]["rows"]["unjudged"]) == (0, {"pages.mtime_ns": 1})
 
 
 def test_a_saved_row_is_judged_by_its_receipt_and_its_reply(stored, writer):  # noqa: F811
@@ -243,7 +268,7 @@ def test_an_audit_that_must_end_says_why_and_counts_what_it_did_not_reach(stored
     made = report.record()
     assert made["state"] == save_audit.INCOMPLETE
     assert made["commands"]["edit_note"]["rows"] == {
-        "checked": 1, "different": 0, "classes": {}, "unchecked": {"stopped_memory": 2}}
+        "checked": 1, "different": 0, "classes": {}, "unchecked": {"stopped_memory": 2}, "unjudged": {}}
 
 
 def _kept(root: Path, at: float, *, stopped: str | None = None, classes: dict[str, int] | None = None) -> dict:

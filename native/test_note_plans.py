@@ -377,6 +377,15 @@ claims:
         add(TIDE, "api_key: abcdef0123456789abcdef", "args_unported"),
         add("Dockside memo", "Counted", "name_unresolved", relation=("supports", "Harbor deliveries")),
     ],
+    # Python's token binds each relation that the call states, and Python finds no target by its short id.
+    "named_ends": [
+        looked_at(FOG),
+        add(TIDE, "By its id", "name_unresolved", relation=("supports", shown(0))),
+        add(TIDE, "Said twice", "args_unported", unlinked_reason=None, links=[{"relation": "supports", "page": FOG}] * 2),
+        add(TIDE, "By two names", "args_unported", unlinked_reason=None, links=[
+            {"relation": "supports", "page": FOG}, {"relation": "supports", "page": shown(0, "ref")}]),
+        add(TIDE, "By its reference", relation=("supports", shown(0, "ref"))),
+    ],
     # Python refuses each of these after the first, so a plan for one would save what the vault's rules keep out.
     "refused": [
         add(TIDE, "Named", anchor="one-name"),
