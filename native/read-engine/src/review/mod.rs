@@ -6,6 +6,8 @@
 // Only its parity test calls this, and no command decides an item yet. Remove this with the first one.
 #![allow(dead_code)]
 
+pub mod state;
+
 use std::collections::BTreeMap;
 
 use serde::de::IgnoredAny;
