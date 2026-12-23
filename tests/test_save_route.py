@@ -14,8 +14,7 @@ from evermatter.governance import policy
 
 PORTED = (
     "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record", "save_episode",
-    "save_source",
-    "save_evidence",
+    "save_evidence", "save_source",
 )
 
 
