@@ -4233,6 +4233,8 @@ def _check_mcp_clients() -> DoctorCheck:
                 reached_floor = True
                 break
             oldest = at
+            if row.get("transport") == "rest":
+                continue  # a call without a handshake, so it declares no feature
             key = (
                 _printable(row.get("client_name") or "unknown client"),
                 _printable(row.get("protocol_version") or "unknown revision"),

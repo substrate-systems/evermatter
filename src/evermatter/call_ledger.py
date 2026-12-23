@@ -482,6 +482,7 @@ def build_row(
     cpu_sample: Mapping[str, Any] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
     implementation: str = "python",
+    hook_fetch: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Assemble one complete, self-hashing ledger row."""
     from .cloud_cell import canonical_app_id
@@ -625,6 +626,10 @@ def build_row(
         # What held the store when a busy refusal fired. Absent on every other row, so a row from
         # before this field keeps the shape it was hashed with.
         row["refusal_holder"] = holder
+    if hook_fetch is not None:
+        # Which of the retrieve hook's fetches a REST recall was, and how that hook's earlier ones ended for it:
+        # closed kinds, random ids and times (`hook_cadence_carrier.fetch_note`). Absent on every other row.
+        row["hook_fetch"] = dict(hook_fetch)
     from .activation_result import project_block
 
     observation = project_block(activation_result)
@@ -971,12 +976,13 @@ def record_call(
     client_capabilities: Sequence[str] | None = None,
     client_extensions: Sequence[str] | None = None,
     refusal_holder: Mapping[str, Any] | None = None,
+    hook_fetch: Mapping[str, Any] | None = None,
     facts: Mapping[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     """Append exactly one ledger row. Never raises into the call path.
 
-    `facts` are the call's facts when another process, the read door, served the
-    call and collected them; this process then has none of its own.
+    `facts` are the call's facts when the caller collected them: the read door, which
+    served the call in another process, or the REST door, which writes after the reply.
 
     Returns the row for tests and callers that want it; `None` when the ledger
     is disabled or the append could not be made. A ledger that breaks a call it
@@ -1028,6 +1034,7 @@ def record_call(
                 cpu_sample=facts["cpu_sample"],
                 refusal_holder=refusal_holder,
                 implementation=facts["implementation"],
+                hook_fetch=hook_fetch,
             )
             append_row(row, path=path)
             _state.update(sequence=row["sequence"], prev_hash=row["row_hash"])

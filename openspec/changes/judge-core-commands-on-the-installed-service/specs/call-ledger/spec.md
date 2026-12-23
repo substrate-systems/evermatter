@@ -26,6 +26,30 @@ An archive SHALL appear under its name only when it is complete and synced to di
 - **WHEN** a file under the archive's name holds only part of the rows
 - **THEN** the rotation writes the whole archive before the live file drops them
 
+### Requirement: A Recall Over REST Leaves A Row
+
+The system SHALL append one row for each recall over REST that passed the check of its key, with the same fields as the row of an MCP call and `rest` as its `transport`. A recall that the retrieve hook made SHALL carry `hook_fetch`: which of the hook's fetches it was, a random id, and how the hook's earlier fetches ended. The row SHALL hold no text of the turn, and the reply SHALL NOT wait for it.
+
+#### Scenario: A chat starts
+
+- **WHEN** the hook recalls over REST at the start of a chat
+- **THEN** a row gives the command, the time in the service, what served the call, the release, and that it was the fetch at the start of a chat
+
+#### Scenario: The hook does not name its fetch
+
+- **WHEN** a hook of an older release recalls over REST
+- **THEN** its row says that the fetch is unknown
+
+#### Scenario: A header in another form
+
+- **WHEN** the header that names the fetch holds free text
+- **THEN** the row keeps none of it
+
+#### Scenario: A wrong key
+
+- **WHEN** a recall over REST comes without a valid key
+- **THEN** it leaves no row
+
 ### Requirement: A Row Names What Served The Call
 
 Each row SHALL carry `implementation`, which is `python`, `core`, or `fallback` when the core refused and Python served, and `release`, the running release. A row of a call within ten minutes of the process's start SHALL carry `startup`, a deep search `deep`, and a call of the service's own probe client `probe`.
