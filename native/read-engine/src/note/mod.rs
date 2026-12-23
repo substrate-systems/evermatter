@@ -25,6 +25,7 @@ mod relations;
 mod review;
 mod routing;
 mod rules;
+mod stated;
 mod tags;
 mod terminal;
 mod words;

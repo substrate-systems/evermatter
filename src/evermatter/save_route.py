@@ -47,19 +47,26 @@ logger = logging.getLogger(__name__)
 SETTING_PREFIX = "EVERMATTER_SAVE_CORE_"
 #: The config file's switches: ``on`` or ``off`` by public command.
 CONFIG_KEY = "save_core"
-#: The public commands that the core can save, and the parts of the state that it plans each one from.
+#: The public commands that the core can save, and the parts of the state that it plans each one from. `Kept` keeps those
+#: of a page. Those of a row, ``record`` and ``plans``, are read for each save, for what its caller may see.
 _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "add_observation": ("inputs", "note"),
     "create_note": ("inputs", "note", "new_page"),
     "edit_note": ("inputs", "note", "new_page"),
     "save_episode": ("inputs", "source"),
+    "add_record": ("record",),
+    "edit_record": ("record",),
+    "add_plan_item": ("record", "plans"),
+    "edit_plan_item": ("record", "plans"),
 }
-#: The public commands that a grouped command carries. A call that none of them can spell counts for the first.
+#: The public commands that a grouped command carries.
 _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "observe_memory": ("add_observation", "edit_note"),
     "remember": ("create_note",),
     "edit_memory": ("edit_note",),
     "episode_memory": ("save_episode",),
+    "record_memory": ("add_record", "edit_record"),
+    "plan_memory": ("add_plan_item", "edit_plan_item"),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
 #: the five seconds within which this process has to save again.
@@ -273,6 +280,23 @@ def _route(root: Path) -> Route:
         return _ROUTES[root]
 
 
+def _state(route: Route, public: str, asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+    """What the core plans this command's save from, with the places of the pages that it ``asked`` for."""
+    if "record" not in (owners := _PORTED[public]):
+        return route.state(owners, asked)
+    from . import save_state_records
+
+    return save_state_records.state(route.root, plans="plans" in owners)
+
+
+def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
+    """The public command that a call counts for which no tool can spell: the one whose operation it selects."""
+    tools, carried = public_surface.public_surface().tools, _CARRIED[command.name]
+    selected = (public for public in carried for route in tools[public].routes
+                if route.command == command.name and route.when.items() <= arguments.items())
+    return next(selected, carried[0])
+
+
 def run(
     manager: LeaseManager, command: Any, injected: tuple[Any, ...], arguments: dict[str, Any],
     *, key: str | None, public_key: str | None,
@@ -282,7 +306,7 @@ def run(
     if not any(map(is_on, carried)):
         return command.leaf(*injected, **arguments), None
     tool, wire = public_surface.spelled(command, arguments)
-    public = tool or carried[0]
+    public = tool or _meant(command, arguments)
     if public not in carried or not is_on(public):  # another operation of the grouped command
         return command.leaf(*injected, **arguments), None
     token = save_protocol.new_token()
@@ -304,9 +328,8 @@ def _save(
     *, key: str | None, public_key: str | None,
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
-    owners = _PORTED[public]
     try:
-        request = _request(manager, root, owners, token, key=key, public_key=public_key)
+        request = _request(manager, root, public, token, key=key, public_key=public_key)
     except _Passed:
         raise
     except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
@@ -345,7 +368,7 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": route.state(_PORTED[public], reply.unplaced)}
+            frame = {**frame, "state": _state(route, public, reply.unplaced)}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
@@ -365,7 +388,7 @@ def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
 
 
 def _request(
-    manager: LeaseManager, root: Path, owners: tuple[str, ...], token: str, *, key: str | None, public_key: str | None,
+    manager: LeaseManager, root: Path, public: str, token: str, *, key: str | None, public_key: str | None,
 ) -> tuple[Route, dict[str, Any]]:
     """The route of this save and what it tells the core, once the save's claim holds ``token``."""
     from . import save_state_rows, write_intake, writer_lease
@@ -384,7 +407,7 @@ def _request(
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:
-        state = route.state(owners)
+        state = _state(route, public)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
     request_id, _name, receipt = trace

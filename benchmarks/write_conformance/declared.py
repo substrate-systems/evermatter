@@ -62,9 +62,15 @@ SERVED: dict[Field, Declared] = {
     Field(*_RECEIPT, "bytes.terminal_projection_sha256"): Declared("a hash of the stored outcome, which is compared by field", True),
     Field(*_RECEIPT, "bytes.terminal_projection.result_sha256"): Declared("the same", True),
     Field(*_RECEIPT, "bytes.receipt_hmac_sha256"): Declared("signs those hashes", True),
+    Field("lease", "file", "reserved-identity-generations/*", "bytes"): Declared(
+        "a random token that each turn of the view writer draws anew: Python removes a resumed row's held page inside the "
+        "save, and leaves it to that writer after a save of the core; a reader asks only whether the token moved", True),
 }
 # What the core leaves in a step that Python made: of its earlier commits, and of the save that it handed back.
 BESIDE_THE_CORE: dict[Field, Declared] = {
+    Field("store", "projection_state", "*", "install_json.token"): Declared(
+        "a random id of the view writer's turn; two passes of the store thread can be the one that writes a view, in "
+        "Python as after a save of the core, and `sources` derives an id from the functions that ask for it", True),
     Field(*_OUTCOME, "core_token"): Declared(
         "names the core's commit in the save's claim, or the commit that Python makes for a save that the core handed "
         "back; a save that the core was never asked for has none", False),

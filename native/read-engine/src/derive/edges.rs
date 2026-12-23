@@ -18,7 +18,7 @@ pub const SEMANTIC_BLOCK: &str = "semantic_block";
 pub const SEMANTIC_UNIT: &str = "semantic_unit";
 pub const NAME_MENTION: &str = "name_mention";
 /// How the key of a stored relationship's edge starts.
-const STORED: &str = "stored:";
+pub const STORED: &str = "stored:";
 
 /// How much of an edge's meaning the page settles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

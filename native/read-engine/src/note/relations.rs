@@ -1,32 +1,30 @@
-//! The relations that a note has and gains, and what each one says for the note (`unit_edges`,
-//! `semantic_contract.qualify_relation`).
+//! The relations between units and pages that the store holds: those that a note has and gains, and what each one says
+//! for the note (`unit_edges`, `semantic_contract.stored_relationship_fact`). `stated` has the ones in a page's text.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
-use rusqlite::{params, Connection, OptionalExtension, Row};
+use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 
-use super::page::{self, reference, stored, with, Named, Side, SOURCES};
+use super::page::{stored, with, Named, Side};
+use super::review::{CONNECTIVITY, TYPED};
 use super::rules::Rules;
-use super::{back, is_shared, require};
-use crate::derive::edges::{FRONTMATTER, NAME_MENTION, SEMANTIC_RELATION, WIKILINK};
-use crate::derive::graph::{field_links, path_keys};
-use crate::derive::inputs::{self, Inputs};
-use crate::derive::land::split_fragment;
-use crate::derive::page::{Page, MEMORY};
-use crate::derive::pyjson::{dumps, Style, UNICODE_COMPACT_SORTED};
-use crate::derive::resolve::{title_key, Found, Names};
-use crate::derive::unicode::{casefold, strip};
-use crate::derive::value::V;
+use super::{back, require};
+use crate::derive::edges::{NAME_MENTION, SEMANTIC_RELATION, STORED, WIKILINK};
+use crate::derive::graph::path_keys;
+use crate::derive::inputs::Inputs;
+use crate::derive::pyjson::{dumps, Style};
+use crate::derive::resolve::title_key;
+use crate::derive::unicode::casefold;
 use crate::json::J;
 use crate::model::{End, PageRef, Placement, Relation, RelationChange, RelationId, Unit, UnitId};
-use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported, RegistrySkew};
+use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
 use crate::save::derived::DEPENDENTS;
 use crate::save::plan::Base;
 use crate::save::{Ids, Refusal};
 use crate::sha256::hex_digest;
 
 /// The status of a relation that the shipped vocabulary defines.
-const CORE: &str = "core";
+pub const CORE: &str = "core";
 /// `json.dumps(value, separators=(",", ":"))`.
 const COMPACT: Style = Style { ascii: true, compact: true, sort_keys: false };
 
@@ -68,35 +66,43 @@ pub fn stored_edges(store: &Connection, path: &str) -> Result<Vec<Edge>, Refusal
     Ok(edges.collect::<Result<_, _>>()?)
 }
 
-/// The pages that cite the page at `path` in their header. Refuses a page to which another page's own text relates in
-/// another way that the store does not hold as a relation.
-pub fn only_stored(store: &Connection, path: &str, edges: &[Edge]) -> Result<BTreeSet<String>, Refusal> {
-    let mut rows = store.prepare(
-        "SELECT source_path, source_anchor, raw_relation, origin FROM graph_edges \
-         WHERE dst_page_key = 'file:' || ?1 AND source_path != ?1 AND origin NOT IN (?2, ?3)",
-    )?;
-    let mut rows = rows.query([path, WIKILINK, NAME_MENTION])?;
-    let held: HashSet<_> = edges
-        .iter()
-        .map(|Edge { label, source: (path, anchor), .. }| (path.as_str(), Some(anchor.as_str()), label.as_str()))
-        .collect();
-    let mut citing = BTreeSet::new();
-    while let Some(row) = rows.next()? {
-        let found: (String, Option<String>, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
-        if row.get::<_, String>(3)? == FRONTMATTER && found.1.as_deref() == Some(SOURCES) {
-            citing.insert(found.0);
-            continue;
-        }
-        require(held.contains(&(found.0.as_str(), found.1.as_deref(), found.2.as_str())), PageUnported)?;
+/// The pages whose own text may state a relation with the page at `path`, by the rows of the store: an edge between
+/// the two, or a header field with a plain value that may name the page. A field of a header may state its relation
+/// from the other end, so the page can be either end of the edge.
+pub fn relating(store: &Connection, path: &str, title: &str, inputs: &Inputs) -> Result<BTreeSet<String>, Refusal> {
+    let mut found = BTreeSet::new();
+    let mut rows = store.prepare(&format!(
+        "SELECT source_path FROM graph_edges WHERE (dst_page_key = ?1 OR src_key = ?1) AND source_path != ?2 \
+         AND origin NOT IN ('{WIKILINK}', '{NAME_MENTION}') AND edge_key NOT LIKE '{STORED}%'"
+    ))?;
+    for key in ends(path, title, inputs) {
+        add(&mut found, rows.query([key.as_str(), path])?)?;
     }
-    Ok(citing)
+    Ok(found)
+}
+
+fn add(found: &mut BTreeSet<String>, mut rows: Rows) -> Result<(), Refusal> {
+    while let Some(row) = rows.next()? {
+        found.insert(row.get(0)?);
+        if found.len() > DEPENDENTS {
+            return Err(Refusal::Dependents);
+        }
+    }
+    Ok(())
+}
+
+/// The ends of an edge to the page: the page itself, and the paths that a name of it without brackets writes.
+fn ends(path: &str, title: &str, inputs: &Inputs) -> BTreeSet<String> {
+    let (layout, bare, key) = (&inputs.layout, path.strip_suffix(".md").unwrap_or(path), title_key(title));
+    let names = bare.match_indices('/').map(|(at, _)| &bare[at + 1..]).chain([bare, title, &key]);
+    names.map(|name| layout.file_key(&layout.page_path(name))).chain([layout.file_key(path)]).collect()
 }
 
 /// The pages at the other ends of a note's relations, each read once.
 pub struct Others<'a> {
     store: &'a Connection,
-    inputs: &'a Inputs,
-    rules: &'a Rules,
+    pub inputs: &'a Inputs,
+    pub rules: &'a Rules,
     read: BTreeMap<String, (Side, Base)>,
 }
 
@@ -108,7 +114,7 @@ impl<'a> Others<'a> {
     pub fn read(&mut self, path: &str) -> Result<&(Side, Base), Refusal> {
         if !self.read.contains_key(path) {
             let page = stored(self.store, path)?.ok_or_else(|| back(NameUnresolved))?;
-            let side = with(self.store, path, page.text, self.inputs, |page| Side::of(page, self.rules))?;
+            let side = with(self.store, path, page.text, self.inputs, |page| Side::any(page, self.rules))?;
             self.read.insert(path.to_owned(), (side, page.base));
         }
         Ok(&self.read[path])
@@ -149,7 +155,8 @@ pub fn added(
     for Link { label, path, unit } in links {
         let meaning = relations.meaning(label, SEMANTIC_RELATION).ok_or_else(|| back(ArgsUnported))?;
         let is_core = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-        require(is_core && unit.is_some() == (*path == note.path), ArgsUnported)?;
+        let is_addable = others.rules.relations.get(&meaning.canonical).is_some_and(|relation| relation.is_addable);
+        require(is_core && is_addable && unit.is_some() == (*path == note.path), ArgsUnported)?;
         // Python orders relations by the text of `repr`, which spells some characters in another way.
         let is_shown = |c: char| c.is_alphanumeric() || c == ' ' || c.is_ascii_graphic() && !matches!(c, '\'' | '\\');
         require(links.len() == 1 || path.chars().all(is_shown), ArgsUnported)?;
@@ -270,99 +277,180 @@ fn directions(edge: &Edge, path: &str) -> impl Iterator<Item = Direction> {
     enters.into_iter().chain((edge.source.0 == path).then_some(Direction::Outbound))
 }
 
-/// Everything that an answer says of the relations that connect the note, in its order.
-pub fn facts<'e>(
-    edges: impl Iterator<Item = &'e Edge>,
-    note: &Side,
-    others: &mut Others,
-) -> Result<Vec<(Direction, J)>, Refusal> {
-    let mut found = Vec::new();
-    for edge in edges {
-        for direction in directions(edge, &note.path) {
-            found.push((direction, &edge.id, fact(edge, note, others)?));
-        }
-    }
-    found.sort_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)));
-    Ok(found.into_iter().map(|(direction, _, fact)| (direction, fact)).collect())
+/// One relation of a note, and what it is worth to the note.
+#[derive(Clone)]
+pub struct Said {
+    pub direction: Direction,
+    pub identity: String,
+    /// What an answer says of the relation itself (`RelationFact`).
+    pub fact: J,
+    /// Why it does not connect the note (`qualify_relation`). Empty where it does.
+    pub reasons: Vec<String>,
+    /// Whether the note states it, and it connects the note at least as a link does (`qualify_connectivity`).
+    pub is_link: bool,
+    pub is_generic: bool,
 }
 
-/// What an answer says of a relation that connects the note (`RelationFact`). A relation that does not connect it
-/// gives the call back: the answer would say why.
-fn fact(edge: &Edge, note: &Side, others: &mut Others) -> Result<J, Refusal> {
+impl Said {
+    /// `RejectedRelationFact.as_dict`.
+    pub fn rejection(&self) -> Option<J> {
+        let reasons = J::Arr(self.reasons.iter().map(J::str).collect());
+        (!self.reasons.is_empty()).then(|| J::obj([("fact", self.fact.clone()), ("reasons", reasons)]))
+    }
+}
+
+/// Everything that an answer says of the relations of a note, by direction and identity.
+pub struct Relations(Vec<Said>);
+
+impl Relations {
+    /// Of the relations that the store holds, and of those that the text of a page has.
+    pub fn of<'e>(
+        edges: impl Iterator<Item = &'e Edge>,
+        stated: Vec<Said>,
+        note: &Side,
+        others: &mut Others,
+    ) -> Result<Relations, Refusal> {
+        let mut found = stated;
+        for edge in edges {
+            let said = said(edge, note, others)?;
+            for direction in directions(edge, &note.path) {
+                let is_link = said.is_link && direction == Direction::Outbound;
+                found.push(Said { direction, is_link, ..said.clone() });
+            }
+        }
+        found.sort_by(|one, other| (one.direction, &one.identity).cmp(&(other.direction, &other.identity)));
+        Ok(Relations(found))
+    }
+
+    /// The typed relations that connect the note. Without any, those that connect it as a link does.
+    pub fn connecting(&self) -> (&'static str, Vec<(Direction, J)>) {
+        let those = |counts: fn(&Said) -> bool| -> Vec<(Direction, J)> {
+            self.0.iter().filter(|said| counts(said)).map(|said| (said.direction, said.fact.clone())).collect()
+        };
+        let typed = those(|said| said.reasons.is_empty());
+        if typed.is_empty() { (CONNECTIVITY, those(|said| said.is_link)) } else { (TYPED, typed) }
+    }
+
+    pub fn rejected(&self) -> Vec<J> {
+        self.0.iter().filter_map(Said::rejection).collect()
+    }
+
+    /// Whether every relation that the note states says no more than that two pages are related
+    /// (`_authored_generic_finding`).
+    pub fn is_generic(&self) -> bool {
+        let mut stated = self.0.iter().filter(|said| said.is_link).peekable();
+        stated.peek().is_some() && stated.all(|said| said.is_generic)
+    }
+}
+
+/// What a relation of the note says, for a relation that enters the note as for one that leaves it.
+fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> {
     let rules = others.rules;
     let meaning = others.inputs.relations.meaning(&edge.label, SEMANTIC_RELATION).ok_or_else(|| back(PageUnported))?;
     let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(PageUnported))?;
     let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-    require(is_active && relation.connects, PageUnported)?;
+    require(is_active, PageUnported)?;
     let is_outbound = edge.source.0 == note.path;
     let other = if is_outbound { &edge.target.0 } else { &edge.source.0 };
     let other = if *other == note.path { note } else { &others.read(other)?.0 };
     let (source, target) = if is_outbound { (note, other) } else { (other, note) };
-    if let Some(ends) = &relation.endpoints {
-        let fits = |from: &Side, to: &Side| ends.subject.contains(&from.role) && ends.object.contains(&to.role);
-        require(fits(source, target) || relation.symmetric && fits(target, source), PageUnported)?;
-    }
-    let target_unit = edge.target.1.as_deref().map(|anchor| target.unit(anchor)).transpose()?;
-    let place = match target_unit {
-        Some(unit) => format!("{}#{}", target.path, unit.anchor),
-        None => target.path.clone(),
-    };
-    Ok(told(&Fact {
+    // Where the note replaced the page at the other end, Python looks whether that page names the note.
+    let is_replacement = rules.replacement.relations.contains(&meaning.canonical);
+    require(target.is_eligible || !is_replacement, PageUnported)?;
+    require(other.role != MANIFEST && relation.fits(&source.role, &target.role), PageUnported)?;
+    // A unit cannot relate to itself.
+    require(edge.source.0 != edge.target.0 || edge.target.1.as_ref() != Some(&edge.source.1), PageUnported)?;
+    let unit = edge.target.1.as_deref().map(|anchor| target.unit(anchor)).transpose()?;
+    let fragment = unit.map(|unit| unit.anchor.as_str());
+    let place = format!("{}{}", target.path, fragment.map(|name| format!("#{name}")).unwrap_or_default());
+    let fact = told(&Fact {
         identity: &edge.id,
-        source,
-        anchor: &edge.source.1,
-        unit: Some(source.unit(&edge.source.1)?),
+        by: source,
+        line: None,
+        anchor: Some(&edge.source.1),
+        kind: &source.unit(&edge.source.1)?.kind,
         label: &edge.label,
         canonical: &meaning.canonical,
         family: &relation.family,
         origin: SEMANTIC_RELATION,
+        source: (&source.path, Some(source.reference(Some(&edge.source.1)))),
+        target: (&target.path, Some(target.reference(fragment))),
         raw_target: &place,
-        target: &target.path,
-        target_type: &target.note_type,
-        target_id: &target.id,
-        target_unit,
-    }))
+        reached: Reached {
+            status: "resolved",
+            path: Some(place.clone()),
+            fragment,
+            alias: None,
+            note_type: Some(&target.note_type),
+            unit,
+            kind: FILE,
+        },
+    });
+    let is_ineligible = !(source.is_eligible && target.is_eligible);
+    let reasons = is_ineligible.then(|| INELIGIBLE.to_owned()).into_iter().chain(relation.unfit.iter().cloned());
+    Ok(Said {
+        direction: Direction::Outbound,
+        identity: edge.id.clone(),
+        fact,
+        reasons: reasons.collect(),
+        is_link: is_outbound && target.is_connectable.ok_or_else(|| back(PageUnported))?,
+        is_generic: relation.is_generic,
+    })
 }
 
 /// One relation, as an answer tells it.
-struct Fact<'a> {
-    identity: &'a str,
-    source: &'a Side,
-    /// The unit that states it, or the field of the header.
-    anchor: &'a str,
-    unit: Option<&'a Named>,
-    label: &'a str,
-    canonical: &'a str,
-    family: &'a str,
-    origin: &'a str,
-    raw_target: &'a str,
-    target: &'a str,
-    target_type: &'a str,
-    target_id: &'a str,
-    target_unit: Option<&'a Named>,
+pub struct Fact<'a> {
+    pub identity: &'a str,
+    /// The page that states it, with the place there.
+    pub by: &'a Side,
+    pub line: Option<usize>,
+    pub anchor: Option<&'a str>,
+    pub kind: &'a str,
+    pub label: &'a str,
+    pub canonical: &'a str,
+    pub family: &'a str,
+    pub origin: &'a str,
+    /// Its ends: a path, and the reference of what is there.
+    pub source: (&'a str, Option<String>),
+    pub target: (&'a str, Option<String>),
+    pub raw_target: &'a str,
+    pub reached: Reached<'a>,
+}
+
+/// What the text for the page at the other end leads to.
+pub struct Reached<'a> {
+    pub status: &'a str,
+    pub path: Option<String>,
+    pub fragment: Option<&'a str>,
+    pub alias: Option<&'a str>,
+    pub note_type: Option<&'a str>,
+    /// The unit that the fragment names.
+    pub unit: Option<&'a Named>,
+    /// What is there when no unit is.
+    pub kind: &'a str,
 }
 
 /// `RelationFact.as_dict` of an active relation of the shipped vocabulary.
-fn told(fact: &Fact) -> J {
+pub fn told(fact: &Fact) -> J {
     let text = |value: Option<&str>| value.map_or(J::Null, J::str);
-    let target_anchor = fact.target_unit.map(|unit| unit.anchor.as_str());
-    let hash = target_anchor.map(|anchor| format!("#{anchor}")).unwrap_or_default();
-    let kind = |unit: Option<&Named>| J::str(unit.map_or("file", |unit| &unit.kind));
+    let Reached { status, path, fragment, alias, note_type, unit, kind } = &fact.reached;
+    // A fragment in a page says whether a unit answers to it.
+    let found = fragment.and(*note_type).map(|_| if unit.is_some() { "found" } else { "missing" });
     J::obj([
         ("identity", J::str(fact.identity)),
-        ("logical_source_path", J::str(&fact.source.path)),
-        ("logical_target_path", J::str(fact.target)),
+        ("logical_source_path", J::str(fact.source.0)),
+        ("logical_target_path", J::str(fact.target.0)),
         ("raw_target", J::str(fact.raw_target)),
-        ("resolved_target_path", J::Str(format!("{}{hash}", fact.target))),
-        ("target_anchor", text(target_anchor)),
-        ("target_alias", J::Null),
-        ("authored_path", J::str(&fact.source.path)),
-        ("authored_line", J::Null),
-        ("authored_anchor", J::str(fact.anchor)),
-        ("authored_projects", J::Arr(fact.source.projects.iter().map(J::str).collect())),
-        ("authored_page_type", J::str(&fact.source.note_type)),
-        ("source_kind", kind(fact.unit)),
-        ("target_page_type", J::str(fact.target_type)),
+        ("resolved_target_path", text(path.as_deref())),
+        ("target_anchor", text(*fragment)),
+        ("target_alias", text(*alias)),
+        ("authored_path", J::str(&fact.by.path)),
+        ("authored_line", fact.line.map_or(J::Null, |line| J::Int(line as i64))),
+        ("authored_anchor", text(fact.anchor)),
+        ("authored_projects", J::Arr(fact.by.projects.iter().map(|project| J::str(project)).collect())),
+        ("authored_page_type", J::str(&fact.by.note_type)),
+        ("source_kind", J::str(fact.kind)),
+        ("target_page_type", text(*note_type)),
         ("raw_relation", J::str(fact.label)),
         ("canonical_relation", J::str(fact.canonical)),
         ("family", J::str(fact.family)),
@@ -370,196 +458,39 @@ fn told(fact: &Fact) -> J {
         ("origin", J::str(fact.origin)),
         ("authored", J::Bool(true)),
         ("reviewer_accepted", J::Bool(false)),
-        ("target_status", J::str("resolved")),
+        ("target_status", J::str(*status)),
         ("registry_instance", J::str("core")),
-        ("logical_source_ref", J::Str(fact.source.reference(fact.unit.map(|unit| unit.anchor.as_str())))),
-        ("logical_target_ref", J::Str(reference(MEMORY, fact.target_id, target_anchor))),
-        ("target_unit_status", text(fact.target_unit.map(|_| "found"))),
-        ("target_unit_fingerprint", text(fact.target_unit.map(|unit| unit.fingerprint.as_str()))),
-        ("target_kind", kind(fact.target_unit)),
+        ("logical_source_ref", text(fact.source.1.as_deref())),
+        ("logical_target_ref", text(fact.target.1.as_deref())),
+        ("target_unit_status", text(found)),
+        ("target_unit_fingerprint", text(unit.map(|unit| unit.fingerprint.as_str()))),
+        ("target_kind", J::str(unit.map_or(*kind, |unit| unit.kind.as_str()))),
     ])
 }
 
-/// Why a relation to a page that somebody else wrote connects no note (`semantic_contract.qualify_relation`).
-const INELIGIBLE: &str = "ineligible_target";
+/// Why a relation to or from a page that is not of the vault's current knowledge connects no note.
+pub const INELIGIBLE: &str = "ineligible_target";
+/// The kind of a relation's end that is a whole page.
+pub const FILE: &str = "file";
+/// The role of a page that describes a collection. A relation may take one as its target by a rule of its own.
+pub const MANIFEST: &str = "collection";
 
-/// A page that a note cites, as the note's header names it.
+/// A page that a new note cites, with the text of the link to it.
 pub struct Cited {
     pub path: String,
-    /// The text of the link.
     pub link: String,
-    pub note_type: String,
-    pub id: String,
-}
-
-/// The text of a citation that is one plain link.
-fn citation(item: &V) -> Option<&str> {
-    let link = item.as_str()?.strip_prefix("[[")?.strip_suffix("]]")?;
-    Some(link).filter(|link| !link.contains(['[', ']', '|', '#']) && strip(link) == *link)
-}
-
-/// The one page to which a citation leads.
-fn cited_page(link: &str, names: &Names, inputs: &Inputs) -> Result<Option<String>, Refusal> {
-    Ok(match names.find(link, &inputs.layout)? {
-        Found::Pages(_, mut paths) if paths.len() == 1 => Some(paths.remove(0)),
-        _ => None,
-    })
-}
-
-/// The pages that a stored note cites. A citation of another form than one plain link to one such page gives the call
-/// back.
-pub fn cites(store: &Connection, page: &Page, names: &Names, rules: &Rules) -> Result<Vec<Cited>, Refusal> {
-    let items = match page.field(SOURCES) {
-        None | Some(V::Null) => return Ok(Vec::new()),
-        Some(V::Seq(items)) => items,
-        Some(_) => return Err(back(PageUnported)),
-    };
-    let cited = items.iter().map(|item| {
-        let link = citation(item).ok_or_else(|| back(PageUnported))?;
-        let path = cited_page(link, names, page.inputs)?.ok_or_else(|| back(PageUnported))?;
-        let held = stored(store, &path)?.ok_or_else(|| back(PageUnported))?;
-        let (note_type, id) = with(store, &path, held.text, page.inputs, |page| page::cited(page, rules))?;
-        Ok(Cited { path, link: link.to_owned(), note_type, id })
-    });
-    cited.collect()
 }
 
 /// The stored pages with a link, or a name in the header, that can mean a new note with this title at `path`.
 pub fn naming(store: &Connection, path: &str, title: &str, inputs: &Inputs) -> Result<BTreeSet<String>, Refusal> {
-    let layout = &inputs.layout;
     let mut keys = path_keys(path, inputs);
     keys.insert(title_key(title));
     keys.extend(keys.iter().map(|key| casefold(key)).collect::<Vec<_>>());
-    // A name without brackets has no key. The edge of its field ends at the path that the name writes.
-    let bare = path.strip_suffix(".md").unwrap_or(path);
-    let ends = bare.match_indices('/').map(|(at, _)| &bare[at + 1..]).chain([bare, title]);
-    let ends: BTreeSet<String> = ends.map(|name| layout.file_key(&layout.page_path(name))).collect();
-    let mut found = BTreeSet::new();
-    for (sql, names) in [
-        ("SELECT source_path FROM graph_dependencies WHERE lookup_key = ?", &keys),
-        ("SELECT source_path FROM graph_edges WHERE dst_page_key = ? AND origin = 'frontmatter'", &ends),
-    ] {
-        let mut rows = store.prepare(sql)?;
-        for name in names.iter().filter(|name| !name.is_empty()) {
-            let mut rows = rows.query([name])?;
-            while let Some(row) = rows.next()? {
-                found.insert(row.get(0)?);
-                if found.len() > DEPENDENTS {
-                    return Err(Refusal::Dependents);
-                }
-            }
-        }
+    // A name without brackets has no key.
+    let mut found = relating(store, path, title, inputs)?;
+    let mut rows = store.prepare("SELECT source_path FROM graph_dependencies WHERE lookup_key = ?")?;
+    for key in keys.iter().filter(|key| !key.is_empty()) {
+        add(&mut found, rows.query([key])?)?;
     }
     Ok(found)
-}
-
-/// A page that cites the note, with the text of its link.
-pub struct Citing {
-    by: Side,
-    link: String,
-}
-
-/// The pages among `paths` that cite the note at `own`. One that relates to it in another way gives the call back.
-pub fn citing(
-    store: &Connection,
-    paths: &BTreeSet<String>,
-    own: &str,
-    names: &Names,
-    inputs: &Inputs,
-    rules: &Rules,
-) -> Result<Vec<Citing>, Refusal> {
-    let mut found = Vec::new();
-    for path in paths {
-        let Some(held) = stored(store, path)? else { continue };
-        with(store, path, held.text, inputs, |page| {
-            let mut others = page::related(page)?;
-            for item in page.field(SOURCES).map(items).unwrap_or_default() {
-                match citation(item) {
-                    None => others.extend(field_links(item).into_iter().map(|link| link.target)),
-                    Some(link) if cited_page(link, names, inputs)?.as_deref() == Some(own) => {
-                        let by = Side::of(page, rules)?;
-                        require(!is_shared(store, &by.id, path)?, PageUnported)?;
-                        found.push(Citing { by, link: link.to_owned() });
-                    }
-                    Some(_) => {}
-                }
-            }
-            for target in others.iter().map(|target| strip(split_fragment(target).0)).filter(|name| !name.is_empty()) {
-                require(format!("{}.md", names.resolve(target, &inputs.layout)?.key) != own, PageUnported)?;
-            }
-            Ok(())
-        })?;
-    }
-    Ok(found)
-}
-
-/// The values of a header field that may be a list.
-fn items(value: &V) -> &[V] {
-    match value {
-        V::Seq(items) => items,
-        value => std::slice::from_ref(value),
-    }
-}
-
-/// What an answer says of the pages that cite the note and of those that it cites, in its order: no citation connects a
-/// note to the vault's knowledge.
-pub fn rejected(
-    citing: &[Citing],
-    cited: &[Cited],
-    note: &Side,
-    inputs: &Inputs,
-    rules: &Rules,
-) -> Result<Vec<J>, Refusal> {
-    if citing.is_empty() && cited.is_empty() {
-        return Ok(Vec::new());
-    }
-    let mut fields = inputs.relations.fields.iter().filter(|(field, ..)| field == SOURCES);
-    let (Some((_, label, inputs::Direction::Forward)), None) = (fields.next(), fields.next()) else {
-        return Err(back(RegistrySkew));
-    };
-    let meaning = inputs.relations.meaning(label, FRONTMATTER).ok_or_else(|| back(RegistrySkew))?;
-    let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(RegistrySkew))?;
-    let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-    require(is_active && !relation.unfit.is_empty(), RegistrySkew)?;
-    let inbound = citing.iter().map(|Citing { by, link }| {
-        (Direction::Inbound, by, link, (&note.path, &note.note_type, &note.id), None)
-    });
-    let outbound = cited.iter().map(|Cited { path, link, note_type, id }| {
-        (Direction::Outbound, note, link, (path, note_type, id), Some(INELIGIBLE))
-    });
-    let mut found = BTreeMap::new();
-    for (direction, by, link, (target, target_type, target_id), unfit) in inbound.chain(outbound) {
-        let bound = J::obj([
-            ("authored_identity_kind", J::str("exomem_id")),
-            ("authored_identity", J::str(&by.id)),
-            ("origin", J::str(FRONTMATTER)),
-            ("relation", J::str(label)),
-            ("raw_target", J::str(link)),
-            ("authored_anchor", J::str(SOURCES)),
-            ("authored_element_identity", J::str(SOURCES)),
-            ("source_kind", J::str("file")),
-            ("reverse", J::Bool(false)),
-            ("occurrence", J::Int(1)),
-        ]);
-        let identity = hex_digest(dumps(&bound, UNICODE_COMPACT_SORTED).as_bytes());
-        let fact = told(&Fact {
-            identity: &identity,
-            source: by,
-            anchor: SOURCES,
-            unit: None,
-            label,
-            canonical: &meaning.canonical,
-            family: &relation.family,
-            origin: FRONTMATTER,
-            raw_target: link,
-            target,
-            target_type,
-            target_id,
-            target_unit: None,
-        });
-        let reasons = unfit.into_iter().chain(relation.unfit.iter().map(String::as_str)).map(J::str);
-        let told = J::obj([("fact", fact), ("reasons", J::Arr(reasons.collect()))]);
-        require(found.insert((direction, identity), told).is_none(), PageUnported)?;
-    }
-    Ok(found.into_values().collect())
 }

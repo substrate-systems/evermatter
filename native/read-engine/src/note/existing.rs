@@ -7,10 +7,11 @@ use rusqlite::Connection;
 
 use super::names::waiting;
 use super::page::{check, fingerprint, note_type, stored};
-use super::relations::{cites, citing, facts, only_stored, rejected, stored_edges, unit_at, Added, Edge, Others};
+use super::relations::{relating, stored_edges, unit_at, Added, Edge, Others, Relations};
 use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
 use super::routing::Basis;
 use super::rules::Rules;
+use super::stated::{rows, stated, Row};
 use super::terminal::{self, name, Note, Route};
 use super::{back, clock, intents, is_reserved, is_shared, links, require, units, Vault};
 use crate::derive::inputs::Inputs;
@@ -35,8 +36,6 @@ pub struct Held {
     pub base: Base,
     pub text: parse::Reading,
     edges: Vec<Edge>,
-    /// The pages that cite the note.
-    citing: BTreeSet<String>,
 }
 
 /// The new text of the note.
@@ -50,8 +49,7 @@ impl Held {
         let held = stored(store, &path)?.ok_or_else(|| back(NameUnresolved))?;
         let text = reading(store, inputs, &path, held.text)?;
         let edges = stored_edges(store, &path)?;
-        let citing = only_stored(store, &path, &edges)?;
-        Ok(Held { path, base: held.base, text, edges, citing })
+        Ok(Held { path, base: held.base, text, edges })
     }
 
     /// The note with a new text, which keeps its title: a new one gives the file another name.
@@ -225,15 +223,22 @@ impl Sides<'_> {
         require(edit.review.is_some() || !is_profile, PageUnported)?;
         let gained = edit.relations.as_ref().map_or(&[][..], |change| &change.edges);
         let affected = self.affected(gained)?;
-        let facts = facts(held.edges.iter().chain(gained), note, &mut others)?;
+        // Python also judges a relation that the new text states and the old one did not.
+        let written = |page: &Page| Ok::<Vec<Row>, Refusal>(rows(page, rules)?.0.iter().map(Row::unplaced).collect());
+        require(written(self.before)? == written(self.after)?, PageUnported)?;
+        let relating = relating(store, &held.path, &self.after.title, inputs)?;
+        let stated = stated(store, (self.after, note), &relating, names, &mut others)?;
+        let relations = Relations::of(held.edges.iter().chain(gained), stated, note, &mut others)?;
+        let connecting = relations.connecting();
         let (route, basis) = rules.routing.advice(store, self.after, note, units, rules)?;
 
         let fingerprints = [self.before, self.after].map(|side| review::fingerprint(&note.id, &side.reading.stored));
         let was = Version { path: &held.path, sha256: &held.base.sha256, fingerprint: &fingerprints[0] };
         let is = Version { path: &held.path, sha256: &self.after.source_hash, fingerprint: &fingerprints[1] };
         let reviews = Reviews::load(store, rules, &note.id, &was)?;
-        let connected = if facts.is_empty() { links::connecting(store, self.after, rules, names)? } else { 0 };
-        let standing = Standing::of(store, &reviews, facts, connected, is.fingerprint, edit.reason)?;
+        let connected =
+            if connecting.1.is_empty() { links::connecting(store, self.after, rules, names)? } else { 0 };
+        let standing = Standing::of(store, &reviews, connecting, connected, is.fingerprint, edit.reason)?;
 
         let [now, _] = clock(given)?;
         let (at, id) = match edit.review {
@@ -294,20 +299,19 @@ impl Sides<'_> {
         let kept_by = HistoryId(id.clone());
         writes.push(Write::Replace { page: named(&held.path)?, base: held.base.clone(), body, kept_by });
 
-        let citing = citing(store, &held.citing, &held.path, names, inputs, rules)?;
         let saved = terminal::Saved {
             operation: edit.operation,
             note: self.note,
             after: &self.after.source_hash,
             written: writes.iter().map(|write| write.page().as_str().to_owned()).collect(),
             standing: &standing,
-            rejected: rejected(&citing, &cites(store, self.after, names, rules)?, note, inputs, rules)?,
+            relations: &relations,
             is_first: reviews.slot.is_none(),
             token: &token,
         };
         let answer = |route: &Route| -> Result<J, Refusal> {
             let leaf = leaf(saved.semantic(route)?)?;
-            Ok(committed(given, &note.path, edit.warnings.len(), leaf, &[route.mark()]))
+            Ok(committed(given, ("path", J::str(&note.path)), edit.warnings.len(), leaf, &[route.mark()]))
         };
         let known = answer(&Route::Known(route.as_ref()))?;
         // The turn does not wait for a new comparison. It only looks whether the rows still stand.
@@ -315,7 +319,7 @@ impl Sides<'_> {
         let stage = |basis: Basis| -> Stage { Box::new(move |store, _| Ok(J::Bool(basis.stands(store)?))) };
         let records = (!basis.is_empty()).then(|| stage(basis));
         let mut reads = Vec::new();
-        let relations = edit.relations.map(|change| {
+        let change = edit.relations.map(|change| {
             reads.extend(change.reads);
             change.change
         });
@@ -330,14 +334,14 @@ impl Sides<'_> {
             operation: edit.command.to_owned(),
             writes,
             reads,
-            relations,
+            relations: change,
             landings: landing.into_iter().collect(),
             entities: rules.entities.clone(),
             meta: Vec::new(),
             records,
             derived: Some(self.vault.inputs.clone()),
             collection_free: true,
-            intents: intents(&[], links::named_before(Some(self.before), self.after, names)?),
+            intents: intents(&[], links::named_before(Some(self.before), self.after, rules, names)?),
             finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { known }),
         })
     }

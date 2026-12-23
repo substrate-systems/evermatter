@@ -9,11 +9,12 @@ use super::created::Ground;
 use super::links::{connecting, named_before, shown_as, targets, written};
 use super::names::{referred, settled, Resolver};
 use super::naming::Named;
-use super::page::{self, check, stored, Side};
-use super::relations::{citing, naming, Cited, Citing};
+use super::page::{self, check, relates_in_prose, stored, Side};
+use super::relations::{naming, Cited, Others, Relations};
 use super::review::{base64url, fingerprint};
 use super::routing::Basis;
 use super::rules::{New, Projects};
+use super::stated::stated;
 use super::{back, clock, is_shared, require, tags, units, Vault};
 use crate::derive::page::Page;
 use crate::derive::parse::{self, Reading};
@@ -55,8 +56,8 @@ pub struct Draft<'a> {
     pub named_before: Option<Vec<String>>,
     /// The pages that the note cites, with what each one gains.
     pub sources: Vec<(Cited, Base, Gain)>,
-    /// The pages that cite the note before it is there.
-    pub citing: Vec<Citing>,
+    /// What the answer says of the note's citations, and of the pages that name it before it is there.
+    pub rejected: Vec<J>,
     /// The collection that the note may belong to, and what that answer rests on.
     pub route: Option<J>,
     pub basis: Basis,
@@ -113,10 +114,16 @@ pub fn draft<'a>(
     let reading = parse::read(stored, inputs.grammar(place))?;
     let page = Page::new(&path, place, &reading, inputs)?;
     check(&page, rules)?;
-    require(place.routed && page.title == call.title, PageUnported)?;
+    require(place.routed && page.title == call.title && !relates_in_prose(&page), PageUnported)?;
     let side = Side::of(&page, rules)?;
     let units = units(&page)?;
     require(side.id == id && !units.is_empty(), PageUnported)?;
+
+    let mut others = Others::new(store, inputs, rules);
+    let relating = naming(store, &path, &call.title, inputs)?;
+    let stated = stated(store, (&page, &side), &relating, names.names(), &mut others)?;
+    let relations = Relations::of([].iter(), stated, &side, &mut others)?;
+    require(relations.connecting().1.is_empty(), PageUnported)?;
 
     let (route, basis) = rules.routing.advice(store, &page, &side, &units, rules)?;
     let linked = connecting(store, &page, rules, names.names())?;
@@ -141,8 +148,8 @@ pub fn draft<'a>(
         unresolved: text.warnings,
         targets: targets(&text.text),
         linked,
-        named_before: named_before(None, &page, names.names())?,
-        citing: citing(store, &naming(store, &path, &call.title, inputs)?, &path, names.names(), inputs, rules)?,
+        named_before: named_before(None, &page, rules, names.names())?,
+        rejected: relations.rejected(),
         sources,
         route,
         basis,
@@ -210,7 +217,7 @@ fn source_page(
     let held = stored(store, &path)?.ok_or_else(|| back(NameUnresolved))?;
     let stem = path.strip_suffix(".md").ok_or_else(|| back(PageUnported))?;
     require(new.citable.iter().any(|folder| path.starts_with(folder.as_str())), PageUnported)?;
-    let (note_type, id) = page::with(store, &path, held.text.clone(), inputs, |page| page::cited(page, &vault.rules))?;
+    let id = page::with(store, &path, held.text.clone(), inputs, |page| page::cited(page, &vault.rules))?;
     require(!is_shared(store, &id, &path)? && !new.corrected.contains(&id), PageUnported)?;
     require(stored(store, &format!("{}/{id}.json", new.custody))?.is_none(), PageUnported)?;
     for ending in COMPANIONS {
@@ -221,7 +228,7 @@ fn source_page(
     require(!link.contains(['"', '\\']) && one(&link)? == path, PageUnported)?;
     let citing = inputs.layout.linked(own, editor.is_inside);
     let gain = note::cited(&held.text, citing).ok_or_else(|| back(PageUnported))?;
-    Ok((Cited { path, link, note_type, id }, held.base, gain))
+    Ok((Cited { path, link }, held.base, gain))
 }
 
 pub fn named_page(path: &str) -> Result<PageRef, Refusal> {

@@ -166,13 +166,14 @@ def fields(columns: tuple[str, ...], row: Row) -> dict[str, Any]:
 
 
 def taken_apart(values: dict[str, Any], *, is_file: bool) -> dict[str, Any]:
-    """The values with each pickled one taken apart, and the bytes of a JSON file, so that one field can be declared."""
+    """The values with each pickled one taken apart, the bytes of a JSON file, and what a view's turn notes of itself,
+    so that one field can be declared."""
     found: dict[str, Any] = {}
     for name, value in values.items():
         held = value
         if isinstance(value, bytes) and value.startswith(b"\x80"):
             held = pickle.loads(value)
-        elif is_file and isinstance(value, bytes) and value.startswith(b"{"):
+        elif value and name == "install_json" or is_file and isinstance(value, bytes) and value.startswith(b"{"):
             held = json.loads(value)
         found.update(_leaves(held, name))
     return found

@@ -15,6 +15,8 @@ pub struct Style {
 pub const DEFAULT: Style = Style { ascii: true, compact: false, sort_keys: false };
 /// `json.dumps(value, sort_keys=True)`.
 pub const SORTED: Style = Style { ascii: true, compact: false, sort_keys: true };
+/// `json.dumps(value, separators=(",", ":"))`.
+pub const COMPACT: Style = Style { ascii: true, compact: true, sort_keys: false };
 /// `json.dumps(value, sort_keys=True, separators=(",", ":"))`.
 pub const COMPACT_SORTED: Style = Style { ascii: true, compact: true, sort_keys: true };
 /// `json.dumps(value, ensure_ascii=False)`.

@@ -98,6 +98,14 @@ def _relations(relations: relation_registry.RelationRegistry) -> dict[str, dict[
     """What each relation says beyond its meaning, which the inputs of the derivation hold."""
     roles = {note_type.role for note_type in note_types.shipped(lambda _type: True)} - {relation_endpoints.ENTITY_ROLE}
 
+    def unfit(key: str, relation: relation_registry.RelationDefinition, *, in_header: bool = False) -> list[str]:
+        """Why such a relation connects no note, in the words of `semantic_contract.qualify_relation`."""
+        return [reason for reason, holds in (
+            ("excluded_family", relations.has(key, "associative")),
+            ("generic_relation", relation.generic),
+            ("frontmatter_not_supersession", in_header and not relations.has(key, "replaces")),
+        ) if holds]
+
     def fitting(key: str) -> dict[str, list[str]] | None:
         """The roles that each end may have; an entity's own type also counts, so no list names that role."""
         endpoints = relations.endpoints_of(key)
@@ -110,13 +118,12 @@ def _relations(relations: relation_registry.RelationRegistry) -> dict[str, dict[
     return {
         key: {
             "family": relation.family,
-            "connects": not relation.generic and not relations.has(key, "associative"),
-            # `semantic_contract.qualify_relation` of a field in a page's header.
-            "unfit": [reason for reason, holds in (
-                ("excluded_family", relations.has(key, "associative")),
-                ("generic_relation", relation.generic),
-                ("frontmatter_not_supersession", not relations.has(key, "replaces")),
-            ) if holds],
+            "unfit": unfit(key, relation),
+            "unfit_in_header": unfit(key, relation, in_header=True),
+            "is_generic": relation.generic,
+            # `relation_barrier` refuses the others, or asks for a preview first.
+            "is_addable": not relation.generic
+            and not any(relations.has(key, behaviour) for behaviour in ("plain_link", "fallback")),
             "symmetric": relation.direction == "symmetric",
             "endpoints": fitting(key),
         }
@@ -126,11 +133,18 @@ def _relations(relations: relation_registry.RelationRegistry) -> dict[str, dict[
     }
 
 
-def untyped() -> dict[str, object]:
-    """What an answer says of a note that only links connect, in the words of the surface that serves the call."""
-    page = SimpleNamespace(eligible_compiled=True, path="")
-    linked = semantic_contract.RelationDisposition("qualifying_relation", True, True, qualifying_signal="connectivity")
-    return semantic_contract._typed_edge_finding(page, linked).as_dict()
+def _own_relations(relations: relation_registry.RelationRegistry) -> list[str]:
+    """The spellings that this vault reads in another way than the shipped registry, which the inputs hold."""
+    shipped = relation_registry.core_registry()
+    spellings = {*relations.aliases, *relations.extensions}
+    return sorted(label for label in spellings if relations.resolve(label) != shipped.resolve(label))
+
+
+def missing() -> dict[str, dict[str, object]]:
+    """What an answer says of a note that no typed relation connects, in the words of the surface that serves the call."""
+    page = SimpleNamespace(path="")
+    return {"untyped": semantic_contract._typed_edge_absent(page).as_dict(),
+            "generic": semantic_contract._authored_all_generic(page).as_dict()}
 
 
 def editor(vault_root: Path) -> dict[str, object]:
@@ -499,6 +513,7 @@ def rules(vault_root: Path) -> dict[str, object]:
         "categories": _categories(language),
         "own_categories": sorted({*language.categories, *language.category_aliases}),
         "relations": _relations(relations),
+        "own_relations": _own_relations(relations),
         "registry": f"{relations.core_version}:{relations.extension_hash}",
         "statuses": {key: str(entry.attributes["class"]) for key, entry in statuses.items()},
         "types": {
@@ -511,7 +526,7 @@ def rules(vault_root: Path) -> dict[str, object]:
                   "is_profile": key in basis.keys(note_types.profile)}
             for key in basis.keys(lambda _type: True)
         },
-        "untyped": untyped(),
+        **missing(),
         "reviews": managed_join("/".join(relation_review.REVIEW_FOLDER)),
         "history": compiled_history.history_root(),
         "log": managed_join("log.md"),

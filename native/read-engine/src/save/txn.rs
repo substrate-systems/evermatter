@@ -32,10 +32,11 @@ use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE};
 /// How long a save waits for its turn, and how long it may then keep every other writer out.
 const WAIT: Duration = Duration::from_millis(250);
 const HOLD: Duration = Duration::from_millis(250);
-/// The tokens whose outcome and whose result stay however old the clock makes them, counted by the rows of `store_meta`
-/// since: a save adds two, and puts a third one back (`lineage::keep_naming`), which takes a new row. A clock that jumped
-/// ahead makes every token old, and one that then comes back would find a save without its outcome, which reads as a save
-/// that never landed.
+/// The tokens whose outcome and whose result stay however old the clock makes them, counted by the row numbers that
+/// `store_meta` has given out since: a save takes two, a save of a page puts a third row back (`lineage::keep_naming`),
+/// and each transaction of the records takes one more, Python's too, whose head hash is a new row
+/// (`schema._TRIGGERS_V1`). A clock that jumped ahead makes every token old, and one that then comes back would find a
+/// save without its outcome, which reads as a save that never landed.
 const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 6_000), (rows::RESULT, 600)];
 /// `schema.SCHEMA_VERSION`: the store whose rows this engine writes. A test compares the two.
 pub const STORE_SCHEMA: &str = "25";
@@ -105,7 +106,7 @@ pub fn commit(order: &Order, mut plan: Plan, timings: &mut Timings) -> Result<Sa
     if !matches!(saved, Ok(_) | Err(Refusal::CommitUnknown)) {
         journal.discard();
     }
-    journal::prune(&grant.journal, super::now_ms());
+    journal::prune(&grant.journal, &store, super::now_ms());
     saved
 }
 
@@ -356,7 +357,7 @@ fn count(tx: &Transaction, moves: bool, collection_free: bool) -> Result<(), Ref
 fn forget(tx: &Connection, now: i64) -> Result<(), Refusal> {
     let expired = Token::expired_below(now.unsigned_abs() / 1_000_000);
     for (prefix, kept) in KEPT_ROWS {
-        // A row that is set again keeps its rowid, so a higher one is a later token.
+        // The row of a token that is set again keeps its number, so a higher one is a later token.
         let old = "DELETE FROM store_meta WHERE key >= ?1 AND key < ?2 \
                    AND rowid <= (SELECT MAX(rowid) FROM store_meta) - ?3";
         tx.execute(old, params![prefix, format!("{prefix}{expired}"), kept])?;
@@ -399,9 +400,10 @@ mod tests {
         assert_eq!(stamp.audited, "2026-03-10T09:00:00Z");
     }
 
-    /// A clock that jumps ahead for one save and then comes back would let a retry save again what stands.
+    /// A clock that jumps ahead for one save and then comes back would let a retry save again what stands, and would take
+    /// the only copy of the pages that the last saves replaced.
     #[test]
-    fn a_clock_that_jumps_ahead_leaves_the_outcomes_of_the_last_saves() {
+    fn a_clock_that_jumps_ahead_leaves_the_outcomes_and_the_journals_of_the_last_saves() {
         let store = Connection::open_in_memory().unwrap();
         store.execute_batch("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT").unwrap();
         let made = |at: u64| format!("{at:012x}7abc8def012345678901");
@@ -423,5 +425,15 @@ mod tests {
         assert!(is_kept(rows::OUTCOME, long_ago + 1_500), "one of the last 2000 saves");
         assert!(!is_kept(rows::RESULT, long_ago + 1_500), "its answer, which no claim waits for");
         assert!(!is_kept(rows::OUTCOME, long_ago), "an old save");
+
+        let folder = std::env::temp_dir().join(format!("evermatter-journals-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let journals = [long_ago, long_ago + 1_500, now].map(|at| folder.join(format!("{}.jsonl", made(at))));
+        journals.iter().for_each(|journal| std::fs::write(journal, b"").unwrap());
+        journal::prune(&folder, &store, ahead);
+        let left = journals.map(|journal| journal.exists());
+        std::fs::remove_dir_all(&folder).unwrap();
+        assert_eq!(left, [false, true, true]);
     }
 }

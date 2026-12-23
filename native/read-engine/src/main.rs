@@ -25,6 +25,7 @@ mod page;
 mod protocol;
 mod prove;
 mod read;
+mod record;
 mod records;
 mod rows;
 mod save;

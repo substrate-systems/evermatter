@@ -10,7 +10,6 @@ use super::links::repr;
 use super::logged::Record;
 use super::naming::named;
 use super::page::stored;
-use super::relations::rejected;
 use super::terminal::{texts, Note, Route};
 use super::{back, intents, require, units_in, Vault};
 use crate::edge::text::prepared::Prepared;
@@ -77,7 +76,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         unresolved: &draft.unresolved,
         targets: draft.targets,
         cited: &cited,
-        rejected: rejected(&draft.citing, &cited, side, inputs, rules)?,
+        rejected: draft.rejected,
         ground,
         has_reason: call.reason.is_some(),
         fingerprint: &draft.fingerprint,

@@ -104,7 +104,7 @@ class Recorder:
                     self.held["unplanned"] = str(reason)
                 self.held["options"] = sorted(options)
                 # Only inside the call is the surface bound whose words the state repeats.
-                self.held["state"]["note"]["untyped"] = save_state_notes.untyped()
+                self.held["state"]["note"].update(save_state_notes.missing())
             return commit(writer, change, **options)
 
         def answering(*args: Any, **named: Any) -> Any:

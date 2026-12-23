@@ -7,7 +7,8 @@ use rusqlite::Connection;
 use super::edited::relinked;
 use super::page::{is_connectable, stored, with};
 use super::rules::{Editor, Rules};
-use super::{back, require};
+use super::{back, require, stated};
+use crate::derive::graph::on_lines;
 use crate::derive::inputs::Layout;
 use crate::derive::page::Page;
 use crate::derive::resolve::{Found, Names};
@@ -106,22 +107,29 @@ pub fn targets(text: &str) -> usize {
 /// The most targets of one page that Python looks at. Past it the answer depends on which ones it takes.
 const MAX_TARGETS: usize = 32;
 
-/// What the prose of a page names, each name once and as first written (`SemanticPageState.body_wikilinks`). Python
-/// leaves out the links of relation lines, and `page::check` refuses a page that has any.
-fn named<'a>(page: &'a Page) -> Result<Vec<&'a str>, Refusal> {
+/// What the prose of a page names, each name once and as first written (`SemanticPageState.body_wikilinks`). The links
+/// of a line that states a relation say more than a name.
+fn named<'a>(page: &'a Page, rules: &Rules) -> Result<Vec<&'a str>, Refusal> {
     let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
-    let targets = semantics.links.iter().map(|link| strip(link.target.split('#').next().unwrap_or_default()));
+    let related: HashSet<usize> = stated::rows(page, rules)?.0.iter().filter_map(|row| row.line).collect();
+    let links = on_lines(&semantics.letters, &semantics.links).filter(|(line, _)| !related.contains(line));
+    let targets = links.map(|(_, link)| strip(link.target.split('#').next().unwrap_or_default()));
     let mut seen = HashSet::new();
     Ok(targets.filter(|target| !target.is_empty() && seen.insert(casefold(target))).collect())
 }
 
 /// What the page named before the save, when it now also names something that no page answers to. Python then asks
 /// whether that name deserves a page, unless the page named it before.
-pub fn named_before(before: Option<&Page>, after: &Page, names: &Names) -> Result<Option<Vec<String>>, Refusal> {
-    let mut known = before.map(named).transpose()?.unwrap_or_default();
+pub fn named_before(
+    before: Option<&Page>,
+    after: &Page,
+    rules: &Rules,
+    names: &Names,
+) -> Result<Option<Vec<String>>, Refusal> {
+    let mut known = before.map(|page| named(page, rules)).transpose()?.unwrap_or_default();
     known.truncate(MAX_TARGETS);
     let keys: HashSet<String> = known.iter().map(|target| casefold(target)).collect();
-    for target in named(after)?.into_iter().take(MAX_TARGETS) {
+    for target in named(after, rules)?.into_iter().take(MAX_TARGETS) {
         if !keys.contains(&casefold(target)) && !names.resolve(target, &after.inputs.layout)?.is_page {
             return Ok(Some(known.into_iter().map(str::to_owned).collect()));
         }
@@ -132,7 +140,7 @@ pub fn named_before(before: Option<&Page>, after: &Page, names: &Names) -> Resul
 /// How many pages the links in the prose of `page` connect it to, without saying how
 /// (`semantic_contract._qualifying_body_wikilink_targets`). Two spellings of one page count twice.
 pub fn connecting(store: &Connection, page: &Page, rules: &Rules, names: &Names) -> Result<usize, Refusal> {
-    let targets = named(page)?;
+    let targets = named(page, rules)?;
     require(targets.len() <= MAX_TARGETS, PageUnported)?;
     let mut connecting = 0;
     for target in targets {

@@ -115,7 +115,7 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         ("ledger", J::str("unbound")),
         ("about_skipped", J::Int(0)),
     ]);
-    let answer = committed(given, &path, 0, leaf, &[]);
+    let answer = committed(given, ("path", J::str(&path)), 0, leaf, &[]);
     let texts = |items: Vec<&String>| J::Arr(items.into_iter().map(J::str).collect());
     let pages = revisions.iter().map(|held| &held.path).chain(is_new.then_some(&path));
     let bound = J::obj([

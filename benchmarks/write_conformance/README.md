@@ -66,10 +66,10 @@ it. Every step says what Python must answer, so a case that tests nothing fails 
 
 Two shapes of a save need more than a public call:
 
-- Another writer's commit comes between the core's plan and its commit (`between.py`, `Step.meanwhile`). The child holds
-  the write boundary until the core waits for it, stops the core's process, commits, and lets the core go on. In Python's
-  twin the same commit is made before the save. The core must then store what Python stores after that commit, or hand
-  the save back.
+- Another writer's commit, of a page or of a row, comes between the core's plan and its commit (`between.py`,
+  `Step.meanwhile`). The child holds the write boundary until the core waits for it, stops the core's process, commits,
+  and lets the core go on. In Python's twin the same commit is made before the save. The core must then store what
+  Python stores after that commit, or hand the save back.
 - A nested vault has pages outside the knowledge folder (`cases.OUTSIDE`), which the store does not hold. A link reaches
   such a page by its name.
 
@@ -147,4 +147,4 @@ run from then on. Where the copy has to stand is as above.
   step's comparison is the drill's result.
 - **The daily audit of real saves** (`evermatter.save_audit`) shares its comparison with this oracle
   (`evermatter.stored_rows`). A `served` run ends with it, over the saves that the engine just made. A command that the
-  engine takes on is audited without a change.
+  engine takes on is audited without a change, also one that saves a collection's row and no page.

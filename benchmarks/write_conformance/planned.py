@@ -193,7 +193,8 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
     return {
         "operation": change.reason.removeprefix("governed write: "), "entities": entity_recurrence.entities_prefix(),
         "collection_free": True, "writes": writes, "meta": list(change.meta_entries),
-        "reads": [(rel, *held[:2]) for rel, held in stored.items() if rel not in written],
+        # A commit asks of each of these pages whether it still stands, in no order that means anything.
+        "reads": sorted((rel, *held[:2]) for rel, held in stored.items() if rel not in written),
         "relations": _relations(conn, change.relationship_change),
         "landings": [(_unit(landing.identity), [ref for ref in (landing.old_ref, landing.legacy_ref) if ref is not None])
                      for landing in change.anchor_landings],

@@ -33,8 +33,9 @@ from evermatter.stored_rows import STORE
 
 from . import between, planned
 from .candidate import At, Python
-from .cases import Edit, Step
+from .cases import Edit, Row, Step
 from .score import READS
+from .sources import ANOTHER
 
 if TYPE_CHECKING:
     from evermatter.writer_lease import LeaseManager
@@ -47,8 +48,8 @@ _BUDGET_MS = 60_000
 _ASKS, _BUSY = 20, {"deadline", "boundary_busy"}
 #: Ids that Python draws for the call and for its advice, and not for the save itself.
 _OUTSIDE = ("command_surface.", "write_advice.")
-#: Where the draws of another writer (`between.before`) and of no save start.
-_ANOTHER = "projector.store_thread_runner"
+#: Where the draws of another writer and of no save start.
+_OTHERS = (ANOTHER, "projector.store_thread_runner")
 #: Ids beyond those that Python stored. A plan may take one that its commit then needs not, and a call that Python refused
 #: has none at all. A row that holds one of these differs from Python's.
 _SPARE = [f"{number:032x}" for number in range(1, 9)]
@@ -59,8 +60,9 @@ def stored_ids(step: Mapping[str, Any]) -> list[str]:
     rows = b"\n".join(value if isinstance(value, bytes) else str(value).encode()
                       for address, row in step["changed"].items() if address.sink == STORE and row for value in row)
     dashed = lambda value: "-".join((value[:8], value[8:12], value[12:16], value[16:20], value[20:]))  # noqa: E731
-    return [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE) and _ANOTHER not in site
-            and (value.encode() in rows or dashed(value).encode() in rows)]
+    # The transition of a row is the first 24 digits of an id.
+    return [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE)
+            and not any(other in site for other in _OTHERS) and (value[:24].encode() in rows or dashed(value).encode() in rows)]
 
 
 class Core:
@@ -164,8 +166,34 @@ class Core:
 GIVEN = ("records_routing", "entity_candidate", "undeclared_referents")
 
 
+def _leave_row_advice(left_out: list[str]) -> None:
+    """Have Python say none of the advice that the engine leaves out of a row's answer (`record::ADVICE_SKIPPED`).
+
+    It still works all of it out, moves the due-state projection by the row, and notes the write."""
+    from evermatter import records, save_door
+    from evermatter.collection_store import related_pages
+
+    moving, sweeping = records._due_state_carrier, records._capture_sweep_carrier
+    recurring, relating = records._RecurrenceAdvice.due, related_pages.RelatedPages.notes
+
+    def leave(name: str, found: Any) -> None:
+        if found:
+            left_out.append(name)
+
+    def sweep(root: Path, manifest: Any, *, key: str) -> None:
+        leave("capture_sweep", sweeping(root, manifest, key=key))
+        save_door._leave_advice_out(root, records._structured_reference(manifest, key))
+
+    records._due_state_carrier = lambda *row, **said: leave("due_state", moving(*row, **said))
+    records._capture_sweep_carrier = sweep
+    records._RecurrenceAdvice.due = lambda this: leave("recurrence", recurring(this)) or {}  # type: ignore[method-assign]
+    related_pages.RelatedPages.notes = lambda this, created=None: (  # type: ignore[method-assign]
+        leave("related_pages", relating(this, created)) or {})
+
+
 def advise_as_the_engine() -> list[str]:
     """Have Python answer with the part of a page's advice that a save of the engine gives, and mark the rest as late.
+    A row's answer carries no advice of the engine.
 
     All of the advice still runs, because it also stores: the question to whom a created page belongs is asked once and
     recorded as asked. A save of the engine that stores no such row then differs, as it should. The returned list takes
@@ -174,6 +202,7 @@ def advise_as_the_engine() -> list[str]:
     from evermatter import semantic_writes, write_advice
 
     left_out: list[str] = []
+    _leave_row_advice(left_out)
     advise = write_advice.Run._advice_inside
 
     def inside(run: Any, advice: Any) -> Mapping[str, Any]:
@@ -209,7 +238,7 @@ def _real_token(drawn: Callable[[], str]) -> Callable[[], str]:
 
 
 def made() -> Counter[str]:
-    """This process's saves by who made them, as the route counts them."""
+    """This process's saves by who made them, as the route counts them for each command."""
     from evermatter import metrics, save_route
 
     saves = Counter[str]()
@@ -231,13 +260,15 @@ class Served(Python):
         self._by: dict[At, str] = {}
         self._ids = {tuple(step["at"]): stored_ids(step) for step in reference}
         self._at: At | None = None
+        self._derives = False
         #: What another writer commits inside this step's save, until it did.
-        self._edits: Sequence[Edit] = ()
+        self._edits: Sequence[Edit | Row] = ()
 
     def install(self) -> None:
         """Switch the commands on, and put this twin's grant, clock and ids where the route asks for its own."""
         from evermatter import (
             find,
+            read_engine_client,
             save_door,
             save_protocol,
             save_route,
@@ -253,7 +284,9 @@ class Served(Python):
 
         class Route(save_route.Route):
             def grant(self, manager: LeaseManager) -> dict[str, Any]:
-                save_door.serve(vault, core)
+                save_door.serve(vault, self)
+                if not self.client.is_open:  # Python had the store to itself, for a new collection for one
+                    self.client.reopen_store(read_engine_client._EPOCH)
                 return core.grant(manager)
 
             def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
@@ -291,6 +324,7 @@ class Served(Python):
                     break
             if reply.status == save_protocol.SAVED:
                 self.timings.append(reply.timings)
+                self._derives = any(said.get("wrote") for said in reply.intents)
             elif reply.status != save_protocol.REFUSED:
                 raise RuntimeError(f"the engine left {command} {reply.status}: {reply.reason}")
             return reply
@@ -329,7 +363,7 @@ class Served(Python):
             raise RuntimeError(f"{at.case}#{at.step} never reached the engine, so no other writer came between")
         for by in self.made - made:
             self._by[at] = by
-        if self._by.get(at) == "core":
+        if self._by.get(at) == "core" and self._derives:
             self._move_on()
         return outcome
 
@@ -340,6 +374,4 @@ class Served(Python):
 
     def _move_on(self) -> None:
         """Python derives in a commit of its own (`planned.Transaction._commit`)."""
-        from evermatter.vault_store import projector
-
-        projector.store_thread_runner(self.vault, operation="write_conformance")(planned.move_on)
+        between.with_writer(self.vault, planned.move_on)

@@ -2,7 +2,7 @@
 //! `mutation_terminal.committed_terminal`).
 
 use super::relations::Cited;
-use super::review::{QUALIFYING, REVIEWED_NONE};
+use super::review::{CONNECTIVITY, QUALIFYING, REVIEWED_NONE, TYPED};
 use super::rules::NewType;
 use super::terminal::{none, object, text, texts, Note, Route};
 use crate::derive::units::Form;
@@ -84,7 +84,7 @@ impl Saved<'_> {
             ("creation", self.creation(route)?),
             ("sensitivity", self.sensitivity.clone()),
         ]);
-        Ok(terminal::committed(self.given, &side.path, warnings.len(), leaf, &[route.mark()]))
+        Ok(terminal::committed(self.given, ("path", J::str(&side.path)), warnings.len(), leaf, &[route.mark()]))
     }
 
     fn creation(&self, route: &Route) -> Result<J, Refusal> {
@@ -123,8 +123,8 @@ impl Saved<'_> {
     /// `ContractResult.as_dict`, which this command answers whole.
     fn contract(&self) -> Result<J, Refusal> {
         let (kind, signal, pages, reason, receipt) = match self.ground {
-            Ground::Linked(pages) => (QUALIFYING, "connectivity", pages, None, None),
-            Ground::Reviewed { reason, receipt } => (REVIEWED_NONE, "typed", 0, Some(reason), Some(receipt)),
+            Ground::Linked(pages) => (QUALIFYING, CONNECTIVITY, pages, None, None),
+            Ground::Reviewed { reason, receipt } => (REVIEWED_NONE, TYPED, 0, Some(reason), Some(receipt)),
         };
         let findings = if pages > 0 { J::Arr(vec![self.note.untyped()]) } else { none() };
         let disposition = object(vec![

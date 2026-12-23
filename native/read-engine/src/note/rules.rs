@@ -37,6 +37,8 @@ pub struct Rules {
     /// The spellings that the vault adds, whose reach the engine does not know.
     own_categories: BTreeSet<String>,
     pub relations: BTreeMap<String, Relation>,
+    /// The spellings of relations to which the vault gives a meaning of its own.
+    pub own_relations: BTreeSet<String>,
     /// The version of the relations' registry, as an answer names it.
     pub registry: String,
     /// The class of each lifecycle status.
@@ -47,8 +49,10 @@ pub struct Rules {
     /// whether the file keeps its name and its title from a new page.
     pub loose: BTreeMap<String, (Option<String>, bool)>,
     pub routing: Routing,
-    /// What an answer says of a note that only links connect.
+    /// What an answer says of a note that no typed relation connects, and of one that states only relations which say
+    /// no more than that two pages are related.
     pub untyped: Finding,
+    pub generic: Finding,
     /// The folder of the relation reviews, the one of the history entries, and the log.
     pub reviews: String,
     pub history: String,
@@ -191,13 +195,27 @@ impl Known {
 #[derive(Deserialize)]
 pub struct Relation {
     pub family: String,
-    /// Whether such a relation connects a note: a generic or associative one does not.
-    pub connects: bool,
-    /// Why such a relation connects no note when a field of the header states it.
+    /// Why such a relation connects no note, whatever its ends are: when a unit states it, and when a field of the
+    /// header does.
     pub unfit: Vec<String>,
+    pub unfit_in_header: Vec<String>,
+    /// Whether it says no more than that two pages are related.
+    pub is_generic: bool,
+    /// Whether a save may add it without a review of its own.
+    pub is_addable: bool,
     pub symmetric: bool,
     /// The roles that the pages at both ends may have, or None where any may.
     pub endpoints: Option<Endpoints>,
+}
+
+impl Relation {
+    /// Whether pages of these roles may stand at its two ends.
+    pub fn fits(&self, source: &str, target: &str) -> bool {
+        self.endpoints.as_ref().is_none_or(|ends| {
+            let fits = |from, to| ends.subject.contains(from) && ends.object.contains(to);
+            fits(source, target) || self.symmetric && fits(target, source)
+        })
+    }
 }
 
 /// How a claim takes the place of another one on its page: the kind that it has when neither the caller nor the old one
@@ -235,6 +253,8 @@ pub struct NoteType {
 #[serde(rename_all = "snake_case")]
 pub enum Class {
     Live,
+    /// Another page took the place of this one.
+    Superseded,
     #[serde(other)]
     Other,
 }
