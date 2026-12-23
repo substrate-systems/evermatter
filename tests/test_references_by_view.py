@@ -416,7 +416,7 @@ def test_a_guess_in_the_frontmatter_reads_the_same_for_a_page_outside_the_manage
 @pytest.mark.usefixtures("granted_writer")
 def test_a_marker_that_the_page_holds_or_that_lost_its_quotes_pays_for_no_reference(tmp_path: Path) -> None:
     page = _page("Probe", "Text.", type="insight", title="Probe", superseded_by='"[[quiet-otter]]"', note=json.dumps(GONE),
-                 origin='"Private/closed/plan[1].md"', sources=json.dumps(["[[Notes/lonely]] Old Work/plan.md"]))
+                 origin='"Private/closed/plan[1].md"', evidence=json.dumps(["[[Notes/lonely]] Old Work/plan.md"]))
     vault = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, "external")["A"]
     link, note = 'superseded_by: "[[quiet-otter]]"', f"note: {json.dumps(GONE)}"
     assert link in page and note in page
