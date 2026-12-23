@@ -430,10 +430,6 @@ impl Task {
         self.corpora(recall, |held| {
             let said = rarest(&|stem| held.pages.frequency(stem), held.pages.len())?;
             let words = held.pages.best(&said, depth + 1, |path| !reach.lists(path), Ord::cmp);
-            if std::env::var_os("EVERMATTER_TOLD").is_some() {
-                let hits: Vec<String> = words.iter().map(|(path, score)| format!("{path} {score:.4}")).collect();
-                eprintln!("TOLD HITS {}: {}", said.join(" "), hits.join(", "));
-            }
             let mut methods = Vec::new();
             if self.methods.wanted() {
                 let said = rarest(&|stem| held.units.frequency(stem), held.units.len())?;

@@ -2,8 +2,8 @@
 //! (`working_set_runtime.lexical_evidence`, `carry_named_groups` and `title_listing`).
 //!
 //! The text index ranks pages, so everything here is a page's path. An owner may read every page of the scope, so the
-//! index's own statistics rank them, but where a collection may withhold a page, those of the pages that the worker admits
-//! do (`admitted`).
+//! index's own statistics rank them. Only where a collection may withhold a page, and the turn is asked for any page that
+//! it names, do those of the pages that the worker admits rank them (`admitted`).
 
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -274,7 +274,7 @@ pub fn names(sentences: &[Sentence], title: &str, window: usize, only: Option<&H
 struct Ask<'q> {
     units: &'q [Unit],
     limit: usize,
-    /// Rank only these pages.
+    /// Rank only these pages, by the text index's own statistics: the worker asks for them without an admission.
     among: Option<&'q BTreeSet<String>>,
     /// Leave out generated lists and raw material.
     kept: bool,
@@ -457,7 +457,7 @@ impl<'a> Reach<'a> {
     /// `lexstore.search_bm25_result`: pages by `-bm25`, then path. `test` gives what each must hold from the words
     /// that count.
     fn ranked(&self, ask: &Ask, test: impl Fn(&[Unit]) -> Test) -> Result<Hits, Reason> {
-        if let Some(words) = &self.words {
+        if let (Some(words), None) = (&self.words, ask.among) {
             return words.read(self.reader, self.rules, |corpus| {
                 let rarest = |least| {
                     let frequency = |stem: &str| Ok(corpus.frequency(stem) as i64);
@@ -501,15 +501,10 @@ impl<'a> Reach<'a> {
             self.rules.navigation.iter().any(|list| list.eq_ignore_ascii_case(name))
         };
         let found = |path: &Arc<str>| {
-            ask.among.is_none_or(|among| among.contains(&**path))
-                && !(ask.kept && lists(path))
+            !(ask.kept && lists(path))
                 && test.passes(|stem| holders.get(stem).is_some_and(|holders| holders.contains(&**path)))
         };
         let best = corpus.best(stems, ask.limit, found, Ord::cmp);
-        if std::env::var_os("EVERMATTER_TOLD").is_some() {
-            let hits: Vec<String> = best.iter().map(|(path, score)| format!("{path} {score:.4}")).collect();
-            eprintln!("TOLD HITS {}: {}", stems.join(" "), hits.join(", "));
-        }
         best.into_iter().map(|(path, score)| (path.to_string(), score)).collect()
     }
 

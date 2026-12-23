@@ -782,6 +782,26 @@ def test_a_vault_with_a_collection_lists_the_same_pages_for_a_title(engine, tmp_
 
 
 @ONE
+def test_a_page_named_in_part_is_found_by_the_words_that_sources_say_too(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
+    """A turn says half of a page's name and two words that nine pages hold. It means the page only when that is one of the
+    eight best. The sources say "wick" on every page, so the word tells Python little, and the page that says "tallow" often
+    comes first. In a vault with a collection the engine left the sources out of the count, ranked the page ninth, and did
+    not know what the turn meant."""
+    products = "Knowledge Base/Products"
+    pages = {f"{products}/amber-quillon.md": page(1, "Amber Quillon", "Tallow, tallow, tallow, tallow and wick.", "note")}
+    pages |= {f"{products}/gate-{at}.md": page(at, f"Gate {at}", "Amber, amber: wick, wick, wick, wick and tallow.", "note")
+              for at in range(10, 18)}
+    pages |= {f"Knowledge Base/Sources/Research/log-{at}.md": page(at, f"Log {at}", "The wick burns low.", "source")
+              for at in range(20, 36)}
+    pages |= {f"Knowledge Base/Notes/Insights/stock-{at}.md": page(at, f"Stock {at}", "The tallow is white.") for at in range(40, 46)}
+    pages |= {f"Knowledge Base/Notes/Insights/pine-{at}.md": page(at, f"Pine {at}", "Resin runs down the tree.") for at in range(50, 62)}
+    packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, {"turn": "the tallow and the wick for Amber"},
+                         (collection("Candle deliveries"),))
+    assert reached(packet)[0] == ("Amber Quillon", "resolved")
+    assert reached(reply) == reached(packet)
+
+
+@ONE
 def test_a_turn_that_names_thirty_pages_counts_what_it_leaves_out(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """A person pastes a list of thirty pages. Python keeps at most 24 of the things that a turn may mean. The engine kept
     all of them, and named another number of pages that are not shown."""
