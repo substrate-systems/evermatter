@@ -105,6 +105,12 @@ pub trait Part {
         Ok(0)
     }
 
+    /// Start what can go on beside the parts that run before this one. It is called as soon as the parts that this one
+    /// needs have run.
+    fn begin(&self, _recall: &Recall, _draft: &mut Draft) -> Result<(), Reason> {
+        Ok(())
+    }
+
     /// Add the part to the packet.
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason>;
 }
@@ -116,7 +122,6 @@ type Admit = fn(&Asked, Option<&Value>) -> Result<Box<dyn Part>, Reason>;
 pub struct Entry {
     name: &'static str,
     /// The parts whose key or handed value it reads. The unit test holds `ORDER` to them.
-    #[cfg_attr(not(test), allow(dead_code, reason = "only the test reads them"))]
     needs: &'static [&'static str],
     admit: Option<Admit>,
 }
@@ -147,6 +152,12 @@ pub fn missing() -> Vec<&'static str> {
 /// What the engine's status says of a recall: its parts, those that are missing, and the packet's keys in order.
 pub fn report() -> Value {
     json!({"parts": ORDER, "missing": missing(), "places": PLACES})
+}
+
+/// How many parts of the order have run once all that this one needs have.
+fn ready_at(name: &str) -> usize {
+    let needs = entry(name).map(|entry| entry.needs).unwrap_or_default();
+    ORDER.iter().rposition(|known| needs.contains(known)).map_or(0, |last| last + 1)
 }
 
 /// The admitted parts of one request, with their names, in the order in which they run.
@@ -186,8 +197,15 @@ pub fn run(parts: &Parts, recall: &Recall, draft: &mut Draft, trial: Option<&Tri
         }
         draft.reserved += trial.and_then(|trial| trial.reserves.get(name)).copied().unwrap_or(held);
     }
+    let mut begun = 0;
+    let mut begin = |ran: usize, draft: &mut Draft| {
+        let ready = std::mem::replace(&mut begun, ran + 1)..=ran;
+        let mut ready = parts.iter().filter(|(name, _)| ready.contains(&ready_at(name)));
+        ready.try_for_each(|(_, part)| part.begin(recall, draft))
+    };
     for (name, part) in parts {
         draft.running = ORDER.iter().position(|known| known == name).unwrap_or(0);
+        begin(draft.running, draft)?;
         if let Some(before) = trial.and_then(|trial| trial.used.get(*name)) {
             draft.used = *before;
         }
@@ -212,8 +230,6 @@ pub struct Draft {
     pub reserved: i64,
     /// The characters that the parts report as taken (`budget.used_chars`).
     pub used: i64,
-    /// Those of the map, the slice and the task's pages, which the continuity token counts anew (`context_views.packet_chars`).
-    pub prose: i64,
     /// The place in `ORDER` of the part that runs.
     running: usize,
     pub records: Vec<Record>,
@@ -228,7 +244,6 @@ impl Draft {
             limit,
             reserved: 0,
             used: 0,
-            prose: 0,
             running: 0,
             records: Vec::new(),
             intents: Vec::new(),

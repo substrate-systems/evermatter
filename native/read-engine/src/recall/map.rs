@@ -40,7 +40,6 @@ impl Part for Index {
             recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
         }
         draft.used += map.chars;
-        draft.prose += map.chars;
         draft.hold(Reserve(reserve));
         draft.put("map", J::Obj(map.block))
     }

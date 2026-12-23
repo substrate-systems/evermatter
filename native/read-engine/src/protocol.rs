@@ -80,6 +80,12 @@ pub enum Reason {
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
     ProjectedLinks,
+    /// The worker's upkeep pass has findings to deliver, which Python serves and records.
+    UpkeepDue,
+    /// The due state covers an older commit than the last one that touched a page.
+    DueStateBehind,
+    /// The worker did not say in time, or could not say, what is due on the pages that the recall reaches.
+    DueRowsLate,
 }
 
 impl Serialize for Reason {
@@ -126,6 +132,9 @@ impl Reason {
             Reason::Citations => "citations",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
+            Reason::UpkeepDue => "upkeep_due",
+            Reason::DueStateBehind => "due_state_behind",
+            Reason::DueRowsLate => "due_rows_late",
         }
     }
 
@@ -279,6 +288,8 @@ struct WireRequest {
     store: WireStore,
     digests: Digests,
     state: Map<String, Value>,
+    #[serde(default)]
+    answers: bool,
 }
 
 /// One read request.
@@ -293,6 +304,8 @@ pub struct Request {
     pub store: StoreRef,
     pub digests: Digests,
     pub state: Map<String, Value>,
+    /// Whether the client answers a question that the engine asks before it replies.
+    pub answers: bool,
 }
 
 /// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
@@ -384,6 +397,7 @@ impl Request {
             },
             digests: wire.digests,
             state: wire.state,
+            answers: wire.answers,
         })
     }
 }

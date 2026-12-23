@@ -17,6 +17,7 @@ use crate::search::pages::Pages;
 use crate::search::rank::registry_token;
 use crate::search::words::{self, Unit};
 
+use super::resolve::Scope;
 use super::tokens::{normalize, tokens};
 use super::turn::{letter, Language};
 
@@ -50,47 +51,17 @@ pub struct Rules {
     not_carried: HashSet<String>,
 }
 
-impl Rules {
-    /// The budget of the anchors' lane.
-    pub fn budget(&self) -> Budget {
-        Budget {
-            most_units: self.most_units,
-            most_stems: self.most_stems,
-            common_after: self.most_units,
-            common_fraction: self.common_fraction,
-            common_least_pages: self.common_least_pages,
-        }
-    }
-
-    /// Whether a page is a generated list (`find_corpus.NAVIGATION_BASENAMES`).
-    pub fn lists(&self, path: &str) -> bool {
-        self.navigation.iter().any(|name| path.rsplit('/').next() == Some(name))
-    }
-
-    pub fn window(&self) -> usize {
-        self.window
-    }
-}
-
-/// `lexstore.QueryTermBudget`: how much of a long turn an index is asked for.
-#[derive(Clone, Copy, Debug)]
-pub struct Budget {
-    pub most_units: usize,
-    pub most_stems: usize,
-    /// With no more words than this, none is too common.
-    pub common_after: usize,
-    pub common_fraction: f64,
-    pub common_least_pages: i64,
-}
-
 type Pair = (String, String);
 pub type Hits = Vec<(String, f64)>;
-/// The words of one sentence: the token each comes from, and its stems (none for a word that cannot be said beside
-/// another).
+/// The words of one sentence: the token of the text that each comes from, and its stems (none for a word that cannot be
+/// said beside another).
 type Sentence = Vec<(usize, Unit)>;
 
 /// Two rare words said together: the sentence, the places of both words in it, and their stems in order.
 type Occurrence = (usize, usize, usize, Pair);
+
+/// Where in the turn stand the two words that found a page, for each page.
+pub type Contacts = HashMap<String, BTreeSet<(usize, usize)>>;
 
 /// What a row must hold, besides one of the stems asked for.
 enum Test {
@@ -133,114 +104,6 @@ fn distinct(unit: &Unit) -> Vec<&String> {
     unit.stems.iter().filter(|stem| seen.insert(*stem)).collect()
 }
 
-/// `lexstore.select_query_units`: the rarest words of a long turn, and the words that count toward a test.
-/// `frequency` says how many documents hold a stem, and `pages` how many there are.
-pub fn select(
-    units: &[Unit],
-    budget: &Budget,
-    least: usize,
-    frequency: impl Fn(&str) -> Result<i64, Reason>,
-    pages: impl FnOnce() -> Result<i64, Reason>,
-) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
-    let mut seen = HashSet::new();
-    let mut frequencies: HashMap<&String, i64> = HashMap::new();
-    // How often its rarest stem is held, its place, and the word.
-    let mut ranked: Vec<(i64, usize, Unit)> = Vec::new();
-    for (place, unit) in units.iter().enumerate().filter(|(_, unit)| seen.insert(&unit.stems)) {
-        let stems = distinct(unit);
-        for stem in &stems {
-            if !frequencies.contains_key(*stem) {
-                frequencies.insert(*stem, frequency(stem)?);
-            }
-        }
-        if let Some(held) = stems.iter().map(|stem| frequencies[*stem]).filter(|held| *held > 0).min() {
-            ranked.push((held, place, Unit { stems: stems.into_iter().cloned().collect(), run: unit.run }));
-        }
-    }
-    let mut common = Vec::new();
-    if ranked.len() > budget.common_after {
-        let pages = pages()?;
-        let ceiling = budget.common_fraction * pages as f64;
-        let telling = ranked.iter().filter(|(held, ..)| *held as f64 <= ceiling).count();
-        if pages >= budget.common_least_pages && telling >= least {
-            (ranked, common) = ranked.into_iter().partition(|(held, ..)| *held as f64 <= ceiling);
-        }
-    }
-    for part in [&mut ranked, &mut common] {
-        part.sort_by_key(|(held, place, unit)| (*held, unit.stems.len(), *place));
-    }
-    ranked.truncate(budget.most_units);
-    let mut room = budget.most_stems;
-    let mut kept: Vec<(usize, Unit)> = Vec::new();
-    for (_, place, mut unit) in ranked {
-        if room == 0 {
-            break;
-        }
-        if unit.stems.len() > room {
-            let mut rarest: Vec<&String> = unit.stems.iter().collect();
-            rarest.sort_by_key(|stem| (frequencies[*stem] <= 0, frequencies[*stem]));
-            let rarest: HashSet<String> = rarest.into_iter().take(room).cloned().collect();
-            unit.stems.retain(|stem| rarest.contains(stem));
-        }
-        room -= unit.stems.len();
-        kept.push((place, unit));
-    }
-    let mut counted = kept.clone();
-    for (_, place, unit) in common {
-        if unit.stems.len() > room {
-            break;
-        }
-        room -= unit.stems.len();
-        counted.push((place, unit));
-    }
-    let ordered = |mut units: Vec<(usize, Unit)>| -> Vec<Unit> {
-        units.sort_by_key(|(place, _)| *place);
-        units.into_iter().map(|(_, unit)| unit).collect()
-    };
-    Ok((ordered(kept), ordered(counted)))
-}
-
-/// `_names_title`: the turn says two words of the title near each other. Of the turn's stems, `only` those count.
-pub fn names(sentences: &[Sentence], title: &str, window: usize, only: Option<&HashSet<String>>) -> Result<bool, Reason> {
-    let mut units: Vec<Unit> = Vec::new();
-    for unit in said_on(title)? {
-        if !units.contains(&unit) {
-            units.push(unit);
-        }
-    }
-    if units.len() < 2 {
-        return Ok(false);
-    }
-    let words: Vec<Option<Word>> = units.iter().map(|unit| counted([unit]).pop()).collect();
-    Ok(sentences.iter().any(|sentence| {
-        let placed: Vec<(usize, &Unit, Vec<usize>)> = sentence
-            .iter()
-            .filter_map(|(index, unit)| {
-                let said = counted([unit]).pop()?;
-                let counts = |stem: &String| only.is_none_or(|only| only.contains(stem));
-                let matched: Vec<usize> = words
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, word)| {
-                        word.as_ref().is_some_and(|word| {
-                            let shared = said.stems.iter().filter(|stem| counts(stem) && word.stems.contains(stem)).count();
-                            shared >= word.needed && shared >= said.needed
-                        })
-                    })
-                    .map(|(id, _)| id)
-                    .collect();
-                (!matched.is_empty()).then_some((*index, unit, matched))
-            })
-            .collect();
-        placed.iter().enumerate().any(|(at, (left_at, left, one))| {
-            placed[at + 1..]
-                .iter()
-                .take_while(|(right_at, ..)| right_at - left_at <= window)
-                .any(|(_, right, other)| left != right && one.iter().any(|a| other.iter().any(|b| a != b)))
-        })
-    }))
-}
-
 /// What the text index is asked for.
 struct Ask<'q> {
     units: &'q [Unit],
@@ -260,6 +123,8 @@ pub struct Reach<'a> {
     pub rules: &'a Rules,
     /// The turn without the paths it cites.
     pub turn: &'a str,
+    /// The clauses of the turn in which one owner stands.
+    pub scopes: &'a [Scope],
     corpus: OnceCell<i64>,
 }
 
@@ -270,8 +135,15 @@ pub struct Titled {
 }
 
 impl<'a> Reach<'a> {
-    pub fn new(reader: &'a Reader<'a>, pages: &'a Pages<'a>, language: &'a Language, rules: &'a Rules, turn: &'a str) -> Reach<'a> {
-        Reach { reader, pages, language, rules, turn, corpus: OnceCell::new() }
+    pub fn new(
+        reader: &'a Reader<'a>,
+        pages: &'a Pages<'a>,
+        language: &'a Language,
+        rules: &'a Rules,
+        turn: &'a str,
+        scopes: &'a [Scope],
+    ) -> Reach<'a> {
+        Reach { reader, pages, language, rules, turn, scopes, corpus: OnceCell::new() }
     }
 
     /// `domain_profile_selection._lexical_scores`: those of `paths` that hold a word of the turn, best first.
@@ -429,17 +301,67 @@ impl<'a> Reach<'a> {
         Ok(hits)
     }
 
-    /// `select` over the whole scope.
+    /// `lexstore.select_query_units`: the rarest words of a long turn, and the words that count toward a test.
     fn select(&self, units: &[Unit], least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
-        let holding = "SELECT COUNT(*) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
-                       WHERE fts MATCH ? AND p.in_kb = 1";
-        select(
-            units,
-            &self.rules.budget(),
-            least,
-            |stem| self.count(holding, vec![Value::Text(any(&[stem.to_owned()]))]),
-            || self.count("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1", Vec::new()),
-        )
+        let mut seen = HashSet::new();
+        let mut frequencies: HashMap<&String, i64> = HashMap::new();
+        // How often its rarest stem is held, its place, and the word.
+        let mut ranked: Vec<(i64, usize, Unit)> = Vec::new();
+        for (place, unit) in units.iter().enumerate().filter(|(_, unit)| seen.insert(&unit.stems)) {
+            let stems = distinct(unit);
+            for stem in &stems {
+                if !frequencies.contains_key(*stem) {
+                    let sql = "SELECT COUNT(*) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
+                               WHERE fts MATCH ? AND p.in_kb = 1";
+                    frequencies.insert(*stem, self.count(sql, vec![Value::Text(any(&[(*stem).clone()]))])?);
+                }
+            }
+            if let Some(held) = stems.iter().map(|stem| frequencies[*stem]).filter(|held| *held > 0).min() {
+                ranked.push((held, place, Unit { stems: stems.into_iter().cloned().collect(), run: unit.run }));
+            }
+        }
+        let rules = self.rules;
+        let mut common = Vec::new();
+        if ranked.len() > rules.most_units {
+            let pages = self.count("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1", Vec::new())?;
+            let ceiling = rules.common_fraction * pages as f64;
+            let telling = ranked.iter().filter(|(held, ..)| *held as f64 <= ceiling).count();
+            if pages >= rules.common_least_pages && telling >= least {
+                (ranked, common) = ranked.into_iter().partition(|(held, ..)| *held as f64 <= ceiling);
+            }
+        }
+        for part in [&mut ranked, &mut common] {
+            part.sort_by_key(|(held, place, unit)| (*held, unit.stems.len(), *place));
+        }
+        ranked.truncate(rules.most_units);
+        let mut room = rules.most_stems;
+        let mut kept: Vec<(usize, Unit)> = Vec::new();
+        for (_, place, mut unit) in ranked {
+            if room == 0 {
+                break;
+            }
+            if unit.stems.len() > room {
+                let mut rarest: Vec<&String> = unit.stems.iter().collect();
+                rarest.sort_by_key(|stem| (frequencies[*stem] <= 0, frequencies[*stem]));
+                let rarest: HashSet<String> = rarest.into_iter().take(room).cloned().collect();
+                unit.stems.retain(|stem| rarest.contains(stem));
+            }
+            room -= unit.stems.len();
+            kept.push((place, unit));
+        }
+        let mut counted = kept.clone();
+        for (_, place, unit) in common {
+            if unit.stems.len() > room {
+                break;
+            }
+            room -= unit.stems.len();
+            counted.push((place, unit));
+        }
+        let ordered = |mut units: Vec<(usize, Unit)>| -> Vec<Unit> {
+            units.sort_by_key(|(place, _)| *place);
+            units.into_iter().map(|(_, unit)| unit).collect()
+        };
+        Ok((ordered(kept), ordered(counted)))
     }
 
     /// `rare_turn_terms`: the stems that few pages in use hold, each with whether one does.
@@ -512,8 +434,8 @@ impl<'a> Reach<'a> {
     }
 
     /// `carry_named_groups`: the pages that hold two rare words which the turn says together, by phrase. A word of
-    /// `skipped` counts for none.
-    pub fn groups(&self, skipped: &str) -> Result<Vec<Hits>, Reason> {
+    /// `skipped` counts for none. `contacts` gets what found each page, for a turn with an owner's clause.
+    pub fn groups(&self, skipped: &str, contacts: &mut Contacts) -> Result<Vec<Hits>, Reason> {
         let mut stems = self.pairable(self.turn)?;
         if !skipped.is_empty() {
             let skipped = self.pairable(skipped)?;
@@ -529,11 +451,9 @@ impl<'a> Reach<'a> {
         let sentences = placed(self.turn)?;
         let telling: BTreeSet<&str> = rare.iter().map(|(stem, _)| stem.as_str()).collect();
         let together = occurrences(&sentences, &telling, &telling, self.rules.window);
-        let pairs: BTreeSet<Pair> = match telling.len() >= self.rules.least_rare {
-            true => together.iter().map(|(.., pair)| pair.clone()).collect(),
-            false => BTreeSet::new(),
-        };
-        let mut phrases = components(&pairs);
+        let paired = if telling.len() >= self.rules.least_rare { together.as_slice() } else { &[] };
+        let pairs: BTreeSet<Pair> = paired.iter().map(|(.., pair)| pair.clone()).collect();
+        let mut phrases = self.phrases(&sentences, paired);
         if phrases.len() > self.rules.most_phrases {
             phrases = vec![pairs.iter().cloned().collect()];
         }
@@ -548,7 +468,7 @@ impl<'a> Reach<'a> {
             let (lettered, numeric): (Vec<&Pair>, Vec<&Pair>) = phrase.iter().partition(|(one, other)| {
                 one.chars().chain(other.chars()).any(letter)
             });
-            if numeric.is_empty() {
+            if numeric.is_empty() && self.scopes.is_empty() {
                 if !hits.is_empty() {
                     groups.push(hits);
                 }
@@ -562,27 +482,49 @@ impl<'a> Reach<'a> {
                     .into_iter()
                     .flat_map(|unit| unit.stems)
                     .collect();
-                if lettered.iter().any(|(one, other)| stems.contains(one) && stems.contains(other)) {
+                let told: Vec<&&Pair> =
+                    lettered.iter().filter(|(one, other)| stems.contains(one) && stems.contains(other)).collect();
+                if numeric.is_empty() || !told.is_empty() {
                     supported.push((path.clone(), *score));
+                    self.touch(contacts, path, &sentences, together.iter().filter(|(.., pair)| told.contains(&&pair)));
                 }
             }
             if !supported.is_empty() {
                 groups.push(supported);
             }
-            if !full {
+            if !numeric.is_empty() && !full {
                 let numbers: Vec<Occurrence> =
                     together.iter().filter(|(.., pair)| numeric.contains(&pair)).cloned().collect();
                 let mut titles = Vec::new();
                 for (path, score) in &hits {
                     titles.push((path.clone(), *score, self.pages.page(path)?.title.clone()));
                 }
-                groups.extend(self.titled(&sentences, &stems, titles, &numbers, false)?);
+                groups.extend(self.titled(&sentences, &stems, titles, &numbers, false, contacts)?);
             }
         }
         if groups.is_empty() {
-            groups = self.loose(&sentences, &stems, &rare, &pairs)?;
+            groups = self.loose(&sentences, &stems, &rare, &pairs, contacts)?;
         }
         Ok(groups)
+    }
+
+    /// `_carry_components`: the phrases of the words said together. Words in an owner's clause and words outside it are
+    /// never one phrase.
+    fn phrases(&self, sentences: &[Sentence], together: &[Occurrence]) -> Vec<Vec<Pair>> {
+        let mut clauses: BTreeMap<Option<usize>, BTreeSet<Pair>> = BTreeMap::new();
+        for one in together {
+            let place = place(sentences, one);
+            let clause = self.scopes.iter().position(|scope| scope.holds(place));
+            clauses.entry(clause).or_default().insert(one.3.clone());
+        }
+        clauses.values().flat_map(components).collect()
+    }
+
+    /// Note where the words stand that found a page.
+    fn touch<'o>(&self, contacts: &mut Contacts, path: &str, sentences: &[Sentence], by: impl Iterator<Item = &'o Occurrence>) {
+        if !self.scopes.is_empty() {
+            contacts.entry(path.to_owned()).or_default().extend(by.map(|one| place(sentences, one)));
+        }
     }
 
     /// The text without its stopwords, for a page: `content_words`.
@@ -605,7 +547,14 @@ impl<'a> Reach<'a> {
     }
 
     /// `_carry_title_groups`: a rare word said beside a common one names a page by its title alone.
-    fn loose(&self, sentences: &[Sentence], stems: &[String], rare: &[(String, bool)], strict: &BTreeSet<Pair>) -> Result<Vec<Hits>, Reason> {
+    fn loose(
+        &self,
+        sentences: &[Sentence],
+        stems: &[String],
+        rare: &[(String, bool)],
+        strict: &BTreeSet<Pair>,
+        contacts: &mut Contacts,
+    ) -> Result<Vec<Hits>, Reason> {
         let telling: BTreeSet<&str> = rare.iter().map(|(stem, _)| stem.as_str()).collect();
         let every: BTreeSet<&str> = stems.iter().map(String::as_str).chain(telling.iter().copied()).collect();
         let mut together = occurrences(sentences, &telling, &every, self.rules.window);
@@ -629,19 +578,26 @@ impl<'a> Reach<'a> {
                 titles.push((path.clone(), *score, title));
             }
         }
-        let groups = self.titled(sentences, stems, titles, &together, true)?;
+        let groups = self.titled(sentences, stems, titles, &together, true, contacts)?;
         let lettered = |stem: &&String| stem.chars().any(letter);
         let lone: Vec<&String> = rare.iter().filter(|(_, held)| *held).map(|(stem, _)| stem).filter(lettered).collect();
         let unseen = rare.iter().filter(|(_, held)| !*held).map(|(stem, _)| stem).filter(lettered).count();
         let words = stems.iter().filter(lettered).count();
         if groups.is_empty() && lone.len() == 1 && 2 * unseen <= words {
-            return self.beside(lone[0], &current, &together);
+            return self.beside(sentences, lone[0], &current, &together, contacts);
         }
         Ok(groups)
     }
 
     /// `_loose_body_group`: the pages whose text says the one rare word in a sentence with a word said beside it.
-    fn beside(&self, lone: &str, current: &Hits, together: &[Occurrence]) -> Result<Vec<Hits>, Reason> {
+    fn beside(
+        &self,
+        sentences: &[Sentence],
+        lone: &str,
+        current: &Hits,
+        together: &[Occurrence],
+        contacts: &mut Contacts,
+    ) -> Result<Vec<Hits>, Reason> {
         let wanted: BTreeSet<&Pair> = together
             .iter()
             .map(|(.., pair)| pair)
@@ -656,7 +612,8 @@ impl<'a> Reach<'a> {
             }
             let page = self.pages.page(path)?;
             let text = placed_on(&format!("{}\n{}", page.title_norm, page.body_norm))?;
-            let told = text.iter().any(|sentence| {
+            let mut told: BTreeSet<&Pair> = BTreeSet::new();
+            for sentence in &text {
                 let mut lone_at: Vec<usize> = Vec::new();
                 let mut partner_at: Vec<(usize, &str)> = Vec::new();
                 for (place, (_, unit)) in sentence.iter().enumerate().filter(|(_, (_, unit))| !unit.run) {
@@ -668,12 +625,15 @@ impl<'a> Reach<'a> {
                         }
                     }
                 }
-                lone_at.iter().any(|at| {
-                    partner_at.iter().any(|(place, partner)| place != at && wanted.contains(&pair(lone, partner)))
-                })
-            });
-            if told {
+                for (place, partner) in partner_at {
+                    if lone_at.iter().any(|at| *at != place) {
+                        told.extend(wanted.get(&pair(lone, partner)).copied());
+                    }
+                }
+            }
+            if !told.is_empty() {
                 kept.push((path.clone(), *score));
+                self.touch(contacts, path, sentences, together.iter().filter(|(.., pair)| told.contains(pair)));
             }
         }
         Ok(if kept.is_empty() { Vec::new() } else { vec![kept] })
@@ -688,6 +648,7 @@ impl<'a> Reach<'a> {
         titles: Vec<(String, f64, String)>,
         together: &[Occurrence],
         partial: bool,
+        contacts: &mut Contacts,
     ) -> Result<Vec<Hits>, Reason> {
         struct Title {
             path: String,
@@ -754,23 +715,31 @@ impl<'a> Reach<'a> {
             .iter()
             .map(|(_, paths)| (0..candidates.len()).filter(|at| paths.contains(at)).map(|at| hit(&candidates[at])).collect())
             .collect();
-        if partial {
-            let elsewhere = |(sentence, left, right, (one, other)): &&Occurrence| {
-                one.chars().chain(other.chars()).any(letter)
-                    && !matches.iter().any(|(id, start, end)| {
-                        id == sentence && ((start <= left && left < end) || (start <= right && right < end))
-                    })
-            };
-            let remaining: BTreeSet<Pair> = together.iter().filter(elsewhere).map(|(.., pair)| pair.clone()).collect();
-            for phrase in components(&remaining) {
-                let named = |title: &&Title| {
-                    phrase.iter().any(|(one, other)| title.stems.contains(one) && title.stems.contains(other))
-                };
-                let group: Hits = candidates.iter().filter(named).map(hit).collect();
-                if !group.is_empty() {
-                    groups.push(group);
-                }
+        let elsewhere = |(sentence, left, right, (one, other)): &&Occurrence| {
+            partial
+                && one.chars().chain(other.chars()).any(letter)
+                && !matches.iter().any(|(id, start, end)| {
+                    id == sentence && ((start <= left && left < end) || (start <= right && right < end))
+                })
+        };
+        let holds = |title: &Title, (one, other): &Pair| title.stems.contains(one) && title.stems.contains(other);
+        let remaining: Vec<Occurrence> = together.iter().filter(elsewhere).cloned().collect();
+        for phrase in self.phrases(sentences, &remaining) {
+            let group: Hits =
+                candidates.iter().filter(|title| phrase.iter().any(|pair| holds(title, pair))).map(hit).collect();
+            if !group.is_empty() {
+                groups.push(group);
             }
+        }
+        for (at, title) in candidates.iter().enumerate() {
+            let within = |(sentence, left, right, _): &Occurrence| {
+                qualified.iter().any(|(spans, paths)| {
+                    paths.contains(&at)
+                        && spans.iter().any(|(id, start, end)| id == sentence && start <= left && left < right && right < end)
+                })
+            };
+            let by = together.iter().filter(|one| holds(title, &one.3) && (elsewhere(one) || within(one)));
+            self.touch(contacts, &title.path, sentences, by);
         }
         // A group of a matched title is never empty: the title itself is in it.
         Ok(groups)
@@ -800,8 +769,44 @@ impl<'a> Reach<'a> {
         Ok(Titled { window, named })
     }
 
+    /// `_names_title`: the turn says two words of the title near each other.
     fn names(&self, sentences: &[Sentence], title: &str) -> Result<bool, Reason> {
-        names(sentences, title, self.rules.window, None)
+        let mut units: Vec<Unit> = Vec::new();
+        for unit in said_on(title)? {
+            if !units.contains(&unit) {
+                units.push(unit);
+            }
+        }
+        if units.len() < 2 {
+            return Ok(false);
+        }
+        let words: Vec<Option<Word>> = units.iter().map(|unit| counted([unit]).pop()).collect();
+        Ok(sentences.iter().any(|sentence| {
+            let placed: Vec<(usize, &Unit, Vec<usize>)> = sentence
+                .iter()
+                .filter_map(|(index, unit)| {
+                    let said = counted([unit]).pop()?;
+                    let matched: Vec<usize> = words
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, word)| {
+                            word.as_ref().is_some_and(|word| {
+                                let shared = said.stems.iter().filter(|stem| word.stems.contains(stem)).count();
+                                shared >= word.needed && shared >= said.needed
+                            })
+                        })
+                        .map(|(id, _)| id)
+                        .collect();
+                    (!matched.is_empty()).then_some((*index, unit, matched))
+                })
+                .collect();
+            placed.iter().enumerate().any(|(at, (left_at, left, one))| {
+                placed[at + 1..]
+                    .iter()
+                    .take_while(|(right_at, ..)| right_at - left_at <= self.rules.window)
+                    .any(|(_, right, other)| left != right && one.iter().any(|a| other.iter().any(|b| a != b)))
+            })
+        }))
     }
 
     /// `named_domains`: the pages that a phrase names alone, best first, and every page that a phrase names.
@@ -882,7 +887,7 @@ fn said_on(text: &str) -> Result<Vec<Unit>, Reason> {
 }
 
 /// `_positioned_units`: the words of each sentence with the token that each comes from.
-pub fn placed(turn: &str) -> Result<Vec<Sentence>, Reason> {
+fn placed(turn: &str) -> Result<Vec<Sentence>, Reason> {
     sentences(turn, &|text| normalize(text), &said)
 }
 
@@ -912,16 +917,24 @@ fn sentences(
         start = end;
     }
     parts.push(&text[start..]);
+    let mut before = 0;
     for part in parts {
         let mut words = Vec::new();
-        for (index, token) in tokens(&normal(part)?).iter().enumerate() {
+        let written = tokens(&normal(part)?);
+        for (index, token) in (before..).zip(&written) {
             for part in token.split(['\'', '-']).filter(|part| !part.is_empty()) {
                 words.extend(units(part)?.into_iter().map(|unit| (index, unit)));
             }
         }
+        before += written.len();
         sentences.push(words);
     }
     Ok(sentences)
+}
+
+/// Where in the turn stand two words said together (`_carry_occurrence_positions`).
+fn place(sentences: &[Sentence], (sentence, left, right, _): &Occurrence) -> (usize, usize) {
+    (sentences[*sentence][*left].0, sentences[*sentence][*right].0)
 }
 
 /// `_pair_occurrences`: each two different words said near each other, of which one is telling.

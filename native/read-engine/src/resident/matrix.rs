@@ -7,7 +7,6 @@
 //! Python ranks chunks by page, and a chunk names no unit, so a row's key is its page and its chunk number.
 
 use std::collections::HashMap;
-use std::ops::Range;
 use std::sync::Arc;
 
 use rusqlite::Connection;
@@ -131,19 +130,6 @@ impl Matrix {
         }
         starts.push(rows);
         Matrix { token, width, pages, starts }
-    }
-
-    /// Each page with the places of its rows, by its path.
-    pub fn spans(&self) -> impl Iterator<Item = (&str, Range<usize>)> {
-        self.pages.iter().zip(&self.starts).map(|((path, block), start)| (&**path, *start..start + block.chunks.len()))
-    }
-
-    /// The places of one page's rows, none for a page without rows.
-    pub fn span(&self, path: &str) -> Range<usize> {
-        match self.pages.binary_search_by(|(known, _)| (**known).cmp(path)) {
-            Ok(at) => self.starts[at]..self.starts[at] + self.pages[at].1.chunks.len(),
-            Err(_) => 0..0,
-        }
     }
 
     pub fn width(&self) -> usize {

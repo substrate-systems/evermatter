@@ -278,7 +278,7 @@ impl Profiles {
         let mut by_words: HashMap<String, f64> = HashMap::new();
         if pages.iter().any(|page| !by_meaning.contains_key(page.path.as_str())) {
             let language = &recall.language;
-            let reach = Reach::new(recall.reader, recall.pages, language, recall.frame.leads.reach(), &recall.asked.turn);
+            let reach = Reach::new(recall.reader, recall.pages, language, recall.frame.leads.reach(), &recall.asked.turn, &[]);
             by_words.extend(reach.among(&pages.iter().map(|page| page.path.clone()).collect())?);
         }
         let mut chosen = Vec::new();

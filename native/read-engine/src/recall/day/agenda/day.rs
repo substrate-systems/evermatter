@@ -30,6 +30,11 @@ impl Zone {
         self.offsets.get(next.checked_sub(1)?).map(|(_, offset)| *offset)
     }
 
+    /// The local date at a Unix time, as `date.toordinal` counts it. None outside the years that the worker sent.
+    pub fn date(&self, at: i64) -> Option<i64> {
+        self.offset(at).map(|offset| (at + offset).div_euclid(SECONDS_PER_DAY) + EPOCH)
+    }
+
     /// The Unix time of a day's first moment. A midnight that the clocks skip or repeat is read as Python's
     /// `fold=0` reads it: with the offset that held before the change.
     fn midnight(&self, ordinal: i64) -> Option<i64> {
@@ -82,8 +87,7 @@ pub struct Today {
 impl Today {
     /// The day that holds `now`, in seconds of the Unix clock.
     pub fn at(now: i64, zone: Zone, horizon: i64) -> Result<Today, Reason> {
-        let ordinal = zone.offset(now).map(|offset| (now + offset).div_euclid(SECONDS_PER_DAY) + EPOCH);
-        ordinal.and_then(|ordinal| Today::on(ordinal, zone, horizon)).ok_or(Reason::BadFrame)
+        zone.date(now).and_then(|ordinal| Today::on(ordinal, zone, horizon)).ok_or(Reason::BadFrame)
     }
 
     fn on(ordinal: i64, zone: Zone, horizon: i64) -> Option<Today> {
@@ -129,7 +133,7 @@ impl Today {
         if when.kind == Kind::Date {
             return Ok(when.text.clone());
         }
-        let at = instant(&when.text).ok_or(Reason::StoreError)?.div_euclid(1_000_000) - EPOCH_SECONDS;
+        let at = unix(&when.text).ok_or(Reason::StoreError)?;
         // The worker sends the offsets of some years, and Python reads the zone's own rule for the others.
         let offset = self.zone.offset(at).ok_or(Reason::PageUnported)?;
         let (day, seconds) = split(at + offset).ok_or(Reason::PageUnported)?;
@@ -147,7 +151,13 @@ impl Today {
 /// The seconds from 0001-01-01 to 1970-01-01.
 const EPOCH_SECONDS: i64 = (EPOCH - 1) * (MICROSECONDS_PER_DAY / 1_000_000);
 
-fn split(at: i64) -> Option<(String, i64)> {
+/// The Unix time of a stored instant.
+pub fn unix(text: &str) -> Option<i64> {
+    Some(instant(text)?.div_euclid(MICROSECONDS_PER_DAY / SECONDS_PER_DAY) - EPOCH_SECONDS)
+}
+
+/// The UTC date of a Unix time, and the seconds of that day.
+pub fn split(at: i64) -> Option<(String, i64)> {
     let day = Day::from_ordinal(at.div_euclid(SECONDS_PER_DAY) + EPOCH)?;
     Some((day.iso(), at.rem_euclid(SECONDS_PER_DAY)))
 }

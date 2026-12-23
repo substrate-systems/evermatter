@@ -31,7 +31,7 @@ pub struct Rules {
     statuses: Vec<String>,
     statement_chars: i64,
     /// Whether some Records collection is held in files, which only Python queries.
-    pub(super) records_in_files: bool,
+    records_in_files: bool,
     profile: String,
     note: String,
 }
@@ -131,7 +131,7 @@ impl States<'_> {
     }
 
     /// A page's properties, None for a page that the vault no longer has.
-    pub(super) fn frontmatter(&self, path: &str) -> Result<Option<serde_json::Map<String, Value>>, Reason> {
+    fn frontmatter(&self, path: &str) -> Result<Option<serde_json::Map<String, Value>>, Reason> {
         if self.pages.in_layer(path) {
             return self.manifest(path).map(Some);
         }
@@ -169,7 +169,7 @@ impl States<'_> {
     }
 
     /// `Basis.classify(...).live`. A status that the shipped set lacks refuses: the vault's own set decides it.
-    pub(super) fn live(&self, status: Option<&Value>) -> Result<bool, Reason> {
+    pub fn live(&self, status: Option<&Value>) -> Result<bool, Reason> {
         let text = match status {
             None | Some(Value::Null) => return Ok(true),
             Some(Value::String(text)) => text,

@@ -155,6 +155,21 @@ def payload(vault_root: Path | str) -> Any:
         return (("due-state-queue", id(projection), projection.version), projection.published)
 
 
+def published(vault_root: Path | str) -> tuple[dict[str, Any], Points] | None:
+    """The payload that in-process readers read, with the points that it covers.
+
+    None when no queue holds one, or when it may miss a commit.
+    """
+    projection = _held(vault_root)
+    if projection is None:
+        return None
+    projection.notice_replacement()
+    with projection.lock:
+        if projection.lost or projection.published is None or projection.reaches is None:
+            return None
+        return projection.published, projection.reaches
+
+
 def lost(vault_root: Path | str) -> bool:
     """Whether a lost update waits for its rebuild, so due-state reads may miss a commit."""
     projection = _held(vault_root)
@@ -409,6 +424,8 @@ class _Projection:
         self.failed: deque[int] = deque(maxlen=1024)
         self.loaded = False
         self.published: dict[str, Any] | None = None
+        #: The points that the published payload covers.
+        self.reaches: Points | None = None
         self.version = 0
         #: Set by `start`: the covered points to keep and whether a lost update waits.
         self.check: tuple[Points | None, bool] = (None, False)
@@ -524,7 +541,7 @@ class _Projection:
             covered, gap = self.check
             with self.lock:
                 self.current = self.published = payload
-                self.covered = covered
+                self.covered = self.reaches = covered
                 self.loaded = True
                 self.version += 1
                 self.lock.notify_all()
@@ -673,7 +690,7 @@ class _Projection:
                 self.published = self.current
                 self.version += 1
             # A reply reads the published payload, so it waits for this point, not for the take.
-            self.done = self.taken
+            self.done, self.reaches = self.taken, self.covered
             if self.published is not None:
                 self.to_save = (self.published, self.pin if self.lost else self.covered, self.lost, self.taken)
             self.lock.notify_all()

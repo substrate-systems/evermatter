@@ -1,14 +1,20 @@
 //! The parts that serve what is dated, counted or told once: the agenda, the Records rows, and the notices.
 
+mod aged;
 mod agenda;
 mod carried;
+mod due;
 mod manifest;
 mod owner;
+mod records;
+mod subject;
+mod vocabulary;
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use super::asked::Asked;
-use super::parts::{Draft, Entry, Part};
+use super::parts::{rules, Draft, Entry, Part};
 use super::Recall;
 use crate::protocol::Reason;
 
@@ -19,15 +25,19 @@ pub const PARTS: &[Entry] = &[
     // `agenda.prepare`, `reserve` and `attach`.
     Entry::ported("agenda", &[], agenda::admit),
     // `subject_records.reserve` and `for_packet`.
-    Entry::missing("subject_records", &["turn_slice"]),
+    Entry::ported("subject_records", &["turn_slice"], subject::admit),
     // `records_digest.linked_collections` and `reaches_strongly`.
-    Entry::missing("records_links", &["turn_slice", "task_context"]),
+    Entry::ported("records_links", &["turn_slice", "task_context", "skills"], records::admit_links),
     // `records_digest.for_packet`.
-    Entry::missing("records", &["records_links", "next_action", "subject_records"]),
+    Entry::ported(
+        "records",
+        &["turn_slice", "task_context", "skills", "records_links", "next_action", "subject_records"],
+        records::admit,
+    ),
     // `due_state.for_activation`.
-    Entry::missing("relevant_due_refs", &["turn_slice", "task_context"]),
+    Entry::ported("relevant_due_refs", &["turn_slice"], due::admit),
     // `upkeep.for_packet`.
-    Entry::missing("upkeep", &[]),
+    Entry::ported("upkeep", &[], upkeep),
     // `sensed_model.for_packet` adds to the packet's `anchors`, and a packet in the maps mode has none.
     Entry::ported("sensed_model", &[], nothing),
     // `episode_nudge.on_activation`.
@@ -43,7 +53,7 @@ pub const PARTS: &[Entry] = &[
     // `owner_identity.block_for_caller`.
     Entry::ported("owner_page", &[], owner::admit),
     // `vocabulary_delta.for_packet`.
-    Entry::missing("vocabulary_delta", &[]),
+    Entry::ported("vocabulary_delta", &[], vocabulary::admit),
     // `vault_store.read.request_registry_notice` speaks while stored rows are behind. `search::current` refuses then.
     Entry::ported("registry_notice", &[], nothing),
 ];
@@ -55,6 +65,17 @@ impl Part for Nothing {
     fn attach(&self, _recall: &Recall, _draft: &mut Draft) -> Result<(), Reason> {
         Ok(())
     }
+}
+
+/// An item or a notice is recorded as it is delivered, so the worker serves the recall that may bring one.
+fn upkeep(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Upkeep {
+        due: bool,
+    }
+    let Upkeep { due } = rules(sent)?;
+    if due { Err(Reason::UpkeepDue) } else { Ok(Box::new(Nothing)) }
 }
 
 fn nothing(_asked: &Asked, _sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {

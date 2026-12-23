@@ -21,13 +21,13 @@ pub struct Links<'a> {
     shown: HashMap<String, Option<String>>,
 }
 
-pub struct Page {
-    pub path: String,
-    pub title: Option<String>,
+struct Page {
+    path: String,
+    title: Option<String>,
 }
 
 /// What the page part of a link names.
-pub enum Found {
+enum Found {
     One(Page),
     Nothing,
     /// Python may name one of these pages, by a step that is not ported.
@@ -121,7 +121,7 @@ impl<'a> Links<'a> {
     }
 
     /// `vault._normalize_wikilink`: the one page that a link's page part names, by path, stem, then title.
-    pub fn resolve(&self, page: &str) -> Result<Found, Reason> {
+    fn resolve(&self, page: &str) -> Result<Found, Reason> {
         let page = page.trim_end_matches(space);
         let key = page.strip_suffix(".md").unwrap_or(page).trim_matches(space).trim_matches('/');
         if key.is_empty() {
@@ -227,7 +227,7 @@ fn title_key(title: &str) -> String {
 }
 
 /// `_WIKILINK_PATTERN` at the start of `text`: the target, the alias with its bar, and the whole length.
-pub fn link(text: &str) -> Option<(&str, &str, usize)> {
+fn link(text: &str) -> Option<(&str, &str, usize)> {
     let inner = text.strip_prefix("[[")?;
     let end = inner.find([']', '|', '\n'])?;
     if end == 0 {

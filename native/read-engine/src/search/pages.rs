@@ -12,6 +12,7 @@ use std::rc::Rc;
 
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::protocol::Reason;
 use crate::read::{self, Reader};
@@ -377,27 +378,6 @@ impl<'a> Pages<'a> {
         })
     }
 
-    /// The text below a page's front matter, with one kind of line end, and the revision that wrote it. A page whose
-    /// text a reader may see less of refuses.
-    pub fn body(&self, path: &str) -> Result<(String, i64), Reason> {
-        self.recalled(path)?;
-        let manifest = self.manifests.borrow().get(path).cloned();
-        let (source, revision) = match manifest {
-            Some(manifest) => (manifest.text.clone(), manifest.version),
-            None => self.owned(path)?,
-        };
-        let source = if source.contains('\r') { source.replace("\r\n", "\n").replace('\r', "\n") } else { source };
-        let body = match read::split_frontmatter(&source) {
-            Some((_, body)) => body,
-            None if source.starts_with("---") || source.starts_with('\u{feff}') => return Err(Reason::PageUnported),
-            None => source.as_str(),
-        };
-        if self.passages.attributed(body) {
-            return Err(Reason::PageUnported);
-        }
-        Ok((body.to_owned(), revision))
-    }
-
     /// Refuses a page whose front matter holds a key that this port has no rule for.
     pub fn lacks_refused_keys(&self, path: &str) -> Result<(), Reason> {
         let lacks = self.reader.stored_frontmatter_lacks(path, &self.config.refuse_keys)?;
@@ -438,18 +418,21 @@ impl<'a> Pages<'a> {
         }
     }
 
+    /// The other names in the page's front matter.
+    pub fn aliases(&self, path: &str) -> Result<Vec<String>, Reason> {
+        let held: Option<String> = self.column(path, "SELECT frontmatter_json -> '$.aliases' FROM store_pages WHERE path = ?")?;
+        let held = held.map_or(Ok(Value::Null), |held| serde_json::from_str(&held)).map_err(|_| Reason::PageUnported)?;
+        let one = |name: Value| if let Value::String(name) = name { Ok(name) } else { Err(Reason::PageUnported) };
+        match held {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(names) => names.into_iter().map(one).collect(),
+            name => Ok(vec![one(name)?]),
+        }
+    }
+
     /// Where the capture date of a file comes from.
     pub fn capture_date_source(&self, path: &str) -> Result<Option<String>, Reason> {
         self.column(path, "SELECT capture_date_source FROM pages WHERE path = ?")
-    }
-
-    /// The digest of what a page's file holds.
-    pub fn version(&self, path: &str) -> Result<String, Reason> {
-        self.recalled(path)?;
-        match self.manifests.borrow().get(path) {
-            Some(manifest) => Ok(manifest.hash.clone()),
-            None => self.column(path, "SELECT sha256 FROM store_pages WHERE path = ?"),
-        }
     }
 
     pub fn revision(&self, path: &str) -> Result<i64, Reason> {

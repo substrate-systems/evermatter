@@ -14,9 +14,11 @@ use super::super::parts::{rules, Draft, Part};
 use super::super::Recall;
 
 mod block;
-mod day;
+pub mod day;
 mod read;
 pub mod rows;
+
+pub use read::{manifest, text};
 
 use block::{counts_line, fitted, size, Texts, KEY};
 use day::{Today, Zone};

@@ -17,7 +17,6 @@ use serde_json::{json, Value};
 
 use crate::encoder::{Encoder, Settings};
 use crate::protocol::{Reason, StoreRef};
-use crate::recall::{Corpora, Stand, WordRules, World};
 use crate::store::{Control, Store, STORE_FILE};
 use matrix::{Matrix, Token};
 use pictures::Pictures;
@@ -84,12 +83,11 @@ struct Held {
     picture_encoder: Slot<Settings, Encoder>,
     pages: Slot<PathBuf, Matrix>,
     pictures: Slot<PathBuf, Pictures>,
-    words: Slot<PathBuf, Mutex<Corpora>>,
 }
 
 impl Held {
     fn bytes(&self) -> u64 {
-        self.encoder.bytes + self.picture_encoder.bytes + self.pages.bytes + self.pictures.bytes + self.words.bytes
+        self.encoder.bytes + self.picture_encoder.bytes + self.pages.bytes + self.pictures.bytes
     }
 }
 
@@ -98,7 +96,6 @@ type Which<K, V> = fn(&mut Held) -> &mut Slot<K, V>;
 
 const PAGES: Which<PathBuf, Matrix> = |held| &mut held.pages;
 const PICTURES: Which<PathBuf, Pictures> = |held| &mut held.pictures;
-const WORDS: Which<PathBuf, Mutex<Corpora>> = |held| &mut held.words;
 
 pub struct Resident {
     store: Arc<Store>,
@@ -122,7 +119,6 @@ impl Resident {
             "picture_encoder": held.picture_encoder.report(),
             "page_vectors": held.pages.report(),
             "picture_vectors": held.pictures.report(),
-            "task_words": held.words.report(),
         })
     }
 
@@ -204,37 +200,6 @@ impl Resident {
         let bytes = Pictures::size(conn).map_err(fail)?;
         Err(self.read(PICTURES, store, file, bytes, move |conn, control| {
             Pictures::load(conn, bytes, control).map(|pictures| (pictures.bytes() as u64, pictures))
-        }))
-    }
-
-    /// What `read` makes of the words of the pages that a task may lead to, at the state that `conn` reads. A state a
-    /// few commits later than the held one is caught up with here; any other is loaded again.
-    pub fn words<T>(
-        self: &Arc<Self>,
-        conn: &Connection,
-        store: &StoreRef,
-        world: &Arc<World>,
-        rules: &Arc<WordRules>,
-        control: &Control,
-        read: impl FnOnce(&Corpora) -> Result<T, Reason>,
-    ) -> Result<T, Reason> {
-        let path = store.root.join(STORE_FILE);
-        if let Some(words) = self.known(WORDS, &path)? {
-            // The lock is kept while they are read, so that no other recall moves them on meanwhile.
-            let mut words = words.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match words.follow(conn, world, rules, control)? {
-                Stand::Current => return read(&words),
-                Stand::Older => return Err(Reason::Warming),
-                Stand::Lost => {}
-            }
-        }
-        let bytes = Corpora::size(conn, world).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))? as usize;
-        let (world, rules) = (world.clone(), rules.clone());
-        Err(self.read(WORDS, store, Path::new(STORE_FILE), bytes, move |conn, control| {
-            let words = Corpora::load(conn, world, rules, control)?;
-            // The room was made for so much, and no more.
-            let held = words.bytes();
-            if held > bytes as u64 { Err(Reason::MemoryGrant) } else { Ok((held, Mutex::new(words))) }
         }))
     }
 

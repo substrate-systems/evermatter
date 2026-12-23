@@ -384,7 +384,6 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "resolution": _resolution(root),
             "reach": _reach(root),
             "band": _band(),
-            "claims": read_engine_recall_work.claim_words(),
             "used": _used(),
             "root_prefix": managed_join(""),
         },

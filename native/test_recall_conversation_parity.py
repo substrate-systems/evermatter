@@ -63,7 +63,8 @@ CASES = (
     # An agent's new subject takes the turn's place, whatever the turn itself reaches.
     (refreshed("Tell me about Marit Solheim", focus="the Depot Ledger"), {"focus"}),
     (refreshed("What is planned?", focus="Cargo Sled winter rules"), {"focus"}),
-    (refreshed("marit", focus="the depot", refs=["Knowledge Base/Systems/Depot Ledger.md"]), {"focus"}),
+    # A page that was read does not settle what an agent's own words mean.
+    (refreshed("marit", focus="the depot", refs=["Knowledge Base/Systems/Depot Ledger.md"]), set()),
     (refreshed("Go on", "u Tell me about the Cargo Sled.", focus="When is it due?"), {"conversation"}),
     (refreshed("What is planned?", focus="unheard of subject"), set()),
     (refreshed("Tell me about Marit Solheim"), set()),

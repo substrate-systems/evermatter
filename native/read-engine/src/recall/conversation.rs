@@ -84,7 +84,7 @@ impl Conversation {
         if let Some(focus) = focus {
             let known: HashMap<&str, usize> =
                 heard.reached.iter().enumerate().map(|(at, item)| (item.row.id.as_str(), at)).collect();
-            for mut item in worded(basis, focus, basis.claimed(focus))? {
+            for mut item in worded(basis, focus)? {
                 let named = item.evidence.of(Evidence::NAMING);
                 if named == Evidence::default() {
                     continue;
@@ -112,7 +112,7 @@ impl Conversation {
             .collect();
         for (user, text) in &self.entries {
             let said = basis.language.analyse(text)?;
-            let reached = worded(basis, &said, None)?;
+            let reached = worded(basis, &said)?;
             let names = Evidence::EXACT_ALIAS.and(Evidence::LEXICAL_OVERLAP);
             named.extend(reached.iter().filter(|item| item.evidence.has(names)).map(|item| item.row.id.clone()));
             if *user {
@@ -152,13 +152,12 @@ pub fn carried<'a>(
     Ok((false, Vec::new()))
 }
 
-/// The anchors that a text reaches by its words alone. An earlier message brings no `claimed` collection.
-fn worded<'a>(basis: &Basis<'a>, said: &Turn, claimed: Option<&str>) -> Result<Vec<Candidate<'a>>, Reason> {
+/// The anchors that a text reaches by its words alone.
+fn worded<'a>(basis: &Basis<'a>, said: &Turn) -> Result<Vec<Candidate<'a>>, Reason> {
     let lanes = Lanes {
         near: HashSet::new(),
         found: HashSet::new(),
         used: HashSet::new(),
-        claimed,
         without: &mut |_, _| Ok(HashSet::new()),
     };
     candidates(said, basis.anchors, basis.names, basis.language, basis.rules.resolution(), lanes)

@@ -1,8 +1,8 @@
 //! The socket server: one thread per client connection, one frame at a time on each.
 
 use std::collections::BTreeMap;
-use std::io::{self, BufReader};
-use std::os::unix::io::{AsRawFd, RawFd};
+use std::io;
+use std::os::unix::io::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use serde_json::{json, Value};
 
-use crate::frame::{decode_object, read_frame, write_frame, FrameError, MAX_REQUEST_BYTES};
+use crate::ask::{self, Asked, Asks, Client};
+use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
@@ -31,6 +32,7 @@ struct Counters {
     served: u64,
     not_served: BTreeMap<&'static str, u64>,
     error: BTreeMap<&'static str, u64>,
+    asks: Asks,
 }
 
 pub struct Engine {
@@ -67,37 +69,31 @@ impl Engine {
             let engine = self.clone();
             if engine.connections.fetch_add(1, Ordering::AcqRel) >= MAX_CONNECTIONS {
                 engine.connections.fetch_sub(1, Ordering::AcqRel);
-                let mut stream = stream;
-                let _ = engine.write(&mut stream, &engine.refuse(None, Reason::Busy));
+                let _ = Line::new(stream).send(&json_bytes(&engine.refuse(None, Reason::Busy)));
                 continue;
             }
             std::thread::spawn(move || {
-                engine.connection(stream);
+                engine.connection(&Line::new(stream));
                 engine.connections.fetch_sub(1, Ordering::AcqRel);
             });
         }
         Ok(())
     }
 
-    fn connection(&self, stream: UnixStream) {
-        let Ok(read_half) = stream.try_clone() else {
-            return;
-        };
-        let mut reader = BufReader::new(read_half);
-        let mut writer = stream;
+    fn connection(&self, line: &Line) {
         let mut greeted = false;
         loop {
-            let body = match read_frame(&mut reader, MAX_REQUEST_BYTES) {
-                Ok(Some(body)) => body,
-                Ok(None) | Err(FrameError::Io(_)) => return,
+            let body = match line.next(MAX_REQUEST_BYTES, None) {
+                Ok(Next::Frame(body)) => body,
+                Ok(Next::Ended | Next::Late) | Err(FrameError::Io(_)) => return,
                 Err(_) => {
-                    let _ = self.write(&mut writer, &self.refuse(None, Reason::BadFrame));
+                    let _ = line.send(&json_bytes(&self.refuse(None, Reason::BadFrame)));
                     return;
                 }
             };
             let received = Instant::now();
             let Ok(frame) = decode_object(&body) else {
-                let _ = self.write(&mut writer, &self.refuse(None, Reason::BadFrame));
+                let _ = line.send(&json_bytes(&self.refuse(None, Reason::BadFrame)));
                 return;
             };
             let id = frame.get("id").and_then(Value::as_str).map(str::to_owned);
@@ -107,8 +103,12 @@ impl Engine {
                 .unwrap_or_default()
                 .to_owned();
             if !greeted && op != "hello" {
-                let _ = self.write(&mut writer, &self.refuse(id, Reason::HandshakeRequired));
+                let _ = line.send(&json_bytes(&self.refuse(id, Reason::HandshakeRequired)));
                 return;
+            }
+            if op == ask::ANSWER {
+                // It came after its question's time. The request has had its reply.
+                continue;
             }
             let (answer, keep) = match op.as_str() {
                 "hello" if frame.get("v").and_then(Value::as_u64) == Some(PROTOCOL_VERSION) => {
@@ -123,29 +123,24 @@ impl Engine {
                 },
                 // A reply goes straight to bytes: its `reply` keeps the field order the engine rendered.
                 _ => match Request::parse(frame) {
-                    Ok(request) => (
-                        json_bytes(&self.handle(request, received, writer.as_raw_fd())),
-                        true,
-                    ),
+                    Ok(request) => (json_bytes(&self.handle(request, received, line)), true),
                     Err(reason) => (json_bytes(&self.refuse(id, reason)), false),
                 },
             };
-            if write_frame(&mut writer, &answer).is_err() || !keep {
+            if line.send(&answer).is_err() || !keep {
                 return;
             }
         }
     }
 
-    fn write(&self, stream: &mut UnixStream, value: &Value) -> io::Result<()> {
-        let body = serde_json::to_vec(value).map_err(io::Error::other)?;
-        write_frame(stream, &body)
-    }
-
-    fn count(&self, reply: &Reply) {
+    fn count(&self, reply: &Reply, asked: Option<Asked>) {
         let mut counters = self
             .counters
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(asked) = asked {
+            counters.asks.add(asked);
+        }
         match reply.reason {
             None => counters.served += 1,
             Some(reason) if reply.status == Status::NotServed => {
@@ -157,7 +152,7 @@ impl Engine {
 
     fn refuse(&self, id: Option<String>, reason: Reason) -> Value {
         let reply = Reply::refused(id, reason, None);
-        self.count(&reply);
+        self.count(&reply, None);
         serde_json::to_value(reply).unwrap_or(Value::Null)
     }
 
@@ -193,6 +188,7 @@ impl Engine {
             "recall": recall::report(),
             "connections": self.connections.load(Ordering::Acquire),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
+            "asks": counters.asks.report(),
             "memory_grant_bytes": self.memory_grant_bytes,
         })
     }
@@ -207,22 +203,23 @@ impl Engine {
         json!({"id": id, "op": op, "status": "ok", "epoch": epoch, "store": self.store_state()})
     }
 
-    fn handle(&self, request: Request, received: Instant, door: RawFd) -> Reply {
+    fn handle(&self, request: Request, received: Instant, line: &Line) -> Reply {
         let cpu_started = thread_cpu_ms();
         let window_ms = request
             .budget_ms
             .saturating_sub(request.guard_reserve_ms)
             .saturating_sub(REPLY_GRACE_MS);
         let deadline = received + Duration::from_millis(window_ms);
+        let client = Client::new(line, &request, deadline);
         let mut reply = match admit(&request, deadline, &self.resident) {
             _ if window_ms == 0 => Reply::refused(Some(request.id.clone()), Reason::Deadline, None),
             Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
             Ok(admitted) => {
-                match self.store.begin(&request.store, deadline, Some(door)) {
+                match self.store.begin(&request.store, deadline, Some(line.fd())) {
                     // The window drops at the end of this arm, before the reply is written.
                     Ok(mut window) => {
                         let revision = window.revision;
-                        run(&request, &admitted, &mut window, &self.resident)
+                        run(&request, &admitted, &mut window, &self.resident, &client)
                             .unwrap_or_else(|reason| Reply::refused(Some(request.id.clone()), reason, revision))
                     }
                     Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
@@ -233,7 +230,7 @@ impl Engine {
             wall_ms: received.elapsed().as_secs_f64() * 1000.0,
             cpu_ms: (thread_cpu_ms() - cpu_started).max(0.0),
         };
-        self.count(&reply);
+        self.count(&reply, client.asked());
         reply
     }
 }
@@ -263,13 +260,14 @@ fn run(
     admitted: &Admitted,
     window: &mut Window,
     resident: &Arc<Resident>,
+    client: &Client,
 ) -> Result<Reply, Reason> {
     window.check()?;
     match admitted {
         Admitted::Read(admitted) => read::serve(request, admitted, window),
         Admitted::Records(admitted) => records::serve(request, admitted, window),
         Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
-        Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident),
+        Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident, client),
     }
 }
 

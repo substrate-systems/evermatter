@@ -7,6 +7,8 @@ import datetime as dt
 import json
 import random
 import sqlite3
+import sys
+import time
 from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
@@ -37,23 +39,32 @@ from test_recall_parity import (
 from test_search_parity import serving
 
 from evermatter import (
+    activation_conventions,
     agenda,
     capture_carrier,
     commands,
+    due_state,
+    measurement_units,
+    page_fields,
     prominence,
     read_engine_client,
     read_engine_recall_day,
+    record_currency,
+    records_digest,
+    semantic_contract,
     structured_collections,
     time_zone_setting,
+    vocabulary_delta,
     working_set_runtime,
     writer_lease,
 )
-from evermatter.collection_store import capability, date_index, schema
+from evermatter.collection_store import capability, connection, date_index, schema
 from evermatter.governance.principal import (
     library_scope,
     owner_principal,
     request_scope,
 )
+from evermatter.vault_store import importer
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -265,12 +276,32 @@ _FIELDS = ("    who: {type: enum, enum: [me, programme]}\n    snooze_until: {typ
            "    snooze_note: {type: string}\n")
 
 
-def _write(root: Path, command: str, **args: Any) -> None:
-    """Run one write as the owner, through the running service's writer."""
+def _call(root: Path, command: str, **args: Any) -> dict[str, Any]:
+    """Run one call as the owner, through the running service's writer."""
     [found] = (one for one in commands.PRODUCT_COMMANDS if one.name == command)
     with request_scope(owner_principal(surface="mcp")), library_scope():
-        reply = writer_lease.invoke_command(found, root, why="An invented day", **args)
+        reply = writer_lease.invoke_command(found, root, **args)
     assert not reply.get("error"), reply
+    return reply
+
+
+def _write(root: Path, command: str, **args: Any) -> None:
+    _call(root, command, why="An invented day", **args)
+
+
+def _known(root: Path) -> None:
+    """Give each collection's page its place in the word index, as a running service's watcher does, and wait for the
+    index of the rows' links."""
+    with closing(sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)) as conn:
+        for _ in range(300):
+            unknown = [path for path, in conn.execute(
+                "SELECT manifest_path FROM collections WHERE manifest_path NOT IN (SELECT path FROM pages)")]
+            unread = conn.execute("SELECT collection_id FROM item_reference_state WHERE ready=0").fetchall()
+            if not unknown and not unread:
+                return
+            importer.Importer(root).import_paths(unknown)
+            time.sleep(0.1)
+    raise AssertionError((unknown, unread))
 
 
 def _dated_collections(root: Path) -> None:
@@ -351,6 +382,267 @@ def test_the_agenda_of_a_store_is_pythons(vault_root, engine, tmp_path, monkeypa
     assert {packet["owner_page"]["state"] for packet in served} == {"identified"}
 
 
+TIDES, BERTHS, ROPES, CHECKS = (key(at) for at in (92, 93, 94, 95))
+_ROW_FIELDS = ("    label: {type: string, required: true}\n    station: {type: link}\n    height: {type: number, unit: metre}\n"
+               "    crew: {type: integer, unit: kilogram}\n    state: {type: enum, enum: [calm, rough]}\n"
+               "    wet: {type: boolean}\n    note: {type: string}\n")
+_DAY = "    day: {type: date}\n"
+#: What a manifest says of its pages, and with that how the store keeps its rows: in columns, or each as a document.
+_TYPED, _JSON = "view_mode: summary\n", ""
+#: Each collection's title, natural key, row format, fields and indexes. Only the first can walk an index to its newest row.
+_ROW_COLLECTIONS = {
+    TIDES: ("Tide Log", "label", _TYPED, _ROW_FIELDS + _DAY,
+            "indexes:\n  newest: {keys: [{field: day, direction: desc}]}\n"),
+    BERTHS: ("Berth Ledger \u2603", "day, label", _JSON, _ROW_FIELDS + _DAY,
+             "indexes:\n  by_day: {keys: [{field: day}, {field: height}]}\n"),
+    ROPES: ("Rope Stock", "label", _JSON, _ROW_FIELDS, ""),
+    CHECKS: ("Harbour Checks", "station, label", _TYPED, _ROW_FIELDS + _DAY + "    seen: {type: datetime}\n",
+             "indexes:\n  seen: {keys: [{field: seen, direction: desc}, {field: label}]}\n"),
+}
+
+
+def _row_collections(root: Path) -> None:
+    """Records collections in both row formats, whose rows a recall orders by an index, by a sort or by last change."""
+    for collection, (title, natural, layout, fields, indexes) in _ROW_COLLECTIONS.items():
+        name = title.split(" \u2603")[0]
+        text = (f"---\ntype: collection\nexomem_id: {collection}\ntitle: {json.dumps(title, ensure_ascii=False)}\n"
+                "semantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: active\n"
+                f"{layout}storage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n{indexes}"
+                f"item_schema:\n  natural_key: [{natural}]\n  fields:\n{fields}---\n")
+        _write(root, "record_memory", action="create", manifest_path=f"Knowledge Base/Records/{name}/_collection.md",
+               manifest_text=text)
+        for at in range(9 if collection == TIDES else 7):
+            # Two rows share a day, one has none, and some days pass between the write and the recall.
+            item = {"label": f"{name[0]}{at} \u00b7 \"{'long ' * (at % 3 * 9)}\"", "station": f"[[Station {at % 2}]]",
+                    "height": (0.1 + 0.2, 1e21, -0.0, 12.5, 3, 1e-7, 40)[at % 7], "crew": at * 1000 - 2, "wet": at % 2 == 0,
+                    "state": ("calm", "rough")[at % 2], "note": "Line one,\nthen \u2603 " + "a longer remark " * (at * 2)}
+            if "day:" in fields and at != 3:
+                item["day"] = f"2030-02-{10 + at // 2:02d}"
+            if "seen:" in fields:
+                item["seen"] = f"2030-02-{17 - at:02d}T23:30:00Z"
+            for left_out in ("height", "note", "wet")[: at % 4]:
+                item.pop(left_out)
+            _write(root, "record_memory", action="append", collection=collection, item=item)
+
+
+class _Readings(list):
+    """Turns that reach Records collections by name and by a link, in much and in little room. Before the later ones a
+    row changes, the vault narrows what a recall reads, and a unit leaves the vocabulary."""
+
+    everything = "What do the Tide Log, Berth Ledger, Rope Stock and Harbour Checks say?"
+
+    def __init__(self, monkeypatch, root: Path) -> None:
+        self.monkeypatch, self.root = monkeypatch, root
+        self.first = [
+            *({"turn": turn, "max_chars": 12_000} for turn in (
+                self.everything, "Tide Log", "Berth Ledger", "Rope Stock", "Harbour Checks", "What is in the rope log?",
+                "What did the Mooring Plan say?", "What is the Breakwater Crew on?")),
+            *({"turn": self.everything, "max_chars": chars} for chars in (900, 1_500, 2_500, 4_000, 6_000)),
+            {"turn": "Tide Log", "max_chars": 1_800},
+        ]
+        self.last = [{"turn": turn, "max_chars": 12_000} for turn in (self.everything, "Tide Log", "What is the Breakwater Crew on?")]
+        super().__init__([*self.first, *self.last, *self.last, *self.last])
+
+    def _budgets(self, **budgets: int) -> None:
+        path = activation_conventions.override_path(self.root)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"schema_version": 1, "budgets": budgets}), "utf-8")
+        # The store holds the file that a recall reads.
+        importer.Importer(self.root).import_paths([path.relative_to(self.root).as_posix()])
+        activation_conventions.clear_cache()
+        assert activation_conventions.load_conventions(self.root).conventions.budget("records_rows") == budgets["records_rows"]
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        _known(self.root)
+        yield from self.first
+        _write(self.root, "record_memory", action="append", collection=TIDES,
+               item={"label": "T-new", "station": "[[Station 1]]", "day": "2030-02-20", "height": 7})
+        known = measurement_units.units
+        self.monkeypatch.setattr(measurement_units, "units", lambda root: {
+            name: unit for name, unit in known(root).items() if name != "metre"})
+        yield from self.last
+        for collections, chars in ((1, 3_000), (2, 1_400)):
+            self._budgets(records_rows=2, records_scan_rows=5, records_max_collections=collections, records_max_chars=chars)
+            yield from self.last
+
+
+class _LaterDay(dt.datetime):
+    """The clock of a recall that comes weeks after the rows' own dates."""
+
+    @classmethod
+    def now(cls, tz=None):
+        return dt.datetime(2030, 2, 14, 23, 15, 40, tzinfo=dt.UTC).astimezone(tz)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_rows_of_a_reached_collection_are_pythons(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
+    """Catches a row out of order, a value or unit in another form, a row that changed and is served as it was, a
+    collection that a link reaches and the reply leaves out, and a cut that does not say what it left out."""
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+
+    async def filled() -> None:
+        async with serving():
+            await asyncio.to_thread(_row_collections, vault_root)
+
+    asyncio.run(filled())
+    monkeypatch.setattr(records_digest, "dt", SimpleNamespace(datetime=_LaterDay, UTC=dt.UTC))
+    monkeypatch.setattr(record_currency, "_now", lambda: _LaterDay.now(dt.UTC))
+    zone = SimpleNamespace(name="Asia/Kathmandu", why=None)
+    monkeypatch.setattr(time_zone_setting, "current", lambda _root: zone)
+    pages = {
+        "Knowledge Base/Notes/Insights/Mooring Plan.md": (
+            "---\ntype: insight\nstatus: active\n---\n\n# Mooring Plan\n\nSee [[Tide Log]], [[Rope Stock/_collection]], "
+            "[[Records/Harbour Checks/_collection|the checks]] and [[Nowhere at all]].\n"),
+        "Knowledge Base/Entities/Organizations/Breakwater Crew.md": (
+            "---\ntype: entity\nentity_type: organization\nstatus: active\n---\n\n# Breakwater Crew\n\n## Summary\n\n"
+            "The crew keeps the [[Berth Ledger]], the [[Rope Stock]] and the [[Tide Log#Items]].\n"),
+    }
+    with request_scope(owner_principal(surface="mcp")):
+        served = same_parts(vault_root, engine, tmp_path, packets, pages, _Readings(monkeypatch, vault_root))
+    blocks = [packet.get("records", {}) for packet in served]
+    entries = [entry for block in blocks for entry in block.get("entries", [])]
+    assert {"ready", "header", "omitted"} <= {entry["state"] for entry in entries}
+    assert {"exact_alias", "linked"} <= {entry["reached_by"] for entry in entries}
+    assert {packet["owner_page"]["state"] for packet in served} == {"unidentified"}
+
+
+TAB, SLIPS, SPARES = (key(at) for at in (96, 97, 98))
+MARA, IVEL, PELL, QUIN, KEEPING = (key(at) for at in (81, 82, 83, 84, 85))
+_LEDGER_FIELDS = "    label: {type: string, required: true}\n    person: {type: link}\n"
+#: Each ledger's title, row format, declarations and fields.
+_LEDGERS = {
+    TAB: ("Tab", _TYPED,
+          "claims:\n  terms: [owes, lent, Borrowed-sums]\n"
+          f"capture: {{method: \"evermatter://memory/{KEEPING}\"}}\n"
+          "subject: {field: person, measure: amount, state: status, order: day, show: [note, due, amount]}\n",
+          "    amount: {type: integer, unit: kilogram, description: \"Positive: they owe me. \u2603 "
+          + "Negative: I owe them. " * 12 + "\"}\n    status: {type: enum, enum: [settled, provisional]}\n"
+          "    day: {type: date}\n    due: {type: date}\n    note: {type: string}\n"),
+    SLIPS: ("Paper \"slips\"", _JSON,
+            "claims: {tags: [loans], terms: [owe]}\ncapture: {method: \"[[Notes/Insights/Keeping the tab|how]]\"}\n"
+            "subject: {field: person, measure: share, state: paid, order: at, recent: 2}\n",
+            "    share: {type: number}\n    paid: {type: boolean}\n    at: {type: datetime}\n    changed: {type: string}\n"),
+    SPARES: ("Spares", _TYPED,
+             "claims:\n  terms: [owe]\nsubject: {field: person, measure: count, recent: 0}\n",
+             "    count: {type: number, unit: metre}\n"),
+}
+
+
+def _ledgers(root: Path) -> None:
+    for collection, (title, layout, declared, fields) in _LEDGERS.items():
+        name = title.split()[0]
+        text = (f"---\ntype: collection\nexomem_id: {collection}\ntitle: {json.dumps(title)}\n"
+                f"semantic_profile: records\ncollection_version: 1\nschema_version: 1\nlifecycle: active\n{declared}"
+                f"{layout}storage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n"
+                f"item_schema:\n  natural_key: [label]\n  fields:\n{_LEDGER_FIELDS}{fields}---\n")
+        _write(root, "record_memory", action="create", manifest_path=f"Knowledge Base/Records/{name}/_collection.md",
+               manifest_text=text)
+
+
+def _cite(root: Path, collection: str, label: str, page: str, **values: Any) -> None:
+    _write(root, "record_memory", action="append", collection=collection,
+           item={"label": label, "person": f"evermatter://memory/{page}", **values})
+
+
+class _Owed(list):
+    """Turns that name people whom ledgers cite, in much and in little room, and turns that name or claim nothing."""
+
+    turn = "What does Mara owe me?"
+    everyone = "What do Mara, Ivel, Pell and Quin owe me?"
+
+    def __init__(self, root: Path) -> None:
+        self.root = root
+        self.first = [
+            {"turn": self.turn, "max_chars": 12_000}, {"turn": self.everyone, "max_chars": 16_000},
+            *({"turn": turn, "max_chars": 12_000} for turn in (
+                "Did Ivel get the loan?", "Has Quin borrowed the tab?", "How is Mara these days?", "Who owes me what?")),
+            *({"turn": turn, "max_chars": chars} for turn in (self.turn, self.everyone)
+              for chars in (900, 1_500, 2_000, 3_000, 4_500)),
+        ]
+        super().__init__([*self.first, self.turn])
+
+    def _rows(self) -> None:
+        amounts = ((40, "settled", 1), (25, "provisional", 13), (None, "settled", 9), (15, "settled", None), (-7, None, 13))
+        for at, (amount, status, day) in enumerate(amounts):
+            dated = {} if day is None else {"day": f"2030-02-{day:02d}", "due": f"2030-02-{day + 1:02d}"}
+            _cite(self.root, TAB, f"t{at}", MARA, amount=amount, status=status, note=f"entry {at} \u2603", **dated)
+        _cite(self.root, TAB, "i0", IVEL, amount=None, status="provisional")
+        _cite(self.root, TAB, "q0", QUIN, amount=1, status="settled", day="2029-12-31")
+        # Binary floats read 0.1 + 0.2 - 4.15 with noise, and the earlier text here is the later instant.
+        for at, (share, paid, when) in enumerate((
+            (0.1, True, "2030-01-01T23:30:00-05:00"), (0.2, True, "2030-01-02T01:00:00+00:00"), (-4.15, True, None),
+            (12.35, False, "2030-01-01T00:00:00Z"), (3, None, "2029-01-01T00:00:00Z"), (1e-7, False, None))):
+            _cite(self.root, SLIPS, f"s{at}", MARA, share=share, **({} if paid is None else {"paid": paid}),
+                  **({"at": when} if when else {}))
+        for at, share in enumerate((-0.1, -0.2, 0.3)):
+            _cite(self.root, SLIPS, f"i{at}", IVEL, share=share, paid=True)
+        _cite(self.root, SPARES, "p0", PELL, count=2.5)
+        _cite(self.root, SPARES, "p1", PELL, count=4)
+
+    def _settled(self) -> None:
+        _known(self.root)
+        semantic_contract.build_corpus_context(self.root)
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        self._rows()
+        self._settled()
+        yield from self.first
+        _cite(self.root, TAB, "t9", MARA, amount=1_000, status="settled", day="2030-02-14")
+        self._settled()
+        yield {"turn": self.turn, "max_chars": 12_000}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_sums_of_a_named_page_are_pythons(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
+    """Catches a sum with the noise of floats, an unknown amount that no longer shows, a newest row picked by its text
+    and not by its instant, a person's ledger that is left out without a word, and a sum that a new row does not reach."""
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a page is cited by what the corpus holds
+
+    async def filled() -> None:
+        async with serving():
+            await asyncio.to_thread(_ledgers, vault_root)
+
+    asyncio.run(filled())
+    monkeypatch.setattr(records_digest, "dt", SimpleNamespace(datetime=_LaterDay, UTC=dt.UTC))
+    monkeypatch.setattr(record_currency, "_now", lambda: _LaterDay.now(dt.UTC))
+    monkeypatch.setattr(time_zone_setting, "current", lambda _root: SimpleNamespace(name="Asia/Kathmandu", why=None))
+    names = {"Mara Quillon": MARA, "Ivel Brask": IVEL, "Pell Arden": PELL, "Quin Aldous": QUIN}
+    pages = {f"{PEOPLE}/{name}.md": (
+        f"---\ntype: entity\nentity_type: person\nevermatter_id: {ident}\nstatus: active\naliases: [{name.split()[0]}]\n"
+        f"---\n\n# {name}\n\n## Summary\n\nA friend.\n") for name, ident in names.items()}
+    pages["Knowledge Base/Notes/Insights/Keeping the tab.md"] = (
+        f"---\ntype: insight\nevermatter_id: {KEEPING}\nstatus: active\n---\n\n# Keeping the [[Tab]] \u2603\n\nOne row each.\n")
+    # A vault that gave up the field of the mark leaves open who the owner is.
+    monkeypatch.setattr(page_fields, "identity_fields", lambda _root: frozenset())
+    pages[f"{PEOPLE}/Rowan.md"] = _person("Rowan")
+    module, refused = sys.modules["test_recall_parity"], []
+    ask = module.engine_recall
+
+    def asked(*args: Any) -> read_engine_client.EngineReply:
+        reply = ask(*args)
+        if reply.status == "served" and not refused and reply.reply.get("subject_records", {}).get("entries"):
+            # Python gives no number while no corpus says which page an identity names.
+            with monkeypatch.context() as patched:
+                patched.setattr(semantic_contract, "borrow_link_snapshot", lambda *_args, **_options: (None, "cold"))
+                refused.append(ask(*args).reason)
+        return reply
+
+    monkeypatch.setattr(module, "engine_recall", asked)
+    with request_scope(owner_principal(surface="mcp")):
+        served = same_parts(vault_root, engine, tmp_path, packets, pages, _Owed(vault_root))
+    assert {packet["owner_page"]["state"] for packet in served} == {"unknown"}
+    assert refused == ["citations"]
+    blocks = [packet.get("subject_records", {}) for packet in served]
+    entries = [entry for block in blocks for entry in block.get("entries", [])]
+    assert {"ready", "omitted"} <= {entry["state"] for entry in entries}
+    assert {collection for entry in entries for collection in _LEDGERS if collection in entry["collection"]["ref"]} \
+        == {*_LEDGERS}
+    tabs = [[entry for entry in block.get("entries", []) if entry["collection"]["title"] == "Tab"] for block in blocks]
+    assert tabs[-1][0]["total"]["sum"] == tabs[0][0]["total"]["sum"] + 1_000
+    assert any("newest" not in entry for tab in tabs for entry in tab if entry["state"] == "ready"), "no entry was cut"
+
+
 class _Conversation(list):
     """The recalls of one conversation, each with the token of the packet before it, whole, stale or left out."""
 
@@ -377,13 +669,14 @@ def test_a_caller_gets_each_carried_block_once(vault_root, engine, tmp_path, mon
     monkeypatch.setenv(prominence._SURFACE_ENV, "claude-ai")
     probe = read_engine_client.probe
 
-    def without_map(binary: Path) -> dict[str, Any]:
-        """The engine's map refuses a caller's token, so Python's own map and slice stand in for it here."""
+    def alone(binary: Path) -> dict[str, Any]:
+        """The engine's map and other parts refuse a caller's token, so Python's own stand in for them here."""
         report = probe(binary)
-        report["recall"]["missing"] += [name for name in ("map", "turn_slice") if name not in report["recall"]["missing"]]
+        ours = {"later_turns", "capture_policy", "capture_scopes", "hook_cadence", "owner_page"}
+        report["recall"]["missing"] = [name for name in report["recall"]["parts"] if name not in ours]
         return report
 
-    monkeypatch.setattr(read_engine_client, "probe", without_map)
+    monkeypatch.setattr(read_engine_client, "probe", alone)
     pages = {f"{PEOPLE}/Rowan {at}.md": _person(f"Rowan {at}", key(at) if at % 2 else None) for at in range(6)}
     # A firm can be the owner. An old page and a concept cannot.
     pages |= {f"{PEOPLE}/Rowan old.md": _person("Rowan old", status="superseded"),
@@ -397,3 +690,148 @@ def test_a_caller_gets_each_carried_block_once(vault_root, engine, tmp_path, mon
     assert [sorted(packet.keys() & {"capture_policy", "capture_scopes"}) for packet in changed] == [
         ["capture_policy"], ["capture_scopes"]]
     assert first["owner_page"]["pages_total"] == 7
+
+
+class _Told(list):
+    """The recalls of conversations that last heard of the vocabulary at different moments, in much and in little room."""
+
+    turn = "What are the Cargo Sled constraints?"
+
+    def __init__(self, root: Path) -> None:
+        super().__init__([self.turn])
+        self.root = root
+        self.told: str | None = None
+        #: What Python claims, what the engine leaves to claim, and both of each recall.
+        self.claimed: set[tuple[str, str | None]] = set()
+        self.compared: list[tuple[set, set]] = []
+
+    def _add(self, **described: str) -> str:
+        """Save these relations at once, and give what a conversation is told that heard of them all."""
+        seen = _call(self.root, "schema_memory", subject="relations", operation="inspect")
+        _write(self.root, "schema_memory", subject="relations", operation="save", expected_hash=seen["content_hash"],
+               proposal={"upsert": {f"vault.{name}": {"parent": "relates_to", "description": text}
+                                    for name, text in described.items()}})
+        # The history that says when an entry came is a file, which the service writes after the save.
+        with request_scope(owner_principal(surface="mcp")), library_scope():
+            for _ in range(300):
+                now = read_engine_recall_day.PARTS["vocabulary_delta"](self.root, {})
+                if {f"vault.{name}" for name in described} <= {json.loads(one["entry"])["key"] for one in now["added"]}:
+                    return f"{now['digest']}@{now['added'][0]['stamp']}"
+                time.sleep(0.1)
+        raise AssertionError(now)
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        first = self._add(moors="Ties up at the quay.", hauls="Pulls \u2603 " + "a heavy load " * 12)
+        last = self._add(**{name: f"\"{name}\"" for name in ("winches", "tows", "stows", "lashes")})
+        self.claimed.clear()
+        # Never told, told of the first save, told of all, and told of an older state of what nothing was added to since.
+        for self.told in (None, first, last, f"{'0' * 24}@{last.partition('@')[2]}", "0" * 24):
+            yield {"turn": self.turn, "max_chars": 16_000}
+        for self.told in (None, first):
+            for chars in range(1_000, 6_000, 400):
+                yield {"turn": self.turn, "max_chars": chars}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_conversation_hears_of_new_vocabulary_once(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
+    """Catches an entry that a conversation never hears of or hears of twice, a count of the others that is wrong, and a
+    block that takes room that the packet does not have."""
+    monkeypatch.setenv(prominence._SURFACE_ENV, "claude-ai")
+    turns = _Told(vault_root)
+    monkeypatch.setattr(due_state, "conversation_session", lambda session=None: "caller:invented")
+    monkeypatch.setattr(due_state, "acknowledged", lambda scope, **_: turns.told)
+
+    def claim(scope: str, value: str, *, previous: str | None, **_: Any) -> bool:
+        if scope == vocabulary_delta.SCOPE:
+            turns.claimed.add((value, previous))
+        return True
+
+    monkeypatch.setattr(due_state, "claim", claim)
+    module = sys.modules["test_recall_parity"]
+    ask = module.engine_recall
+
+    def asked(*args: Any) -> read_engine_client.EngineReply:
+        reply = ask(*args)
+        if reply.status == "served":
+            left = {(one["value"], one["previous"]) for one in reply.intents if one["kind"] == "claim"}
+            turns.compared.append((turns.claimed, left))
+            turns.claimed = set()
+        return reply
+
+    monkeypatch.setattr(module, "engine_recall", asked)
+    with request_scope(owner_principal(surface="mcp")), library_scope():
+        served = same_parts(vault_root, engine, tmp_path, packets, {}, turns)
+    blocks = [packet.get("vocabulary_delta", {}) for packet in served]
+    assert [(len(block.get("entries", [])), block.get("more")) for block in blocks[:5]] == [
+        (5, 1), (4, None), (0, None), (0, None), (5, 1)]
+    assert len({len(block.get("entries", [])) for block in blocks[5:]}) > 3, "no packet was too small for every entry"
+    assert [theirs for theirs, _ in turns.compared] == [ours for _, ours in turns.compared]
+
+
+def _promised(title: str, check: str = "", *, ident: str = "", links: tuple[str, ...] = (), kind: str = "insight") -> str:
+    """A page, with a prediction whose day has passed when ``check`` names one."""
+    head = "".join(f"{line}\n" for line in (f"type: {kind}", kind == "entity" and "entity_type: person",
+                                            ident and f"evermatter_id: {ident}", "status: active") if line)
+    prose = " ".join(("A trial of the ropes.", *(f"See [[{link}]]." for link in links)))
+    owed = f"\n## Prediction\n\n- id: p1\n- check_by: {check}\n\nThe rope of {title} holds.\n" if check else ""
+    return (f"---\n{head}created: 2024-01-01\nupdated: 2024-01-01\n---\n\n# {title}\n\n## Summary\n\n{prose}\n{owed}")
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
+    """Catches a due item that is named for a page that the turn did not reach, one of a linked page that hides the one of
+    the lead itself, and an answer of the worker that is late, missing or old and reads as if nothing were due."""
+    notes = "Knowledge Base/Notes/Insights"
+    pages = {
+        f"{PEOPLE}/Orrin Vale.md": _promised("Orrin Vale", "2025-06-01", ident=key(301), kind="entity"),
+        f"{PEOPLE}/Tessa Wren.md": _promised("Tessa Wren", kind="entity"),
+        f"{PEOPLE}/Ulla Marsh.md": _promised("Ulla Marsh", ident=key(302), kind="entity"),
+        f"{PEOPLE}/Bram Holt.md": _promised("Bram Holt", kind="entity"),
+        # The oldest item of all, on a page that no turn reaches.
+        f"{notes}/unrelated-rope.md": _promised("Unrelated rope", "2024-02-01"),
+        f"{notes}/pier-rope.md": _promised("Pier rope", "2024-03-01", ident=key(303), links=("Orrin Vale", "Tessa Wren")),
+        f"{notes}/mast-rope.md": _promised("Mast rope", "2024-05-01", links=("Tessa Wren", "Ulla Marsh")),
+    }
+    module, seen, refused = sys.modules["test_recall_parity"], {}, {}
+    ask, answers = module.engine_recall, read_engine_recall_day.answers
+    spoilt = {
+        "late": lambda told: time.sleep(0.4) or told,
+        "no answer": lambda told: told["nothing"],
+        "no whole due state": lambda told: told | {"covers": None},
+        "a page behind": lambda told: told | {"covers": told["covers"] | {"audit": 0}},
+        "a row behind": lambda told: told | {"covers": told["covers"] | {"txn": told["covers"]["txn"] - 1}},
+        "another store": lambda told: told | {"covers": told["covers"] | {"store": "invented:1"}},
+    }
+
+    def asked(*args: Any) -> read_engine_client.EngineReply:
+        reply = ask(*args)
+        due = reply.status == "served" and reply.reply.get("relevant_due_refs")
+        if due and not refused:
+            for name, spoil in spoilt.items():
+                monkeypatch.setattr(read_engine_recall_day, "answers", lambda *caller, spoil=spoil: (
+                    lambda *question: spoil(answers(*caller)(*question))))
+                refused[name] = ask(*args).reason
+            monkeypatch.setattr(read_engine_recall_day, "answers", answers)
+            # The same connection serves again: what came too late is no reply to the next request.
+            reply = ask(*args)
+        if due:
+            seen[args[2]["turn"]] = {record["path"] for record in reply.records}
+        return reply
+
+    monkeypatch.setattr(module, "engine_recall", asked)
+    turns = ("What do I know about Orrin Vale?", "What do I know about Tessa Wren?", "What do I know about Ulla Marsh?",
+             "Compare Ulla Marsh with Tessa Wren.", "What do I know about Bram Holt?")
+    with request_scope(owner_principal(surface="mcp")):
+        served = same_parts(vault_root, engine, tmp_path, packets, pages, turns)
+    due = [[(item["ref"], item["anchor"]) for item in packet.get("relevant_due_refs", [])] for packet in served]
+    assert [len(items) for items in due] == [1, 1, 1, 1, 0], due
+    assert key(301) in due[0][0][0] and key(301) in due[0][0][1], "the lead's own item goes first"
+    assert key(303) in due[1][0][0] and "Tessa Wren" in due[1][0][1]
+    assert "mast-rope" in due[2][0][0] and key(302) in due[2][0][1]
+    # The door decides the release of a reply by the pages that its records name.
+    assert f"{PEOPLE}/Orrin Vale.md" in seen[turns[0]] and f"{notes}/pier-rope.md" in seen[turns[1]]
+    assert refused == {"late": "due_rows_late", "no answer": "due_rows_late"} | dict.fromkeys(
+        ("no whole due state", "a page behind", "a row behind", "another store"), "due_state_behind")
+    asks = read_engine_client.probe(engine[1])["asks"]
+    assert (asks["late"], asks["failed"]) == (1, 1) and asks["answered"] <= asks["asked"] - 2
+    assert asks["waited_ms"]["longest"] >= 140

@@ -193,7 +193,8 @@ fn collections(reader: &Reader) -> Result<Vec<Source>, Reason> {
     Ok(found)
 }
 
-fn manifest(reader: &Reader, id: &str, hash: &str) -> Result<Arc<Manifest>, Reason> {
+/// The manifest that a collection of the store has now, whose hash the caller read.
+pub fn manifest(reader: &Reader, id: &str, hash: &str) -> Result<Arc<Manifest>, Reason> {
     Manifest::held(hash, || {
         reader
             .conn
@@ -438,7 +439,7 @@ fn name(
 const DECODED: usize = 256 * 1024;
 
 /// Python's `str` of a value in a title. None for one that the row lacks.
-fn text(value: &J) -> Result<Option<String>, Reason> {
+pub fn text(value: &J) -> Result<Option<String>, Reason> {
     Ok(Some(match value {
         J::Null => return Ok(None),
         J::Str(text) => text.clone(),

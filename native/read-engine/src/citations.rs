@@ -69,22 +69,40 @@ struct Reader<'a> {
     control: &'a Control,
 }
 
-/// The link fields of the store, which answer for any number of pages.
-pub(crate) struct Citations<'a> {
-    reader: Reader<'a>,
-    declared: Vec<Citing>,
-}
-
 /// The `cited_by` of the page with `id`, the number of citations, and the stored units that it shows.
 pub(crate) fn cited_by(conn: &Connection, control: &Control, id: &str) -> Result<(J, i64, Vec<Record>), Reason> {
-    let citations = Citations::open(conn, control)?;
-    let (count, mut entries) = citations.entries(id, LISTED + 1, |_, _| true)?;
+    let reader = Reader { conn, control };
+    let cited = format!("memory:{id}");
+    let declared = reader.declared()?;
+    let (mut count, mut entries) = (0, Vec::new());
+    // Python lists citations by collection, field and row, which is the order of these loops.
+    for citing in &declared {
+        for (field, link) in citing.fields.iter().filter_map(|(name, field)| Some((name, field.link()?))) {
+            let entered = reader.entered(&citing.id, field, &cited)?;
+            count += entered;
+            if entered > 0 && entries.len() <= LISTED {
+                let room = LISTED + 1 - entries.len();
+                let rows = reader.rows(&citing.id, field, &cited, room)?;
+                entries.extend(rows.into_iter().map(|(row_id, key, row_version)| Entry {
+                    citing, field, relation: link.relation.as_deref(), row_id, key, row_version,
+                }));
+            }
+        }
+    }
     let more = match entries.len() > LISTED {
         true => J::Str(cursor(&entries[LISTED - 1])),
         false => J::Null,
     };
     entries.truncate(LISTED);
-    let (items, records) = citations.items(&entries)?;
+    let (mut items, mut records) = (Vec::new(), Vec::new());
+    for of_one in entries.chunk_by(|left, right| std::ptr::eq(left.citing, right.citing)) {
+        let (shown, source) = reader.shown(of_one[0].citing)?;
+        for entry in of_one {
+            items.push(reader.citation(entry, &shown)?);
+            records.push(Record { unit: entry.key.clone(), revision: entry.row_version, ..source.clone() });
+        }
+        records.push(source);
+    }
     let reply = J::obj([
         ("state", J::str("ready")),
         ("items", J::Arr(items)),
@@ -93,57 +111,6 @@ pub(crate) fn cited_by(conn: &Connection, control: &Control, id: &str) -> Result
         ("more", more),
     ]);
     Ok((reply, count, records))
-}
-
-impl<'a> Citations<'a> {
-    pub(crate) fn open(conn: &'a Connection, control: &'a Control) -> Result<Citations<'a>, Reason> {
-        let reader = Reader { conn, control };
-        Ok(Citations { declared: reader.declared()?, reader })
-    }
-
-    /// How many rows cite the page with `id`, and the first `most` of them that are of a `listed` link field of
-    /// their collection, with the stored units that they show.
-    pub(crate) fn first(
-        &self, id: &str, most: usize, listed: impl Fn(&str, &str) -> bool,
-    ) -> Result<(i64, Vec<J>, Vec<Record>), Reason> {
-        let (count, entries) = self.entries(id, most, listed)?;
-        let (items, records) = self.items(&entries)?;
-        Ok((count, items, records))
-    }
-
-    fn entries(
-        &self, id: &str, most: usize, listed: impl Fn(&str, &str) -> bool,
-    ) -> Result<(i64, Vec<Entry<'_>>), Reason> {
-        let cited = format!("memory:{id}");
-        let (mut count, mut entries) = (0, Vec::new());
-        // Python lists citations by collection, field and row, which is the order of these loops.
-        for citing in &self.declared {
-            for (field, link) in citing.fields.iter().filter_map(|(name, field)| Some((name, field.link()?))) {
-                let entered = self.reader.entered(&citing.id, field, &cited)?;
-                count += entered;
-                if entered > 0 && entries.len() < most && listed(&citing.id, field) {
-                    let rows = self.reader.rows(&citing.id, field, &cited, most - entries.len())?;
-                    entries.extend(rows.into_iter().map(|(row_id, key, row_version)| Entry {
-                        citing, field, relation: link.relation.as_deref(), row_id, key, row_version,
-                    }));
-                }
-            }
-        }
-        Ok((count, entries))
-    }
-
-    fn items(&self, entries: &[Entry]) -> Result<(Vec<J>, Vec<Record>), Reason> {
-        let (mut items, mut records) = (Vec::new(), Vec::new());
-        for of_one in entries.chunk_by(|left, right| std::ptr::eq(left.citing, right.citing)) {
-            let (shown, source) = self.reader.shown(of_one[0].citing)?;
-            for entry in of_one {
-                items.push(self.reader.citation(entry, &shown)?);
-                records.push(Record { unit: entry.key.clone(), revision: entry.row_version, ..source.clone() });
-            }
-            records.push(source);
-        }
-        Ok((items, records))
-    }
 }
 
 /// `page_citations._encode`: the ASCII text of `json.dumps` in lower-case hex.

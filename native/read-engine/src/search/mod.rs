@@ -10,10 +10,10 @@
 
 mod citations;
 mod excerpt;
-pub mod graph;
+mod graph;
 mod images;
 mod lexical;
-pub mod links;
+mod links;
 pub mod pages;
 mod parents;
 mod passage;
@@ -76,11 +76,11 @@ pub struct State {
     function_stems: HashSet<String>,
     referents: referents::Config,
     policy: rank::Policy,
-    pub ranking: rank::Config,
-    pub graph: graph::Config,
+    ranking: rank::Config,
+    graph: graph::Config,
     units: units::Vocabulary,
     /// The worker's day, `YYYY-MM-DD`.
-    pub today: String,
+    today: String,
     corrections: Corrections,
     /// `commands.op_ask_memory`'s own limit.
     default_limit: i64,

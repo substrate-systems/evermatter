@@ -22,9 +22,6 @@ pub struct Reached {
     pub gap: Option<String>,
 }
 
-/// The references of the skills that the listing of this generation offers, by a line or by name (`skills_context.offered_refs`).
-pub struct Offered(pub Vec<String>);
-
 /// The domains of the profiles that the turn touches, each with those above it (`domain_profiles.Reading.domains`).
 #[derive(Clone, Debug, Deserialize)]
 pub struct Touched(pub Vec<String>);

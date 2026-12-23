@@ -35,7 +35,6 @@ pub struct Scores<'s> {
 
 struct Level {
     threshold: f64,
-    spread: f64,
     /// How far the threshold moves when every score moves by one.
     slope: f64,
 }
@@ -44,35 +43,7 @@ impl Rules {
     /// The rows that clear the level of their own population, with their exact scores; None for a population that
     /// says nothing about chance. A row that rounding could put on either side refuses.
     pub fn cleared(&self, scores: &mut Scores) -> Result<Option<Vec<(usize, f32)>>, Reason> {
-        self.over(scores, None)
-    }
-
-    /// The rows, of all, that clear the level of these alone (`chance_band.semantic_threshold`).
-    pub fn cleared_over(&self, scores: &mut Scores, some: &[usize]) -> Result<Option<Vec<(usize, f32)>>, Reason> {
-        self.over(scores, Some(some))
-    }
-
-    /// Whether `best` could pass for more than chance as the best of `choices` rows (`chance_band.chance_floor`),
-    /// where rounding may speak for it; None for a population that says nothing about chance.
-    pub fn may_pass(&self, rough: &[f32], loose: f64, choices: usize, best: f32) -> Result<Option<bool>, Reason> {
-        if rough.len() < self.least_rows.max(1) || choices == 0 {
-            return Ok(None);
-        }
-        if rough.iter().any(|score| !score.is_finite()) {
-            return Err(Reason::VectorLane);
-        }
-        let level = normal((1.0 - self.alpha).powf(1.0 / choices as f64));
-        let slope = 1.0 + 2.0 * DEVIATIONS * level.abs();
-        let rough: Vec<f64> = rough.iter().map(|score| f64::from(*score)).collect();
-        let found = self.level(level, slope, &rough, 0.0, &mut |at| Ok(rough[at]))?;
-        // Rows that are all alike could owe their spread to the rounding.
-        let found = found.filter(|found| found.spread > 4.0 * loose).ok_or(Reason::VectorLane)?;
-        let blur = (found.slope + 1.0) * (loose + f64::from(NEAR));
-        Ok(Some(f64::from(best) >= found.threshold - blur))
-    }
-
-    fn over(&self, scores: &mut Scores, some: Option<&[usize]>) -> Result<Option<Vec<(usize, f32)>>, Reason> {
-        let count = some.map_or(scores.rough.len(), <[usize]>::len);
+        let count = scores.rough.len();
         if count < self.least_rows.max(1) {
             return Ok(None);
         }
@@ -92,11 +63,8 @@ impl Rules {
             known.insert(at, score);
             Ok(f64::from(score))
         };
-        // What the level is measured on.
-        let of = |at: usize| some.map_or(at, |some| some[at]);
-        let measured: Vec<f64> = (0..count).map(|at| rough[of(at)]).collect();
         // The rough level decides, unless a row stands where its rounding matters.
-        let first = self.level(level, slope, &measured, 0.0, &mut |at| Ok(measured[at]))?;
+        let first = self.level(level, slope, &rough, 0.0, &mut |at| Ok(rough[at]))?;
         let loose = scores.loose;
         let settled = match &first {
             Some(first) => {
@@ -106,7 +74,7 @@ impl Rules {
             // The spread itself is at the edge of what counts as one.
             None => false,
         };
-        let found = if settled { first } else { self.level(level, slope, &measured, loose, &mut |at| held(of(at)))? };
+        let found = if settled { first } else { self.level(level, slope, &rough, loose, &mut held)? };
         let Some(found) = found else {
             return Ok(None);
         };
@@ -143,7 +111,7 @@ impl Rules {
         if (spread - LEAST_SPREAD).abs() <= 4.0 * f64::from(NEAR) {
             return Err(Reason::VectorLane);
         }
-        Ok((spread >= LEAST_SPREAD).then(|| Level { threshold: centre + level * spread, spread, slope }))
+        Ok((spread >= LEAST_SPREAD).then(|| Level { threshold: centre + level * spread, slope }))
     }
 }
 

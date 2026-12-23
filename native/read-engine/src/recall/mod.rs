@@ -39,18 +39,18 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::ask::Client;
 use crate::json::J;
-use crate::protocol::{Reason, Record, Reply, Request, Status, StoreRef, Timings};
+use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::read::{self, Reader};
 use crate::resident::Resident;
 use crate::search;
 use crate::search::pages::Pages;
-use crate::store::{Control, Window, STORE_FILE};
+use crate::store::{Window, STORE_FILE};
 
 use anchors::Anchors;
 use asked::{Asked, Bounds, Host};
-pub use catalogue::World;
-use catalogue::Row;
+use catalogue::{Row, World, COLLECTION};
 use conversation::Conversation;
 use handed::Stands;
 use leads::{Basis, Meaning};
@@ -60,10 +60,8 @@ use resolve::Names;
 use slice::Leads;
 use state::States;
 use turn::Language;
-use work::Claims;
 
 pub use parts::report;
-pub use work::{Corpora, Stand, WordRules};
 
 /// The `recall` part of a request's `state`, as `read_engine_recall_state.recall_frame_state` builds it.
 #[derive(Debug, Deserialize)]
@@ -140,6 +138,7 @@ impl Stamp {
 
 /// What a recall reads of one snapshot.
 struct Recall<'a> {
+    client: &'a Client<'a>,
     asked: &'a Asked,
     frame: &'a Frame,
     reader: &'a Reader<'a>,
@@ -154,9 +153,6 @@ struct Recall<'a> {
     stamp: String,
     graph: String,
     meaning: Option<Meaning<'a>>,
-    resident: &'a Arc<Resident>,
-    store: &'a StoreRef,
-    control: &'a Control,
 }
 
 impl Recall<'_> {
@@ -175,7 +171,6 @@ impl Recall<'_> {
     fn leads(&self) -> Result<Leads, Reason> {
         let turn = self.language.analyse(&self.asked.turn)?;
         let names = Names::of(&self.anchors, &self.language, self.frame.leads.resolution());
-        let claims = Claims::of(self)?;
         let basis = Basis {
             reader: self.reader,
             pages: self.pages,
@@ -184,7 +179,6 @@ impl Recall<'_> {
             names: &names,
             language: &self.language,
             rules: &self.frame.leads,
-            claims: &claims,
             meaning: self.meaning.as_ref(),
             conversation: &self.frame.conversation,
             refresh: self.asked.refresh,
@@ -197,16 +191,12 @@ impl Recall<'_> {
         format!("{}\n{}", self.asked.turn, self.frame.conversation.focus)
     }
 
-    /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
-    /// generation of the collection.
-    fn revision(&self, path: &str) -> Result<i64, Reason> {
-        if !self.pages.in_layer(path) {
-            return self.pages.revision(path);
-        }
+    /// The generation of the collection that a manifest describes, as a read of its rows reports it.
+    fn generation(&self, manifest: &str) -> Result<i64, Reason> {
         self.reader
             .conn
             .prepare_cached("SELECT generation FROM collections WHERE manifest_path = ?")
-            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
+            .and_then(|mut statement| statement.query_row([manifest], |row| row.get(0)))
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
@@ -216,15 +206,16 @@ impl Recall<'_> {
         if row.path.is_empty() {
             return Ok(());
         }
+        // A collection's manifest has no revision among the pages.
+        let revision = if row.kind == COLLECTION { self.generation(&row.path)? } else { self.pages.revision(&row.path)? };
         if let Some(path) = state.and_then(|state| state.path.as_ref()).filter(|path| **path != row.path) {
             draft.records.push(Record {
                 path: path.clone(),
                 unit: path.clone(),
-                revision: self.revision(path)?,
+                revision: self.pages.revision(path)?,
                 fragment: line.clone(),
             });
         }
-        let revision = self.revision(&row.path)?;
         draft.records.push(Record { path: row.path.clone(), unit: row.reference.clone(), revision, fragment: line });
         Ok(())
     }
@@ -260,6 +251,7 @@ pub fn serve(
     admitted: &Admitted,
     window: &mut Window,
     resident: &Arc<Resident>,
+    client: &Client,
 ) -> Result<Reply, Reason> {
     let Admitted { read: state, search, frame, asked, parts } = admitted;
     let control = window.control();
@@ -305,6 +297,7 @@ pub fn serve(
     let replaced = pages.replaced()?;
     let current = catalogue::Current { freshness_key: &stamp, activation_token: &anchors.written_token() };
     let recall = Recall {
+        client,
         asked,
         frame,
         reader: &reader,
@@ -318,9 +311,6 @@ pub fn serve(
         graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
         anchors,
         meaning,
-        resident,
-        store: &request.store,
-        control: &control,
     };
     let mut draft = Draft::new(asked.limit);
     let told = parts::run(parts, &recall, &mut draft, frame.trial.as_ref())?;

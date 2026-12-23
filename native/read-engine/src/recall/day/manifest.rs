@@ -1,24 +1,38 @@
 //! What a collection's manifest declares, as the parts that read its rows need it. Python drops a declaration that its
 //! parser refuses and goes on; this reading refuses the recall instead, because it does not decide every such case.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, LazyLock, Mutex, PoisonError};
 
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fold::is_space;
 use crate::protocol::Reason;
 use crate::read;
+use crate::records::field_order;
 use crate::yaml::{self, Mode, Y};
 
 use super::agenda::rows::FollowUp;
+use super::subject::claims;
 
 /// `collection_profiles.PLANNING_PROFILE`.
 const PLANNING: &str = "planning";
+const RECORDS: &str = "records";
 /// `structured_collections._DATED_DATE_TYPES`, `_DATED_STATE_TYPES` and `_FOLLOW_UP_NOTE_TYPES`.
 const DATES: &[&str] = &["date", "datetime"];
 const STATES: &[&str] = &["enum", "string"];
 const NOTES: &[&str] = &["string"];
+/// `_SUBJECT_MEASURE_TYPES`, `_SUBJECT_STATE_TYPES` and `NON_LINK_SCALAR_TYPES`.
+const MEASURES: &[&str] = &["integer", "number"];
+const GROUPS: &[&str] = &["enum", "string", "boolean", "integer"];
+pub const SCALARS: &[&str] = &["string", "integer", "number", "boolean", "date", "datetime", "enum"];
+/// `DEFAULT_SUBJECT_RECENT`, `MAX_SUBJECT_RECENT` and `MAX_SUBJECT_SHOW`.
+const RECENT: i64 = 3;
+const MOST_RECENT: i64 = 10;
+const MOST_SHOWN: usize = 4;
+/// `MAX_CAPTURE_METHOD_CHARS`.
+const MOST_METHOD: usize = 512;
 
 #[derive(Deserialize)]
 struct Schema {
@@ -34,6 +48,60 @@ struct Field {
     kind: String,
     #[serde(default, rename = "enum")]
     choices: Option<Vec<Value>>,
+    #[serde(default)]
+    items: Option<Box<Field>>,
+    #[serde(default)]
+    references: Option<Value>,
+    #[serde(default)]
+    unit: Option<String>,
+    #[serde(default)]
+    description: Option<String>,
+}
+
+impl Field {
+    /// `structured_collections._link_spec`: a link, or a list of links.
+    fn links(&self) -> bool {
+        self.kind == "link" || self.kind == "array" && self.items.as_ref().is_some_and(|items| items.links())
+    }
+}
+
+/// A declared field, as a block that shows rows reads it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Column {
+    pub name: String,
+    pub kind: String,
+    /// Its values name rows of another collection.
+    pub references: bool,
+    /// The key of the unit that its numbers have.
+    pub unit: Option<String>,
+    pub description: Option<String>,
+}
+
+impl Column {
+    /// Whether the field holds one plain value.
+    pub fn plain(&self) -> bool {
+        SCALARS.contains(&self.kind.as_str()) && !self.references
+    }
+
+    pub fn dated(&self) -> bool {
+        DATES.contains(&self.kind.as_str()) && !self.references
+    }
+
+    /// Whether its values are calendar dates.
+    pub fn day(&self) -> bool {
+        self.kind == "date" && !self.references
+    }
+}
+
+/// `structured_collections.SubjectDeclaration`: how the rows that cite a page add up for it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subject {
+    pub field: String,
+    pub measure: String,
+    pub state: Option<String>,
+    pub order: Option<String>,
+    pub show: Vec<String>,
+    pub recent: i64,
 }
 
 /// `structured_collections.DatedDeclaration`.
@@ -50,6 +118,7 @@ pub struct Dates {
 pub struct Manifest {
     pub title: String,
     pub planning: bool,
+    pub records: bool,
     /// The rows are outside the store.
     pub derived: bool,
     pub natural_key: Vec<String>,
@@ -57,6 +126,16 @@ pub struct Manifest {
     pub fields: Vec<String>,
     pub dated: Option<Dates>,
     pub follow_up: Option<FollowUp>,
+    /// The declared fields in their written order. None where this reading is not sure of it.
+    pub columns: Option<Vec<Column>>,
+    /// None where Python may refuse the declaration or read it otherwise.
+    pub subject: Option<Option<Subject>>,
+    /// Whether a saved view is a SQL statement. None where this reading does not decide it.
+    pub sql_views: Option<bool>,
+    /// The words of the declared claims. None where this reading is not sure of them.
+    pub claims: Option<HashSet<String>>,
+    /// The page that `capture.method` names. None where Python may refuse the declaration.
+    pub method: Option<Option<String>>,
 }
 
 /// The manifests that a recall has read, by their hash. A manifest's text never changes under its hash.
@@ -87,7 +166,9 @@ impl Manifest {
         let Some(Y::Str(title)) = header.value("title")? else {
             return None;
         };
-        let planning = matches!(header.value("semantic_profile")?, Some(Y::Str(profile)) if profile == PLANNING);
+        let profile = header.value("semantic_profile")?;
+        let is = |name: &str| matches!(&profile, Some(Y::Str(profile)) if profile == name);
+        let (planning, records) = (is(PLANNING), is(RECORDS));
         let derived = matches!(header.value("derived")?, Some(Y::Bool(true)));
         let dated = header.value("dated")?;
         let follow_up = header.value("follow_up")?;
@@ -97,9 +178,27 @@ impl Manifest {
         if derived && (declared.is_some() || follow_up.is_some()) {
             return None;
         }
+        let columns = field_order(text).filter(|order| {
+            order.len() == schema.fields.len() && order.iter().all(|name| schema.fields.contains_key(name))
+        });
+        let column = |name: String| {
+            let field = &schema.fields[&name];
+            let (kind, references) = (field.kind.clone(), field.references.is_some());
+            let (unit, description) = (field.unit.clone(), field.description.clone());
+            Column { name, kind, references, unit, description }
+        };
         Some(Manifest {
+            columns: columns.map(|order| order.into_iter().map(column).collect()),
+            subject: header.value("subject").and_then(|value| match value {
+                None | Some(Y::Null) => Some(None),
+                Some(value) => (records && !derived).then(|| subject(&value, &schema))?.map(Some),
+            }),
+            sql_views: header.value("views").and_then(|value| sql_views(value.as_ref())),
+            claims: header.value("claims").and_then(|value| claims::declared(value.as_ref())),
+            method: header.value("capture").and_then(|value| method(value.as_ref())),
             title,
             planning,
+            records,
             derived,
             natural_key: schema.natural_key,
             fields: schema.fields.into_keys().collect(),
@@ -211,6 +310,63 @@ fn dates(value: &Y, schema: &Schema) -> Option<Dates> {
         label: schema.role(label, STATES)?,
     };
     (dates.starts.is_some() || dates.due.is_some()).then_some(dates)
+}
+
+/// `structured_collections.parse_subject`.
+fn subject(value: &Y, schema: &Schema) -> Option<Subject> {
+    let [field, measure, state, order, show, recent] =
+        members(value, ["field", "measure", "state", "order", "show", "recent"])?;
+    let Some(Y::Str(field)) = field else {
+        return None;
+    };
+    schema.fields.get(field).filter(|field| field.links())?;
+    let mut shown: Vec<String> = Vec::new();
+    match show {
+        None => {}
+        Some(Y::Seq(names)) => {
+            for name in names {
+                shown.push(schema.role(Some(name), SCALARS)??);
+            }
+        }
+        Some(_) => return None,
+    }
+    let distinct = shown.iter().enumerate().all(|(at, name)| !shown[..at].contains(name));
+    let recent = match recent {
+        None => RECENT,
+        Some(Y::Int(recent)) => *recent,
+        Some(_) => return None,
+    };
+    let sound = distinct && shown.len() <= MOST_SHOWN && (0..=MOST_RECENT).contains(&recent);
+    let subject = Subject {
+        field: field.clone(),
+        measure: schema.role(measure, MEASURES)??,
+        state: schema.role(state, GROUPS)?,
+        order: schema.role(order, DATES)?,
+        show: shown,
+        recent,
+    };
+    sound.then_some(subject)
+}
+
+/// Whether a manifest's `views` holds a SQL statement (`sql_views.is_sql_view`).
+fn sql_views(value: Option<&Y>) -> Option<bool> {
+    match value {
+        None | Some(Y::Null) => Some(false),
+        Some(Y::Map(views)) => Some(views.iter().any(|(_, view)| view.get("sql").is_some())),
+        Some(_) => None,
+    }
+}
+
+/// `structured_collections.parse_capture`.
+fn method(value: Option<&Y>) -> Option<Option<String>> {
+    let Some(value) = value.filter(|value| **value != Y::Null) else {
+        return Some(None);
+    };
+    let [Some(Y::Str(method))] = members(value, ["method"])? else {
+        return None;
+    };
+    let named = method.trim_matches(is_space);
+    (!named.is_empty() && method.chars().count() <= MOST_METHOD).then(|| Some(named.to_owned()))
 }
 
 /// `structured_collections.parse_follow_up`.

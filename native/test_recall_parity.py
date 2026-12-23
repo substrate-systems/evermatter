@@ -57,6 +57,7 @@ from evermatter import (  # noqa: E402
     hook_cadence_carrier,
     positions,
     read_engine_client,
+    read_engine_recall_day,
     read_engine_recall_state,
     read_engine_search_state,
     read_next_action,
@@ -100,6 +101,12 @@ LOOSE = {
         "---\ntype: insight\nstatus: superseded\nupdated: 2025-01-06\n---\n\n# Old window rule\n\n## Summary\n\n"
         "The brass hinge rule was dropped.\n",
 }
+#: A page that shares one word of two with a page of `LOOSE`, and that has another name.
+SHUTTERS = {
+    f"{NOTES}/shutter-paint.md":
+        "---\ntype: insight\nstatus: active\nupdated: 2026-09-07\naliases: [Lamp oil order]\n---\n\n# Shutter paint\n\n"
+        "## Summary\n\nThe vantry shutters want green paint.\n",
+}
 TURNS = (
     "What are the Cargo Sled constraints?",
     "What is a good way to spend a quiet afternoon?",
@@ -117,12 +124,18 @@ TURNS = (
     "Tell me about the Quillon Vantry window.",
     "The Cargo Sled constraints, and when does the quillon vantry open?",
     "what do the winter hazards do",
+    # A property of someone is no page's subject because the page says the same words. Its name or its alias, or words
+    # outside that clause, still lead to a page, and what stands on either side of the clause is not one phrase.
     "does Marit's quillon vantry open at dusk",
+    "does Marit's Quillon Vantry window close",
+    "is Marit's lamp oil order late",
+    "vantry shutters, and Marit's quillon vantry",
+    "Marit's cargo sled, and when does the quillon vantry open",
     {"turn": "What are the Cargo Sled hazards?", "purpose": "planning"},
 )
-#: A page that a phrase names alone carries these turns, and the engine refuses them. The first one links an anchor that
-#: it names, which Python lists when it serves the unit that says so. The other asks for a property of someone.
-CARRIED = ("what do the winter hazards do", "does Marit's quillon vantry open at dusk")
+#: A page that a phrase names alone carries this turn, and the engine refuses it: the page links an anchor that it names,
+#: which Python lists when it serves the unit that says so.
+CARRIED = ("what do the winter hazards do",)
 #: Python's function that says how many characters a part holds back, by the part's name.
 RESERVES = {
     "later_turns": (read_next_action, "later_turns_reserve"),
@@ -419,7 +432,8 @@ def engine_recall(engine_client, root: Path, args: dict, trial: dict | None = No
     for name in (*recall["files"].values(), search["vectors"] and search["vectors"]["sidecar"]["file"]):
         if name and (folder / name).exists():
             frame["store"]["files"][name] = read_engine_client.file_identity(folder / name)
-    return engine_client.request("recall", args, **frame)
+    answer = read_engine_recall_day.answers(root, args.get("purpose"))
+    return engine_client.request("recall", args, answer=answer, **frame)
 
 
 def difference(theirs: dict, ours: dict) -> str:
@@ -505,15 +519,15 @@ def same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=(), 
             await settled(vault_root, saved, files=False)
             if meaning:
                 await embedded(vault_root)
+                # A recall reads the vectors and the encoder only when a search has loaded them.
+                asked = embeddings.embed_texts(["lamp"], is_query=True)[0]
+                await asyncio.to_thread(embeddings.get_embedding_index(vault_root).search, asked, 1)
                 for _ in range(300):
                     if not recall_migration.coverage_unchecked(vault_root) and not recall_migration.building_sidecar(vault_root):
                         break
                     await asyncio.sleep(0.1)
                 else:
                     raise AssertionError(recall_migration.status(vault_root))
-                # A recall reads the vectors and the encoder only when a search has loaded them.
-                asked = embeddings.embed_texts(["lamp"], is_query=True)[0]
-                await asyncio.to_thread(embeddings.get_embedding_index(vault_root).search, asked, 1)
             await asyncio.to_thread(indexed, vault_root)
             await asyncio.to_thread(find.await_query_resolver_build, vault_root, 60)
             for _ in range(100):
@@ -534,10 +548,15 @@ def same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=(), 
                         if served.reason != "warming":
                             break
                         await asyncio.sleep(0.1)
-                    if served.reason != "derivation_behind":
+                    if served.reason == "derivation_behind":
+                        # A pass of the store that ended late leaves the two indexes behind, and only a service folds them
+                        # again.
+                        await asyncio.to_thread(indexed, vault_root)
+                    elif served.reason == "due_state_behind":
+                        # The harness writes pages beside the service's saves, which bring what is due with them.
+                        await asyncio.to_thread(due_state.reconcile, vault_root)
+                    else:
                         break
-                    # A pass of the store that ended late leaves the two indexes behind, and only a service folds them again.
-                    await asyncio.to_thread(indexed, vault_root)
                 compiled, packet = kept["compiled"], kept["packet"]
                 compared.append(packet)
                 # The notes have no place of their own: they stand where the first part that had no room ran.
@@ -570,7 +589,7 @@ def test_the_engine_adds_each_part_of_a_recall_as_python_does(
 ):
     if meaning:
         install_encoder(tmp_path / "model", monkeypatch)
-    same_parts(vault_root, engine, tmp_path, packets, LOOSE, TURNS, CARRIED, meaning)
+    same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, meaning)
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

@@ -322,8 +322,6 @@ pub struct Lanes<'l> {
     /// The pages that the turn's words find, and those that a member of the vault uses much.
     pub found: HashSet<String>,
     pub used: HashSet<String>,
-    /// The page of the collection whose claims the text covers.
-    pub claimed: Option<&'l str>,
     /// The pages among `.0` that the turn still finds without the words `.1`.
     pub without: &'l mut dyn FnMut(&Set, &Set) -> Result<HashSet<String>, Reason>,
 }
@@ -419,9 +417,6 @@ pub fn candidates<'a>(
         }
         if lanes.near.contains(&row.id) {
             evidence.add(Evidence::VECTOR_BAND);
-        }
-        if lanes.claimed == Some(row.path.as_str()) {
-            evidence.add(Evidence::CLAIMS_MATCH);
         }
         let found = !row.path.is_empty() && lanes.found.contains(&row.path);
         if found && partial.is_empty() && shares.is_empty() {
@@ -703,8 +698,23 @@ fn literal(turn: &Turn, row: &Anchor) -> Vec<Span> {
     found.into_iter().collect()
 }
 
+/// A clause of the turn that speaks of a property of one owner, by the places of its tokens.
+pub struct Scope {
+    pub start: usize,
+    /// Where the property starts, after the owner.
+    pub after: usize,
+    pub end: usize,
+}
+
+impl Scope {
+    /// Whether words said together at these two places touch the clause.
+    pub fn holds(&self, (left, right): (usize, usize)) -> bool {
+        self.start <= right && left < self.end
+    }
+}
+
 /// `possessive_scopes`: the parts of the turn that speak of something's property.
-pub fn scopes(turn: &Turn, language: &Language) -> Vec<Span> {
+pub fn scopes(turn: &Turn, language: &Language) -> Vec<Scope> {
     let words = &turn.tokens;
     let mut bounds: BTreeSet<usize> = turn.clauses.clone();
     bounds.extend([0, words.len()]);
@@ -717,7 +727,8 @@ pub fn scopes(turn: &Turn, language: &Language) -> Vec<Span> {
             let mut owners = (bound[0]..bound[1]).filter(|&at| owns(&words[at]));
             let after = owners.next().filter(|_| owners.next().is_none())? + 1;
             let next = words.get(after).filter(|_| after < bound[1])?;
-            (!language.stopword(next) && !next.ends_with("ing") && !next.ends_with("ed")).then_some((after, bound[1]))
+            (!language.stopword(next) && !next.ends_with("ing") && !next.ends_with("ed"))
+                .then_some(Scope { start: bound[0], after, end: bound[1] })
         })
         .collect()
 }
@@ -731,9 +742,9 @@ impl Resolution<'_> {
 }
 
 /// `demote_scoped_bands`.
-fn demote_scoped(anchors: &mut [Candidate], scopes: &[Span]) {
+fn demote_scoped(anchors: &mut [Candidate], scopes: &[Scope]) {
     for item in anchors {
-        let owner = |&(start, end): &Span| scopes.iter().any(|&(after, _)| start < after && after <= end);
+        let owner = |&(start, end): &Span| scopes.iter().any(|scope| start < scope.after && scope.after <= end);
         if item.status == Status::Resolved
             && item.yields()
             && item.segment == "turn"
