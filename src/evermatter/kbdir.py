@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 
@@ -49,10 +49,13 @@ class Managed:
 
     `unmanaged` is the layout record's list, empty in `nested` (the wrapper folder is the whole
     boundary there). The helpers below and the store's ownership rule take both as they are.
+    `moved_back` says that a relayout moved a `nested` vault back from `root`. It decides no boundary, so it is no part
+    of the value; `layout.places` reads it.
     """
 
     layout: Layout
     unmanaged: tuple[str, ...] = ()
+    moved_back: bool = field(default=False, compare=False)
 
 
 #: The managed root of the vault that this process serves. Unbound, it is `nested` with no unmanaged

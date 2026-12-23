@@ -893,11 +893,13 @@ def _assignment(
     )
 
     def assigned(path: str) -> frozenset[str] | None:
-        return None if bound is None else instances.scopes_from_storage(bound, path, policy)
+        return None if bound is None else membership.assigned_at_places(
+            path, lambda place: instances.scopes_from_storage(bound, place, policy), target,
+        )
 
     def public(item: str) -> bool:
         # Default public overlays and history move with the schema. An armed binding is classified by its own paths.
-        return bound is None and policy.residual_scope_id is not None and instances.public_storage(root, item)
+        return bound is None and policy.residual_scope_id is not None and instances.public_storage(root, layout.places(item)[0])
 
     return assigned, public
 

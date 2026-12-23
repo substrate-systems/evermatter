@@ -379,7 +379,11 @@ def managed_of(vault_root: Path) -> Managed:
     if fingerprint is not None and cached is not None and cached[0] == fingerprint:
         return cached[1]
     resolved = inspect(root)
-    answer = Managed(resolved.layout, resolved.record.unmanaged if resolved.record else ())
+    record = resolved.record
+    # Vault creation writes a record in `root` only, so a `nested` record is one that a move back wrote.
+    answer = Managed(
+        resolved.layout, record.unmanaged if record else (), moved_back=resolved.layout is Layout.NESTED and record is not None,
+    )
     if fingerprint is not None:
         with _ANSWERS_LOCK:
             if len(_ANSWERS) >= _ANSWERS_LIMIT:
@@ -681,7 +685,8 @@ _READING = threading.local()
 def selector_areas() -> Areas | None:
     """The areas that an authored path selector reads below `Notes/` in the vault this process serves.
 
-    None in `nested`: a selector is read as written there. In `root` the areas come from the
+    None in a `nested` vault that never moved: a selector and a path are read as written there. In `root`, and in a
+    vault that moved back (`places`), the areas come from the
     note-type and home registries, read once and read again only when a cached registry changes
     (`vocabulary_registry.generation`). A caller that keys a memo by a selector's answer keys it by
     this value.
@@ -693,7 +698,7 @@ def selector_areas() -> Areas | None:
     """
     global _AREAS
     managed = kbdir.bound()
-    if managed.layout is not Layout.ROOT:
+    if managed.layout is not Layout.ROOT and not managed.moved_back:
         return None
     served = _SERVED
     if served is None or served[0] is not managed:
@@ -777,12 +782,40 @@ def read_selectors(values: tuple[str, ...]) -> tuple[str, ...]:
     the values and the areas, so a policy or registry read translates once, not once per page.
     """
     areas = selector_areas()
-    return values if areas is None else _read_selectors(values, areas)
+    return values if areas is None or kbdir.bound().layout is Layout.NESTED else _read_selectors(values, areas)
 
 
 def read_selector(value: str) -> str:
     """One authored path selector value, read in the layout that this process serves."""
     return read_selectors((value,))[0]
+
+
+def places(rel_path: str, translated_for: Layout | None = None) -> tuple[str, ...]:
+    """The places whose path scopes and access tier the file at `rel_path` takes. The first is where a relayout puts it.
+
+    A device that was offline during a move can bring a file back at its place in the other layout. A selector is read
+    in the served layout, so it would miss that file at its own path alone and release it. In `root` such a place lies
+    under the former wrapper. In a `nested` vault that moved back it lies outside the wrapper, where a file of the
+    owner can lie too: that file then takes the scopes that it had in `root`. Every other file has only its own place.
+
+    `translated_for` is the layout of a planned move. The vault that a move back plans for counts as moved back.
+    """
+    served = kbdir.bound()
+    wanted = served.layout if translated_for is None else translated_for
+    if wanted is Layout.NESTED and wanted is served.layout and not served.moved_back:
+        return (rel_path,)
+    inside = kbdir.managed_split(rel_path, key=str.casefold, layout=Layout.NESTED)
+    if (inside is None) is (wanted is Layout.ROOT):
+        return (rel_path,)
+    found: tuple[str, ...]
+    if inside is not None:
+        # The path drops its wrapper as a selector does, so both name the same place.
+        found = (translate_path(inside, wanted, selector_areas() or Areas()), inside, rel_path)
+    else:
+        found = (kbdir.managed_join(rel_path, layout=wanted), rel_path)
+        if (selector_areas() or Areas()).has_area(rel_path.partition("/")[0], exact=True):
+            found = (kbdir.managed_join(f"{note_types.NOTES_FOLDER}/{rel_path}", layout=wanted), *found)
+    return tuple(dict.fromkeys(found))
 
 
 @lru_cache(maxsize=256)
@@ -796,9 +829,9 @@ def fold_selector_identity(fingerprint: str) -> str:
 
     In `root` a `Notes/<Area>/` selector selects the area's folder only while `<Area>` is registered,
     so the same file bytes name other pages once a registry save adds an area. Every index, cache and
-    recall checkpoint that follows such a fingerprint must therefore follow the area set too. In
-    `nested` a selector is read as written, so the fingerprint comes back as it is and no stored
-    state of a `nested` vault is invalidated.
+    recall checkpoint that follows such a fingerprint must therefore follow the area set too. In a
+    `nested` vault that never moved a selector is read as written, so the fingerprint comes back as it is
+    and no stored state of such a vault is invalidated.
 
     Fold a fingerprint that is a pure function of live files (`_access.yaml`) and is rebuilt when it
     moves. Do not fold the governance `Policy.fingerprint`: a stored policy generation is verified by
