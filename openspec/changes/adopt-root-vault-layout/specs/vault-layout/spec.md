@@ -130,22 +130,43 @@ Every reader of a path selector SHALL read it through a single layout translatio
 - **THEN** the request is refused with an error that names the unreadable registry
 - **AND** no page that the scope withholds is released
 
-### Requirement: A file at its place in the other layout keeps its scopes
-A file under the former wrapper of a `root` vault SHALL take the path scopes and the access tier of the place where the relayout would put it, as well as its own. In a vault that moved back to `nested`, a file outside the wrapper SHALL take those of its place inside the wrapper, as well as its own. The stricter access tier SHALL apply. In a `nested` vault that never moved, a file SHALL take only those of its own place.
+### Requirement: The former managed folder proves no scope
+In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title, link target or count from it. A record that cannot be read SHALL count as one. The wrapper's name SHALL be compared without case or Unicode form. In a vault without a record, and in a `nested` vault, a folder with that name SHALL keep its ordinary membership.
 
 #### Scenario: A device brings a page back at its old place
-- **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a `root` vault, and the service takes the page in
-- **AND** a scope selects `Knowledge Base/Notes/Insights/**` and a caller lacks that scope
-- **THEN** the page is in that scope, and the caller does not see it
+- **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a vault that a relayout moved to `root`
+- **THEN** the owner reads the page
+- **AND** a restricted caller does not see it, also when a rule releases the residual scope to that caller
 
-#### Scenario: A device brings a page back after a move back
-- **WHEN** a device that was offline adds `Insights/Harbour.md` to a vault that moved back to `nested`
-- **AND** a scope selects `Knowledge Base/Notes/Insights/**` and a caller lacks that scope
-- **THEN** the page is in that scope, and the caller does not see it
+#### Scenario: A vault that never moved keeps its own folder
+- **WHEN** a `root` vault has no relayout record and the owner makes a folder `Knowledge Base/`
+- **THEN** a page there holds the scopes that the policy gives to its path, or the residual scope
+- **AND** each caller who may read those scopes reads the page
 
-#### Scenario: An excluded tier reaches the old place
-- **WHEN** `_access.yaml` excludes `Notes/Insights`, and a page stands at `Knowledge Base/Notes/Insights/Harbour.md` in a `root` vault
-- **THEN** the page is excluded too
+#### Scenario: A move back ends the rule and the next move starts it
+- **WHEN** `--revert` ends, so that the vault is `nested` and still holds a relayout record
+- **THEN** the pages in the wrapper have their ordinary membership
+- **AND** after the next `--apply`, a page that comes back under the wrapper is served to the unrestricted owner only
+
+### Requirement: Status and doctor name the files in the former managed folder
+Status and doctor SHALL count the pages and binaries under the former wrapper and SHALL name the first ones with a repair each. The repair SHALL say to move a file to its new place only when no file is there and nothing shows that the page was deleted or moved again after the relayout. When the former wrapper has the name of a folder that the product uses at the root, status SHALL say that the rule for the former managed folder is off.
+
+#### Scenario: A page that was not deleted
+- **WHEN** a page comes back under the former wrapper and its new place is free
+- **THEN** doctor warns and names the page and the place to move it to
+
+#### Scenario: A page that was deleted after the move
+- **WHEN** a page was deleted at its new place after the relayout and comes back under the former wrapper
+- **THEN** the report says that it was deleted and leaves the decision to the owner
+- **AND** the report does not say to move it to the new place
+
+### Requirement: A move refuses a managed folder whose name the root needs
+`--apply` SHALL refuse before the marker when the managed folder has the name of a folder that the product or a moved page needs at the vault root. The error SHALL name the folder and what to rename.
+
+#### Scenario: The managed folder is named like an area
+- **WHEN** the managed folder of a `nested` vault is `Sources/` and `--apply` runs
+- **THEN** the command refuses and names `Sources`
+- **AND** no file changes and no marker stands
 
 ### Requirement: Pages sit flat inside areas
 In `root` layout, a page path SHALL hold an area, the group folders that the page's role or collection profile declares, and the name. A page of role `source` SHALL group by kind, of role `entity` by entity type, and of role `evidence` by scope and then category. A collection's pages SHALL sit in its profile's area, grouped by collection. A page of any other role SHALL have no group folder. These group folders SHALL be the only levels below an area. A writer SHALL NOT add a project, domain or medium folder or any other taxonomy level, and the relayout SHALL flatten the partition folders that an existing vault holds below an area.
@@ -571,7 +592,7 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 - **AND** no page moves
 
 ### Requirement: A relayout names each file that the store does not hold
-Before the marker, `--apply` and `--revert` SHALL refuse while the managed folder holds a page or binary that the store does not hold. The error SHALL name up to 20 such files, their number and the repair. Behind the marker, a file that the plan did not read SHALL NOT stop the move, and the move SHALL report it and leave it as it is. A file that stands again where the move took it from SHALL stop the command, which SHALL say to move that file out of the vault.
+Before the marker, `--apply` and `--revert` SHALL refuse while the managed folder holds a page or binary that the store does not hold, and SHALL name up to 20 such files, their number and the repair. Behind the marker, a file that the plan did not read SHALL NOT stop the move, which SHALL report it and leave it as it is. A file that stands where the move took it from SHALL stop the command, which SHALL say where it goes: out of the vault, or to its new place when it can be the only good copy.
 
 #### Scenario: A note that came after the service stopped is named
 - **WHEN** another program adds a page or a binary to the managed folder after the service stopped, and `--apply` or `--revert` runs with no marker
@@ -591,6 +612,10 @@ Before the marker, `--apply` and `--revert` SHALL refuse while the managed folde
 - **WHEN** a file appears behind the marker at a path that the move took a file from
 - **THEN** the error names that file and says to move it out of the vault
 - **AND** the same command completes the move once the file is out
+
+#### Scenario: A binary at its old place is the only good copy
+- **WHEN** a binary stands at a path that the move took it from, and its new place does not hold the recorded bytes
+- **THEN** the error says not to delete the binary and to move it to its new place
 
 #### Scenario: A page that nobody has read yet is named by the verification
 - **WHEN** another program added a page to the vault behind the marker, and `--verify` runs before the service starts

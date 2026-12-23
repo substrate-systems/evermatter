@@ -33,7 +33,7 @@ Facts checked against today's code:
 - The relayout preserves governance scopes, protected access tiers, and instance bindings. Every surviving pointer field follows its target.
 - Every relayout can be undone.
 - A crash during the relayout leaves a vault that refuses to start and resumes or reverts, never a vault that reads a missing policy as empty.
-- New vaults start in `root`. No path in a `root` vault holds the wrapper.
+- New vaults start in `root`. The product puts no wrapper folder into a `root` vault.
 - The owner decided each choice that changes what the vault looks like, with counts from the read-only plan.
 
 **Non-Goals**
@@ -256,7 +256,8 @@ The apply settles owed derivation only when no marker stands, so a stop during t
 | Another program changed a collection view | refuses in the same way | refuses only before it would write that view: move the file out of the vault |
 | Another program replaced or changed what only the disk holds: `_access.yaml`, a policy file in `_Governance/`, a collection folder, a declaration that no store owns, or an extraction part | takes it as it is, and the move records it | goes on when the content is the recorded one; else the error names the file, which goes back from the tree copy of step 3 |
 | The managed folder holds a page or a binary that the store does not hold | refuses and names each file: start the service so that it takes the file in, or move the file out of the vault | the move leaves the file where it is, ends and reports it; the service takes it in later |
-| A file stands again where the move took it from | refuses as for every file that the store does not hold | refuses and names the file: move it out of the vault |
+| A file stands again where the move took it from | refuses as for every file that the store does not hold | refuses and names the file: move it out of the vault. The store holds no bytes of a binary, so its file can be the only good copy when its new place does not hold the recorded bytes. The refusal then says not to delete it and to move it to its new place |
+| The managed folder has the name of a folder that the vault root needs after the move, and `--apply` runs | refuses and names the folder: rename the folder inside the managed folder. When the product itself uses the name, return the vault to files, rename the managed folder and set `EVERMATTER_KB_DIRNAME` | cannot happen |
 | Another program adds or removes a file outside the managed folder | takes the vault as it is | does not stop the move, which reports the file |
 | Another program changes a file outside the managed folder, and the file joins or leaves a scope | takes the vault as it is | refuses and names the file: move it out of the vault until the service runs |
 | The service took in a page that an offline device brought back to its old place, and `--revert` runs | keeps the page there, or refuses and names it when another page goes to that place: start the service and give one of the two another place | cannot happen, because no service runs |
@@ -302,7 +303,17 @@ Revert runs offline under the same marker sequence. To revert a completed move, 
 
 **Guarantees to the tool surface.**
 - Each continuing owned page keeps its `exomem://memory/<uuid>` reference across moves, retitles, and the relayout. The retired Notes hub regains its reference on revert when it held one.
-- The product gives no path in a `root` vault that contains the wrapper. A device that was offline during the move can still bring a file back there. A file under the former wrapper takes the path scopes and the access tier of the place where the relayout would put it, and its own. So no caller reads at the old place what the caller may not read at the new one. In a vault that moved back to `nested`, a file outside the wrapper takes those of its place inside the wrapper too. A file that the owner keeps there therefore holds the scopes that it had in `root`.
+- The product puts no wrapper folder into a `root` vault. A folder with the wrapper's name can still stand there in two ways. In a vault that never moved, the owner made it. In a vault that an earlier release moved, the wrapper has the name of a folder that the product also uses at the root, such as `Sources/`. `--apply` now refuses such a name.
+- After a move, a device that was offline or the trash can bring a file back under the former wrapper. No selector names its scopes there, so nothing proves them, and only the unrestricted owner reads the file. A caller with any restriction gets no read, search hit, title, link target or count from it. Restoring the scopes of its new place would need a translation that a page renamed after the move defeats.
+  - The rule holds in a `root` vault that has a relayout record. A record that cannot be read counts as one. A vault without a record never moved, and a folder with the wrapper's name there is a folder like any other. After a finished `--revert` the vault is `nested`, so the rule is off although the record remains. The next `--apply` turns it on again.
+  - The wrapper's name is compared as the store compares names: case and Unicode form do not count.
+  - Status and doctor count these files and give the first ones a repair each: move the file to its new place, compare it with the file that is there, or decide about a page that was deleted or moved again after the relayout.
+  - A move back leaves such a file where it is, which is its place in `nested`. The comparison of scopes and tiers takes nothing from it, because it had none that anything proved.
+- Limits of that rule:
+  - In a vault that an earlier release moved out of a wrapper with a product folder's name, one path can be an old place and a new one. The rule is off there, and status says so. To get the rule, revert, rename the wrapper and move again.
+  - In a vault that moved back to `nested`, a file that comes back at its place from `root` lies outside the wrapper. It keeps the membership of any file outside the wrapper, the residual scope included.
+  - An `_access.yaml` tier names the new place only, so the owner reads and changes a file at the old place under the default tier.
+  - The rule knows the wrapper by its name. It ends when `EVERMATTER_KB_DIRNAME` changes after the move.
 - A derived name identifies a single page in a `root` vault. Where names collide (fixed names, outside-edit imports), the shortest trailing path identifies the page. A title does not identify a page, so a tool that shows titles must disambiguate them.
 - An old path still resolves through the prior-path index, for a caller who may see the page.
 
@@ -317,7 +328,7 @@ Revert runs offline under the same marker sequence. To revert a completed move, 
 8. Run `evermatter store-mode relayout --verify --backup <source-backup>`. Expect `verified`.
 9. If the plan reports `.obsidian` inside the wrapper, move it to the vault root.
 10. Open the root in Obsidian and check ordinary Markdown links that use moved paths. The relayout leaves their destinations as written. The service takes an edit in when it starts. If you run a relayout command before that, it refuses and names the edited file.
-11. Start the service and resume sync after the editor check passes. A device that was offline can then bring a page back at its old place. The service takes the page in there, with the scopes of its new place. Move it to the new place, or remove it when the new place already holds that page.
+11. Start the service and resume sync after the editor check passes. A device that was offline can then bring a page back at its old place. The service takes the page in there, and only the unrestricted owner reads it. Status and doctor name it and say what to do with it.
 12. After every host runs a build that knows the layout record, run `evermatter doctor --vault <vault> --remove-retained-replica`. Expect `removed`. The old wrapper folder goes too, unless it holds a file that the relayout did not move or a dot-named folder of another tool.
 13. Never delete `Notes/index.md` when `kept_in_notes` names it. A vault with sensitivity class scopes, or whose hub holds a class, keeps its Notes hub there on purpose, so the plan counts it as expected, and restricted reads rebuild it from released content. That hub, its link in the top index and the `Notes/` folder stay. For every other page that `kept_in_notes` lists, such as a log, delete it with `evermatter delete` once you no longer need its text. The command moves it to the trash. Then remove the top index's link to it with `edit_memory`, and remove the `Notes/` folder if it is now empty. In a vault without class scopes whose hub holds no class, the relayout retires the hub itself.
 
