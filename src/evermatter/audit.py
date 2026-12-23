@@ -795,7 +795,8 @@ def audit(
             findings.extend(_check_index_drift(vault_root))
     with stage('tag_inconsistency') as run:
         if run:
-            findings.extend(_check_tag_inconsistency(pages))
+            replaced = source_corrections.silence(vault_root)  # The finding lists every page that uses the tag.
+            findings.extend(_check_tag_inconsistency([page for page in pages if not replaced.covers_page(page)]))
     with stage('frontmatter_compliance') as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
@@ -1068,26 +1069,43 @@ def _without_replaced_sources(
 ) -> list[AuditFinding]:
     """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced.
 
-    A group keeps its other members, and goes when fewer than two are left. A finding that rests on a replaced
-    page, such as a shared source or the head of a chain, goes too, because its words name that page.
+    A group keeps its other members, and goes when fewer than two are left. A list in `meta` keeps its other entries
+    too. A finding whose words or whose one named page would still be the replaced page goes.
     """
-    def rests_on_one(value: Any) -> bool:
-        if isinstance(value, str):
-            return value.endswith(".md") and replaced.covers(value)
-        if isinstance(value, Mapping):
-            return any(map(rests_on_one, value.values()))
-        return isinstance(value, (list, tuple)) and any(map(rests_on_one, value))
-
     if not replaced:
         return findings
     kept: list[AuditFinding] = []
     for finding in findings:
         members = None if finding.paths is None else [path for path in finding.paths if not replaced.covers(path)]
-        if (replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2)
-                or rests_on_one(finding.meta)):
+        if replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2):
             continue
-        kept.append(finding if members == finding.paths else replace(finding, paths=members))
+        left_out: set[str] = set()
+        meta = _meta_without(finding.meta, replaced, left_out)
+        if meta is _REPLACED_PAGE or any(path in finding.detail for path in left_out):
+            continue
+        unchanged = members == finding.paths and not left_out
+        kept.append(finding if unchanged else replace(finding, paths=members, meta=meta))
     return kept
+
+
+#: What `_meta_without` gives for a value that a replaced page is, or that rests on one.
+_REPLACED_PAGE = object()
+
+
+def _meta_without(value: Any, replaced: source_corrections.Silence, left_out: set[str]) -> Any:
+    """`value` with each list entry that names a replaced page left out, and those pages added to `left_out`."""
+    if isinstance(value, str):
+        if not value.endswith(".md") or not replaced.covers(value):
+            return value
+        left_out.add(value)
+        return _REPLACED_PAGE
+    if isinstance(value, Mapping):
+        fields = {name: _meta_without(item, replaced, left_out) for name, item in value.items()}
+        return _REPLACED_PAGE if any(item is _REPLACED_PAGE for item in fields.values()) else fields
+    if isinstance(value, (list, tuple)):
+        entries = [entry for item in value if (entry := _meta_without(item, replaced, left_out)) is not _REPLACED_PAGE]
+        return type(value)(entries) if entries or not value else _REPLACED_PAGE
+    return value
 
 
 @call_spans.timed("audit.collection_view_corrections")
@@ -5471,6 +5489,7 @@ def _check_derivation_double_counting(
     truncated_reasons_seen: set[str] = set()
     findings: list[AuditFinding] = []
     cycles_reported: set[frozenset[str]] = set()
+    replaced = source_corrections.silence(vault_root)
 
     def walk(key: str) -> _DerivationWalk:
         if key not in walk_cache:
@@ -5546,7 +5565,8 @@ def _check_derivation_double_counting(
         if BREADTH_TAGS & set(page.tags):
             continue
         key = _relevance_canon(page.rel_path)
-        directs = direct_sources.get(key, [])
+        # A replaced Source is no support and no shared ancestor, but the chain still leads through it.
+        directs = [source for source in direct_sources.get(key, []) if not replaced.covers(display_path(source))]
         if len(directs) < 2:
             continue
 
@@ -5570,6 +5590,8 @@ def _check_derivation_double_counting(
         # A page can never be its own shared ancestor — a back-citing source
         # placing `key` in its own closure is a cycle, reported separately.
         collapse_roots.pop(key, None)
+        collapse_roots = {
+            root: via for root, via in collapse_roots.items() if not replaced.covers(display_path(root))}
         if not collapse_roots:
             continue
         # One converging tail (C <- D <- E, both A and B reaching all three)
@@ -8034,7 +8056,8 @@ def _check_supersession_integrity(
                 if older != newer:
                     resolved_edges.append((older, newer))
 
-    findings.extend(_multi_headed_chain_findings(in_scope, resolved_edges))
+    findings.extend(_multi_headed_chain_findings(
+        in_scope, resolved_edges, source_corrections.silence(vault_root)))
     # Deterministic: path, then the partition that distinguishes two defects on
     # one page. Nothing here has an age or an urgency to order by.
     findings.sort(key=lambda f: (f.path, str((f.meta or {}).get("review_partition"))))
@@ -8044,8 +8067,12 @@ def _check_supersession_integrity(
 def _multi_headed_chain_findings(
     pages: list[find_module.ParsedPage],
     edges: list[tuple[str, str]],
+    replaced: source_corrections.Silence,
 ) -> list[AuditFinding]:
-    """One finding per supersession component carrying more than one current head."""
+    """One finding per supersession component carrying more than one current head.
+
+    A replaced Source still joins the pages that supersede it, but is itself no member and no head.
+    """
     if not edges:
         return []
     by_path = {page.rel_path: page for page in pages}
@@ -8074,7 +8101,8 @@ def _multi_headed_chain_findings(
             components.setdefault(_find(node), set()).add(node)
 
     findings: list[AuditFinding] = []
-    for members in components.values():
+    for joined in components.values():
+        members = replaced.without(joined)
         heads = sorted(node for node in members if node not in superseded)
         if len(heads) < 2:
             continue
