@@ -8,6 +8,7 @@ mod accumulator;
 mod append;
 mod chain;
 mod change;
+mod create;
 mod dates;
 mod edit;
 mod fields;
@@ -19,6 +20,7 @@ mod proof;
 mod revise;
 mod row;
 mod spans;
+mod tables;
 mod timeline;
 mod totals;
 mod values;
@@ -119,6 +121,9 @@ struct Target {
 type Decided = fn(&Request, &Connection) -> Result<Save, Refusal>;
 
 pub fn add_record(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if create::is_asked(request) {
+        return create::record(request, store);
+    }
     decide(append::record, request, store)
 }
 

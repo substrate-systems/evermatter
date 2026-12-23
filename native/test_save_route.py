@@ -344,7 +344,7 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     assert _made(service, "save_episode") - before == Counter(core=1)
     moor("red", new_collection={"natural_key": ["buoy"]})  # Python's, with the store to itself, so the core closes
     moor("green")
-    assert _made(service, "add_record") == Counter(args_unported=1, core=1)
+    assert _made(service, "add_record") == Counter(collection_shape=1, core=1)
 
     kept, worker, began = _made(service), service.pid("worker"), time.monotonic()
     _switch(service, "off")

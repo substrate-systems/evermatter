@@ -243,6 +243,10 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         working_set_heat.observe_commit(working_set_heat.begin_commit(root, [root / path for path in wrote])))
     if (recorded := said.get("episode_recorded")) is not None:
         terminal = episode_memory.follow_recorded(root, terminal, recorded)
+    elif "collection_made" in said:
+        from . import save_follow_create
+
+        terminal = save_follow_create.follow(root, terminal, said["row_saved"], said["collection_made"])
     elif (collection := said.get("row_saved")) is not None:
         _follow_row(root, terminal["leaf_result"], collection, is_advised="advice_skipped" in said)
     elif (trace := writer_lease.active_mutation_trace()) is not None:
