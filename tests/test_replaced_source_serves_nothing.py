@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,6 +23,7 @@ from evermatter import (
     add,
     capabilities,
     commands,
+    context_catalogue,
     embeddings,
     episode_capture,
     epistemic_graph,
@@ -34,6 +36,7 @@ from evermatter import (
     memory_refs,
     page_names,
     readiness,
+    scene_frames,
     semantic_contract,
     source_corrections,
     upkeep,
@@ -383,6 +386,70 @@ def test_a_replaced_recap_leaves_recall_and_its_replacement_takes_its_place(vaul
     if not held:
         assert new in after  # the conversation is still in the recent work
     assert (vault / old).read_text(encoding="utf-8") == text
+
+
+@FILE_MODE
+@pytest.mark.parametrize(("packet", "held"), [("maps", False), ("maps", True), ("anchors", False)],
+                         ids=["map", "map held from before", "anchors"])
+def test_recall_builds_no_state_and_no_proof_from_a_replaced_source(vault, vault_backend, monkeypatch, packet, held):
+    """Catches the two reads of the pages that link to what a turn names: its state, which quotes the title of the
+    newest of them, also in a map that read it before the correction, and its proof, which lists the paths of those
+    in the evidence folder and which a map does not carry."""
+    monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", packet)
+    sled = "Knowledge Base/Products/Cargo Sled.md"
+    talks = "Knowledge Base/Evidence/Talks/audio"
+    session, note = "Knowledge Base/Sources/Sessions/2026-06-09-sled-talk.md", "Knowledge Base/Notes/sled-care.md"
+    recording, kept = f"{talks}/{SLUG}-evening.wav.md", f"{talks}/sled-morning.wav.md"
+    frame = scene_frames.frames_dir_for(Path(recording).with_suffix("")).joinpath("frame-000001000.jpg.md").as_posix()
+    ids = {page: str(uuid.uuid5(uuid.NAMESPACE_URL, page)) for page in (session, recording)}
+
+    def page(rel: str, title: str, updated: str, fields: str = "type: source\n") -> None:
+        (vault / rel).parent.mkdir(parents=True, exist_ok=True)
+        own = f"exomem_id: {ids[rel]}\n" if rel in ids else ""
+        (vault / rel).write_text(
+            f"---\ntitle: {title}\n{own}{fields}updated: {updated}\n---\n\n# {title}\n\nGrease the [[Cargo Sled]].\n",
+            encoding="utf-8",
+        )
+
+    page(sled, "Cargo Sled", "2026-06-01", "type: note\n")
+    page(note, "Sled care", "2026-06-02", "type: note\nstatus: active\n")
+    page(kept, "Sled morning", "2026-06-03", "type: source\nmedia_type: audio\n")
+    page(recording, f"Odile and the {FORGOTTEN}", "2026-06-08", "type: source\nmedia_type: audio\n")
+    page(frame, f"The {FORGOTTEN} on the sled", "2026-06-07")
+    page(session, f"Sled talk at the {FORGOTTEN}", "2026-06-09")
+
+    def recall() -> tuple[dict, list[str], str]:
+        reply = commands.op_activate_context(vault, turn="Where is the cargo sled right now, and what is the proof?")
+        assert not reply.get("abstained"), reply.get("abstention")
+        states = reply["current_state"] if packet == "anchors" else [
+            item["state"] for item in reply["map"]["items"] if item.get("state")
+        ]
+        return reply, [state["path"] for state in states], json.dumps(reply, default=str, ensure_ascii=False)
+
+    working_set_runtime.reset_caches_for_tests()
+    _warm(vault)
+    _, states, text = recall()
+    assert session in states, "control: the newest page that links to the sled is its state"
+    if packet == "anchors":
+        assert recording in text and frame in text, "control: the proof lists the recording and its frame"
+
+    receipts = source_corrections.receipt_root(vault)
+    receipts.mkdir(parents=True, exist_ok=True)
+    for replaced in (session, recording):
+        (receipts / f"{ids[replaced]}.json").write_bytes(b"")  # The file name alone silences the page.
+    if held:  # A managed vault serves the map it holds, and a background pass rebuilds it.
+        monkeypatch.setattr(context_catalogue, "_managed", lambda: True)
+    else:
+        working_set_runtime.reset_caches_for_tests()
+        _warm(vault)
+    reply, states, text = recall()
+    if held:
+        assert reply["map"]["stale"] is True, "control: the map is the one from before"
+        working_set_runtime.join_builds(vault)
+    assert not [name for name in (session, recording, frame, FORGOTTEN, SLUG) if name in text]
+    assert kept in states  # The next one that speaks takes its place.
+    if packet == "anchors":
+        assert kept in text.partition('"pointers"')[2]
 
 
 @FILE_MODE

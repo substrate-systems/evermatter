@@ -1335,10 +1335,13 @@ def run_lanes(
             purpose=purpose,
         )
     indexable = _store_indexable(root)
+    replaced = source_corrections.silence(root)
 
     def readable(paths: frozenset[str]) -> frozenset[str]:
         """The pages a lane may read: those the reader sees, less any that the live policy
-        excludes in a store-mode vault (`_store_indexable`)."""
+        excludes in a store-mode vault (`_store_indexable`) and any that a correction replaced."""
+        if replaced:
+            paths = replaced.without(paths)
         if visible is None and indexable is None:
             return paths
         return frozenset(
@@ -2430,9 +2433,11 @@ def reach_precedents(
                 keys.extend(sorted(find_corpus.all_projects(frontmatter)))
         if row is not None and getattr(anchor, "kind", "") == "entity":
             already = frozenset(getattr(anchor, "neighbourhood", ()) or ())
+            # A replaced Source takes no place among the conclusions kept.
+            linked = source_corrections.silence(root).without(row.linked_by - already)
             conclusions = _conclusion_pages(
                 root,
-                (path for path in row.linked_by - already if visible is None or visible(path)),
+                (path for path in linked if visible is None or visible(path)),
                 categories=frozenset(definition.categories),
                 visible=visible,
             )

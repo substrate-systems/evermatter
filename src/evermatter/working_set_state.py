@@ -21,7 +21,7 @@ from datetime import date
 from pathlib import Path
 from typing import Any
 
-from . import lifecycle_statuses
+from . import lifecycle_statuses, source_corrections
 from .collection_store.preview import (
     QUERY_RECEIPT_BOUNDARY,
     bound_writer,
@@ -607,7 +607,9 @@ def _from_neighbourhood(
     status_basis: lifecycle_statuses.Basis,
 ) -> dict[str, Any] | None:
     best: tuple[str, str, str] | None = None
-    for rel in sorted(getattr(anchor, "neighbourhood", ()) or ()):
+    # A page that a correction replaced can still link to the anchor, and its title is no state.
+    speaking = source_corrections.silence(vault_root).without(getattr(anchor, "neighbourhood", ()) or ())
+    for rel in sorted(speaking):
         if not rel.endswith(".md") or (visible is not None and not visible(rel)):
             continue
         profile = _profile_data(vault_root, rel)

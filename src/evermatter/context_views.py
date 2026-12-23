@@ -1108,13 +1108,20 @@ class _OwnerMap:
     freshness_key: str
 
     def speaking(self, replaced: source_corrections.Silence) -> _OwnerMap:
-        """This build without the Sources replaced since: a stale serve may lack a page, and never names an old one."""
+        """This build without the Sources replaced since: a stale serve may lack a page, and never names an old one.
+
+        A state read from such a Source goes too, and the selection reads that entry's state again.
+        """
         if replaced == self.world.replaced:
             return self
         rows, world = (
             tuple(row for row in held if not replaced.covers(row.path)) for held in (self.rows, self.world.rows)
         )
-        return replace(self, rows=rows, world=replace(self.world, rows=world, replaced=replaced))
+        states = {
+            entry_id: state for entry_id, state in self.states.items()
+            if state is None or not replaced.covers(str(state["path"]))
+        }
+        return replace(self, rows=rows, states=states, world=replace(self.world, rows=world, replaced=replaced))
 
 
 def _owner_map(
