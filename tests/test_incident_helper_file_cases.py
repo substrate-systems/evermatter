@@ -7,6 +7,7 @@ import json
 
 import pytest
 from membench.outcome.incidents import __main__ as incidents
+from membench.outcome.incidents import arm_side
 
 from evermatter._hooks.evermatter_capture_nudge import FILE_CHECK
 
@@ -49,3 +50,17 @@ def test_a_session_that_wrote_no_file_is_unknown_and_not_passed(tmp_path) -> Non
 def test_a_helper_case_that_measures_nothing_is_refused(change) -> None:
     with pytest.raises(SystemExit, match="helpers|work_files_kept"):
         incidents.validate_case({"id": "probe", "prompt": "hi", "pass": {"no_write": True}, **change})
+
+
+def test_a_markdown_original_in_evidence_is_found_through_its_companion(tmp_path) -> None:
+    folder = tmp_path / "Knowledge Base" / "Evidence" / "tides"
+    folder.mkdir(parents=True)
+    (folder / "report-a.md").write_text("# Ebb\n", encoding="utf-8")
+    original = "Knowledge Base/Evidence/tides/report-a.md"
+    (folder / "report-a-notes.md").write_text(
+        f"---\ntype: source\ngovernance_companion:\n  artifact_path: {original}\n---\n", encoding="utf-8"
+    )
+
+    held = {row["original_sha256"] for row in arm_side.sources(tmp_path)["evidence"]}
+
+    assert hashlib.sha256(b"# Ebb\n").hexdigest() in held
