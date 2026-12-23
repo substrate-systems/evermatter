@@ -800,7 +800,13 @@ def scan_provenance(
     if path is not None:
         res = get_page_module.get_page(vault_root, path=path)
         if replaced.covers(res.path):
-            speaking = source_corrections.speaking_path(vault_root, res.path)
+            try:
+                speaking = source_corrections.speaking_path(vault_root, res.path)
+            except source_corrections.SourceCorrectionUnavailable:
+                # In the words for a missing page, so a caller cannot tell that a withheld one exists.
+                raise get_page_module.GetError(
+                    code="NOT_FOUND", reason=f"file does not exist: {get_page_module.missing_path_for(path)}"
+                ) from None
             res = get_page_module.get_page(vault_root, path=speaking)
         return _scan_body(res.path, res.body, key_f, value_f)
 
