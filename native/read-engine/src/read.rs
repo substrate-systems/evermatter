@@ -441,14 +441,21 @@ fn name_char(c: char) -> bool {
 
 /// A folder or file stem this port serves: letters, digits and the marks below, starting with an ASCII letter or
 /// digit and not ending with a space (vault.py:740 drops a trailing space, so the name on disk would differ). It has
-/// no dot, which each reserved name pattern needs, and no mark that a link or a path reads. Python compares names in
-/// their NFKC form (`reserved_paths._fold`), so a name with another form refuses.
+/// no dot and no mark that a link or a path reads. Python compares names in their NFKC form (`reserved_paths._fold`),
+/// so a name with another form refuses.
 fn plain_segment(segment: &str) -> bool {
     let letter = |c: char| !c.is_ascii() && c.is_alphanumeric();
     segment.chars().all(|c| name_char(c) || letter(c) || "'(),;&+\u{2013}\u{2014}".contains(c))
         && segment.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !segment.ends_with(' ')
         && segment.nfkc().eq(segment.chars())
+}
+
+/// The stem of a page's file: a plain name, or several with a dot between them, as the page of a file that was kept
+/// (`scan.pdf.md`). No reserved name pattern matches a page with such a name: each one needs a name that starts with a
+/// dot, or that ends otherwise.
+fn plain_stem(stem: &str) -> bool {
+    stem.split('.').all(|part| !part.is_empty() && !part.ends_with(' ')) && plain_segment(&stem.replace('.', "-"))
 }
 
 /// Python's `str.strip()`: `str.isspace` is Rust's `char::is_whitespace` plus U+001C to U+001F.
@@ -475,7 +482,9 @@ fn name_of(page: &str, state: &State) -> Result<Name, Reason> {
     if page.contains('/') {
         let stored = |path: &String| path.starts_with(&state.vault.managed_prefix) && path.ends_with(".md");
         let served = |path: &String| served_path(path, state) || manifest_path(path, state);
-        let named = spellings(page, state).into_iter().find(stored).filter(served);
+        // Without `.md`, a name with a dot in it is that of the file that the page describes.
+        let whole = |path: &String| page.ends_with(".md") || !loose::stem_of(path).contains('.');
+        let named = spellings(page, state).into_iter().find(stored).filter(served).filter(whole);
         return named.map(Name::Path).ok_or(Reason::NameUnresolved);
     }
     // A link's own marks (`vault.split_wikilink_target`) make Python look up a part of the name first, and a
@@ -549,7 +558,7 @@ fn plain_path(path: &str, state: &State) -> bool {
     let Some(stem) = leaf.strip_suffix(".md") else {
         return false;
     };
-    if !folders.iter().all(|folder| plain_segment(folder)) || !(plain_segment(stem) || *leaf == MANIFEST_FILE) {
+    if !folders.iter().all(|folder| plain_segment(folder)) || !(plain_stem(stem) || *leaf == MANIFEST_FILE) {
         return false;
     }
     let skipped = |segment: &&str| {
@@ -563,8 +572,9 @@ fn plain_path(path: &str, state: &State) -> bool {
     if segments.iter().any(skipped) {
         return false;
     }
-    let stem_folded = stem.to_ascii_lowercase();
-    if state.names.device_names.contains(&stem_folded) || leaf.eq_ignore_ascii_case("SKILL.md") {
+    // Windows reads a device name up to the first dot.
+    let device = stem.split('.').next().unwrap_or_default().to_ascii_lowercase();
+    if state.names.device_names.contains(&device) || leaf.eq_ignore_ascii_case("SKILL.md") {
         return false;
     }
     let under = |base: &str, value: &str| {
@@ -1703,7 +1713,18 @@ mod tests {
         // Catches a title's usual marks sending every read of its page to Python.
         let marked = "Knowledge Base/Notes/Caf\u{e9} \u{2014} it's (now) open, a & b; c + d.md";
         assert_eq!(name_of(marked, &state), Ok(Name::Path(marked.into())));
+        // Catches a page that describes a file being left to Python for the dot in its name, and the file taken for it.
+        let kept = "Knowledge Base/Evidence/Harbour/scan.v2.pdf.md";
+        assert_eq!(name_of(kept, &state), Ok(Name::Path(kept.into())));
+        assert_eq!(name_of("Evidence/Harbour/scan.v2.pdf.md", &state), Ok(Name::Path(kept.into())));
         for refused in [
+            "Evidence/Harbour/scan.v2.pdf",
+            "Knowledge Base/Notes/v1..2.md",
+            "Knowledge Base/Notes/.v1.md",
+            "Knowledge Base/Notes/v1..md",
+            "Knowledge Base/Notes/v1 .2.md",
+            "Knowledge Base/Notes.d/a.md",
+            "Knowledge Base/Notes/con.pdf.md",
             "Retry policy#Limits",
             "[[Retry policy]]",
             " Knowledge Base/Notes/a.md",
@@ -1711,7 +1732,6 @@ mod tests {
             "Knowledge Base/Notes /a.md",
             "Knowledge Base/Notes/a .md",
             "Knowledge Base/_Schema/a.md",
-            "Knowledge Base/Notes/v1.2.md",
             "Knowledge Base/Notes/Cafe\u{301}.md",
             "Knowledge Base/Notes/a\u{ff0e}b.md",
             "Knowledge Base/Notes/a#b.md",

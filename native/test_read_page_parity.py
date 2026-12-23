@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -448,14 +449,16 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
     asyncio.run(scenario())
 
 
-def test_every_reserved_name_pattern_needs_a_dot_which_no_name_the_engine_serves_has():
+def test_no_reserved_name_pattern_matches_a_page_that_the_engine_serves():
     """The engine reads reserved names from the frame's exact names and trees; it cannot run the patterns.
 
-    Each pattern matches only names with a dot outside the page's `.md` extension, which the engine's path
-    rule refuses, so a pattern added without one must also reach the engine.
+    Each folder that it serves has no dot in its name, and each page starts with a letter or digit and ends in `.md`.
+    So each pattern must need a dot at the start of a name, or a file with another ending, or it must also reach the
+    engine.
     """
     for descriptor in reserved_paths.internal_state_registry():
         patterns = (*descriptor.patterns, *descriptor.tree_patterns, *descriptor.leaf_patterns,
                     *descriptor.component_tree_patterns)
         for pattern in patterns:
-            assert r"\." in pattern.pattern, (descriptor.id, pattern.pattern)
+            source = pattern.pattern.removeprefix("^").removesuffix("$")
+            assert source.startswith(r"\.") or re.search(r"\\\.[^/]*[a-ce-z0-9]$", source), (descriptor.id, pattern.pattern)

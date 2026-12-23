@@ -36,6 +36,8 @@ pytestmark = pytest.mark.timeout(400)
 SOURCES = "Knowledge Base/Sources/Documents"
 #: ODD without the number that no version can bind, and with the backlink that no version counts.
 BOUND = ODD.replace("inf: .inf\n", "").replace("title:", "ingested_into: [a note]\n'a b': 1\n'a': 2\ntitle:", 1)
+#: The page of a file that was kept, which has the file's whole name.
+KEPT, KEPT_ID = "Knowledge Base/Evidence/Harbour/moorings.v2.txt.md", "00000000-0000-4000-8000-0000000000b1"
 
 PAGES = {
     f"{SOURCES}/plain.md": "---\ntype: source\nsource_type: document\ntitle: Plain source\n---\n\nPlain text.\n",
@@ -44,6 +46,7 @@ PAGES = {
     f"{SOURCES}/extracted.md": f"---\ntype: source\n---\n\n# Extracted\n\n## Extracted text\n\nA short text.\n{LINKS}",
     "Knowledge Base/Evidence/Harbour/Letters/letter.md":
         f"---\ntype: evidence\ncreated: 2026-12-21T01:30:00+02:00\n---\n\n# Letter\n{LINKS}",
+    KEPT: f"---\ntype: evidence\nexomem_id: {KEPT_ID}\n---\n\nThe moorings of the harbour.\n{LINKS}",
     "Knowledge Base/Entities/Places/quay.md":
         f"---\ntype: entity\nentity_type: place\nstatus: active\ntitle: North quay\n---\n\n# North quay\n{LINKS}",
     "Knowledge Base/Notes/Insights/Odd scalars.md": ODD,
@@ -104,8 +107,14 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 same_reply(replies[rel], served, rel)
                 same_reply(*await both(rel, **HEADER), rel)
             versioned = [rel.rsplit("/", 1)[-1] for rel, reply in replies.items() if "evidence_version" in reply]
-            assert versioned == ["plain.md", "bound.md", "extracted.md", "letter.md"]
+            assert versioned == ["plain.md", "bound.md", "extracted.md", "letter.md", "moorings.v2.txt.md"]
             assert "[[Odd scalars.md]] -->" in replies[f"{SOURCES}/bound.md"]["body"], "a source keeps its links as captured"
+            same_reply(*await both(f"evermatter://memory/{KEPT_ID}"), "the page of a kept file by its ref")
+            same_reply(*await both(KEPT.removeprefix("Knowledge Base/")), "the page of a kept file below the managed root")
+            # Without `.md` it is the name of the file itself.
+            file = KEPT.removesuffix(".md")
+            await asyncio.to_thread((vault_root / file).write_text, "North quay: 4\n")
+            await refused(file, "name_unresolved")
             for rel in (*WINDOWED, *PHOTOS):
                 # Python answers with a window of the first, names a missing part of the second, and shows a picture's file.
                 await refused(rel, "page_unported")
