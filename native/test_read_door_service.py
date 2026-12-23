@@ -15,7 +15,7 @@ import sqlite3
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 import pytest
@@ -519,16 +519,26 @@ def test_a_shadow_that_the_machine_cannot_keep_up_with_rests(service):
     """Catches a shadow that goes on asking an engine that is out of time, and a caller who notices any of it."""
     service.running(**SHADOW)
     expected, page = page_of(service, service.page["path"]), service.page["path"]
+    # Just after a start a read can end before any engine is asked, and such an end is no deadline.
+    compared(service, "read_memory", lambda: page_of(service, page), "same")
     resting = lambda: service.door()["ingress"]["shadow"]["resting"]  # noqa: E731
-    with suspended(service.pid("engine")):
-        for _ in range(8):
-            if resting() is not None:
-                break
+
+    def rests() -> bool:
+        """An engine that hangs for long is replaced, so the new one is suspended too."""
+        if resting() is None:
+            os.kill(service.pid("engine"), signal.SIGSTOP)
             assert page_of(service, page) == expected
             time.sleep(1)
+        return resting() is not None
+
+    try:
+        service.until(rests, 90)
         assert resting()["reason"] == "deadlines", service.door()
         before = service.door()["ingress"]["shadow"]["not_yet_counted"]
         assert page_of(service, page) == expected
+    finally:
+        with suppress(ProcessLookupError, TypeError):  # between two engines there is none
+            os.kill(service.pid("engine"), signal.SIGCONT)
     after = service.door()["ingress"]["shadow"]["not_yet_counted"]
     assert sum(row["count"] for row in after) == sum(row["count"] for row in before) + 1
 
