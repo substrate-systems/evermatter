@@ -27,7 +27,7 @@ pytestmark = pytest.mark.timeout(900)
 
 #: The commands that are on. A busy service answers a save as queued after two seconds and makes it later; here each
 #: caller waits for its save, so that a test counts the saves that it has sent.
-ON = {f"{save_route.SETTING_PREFIX}ADD_OBSERVATION": "on", f"{save_route.SETTING_PREFIX}SAVE_EPISODE": "on",
+ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in save_route.commands()},
       "EVERMATTER_BUSY_INTAKE_AFTER_SECONDS": "600"}
 #: A worker of this service fails its core at the next save that finds the file ``fault``, which names the point:
 #: ``gone`` once the save is sent and before the core reads it, ``slow`` at the same point but only stopped, and
@@ -303,8 +303,13 @@ with library_scope(), closing(connection.open_reader(connection.store_path(vault
 
 
 def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
-    """The takeover drill. Catches a page, a chain or an episode that one writer leaves so that the other cannot go
-    on from it, and a call whose key the other writer does not know."""
+    """The takeover drill. Catches a page, a row, a chain or an episode that one writer leaves so that the other cannot
+    go on from it, and a call whose key the other writer does not know."""
+    def moor(buoy: str, **more: object) -> None:
+        reply = service.mcp("add_record", {"collection": "Invented moorings", "why": "An invented round.",
+                                           "item": {"buoy": buoy, "tons": 3}, **more}, service.owner)
+        assert "error" not in reply, (reply, service.tail())
+
     page = service.pages[2]
     _on_core(service, page)
     made = _observe(service, page, "The invented tiller creaked.", key="tiller-creaked")
@@ -312,6 +317,9 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     before = _made(service, "save_episode")["core"]
     episode = service.mcp("save_episode", summary, service.owner)["episode"]
     assert _made(service, "save_episode")["core"] == before + 1
+    moor("red", new_collection={"natural_key": ["buoy"]})  # Python's, with the store to itself, so the core closes
+    moor("green")
+    assert _made(service, "add_record") == Counter(args_unported=1, core=1)
 
     kept, worker, began = _made(service), service.pid("worker"), time.monotonic()
     _switch(service, "off")
@@ -321,12 +329,18 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     assert service.mcp("save_episode", {**summary, "summary": "Oiled it twice", "episode": episode},
                        service.owner)["episode"] == episode
     _observe(service, page, "The invented tiller is quiet.")
+    moor("white")
     assert _made(service) == kept, "a command that is off is still counted, so its saves still reach the route"
     assert service.pid("worker") == worker
 
-    _switch(service, "on", "add_observation", "save_episode")
+    _switch(service, "on", "add_observation", "save_episode", "add_record")
     _on_core(service, page)
     _observe(service, page, "The invented tiller creaks again.")
+    before = _made(service, "add_record")
+    moor("black")
+    assert _made(service, "add_record") - before == Counter(core=1)
+    held = service.mcp("query_records", {"collection": "Invented moorings"}, service.owner)["rows"]
+    assert sorted(row["buoy"] for row in held) == ["black", "green", "red", "white"]
     assert service.mcp("save_episode", {**summary, "summary": "Oiled it a third time", "episode": episode},
                        service.owner)["episode"] == episode
     for text in ("creaked.", "was oiled.", "is quiet.", "creaks again."):

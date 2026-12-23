@@ -168,11 +168,17 @@ impl J {
     }
 
     fn read(text: &str, sorted: bool) -> Option<J> {
-        let mut reader = Reader { text, at: 0, sorted };
-        let value = reader.value(0)?;
+        let value = J::parse(text, sorted)?;
         let mut written = String::new();
         value.write_compact(&mut written, sorted);
-        (reader.at == text.len() && written == text).then_some(value)
+        (written == text).then_some(value)
+    }
+
+    /// Read text without whitespace whose spelling the caller judges.
+    pub fn parse(text: &str, sorted: bool) -> Option<J> {
+        let mut reader = Reader { text, at: 0, sorted };
+        let value = reader.value(0)?;
+        (reader.at == text.len()).then_some(value)
     }
 
     pub fn get(&self, name: &str) -> Option<&J> {

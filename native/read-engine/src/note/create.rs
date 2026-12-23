@@ -6,17 +6,17 @@ use serde_json::{json, Map, Value};
 
 use super::args::{self, NewCall};
 use super::created::{Ground, Saved};
-use super::links::{connecting, repr, shown_as, targets, written};
+use super::links::{connecting, named_before, repr, shown_as, targets, written};
 use super::logged::Record;
 use super::names::{referred, settled, Resolver};
 use super::naming::named;
 use super::page::{self, check, stored, Side};
-use super::relations::{rejected, Cited};
+use super::relations::{citations, Cited, Said};
 use super::review::{base64url, fingerprint};
 use super::rules::{New, Projects};
 use super::tags;
 use super::terminal::{texts, Note, Route};
-use super::{advice_skipped, back, clock, is_shared, require, units, Vault};
+use super::{back, clock, intents, is_shared, require, units, Vault};
 use crate::derive::page::Page;
 use crate::derive::parse;
 use crate::derive::resolve::Found;
@@ -68,7 +68,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         }
     }
     let linked = written(&call.content, names.names(), &inputs.layout, &rules.editor)?;
-    require(args::is_plain(&linked, rules), ArgsUnported)?;
+    require(args::is_plain(&linked.text, rules), ArgsUnported)?;
 
     let [at, second] = clock(given)?;
     let id = dashed(given.ids().take()?)?;
@@ -83,7 +83,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         sources: &links,
         projects: if made.projects == Some(Projects::List) { &call.projects } else { &[] },
         tags: &call.tags,
-        content: &linked,
+        content: &linked.text,
     };
     let body = text.page().ok_or_else(|| back(PageUnported))?;
     let text = std::str::from_utf8(body.bytes()).map_err(|_| back(PageUnported))?.to_owned();
@@ -148,9 +148,10 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         slug: &named.slug,
         made,
         warnings: call.warning.iter().chain(&named.warning).cloned().collect(),
-        targets: targets(&linked),
+        unresolved: &linked.warnings,
+        targets: targets(&linked.text),
         cited: &cited,
-        rejected: rejected(&cited, &side, inputs, rules)?,
+        rejected: citations(&cited, &side, inputs, rules)?.iter().filter_map(Said::rejection).collect(),
         ground,
         has_reason: call.reason.is_some(),
         fingerprint: &fingerprint,
@@ -161,9 +162,10 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     };
     let answer = saved.terminal(&Route::Known(route.as_ref()))?;
     let moved = if basis.is_empty() { J::Null } else { saved.terminal(&Route::Moved)? };
-    let skipped = advice_skipped(&ADVICE_SKIPPED);
+    let mut intents = intents(&ADVICE_SKIPPED, named_before(None, &page, names.names())?);
     // Python's log of the writes names this save and its sources in words of its own.
-    let logged = J::obj([("logged", J::obj([("tool", J::str(LOGGED)), ("cited_sources", texts(&call.cited))]))]);
+    let logged = J::obj([("tool", J::str(LOGGED)), ("cited_sources", texts(&call.cited))]);
+    intents.push(J::obj([("logged", logged)]));
     let (stated, entities, stem) = (vault.clone(), rules.entities.clone(), named.stem);
     let is_vault_wide = new.names.is_vault_wide;
     Ok(Plan {
@@ -186,7 +188,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         })),
         derived: Some(vault.inputs.clone()),
         collection_free: true,
-        intents: vec![skipped, logged],
+        intents,
         finish: Box::new(move |committed| if committed.records == J::Bool(false) { moved } else { answer }),
     })
 }
@@ -215,7 +217,7 @@ fn source_page(
 ) -> Result<(Cited, Base, Gain), Refusal> {
     let (inputs, names, by_id) = (&*vault.inputs, names.names(), referred(store, word)?);
     let one = |word: &str| match names.find(word, &inputs.layout)? {
-        Found::Pages(mut paths) if paths.len() == 1 => Ok(paths.remove(0)),
+        Found::Pages(_, mut paths) if paths.len() == 1 => Ok(paths.remove(0)),
         _ => Err(back(NameUnresolved)),
     };
     let path = match by_id {

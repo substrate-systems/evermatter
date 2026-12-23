@@ -98,11 +98,11 @@ fn decider(command: Command) -> Option<Decide> {
         Command::CreateNote => Some(crate::note::create_note),
         Command::EditNote => Some(crate::note::edit_note),
         Command::SaveEpisode => Some(crate::source::save_episode),
+        Command::AddRecord => Some(crate::record::add_record),
+        Command::EditRecord => Some(crate::record::edit_record),
+        Command::AddPlanItem => Some(crate::record::add_plan_item),
+        Command::EditPlanItem => Some(crate::record::edit_plan_item),
         Command::SupersedeNote
-        | Command::AddRecord
-        | Command::EditRecord
-        | Command::AddPlanItem
-        | Command::EditPlanItem
         | Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem
@@ -248,7 +248,7 @@ pub enum Status {
 
 /// What a save takes from outside the store, so that its plan is a function of its inputs. The door fills it from its
 /// clock, its principal and its claim (`save_protocol.Given`); the write oracle gives the values that Python had.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Given {
     /// The clock of the plan, in nanoseconds since the epoch: every time in page text, which exists before the turn.

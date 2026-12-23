@@ -14,6 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from read_conformance.fixtures import FOLDERS
+
 SAVED = "saved"
 READ = "read"
 OPEN, GOVERNED = "open", "governed"
@@ -23,6 +25,9 @@ _ROSTER, _UNICODE, _LONG, _CHECKLIST = (
     "Lighthouse keeper roster", "Naïve café — 港口 notes", "Long fog watch journal", "Dockside mooring checklist",
 )
 _DELIVERIES = "Harbor deliveries"
+_DREDGING = "Dredging season"
+_AGREED = {"status": "planned", "commitment": "committed", "horizon": "quarter"}
+
 KEPT_ORIGINAL = "bell-count.csv"
 
 Replies = list[Any]
@@ -46,6 +51,17 @@ class Edit(NamedTuple):
     to: str | None = None
 
 
+class Row(NamedTuple):
+    """What another writer saves in the collection of this title: a new row, or new ``values`` of the row that ``of`` names.
+
+    ``of`` is a part of that row's natural key that no other row of the collection has.
+    """
+
+    collection: str
+    values: dict[str, Any]
+    of: str | None = None
+
+
 class Step(NamedTuple):
     """One public call. ``arguments`` may be a function of the case's earlier replies: a revert names a version."""
 
@@ -54,7 +70,7 @@ class Step(NamedTuple):
     expect: str
     external: bool = False
     #: What another writer commits between the core's plan for this save and its commit (`between`).
-    meanwhile: Sequence[Edit] = ()
+    meanwhile: Sequence[Edit | Row] = ()
 
 
 class Case(NamedTuple):
@@ -79,8 +95,27 @@ def _recall(turn: str) -> Step:
     return Step("recall_context", {"turn": turn}, READ)
 
 
+def plans(layout: str) -> tuple[str, dict[str, Any]]:
+    """What a build adds to the shared fixture: a plan collection, with a due day."""
+    folder = f"{FOLDERS[layout].records.removesuffix('Records')}Planning/{_DREDGING}"
+    return "manage_memory", {"operation": "plans.create", "arguments": {
+        "manifest_path": f"{folder}/_collection.md", "why": "An invented season.",
+        "manifest_text": f"---\ntype: collection\nexomem_id: 00000000-0000-4000-8000-0000000000d5\ntitle: {_DREDGING}\n"
+                         "semantic_profile: planning\ncollection_version: 1\nschema_version: 1\nlifecycle: active\n"
+                         "storage: {strategy: sqlite, source: Items, format_version: 1}\ndated: {due: due}\n"
+                         "item_schema:\n  natural_key: [title]\n  fields:\n    title: {type: string, required: true}\n"
+                         + "".join(f"    {name}: {{type: string}}\n" for name in (
+                             "kind", "status", "lifecycle", "priority", "commitment", "horizon", "health", "area", "parent"))
+                         + "    due: {type: date}\n---\n",
+    }}
+
+
 def _rows() -> Step:
     return Step("query_records", {"collection": _DELIVERIES}, READ)
+
+
+def _plans() -> Step:
+    return Step("query_plan_items", {"collection": _DREDGING}, READ)
 
 
 def _observe(
@@ -119,18 +154,35 @@ def _episode(subject: str, summary: str, expect: str = SAVED, *, meanwhile: Sequ
     return Step("save_episode", arguments, expect, meanwhile=meanwhile)
 
 
-def _deliver(item: str, date: str, quantity: int, expect: str = SAVED, **more: Any) -> Step:
+def _deliver(
+    item: str, date: str, quantity: Any, expect: str = SAVED, *, meanwhile: Sequence[Edit | Row] = (), **more: Any,
+) -> Step:
     return Step("add_record", {
         "collection": _DELIVERIES, "item": {"item": item, "date": date, "quantity": quantity},
         "why": "An invented delivery.", **more,
-    }, expect)
+    }, expect, meanwhile=meanwhile)
 
 
-def _amend(record: Any, changes: dict[str, Any], expect: str = SAVED) -> Step:
+def _amend(record: Any, changes: dict[str, Any], expect: str = SAVED, *, meanwhile: Sequence[Edit | Row] = ()) -> Step:
     return Step("edit_record", lambda replies: {
         "collection": _DELIVERIES, "record": record(replies) if callable(record) else record, "changes": changes,
         "why": "An invented miscount.",
-    }, expect)
+    }, expect, meanwhile=meanwhile)
+
+
+def _plan(
+    title: str, expect: str = SAVED, *, body: str | None = None, meanwhile: Sequence[Edit | Row] = (), **item: Any,
+) -> Step:
+    return Step("add_plan_item", lambda replies: {
+        "collection": _DREDGING, "why": "An invented aim.", **({"body": body} if body else {}),
+        "item": {name: value(replies) if callable(value) else value for name, value in {"title": title, **item}.items()},
+    }, expect, meanwhile=meanwhile)
+
+
+def _replan(**more: Any) -> Step:
+    """A change of the item that the step before saved."""
+    return Step("edit_plan_item", lambda replies: {
+        "collection": _DREDGING, "plan_item": replies[-1]["id"], "why": "An invented turn of the weather.", **more}, SAVED)
 
 
 def _unit(position: int, step: int = -1) -> Callable[[Replies], str]:
@@ -500,6 +552,51 @@ CASES: tuple[Case, ...] = (
         _amend(_reply(0, "id"), {"quantity": 5}, expect="STALE_ITEM"), _rows(),
     )),
     Case("edit_record/absent_row", (_amend("aaaaaaa.bbbb", {"quantity": 5}, expect="ITEM_NOT_FOUND"),)),
+    Case("add_record/body_and_date", (
+        _deliver("anchor", "2026-03-10", 2, body="Two anchors, one *bent*.\n", effective_at="2026-03-11"), _rows(),
+    )),
+    Case("add_record/held", (
+        _deliver("chain", "2026-03-12", "many", expect="SCHEMA_FIELD_TYPE"),
+        Step("add_record", lambda replies: {
+            "collection": _DELIVERIES, "held": replies[0]["error"]["retry"]["arguments"]["held"], "item": {"quantity": 4},
+            "why": "An invented count."}, SAVED),
+        _rows(),
+    )),
+    # Another writer's commit between the plan of a row and its commit. The row hashes over the head of its collection, so a
+    # plan of the older head would break the chain or drop the other writer's row.
+    Case("add_record/meanwhile_row", (
+        _deliver("oakum", "2026-03-13", 3, meanwhile=(Row(_DELIVERIES, {"item": "hemp", "date": "2026-03-13", "quantity": 1}),)),
+        _rows(),
+    )),
+    Case("add_record/meanwhile_same_key", (
+        _deliver("resin", "2026-03-14", 3, expect="RECORD_ID_CONFLICT", meanwhile=(
+            Row(_DELIVERIES, {"item": "resin", "date": "2026-03-14", "quantity": 8}),)),
+        _rows(),
+    )),
+    Case("add_record/meanwhile_page", (_deliver("beeswax", "2026-03-15", 2, meanwhile=(_line(_ROSTER),)), _rows())),
+    Case("edit_record/meanwhile_same_row", (
+        _deliver("twine", "2026-03-16", 1),
+        _amend(_reply(0, "id"), {"quantity": 2}, expect="STALE_ITEM", meanwhile=(Row(_DELIVERIES, {"quantity": 5}, of="twine"),)),
+        _rows(),
+    )),
+    # add_plan_item and edit_plan_item
+    Case("add_plan_item/plain", (
+        _plan("Clear the channel", kind="outcome", due="2026-05-01", body="Before the herring fleet.\n"),
+        _plan("Hire a dredger", kind="initiative", **_AGREED,
+              parent=lambda replies: "evermatter://plan/{collection_id}/{plan_id}".format(**replies[0])), _plans(),
+    )),
+    Case("add_plan_item/unknown_status", (_plan("Sound the basin", status="halfway", expect="INVALID_PLAN"),)),
+    Case("add_plan_item/no_parent", (_plan("Buoy the wreck", kind="work-item", **_AGREED, expect="INVALID_PLAN_RELATION"),)),
+    Case("edit_plan_item/plain", (
+        _plan("Paint the lamp house", kind="outcome", **_AGREED),
+        _replan(changes={"due": "2026-06-01"}), _replan(status="active"),
+        _replan(status="completed"), _plans(),
+    )),
+    Case("add_plan_item/meanwhile_registry", (  # Python reads the registries for the core, so it makes the first save
+        _plan("Sound the harbor mouth", meanwhile=(
+            Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote before the plan.\n"),)),
+        _plan("Sound the inner basin"), _plans(),
+    )),
     # The kept original: no command of the first slice stores one, and `lost` must be able to see one change.
     Case("save_source/original", (
         Step("save_source", {"title": "Keeper's letter", "source_kind": "letter",

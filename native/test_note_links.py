@@ -1,7 +1,7 @@
 """The engine writes the links of a caller's text as `vault.normalize_body_wikilinks` does, in each layout of a vault.
 
-Each text goes through both. The engine must give the same text, or give the text back where Python warns of a link or
-where a link ends inside code.
+Each text goes through both. The engine must give the same text and the same warnings, or give the text back where
+Python's answer holds a character that nobody sees or a link that ends inside code.
 
 Run it with ``PYTHONPATH=src:benchmarks pytest native/test_note_links.py``. It needs the engine's test binary, as
 `test_note_plans.py` does.
@@ -44,7 +44,9 @@ PAGES = {
 LOOSE = ["Thick fog.md", "bay/Worn pier.md"]
 ODD = ["No such page", "Insights/No such page", "Nofolder/No such page", "log/Tide", "bay/Wet rope",
        "Bay/WET ROPE.md", "#here", " ", "/", "it's", 'a "word"', 'it\'s a "word"', "back\\slash", "dots\u2026",
-       "\u6e2f\u53e3", "Twin lamps", "TWIN LAMPS", "Old rota.md", "[[Worn pier", "no\u200bwidth", "no\u00a0break"]
+       "\u6e2f\u53e3", "Twin lamps", "TWIN LAMPS", "Old rota.md", "[[Worn pier"]
+#: Characters that nobody sees, as a warning shows them. The engine gives back a text whose warning would have one.
+HIDDEN = {"\\u200b": "no\u200bwidth", "\\xa0": "no\u00a0break"}
 FORMS = ["[[{}]]", "see [[ {} |a `word`]] and [[{}|]].", "![[{}#Part one]]", "[[{}#^unit-1|{}]], [[{}]]", "`[[{}]]` [[{}",
          "```\n[[{}]]\n```\n[[{}]]", "[[[{}]]]"]
 #: A link whose code holds the mark that ends a link.
@@ -67,13 +69,13 @@ def rooted(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[tuple[Pat
 
 
 def test_a_text_is_stored_with_the_links_that_python_writes(binary, rooted):  # noqa: F811
-    """Catches a link that the engine stores in another spelling, one that it leads to another page, and one that leads
-    to no single page and that it saves without Python's warning."""
+    """Catches a link that the engine stores in another spelling, one that it leads to another page, and a warning that
+    the caller would read in other words."""
     root, prefix = rooted
     pages = {prefix + path: title for path, title in PAGES.items()}
     names = {part for path, title in pages.items() for part in (path, path[:-3], path[len(prefix):], Path(path).stem, title)}
     named = sorted(names - {None}) + [name.upper() for name in sorted(names - {None})]
-    texts = [form.replace("{}", name) for name in [*named, *ODD] for form in FORMS] + [CUT]
+    texts = [form.replace("{}", name) for name in [*named, *ODD, *HIDDEN.values()] for form in FORMS] + [CUT]
     given = root / "links.json"
     with closing(sqlite3.connect(given.with_suffix(".sqlite"))) as store, store:
         store.executescript("CREATE TABLE pages(path, title, in_vault); CREATE TABLE identities(path, status);"
@@ -91,8 +93,8 @@ def test_a_text_is_stored_with_the_links_that_python_writes(binary, rooted):  # 
     theirs = [list(vault.normalize_body_wikilinks(text, root, resolver=resolver)) for text in texts]
     assert {json.dumps(each) for each in theirs if "matches" in str(each)}, "no name is shared by two pages"
     refused = {text for text, ours in zip(texts, made, strict=True) if isinstance(ours, str)}
-    warned = {text for text, (_, told) in zip(texts, theirs, strict=True) if told}
-    assert refused == {*warned, CUT} and len(refused) < len(texts)
-    differ = [(text, python, ours) for text, (python, _), ours in zip(texts, theirs, made, strict=True)
-              if text not in refused and [python] != ours]
+    escaped = {text for text, (_, told) in zip(texts, theirs, strict=True) if any(mark in str(told) for mark in HIDDEN)}
+    assert refused == {*escaped, CUT} and escaped
+    differ = [(text, python, ours) for text, python, ours in zip(texts, theirs, made, strict=True)
+              if text not in refused and python != ours]
     assert not differ, f"{len(differ)} of {len(texts)}: {differ[:5]}"

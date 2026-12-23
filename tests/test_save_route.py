@@ -12,6 +12,10 @@ from evermatter import metrics, mode, read_engine_client, resource_status, save_
 from evermatter.collection_store import connection
 from evermatter.governance import policy
 
+PORTED = (
+    "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record", "save_episode",
+)
+
 
 @pytest.fixture
 def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -32,9 +36,8 @@ def _states() -> list[str]:
 
 def test_every_command_is_off_until_someone_switches_it_on(sound_sqlite: None) -> None:
     """Catches a release that sends saves to the core on a machine where nobody asked for it."""
-    commands = ["add_observation", "create_note", "edit_note", "save_episode"]
-    assert sorted(save_route.commands()) == commands
-    assert [save_route.state(command) for command in commands] == ["off"] * len(commands)
+    assert sorted(save_route.commands()) == list(PORTED)
+    assert [save_route.state(command) for command in PORTED] == ["off"] * len(PORTED)
 
 
 def test_a_command_is_switched_without_a_restart(sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
@@ -100,7 +103,7 @@ def test_the_status_says_what_the_serving_process_counted(
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
     off, on = {"state": "off"}, {"state": "on"}
     assert resource_status.collect()["save_core"] == {
-        "as_of": None, "commands": {"add_observation": off, "create_note": off, "edit_note": off, "save_episode": on}}
+        "as_of": None, "commands": {**dict.fromkeys(PORTED, off), "save_episode": on}}
 
     for labels, saves in ((("save_episode", {"by": "core"}), 3), (("save_episode", {"by": "python", "reason": "no_lease"}), 1),
                           (("a_later_command", {"by": "core"}), 9)):
@@ -113,7 +116,7 @@ def test_the_status_says_what_the_serving_process_counted(
     assert said["as_of"] == int(metrics.snapshot_path(state_dir).stat().st_mtime)
     unused = {**off, "core": 0, "python": {}, "turn_ms": None}
     assert said["commands"] == {
-        "add_observation": unused, "create_note": unused, "edit_note": unused,
+        **dict.fromkeys(PORTED, unused),
         "save_episode": {**on, "core": 3, "python": {"no_lease": 1},
                          "turn_ms": {"saves": 3, "mean": 26.0, "p50_below": 50, "max_below": 50}},
     }
