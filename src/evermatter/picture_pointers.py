@@ -14,6 +14,8 @@ from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from . import read_door
+
 log = logging.getLogger(__name__)
 
 
@@ -135,6 +137,7 @@ def for_note(vault_root: Path, note: str, body: str, *, purpose: str | None = No
         visible = egress.reader_view(root, purpose=purpose)
         resolver = find.borrow_query_resolver(root, visible)
         if resolver is None:
+            read_door.left_to_record(read_door.COLD_TITLES)
             pointed = Pointed([], False, NOT_READY, 0)
         else:
             resolved = _resolved(root, note, links, resolver=resolver, visible=visible)

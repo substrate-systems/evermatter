@@ -14,7 +14,17 @@ from pathlib import Path
 import pytest
 from fastmcp import Client
 
-from evermatter import call_ledger, capabilities, commands, edit, find, freshness, writer_lease
+from evermatter import (
+    call_ledger,
+    capabilities,
+    commands,
+    edit,
+    find,
+    freshness,
+    picture_pointers,
+    read_door,
+    writer_lease,
+)
 from evermatter import server as server_module
 from evermatter.vault import (
     TitleLinkView,
@@ -428,6 +438,27 @@ def test_an_agent_reads_a_title_link_and_edits_the_span_it_copied(build, vault, 
     assert "[[Knowledge Base/Notes/Insights/backoff-ceiling]]" in commands.op_read_memory(
         vault, path="Knowledge Base/Notes/Insights/retry-policy"
     )["body"]
+
+
+def test_a_read_that_has_no_titles_yet_says_so_to_the_shadow_that_compares_it(vault) -> None:
+    """Catches a shadow that counts a starting server's stored links as a fault of the engine, which shows titles."""
+    page = {"frontmatter": {"type": "insight"}, "body": f"As in [[{_page(vault, 'cap', 'Backoff ceiling')}]]."}
+    note = f"{_page(vault, 'policy', 'Retry policy')}.md"
+
+    def read() -> tuple[str, list[str]]:
+        marks: list[str] = []
+        token = read_door._LEFT.set(marks)
+        try:
+            shown = commands._show_links_by_title(vault, page)["body"]
+            pictures = picture_pointers.for_note(vault, note, page["body"])  # a miss here starts the resolver's rebuild
+            assert pictures.unchecked == picture_pointers.NOT_READY or not marks
+            return shown, marks
+        finally:
+            read_door._LEFT.reset(token)
+
+    assert read() == (page["body"], [read_door.mark({"kind": read_door.COLD_TITLES})] * 2)
+    _resident_resolver(vault)
+    assert read() == ("As in [[Backoff ceiling]].", [])
 
 
 def test_an_observation_written_with_a_title_link_stores_the_path_form(build, vault, monkeypatch) -> None:

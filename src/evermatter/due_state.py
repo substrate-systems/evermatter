@@ -102,6 +102,7 @@ from . import (
     owner_relation_review,
     page_ids,
     published_admission,
+    session_emission,
     source_corrections,
 )
 from . import promotions as promotions_module
@@ -305,12 +306,14 @@ _EMISSION_LOCK = threading.Lock()
 _UNPERSISTED_LOCK = threading.Lock()
 _SCHEDULE_LOCK = threading.Lock()
 
-#: Emission governance state, keyed by (session, audience, vault). In memory by
-#: design: it is per-conversation presentation state, not a durable fact about the
-#: vault, and persisting it would make a server restart change what an agent is
-#: told. The vault is in the key because one process can serve several.
+#: Emission governance state, keyed by (session, audience, vault, scope). It is
+#: per-conversation presentation state, not a durable fact about the vault, so it
+#: lives in memory, or, for a worker with a read door beside it, in the
+#: vault's shared file (`session_emission`), which the manager forgets when the
+#: service starts: a restart of the service changes what an agent is told, a
+#: restart of the worker does not. The vault is in the key because one process can
+#: serve several.
 _EMISSION: dict[tuple[str, str, str, str], str] = {}
-_EMISSION_CAP = 512
 
 #: Projections for vaults whose state file could not be written (a read-only KB
 #: directory, a mount that refuses the replace). Without this, every read surface
@@ -1409,6 +1412,21 @@ def recompute(
         now = now.replace(tzinfo=dt.UTC)
     now = now.astimezone(dt.UTC) if now is not None else dt.datetime.now(dt.UTC)
     today = today or now.date()
+    # Both indexes before the findings. The pass reads its collections one after another, and a delta replayed on
+    # its result learns from these which group or plan a row was in. An index newer than the findings names only the
+    # row's new group, so the finding of the old one would stay.
+    #
+    # The write path may not walk the vault to learn what is bound to what
+    # (4.7): a full pass already resolves every binding, so it publishes the
+    # answer here for the deltas to consult. Maintained, never authoritative
+    # -- a delta that resolves a binding this index does not have yet adds
+    # it, and the next reconcile rebuilds the whole thing.
+    bindings = audit_module.outcome_binding_index(Path(vault_root))
+    # The row/group index the structured delta maintains between reconciles:
+    # a write may not re-read Records (see `apply_record_write_delta`), so the full
+    # pass persists what the delta needs to recompute only the groups its
+    # row leaves and joins.
+    recurrence = audit_module.recurrence_index(Path(vault_root))
     report = audit_module.audit(
         Path(vault_root),
         categories=sorted(PROJECTION_CATEGORIES),
@@ -1419,10 +1437,8 @@ def recompute(
         source_context=False,
     )
     from . import artifact_role_review, artifact_role_state
-    role_marker = (
-        artifact_role_state.persist(Path(vault_root), report.role_state)
-        if report.role_state else None
-    )
+    from .collection_store import runtime as store_runtime
+
     grouped = _entries_from_findings(
         vault_root,
         [f for f in report.findings if f.category not in artifact_role_review.FAMILIES],
@@ -1434,22 +1450,20 @@ def recompute(
             path: _bucket(entries, today, now=now)
             for path, entries in sorted(pages.items())
         }
+    claims = _recompute_claims(Path(vault_root))
+    # Last, because it writes a store of its own: a pass that the collection store refused writes no part of its result.
+    store_runtime.require_whole_pass()
+    role_marker = (
+        artifact_role_state.persist(Path(vault_root), report.role_state)
+        if report.role_state else None
+    )
     return {
         "version": SCHEMA_VERSION,
         "computed_on": today.isoformat(),
         "categories": categories,
-        # The write path may not walk the vault to learn what is bound to what
-        # (4.7): a full pass already resolved every binding, so it publishes the
-        # answer here for the deltas to consult. Maintained, never authoritative
-        # -- a delta that resolves a binding this index does not have yet adds
-        # it, and the next reconcile rebuilds the whole thing.
-        "bindings": audit_module.outcome_binding_index(Path(vault_root)),
-        "claims": _recompute_claims(Path(vault_root)),
-        # The row/group index the structured delta maintains between reconciles:
-        # a write may not re-read Records (see `apply_record_write_delta`), so the full
-        # pass persists what the delta needs to recompute only the groups its
-        # row leaves and joins.
-        "recurrence": audit_module.recurrence_index(Path(vault_root)),
+        "bindings": bindings,
+        "claims": claims,
+        "recurrence": recurrence,
         "role_state": role_marker,
         # Where each collection's bounded backfill scan resumes, keyed by its
         # collection id and claims signal. Carried by deltas, rebuilt only here.
@@ -1538,6 +1552,7 @@ def _recompute_claims(
     """Rebuild a claims census, filtering supports before an audience-scoped read."""
     from . import record_formats
     from . import structured_collections as collections_module
+    from .collection_store import ownership
 
     claims: dict[str, dict[str, Any]] = {}
     discovered, _unreadable = collections_module.discover_served(
@@ -1547,7 +1562,9 @@ def _recompute_claims(
         if (
             manifest.semantic_profile != "records"
             or (authorize_path is not None and not authorize_path(manifest.path))
+            # A collection in the store has no source file to release, bound or not.
             or (selected_writer(vault_root, manifest) is None and authorize_path is not None
+                and ownership.current(vault_root).selected(vault_root, manifest) is None
                 and not authorize_path(manifest.storage.source))
         ):
             continue
@@ -1559,6 +1576,54 @@ def _recompute_claims(
             snapshot = None
         claims[str(manifest.path)] = _claim_projection_row(manifest, snapshot)
     return claims
+
+
+def released_targets(
+    vault_root: Path, claims: Mapping[str, dict[str, Any]], *, authorize_path: Any
+) -> tuple[list[Any], dict[str, Any]]:
+    """`routing_targets` over a census's ``claims``, with the manifests that it read for them, by path.
+
+    A full pass that no request binds to the store cannot load a store collection's manifest or decide its rows
+    outside a read of the store. It takes one slice for each such collection (`runtime.read_slice`), so no borrow of
+    the store lasts for all of them. A collection that the store does not answer for has no target here.
+    """
+    from . import record_formats, request_budget
+    from . import structured_collections as collections_module
+    from .collection_store import ownership
+    from .collection_store import runtime as store_runtime
+
+    root = Path(vault_root)
+    if bound_writer(root) is not None:
+        return routing_targets(root, payload={"claims": claims}, authorize_path=authorize_path), {}
+    proof = ownership.current(root)
+    stored = [path for path in sorted(claims) if proof.selected(root, path) is not None]
+    manifests: dict[str, Any] = {}
+    targets = routing_targets(
+        root, payload={"claims": {path: row for path, row in claims.items() if path not in stored}},
+        authorize_path=authorize_path,
+    )
+
+    def read(path: str) -> list[Any]:
+        row = claims[path]
+        manifest = collections_module.load_manifest(root, root / path)
+        if str(manifest.manifest_version.hash) != row["manifest_hash"]:
+            # The manifest changed after the census. Its old row is no target, and the change's own delta
+            # recomputes no page, so the collection's findings would wait for the next full pass.
+            snapshot = record_formats.load_adapter(root, manifest, authorize_path=authorize_path).read()
+            row = _claim_projection_row(manifest, snapshot)
+        manifests[path] = manifest
+        return routing_targets(
+            root, payload={"claims": {path: row}}, authorize_path=authorize_path, projected=True,
+            manifests={path: manifest},
+        )
+
+    for path in stored:
+        request_budget.checkpoint()
+        try:
+            targets += store_runtime.read_slice(root, lambda path=path: read(path))
+        except (collections_module.CollectionError, OSError, ValueError):
+            log.debug("due-state pass could not read the claims of a store collection", exc_info=True)
+    return sorted(targets, key=lambda target: str(target.collection)), manifests
 
 
 def _observed_claim_counts(
@@ -3566,6 +3631,7 @@ def apply_record_write_delta(
     know what one record just did.
     """
     from . import audit as audit_module
+    from . import due_state_queue
 
     today = today or dt.date.today()
     # A cheap existence probe, not a parse: the only question before the lock is
@@ -3580,14 +3646,18 @@ def apply_record_write_delta(
         claims = dict(current.get("claims") or {})
         claim_row = claims.get(str(manifest.path))
         if (
-            not isinstance(claim_row, Mapping)
-            or claim_row.get("manifest_stable_hash")
-            != str(manifest.manifest_stable_hash)
+            isinstance(claim_row, Mapping)
+            and claim_row.get("manifest_stable_hash")
+            == str(manifest.manifest_stable_hash)
         ):
-            claim_row = _claim_projection_row(manifest, None)
-        else:
             claim_row = dict(claim_row)
             claim_row["manifest_hash"] = str(manifest.manifest_version.hash)
+        elif isinstance(claim_row, Mapping) and due_state_queue.read_past(vault_root):
+            # A rebuild read this row after a later revision of the manifest, so the row is the newer of the two. It
+            # keeps its manifest and its other items, as it does when this write applies before that revision.
+            claim_row = dict(claim_row)
+        else:
+            claim_row = _claim_projection_row(manifest, None)
         items = [
             dict(item)
             for item in claim_row.get("items") or []
@@ -5893,17 +5963,35 @@ def _digest(payload: dict[str, Any]) -> str:
     )
 
 
-def _remember_emission(key: tuple[str, str, str, str], digest: str) -> bool:
+def _remember_in_process(key: tuple[str, str, str, str], digest: str) -> bool:
     """Record `digest` for `key` under `_EMISSION_LOCK`; False when it already held it."""
     if _EMISSION.get(key) == digest:
         return False
-    if len(_EMISSION) >= _EMISSION_CAP:
+    if len(_EMISSION) >= session_emission.EMISSION_CAP:
         # Bounded rather than unbounded: a long-lived server must not
         # accumulate one entry per session it has ever seen. Evicting the
         # oldest costs at worst one extra emission for a stale session.
         _EMISSION.pop(next(iter(_EMISSION)), None)
     _EMISSION[key] = digest
     return True
+
+
+def _remember_emission(key: tuple[str, str, str, str], digest: str, vault_root: Path | None) -> bool:
+    """Record `digest` for `key`; False when it already held it."""
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.remember(key, digest)
+    with _EMISSION_LOCK:
+        return _remember_in_process(key, digest)
+
+
+def _told(key: tuple[str, str, str, str], vault_root: Path | None) -> str | None:
+    """What the ledger last recorded for `key`."""
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.get(key)
+    with _EMISSION_LOCK:
+        return _EMISSION.get(key)
 
 
 def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) -> str | None:
@@ -5913,8 +6001,7 @@ def acknowledged(scope: str, *, vault_root: Path, session: str | None = None) ->
     ledger: the value is the carrier's own, and `scope` keeps it apart from the
     due-state digests.
     """
-    with _EMISSION_LOCK:
-        return _EMISSION.get((*emission_key(vault_root, session=session), scope))
+    return _told((*emission_key(vault_root, session=session), scope), vault_root)
 
 
 def claim(
@@ -5923,13 +6010,38 @@ def claim(
     """Replace the carrier's value only while the ledger still holds what it read.
 
     A late delivery cannot overwrite a claim another reply recorded after its
-    preparation. A claim changes only the in-process ledger.
+    preparation. Beside a read door the ledger is a file that the door also
+    claims against; a claim never waits on it, and a file another process
+    holds is a lost claim.
     """
     key = (*emission_key(vault_root, session=session), scope)
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.claim(key, value, previous)
     with _EMISSION_LOCK:
-        if _EMISSION.get(key) != previous:
+        return _EMISSION.get(key) == previous and _remember_in_process(key, value)
+
+
+def release(
+    scope: str, value: str, *, previous: str | None, vault_root: Path, session: str | None = None,
+) -> bool:
+    """Give a won claim back, so that the conversation is told again.
+
+    For a claim whose delivery then did not happen. It puts `previous` back only
+    while the ledger still holds `value`; another reply's later claim stands.
+    """
+    key = (*emission_key(vault_root, session=session), scope)
+    shared = session_emission.shared(vault_root)
+    if shared is not None:
+        return shared.release(key, value, previous)
+    with _EMISSION_LOCK:
+        if _EMISSION.get(key) != value:
             return False
-        return _remember_emission(key, value)
+        if previous is None:
+            del _EMISSION[key]
+        else:
+            _EMISSION[key] = previous
+        return True
 
 
 def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None) -> bool:
@@ -5946,9 +6058,8 @@ def would_emit(payload: dict[str, Any] | None, *, vault_root: Path | None = None
         # Inside a batch the answer is always "not now": the leaf's terminal
         # decides once, after the scope exits.
         return False
-    with _EMISSION_LOCK:
-        key = (*emission_key(vault_root), str(payload.get("scope") or ""))
-        return _EMISSION.get(key) != _digest(payload)
+    key = (*emission_key(vault_root), str(payload.get("scope") or ""))
+    return _told(key, vault_root) != _digest(payload)
 
 
 def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = None) -> None:
@@ -5967,9 +6078,8 @@ def mark_emitted(payload: dict[str, Any] | None, *, vault_root: Path | None = No
         return
     key = (*emission_key(vault_root), str(payload.get("scope") or ""))
     digest = _digest(payload)
-    with _EMISSION_LOCK:
-        if not _remember_emission(key, digest):
-            return
+    if not _remember_emission(key, digest, vault_root):
+        return
     # Outside the lock: the ledger write reads and replaces the projection file,
     # and `_remember_unpersisted` takes this same non-reentrant lock.
     _record_emission(vault_root, digest, due_total=int(payload.get("total") or 0))
@@ -6002,6 +6112,7 @@ def reset_emission_state() -> None:
     """Forget what has been emitted. For tests and for a deliberate session reset."""
     with _EMISSION_LOCK:
         _EMISSION.clear()
+    session_emission.reset()
     with _UNPERSISTED_LOCK:
         _UNPERSISTED.clear()
     _BATCH_PATHS.set(None)

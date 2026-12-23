@@ -16,8 +16,24 @@ from ..governance import policy
 from ..vault_store import projector
 from . import repoint
 
+#: The way back when neither command leads on: a store, a marker or an item that no longer proves what the move did.
+RESTORE_IT = "Keep the service stopped and restore the vault tree and the store from before this move together."
+#: The tree copy lacks the recorded bytes when somebody changed the file between that copy and the command.
+OLDER_COPY = f"If the copy holds other bytes than this run recorded: {RESTORE_IT}"
+
+#: The way on from a file that only the disk holds, when it is not as the relayout read it.
+PUT_IT_BACK = (
+    "Put it back from the copy of the vault tree from before the relayout, then run the same command again. "
+    f"{OLDER_COPY}"
+)
+
 POLICY_NAMES = frozenset((policy.GOVERNANCE_DIRNAME, access.ACCESS_FILENAME))
-Witness = tuple[int, int] | None
+#: What the marker records of an entry: None when there is none, `()` for a folder, the size and the digest for a file.
+#: A program that saves by rename gives the entry another inode, so no inode is recorded. The move itself changes files
+#: in some of the folders, so each folder's own check proves its content: the disclosure basis, the planned digests of
+#: the collection files and of the part pages. An earlier release recorded a device and an inode, which no longer say
+#: more than that the entry was there.
+Witness = tuple[()] | tuple[int, str] | tuple[int, int] | None
 
 
 def _hold(fs: held_fs.HeldFilesystem, path: str, *, directory: bool, mutate: bool, stack: ExitStack):
@@ -38,7 +54,15 @@ def _hold(fs: held_fs.HeldFilesystem, path: str, *, directory: bool, mutate: boo
 def _witness(held: held_fs.HeldFile | held_fs.HeldDirectory | None) -> Witness:
     if held is None:
         return None
-    return held.identity.device, held.identity.inode
+    if isinstance(held, held_fs.HeldDirectory):
+        return ()
+    return held.version().size, projector._stream_sha256(held)
+
+
+def _matches(found: Witness, witness: Witness) -> bool:
+    if found is None or witness is None:
+        return found is witness
+    return found == witness or (len(witness) == 2 and isinstance(witness[1], int))
 
 
 def _paths(name: str, source: kbdir.Layout, target: kbdir.Layout) -> tuple[str, str]:
@@ -46,7 +70,12 @@ def _paths(name: str, source: kbdir.Layout, target: kbdir.Layout) -> tuple[str, 
 
 
 def _flush(root: Path, old: str, new: str) -> None:
-    for changed in {(root / old).parent, (root / new).parent, root}:
+    """Flush the folders that a move changed. An earlier run may have removed the emptied old folder: then the nearest
+    folder that stays holds that removal."""
+    left = (root / old).parent
+    while left != root and not os.path.lexists(left):
+        left = left.parent
+    for changed in {left, (root / new).parent, root}:
         held_fs.flush_directory_path(changed).require()
 
 
@@ -162,6 +191,36 @@ def move(
     ), check_authority)
 
 
+def _changed(old: str, new: str, original: Witness, installed: Witness, witness: Witness) -> OpError:
+    """What the owner does about an entry that is not as the marker recorded it. Every answer lets the run go on."""
+    again = "then run the same command again."
+    if original is not None and installed is not None:
+        problem = f"{old} and {new} both exist. Move the one that another program made out of the vault, {again}"
+    elif witness is None:
+        problem = f"{new if original is None else old} appeared during the relayout. Move it out of the vault, {again}"
+    else:
+        place, state = (old, "is gone") if original is None and installed is None else (new if original is None else old, "changed")
+        problem = f"{place} {state} during the relayout. {PUT_IT_BACK}"
+    return OpError("RELAYOUT_DISK_CHANGED", problem)
+
+
+def require_moved(root: Path, source: kbdir.Layout, target: kbdir.Layout, expected: Mapping[str, Witness]) -> None:
+    """Require each recorded entry at its new place only."""
+    families = _families()
+    with held_fs.acquire(projector.anchor(root)).require() as fs:
+        for name, witness in sorted(expected.items()):
+            old, new = _paths(name, source, target)
+            require_installed(fs, old, new, families.get(held_fs.vault_name_key(name), True), witness)
+
+
+def require_installed(fs: held_fs.HeldFilesystem, old: str, new: str, directory: bool, witness: Witness) -> None:
+    with ExitStack() as stack:
+        original = _witness(_hold(fs, old, directory=directory, mutate=False, stack=stack))
+        installed = _witness(_hold(fs, new, directory=directory, mutate=False, stack=stack))
+    if original is not None or not _matches(installed, witness):
+        raise _changed(old, new, original, installed, witness)
+
+
 def move_paths(
     root: Path, paths: Iterable[tuple[str, str, bool, Witness]], check_authority: Callable[[], None],
 ) -> None:
@@ -171,12 +230,13 @@ def move_paths(
             with ExitStack() as stack:
                 original = _hold(fs, old, directory=directory, mutate=True, stack=stack)
                 installed = _hold(fs, new, directory=directory, mutate=False, stack=stack)
-                if original is None and _witness(installed) == witness:
+                here, there = _witness(original), _witness(installed)
+                if original is None and _matches(there, witness):
                     if installed is not None:
                         _flush(root, old, new)
                     continue
-                if original is None or installed is not None or _witness(original) != witness:
-                    raise OpError("RELAYOUT_DISK_CHANGED", f"The entry {old} or {new} changed during relayout.")
+                if original is None or installed is not None or not _matches(here, witness):
+                    raise _changed(old, new, here, there, witness)
                 folder, _, leaf = new.rpartition("/")
                 check_authority()
                 parent = stack.enter_context(fs.parent(folder or ".", create=True, access="flush").require())
@@ -186,6 +246,16 @@ def move_paths(
                 else:
                     fs.rename(original, parent, leaf).require()
                 _flush(root, old, new)
+
+
+def holds(root: Path, path: str, digest: str) -> bool:
+    """Whether a file at `path` holds the bytes that `digest` names."""
+    try:
+        with held_fs.acquire(projector.anchor(root)).require() as fs:
+            found = projector.observe(fs, path)
+    except held_fs.HeldFsError:
+        return False  # a folder or a link stands there
+    return found is not None and found.sha256 == digest
 
 
 def observe_page(fs: held_fs.HeldFilesystem, path: str) -> projector.OnDisk:
@@ -202,12 +272,16 @@ def install_page(fs: held_fs.HeldFilesystem, root: Path, path: str, change: dict
     current = observe_page(fs, path)
     if current.sha256 != change["target_sha256"]:
         if current.sha256 != change["previous_sha256"]:
-            raise OpError("RELAYOUT_DISK_PAGE_CHANGED", f"Restore the planned bytes of {path} before relayout.")
+            raise OpError(
+                "RELAYOUT_DISK_PAGE_CHANGED",
+                f"Restore the planned bytes of {path}: copy the file from the vault tree of before the relayout, then run "
+                f"the same command again. {OLDER_COPY}",
+            )
         inverse = tuple(repoint.TextEdit(**edit) for edit in change["inverse"])
         assert current.body is not None
         body = repoint.apply_inverse_plan(path, current.body, inverse)
         if hashlib.sha256(body).hexdigest() != change["target_sha256"]:
-            raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the planned edits for {path}.")
+            raise OpError("RELAYOUT_AUDIT_INVALID", f"The planned edits of {path} are damaged. {RESTORE_IT}")
         projector._publish(fs, path, body, current, check)
     held_fs.flush_directory_path((root / path).parent).require()
 

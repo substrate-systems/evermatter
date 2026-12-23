@@ -72,6 +72,17 @@ _LIKELY_TESTS = {"shard": 0, "splits": 1, "selection": "likely tests"}
 #: Repository layout, not vocabulary: these trees hold prose and specifications,
 #: and the package build never includes them (pyproject wheel and sdist inputs).
 _DOCS_TREES = ("docs", "openspec")
+# A change here can alter the native read engine, the frame it reads by, the files it shares with the worker, what it is
+# scored against, or the door that serves its replies, so it builds the engine. The modules that only supply a value of
+# the frame are left out: they change in too many pull requests for a Rust build in each.
+# `test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine` names a path that is missing.
+NATIVE_PATHS = (
+    "native/", "benchmarks/read_conformance/",
+    "src/evermatter/read_door", "src/evermatter/read_engine", "src/evermatter/read_gate.py", "src/evermatter/reply_",
+    "src/evermatter/collection_store/connection.py", "src/evermatter/deferred_index.py",
+    "src/evermatter/governance/principal.py", "src/evermatter/runtime_state.py", "src/evermatter/session_emission.py",
+    "src/evermatter/vocabulary/packs/core/note-types.yaml",
+)
 #: The one root Markdown file that is a package input (the sdist readme).
 _PACKAGED_MARKDOWN = "README.md"
 
@@ -235,6 +246,12 @@ def main(omitted: str) -> int:
             # release_evidence.py scope owns the Full decision; the workflow passes it here.
             # A missing or unexpected value must stop the job: a silent False would drop Full's runtimes.
             full = {"true": True, "false": False}[os.environ["FULL"]]
+            # Rust builds run on Full and on pull requests that change a native crate or the scoreboard that
+            # runs that crate's engine, never on other pushes.
+            native = full or (event == "pull_request" and (
+                paths is None or any(path.startswith(NATIVE_PATHS) for path in paths)
+            ))
+            output.write(f"native={str(native).lower()}\n")
             runtimes = json.loads(os.environ["FULL_PYTHON_VERSIONS"])
             durations = {}
             if modules:
