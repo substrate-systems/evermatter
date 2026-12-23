@@ -236,6 +236,25 @@ The proof SHALL read and parse no page body, and SHALL cost at most one indexed 
 - **WHEN** 21,000 saved pages wait and a search runs
 - **THEN** the proof looks up the stored hash of each waiting page at most once, and only the files of candidate hits are opened
 
+### Requirement: A search checks only the changes of the waiting list
+
+Recall SHALL read the list of waiting pages from the store again when its generation has moved, and SHALL check only the rows that differ from those that the last whole read checked. Its answer SHALL equal the answer of a process that has just started. While the generation stands still, recall SHALL NOT read a list above the hydration limit again.
+
+#### Scenario: One page is saved while many wait
+
+- **WHEN** more pages wait than the hydration limit and one more is saved between two searches
+- **THEN** the second search checks the rows of that save only, and its list names the new page and its hash
+
+#### Scenario: A checked row changes
+
+- **WHEN** a row that an earlier search checked no longer belongs to its receipt
+- **THEN** the next search checks the row again and refuses with the pending outcome
+
+#### Scenario: A save lands while a long list is read
+
+- **WHEN** more pages wait than the hydration limit and a save commits during the read
+- **THEN** recall reads the list once for this request, and the next request learns of the save
+
 ### Requirement: Optional reference projection preserves admitted material
 
 Optional reference projection SHALL preserve admitted material when trustworthy pending suppression exists but current reference identity remains incomplete. Free-text projection SHALL omit uncertain well-formed stable references uniformly rather than establish uniqueness or cancel the whole response. Structured pointer projection SHALL omit whole entries whose stable origins remain uncertain. Unknown authoritative custody SHALL remain unavailable.

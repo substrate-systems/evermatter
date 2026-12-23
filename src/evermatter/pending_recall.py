@@ -841,7 +841,11 @@ def overlay(vault_root: Path) -> PendingOverlay:
             _forget(key)
             return _warming("pending_visibility_unprovable", snapshot.snapshot_generation)
         projection = _project_batches(root, key, snapshot.batches)
-        if not derived_receipts.pending_visibility_snapshot_is_current(
+        if snapshot.outcome == "overflow":
+            # One transaction gave this footprint and no body was read after it, so a save that came since
+            # has spoiled no proof. The next request reuses it for as long as its generation holds.
+            degraded, footprint_only = True, False
+        elif not derived_receipts.pending_visibility_snapshot_is_current(
             root, snapshot.snapshot_generation
         ):
             # One fresh metadata transaction replaces all body proof. Repeating
@@ -856,7 +860,7 @@ def overlay(vault_root: Path) -> PendingOverlay:
             projection = _Projection(rows={}, unprovable=snapshot.paths)
             degraded = footprint_only = True
         else:
-            degraded = snapshot.outcome == "overflow" or bool(projection.unprovable)
+            degraded = bool(projection.unprovable)
             footprint_only = False
     except (OSError, RuntimeError, TypeError, ValueError):
         _forget(key)

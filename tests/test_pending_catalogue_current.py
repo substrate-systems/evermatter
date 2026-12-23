@@ -13,6 +13,7 @@ or a replaced Source.
 from __future__ import annotations
 
 import json
+import sqlite3
 from collections import Counter
 from collections.abc import Iterable
 from pathlib import Path
@@ -28,6 +29,7 @@ from test_recall_integration import _PageReadSentinel
 from evermatter import (
     adoption_run,
     commands,
+    deferred_index,
     derived_receipts,
     embedding_index,
     embeddings,
@@ -252,6 +254,117 @@ def test_the_newest_save_is_the_one_that_the_store_wrote_last(tmp_path: Path, lo
     assert newest() == [delta._digest(second)] * 3
     _publish(tmp_path, "batch-0-deletion", (REL, second, None))
     assert newest() == [None] * 3
+
+
+def _forget_all() -> None:
+    pending_recall.reset()
+    derived_receipts._CHECKED_PENDING_ROWS.clear()
+
+
+def _checked(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The path of each row that a snapshot checks from now on."""
+    paths: list[str] = []
+    check = derived_receipts._checked_pending_row
+
+    def counted(row, **kwargs):
+        paths.append(row[1])
+        return check(row, **kwargs)
+
+    monkeypatch.setattr(derived_receipts, "_checked_pending_row", counted)
+    return paths
+
+
+def test_a_view_kept_between_searches_answers_as_a_fresh_one(tmp_path: Path, low_limit: None) -> None:
+    """After each change of the waiting set, the kept view and a view from an empty process agree on every page."""
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    first, second = _text("The barge tows omegafirst."), _text("The barge tows omegasecond.", day=2)
+    third = _text("The barge tows omegathird.", day=3)
+    indexed = {REL: delta._digest(first)}
+    _forget_all()
+
+    def released() -> bool:
+        kept = pending_recall.overlay(tmp_path)
+        assert kept.outcome == "degraded" and kept == pending_recall.overlay(tmp_path)
+        _forget_all()
+        fresh = pending_recall.overlay(tmp_path)
+        assert kept == fresh
+        assert kept.releasing(indexed) == fresh.releasing(indexed)
+        return REL in kept.waiting and not kept.releasing(indexed).covers(REL)
+
+    _overflow(tmp_path)
+    assert not released(), "the page does not wait yet"
+    _publish(tmp_path, "batch-1", (REL, None, first))
+    assert released()
+    _publish(tmp_path, "batch-2", (REL, first, second))
+    assert not released(), "a newer save waits than the one that the index holds"
+    _publish(tmp_path, "batch-3", (REL, second, None))
+    assert not released(), "the newest save deletes the page"
+    _publish(tmp_path, "batch-4", (REL, None, third))
+    indexed[REL] = delta._digest(third)
+    assert released()
+
+
+def test_a_new_save_costs_the_check_of_its_own_rows(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _overflow(tmp_path)
+    _forget_all()
+    checked = _checked(monkeypatch)
+    waiting = pending_recall.overlay(tmp_path).waiting
+    assert sorted(checked) == sorted(waiting)
+    checked.clear()
+    _publish(tmp_path, "batch-one-more", (REL, None, _text("One more page.")))
+    assert pending_recall.overlay(tmp_path).waiting == waiting | {REL}
+    assert checked == [REL]
+
+
+def test_a_row_that_changed_after_its_check_is_checked_again(tmp_path: Path, low_limit: None) -> None:
+    _overflow(tmp_path)
+    _forget_all()
+    assert pending_recall.overlay(tmp_path).servable
+    with sqlite3.connect(deferred_index.store_path(tmp_path)) as connection:
+        # The receipt no longer belongs to the row, and the generation moves as with any write of a row.
+        connection.execute("UPDATE pending_recall_rows SET canonical_generation = 'another' WHERE rel_path = ?",
+                           ("Knowledge Base/Notes/waiting-0001.md",))
+    connection.close()
+    assert not pending_recall.overlay(tmp_path).servable
+    assert not pending_recall.overlay(tmp_path).servable
+
+
+def test_another_managed_root_checks_every_row_again(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A path is only safe below the managed root that it was checked against."""
+    _overflow(tmp_path)
+    _forget_all()
+    assert derived_receipts.snapshot_pending_visibility(tmp_path, limit=1).outcome == "overflow"
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Another Folder")
+    assert derived_receipts.snapshot_pending_visibility(tmp_path, limit=1).outcome == "unprovable"
+
+
+def test_a_save_during_the_read_of_a_long_waiting_list_costs_no_second_read(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The list holds no page text, so nothing in it went stale. The next search still learns of the save."""
+    _overflow(tmp_path)
+    _forget_all()
+    reads: list[bool] = []
+    original = derived_receipts.snapshot_pending_visibility
+
+    def snapshot(*args, **kwargs):
+        read = original(*args, **kwargs)
+        reads.append(True)
+        if len(reads) == 1:
+            _publish(tmp_path, "batch-during-the-read", (REL, None, _text("Saved during the read.")))
+        return read
+
+    monkeypatch.setattr(derived_receipts, "snapshot_pending_visibility", snapshot)
+    assert not pending_recall.overlay(tmp_path).covers(REL)
+    assert len(reads) == 1
+    assert pending_recall.overlay(tmp_path).covers(REL)
+    assert pending_recall.overlay(tmp_path).covers(REL)
+    assert len(reads) == 2, "the third request reuses the second one's list"
 
 
 def test_a_lost_fence_takes_the_hashes_of_its_own_snapshot(
