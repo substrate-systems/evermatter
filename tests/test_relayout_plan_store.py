@@ -2123,17 +2123,17 @@ def test_a_returned_copy_of_a_page_that_still_stands_never_closes_the_way_back(w
     copy = walk.use(delete_file.delete_file, path=old, confirm=True).trash_path
     error = walk.refused(walk.command("--revert"), behind_marker=False)
     assert f"{new} cannot go to {old}" in error and "recover that copy from the trash and move it out" in error, error
-    assert f"has the same identity, delete {new} first and recover it last" in error, error
+    assert f"has the same identity, move {new} out first and put it back last" in error, error
 
     # The copy has the page's identity, so its recovery needs the last sentence of the repair.
     recover = recover_from_trash.recover_from_trash
     with pytest.raises(recover_from_trash.RecoverError) as refused:
         walk.use(recover, trash_path=copy)
     assert f"another corpus owner: {new}" in refused.value.reason, refused.value.reason
-    kept = walk.use(delete_file.delete_file, path=new, confirm=True).trash_path
+    walk.commit(write.Origin.OUTSIDE_EDITOR, deletes=(write.PageDelete(new),))
     returned = walk.use(recover, trash_path=copy).restored_path
     walk.commit(write.Origin.OUTSIDE_EDITOR, deletes=(write.PageDelete(returned),))
-    assert walk.use(recover, trash_path=kept).restored_path == new
+    walk.take_in({new: page})
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
     assert (root / old).read_bytes() == page
 

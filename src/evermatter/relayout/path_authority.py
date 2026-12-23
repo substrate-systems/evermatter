@@ -32,11 +32,12 @@ class Change:
         if self.rule == LIFECYCLE_TOMBSTONE:
             return f"Resolve the lifecycle protection for {self.path} before relayout."
         if self.rule == TOMBSTONE_AT_NEW_PATH:
-            # Two pages cannot share an identity, so a recovery refuses while the page that moves stands.
+            # Two pages cannot share an identity, so a recovery refuses while the page that moves stands. That page
+            # never goes through the trash, because a recovery also refuses a page with a contract finding.
             return (
                 f"{self.path} cannot go to {self.new_path}: a copy that Evermatter deleted there blocks that place. "
                 "Start the service, recover that copy from the trash and move it out of the vault. If the recovery "
-                f"refuses because {self.path} has the same identity, delete {self.path} first and recover it last. "
+                f"refuses because {self.path} has the same identity, move {self.path} out first and put it back last. "
                 "Then stop the service, back up the store again and run this command again."
             )
         if self.rule == FIELD_RELEASE:
