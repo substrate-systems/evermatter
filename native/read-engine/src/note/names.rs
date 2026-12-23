@@ -68,6 +68,12 @@ impl<'a> Resolver<'a> {
         Ok(found.remove(0))
     }
 
+    /// The path of the page that a relation names. Python finds none by its short id here and refuses the call.
+    pub fn target(&self, written: &str) -> Result<String, Refusal> {
+        require(!is_short_id(strip(written)), NameUnresolved)?;
+        self.page(written)
+    }
+
     fn settled_id(&self, path: &str) -> Result<Option<String>, Refusal> {
         let id = self.store.query_row("SELECT exomem_id FROM identities WHERE path = ?", [path], |row| row.get(0));
         Ok(id.optional()?.flatten())

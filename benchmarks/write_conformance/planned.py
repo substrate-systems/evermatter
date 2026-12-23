@@ -55,6 +55,10 @@ def _index(old: str, new: str) -> Iterator[dict[str, str]]:
             yield {"edit": "recent", "section": section, "line": after[j1]}
         elif tag == "replace" and i2 - i1 == j2 - j1 and section:
             for was, now in zip(before[i1:i2], after[j1:j2], strict=True):
+                counts = [re.fullmatch(r"(.+) \((\d+)\)", line) for line in (was, now)]
+                if all(counts) and counts[0][1] == counts[1][1] and int(counts[1][2]) == int(counts[0][2]) + 1:
+                    yield {"edit": "heading", "heading": counts[0][1]}
+                    continue
                 rows = [re.fullmatch(r"- (.+): (\d+)", line) for line in (was, now)]
                 if not all(rows) or rows[0][1] != rows[1][1]:
                     raise Unplanned(f"an index line changes: {was!r}")

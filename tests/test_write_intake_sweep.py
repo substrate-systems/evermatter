@@ -245,7 +245,9 @@ def test_a_retry_beside_the_sweep_saves_once_and_leaves_no_row_that_says_otherwi
     (reply,) = replies
     assert reply["user_summary"].startswith("Saved"), reply
     assert len(_pages_titled(vault, "Queued save 71")) == 1
-    assert [row for row in _rows(vault) if row["state"] != "applied"] == [], "the person is asked to send it again"
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        listed = conn.execute("SELECT state FROM intake WHERE state != 'applied' AND superseded_at IS NULL").fetchall()
+    assert listed == [], "the person is asked to send it again"
     assert _claims_holding_an_input() == 0
 
 

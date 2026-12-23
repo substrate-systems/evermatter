@@ -69,6 +69,7 @@ enum Edit {
     Log { heading: String, text: String },
     Recent { section: String, line: String },
     Counted { row: String, value: String },
+    Heading { heading: String },
 }
 
 #[derive(Deserialize)]
@@ -187,6 +188,7 @@ fn write(written: Written) -> Write {
                 Edit::Log { heading, text } => SharedEdit::Log { heading, text, names_trim: false },
                 Edit::Recent { section, line } => SharedEdit::Recent { section, line },
                 Edit::Counted { row, value } => SharedEdit::Counted { row, value },
+                Edit::Heading { heading } => SharedEdit::Heading { heading, row: None },
             });
             Write::Shared { page: page(path), edits: edits.collect() }
         }

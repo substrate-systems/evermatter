@@ -169,7 +169,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let links = call.links.iter().map(|(label, target)| {
         // Python gives the relations of one kind their ids in the order of the ids of their ends.
         require(claim.is_none() || *label != rules.replacement.relation, ArgsUnported)?;
-        Ok(Link { label: label.clone(), path: names.page(target)?, unit: None })
+        Ok(Link { label: label.clone(), path: names.target(target)?, unit: None })
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
     let linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;

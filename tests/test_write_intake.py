@@ -392,6 +392,64 @@ def test_a_resend_while_queued_returns_the_same_receipt_and_commits_once(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
+@pytest.mark.parametrize("claim", ["saved", "still_runs", "unreadable"])
+def test_a_resend_behind_a_queue_is_no_second_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, claim: str
+) -> None:
+    """Defect: a remark stood on its page twice. The client sent a saved remark again while another save waited in the
+    queue, and the call was queued as a new save, because nothing asked whether its key had one already."""
+    writer, holder = managers
+    observe = _command("observe_memory")
+    remark = {
+        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+        "operation": "add", "category": "operating_constraint", "content": "A resent save behind a queue lands once",
+    }
+    begun, release = threading.Event(), threading.Event()
+
+    def held_leaf(root: Path, *injected, **kwargs):
+        with holder.mutation_guard(root, request_id="other-process", operation="semantic edit"):
+            begun.set()
+            assert release.wait(_HOLD_SECONDS)
+            return observe.leaf(root, *injected, **kwargs)
+
+    def save_in_another_process() -> None:
+        """The save of a process that this one shares no memory with, only the claims."""
+        with request_scope(local_owner_principal(surface="mcp")):
+            holder.invoke(replace(observe, leaf=held_leaf), (vault,), dict(remark),
+                          implicit_idempotency_scope="principal:session-a")
+
+    first = threading.Thread(target=save_in_another_process)
+    if claim == "still_runs":
+        first.start()
+        assert begun.wait(_HOLD_SECONDS)
+    else:
+        assert "queued_write" not in _send(observe, vault, remark)
+    with ExitStack() as held:
+        if claim != "still_runs":
+            held.enter_context(_Hold(holder, vault))
+        waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 62))
+        assert waiting["state"] == "queued" and drainer.has_backlog()
+        if claim == "unreadable":
+            def unreadable(_origin):
+                raise OSError("invented: the claims cannot be read")
+
+            monkeypatch.setattr(writer.idempotency, "has_retained_claim", unreadable)
+        try:
+            answer = _send(observe, vault, remark)
+        except OpError as error:
+            answer = {"code": error.code}
+        release.set()
+    if claim == "still_runs":
+        first.join(_HOLD_SECONDS)
+        assert answer.get("code") in {"MUTATION_BUSY", "MUTATION_ACKNOWLEDGEMENT_PENDING"} or answer["committed"] is None
+    else:
+        assert "queued_write" not in answer and "code" not in answer, answer
+    _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
+    _wait_for_drainer_recount(vault)
+    page = vault / remark["path"]
+    assert page.read_text(encoding="utf-8").count(remark["content"]) == 1
+
+
 def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
     vault, managers, drainer, monkeypatch,
 ):

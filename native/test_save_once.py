@@ -440,7 +440,14 @@ def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatc
     route = object.__new__(save_route.Route)
     route._silent, route._resting, route._hearing = 0, False, threading.Lock()
     waiting: list[object] = []
-    monkeypatch.setattr(save_route.Route, "_await_core", waiting.append)
+    monkeypatch.setattr(save_route.Route, "_await_core", lambda each: waiting.append(each))
+
+    def rested() -> list[object]:
+        for thread in threading.enumerate():
+            if thread.name == "save-core-rest":
+                thread.join(9)
+        return waiting
+
     replies = [save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_timeout")] * save_route._SILENCES
     monkeypatch.setattr(save_route, "_request", lambda *_a, **_k: (route, {}))
     monkeypatch.setattr(save_route, "_ask", lambda *_a: replies.pop())
@@ -449,11 +456,11 @@ def test_a_core_that_grants_and_then_hangs_in_each_save_is_left_alone(monkeypatc
     while replies:
         with pytest.raises(save_route._Passed, match="engine_timeout"):
             save_route._save(manager, tmp_path, "add_observation", {}, T, key="key", public_key="key")
-    assert (route._silent, waiting) == (save_route._SILENCES, [route])
+    assert (route._silent, rested()) == (save_route._SILENCES, [route])
     route._silent, route._resting = save_route._SILENCES, False
     for _ in range(3):
         route.heard("engine_timeout")
-    assert waiting == [route, route]
+    assert rested() == [route, route]
 
 
 def test_a_commit_of_a_save_that_someone_else_made_is_undone():

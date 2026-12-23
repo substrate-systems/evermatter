@@ -503,8 +503,8 @@ CASES: tuple[Case, ...] = (
         _observe(_TIDE, "The oars stand in [[Boat shed inventory]]"), _read(_TIDE),
     )),
     Case("save_episode/policy_of_a_class", (  # the recap waits for its classes before it is in the caller's ledger
-        _govern_a_class(), _episode("Tar brush round", "Tar brushes were counted, round 1"),
-        _episode("Tar brush round", "Tar brushes were counted, round 2", episode=_reply(1, "episode")),
+        _govern_a_class(), _episode("Tar brush round", "Tar brushes were counted, round 1", worked_on=["Read page 1"]),
+        _episode("Tar brush round", "Tar brushes were counted, round 2", worked_on=["Read page 2"], episode=_reply(1, "episode")),
         _read("Tar brush round"),
     ), GOVERNED),
     Case("save_episode/blank_summary", (_episode("Bell repair", " ", expect="EPISODE_INVALID"),)),

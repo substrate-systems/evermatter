@@ -5321,7 +5321,10 @@ class IdempotencyStore:
             if holder.handle is not None:
                 with self._connect() as conn:
                     conn.execute("BEGIN IMMEDIATE")
-                    if self._claim_row(conn, key) == row and row[1] == "executing" and self._owner_dead(row, self.clock()):
+                    now = self.clock()
+                    # A claim without an owner whose token is open waits for the store's answer only.
+                    is_dead = row[4] is None and self._open_token(conn, key, now) is not None or self._owner_dead(row, now)
+                    if self._claim_row(conn, key) == row and row[1] == "executing" and is_dead:
                         conn.execute("UPDATE mutations SET owner = ? WHERE key = ?", (holder.attempt_id, key))
                         held = True
             yield holder if held else None

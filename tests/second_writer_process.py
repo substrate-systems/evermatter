@@ -108,14 +108,18 @@ def queue_states(vault: Path) -> list[str]:
 async def queue(vault: Path, call: Callable[[], Awaitable[Any]]) -> Any:
     """The answer to a call that finds the store busy. The queue makes no turn of its own until the step ``drain``.
 
-    Only a process whose queue runs takes a busy save in, so it runs for this call."""
+    Only a process whose queue runs takes a busy save in, so it runs for this call, and finds nothing to do."""
     from evermatter import write_intake, writer_lease
 
-    with writer_lease.get_manager()._mutation_coordinator_for(vault).lock_path.open("rb+") as boundary:
-        fcntl.flock(boundary, fcntl.LOCK_EX)
-        await asyncio.to_thread(write_intake.start, vault)
-        reply = await call()
-        await asyncio.to_thread(write_intake.stop, vault)
+    head, write_intake._claim_head = write_intake._claim_head, lambda _vault: None
+    try:
+        with writer_lease.get_manager()._mutation_coordinator_for(vault).lock_path.open("rb+") as boundary:
+            fcntl.flock(boundary, fcntl.LOCK_EX)
+            await asyncio.to_thread(write_intake.start, vault)
+            reply = await call()
+            await asyncio.to_thread(write_intake.stop, vault)
+    finally:
+        write_intake._claim_head = head
     return reply
 
 
@@ -510,7 +514,9 @@ def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, m
                     time.sleep(0.1)  # the save waits after the turn that found the store busy
                 with preview.preview_store(vault, handle, production=True):
                     write_intake._apply_in_context(vault, claim)
-                answer(True)
+                with closing(sqlite3.connect(write_intake.store_path(vault))) as kept:
+                    ended = kept.execute("SELECT state, error_code, outcome FROM intake WHERE id = ?", (claim.id,)).fetchone()
+                answer({"ended": ended})
             elif step[0] == "put":
                 write.commit(CollectionWriter(vault, handle), write.StoreChange(
                     write.Origin.GOVERNED, "second writer", puts=(write.PagePut(step[1], step[2].encode()),)))
