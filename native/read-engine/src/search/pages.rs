@@ -15,7 +15,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use crate::protocol::Reason;
-use crate::read::{self, Reader};
+use crate::read::{self, Identity, Reader};
 use crate::records::header_value;
 use crate::sha256;
 use crate::silence::Silence;
@@ -114,7 +114,7 @@ struct Filed {
 pub struct Pages<'a> {
     reader: &'a Reader<'a>,
     config: &'a Config,
-    passages: &'a Passages,
+    pub passages: &'a Passages,
     silence: OnceCell<Silence>,
     facts: RefCell<HashMap<String, Rc<Facts>>>,
     pages: RefCell<HashMap<String, Rc<Page>>>,
@@ -314,6 +314,20 @@ impl<'a> Pages<'a> {
             return Err(Reason::ProjectionBehind);
         }
         Ok(Filed { text: String::from_utf8(bytes).map_err(|_| Reason::PageUnported)?, version, hash })
+    }
+
+    /// The id and the digest in the page's file, by which Python names a hit (`page_names.read_identity`). The file is
+    /// another version than the stored page while a write waits for the projector or an owner's edit is held.
+    pub fn file_version(&self, path: &str) -> Result<(Option<String>, String), Reason> {
+        let Filed { text, hash, .. } = self.file(path, 0, |_| true)?;
+        // The same newlines as `vault.markdown_lf`.
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        let Some((front, _)) = read::split_frontmatter(&text) else { return Ok((None, hash)) };
+        let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+        Ok(match read::identity(&front, &self.reader.state.names.identity_keys)? {
+            Identity::Valid(id) => (Some(id), hash),
+            Identity::Missing => (None, hash),
+        })
     }
 
     /// The page as its file holds it, or None when the store owns it. The store owns nothing in a folder whose name

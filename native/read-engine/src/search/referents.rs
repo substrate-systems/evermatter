@@ -411,8 +411,9 @@ pub struct Hit<'a> {
     pub path: &'a str,
     pub facts: std::rc::Rc<Facts>,
     pub title: &'a str,
-    /// The page's body, or none when the search reads another text of the page.
-    pub body: Option<String>,
+    /// The page's whole body, also where the search reads less of it. A dataset has none: without edges, its words
+    /// support no entity.
+    pub body: Option<&'a str>,
     /// The lanes that ranked the page, in the order of their names.
     pub lanes: Vec<&'static str>,
 }
@@ -440,10 +441,10 @@ pub fn resolve(
         let status = registry_token(hit.facts.status.as_deref().unwrap_or("active"))?;
         if config.statuses.get(&status).copied().or(config.unregistered).ok_or(Reason::PageUnported)? {
             anchors.insert(hit.path);
-            if !cue.qualifiers.is_empty()
-                && cue.qualifies(hit.title, hit.body.as_deref().ok_or(Reason::PageUnported)?)?
-            {
-                qualified.insert(hit.path);
+            if let Some(body) = hit.body.filter(|_| !cue.qualifiers.is_empty()) {
+                if cue.qualifies(hit.title, body)? {
+                    qualified.insert(hit.path);
+                }
             }
         }
     }

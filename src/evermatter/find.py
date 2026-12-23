@@ -7356,16 +7356,16 @@ def _transcript_match(
 def _cites_source(vault_root: Path, page: ParsedPage, source_path: str) -> bool:
     from . import transcript_passages
 
-    targets = _listed_sources(page)
+    targets = _listed_sources(vault_root, page)
     targets.extend(find_results.wikilink_targets(page.search_body))
     return transcript_passages.cites_path(targets, source_path)
 
 
-def _listed_sources(page: ParsedPage) -> list[str]:
-    """The links that `page` lists in its source fields, as written (`epistemic_graph.source_fields`)."""
+def _listed_sources(vault_root: Path, page: ParsedPage) -> list[str]:
+    """The pages that `page` lists in its source fields (`epistemic_graph.source_fields`)."""
     from . import epistemic_graph
 
-    return epistemic_graph.source_links(page.frontmatter)
+    return epistemic_graph.source_link_paths(vault_root, page.frontmatter)
 
 
 #: The step that places a note's cited recording after it; `budget.skipped` names it on a deadline skip.
@@ -8604,7 +8604,9 @@ def _find_semantic(
                 page for _path, page, _excerpt in selected
                 if type_basis.selects(page.page_type, note_types.ranks_as_compiled)
             ]
-            listed = {page.rel_path: transcript_passages.cited_paths(_listed_sources(page)) for page in notes}
+            listed = {
+                page.rel_path: transcript_passages.cited_paths(_listed_sources(vault_root, page)) for page in notes
+            }
             wanted = {path for paths in listed.values() for path in paths if admissible(path)}
             listed_scores = None
             uncalibrated = False
@@ -9062,7 +9064,7 @@ def _find_semantic(
                 note = _page_of(hit.path)
                 if note is None or not type_basis.selects(note.page_type, note_types.ranks_as_compiled):
                     return None
-                return _listed_sources(note)
+                return _listed_sources(vault_root, note)
 
             shown_before = [hit.path for hit in hits[:limit]]
             hits, cited_outcome, placement = _place_cited_recording(

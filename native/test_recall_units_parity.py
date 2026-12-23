@@ -175,8 +175,10 @@ def test_the_profiles_and_the_registers_are_python_s(
     blocks = [packet["domain_profiles"] for packet in served]
     entries = [entry for block in blocks for entry in block["profiles"]]
     routes = {entry["basis"]["route"] for entry in entries}
-    assert {"ancestor", "subject", "semantic" if meaning else "lexical"} <= routes, blocks
-    assert any(block["omitted"] for block in blocks) and any(entry["omitted"] for entry in entries), blocks
+    # A domain above the turn's own is taken only where the turn's words choose, and those choose more than fits.
+    assert {"subject", "semantic"} <= routes if meaning else {"ancestor", "subject", "lexical"} <= routes, blocks
+    if not meaning:
+        assert any(block["omitted"] for block in blocks) and any(entry["omitted"] for entry in entries), blocks
     assert any("subjects" in entry for entry in entries), blocks
     registers = [entry for packet in served for entry in packet["domain_registers"]["registers"]]
     assert any(entry["keys"] for entry in registers) and any(not entry["keys"] for entry in registers), registers

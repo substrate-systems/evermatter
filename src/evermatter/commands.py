@@ -2921,6 +2921,65 @@ def _reads_one_store_snapshot(operation: _Tool) -> _Tool:
     return cast(_Tool, run)
 
 
+def _search_pack(
+    vault_root: Path,
+    hits: list[Any],
+    *,
+    graph_enrich: bool = False,
+    purpose: str | None = None,
+    timings: find_types.FindTimings | None = None,
+    release: egress_module.AnnotatedHits | None = None,
+    dimension_groups: list[dict] | None = None,
+) -> dict | None:
+    """The context pack of a search's released hits, or None when the request's budget cannot pay for it."""
+    active_budget = request_budget_module.current()
+    # Two decisions, one point. `graph_enrich` runs only inside the pack, so
+    # what has to be left on the clock to start it is the pack's reserve
+    # plus its own — checking it against its reserve alone would admit an
+    # enrichment the pack it rides in cannot pay for.
+    if active_budget is not None and not active_budget.can_afford(
+        request_budget_module.PACK_RESERVE_SECONDS
+    ):
+        active_budget.note_skipped("pack")
+        if graph_enrich:
+            # It cannot run without the pack it rides in, so reporting it
+            # as having run would be a lie the caller cannot check.
+            active_budget.note_skipped("graph_enrich")
+        return None
+    if (
+        graph_enrich
+        and active_budget is not None
+        and not active_budget.can_afford(
+            request_budget_module.PACK_RESERVE_SECONDS
+            + request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS
+        )
+    ):
+        active_budget.note_skipped("graph_enrich")
+        graph_enrich = False
+    # One resolver for the assembler and the release gate, so a page is decided once.
+    strip_for = egress_module.release_strip_resolver(vault_root, purpose=purpose)
+    with find_module._span(timings, "pack"):
+        pack_obj = context_pack_module.assemble_pack(
+            vault_root,
+            hits,
+            graph_enrich=graph_enrich,
+            deadline=None if active_budget is None else active_budget.deadline,
+            graph_enrich_reserve_seconds=request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS,
+            timings=timings,
+            purpose=purpose,
+            strip_for=strip_for,
+            dimension_groups=dimension_groups,
+        )
+        truncation = pack_obj.get("truncation") or []
+        if active_budget is not None and context_pack_module.DEADLINE_TRUNCATION in truncation:
+            active_budget.note_truncated("pack")
+        if active_budget is not None and context_pack_module.GRAPH_ENRICH_BUDGET_SKIP in truncation:
+            active_budget.note_skipped("graph_enrich")
+        if release is not None and release.active:
+            pack_obj = egress_module.annotate_pack(pack_obj, release, strip_for=strip_for)
+    return pack_obj
+
+
 @_reads_one_store_snapshot
 @companions.request_byte_proofs()
 def op_find(
@@ -3487,58 +3546,11 @@ def op_find(
                     )
                 except Exception:  # noqa: BLE001 - optional enrichment soft-fails
                     referents = None
-    pack_obj: dict | None = None
     active_budget = request_budget_module.current()
-    if pack:
-        # Two decisions, one point. `graph_enrich` runs only inside the pack, so
-        # what has to be left on the clock to start it is the pack's reserve
-        # plus its own — checking it against its reserve alone would admit an
-        # enrichment the pack it rides in cannot pay for.
-        if active_budget is not None and not active_budget.can_afford(
-            request_budget_module.PACK_RESERVE_SECONDS
-        ):
-            active_budget.note_skipped("pack")
-            if graph_enrich:
-                # It cannot run without the pack it rides in, so reporting it
-                # as having run would be a lie the caller cannot check.
-                active_budget.note_skipped("graph_enrich")
-        else:
-            if (
-                graph_enrich
-                and active_budget is not None
-                and not active_budget.can_afford(
-                    request_budget_module.PACK_RESERVE_SECONDS
-                    + request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS
-                )
-            ):
-                active_budget.note_skipped("graph_enrich")
-                graph_enrich = False
-            # One resolver for the assembler and the release gate, so a page is decided once.
-            strip_for = egress_module.release_strip_resolver(vault_root, purpose=purpose)
-            with find_module._span(timings, "pack"):
-                pack_obj = context_pack_module.assemble_pack(
-                    vault_root,
-                    hits,
-                    graph_enrich=graph_enrich,
-                    deadline=None if active_budget is None else active_budget.deadline,
-                    graph_enrich_reserve_seconds=request_budget_module.GRAPH_ENRICH_RESERVE_SECONDS,
-                    timings=timings,
-                    purpose=purpose,
-                    strip_for=strip_for,
-                    dimension_groups=group_blocks,
-                )
-                if active_budget is not None and context_pack_module.DEADLINE_TRUNCATION in (
-                    pack_obj.get("truncation") or []
-                ):
-                    active_budget.note_truncated("pack")
-                if active_budget is not None and context_pack_module.GRAPH_ENRICH_BUDGET_SKIP in (
-                    pack_obj.get("truncation") or []
-                ):
-                    active_budget.note_skipped("graph_enrich")
-                if release.active:
-                    pack_obj = egress_module.annotate_pack(
-                        pack_obj, release, strip_for=strip_for
-                    )
+    pack_obj = _search_pack(
+        vault_root, hits, graph_enrich=graph_enrich, purpose=purpose, timings=timings, release=release,
+        dimension_groups=group_blocks,
+    ) if pack else None
     with find_module._span(timings, "serialize"):
         # `project` is the ONLY serializer to a wire dict (design D3): the raw
         # `Hit.as_dict`/`as_compact_dict` calls that used to sit here are gone
@@ -7948,6 +7960,28 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     return reply
 
 
+@_reads_one_store_snapshot
+def deep_engine_reply(
+    vault_root: Path, reply: Mapping[str, Any], paths: Sequence[str], *, purpose: str | None = None
+) -> dict:
+    """The read engine's reply to a search, with the pack that `deep` adds to it.
+
+    The engine finds the same hits without `deep`, and the worker builds their pack as it does for its own search.
+    `paths` are the pages of the hits that the door released, in their order: a compact hit does not say its own.
+    """
+    hits = [
+        find_types.Hit(path=path, type=None, scope=None, title="", updated="", excerpt="") for path in paths
+    ]
+    envelope = {"hits": reply["hits"], "pack": _search_pack(vault_root, hits, purpose=purpose)}
+    active_budget = request_budget_module.current()
+    if "referents" in reply:
+        envelope["referents"] = reply["referents"]
+    if block := None if active_budget is None else active_budget.as_response_block():
+        envelope["budget"] = block
+    shaped = _agent_search_reply(envelope, internals=False)
+    return {**shaped, **({"next_action": reply["next_action"]} if "next_action" in reply else {})}
+
+
 #: Bounded own-page FTS corroborators; governed overfetch precedes release.
 #: A result limit alone never bounds an ordinary full-vault hybrid search.
 ACTIVATE_RETRIEVAL_LIMIT = 8
@@ -8082,11 +8116,9 @@ def op_activate_context(
     # `workspace`, `repository` and `repositories` have one other reader: the domain profiles
     # block, which finds the projects they name and touches their domains. None
     # enters the packet, the token or the log, and the repositories reach nothing else.
-    from . import read_next_action
-    from .vault_store import read as store_read_module
-
     # An agent without hooks knows its folder, not its key: an absolute path becomes the key its folder binding holds.
-    from . import project_binding
+    from . import project_binding, read_next_action
+    from .vault_store import read as store_read_module
 
     if workspace and (folder := project_binding.recall_folder(workspace)):
         workspace, found_repository = folder

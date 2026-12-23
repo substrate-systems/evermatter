@@ -353,18 +353,21 @@ def test_a_replaced_source_appears_nowhere_in_a_recall(vault_root, engine, tmp_p
     them back."""
     old, new = f"{RESEARCH}/paraffin-soot-trial.md", f"{RESEARCH}/paraffin-soot-trial-of-may.md"
     part = f"{extraction_parts.folder_for(PurePosixPath(old))}/part-002.md"
+    mix = f"{NOTES}/lantern-oil-mix.md"
     identity = "0b7c1c0e-6a55-4c1e-9d35-5f0b7a2f4d11"
     receipt = source_corrections.receipt_root(vault_root) / f"{identity}.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text("{}", encoding="utf-8")
     source = {"type": "source", "source_type": "research"}
     served = same_parts(vault_root, engine, tmp_path, packets, LAMP | {
+        # A Source leads by no words of its own, so a note that cites both of them shows which of the two a reply names.
+        mix: LAMP[mix].replace(f'"[[{RESEARCH}/paraffin-soot-trial]]"', f'"[[{old[:-3]}]]", "[[{new[:-3]}]]"'),
         old: LAMP[old].replace("---\n", f"---\nevermatter_id: {identity}\n", 1),
         part: page("Paraffin soot trial, second hour", "Lantern oil with paraffin gave soot again.", **source),
         new: page("Paraffin soot trial of May", "Lantern oil mixes with paraffin gave no soot, even when cold.", **source),
     }, (*LAMP_TURNS, "Paraffin soot trial"))
     told = compact(served)
-    assert "Paraffin soot trial of May" in told
+    assert new.removesuffix(".md") in told or "Paraffin soot trial of May" in told
     assert not [name for name in (identity, old.removesuffix(".md") + ".", part, "second hour") if name in told]
 
 
@@ -420,7 +423,7 @@ def test_a_lead_is_the_newest_state_or_names_it(
     )
     if meaning:
         install_knowing(tmp_path, monkeypatch, pages, turns)
-    served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, meaning=meaning)
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, meaning=meaning, files=True)
     leads = [lead for packet in served for lead in packet["task_context"]["candidates"]]
     led = {lead["source_ref"] for lead in leads}
     assert last[0] in led and not led & {first[0], second[0]}

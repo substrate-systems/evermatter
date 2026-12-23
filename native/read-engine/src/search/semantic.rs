@@ -17,6 +17,7 @@ use crate::resident::proof::Sidecar;
 
 use super::excerpt;
 use super::filters::Eligible;
+use super::links::Links;
 use super::pages::Pages;
 use super::query::{space, Query};
 use super::rank;
@@ -233,26 +234,44 @@ fn key(link: &str) -> &str {
     link.trim_matches(space).trim_matches('/')
 }
 
-/// Whether the page at `path`, whose text links `links`, names `source` there or in its source fields
+/// Whether the page at `path`, whose text links `texts`, names `source` there or in its source fields
 /// (`find._cites_source`). A link can be relative to the vault or to the managed root.
 pub fn cites(
-    reader: &Reader,
+    links: &Links,
     recordings: &Recordings,
     path: &str,
-    links: &[String],
+    texts: &[String],
     source: &str,
 ) -> Result<bool, Reason> {
-    let source = key(source);
-    let below = source.strip_prefix(&reader.state.vault.managed_prefix).unwrap_or(source);
-    let names = |link: &str| link == source || link == below;
-    Ok(links.iter().any(|link| names(key(link))) || listed(reader, recordings, path)?.iter().any(|link| names(link)))
+    let name = key(source);
+    let below = name.strip_prefix(&links.reader.state.vault.managed_prefix).unwrap_or(name);
+    let names = |link: &str| link == name || link == below;
+    if texts.iter().any(|link| names(key(link))) {
+        return Ok(true);
+    }
+    Ok(listed(links, recordings, path, |page| Ok(page == source))?.iter().any(|link| names(link)))
 }
 
-/// The links that the page lists in its source fields (`find._listed_sources`).
-fn listed(reader: &Reader, recordings: &Recordings, path: &str) -> Result<HashSet<String>, Reason> {
+/// The pages that the page lists in its source fields (`find._listed_sources`), without `.md`. A link names the page
+/// that the same link in a text names. One that names no page, and a text without a link, stand for the path that they
+/// write. A link that Python may read in another way refuses only when a page that it may name `matters`.
+fn listed(
+    links: &Links,
+    recordings: &Recordings,
+    path: &str,
+    matters: impl Fn(&str) -> Result<bool, Reason>,
+) -> Result<HashSet<String>, Reason> {
     static LINK: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]").expect("a constant pattern"));
-    let mut links = HashSet::new();
+    let reader = links.reader;
+    let prefix = &reader.state.vault.managed_prefix;
+    // `epistemic_graph._with_md`
+    let written = |text: &str| {
+        let text = text.split(['#', '|']).next().unwrap_or(text).trim_matches(space).trim_matches('/');
+        let below = !text.contains('/') || text.starts_with(prefix.as_str());
+        if below { text.to_owned() } else { format!("{prefix}{text}") }
+    };
+    let mut pages = HashSet::new();
     for field in &recordings.fields {
         let mut statement = reader
             .conn
@@ -266,41 +285,50 @@ fn listed(reader: &Reader, recordings: &Recordings, path: &str) -> Result<HashSe
             .and_then(|rows| rows.collect())
             .map_err(reader.fail(Reason::StoreError))?;
         for text in &texts {
-            let named: Vec<&str> = LINK.captures_iter(text).map(|link| link.get(1).map_or("", |link| link.as_str())).collect();
-            // A text without a link names one page itself.
-            let whole = named.is_empty();
-            for link in if whole { vec![text.as_str()] } else { named } {
-                let link = if whole { link } else { link.split('#').next().unwrap_or(link) };
-                links.insert(key(link.trim_matches(space)).to_owned());
+            let mut linked = LINK.captures_iter(text).filter_map(|link| link.get(1)).peekable();
+            if linked.peek().is_none() {
+                pages.insert(key(&written(text)).to_owned());
+            }
+            for link in linked {
+                let link = link.as_str().split('#').next().unwrap_or_default().trim_matches(space);
+                let named = if link.is_empty() || link.ends_with('/') { None } else { links.target(link, &matters)? };
+                // `epistemic_graph.linked_page`: only a page of the managed folder counts as named.
+                let named = named.filter(|page| page.starts_with(prefix.as_str()));
+                pages.insert(key(&named.unwrap_or_else(|| written(link))).to_owned());
             }
         }
     }
-    Ok(links)
+    Ok(pages)
 }
 
 /// The recordings among the sources that the page lists (`find._speech_pages` over `_listed_sources`), without those
 /// that the caller's filters leave out.
 pub fn listed_recordings(
-    reader: &Reader,
+    links: &Links,
     pages: &Pages,
     recordings: &Recordings,
     path: &str,
     eligible: Option<&Eligible>,
 ) -> Result<HashSet<String>, Reason> {
-    let links = listed(reader, recordings, path)?;
-    let mut kind = reader
-        .conn
-        .prepare_cached("SELECT json_extract(ranking_json, '$.media_type') FROM pages WHERE path = ?")
-        .map_err(reader.fail(Reason::StoreError))?;
+    let reader = links.reader;
+    let recording = |path: &str| -> Result<bool, Reason> {
+        let kind: Option<Option<String>> = reader
+            .conn
+            .prepare_cached("SELECT json_extract(ranking_json, '$.media_type') FROM pages WHERE path = ?")
+            .and_then(|mut kind| kind.query_row([path], |row| row.get(0)).optional())
+            .map_err(reader.fail(Reason::StoreError))?;
+        Ok(eligible.is_none_or(|eligible| eligible.holds(path))
+            && kind.flatten().is_some_and(|kind| recordings.kinds.contains(&kind))
+            && pages.admissible(path)?)
+    };
     let mut found = HashSet::new();
     let prefix = &reader.state.vault.managed_prefix;
-    for link in links.iter().filter(|link| !link.is_empty()) {
+    for link in listed(links, recordings, path, recording)?.iter().filter(|link| !link.is_empty()) {
         for path in [Some(format!("{link}.md")), (!link.starts_with(prefix)).then(|| format!("{prefix}{link}.md"))] {
-            let Some(path) = path.filter(|path| eligible.is_none_or(|eligible| eligible.holds(path))) else { continue };
-            let held: Option<Option<String>> =
-                kind.query_row([&path], |row| row.get(0)).optional().map_err(reader.fail(Reason::StoreError))?;
-            if held.flatten().is_some_and(|kind| recordings.kinds.contains(&kind)) && pages.admissible(&path)? {
-                found.insert(path);
+            if let Some(path) = path.filter(|path| !found.contains(path)) {
+                if recording(&path)? {
+                    found.insert(path);
+                }
             }
         }
     }

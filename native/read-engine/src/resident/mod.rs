@@ -31,6 +31,9 @@ const LOAD: Duration = Duration::from_secs(180);
 /// waiting would only delay Python's answer.
 const QUICK: u64 = 32 << 20;
 const PATIENCE: Duration = Duration::from_millis(250);
+/// After a load that what the store holds made fail, requests are refused with that reason for so long, and then it is
+/// tried again. Without this pause every request would start the same load, and be told that it is under way.
+const PAUSE: Duration = Duration::from_secs(30);
 
 /// One resident thing: what it was asked for with, and where it stands.
 struct Slot<K, V> {
@@ -46,6 +49,8 @@ enum State<V> {
     Ready(Arc<V>),
     /// It cannot be loaded for this key: asking again would only fail again.
     Failed(Reason),
+    /// It could not be loaded from the store as that was then.
+    Paused(Reason, Instant),
 }
 
 impl<K, V> Default for Slot<K, V> {
@@ -68,7 +73,8 @@ impl<K: PartialEq, V> Slot<K, V> {
             }
             Err(reason @ (Reason::MemoryGrant | Reason::VectorLane)) => State::Failed(reason),
             // The store closed or changed under the load: the next request tries again.
-            Err(_) => State::Absent,
+            Err(Reason::StoreClosed | Reason::IdentityMismatch) => State::Absent,
+            Err(reason) => State::Paused(reason, Instant::now()),
         };
     }
 
@@ -82,7 +88,7 @@ impl<K: PartialEq, V> Slot<K, V> {
             State::Absent => "absent",
             State::Loading => "loading",
             State::Ready(_) => "ready",
-            State::Failed(reason) => reason.as_str(),
+            State::Failed(reason) | State::Paused(reason, _) => reason.as_str(),
         };
         json!({"state": state, "bytes": self.bytes, "loaded_ms": self.loaded_ms})
     }
@@ -285,7 +291,8 @@ impl Resident {
             State::Ready(value) => Ok(Some(value.clone())),
             State::Loading => Err(Reason::Warming),
             State::Failed(reason) => Err(*reason),
-            State::Absent => Ok(None),
+            State::Paused(reason, since) if since.elapsed() < PAUSE => Err(*reason),
+            State::Paused(..) | State::Absent => Ok(None),
         }
     }
 
@@ -368,6 +375,18 @@ mod tests {
             assert_eq!(asked.elapsed() >= PATIENCE, waits);
             drop(end);
             assert!((0..200).any(|_| settled(&resident) || { std::thread::sleep(PATIENCE / 10); false }));
+        }
+    }
+
+    /// A request that is told `warming` asks again, so a load that always fails would run without end behind it.
+    #[test]
+    fn a_load_that_the_stored_rows_make_fail_is_refused_with_its_own_reason() {
+        for (reason, known) in [(Reason::ProjectionBehind, Err(Reason::ProjectionBehind)), (Reason::StoreClosed, Ok(()))] {
+            let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
+            let rows = PathBuf::from("rows");
+            assert_eq!(resident.start(PAGES, rows.clone(), 1, move |_| Err(reason)), Reason::Warming);
+            assert!((0..200).any(|_| resident.settled(Instant::now() + Duration::from_secs(60))));
+            assert_eq!(resident.known(PAGES, &rows).map(|found| assert!(found.is_none())), known);
         }
     }
 }

@@ -1075,6 +1075,17 @@ def test_a_filtering_read_checks_pending_pages_in_statements_that_do_not_grow_wi
     assert overlay_statements(2) == overlay_statements(8)
 
 
+def test_a_file_outside_the_store_takes_no_class_from_a_page_that_names_it_only_in_frontmatter(stored, writer):  # noqa: F811
+    """Such a file takes the classes of the pages whose text names it. A frontmatter link gives it none, and it
+    takes none away from a relation line that names the same file."""
+    scan = "Knowledge Base/Evidence/Documents/chart-scan.pdf"
+    fields = f'title: Clinic Visit\ntype: note\nsensitivity: [health]\nevidence: ["[[{scan}]]"]\n'
+    commit(writer, {CLINIC: note(fields)})
+    assert sensitivity_lineage.file_classes(stored, scan) == ()
+    commit(writer, {CLINIC: note(fields, f"## Relations\n\n- supports [[{scan}]]\n")})
+    assert sensitivity_lineage.file_classes(stored, scan) == ("health",)
+
+
 def test_a_file_holds_the_classes_of_its_page_and_of_the_pages_that_embed_it(stored, writer):  # noqa: F811
     """Defect: the scan of a labelled Source, or a frame of a labelled video, downloads to a caller from whom the
     Source page is withheld."""

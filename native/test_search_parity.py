@@ -45,6 +45,7 @@ from benchmarks.read_conformance import cases, fixtures  # noqa: E402
 from evermatter import (  # noqa: E402
     bm25,
     capabilities,
+    commands,
     extraction_parts,
     find,
     kbdir,
@@ -81,7 +82,7 @@ REFUSED = {
 #: Pages that the fixture has no like of: one that only a link reaches, one with a status, one without a type.
 PAGES = (
     ("create_note", {"title": "Breakwater survey", "type": "insight", "unlinked_reason": "standalone",
-                     "content": "Stones were measured twice.\n\n## Observations\n- [finding] The wall holds #stone"}),
+                     "content": "The stones were measured twice.\n\n## Observations\n- [finding] The wall holds #stone"}),
     ("create_note", {"title": "Kelp census", "type": "insight",
                      "content": "Kelp was counted. See [[Breakwater survey]].\n\n## Observations\n- [finding] Kelp grew #kelp"}),
 )
@@ -196,6 +197,20 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
             if intent.get(key) != expected.get(key)} == {}, shape
 
 
+async def same_deep_search(client, engine_client, root: Path, log: Path, args: dict) -> dict:
+    """Python's reply with the pack that `deep` adds. The engine refuses `deep`, so the door asks it for the hits alone
+    and the worker adds their pack: a pack of other pages, or in another place of the reply, answers another way."""
+    served = await asyncio.to_thread(engine_search, engine_client, root, args)
+    assert served.served, (args, served)
+    paths = [hit["path"] for hit in served.intents[0]["top_k"]]
+    reply = await asyncio.to_thread(commands.deep_engine_reply, root, served.reply, paths)
+    before = len(logged_searches(log))
+    oracle = await python_search(client, {**args, "deep": True})
+    [row] = logged_searches(log)[before:]
+    same_search(oracle, dataclasses.replace(served, reply=reply), row, f"{args}, deep")
+    return oracle
+
+
 #: Where the pages of files are kept in this vault, and an id for each.
 KEPT = "Knowledge Base/Evidence/harbor"
 FOLDER = "Knowledge Base/Notes/Insights"
@@ -298,7 +313,7 @@ def kept_pages() -> dict[str, str]:
         f"{KEPT}/buoy.png.md": file_page(
             3, "Buoy", "A picture without text.", evidence_file=f"{KEPT}/buoy.png", capture_date="2022-12-31",
             capture_time="2023-01-01T00:10:00Z", **picture),
-        f"{KEPT}/mole.png.md": file_page(4, "Mole", "Stones.", evidence_file=f"{KEPT}/mole.png", **picture),
+        f"{KEPT}/mole.png.md": file_page(4, "Mole", "Worn stones.", evidence_file=f"{KEPT}/mole.png", **picture),
         f"{KEPT}/papers/wall-report.pdf.md": file_page(
             5, "Wall report", extracted(long), media_type="document", evidence_file=f"{KEPT}/papers/wall-report.pdf"),
         f"{KEPT}/papers/earlier-reading.md": file_page(
@@ -566,6 +581,13 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
             assert graphed and plain, "the searches reach a page by a link, and one without a type or with a status"
             assert kinds == [["None", "None", skill], [skill]], "one of three pages with the name of a skill is one"
 
+            deep = [await same_deep_search(client, engine_client, vault_root, log, args) for args in (
+                {"query": "kelp", "limit": 1}, {"query": "links kelp counted grew", "detail": "full"}, FILTERED,
+                {"query": "zzyzx"})]
+            for part in ("claims", "semantic_units", "neighborhood"):
+                assert any(found["pack"][part] for found in deep), part
+            assert deep[-1]["hits"] == [] and "next_action" in deep[-1], "a search that finds nothing has a pack too"
+
             # The release gate of a vault with collections looks for more hits than it shows, so each lane is read
             # deeper. Lanes no longer than that show it on these few pages.
             with monkeypatch.context() as short:
@@ -615,9 +637,22 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
             assert "ebbed" in {hit.get("status") for hit in oracle["hits"]}, oracle
             same_search(oracle, served, logged_searches(log)[before], "a new overlay")
 
-            # Python names a hit by its file, so a page whose file is not written yet gets no id there.
+            # Python names a hit by its file. While a write waits, that is the version before it or an edit by hand, and a
+            # page whose file is not written yet gets no id there.
             with monkeypatch.context() as parked:
                 parked.setattr(projector.Projector, "run_pass", lambda _self: projector.PassReport())
+                behind = (folder / "Paused kelp plan.md").as_posix()
+                await asyncio.to_thread(save, vault_root, behind, SAVED["Paused kelp plan.md"] + "\nThe plan waits again.\n")
+                await settled(vault_root, [behind], files=False)
+                other = SAVED["Paused kelp plan.md"].replace("---\n", "---\nexomem_id: 00000000-0000-4000-8000-000000000999\n", 1)
+                for shape in ("the version before", "an edit by hand"):
+                    served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": "kelp plan waits"})
+                    before = len(logged_searches(log))
+                    oracle = await python_search(client, {"query": "kelp plan waits"})
+                    [row] = logged_searches(log)[before:]
+                    assert behind in [hit["path"] for hit in row["top_k"]], shape
+                    same_search(oracle, served, row, shape)
+                    (vault_root / behind).write_text(other, encoding="utf-8")
                 waiting = (folder / "Unwritten kelp page.md").as_posix()
                 await asyncio.to_thread(save, vault_root, waiting, "# Unwritten kelp page\n\nKelp again.\n")
                 await settled(vault_root, [waiting], files=False)
@@ -822,6 +857,10 @@ PEOPLE = {
         208, "Crane report", "The tall rigger moved the crane. See [[Marta Vane]].", type="insight", status="waiting for paint"),
     f"{FOLDER}/Dive log.md": file_page(
         209, "Dive log", "The crane went under.\n\n## Relations\n\n- supports: [[Ingrid Holm]]", type="insight"),
+    # A search does not read the words that the extraction withheld, but they still describe the page's people.
+    f"{FOLDER}/Slip drawing.png.md": file_page(
+        210, "Slip drawing", extracted("A colleague drew this.", "The welder signed it.") + "\nSee [[Ingrid Holm]].",
+        media_type="image", evidence_file=f"{FOLDER}/Slip drawing.png"),
 }
 #: Searches that ask for someone or something, each with whether Python names anything in answer to it.
 ASKED = (
@@ -829,7 +868,7 @@ ASKED = (
     ("the rigging colleague of the crane", True), ("the diver among my colleagues", True), ("supplier Brightwater", True),
     ("three friends of the zeppelin", True), ("colleague Oskar Lind", True), ("which firm does Ingrid Holm know", True),
     ("Jon\u00e1\u0161 the harbor colleague", True), ("someone unheard of", False), ("whose crane report", True),
-    ("the colleagues Marta Vane and Ingrid Holm", True),
+    ("the colleagues Marta Vane and Ingrid Holm", True), ("the welding colleague", True),
 )
 
 
@@ -878,6 +917,7 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
                 except AssertionError as error:
                     wrong[query] = str(error)[:1500]
             assert not wrong, "\n\n".join(f"{query}: {error}" for query, error in wrong.items())
+            assert "referents" in await same_deep_search(client, engine_client, vault_root, log, {"query": ASKED[0][0]})
             shown = json.dumps(held)
             assert ("reasons" in shown) != gated, shown
             assert gated or {kind for kind in ("exact_name", "fuzzy_name", "graph") if kind not in shown} == set(), shown

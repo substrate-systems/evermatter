@@ -143,7 +143,7 @@ impl Silence {
 mod tests {
     use super::*;
 
-    const OLD: &str = "181aed12-961a-4507-a291-5121428bc89e";
+    const OLD: &str = "aaaaaaaa-0000-4000-8000-000000000001";
 
     fn silent(page: &str) -> Silence {
         let beside = [".parts", ".frames"].map(str::to_owned);
@@ -197,7 +197,7 @@ mod tests {
         let keys = ["exomem_id", "evermatter_id"].map(str::to_owned);
         let silence = silent("moved.md");
         assert_eq!(silence.admit(&format!("evermatter_id: {OLD}"), &keys), Err(Reason::Replaced));
-        let successor = format!("exomem_id: 281aed12-961a-4507-a291-5121428bc89e\nsupersedes: evermatter://memory/{OLD}");
+        let successor = format!("exomem_id: bbbbbbbb-0000-4000-8000-000000000002\nsupersedes: evermatter://memory/{OLD}");
         assert_eq!(silence.admit(&successor, &keys), Ok(()));
     }
 

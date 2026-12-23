@@ -12,6 +12,7 @@ use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::silence::Silence;
 
+use super::passage::Passages;
 use super::query::space;
 use super::words;
 
@@ -19,8 +20,9 @@ use super::words;
 const TITLE_REFUSED: [char; 8] = ['#', '|', '[', ']', '`', '\r', '\n', '/'];
 
 pub struct Links<'a> {
-    reader: &'a Reader<'a>,
+    pub reader: &'a Reader<'a>,
     pub silence: &'a Silence,
+    passages: &'a Passages,
     shown: HashMap<String, Option<String>>,
 }
 
@@ -38,8 +40,8 @@ pub enum Found {
 }
 
 impl<'a> Links<'a> {
-    pub fn new(reader: &'a Reader<'a>, silence: &'a Silence) -> Links<'a> {
-        Links { reader, silence, shown: HashMap::new() }
+    pub fn new(reader: &'a Reader<'a>, silence: &'a Silence, passages: &'a Passages) -> Links<'a> {
+        Links { reader, silence, passages, shown: HashMap::new() }
     }
 
     pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
@@ -47,8 +49,8 @@ impl<'a> Links<'a> {
             return Ok(excerpt.to_owned());
         }
         let text = without_cut_link(excerpt);
-        // A code span, a fence and a carrier blank their links: those shapes are not ported.
-        if text.contains('`') || text.contains("~~~") || text.contains("<!--") {
+        // A code span, a fence and a comment that says where a text came from blank their links: not ported.
+        if text.contains('`') || text.contains("~~~") || self.passages.attributed(&text) {
             return Err(Reason::PageUnported);
         }
         let mut out = String::new();

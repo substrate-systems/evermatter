@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
 import shutil
 import signal
@@ -122,10 +123,18 @@ def engine(runtime_dir, release, request):
         raise
 
 
+@functools.cache
+def page_read() -> dict:
+    """What the frame of a page read holds beside its store, for a vault that is not there."""
+    vault = Path(tempfile.gettempdir()) / "no-vault"
+    return {"state": {"read": read_engine_client.read_frame_state(vault)},
+            "digests": {"connector_boundary": read_engine_client.boundary_digest(vault)}}
+
+
 def ask(client, store_ref, **overrides) -> read_engine_client.EngineReply:
-    """A request for an operation the engine does not serve yet, so its reply shows only the window."""
-    request = {"principal": OWNER, "budget_ms": 2000, "guard_reserve_ms": 100, "store": store_ref, **overrides}
-    return client.request("recall", {"query": "a"}, **request)
+    """A read of a page from a store that holds none, so its reply shows only the window."""
+    request = {"principal": OWNER, "budget_ms": 2000, "guard_reserve_ms": 100, "store": store_ref, **page_read(), **overrides}
+    return client.request("read", {"page": "Notes/Absent.md"}, **request)
 
 
 def store_files_open(pid: int, path: Path) -> list[str]:

@@ -318,6 +318,8 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
                 Some("compact") => {}
                 _ => return Err(Reason::ArgsUnported),
             },
+            // Python says beside the hits how many matches belong to no project (`_unfiled_matches_notice`): not ported.
+            "projects" if value.as_array().is_none_or(|names| !names.is_empty()) => return Err(Reason::ArgsUnported),
             "types" | "projects" | "tags" | "file_types" => asked.filters.set(key, value)?,
             "filters" if value.as_object().is_some_and(|filters| filters.is_empty()) => {}
             "options" => {
@@ -944,11 +946,12 @@ impl Run<'_> {
         }
         let Some((source, held)) = lifted else { return Ok(()) };
         // `transcript_passages.preferred_position`
+        let links = links::Links::new(self.reader, self.pages.silence()?, &self.search.passages);
         let at = selected.iter().position(|held| held.path == *source);
         let mut to = at.unwrap_or(selected.len()).min(NEUTRAL - 1);
         for (above, note) in selected[..to].iter().enumerate() {
             let cites = self.search.recordings.note(note.page.page_type.as_deref())?
-                && semantic::cites(self.reader, &self.search.recordings, &note.path, &note.page.links, source)?;
+                && semantic::cites(&links, &self.search.recordings, &note.path, &note.page.links, source)?;
             if cites {
                 to = above;
                 break;
@@ -971,6 +974,7 @@ impl Run<'_> {
     ) -> Result<(), Reason> {
         let Run { reader, search, pages, meaning, .. } = *self;
         let Some(meaning) = meaning else { return Ok(()) };
+        let links = links::Links::new(reader, pages.silence()?, &search.passages);
         let returned = selected.len().min(self.query.shown);
         let mut notes = Vec::new();
         let mut shown = Vec::new();
@@ -981,7 +985,7 @@ impl Run<'_> {
             if at + 1 < returned && notes.len() < semantic::NOTES {
                 shown.push((at, notes.len()));
             }
-            notes.push(semantic::listed_recordings(reader, pages, &search.recordings, &held.path, self.eligible)?);
+            notes.push(semantic::listed_recordings(&links, pages, &search.recordings, &held.path, self.eligible)?);
         }
         let listed: HashSet<&String> = shown.iter().flat_map(|(_, note)| &notes[*note]).collect();
         if listed.is_empty() {
@@ -1187,7 +1191,7 @@ impl Run<'_> {
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
         let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
-        let mut links = links::Links::new(reader, pages.silence()?);
+        let mut links = links::Links::new(reader, pages.silence()?, &search.passages);
         let linking: Vec<_> =
             selected.iter().map(|held| (held.path.as_str(), &*held.page, held.stored.attributed)).collect();
         let pointed = search.pictures.attach(reader, pages, &links, &linking)?;
@@ -1210,12 +1214,15 @@ impl Run<'_> {
             };
             let pointed = pointed.next().ok_or(Reason::StoreError)?;
             let Selected { path, page, stored, shown: Shown { excerpt, passage, said, .. }, seen, scene, lender } = held;
-            let file = stored.file.clone().map_or_else(|| projected(reader, path), Ok)?;
             let id = identity(reader, path)?;
+            let (written, file) = match stored.file.clone().map_or_else(|| projected(reader, path), Ok) {
+                Err(Reason::ProjectionBehind) => pages.file_version(path)?,
+                stored => (id.clone(), stored?),
+            };
             let memory_ref = id.as_ref().map(|id| format!("{}{id}", reader.state.names.ref_prefix));
             let page_type = pages.listed_type(path, page)?.map_or(J::Null, J::str);
             let facts = pages.facts(path)?;
-            let named = J::Str(read::page_id(id.as_deref(), path, &file));
+            let named = J::Str(read::page_id(written.as_deref(), path, &file));
             let signals = J::Obj(signals(path, ranks, *seen));
             let mut hit = vec![
                 if query.full { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
@@ -1472,7 +1479,7 @@ impl Run<'_> {
                 path,
                 facts: pages.facts(path)?,
                 title: &held.page.title,
-                body: (!held.stored.cut).then(|| held.stored.text.body.iter().collect()),
+                body: Some(&held.stored.body),
                 lanes: lanes.into_iter().filter(|(_, ranked)| *ranked).map(|(lane, _)| lane).collect(),
             })
         });
@@ -1534,9 +1541,8 @@ fn identity(reader: &Reader, path: &str) -> Result<Option<String>, Reason> {
     }
 }
 
-/// The digest of the page's file, which names the version in a hit's id (`page_names.read_identity`). The file can
-/// carry a relations block that the stored body lacks. While a write waits for the projector or an owner's edit
-/// is held, the file is another version or none, and Python answers from it.
+/// The digest of the stored page's file, which can carry a relations block that the stored body lacks. While a write
+/// waits for the projector or an owner's edit is held, the file is another version or none.
 fn projected(reader: &Reader, path: &str) -> Result<String, Reason> {
     reader
         .conn
@@ -1644,6 +1650,7 @@ mod tests {
         for args in [
             json!({"query": "tide", "types": "alpha"}),
             json!({"query": "tide", "people": ["alpha"]}),
+            json!({"query": "tide", "projects": ["alpha"]}),
             json!({"query": "tide", "filters": {"page.type": "alpha"}}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
             json!({"query": "tide", "detail": "whole"}),

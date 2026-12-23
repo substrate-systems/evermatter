@@ -396,11 +396,13 @@ def readings_by_meaning(root: Path) -> Iterator[list[dict]]:
 
 def same_parts(
     vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False, steps=(),  # noqa: F811
+    files=False,
 ) -> list[dict]:
     """The engine's recalls of these turns equal Python's, and it refuses the carried turns, each for the reason given.
 
     A turn may be a recall's whole arguments. A ``hook`` asks at the REST door. The ``steps`` are tool calls that write to
-    the vault before the pages do. Returns Python's packets.
+    the vault before the pages do. With ``files`` the recalls wait until the store has written its pages out. Returns
+    Python's packets.
     """
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
@@ -436,7 +438,7 @@ def same_parts(
                     args = {**args, "arguments": {**args["arguments"], "path": reply["path"]}}
                 reply = await call(client, tool, args)
             saved = await asyncio.to_thread(seed, vault_root, pages)
-            await settled(vault_root, saved, files=False)
+            await settled(vault_root, saved, files=files)
             if meaning:
                 await embedded(vault_root)
                 for _ in range(300):

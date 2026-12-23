@@ -28,8 +28,8 @@ from evermatter.governance.principal import ClientBinding, OriginSessionBinding,
 service = test_collection_store_service.service
 
 _APPEND = dict(action="append", collection=CID, item={"title": "Receipted row"}, item_key=LATER, why="receipt")
-# An untitled row append is named by the collection it targets, as the notice names it.
-_SUMMARY = f"Not confirmed yet: Evermatter is still finishing {CID} and will tell you the outcome on your next call."
+# A row append is named by its item's title, as the notice names it.
+_SUMMARY = "Not confirmed yet: Evermatter is still finishing Receipted row and will tell you the outcome on your next call."
 
 
 @pytest.fixture(autouse=True)

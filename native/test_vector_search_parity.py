@@ -14,6 +14,7 @@ import base64
 import dataclasses
 import json
 import random
+import re
 import sys
 from pathlib import Path
 
@@ -358,12 +359,13 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
         alike = {hit["path"] for hit in row["top_k"] if "vector_rank" not in hit["signals"]}
         assert {path for path in texts if " copy/" in path} <= alike, "the search shows both copies"
         # The graph starts from one of the two copies, and the engine cannot know which one the worker takes. Neither
-        # leads to a page that the lanes lack, so the reply is the same.
+        # leads to a page that the lanes lack, so the reply is the same. Every page is shown, because the row in the log
+        # keeps the place of a copy by meaning, and `scores` can only set that aside beside the other copy.
         with monkeypatch.context() as patch:
             narrow = dataclasses.replace(ranking_config.DEFAULT_RANKING, graph_seed_cap=1)
             patch.setattr(ranking_config, "_ACTIVE_RANKING", narrow)
             patch.setattr(ranking_config, "_ACTIVE_RANKING_LOADED", True)
-            await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": 3})
+            await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": len(texts)})
 
         # The engine follows an edited page: its old rows must not answer, and its new ones must.
         edited = next(iter(texts))
@@ -380,41 +382,51 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
 def test_the_engine_places_a_cited_recording_after_its_note_as_python_does(vault_root, owners_searches):  # noqa: F811
     """A recording follows the note that lists it when its words are near the query and carry their time."""
     folder = "Evidence/harbor/talks"
-    #: The words of each note, its file, and what its recording says: one that chance explains, and one without times.
-    talks = {
-        "near": ("kelp harbor", "wav", "[00:01] kelp harbor tide.\n[00:02] harbor census kelp.\n[00:03] tide kelp."),
-        "far": ("winter anchor", "wav", "[00:01] stone wall.\n[00:02] wall stone."),
-        "plain": ("lantern pilot", "wav", "lantern pilot rope lantern pilot."),
-        "film": ("survey rope", "mp4", "[00:04] survey rope.\n[00:09] rope survey tide."),
-    }
-    file = {name: f"Knowledge Base/{folder}/{name}.{ending}" for name, (_, ending, _) in talks.items()}
+    timed = "[00:01] kelp harbor tide.\n[00:02] harbor census kelp.\n[00:03] tide kelp."
+    #: The words of each note and what its recording says. The search asks for the words of the first.
+    talks = {"near": ("kelp harbor", timed), "far": ("winter anchor", "[00:01] stone wall.\n[00:02] wall stone."),
+             "plain": ("lantern pilot", "lantern pilot rope lantern pilot.")}
+    note, own = f"{INSIGHTS}/Note near.md", f"Knowledge Base/{folder}/near.wav.md"
+
+    def recording(name: str, spoken: str, kind: str = "audio") -> str:
+        return file_page([*talks].index(name) + 1, f"Talk {name}", extracted(spoken), media_type=kind,
+                         evidence_file=f"Knowledge Base/{folder}/{name}.wav")
+
+    def noted(name: str, link: str) -> str:
+        return (f'---\ntype: insight\ntitle: Note {name}\nsources:\n  - "[[{link}]]"\n'
+                f"updated: 2025-03-01\n---\n\n# Note {name}\n\n" + f"{talks[name][0]} " * 40 + "\n")
 
     async def scenario(client, engine_client, log):
         texts = pages()
-        for at, (name, (written, ending, spoken)) in enumerate(talks.items(), 1):
-            kind = "video" if ending == "mp4" else "audio"
-            texts[f"{file[name]}.md"] = file_page(
-                at, f"Talk {name}", extracted(spoken), media_type=kind, evidence_file=file[name])
-            texts[f"{INSIGHTS}/Note {name}.md"] = (
-                f'---\ntype: insight\ntitle: Note {name}\nsources:\n  - "[[{folder}/{name}.{ending}]]"\n'
-                f"updated: 2025-03-01\n---\n\n# Note {name}\n\n" + f"{written} " * 40 + "\n"
-            )
+        for name, (_written, spoken) in talks.items():
+            texts[f"Knowledge Base/{folder}/{name}.wav.md"] = recording(name, spoken)
+            texts[f"{INSIGHTS}/Note {name}.md"] = noted(name, f"{folder}/{name}.wav")
         for path, text in texts.items():
             await asyncio.to_thread(save, vault_root, path, text)
         await settled(vault_root, list(texts))
         await embedded(vault_root)
         await warmed(client, engine_client, vault_root)
 
-        placed = {}
-        for name, (query, _, _) in talks.items():
-            # The last hit of a short list gives its place to the recording, and a list of one has no place for it.
-            for limit in (1, 2, 4, 12):
-                row = await compared(client, engine_client, vault_root, log, {"query": query, "limit": limit})
-                shown = [hit["path"] for hit in row["top_k"]]
-                at = shown.index(f"{INSIGHTS}/Note {name}.md")
-                placed[name, limit] = shown[at + 1:at + 2] == [f"{file[name]}.md"]
-        assert [limit for limit in (1, 2, 4, 12) if placed["near", limit]] == [2, 4, 12], placed
-        assert placed["film", 2] and not placed["far", 2] and not placed["plain", 2], placed
+        async def follows(limit: int) -> bool:
+            row = await compared(client, engine_client, vault_root, log, {"query": "kelp harbor", "limit": limit})
+            shown = [hit["path"] for hit in row["top_k"]]
+            return shown[(at := shown.index(note) + 1):at + 1] == [own]
+
+        # The last hit of a short list gives its place to the recording, and a list of one has no place for it.
+        assert [limit for limit in (1, 2, 4, 12) if await follows(limit)] == [2, 4, 12]
+        # A short name is how a writer links a page whose name is unique. One that names no page finds no recording.
+        for link, placed in (("near.wav", True), ("nearer.wav", False), (f"{folder}/near.wav", True)):
+            await asyncio.to_thread(save, vault_root, note, noted("near", link))
+            await settled(vault_root, [note])
+            await embedded(vault_root)
+            assert await follows(2) is placed, link
+        # The same words in a video count too. Without times they do not, and neither do other words with times.
+        for spoken, kind, placed in ((timed, "video", True), (re.sub(r"\[.*?\] ", "", timed), "audio", False),
+                                     (talks["far"][1], "audio", False)):
+            await asyncio.to_thread(save, vault_root, own, recording("near", spoken, kind))
+            await settled(vault_root, [own])
+            await embedded(vault_root)
+            assert await follows(2) is placed, (kind, spoken)
 
     owners_searches(scenario)
 
