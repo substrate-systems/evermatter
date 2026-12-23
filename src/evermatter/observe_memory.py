@@ -1028,6 +1028,7 @@ def observe_memory(
     # whole governed write rather than two unrelated halves. `validate` never
     # commits, so it stays entirely uninstrumented and byte-identical.
     timings = MutationTimings() if not previewing else None
+    source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
     try:
         try:
             with semantic_contract.call_context("write"):
@@ -1056,11 +1057,11 @@ def observe_memory(
                     retire_units=(removed_unit.unit_ref,)
                     if removed_unit is not None and removed_unit.unit_ref
                     else (),
+                    about_unit=source_unit,
                 )
         except semantic_writes.SemanticWriteError as error:
             raise ObserveMemoryError(error.code, error.reason) from error
 
-        source_unit = resolved.unit if op in {"supersede", "assess"} else current_unit
         anchor_target = source_unit or position_unit
         access_tier = access.access_tier(vault_root, editable.rel_path)
         if access_tier != access.TIER_READ_WRITE:

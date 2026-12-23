@@ -189,7 +189,7 @@ def test_a_connected_agent_corrects_a_profile_claim_with_the_review_its_preview_
     assert _public(mcp, "edit_note", **edit)["error"]["code"] == "PROFILE_PREVIEW_REQUIRED"
     before = _bytes(pages, PROFILE)
     preview = _public(mcp, "edit_note", **edit, preview=True)["semantic"]
-    assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+    assert preview["next_action"].endswith(semantic_writes.PROFILE_PREVIEW_NEXT_ACTION)
     assert _bytes(pages, PROFILE) == before
 
     _public(mcp, "edit_note", **edit, review=preview["review_token"])
@@ -358,6 +358,8 @@ def test_a_superseded_profile_line_is_not_listed(pages: Path) -> None:
     _live(pages, PROFILE, LINES)
     claim = {"operation": "supersede", "unit": "coop", "content": "Any genre, together.", "reason": "the group changed"}
     corrected = commands.op_observe_memory(pages, PROFILE, validate_only=True, **claim)["semantic"]
+    # New words can repeat another line of the page, and the line that they replace is no such line.
+    assert _listed(corrected) == [FINISH, SUBTITLES]
     commands.op_observe_memory(pages, PROFILE, transition_token=corrected["transition_token"], **claim)
     assert COOP.encode() in _bytes(pages, PROFILE)
 
@@ -402,8 +404,8 @@ def test_a_line_the_caller_may_not_read_is_neither_listed_nor_counted(pages: Pat
         ).as_dict()
 
     assert _listed(preview) == [COOP, FINISH, SUBTITLES]
-    # This caller's access does not allow the check for replacements, and the count names only the lines it was given.
-    assert "Left out" not in preview["next_action"] and "could not check: 3." in preview["next_action"]
+    # This caller's access does not allow the check for replacements, and one of the lines it was given has an anchor.
+    assert "Left out" not in preview["next_action"] and "could not check: 1." in preview["next_action"]
     assert not any("id" in line for line in preview["existing_lines"])
 
 
@@ -413,13 +415,41 @@ def test_a_line_that_could_not_be_checked_is_not_shown_as_a_checked_one(pages: P
     # The last line has no readable category, so recall never serves it and no list can show it.
     _live(pages, PROFILE, f"{LINES}- [no/category] Local play first.\n")
 
-    # No link index exists yet, so nothing can say whether another page replaced one of the three listed lines.
-    assert "could not check: 4." in _add(pages, "One game at a time.")["next_action"]
+    # No link index exists yet, so nothing can say whether another page replaced the line that it can name by its anchor.
+    assert "could not check: 2." in _add(pages, "One game at a time.")["next_action"]
     _built(pages).close()
     preview = _add(pages, "One game at a time.")
 
     assert _listed(preview) == [COOP, FINISH, SUBTITLES]
     assert "could not check: 1." in preview["next_action"]
+
+
+@pytest.mark.parametrize("recall", ["has no time left", "does not ask a bound store"])
+def test_the_preview_right_after_a_save_looks_replaced_lines_up_itself(pages: Path, monkeypatch, recall: str) -> None:
+    from test_context_catalogue import _built
+
+    from evermatter import unit_corrections
+    from evermatter.governance import egress
+
+    _live(pages, PROFILE, LINES)
+    replaces = "## Claim\n- relations: supersedes: [[games#coop]]\n\nAny genre, together.\n"
+    _live(pages, f"{KB}/Notes/Insights/newer-rule.md", replaces, "insight")
+    _built(pages).close()
+    first = {"category": "rule", "content": "Play together at the weekend."}
+    previewed = commands.op_observe_memory(pages, PROFILE, operation="validate", **first)["semantic"]
+    commands.op_observe_memory(pages, PROFILE, operation="add", transition_token=previewed["transition_token"], **first)
+    # A loaded machine may take longer than a preview waits, which is not under test.
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 30.0, raising=False)
+    if recall == "has no time left":
+        monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0.0)
+    else:
+        monkeypatch.setattr(egress, "unrestricted_source_access", lambda *_args, **_kwargs: False)
+
+    preview = _add(pages, "One game at a time.")
+
+    # A line that another page replaced is left out, and the lines that were checked are not called unchecked.
+    assert _listed(preview) == [FINISH, "Play together at the weekend.", SUBTITLES]
+    assert "could not check" not in preview["next_action"]
 
 
 def test_a_preview_of_a_draft_profile_says_that_its_lines_are_not_listed(pages: Path) -> None:
@@ -502,6 +532,27 @@ def test_a_second_profile_says_so_when_no_catalogue_can_name_the_first(vault: Pa
     assert found is not None and "could not check whether this domain already has a profile page" in found.say
 
 
+def test_a_second_profile_says_so_when_a_page_is_still_pending(vault: Path, owner_scope: None, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
+    from evermatter import context_catalogue
+
+    _live(vault, TRAVEL, "- [preference] Trains over planes.\n", topic="travel")
+    _built(vault).close()
+    pending = {TRAVEL: context_catalogue.PENDING_CHANGED}
+    monkeypatch.setattr(context_catalogue.ContextCatalogue, "pending", lambda _self: pending)
+
+    found = _second_profile(vault)
+
+    assert found is not None and "could not check whether this domain already has a profile page" in found.say
+    # A page that the domain has and that is not pending is still named.
+    first = f"{KB}/Notes/Profiles/journeys.md"
+    _live(vault, first, "- [preference] Trains over planes.\n", topic="travel")
+    _built(vault).close()
+    named = _second_profile(vault)
+    assert named is not None and '"journeys"' in named.say and "could not check whether" not in named.say
+
+
 def test_a_restricted_caller_is_told_only_of_the_domain_profile_it_may_read(vault: Path, owner_scope: None) -> None:
     from test_context_catalogue import _built
     from test_governance_egress import _external, _reset_caches
@@ -523,7 +574,7 @@ def test_a_restricted_caller_is_told_only_of_the_domain_profile_it_may_read(vaul
 
     assert found is not None and '"travel"' in found.say and "surprise" not in found.say
     assert [line["text"] for line in found.lines] == ["Trains over planes."] and "id" not in found.lines[0]
-    assert "could not check: 1." in found.say
+    assert "could not check" not in found.say
 
 
 def test_a_connected_agent_removes_a_profile_line_with_the_review_its_preview_returned(pages: Path, mcp) -> None:

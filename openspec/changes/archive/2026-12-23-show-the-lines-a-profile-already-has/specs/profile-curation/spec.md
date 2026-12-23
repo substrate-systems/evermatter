@@ -45,7 +45,7 @@ Editing a profile file directly in the vault SHALL need no preview. The next act
 
 ### Requirement: A profile preview names the lines that already stand
 
-The preview of an observation, an `edit_note` change or a file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps, those in a category of the new line first, each with its id for `edit_note`. Its `next_action` SHALL ask to change a line that already says the same. It SHALL compute no similarity and refuse nothing. A line that the write rewords SHALL NOT be listed. Moving or embedding a line into a profile is not covered.
+The preview of an observation, an `edit_note` change or a file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps, those in a category of the new line first, each with its id for `edit_note`. Its `next_action` SHALL ask to change a line that already says the same. It SHALL compute no similarity and refuse nothing. A line that the write rewords or replaces SHALL NOT be listed. Moving or embedding a line is not covered.
 
 #### Scenario: A new line is shown beside the lines of the page
 
@@ -56,6 +56,11 @@ The preview of an observation, an `edit_note` change or a file write that puts a
 
 - **WHEN** an agent previews new words for one of the two `goal` lines
 - **THEN** the preview lists the other lines only
+
+#### Scenario: A correction lists the other lines
+
+- **WHEN** an agent previews `supersede_observation` for one of the two `goal` lines
+- **THEN** the preview lists the other lines and not the line that is replaced
 
 #### Scenario: A replaced body lists the lines that it keeps
 
@@ -81,6 +86,11 @@ The preview SHALL say how many live lines its bound leaves out, and how many lin
 - **WHEN** a line of the profile has a category that cannot be read
 - **THEN** the preview does not list that line and says that one line could not be checked
 
+#### Scenario: A preview right after a save calls no checked line unchecked
+
+- **WHEN** an agent adds one line to a profile and then previews another line, while one line of the page is replaced on another page
+- **THEN** the preview lists every other line, leaves the replaced line out, and does not say that lines could not be checked
+
 #### Scenario: The lines of a draft profile are not listed
 
 - **WHEN** an agent previews a new line for a profile page whose status is `draft`
@@ -99,6 +109,11 @@ The preview of a new profile page SHALL name the active profile page that its do
 
 - **WHEN** an agent previews a new profile page for a domain whose only profile page is archived
 - **THEN** the preview names no page
+
+#### Scenario: A page that is still to be read is said
+
+- **WHEN** an agent previews a new profile page while the catalogue still has to read a changed page, and it knows no active profile page for that domain
+- **THEN** the preview says that it could not check whether the domain already has a profile page
 
 #### Scenario: A lookup that was not possible is said
 

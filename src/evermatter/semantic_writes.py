@@ -2187,12 +2187,6 @@ _PUBLIC_STEP = _PROFILE_PREVIEW_STEPS[("public", "edit")]
 _PREFLIGHT_STEPS = {"observe": "observe", "tier2_overwrite": "overwrite", "tier2_append": "append"}
 
 
-#: The steps whose preview does not list the lines that stand: a supersede, an assess or a remove names the one line it
-#: changes. A relocation can put a line on a profile, and its preview shows the changed lines of every page only.
-# nosemgrep: ep-word-set -- the keys of `_PROFILE_PREVIEW_STEPS` above, fixed by this module
-_STEPS_WITHOUT_EXISTING_LINES = frozenset({"observe_claim", "relocate"})
-
-
 def _profile_preview_step(step: str) -> str:
     return _PROFILE_PREVIEW_STEPS.get((capabilities.current_tool_shape(), step), _PUBLIC_STEP)
 
@@ -2374,6 +2368,7 @@ def preflight_existing(
     accepted_relation: tuple[str, str] | None = None,
     profile_step: str | None = None,
     profile_pages: tuple[str, ...] = (),
+    about_unit: semantic_units.SemanticUnit | None = None,
 ) -> ExistingPreflight:
     """Evaluate an existing-page transition without mutating any shared state.
 
@@ -2382,6 +2377,7 @@ def preflight_existing(
     returned payload changes. `accepted_relation` is internal: only the relation
     queue's accept step sets it, never a wire parameter. `profile_pages` names the pages of
     `relationship_plan` that gain relocated content, which the profile guard checks as it checks `path`.
+    `about_unit` is the unit that the change is about, which a profile's preview does not list beside the new one.
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     with (
@@ -2412,12 +2408,13 @@ def preflight_existing(
         # A typed tool's preview refuses what its commit refuses, naming the tool's own retry arguments, so it never
         # reads as a success. Leaf validation keeps reporting the findings: curation sets some aside for a later step.
         raise _contract_blocked(preflight.contract_result)
-    if validate_only and preflight.profile and profile_step not in _STEPS_WITHOUT_EXISTING_LINES:
+    # A relocation can put a line on a profile too, and its preview shows only the changed lines of every page.
+    if validate_only and preflight.profile and profile_step != "relocate":
         from . import profile_lines
 
-        return replace(
-            preflight, existing_lines=profile_lines.beside_change(Path(vault_root), preflight.before, preflight.after),
-        )
+        return replace(preflight, existing_lines=profile_lines.beside_change(
+            Path(vault_root), preflight.before, preflight.after, about_unit,
+        ))
     return preflight
 
 
