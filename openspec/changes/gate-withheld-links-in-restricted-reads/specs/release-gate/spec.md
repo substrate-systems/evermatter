@@ -26,6 +26,8 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 - **WHEN** a restricted reader reads a page whose `sources`, `transcripts`, `superseded_by` or other reference field names a withheld page, quoted or as an unquoted YAML link
 - **THEN** the field carries `[unavailable]` in place of that entry and keeps the others
 - **AND** a write or a preview that puts that value back over the entry is refused
+- **AND** a filter reads the marker, and an answer that repeats the entry elsewhere shows the marker or leaves the entry out, the same for a withheld and an absent page
+- **AND** no report tells a restricted caller whether the entry resolves to a page
 
 #### Scenario: The owner reads the page
 
@@ -45,13 +47,13 @@ No answer that the system writes to a restricted caller as text or data, and no 
 
 - **WHEN** a text holds a path from the managed root or from a top folder that the caller can see, and no visible file answers it
 - **THEN** `[unavailable]` stands in place of everything up to the next file ending in that line, or up to a later path that a visible file answers
-- **AND** the longest start of the path that a visible page or folder answers stays
-- **AND** a link, a bracket, a quote or a code span around the path ends it, and so does the cut of an excerpt that no page of the answer holds
+- **AND** the longest start that ends at the end of a word and that a visible page or folder answers stays, but not a folder that a slash and a further name follow
+- **AND** a link, a bracket, a quote, a code span or emphasis around the path ends it, and so does the cut of an excerpt that no page of the answer holds
 
 #### Scenario: What a text can still show
 
-- **WHEN** a path starts at a top folder that holds nothing the caller can see, or a path outside backticks has no file ending and holds a punctuation mark or a space before its second separator, or a name is encoded twice
-- **THEN** the path, the words after the punctuation mark or the encoded name keep their text, whether or not such a page exists
+- **WHEN** a path starts at a top folder that holds nothing the caller can see and is not a whole `.md` entry of a reference field, or a path outside backticks has no file ending and holds a punctuation mark or a space before its second separator, or a name is encoded twice, or a name holds the mark that closes the bracket or quote around it
+- **THEN** the path, the words from the punctuation mark or the closing mark on, or the encoded name keep their text, whether or not such a page exists
 
 #### Scenario: A file that is not text
 

@@ -141,23 +141,34 @@ _READS: dict[str, tuple[str, dict[str, Any]]] = {
 }
 
 
+def _wrong_read(vaults: dict[str, Path], audience: str, label: str, command: str, kwargs: dict[str, Any],
+                told: tuple[str, ...] = _TOLD) -> str | None:
+    """What one read shows of a hidden page, or how the twins differ in it."""
+    answers = _ask(vaults, audience, command, **kwargs)
+    assert "__error__" not in answers["B"], (label, answers["B"])
+    for answer in answers.values():
+        if isinstance(answer, dict):
+            answer.pop("served_context_id", None)  # A new one for each call.
+            (answer.get("seed") or {}).pop("query", None)  # The caller's own words.
+            for item in answer.get("items") or ():
+                item.pop("first_surfaced_at", None)  # The time of this call.
+    try:
+        _tells_nothing(_same(answers, label), label, told)
+    except AssertionError as error:
+        return str(error)[:600]
+    return None
+
+
 @pytest.mark.parametrize("probe", [_probe, _terse_probe])
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_every_form_reads_as_the_marker_through_every_read(tmp_path: Path, audience: str, probe: Callable[[], str]) -> None:
     vaults = _twins(tmp_path, {**_filler(), PROBE: probe()}, WITHHELD, audience)
 
     wrong = {}
+    _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
     for label, (command, kwargs) in _READS.items():
-        answers = _ask(vaults, audience, command, **kwargs)
-        assert "__error__" not in answers["B"], (label, answers["B"])
-        for answer in answers.values():
-            if isinstance(answer, dict):
-                answer.pop("served_context_id", None)  # A new one for each call.
-                (answer.get("seed") or {}).pop("query", None)  # The caller's own words.
-        try:
-            _tells_nothing(_same(answers, label), label)
-        except AssertionError as error:
-            wrong[label] = str(error)[:600]
+        if error := _wrong_read(vaults, audience, label, command, kwargs):
+            wrong[label] = error
     assert wrong == {}
 
 
@@ -320,6 +331,49 @@ def test_every_reference_field_shows_the_marker_for_an_entry_that_no_visible_pag
     for name in _REFERENCE_FIELDS:
         answer = _same(_ask(vaults, audience, "find", query="probe", filters={f"page.frontmatter:/{name}": {"$exists": True}}), name)
         assert PROBE in _text(answer), name
+
+
+def test_a_filter_on_a_reference_field_compares_what_a_read_shows(tmp_path: Path) -> None:
+    """The caller sees nothing in the page's top folder, so only the field says that the value is a path."""
+    hidden, web = "Private/quiet-plan.md", "https://example.org/notes/readme.md"
+    fields = {"supersedes": hidden, "duplicate_of": f"{hidden}#Part", "evidence": f"{{scan: {hidden}, site: {web}}}", "source": web, "superseded_by": f"[{hidden}|label]"}
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Text.", type="insight", title="Probe", **fields)}, {
+        "Knowledge Base/Private/quiet-plan.md": _SECRET}, "external", "Private/**")
+
+    def found(pointer: str, wanted: Any) -> bool:
+        return PROBE in _text(_same(_ask(vaults, "external", "find", query="", filters={f"page.frontmatter:/{pointer}": wanted})))
+
+    shown = _same(_ask(vaults, "external", "get", path=PROBE))["frontmatter"]
+    assert {name: shown[name] for name in fields} == {
+        "supersedes": GONE, "duplicate_of": GONE, "evidence": {"scan": GONE, "site": web}, "source": web, "superseded_by": [GONE]}
+    for pointer in ("supersedes", "duplicate_of", "evidence/scan"):
+        assert [found(pointer, {"$contains": piece}) for piece in ("quiet-", "Private", ".md", "[unavail")] == [False] * 3 + [True], pointer
+        assert not found(pointer, {"$eq": hidden})
+    assert found("source", {"$contains": "example.org/notes"}) and found("evidence/site", {"$eq": web})
+
+
+def test_no_answer_repeats_a_hidden_entry_of_a_reference_field(tmp_path: Path) -> None:
+    """An answer can give a field's entries without the link's brackets, or say that one resolves to no page."""
+    private = "Private/quiet-plan.md"
+    fields = {
+        "supersedes": [_HIDDEN_PAGE, private], "superseded_by": ["[[quiet-otter]]", f"{private}#Part", "[[Notes/lonely]]"],
+        "evidence": ["[[quiet-otter|the label]]", "[[ quiet-otter ]]", private], "sources": ["[[quiet-otter]]", private, "[[Notes/lonely]]"],
+    }
+    page = _page("Probe", "- [decision] probe cites [[ quiet-otter ]]", type="insight", title="Probe", **{name: json.dumps(value) for name, value in fields.items()})
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, {
+        **WITHHELD, "Knowledge Base/Private/quiet-plan.md": _SECRET}, "external", "Notes/Withheld/**,Private/**")
+
+    _ask(vaults, "external", "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
+    reads = {**_READS, "attention": ("review_memory", {"mode": "attention"}),
+             "attention-chains": ("review_memory", {"mode": "attention", "categories": ["supersession_integrity"]})}
+    wrong = {label: error for label, (command, kwargs) in reads.items()
+             if (error := _wrong_read(vaults, "external", label, command, kwargs, (*_TOLD, "Private")))}
+    assert wrong == {}
+    context = _call(vaults["A"], _principal("external"), "connect_memory", operation="context", path=PROBE)
+    assert [context["supersession"][0][name] for name in ("supersedes", "superseded_by")] == [
+        [GONE], [GONE, GONE, "Notes/lonely"]]  # An entry that is a link by path is left out, as in every list.
+    report = _text(_call(vaults["B"], owner_principal(), "review_memory", mode="attention", categories=["supersession_integrity"]))
+    assert "does not resolve to a page" in report.replace("\\n", " "), "the owner keeps the report"
 
 
 @pytest.mark.usefixtures("granted_writer")

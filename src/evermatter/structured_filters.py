@@ -30,6 +30,7 @@ from . import (
 from .vocabulary.registry import PUBLIC_INSTANCE
 
 if TYPE_CHECKING:
+    from .governance.egress import StoredValuesByView
     from .note_types import Basis
 
 MAX_PLAN_BYTES = 16 * 1024
@@ -284,14 +285,14 @@ class FilterPlan:
 
     #: Set for a restricted caller (`egress.stored_values_by_view`): gives a stored value with the references marked
     #: that this caller gets no answer for. A comparison then reads the marked value, never the stored one.
-    by_view: Callable[[list[Any]], list[Any]] | None = dataclasses.field(
+    by_view: StoredValuesByView | None = dataclasses.field(
         default=None, compare=False, repr=False
     )
 
     def to_dict(self) -> dict[str, Any]:
         return _node_to_dict(self.root) if self.root is not None else {}
 
-    def with_view(self, by_view: Callable[[list[Any]], list[Any]]) -> FilterPlan:
+    def with_view(self, by_view: StoredValuesByView) -> FilterPlan:
         """The plan as a restricted caller's: its operands are marked too, since an index compares them with stored text."""
         def read(operand: Any) -> Any:
             if isinstance(operand, tuple):
@@ -2590,7 +2591,7 @@ def _evaluate_node(
     unit: Mapping[str, Any] | None,
     instance: str,
     dimensions: DimensionSource | None,
-    by_view: Callable[[list[Any]], list[Any]] | None = None,
+    by_view: StoredValuesByView | None = None,
 ) -> bool | None:
     if isinstance(node, Predicate):
         if node.field.namespace == "unit" and unit is None:
@@ -2615,7 +2616,8 @@ def _evaluate_node(
                     return False
             return result
         if by_view is not None:
-            runtime = by_view([runtime])[0]
+            runtime = (by_view([runtime])[0] if node.field.pointer is None
+                       else by_view.frontmatter(node.field.pointer[0], runtime))
         several = unit.get(_CATEGORY_SETS.get(node.field.name, ""), ()) if unit is not None else ()
         if len(several) > 1:
             return all(_any_category(node.field, several, unit, instance, op, arg) for op, arg in node.operators)

@@ -41,7 +41,7 @@
 - [x] 1.20 Leave a link field out of the label of a row.
       Verify: `test_the_label_of_a_row_gives_no_link_to_a_hidden_page` passes.
 - [x] 1.21 Mark a hidden entry of every frontmatter reference field, whoever wrote it, and refuse a write that puts the marker over it.
-      Verify: `test_every_reference_field_shows_the_marker_for_an_entry_that_no_visible_page_answers` and `test_no_hidden_entry_of_a_reference_field_is_erased_unseen` pass.
+      Verify: `test_every_reference_field_shows_the_marker_for_an_entry_that_no_visible_page_answers`, `test_a_filter_on_a_reference_field_compares_what_a_read_shows`, `test_no_answer_repeats_a_hidden_entry_of_a_reference_field` and `test_no_hidden_entry_of_a_reference_field_is_erased_unseen` pass.
 - [x] 1.22 Mark a path up to its file ending, its enclosing mark or the cut of its excerpt, keep the start that a visible page or folder answers, and decode a text once.
       Verify: `test_a_path_in_prose_goes_whole_up_to_its_file_ending`, `test_an_excerpt_takes_its_pages_decision_and_a_cut_alone_ends_a_path`, `test_every_form_reads_as_the_marker_through_every_read` and `test_an_encoded_path_of_a_visible_page_stays` pass.
 - [x] 1.23 Count a graph's links to a withheld page as links to an absent one.
