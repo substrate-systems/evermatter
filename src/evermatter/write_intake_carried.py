@@ -1,9 +1,10 @@
 """Whether a save that landed holds what a kept save would have saved.
 
 A later save to the same target supersedes a kept row, and the row leaves the save notice (OpenSpec
-keep-every-write-attempt, decision 15). A page and a plan item take many unrelated edits, and a title that names no
-collection yet can start one with any first row. So for these a shared target proves nothing about a refused save: the
-row leaves the notice only when the landed save also makes its change, and stays listed whenever that is in doubt.
+keep-every-write-attempt, decision 15). A page and a plan item take many unrelated edits, and an add that starts a
+collection shares only its title and its natural key with the refused one. So for these a shared target proves nothing
+about the rest of a refused save: the row leaves the notice only when the landed save also makes its change, and stays
+listed whenever that is in doubt.
 
 This reads the two calls and no page:
 
@@ -73,7 +74,9 @@ def _fields(custody: Custody, leaf: Mapping[str, Any]) -> tuple[set[str], set[st
 def _change(custody: Custody, leaf: Mapping[str, Any]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """The parts of a page edit in their order, and the options beside them, without its target, guards and account."""
     outside = {path[0] for path in custody.target} | {guard.path[-1] for guard in custody.guard} | _ACCOUNT
-    given = {name: value for name, value in leaf.items() if name not in outside and value is not None and value is not False}
+    # A call that ran names every argument, also one left at None, False or an empty list, which asks for nothing.
+    given = {name: value for name, value in leaf.items()
+             if name not in outside and value is not None and value is not False and value != []}
     operation = given.pop("operation", None)
     if not isinstance(operation, Mapping):
         return [{**given, "operation": operation}], {}

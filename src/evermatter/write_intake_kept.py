@@ -1580,36 +1580,46 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: 
     ]
 
 
-def _replaced(conn: sqlite3.Connection, index: str, same_target: str, values: tuple[Any, ...],
+def _replaced(conn: sqlite3.Connection, vault_root: Path, index: str, same_target: str, values: tuple[Any, ...],
               own_call: tuple[str, str], custody: Any, leaf: Mapping[str, Any]) -> list[str]:
     """The ids of the open kept rows of its target that the landed save `leaf` replaces.
 
     A row of the same call is replaced. So is another call's row, as decision 15 says, unless its target proves
-    nothing about its content (`write_intake_carried`): then the landed save must make its change.
+    nothing about its content (`write_intake_carried`): then the landed save must make its change. A row that holds
+    files needs their bytes in the landed save, whatever its tool.
     """
     # The read before the write also opens a store that no kept write has given the late columns yet.
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     own_digest = "resend_digest" if "resend_digest" in present else "NULL AS resend_digest"
     return [row["id"] for row in conn.execute(
-        f"SELECT id, command, argument_digest, {own_digest}, argument_form, surface, target_collection "
+        f"SELECT id, command, argument_digest, {own_digest}, argument_form, surface, target_collection, file_states "
         f"FROM intake INDEXED BY {index} WHERE {same_target}", values,
     ).fetchall() if (
         row["command"] == own_call[0] and own_call[1] in (row["argument_digest"], row["resend_digest"])
-        or _makes_its_change(conn, row, custody, leaf)
+        or _makes_its_change(conn, vault_root, row, own_call[0], custody, leaf)
     )]
 
 
-def _makes_its_change(conn: sqlite3.Connection, row: sqlite3.Row, custody: Any, leaf: Mapping[str, Any]) -> bool:
+def _makes_its_change(conn: sqlite3.Connection, vault_root: Path, row: sqlite3.Row, landed_command: str, custody: Any,
+                      leaf: Mapping[str, Any]) -> bool:
     """Whether a landed save of the row's target replaces the row: by the target alone, or only with the row's change.
 
     The change decides for an add that starts its own collection, and for a public call whose arguments fit no single
     route of its tool (`_translated`), such as a text edit of a page or an edit of a plan item. The target alone
-    decides for every other public call and for each call of a grouped command.
+    decides for every other public call and for each call of a grouped command. Neither decides over a pinned file:
+    the row holds the only copy of its bytes, so the landed save must have stored the same bytes.
     """
-    from . import commands, write_intake_carried, write_intake_target
+    from . import commands, write_intake_carried, write_intake_pins, write_intake_target
     from .command_surface import resolve_command
     from .public_tools import TOOLS
 
+    files = write_intake_pins.kept_contents(vault_root, row["file_states"])
+    if files is None:
+        return False
+    declared = write_intake_pins.parameters(landed_command, "leaf", None)
+    landed = write_intake_pins.landed_contents(vault_root, leaf, declared) if files else {}
+    if not {data for named in files.values() for data in named} <= {data for named in landed.values() for data in named}:
+        return False
     tool = (json.loads(row["surface"]) if row["surface"] else {}).get("tool") if row["argument_form"] == "wire" else None
     stored = conn.execute("SELECT arguments FROM intake WHERE id = ?", (row["id"],)).fetchone()["arguments"]
     arguments = json.loads(stored) if stored is not None else {}
@@ -1620,13 +1630,19 @@ def _makes_its_change(conn: sqlite3.Connection, row: sqlite3.Row, custody: Any, 
     kept_leaf = _leaf_of(row["command"], arguments, row["argument_form"] or "leaf", tool)
     command = resolve_command(row["command"], commands.product_commands_for("mcp"))
     kept_custody = None if kept_leaf is None or command is None else commands.save_custody(command, kept_leaf)
-    return kept_custody is not None and write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf)
+    if kept_custody is None:
+        return False
+    if files:
+        leaf = write_intake_pins.by_contents(leaf, landed, declared)
+        kept_leaf = write_intake_pins.by_contents(
+            kept_leaf, files, write_intake_pins.parameters(row["command"], "leaf", None))
+    return write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf)
 
 
-#: An open kept row whose call takes a claim when it is sent again. A row that holds files is left out: the claim names
-#: a file by its link and the row by its bytes, and the same link can serve other bytes to the call that landed.
-_LANDABLE = (f"state = '{KEPT}' AND superseded_at IS NULL AND kept_custody = 1 AND resend_claim IS NOT NULL "
-             "AND file_states IS NULL")
+#: A kept row whose call takes a claim when it is sent again, also one that a later save replaced. A row that holds
+#: files is left out: the claim names a file by its link and the row by its bytes, and the same link can serve other
+#: bytes to the call that landed.
+_LANDABLE = (f"state = '{KEPT}' AND kept_custody = 1 AND resend_claim IS NOT NULL AND file_states IS NULL")
 
 
 def settle_landed(vault_root: Path, idempotency: Any) -> int:
@@ -1641,13 +1657,14 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
     """
     from . import write_intake
 
+    where = f"{_LANDABLE} AND superseded_at IS NULL"
     deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
     try:
         with write_intake._store(vault_root, mode="read", deadline=deadline) as conn:  # noqa: SLF001
             if not _names_resend_claims(conn):
                 return 0
             claims = {row["id"]: row["resend_claim"] for row in conn.execute(
-                f"SELECT id, resend_claim FROM intake INDEXED BY intake_kept_grace WHERE {_LANDABLE}")}
+                f"SELECT id, resend_claim FROM intake INDEXED BY intake_kept_grace WHERE {where}")}
     except FileNotFoundError:
         return 0  # no store: nothing was ever kept here
     landed = idempotency.landed(list(claims.values())) if claims else {}
@@ -1656,7 +1673,7 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
         return 0
     deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
     with write_intake._write(vault_root, deadline=deadline) as conn:  # noqa: SLF001
-        return sum(_close_as_landed(conn, intake_id, f"{_LANDABLE} AND updated_at <= ?", (landed_at,)) is not None
+        return sum(_close_as_landed(conn, intake_id, f"{where} AND updated_at <= ?", (landed_at,)) is not None
                    for intake_id, landed_at in closing)
 
 
@@ -1666,7 +1683,8 @@ def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | 
     "applied" once it landed whole since the row's last refusal, and then this closes the row, as `settle_landed`
     does. "open" while it may still run. "partial", "owed" or "unknown" where it may have written since that refusal
     (`IdempotencyStore.dead_redeem_claim`). None where nothing speaks against the redeem. Raises where the claim
-    cannot be read, so a redeem sends nothing on a guess.
+    cannot be read, so a redeem sends nothing on a guess. For a row that a later save replaced, the time of that
+    save stands in for the refusal's: no column keeps the refusal's own.
     """
     row = conn.execute(f"SELECT resend_claim, updated_at FROM intake WHERE id = ? AND {_LANDABLE}",
                        (intake_id,)).fetchone() if _names_resend_claims(conn) else None
@@ -1765,7 +1783,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             )
             # Decided here, so the write transaction reads no stored call. A row that is kept after this read stays open.
             replacing = [(*lookup, ids) for lookup in lookups
-                         if (ids := _replaced(conn, *lookup, own_call, custody, leaf))]
+                         if (ids := _replaced(conn, vault_root, *lookup, own_call, custody, leaf))]
             # A local owner has no registration: only its own scope.
             failed = _failed_by_call(conn, leaf, captured.command, captured.scope,
                                      write_intake_access.registration_range(captured.scope))

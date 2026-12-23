@@ -42,6 +42,8 @@ _OTHER_TARGET_KEPT = "other_target_kept"
 _OTHER_TARGET_FAILED = "other_target_failed"
 
 _BUSY_RETRY_MS = 1000
+#: What a refused redeem did, where the kept save itself may have landed.
+_REDEEM_WROTE_NOTHING = "This redeem wrote nothing."
 
 #: One ending of a redeem: the row's state, error code, stored refusal and stored outcome.
 _Ending = tuple[str, str | None, Mapping[str, Any] | None, Mapping[str, Any] | None]
@@ -478,7 +480,7 @@ def _take(
                     "KEPT_SAVE_NEEDS_OWNER",
                     "Not sent: nobody knows whether this save landed, so it is not sent again.",
                     help_text,
-                    details={"committed": False, "ref": ref},
+                    details={"committed": False, "ref": ref, "fate": _REDEEM_WROTE_NOTHING},
                 )
             if (
                 row["state"] not in (write_intake_kept.KEPT, write_intake.FAILED)
@@ -501,14 +503,11 @@ def _take(
             if resent == "open":
                 raise _busy("Not sent: the same save is being sent again already.")
             if resent is not None and resent != "applied":
-                from .write_intake_settle import named
-
                 raise OpError(
                     "KEPT_SAVE_NEEDS_OWNER",
                     "Not sent: the same save was sent again and may have landed, at least in part.",
-                    f"Read {named(row['title'])} once. If it holds all of this save, dismiss the kept save. If it does "
-                    "not, send only what is missing as a new save, then dismiss the kept save.",
-                    details={"committed": False, "ref": ref},
+                    _resent_step(row["title"], partly=resent == "partial"),
+                    details={"committed": False, "ref": ref, "fate": _REDEEM_WROTE_NOTHING},
                 )
             if resent is None:
                 conn.execute(
@@ -695,6 +694,23 @@ def _returned(error: Exception, taken: _Taken | None = None, overrides: Any = No
         if refusal.get(name) is not None
     }
     return write_intake_kept.KEPT, code, stored, None
+
+
+def _resent_step(title: Any, *, partly: bool) -> str:
+    """The step of a kept save whose own call was sent again and may have landed.
+
+    That call sent once more saves it and closes the row, unless it landed in part: its landed parts would be written
+    again. A memory that takes no dismissal yet names none.
+    """
+    from . import write_intake_kept
+    from .write_intake_settle import named
+
+    closing = "dismiss the kept save" if write_intake_kept.person_parts_on() else "leave the kept save as it is"
+    if partly:
+        steps = f"If it does not hold all of this save, send only what is missing as a new save. Then {closing}."
+    else:
+        steps = f"If it does not hold this save, send the same call again, unchanged. If it does, {closing}."
+    return f"Read {named(title)} once. {steps}"
 
 
 def _wrote_nothing() -> _Ending:

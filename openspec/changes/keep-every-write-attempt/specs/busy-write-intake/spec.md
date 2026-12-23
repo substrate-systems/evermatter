@@ -299,7 +299,7 @@ A `kept` row SHALL record the claim that the same call takes when it is sent aga
 
 ### Requirement: A redeem writes nothing when its save landed or may have landed
 
-A redeem of a `kept` row without files SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim.
+A redeem of a `kept` row without files, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen is written again.
 
 #### Scenario: A redeem before the sweep writes nothing
 
@@ -316,6 +316,22 @@ A redeem of a `kept` row without files SHALL read the claim that the row records
 
 - **WHEN** the call was sent again after the row's last refusal, and its claim proves neither a whole landing nor none
 - **THEN** the redeem is refused, writes nothing, and the row keeps its input
+- **AND** the reply says to read the target once and, where it does not hold the save, to send the same call again, or only what is missing where the claim shows a landing in part
+
+#### Scenario: A superseded save landed after all
+
+- **WHEN** a later save superseded a kept row, and the row's own call was then sent again and landed
+- **THEN** a redeem of the row writes nothing and says that the save was applied earlier
+
+### Requirement: A redeem of a kept file sends it without a landing check
+
+A redeem of a row with files SHALL send them without the check of the claim, because the claim does not name their bytes. If its outcome is unknown, the row SHALL keep its files and wait for the owner's settlement.
+
+#### Scenario: Another file holds the name
+
+- **WHEN** a kept Evidence file is redeemed, and the vault already holds another file under its name
+- **THEN** nothing is written over that file, and the reply says that the outcome is not known
+- **AND** the row keeps its file until the owner settles it
 
 ### Requirement: A save answers busy at once when waiting cannot help
 
@@ -832,7 +848,13 @@ A kept edit that named its row by a key alone, such as a record id, stated no ve
 
 ### Requirement: A refused redeem shows the current values
 
-A redeem refused under the redeemed-edit version rule SHALL write nothing and leave the row as it was. Its reply SHALL say that the target changed after the save was kept and that a new edit closes the row, and SHALL NOT carry the leaf's remedy of retrying with the current id. It SHALL show the current values of the fields that the row sets which the target's read decision and the caller's egress filter both pass, and name each withheld field without its value.
+A redeem refused under the redeemed-edit version rule SHALL write nothing and leave the row as it was. Its reply SHALL say that the target changed after the save was kept, SHALL NOT advise a retry with the current id, and SHALL name a new edit as what closes the row only where one can. It SHALL show the current values of the fields that the row sets which the target's read decision and the caller's egress filter both pass, and name each withheld field without its value.
+
+#### Scenario: A corrected place needs a dismissal
+
+- **WHEN** a kept `edit_note` that names its place by an old text or a heading is redeemed after the page changed
+- **THEN** the reply says that with a corrected old text or heading only a dismissal closes the row
+- **AND** where the memory takes no dismissal yet, it says that the row stays listed
 
 #### Scenario: A withheld field is named without its value
 
@@ -968,7 +990,7 @@ A crash or outcome-unknown row written without arguments SHALL take its target k
 
 ### Requirement: A later save to the same target supersedes a kept row
 
-A successful covered save SHALL look up its target key in its own scope with one point lookup on the intake's target index. A match SHALL mark the row superseded, unless the next requirement keeps it open: it leaves `unsettled_writes` and the notice, keeps its arguments, stays redeemable and stays in owner review as "a later save wrote the same target". An open kept row named in `unsettled_writes` SHALL say that a later save may already hold it and that the agent checks before it redeems.
+A successful covered save SHALL look up its target key in its own scope with one point lookup on the intake's target index. A match SHALL mark the row superseded, unless the next two requirements keep it open: it leaves `unsettled_writes` and the notice, keeps its arguments, stays redeemable and stays in owner review as "a later save wrote the same target". An open kept row named in `unsettled_writes` SHALL say that a later save may already hold it and that the agent checks before it redeems.
 
 #### Scenario: A later row with the same natural key supersedes the kept row
 
@@ -985,7 +1007,7 @@ A successful covered save SHALL look up its target key in its own scope with one
 
 ### Requirement: A shared target alone does not replace every kept row
 
-A public call whose arguments fit no single route of its tool, such as a text edit of a page or an edit of a plan item, and an add with `new_collection` that was refused before its collection existed, SHALL be superseded only by a later save that also makes its whole change. In doubt the row SHALL stay open. Every other kept row is superseded by its target alone.
+A kept `edit_plan_item`, `save_evidence`, `upload_files` or `edit_note`, except an `edit_note` that edits or removes an observation, SHALL be superseded only by a later save that also makes its whole change. So SHALL an add refused before its collection existed. In doubt the row SHALL stay open. Every other kept row, among them every grouped CLI or REST call, is superseded by its target alone.
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 
@@ -993,6 +1015,22 @@ A public call whose arguments fit no single route of its tool, such as a text ed
 - **AND** a later `edit_note` that changes another line of that page commits, even with the same new text
 - **THEN** the kept row stays in `unsettled_writes` and the notice
 - **AND** an `edit_plan_item` that was kept with a new status stays there after a later edit of that item sets only its title
+
+### Requirement: A later save replaces a kept file only with the same bytes
+
+A kept row that holds files SHALL be superseded only by a save that stored the same bytes, whatever its tool. A file SHALL count as the same only by its bytes, never by its link, its id or its name. A kept `save_evidence` or `upload_files` also needs the same other arguments, as above. A row whose file was never fetched holds no bytes, and only the rule of its tool decides.
+
+#### Scenario: Another file under the same title leaves the kept file listed
+
+- **WHEN** a `save_source` with a file was kept
+- **AND** a later `save_source` with the same title and another file commits, also where the same link served it
+- **THEN** the kept row keeps its file and stays in `unsettled_writes` and the notice
+
+#### Scenario: The same file in a new upload supersedes the kept row
+
+- **WHEN** a `save_source` or a `save_evidence` with a file was kept
+- **AND** the same save with the same bytes under a new upload commits
+- **THEN** the kept row leaves `unsettled_writes`
 
 ### Requirement: A later row save makes a kept change when it sets and removes the same fields
 
@@ -1007,7 +1045,7 @@ A row save makes the change of a kept one when it sets every field that the kept
 
 ### Requirement: A later page edit makes a kept change when it is the same edit
 
-A page edit makes the change of a kept one when it is the same edit of the same place with the same reach, one place or every place, alone or as the last of its parts. An edit with another old text or heading SHALL count as another edit. A new page or file makes a kept change only with the same arguments. A public page edit SHALL also match by the page's path, where the keep read it.
+A page edit makes the change of a kept one only with the same old text or heading, new text, position and reach (one place or every place), alone or as the last of its parts. Only the value of a set field may differ. So an edit with a corrected old text or heading SHALL count as another edit. A public page edit SHALL also match by the page's path, where the keep read it.
 
 #### Scenario: A page edit under another name of the page supersedes the kept row
 
@@ -1028,6 +1066,17 @@ A Records save's target key SHALL be the result's collection id with its item ke
 
 - **WHEN** a CLI save commits on a vault that has no intake store
 - **THEN** the save opens no intake database
+
+### Requirement: An add refused before its collection existed is found by its title and natural key
+
+An add refused before its collection existed SHALL take as its target the title and the values of the natural key it declares. An add with another natural-key value SHALL NOT supersede it. With no such key it has no target.
+
+#### Scenario: Another first row leaves the refused one listed
+
+- **WHEN** an `add_record` with `new_collection` was refused and kept
+- **AND** an add with the same title and another natural-key value starts the collection
+- **THEN** the kept row stays in `unsettled_writes`
+- **AND** an add with the same natural-key values that sets all its fields supersedes it
 
 ### Requirement: A kept save keeps its staged files
 
@@ -1258,8 +1307,8 @@ A Cloud cell SHALL keep refused saves, redeem them through their reference and s
 #### Scenario: A corrected save on a Cloud cell supersedes the kept row
 
 - **WHEN** a Cloud login's save was kept
-- **AND** a later save of that login to the same target commits
-- **THEN** the kept row is superseded and leaves `unsettled_writes`
+- **AND** a later save of that login that supersedes it under the rules above commits
+- **THEN** the kept row leaves `unsettled_writes`
 
 #### Scenario: A Cloud scope at its cap keeps nothing new
 

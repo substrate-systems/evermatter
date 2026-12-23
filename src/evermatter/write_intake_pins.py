@@ -29,7 +29,7 @@ import stat
 import threading
 import time
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass
 from itertools import islice
@@ -226,6 +226,46 @@ def identity(arguments: Mapping[str, Any], declared: FileParameters) -> dict[str
     return named if used else None
 
 
+#: The bytes of a save's files as `sha256:<digest>`, by the reference under which the call names each file.
+Contents = Mapping[str, list[str]]
+
+
+def landed_contents(vault_root: Path, arguments: Mapping[str, Any], declared: FileParameters) -> Contents:
+    """The bytes of the files that a whole landed save stored; a redeem names its files by their pins."""
+    contents = _pinned_contents(vault_root, (
+        reference[len(SCHEME):] for _, items in _file_lists(arguments, declared) for item in items
+        if isinstance(item, Mapping) and is_handle(reference := item.get(_REFERENCE))))
+    for file in stored():
+        contents.setdefault(file.reference, []).append("sha256:" + file.sha256)
+    return contents
+
+
+def kept_contents(vault_root: Path, file_states: str | None) -> Contents | None:
+    """The bytes of a kept row's pinned files; None where the record of one cannot be read."""
+    ids = pinned_ids(file_states)
+    contents = _pinned_contents(vault_root, ids)
+    return contents if len(contents) == len(ids) else None
+
+
+def _pinned_contents(vault_root: Path, ids: Iterable[str]) -> dict[str, list[str]]:
+    contents: dict[str, list[str]] = {}
+    for pin_id in ids:
+        if _ID.fullmatch(pin_id):
+            with suppress(OSError, ValueError, KeyError, TypeError):
+                record = json.loads((_store(vault_root) / f"{pin_id}.json").read_text(encoding="utf-8"))
+                contents[SCHEME + pin_id] = ["sha256:" + record["sha256"]]
+    return contents
+
+
+def by_contents(arguments: Mapping[str, Any], contents: Contents, declared: FileParameters) -> dict[str, Any]:
+    """`arguments` with each file of `contents` replaced by its bytes: neither its link, its id nor its name stays."""
+    written, used = _replaced(arguments, contents, declared)
+    for name, items in _file_lists(written, declared):
+        written[name] = [item[_REFERENCE] if isinstance(item, Mapping) and item.get(_REFERENCE) in used else item
+                         for item in items]
+    return written
+
+
 def _release(file: Waiting) -> None:
     try:
         file.release()
@@ -286,7 +326,7 @@ def holding(pinning: Pinning) -> Iterator[bool]:
                 _release(file)
 
 
-def _replaced(arguments: Mapping[str, Any], references: Mapping[str, list[str]],
+def _replaced(arguments: Mapping[str, Any], references: Contents,
               declared: FileParameters) -> tuple[dict[str, Any], set[str]]:
     """Rename only declared handles, in their original order."""
     written = dict(arguments)

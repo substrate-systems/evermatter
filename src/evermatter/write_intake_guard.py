@@ -148,7 +148,7 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     with that id states another version, which is refused the same way. The current values ride
     with the kept reference, where every surface's reply carries them.
     """
-    from . import write_intake_carried
+    from . import write_intake_carried, write_intake_kept
     from .governance.egress import postfilter_error
 
     values = current.values if current is not None else {}
@@ -180,10 +180,12 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
     # edit with a corrected old text or heading counts as another edit, and the first one is refused each time.
     replaceable = kept.target is not None and None not in kept.target and not kept.superseded
     corrected = replaceable and write_intake_carried.finds_its_place(kept.original)
+    # A Cloud cell takes no dismissal until its gateway can confirm one.
+    ends = "dismiss this one" if write_intake_kept.person_parts_on() else "this one stays listed"
     error.kept_fate = (  # type: ignore[attr-defined]
         "This save stays kept; its reference is in `kept`."
         + (" A new edit that makes the same change replaces it." if replaceable else "")
-        + (" If you corrected the old text or heading, dismiss this one." if corrected else ""))
+        + (f" If you corrected the old text or heading, {ends}." if corrected else ""))
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }

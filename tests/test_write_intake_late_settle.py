@@ -28,6 +28,8 @@ from test_write_intake_files import (
 )
 
 from evermatter import (
+    agent_refusal,
+    cli_ops,
     client_artifacts,
     write_intake,
     write_intake_redeem,
@@ -256,7 +258,10 @@ def test_a_redeem_while_the_resend_still_runs_writes_nothing(vault: Path, manage
 def test_a_redeem_after_a_resend_that_may_have_landed_writes_nothing(
     vault: Path, managers, monkeypatch: pytest.MonkeyPatch, stands: str,
 ) -> None:
-    """A claim that proves neither a whole landing nor none closes nothing and lets no redeem write."""
+    """A claim that proves neither a whole landing nor none closes nothing and lets no redeem write.
+
+    Defect: the reply said "may have landed" and then "Nothing was saved.", and advised a dismissal, which not every
+    memory takes, where the same call sent again closes the row."""
     writer, holder = managers
     ref = _refused(vault, holder)
     _landed_without_settling(vault, monkeypatch)
@@ -275,6 +280,30 @@ def test_a_redeem_after_a_resend_that_may_have_landed_writes_nothing(
     assert (refused.value.code, refused.value.details["committed"]) == ("KEPT_SAVE_NEEDS_OWNER", False)
     assert (_row(vault)["state"], _row(vault)["arguments"] is not None) == (kept.KEPT, True)
     assert _times_written(vault) == 1
+    said = agent_refusal.reply(
+        cli_ops.public_refusal(refused.value), refused.value, command="triage_memory", called={"ref": ref},
+        parameters=(), write=True, full=False, envelope={})["error"]["message"]
+    assert "This redeem wrote nothing." in said and "Nothing was saved" not in said, said
+    # The rest of a save that landed in part is another call.
+    assert ("send the same call again, unchanged" in said) == (stands == "unknown"), said
+    assert ("send only what is missing" in said) == (stands == "partial"), said
+
+
+def test_a_redeem_of_a_replaced_save_whose_own_call_landed_since_writes_nothing(vault: Path, managers) -> None:
+    """Defect: a later save had replaced the row, so its own call's landing did not close it and the redeem of the
+    old reference wrote the observation a second time."""
+    _writer, holder = managers
+    ref = _refused(vault, holder)
+    command, sent = SAVES["observation"]
+    _send(_command(command), vault, {**sent, "content": "The cohort grew."})
+    assert _row(vault)["superseded_at"] is not None
+    _send(_command(command), vault, sent)
+    assert (_row(vault)["state"], _times_written(vault)) == (kept.KEPT, 1)
+
+    reply = _redeem(vault, ref)
+
+    assert (reply["outcome"], reply["mutated"], _times_written(vault)) == ("already_applied", False, 1)
+    assert (_row(vault)["state"], _row(vault)["arguments"]) == (write_intake.APPLIED, None)
 
 
 @pytest.mark.usefixtures("ready_intake")
@@ -319,7 +348,9 @@ def test_a_kept_file_stays_until_its_own_bytes_land(
     if name:  # the other bytes hold the name, so the redeem stores nothing
         with pytest.raises(OpError):
             _redeem(vault, ref)
+        # The row waits for the owner's settlement with its file.
         assert (stored(first), len(_pinned_files(vault))) == (False, 1)
+        assert _kept_row(vault, ref)["state"] == write_intake.FAILED
     else:
         assert _redeem(vault, ref)["redeemed"]["state"] == write_intake.APPLIED
         assert (stored(first), _pinned_files(vault)) == (True, [])

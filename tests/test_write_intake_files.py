@@ -293,6 +293,54 @@ def test_a_plain_retry_of_a_refused_file_save_lands_and_closes_its_kept_row(
     assert _pinned_files(vault) == []
 
 
+def _open(vault: Path, ref: str) -> bool:
+    """Whether the kept save is still listed: neither closed nor superseded by a later one."""
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        return conn.execute("SELECT state = 'kept' AND superseded_at IS NULL FROM intake WHERE id = ?",
+                            (ref.removeprefix(write_intake.REF_PREFIX),)).fetchone()[0] == 1
+
+
+@pytest.mark.usefixtures("duplicate_index", "ready_intake")
+@pytest.mark.parametrize("tool", ["capture_source", "preserve_artifacts", "save_source", "save_evidence"])
+def test_a_later_save_replaces_a_kept_file_only_with_the_same_bytes(
+    vault: Path, source_schema, managers, monkeypatch, tool: str,
+) -> None:
+    """Defect: a later save with the same title and another file took the unsaved file off the open saves."""
+    _writer, holder = managers
+    monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+    lane = "source" if tool.endswith("source") else "evidence"
+    sent = ({"title": "Card", "source_kind": "app-note"} if lane == "source"
+            else {"scope": "Clinic", "category": "Appointments"})
+    mcp = _mcp(monkeypatch) if tool.startswith("save_") else None
+
+    def save(number: int) -> dict:
+        """Send the photo `number` as a new upload."""
+        upload = held_uploads.hold(
+            vault, io.BytesIO(_PHOTO + bytes([number])), lane=lane, filename=f"card-{number}.png",
+            content_type="image/png", max_bytes=1024 * 1024)["file"]
+        call = {**sent, "files": [upload]}
+        if mcp is not None:
+            return _mcp_call(mcp, tool, {**call, "why": "keep the card"} if lane == "source" else call)
+        return _send(_command(tool), vault, call, principal=_OWNER,
+                     injected=(source_schema,) if lane == "source" else ())
+
+    with _local_session("session-a"):
+        with _Hold(holder, vault):
+            try:
+                kept = save(1)["error"]["kept"]
+            except OpError as busy:
+                kept = busy.kept
+        assert len(_pinned_files(vault)) == 1
+        other = save(2)
+        assert "error" not in other, other
+        assert _open(vault, kept["ref"])
+
+        same = save(1)
+
+    assert "error" not in same, same
+    assert not _open(vault, kept["ref"])
+
+
 @pytest.mark.usefixtures("ready_intake")
 @pytest.mark.parametrize("crash", [False, True], ids=["live", "signed-receipt-only"])
 def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, managers, monkeypatch, crash: bool) -> None:

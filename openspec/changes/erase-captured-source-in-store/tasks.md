@@ -1,7 +1,7 @@
 ## 1. Coverage and dependency evidence
 
 - [ ] 1.1 Add bounded legacy coverage reconciliation and invalidate unexplained external changes through the existing watcher.
-- [ ] 1.2 Wire capture producers that reserve pre-reference residue through `capture_attempts.reserve_residue` before their bytes can survive. An attempt with pending residue is never collected, also after its admission or its retention expires: a consumer settles it later and reads a missing attempt as unknown custody, never as clear.
+- [ ] 1.2 Wire capture producers that reserve pre-reference residue through `capture_attempts.reserve_residue` before their bytes can survive.
 - [ ] 1.3 Clear a dependency reservation that proves no effect or complete rollback, and call bounded dependency reconciliation in production.
 
 ## 2. Store-mode retirement

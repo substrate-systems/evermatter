@@ -272,8 +272,17 @@ def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
     other = _mcp_call(mcp, "edit_note", {**edit, **_text("The ladder is old.", "The ladder is very old.")})
     assert "error" not in other, other
 
-    reply = _mcp_call(mcp, "manage_memory", {
-        "operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": corrected}})["error"]
+    def redeemed() -> dict:
+        return _mcp_call(mcp, "manage_memory", {
+            "operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": corrected}})["error"]
+
+    with monkeypatch.context() as cloud:
+        cloud.setattr(kept, "person_parts_on", lambda: False)
+        unconfirmable = redeemed()["message"]
+    # A Cloud cell takes no dismissal yet, so its reply promises none.
+    assert "dismiss" not in unconfirmable, unconfirmable
+    assert ("If you corrected the old text or heading, this one stays listed." in unconfirmable) == place
+    reply = redeemed()
 
     assert reply["code"] == "KEPT_SAVE_TARGET_CHANGED"
     assert "A new edit that makes the same change replaces it." in reply["message"]
