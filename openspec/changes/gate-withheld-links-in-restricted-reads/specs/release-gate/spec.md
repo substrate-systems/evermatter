@@ -25,6 +25,7 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 
 - **WHEN** a restricted reader reads a page whose `sources`, `transcripts`, `superseded_by` or other reference field names a withheld page, quoted or as an unquoted YAML link
 - **THEN** the field carries `[unavailable]` in place of that entry and keeps the others
+- **AND** a read leaves no entry out of any frontmatter list, and words beside a link that the caller may follow stay, unless in a reference field those words end in `.md` and no visible file answers them
 - **AND** a write or a preview that puts that value back over the entry is refused
 - **AND** a filter reads the marker, and an answer that repeats the entry elsewhere shows the marker or leaves the entry out, the same for a withheld and an absent page
 - **AND** no report tells a restricted caller whether the entry resolves to a page
@@ -52,7 +53,7 @@ No answer that the system writes to a restricted caller as text or data, and no 
 
 #### Scenario: What a text can still show
 
-- **WHEN** a path starts at a top folder that holds nothing the caller can see and is not a whole `.md` entry of a reference field, or a path outside backticks has no file ending and holds a punctuation mark or a space before its second separator, or a name is encoded twice, or a name holds the mark that closes the bracket or quote around it
+- **WHEN** a path starts at a top folder that holds nothing the caller can see and is neither a whole `.md` entry of a reference field nor all that stands beside the links in one, or a path outside backticks has no file ending and holds a punctuation mark or a space before its second separator, or a name is encoded twice, or a name holds the mark that closes the bracket or quote around it
 - **THEN** the path, the words from the punctuation mark or the closing mark on, or the encoded name keep their text, whether or not such a page exists
 
 #### Scenario: A file that is not text
@@ -116,6 +117,13 @@ A write by a caller whose reads the gate restricts SHALL be refused with `WRITE_
 
 - **WHEN** the stored page holds a literal `[unavailable]` and a link to a withheld page, and the writer drops the literal one and writes the marker over the link
 - **THEN** the write is refused and the stored page keeps the link
+
+#### Scenario: A write adds the marker to the frontmatter
+
+- **WHEN** a restricted writer's text for a stored page holds more `[unavailable]` in its frontmatter than the stored page does
+- **THEN** the write is refused, whether or not the stored page holds a reference that the writer cannot open
+- **AND** a manifest revise takes this rule, and a record update or a bulk upsert does not
+- **AND** a list whose one entry is the word `unavailable` is written
 
 #### Scenario: A writer edits other text of that page
 

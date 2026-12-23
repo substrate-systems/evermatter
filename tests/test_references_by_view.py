@@ -32,6 +32,7 @@ from test_derived_identifier_egress import (
 from test_derived_identifier_egress import granted_writer as granted_writer
 
 from evermatter import commands, extraction_parts, find, page_ids, page_names
+from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
 from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
@@ -320,6 +321,61 @@ def test_a_writer_can_send_back_what_it_read_and_erases_no_entry(tmp_path: Path,
         assert (shown["sources"], shown["superseded_by"]) == (visible, visible), command
         assert shown["evidence"] == {GONE: "why", "Notes/lonely.md": "why not", "scan": "Notes/lonely.md"}, command
         _tells_nothing(answer, command)
+
+
+#: Entries of a frontmatter list in which the caller may see everything, and entries that name the hidden page.
+_VISIBLE_ENTRIES: tuple[Any, ...] = (
+    "zebra", "node.js", "readme.md", "lonely.md", "Read README.md", "[[Notes/lonely]]", "[[lonely.md]]",
+    "[[Notes/lonely]] (draft)", "[[Notes/lonely]], [[Notes/lonely|the label]]", "see [[Notes/lonely.md]]",
+    "Knowledge Base/Notes/lonely.md", {"scan": "readme.md", "Notes/lonely.md": "why"},
+)
+_HIDDEN_ENTRIES: tuple[Any, ...] = (
+    "[[quiet-otter]]", "[[Notes/Withheld/quiet-otter]] (draft)", "[[Notes/lonely]], [[Notes/Withheld/quiet-otter]]",
+    "Notes/Withheld/quiet-otter.md", "../Notes/Withheld/quiet-otter.md", {"[[quiet-otter]]": "why"},
+    {"scan": "Notes/Withheld/quiet-otter.md"}, ["[[quiet-otter]]"],
+)
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("field", ["sources", "evidence", "tags", "steps"])
+def test_no_read_leaves_an_entry_out_and_no_write_back_loses_one(tmp_path: Path, field: str) -> None:
+    """The read and the write check must agree on what is hidden, whichever rule of the read hid it. Where they differ,
+    a writer that adds one entry to the list that it read erases the owner's others."""
+    # A reference field names pages, so there a page's file name that no page has is a hidden entry too.
+    unanswered = ("readme.md", "Read README.md", {"scan": "readme.md", "Notes/lonely.md": "why"}) if field in ("sources", "evidence") else ()
+    open_entries = [entry for entry in _VISIBLE_ENTRIES if entry not in unanswered]
+    stored = [*open_entries, *_HIDDEN_ENTRIES, *unanswered]
+    pages = {PROBE: _page("Probe", "Text.", type="insight", title="Probe", **{field: json.dumps(stored)}),
+             f"{NOTES}/open.md": _page("Open", "Text.", type="insight", title="Open", **{field: json.dumps(open_entries)})}
+    vaults = _twins(tmp_path, {**_filler(), **pages}, WITHHELD, "external")
+
+    def write(path: str, value: Any, *, preview: bool) -> Any:
+        operation = {"kind": "patch_frontmatter", "field": field, "value": value}
+        return _call(vaults["A"], _writer("external"), "edit_memory", path=path, why="Add one entry.",
+                     operation=operation, validate_only=preview)
+
+    for command in ("read_memory", "get"):
+        read = {variant: _call(vault, _writer("external"), command, path=PROBE) for variant, vault in vaults.items()}
+        shown = _same(read, command)["frontmatter"][field]
+        assert shown[:len(open_entries)] == open_entries, command
+        assert len(shown) == len(stored) and all(GONE in _text(entry) for entry in shown[len(open_entries):]), (command, shown)
+        _tells_nothing(shown, command)
+    before = page_bytes(vaults["A"], PROBE)
+    for preview in (True, False):
+        for kept in (shown, shown[:len(open_entries) + 1], shown[-1:]):
+            refused = write(PROBE, [*kept, "one more"], preview=preview)["message"]
+            assert "WRITE_REFUSED" in refused or field == "sources" and "UNRESOLVED_SOURCE" in refused, (preview, kept, refused)
+    assert page_bytes(vaults["A"], PROBE) == before
+
+    shown = _call(vaults["A"], _writer("external"), "read_memory", path=f"{NOTES}/open.md")["frontmatter"][field]
+    assert shown == open_entries
+    if field != "sources":
+        assert "__error__" not in (answer := write(f"{NOTES}/open.md", ["unavailable"], preview=True)), answer
+    if field not in ("tags", "sources"):  # A write gives tags their one spelling, and `sources` names Sources only.
+        answer = write(f"{NOTES}/open.md", [*shown, "one more"], preview=False)
+        assert "__error__" not in answer, answer
+        stored_page = page_bytes(vaults["A"], f"{NOTES}/open.md").decode()
+        assert vault_module.parse_frontmatter(stored_page)[0][field] == [*open_entries, "one more"]
 
 
 @pytest.mark.parametrize("caller", [_principal, _writer])

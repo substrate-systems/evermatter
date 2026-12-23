@@ -7830,30 +7830,43 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
     return gated
 
 
-def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, directory: str | None = None) -> Any:
+def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, directory: str | None = None,
+                                *, frontmatter: bool = False) -> Any:
     """`value` without each list entry that is itself a vault path that no page the caller may see answers.
 
-    The cross-check before this drops the entry only when a withheld page answers it.
+    The cross-check before this drops the entry only when a withheld page answers it. In a page's own `frontmatter` the
+    marker takes the entry's place, so that a write of what was read erases nothing unseen.
     """
+    def unanswered(entry: Any) -> bool:
+        return (isinstance(entry, str) and not ("[[" in entry and gate.gate_text(entry) == entry)
+                and any(gate.gate_text(path) == UNAVAILABLE_REFERENCE for path in _folded_paths(entry, directory)))
+
     if type(value) is dict:
-        here = _directory_of(value)
-        return {key: _without_unanswered_entries(item, gate, directory if here is None else here)
+        here = _listed_directory(value, directory)
+        return {key: _without_unanswered_entries(item, gate, None if key == "frontmatter" else here,
+                                                 frontmatter=frontmatter or key == "frontmatter")
                 for key, item in value.items()}
     if type(value) is list:
-        return [_without_unanswered_entries(entry, gate, directory) for entry in value
-                if not isinstance(entry, str) or "[[" in entry and gate.gate_text(entry) == entry
-                or not any(gate.gate_text(path) == UNAVAILABLE_REFERENCE for path in _folded_paths(entry, directory))]
+        return [UNAVAILABLE_REFERENCE if unanswered(entry)
+                else _without_unanswered_entries(entry, gate, directory, frontmatter=frontmatter)
+                for entry in value if frontmatter or not unanswered(entry)]
     return value
+
+
+def _listed_directory(row: Mapping[str, Any], directory: str | None) -> str | None:
+    """The folder that the bare names in `row` stand in: the row's own path, unless that path is a file's."""
+    here = _directory_of(row)
+    return directory if here is None or _has_file_suffix(here) else here
 
 
 def _entry_paths(value: Any, directory: str | None = None) -> Iterator[str]:
     """Each path that `_without_unanswered_entries` and `_without_unseen_edges` judge, so that one probe serves all."""
     if type(value) is dict:
-        here = _directory_of(value)
+        here = _listed_directory(value, directory)
         for key, item in value.items():
             if key in ("src_key", "dst_key") and isinstance(item, str):
                 yield item.removeprefix(_FILE_NODE_PREFIX)
-            yield from _entry_paths(item, directory if here is None else here)
+            yield from _entry_paths(item, None if key == "frontmatter" else here)
     elif type(value) is list:
         for entry in value:
             yield from (_folded_paths(entry, directory) if isinstance(entry, str) else _entry_paths(entry, directory))
@@ -11547,7 +11560,7 @@ class _ArtifactReferenceGate:
         """Whether a page of the answer links `name` and the caller may not follow the link."""
         if any(view is not None and name in view.printed for view in self._pages.values()):
             return True
-        link = re.compile(r"\[\[\s*" + re.escape(_flat(name)[0].strip()))
+        link = re.compile(r"\[\[\s*" + re.escape(_flat(name)[0].strip()) + r"(?=\s*[\]|#]|\.md\b)")
         return (any(view is not None and link.search(view.flat) for view in self._pages.values())
                 and not self._answered(self._unwrap(f"[[{name}]]")[0], True))
 
@@ -11582,6 +11595,9 @@ class _ArtifactReferenceGate:
         if not self.judges_view():
             return False
         if isinstance(value, str):
+            if _WIKILINK_ANYWHERE.search(value) and not _WIKILINK_ANYWHERE.fullmatch(value.strip()):
+                # `gate_text` decides each link where it stands, so only the words beside them are left to judge.
+                return self.names_unanswered(_WIKILINK_ANYWHERE.sub(" ", value))
             if value.lstrip().startswith("[["):
                 token, _ = _unwrap_reference(value)
                 return "/" in token and not self._answered(token, True)
@@ -14402,6 +14418,11 @@ def filter_withheld_entries(
             any(_permitted(path) and _independent_content_permits(vault_root, path, who) for path in pages(target))
             for target in targets)
 
+    def _marks_entries(location) -> bool:
+        """Whether an entry at `location` that names a withheld page becomes the marker. A restricted caller that
+        writes a page's frontmatter back would erase one that is left out, and never know."""
+        return "frontmatter" in location and caller_restricted(vault_root, principal=who)
+
     def _marked_text(value: Any, directory: str | None, location) -> str | None:
         """A text that `_kept_paths` refused, with its links marked, or None where it still names a withheld page."""
         if mark_links is None or fail_closed or not isinstance(value, str) or not _WIKILINK_ANYWHERE.search(value):
@@ -14458,6 +14479,8 @@ def filter_withheld_entries(
             here = _directory_of(node)
             if here is None:
                 here = directory
+            if _marks_entries(location):
+                here = None  # A page's frontmatter lists no folder, and the page's own path is none.
             kept_pairs: dict[Any, Any] = {}
             for key, value in node.items():
                 child_location = (*location, key)
@@ -14465,7 +14488,9 @@ def filter_withheld_entries(
                 # through its KEYS, which no amount of value filtering reaches.
                 if (_path_like(key) is not None and _kept_paths({"path": key}, here) is None
                         and not ("frontmatter" in location and _links_visible_pages(key, location))):
-                    continue
+                    if not _marks_entries(location):
+                        continue
+                    key = UNAVAILABLE_REFERENCE
                 # …and a map VALUE that is itself an entry gets the same
                 # predicate a list entry gets. Without this, the whole check
                 # was list-shaped: `{"outcomes": {src: {"target_path": X}}}`
@@ -14474,11 +14499,15 @@ def filter_withheld_entries(
                 if _is_identifier_key(key) or isinstance(value, Mapping):
                     child_candidates = _kept_paths(value, here, child_location)
                     if child_candidates is None:
+                        if _marks_entries(location):
+                            kept_pairs[key] = UNAVAILABLE_REFERENCE
                         continue
                 elif explicit_reference_markup and isinstance(value, str) and _WIKILINK_ANYWHERE.search(value):
                     # Explicit link syntax is a reference; an unmarked tag/status stays literal.
                     if _kept_paths(value, here, child_location) is None:
                         if (marked := _marked_text(value, here, child_location)) is None:
+                            if _marks_entries(location):
+                                kept_pairs[key] = UNAVAILABLE_REFERENCE
                             continue
                         value = marked
                 if _artifact_scan_demand is not None and _artifact_text_key(key):
@@ -14507,6 +14536,8 @@ def filter_withheld_entries(
                                       candidates=child_candidates))
                 elif (marked := _marked_text(entry, directory, child_location)) is not None:
                     kept.append(marked)
+                elif _marks_entries(location):
+                    kept.append(UNAVAILABLE_REFERENCE)
             if isinstance(node, (set, frozenset)):
                 # Rebuilt from the filtered members; a set of dicts is not a
                 # real shape, so only hashable members survive this path.

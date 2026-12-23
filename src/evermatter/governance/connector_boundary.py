@@ -8,9 +8,10 @@ import os
 import stat
 import threading
 from collections import Counter, OrderedDict
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
+from typing import Any
 
 from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
 from .. import structured_collections as collections
@@ -1114,7 +1115,8 @@ def _require_owner_removal(root: Path, path: str, content: bytes) -> None:
 HIDDEN_REFERENCE_REFUSAL = "this text puts [unavailable] where the stored text holds a reference that you cannot open."
 HIDDEN_REFERENCE_REMEDY = (
     "Leave the text around that reference as it is: on a page, append or replace other text; in a record, leave that "
-    "field out of the changes. To remove the reference on purpose, send the text without [unavailable]."
+    "field out of the changes. A property is written whole, so leave a list that shows [unavailable] as it is, and ask "
+    "the owner to add an entry to it. To remove the reference on purpose, send the text without [unavailable]."
 )
 
 
@@ -1126,11 +1128,24 @@ class HiddenReferenceRefused(ValueError):
 
 
 def page_overwrites_hidden_references(root: Path, stored: str, proposed: str) -> bool:
-    """`overwrites_hidden_references` for the text of one page."""
+    """`overwrites_hidden_references` for the text of one page. A marker more than before in the frontmatter always
+    counts: the read put it there, whichever of its rules hid the entry, and no property has the marker as its value."""
+    from .. import vault
     from . import egress
+
+    def markers(value: Any) -> int:
+        if isinstance(value, str):
+            return value.replace(f"[{egress.UNAVAILABLE_REFERENCE}]", "").count(egress.UNAVAILABLE_REFERENCE)
+        if isinstance(value, Mapping):
+            return sum(map(markers, value)) + sum(map(markers, value.values()))
+        # A marker without quotes parses as a list of one word. As a property's whole value it is that list.
+        return sum(1 if item == [egress.UNAVAILABLE_REFERENCE[1:-1]] else markers(item)
+                   for item in value) if isinstance(value, list) else 0
 
     if stored == proposed or not egress.caller_restricted(Path(root)):
         return False  # The owner's write parses nothing here.
+    if markers(vault.parse_frontmatter(proposed)[0]) > markers(vault.parse_frontmatter(stored)[0]):
+        return True
     texts = egress.page_reference_text(stored), egress.page_reference_text(proposed)
     return overwrites_hidden_references(root, [texts])[0]
 
