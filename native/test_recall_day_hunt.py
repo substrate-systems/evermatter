@@ -206,12 +206,15 @@ class Hunt:
         finally:
             readiness.reset()
 
-    def answers(self, declared: str, rows: list[dict], args: dict) -> tuple[dict, dict | None]:
+    def answers(
+        self, declared: str, rows: list[dict], args: dict, fields: dict[str, str] = FIELDS,
+    ) -> tuple[dict, dict | None]:
         """Both sides on a vault of one person and the ledger "Tide Log"."""
         found = []
 
         async def scenario() -> None:
-            await asyncio.to_thread(self.ledger, ledger(day.TIDES, "Tide Log", declared), "Tide Log", rows, day.TIDES)
+            text = ledger(day.TIDES, "Tide Log", declared, fields)
+            await asyncio.to_thread(self.ledger, text, "Tide Log", rows, day.TIDES)
             assert (self.counts["collections"], self.counts["rows"]) == (1, len(rows))
             await self.settle({f"{day.PEOPLE}/Mara Quillon.md": person("Mara Quillon", day.MARA)})
             found.extend(await self.ask(args))
@@ -234,6 +237,27 @@ def test_an_agenda_declared_after_an_unusual_line_end_is_left_to_python(hunt, li
                                 {"turn": "What is due today?"})
     assert (python["agenda"]["counts"]["today"], python["agenda"]["counts"]["next_days"]) == (1, 1)
     assert ours is None and hunt.counts["refused:collection_shape"] == 1, (hunt.counts, ours)
+
+
+CHILD_TABLE = "  tables:\n    - field: calls\n      columns: [{field: ship, type: link, link_kind: wikilink}]\n"
+
+
+@pytest.mark.parametrize("recipe", [
+    "", f"kept: &kept\n  version: 1\n{CHILD_TABLE}record_presentation: *kept\n",
+    'record_presentation:\n  version: 1\n  summary:\n    - {field: label, label: "Called\nand: seen"}\n' + CHILD_TABLE,
+], ids=["none", "alias", "below-a-quoted-text"])
+def test_a_table_of_child_rows_is_left_to_python_wherever_its_header_declares_it(hunt, recipe):
+    """A table declares that a text in a child row is a link, which Python may have to withhold. An engine that misses
+    the table reads the collection by rules that it does not have."""
+    calls = {"calls": "{type: array, items: {type: object, properties: {ship: {type: string}}}}"}
+    rows = [{"label": "Visit one", "day": "2030-02-14", "calls": [{"ship": "[[Mara Quillon]]"}]}]
+    python, ours = hunt.answers(recipe, rows, {"turn": "Tide Log"}, FIELDS | calls)
+    assert "Visit one" in json.dumps(python["records"])
+    if recipe:
+        assert ours is None and hunt.counts["refused:collection_shape"] == 1, (hunt.counts, ours)
+    else:
+        assert ours is not None, hunt.counts
+        assert not (found := harness.difference(python, ours)), found
 
 
 WRITTEN = {"passed": "2030-W07-1", "packed": "20300212", "today": "2030-W07-4", "soon": "20300216"}
