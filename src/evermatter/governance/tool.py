@@ -773,11 +773,17 @@ def _memberships_for_path(
             ) from exc
     try:
         page = find_corpus.parse_page(path, path.stat().st_mtime, vault_root)
-        return membership.evaluate(page, candidate)
+        if page is not None:
+            return membership.evaluate(page, candidate)
     except (OSError, UnicodeError, membership.MembershipUnresolved) as exc:
         raise GovernanceError(
             "MEMBERSHIP_UNRESOLVED", f"cannot resolve exact membership for {rel!r}"
         ) from exc
+    # The file went missing or is being replaced, or it is no text. Its scopes are unknown, never none.
+    raise GovernanceError(
+        "MEMBERSHIP_UNRESOLVED",
+        f"cannot read {rel!r}, so its scopes are unknown; send the request again when the file is in place and readable",
+    )
 
 
 def _is_operational_membership_path(vault_root: Path, candidate: Path) -> bool:
