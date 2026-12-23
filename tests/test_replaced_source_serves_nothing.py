@@ -24,6 +24,7 @@ from evermatter import (
     embeddings,
     episode_capture,
     epistemic_graph,
+    evolution,
     find,
     find_corpus,
     find_types,
@@ -186,6 +187,32 @@ def test_a_page_that_links_to_a_replaced_source_shows_no_title_for_it(vault, sou
     page = after["page"]
     assert decided in page["body"] and [unit["text"] for unit in page["units"]] == [decided]
     assert page["links"] == {"inbound": [], "outbound": [target]}
+
+
+@pytest.mark.parametrize("spelling", ["path", "short name"])
+def test_the_history_of_a_page_does_not_follow_a_link_to_a_replaced_source(vault, source_schema, vault_backend, spelling):
+    """Catches a chain that resolves its own link and lists the path and the title of the replaced page."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    target = old.path.removesuffix(".md")
+    if spelling == "short name":
+        target = target.rpartition("/")[2]
+    note = "Knowledge Base/Notes/Insights/week-plan.md"
+    (vault / note).parent.mkdir(parents=True, exist_ok=True)
+    (vault / note).write_text(
+        f'---\ntitle: Week plan\ntype: insight\nsuperseded_by: "[[{target}]]"\n---\n\n# Week plan\n\nCook marrow soup for two.\n',
+        encoding="utf-8",
+    )
+
+    def history() -> str:
+        return json.dumps(evolution.evolution_for_path(vault, path=note), default=str)
+
+    assert old.path in history(), "control: the chain reaches the page before it is replaced"
+    _replace(vault, source_schema, old)
+    _seed(vault)
+    prepare_vault(vault)
+    with backend_writer(vault):
+        after = history()
+    assert note in after and old.path not in after and FORGOTTEN not in after
 
 
 def test_a_title_that_both_pages_have_names_the_one_that_speaks(vault, source_schema):

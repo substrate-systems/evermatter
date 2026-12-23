@@ -17,6 +17,7 @@ from . import (
     memory_refs,
     originals,
     reserved_paths,
+    source_corrections,
     vault,
 )
 from . import find as find_module
@@ -508,7 +509,10 @@ def _provenance_rows(
 
 
 def _named_path(vault_root: Path, value: str) -> str:
-    """The path that a provenance value names: the path that it writes, or its link's page."""
+    """The path that a provenance value names: the path that it writes, or its link's page.
+
+    A replaced Source keeps the name that the page writes.
+    """
     path = _normalize_link(value)
     if not value.startswith("[[") or _held(vault_root, path):
         return path
@@ -517,7 +521,7 @@ def _named_path(vault_root: Path, value: str) -> str:
         resolver=find_module.shared_resolver(vault_root),
         visible=vault.writer_link_visibility(vault_root),
     )
-    return named or path
+    return path if named is None or source_corrections.silence(vault_root).covers(named) else named
 
 
 def _held(vault_root: Path, path: str) -> bool:

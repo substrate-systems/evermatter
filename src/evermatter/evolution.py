@@ -26,7 +26,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
-from . import context_pack, get_page
+from . import context_pack, get_page, source_corrections
 from . import find as find_module
 from . import vault as vault_module
 from .find import Hit, ParsedPage
@@ -55,8 +55,10 @@ def _load_link(vault_root: Path, raw_wikilink: str, keep: Keep = None) -> Parsed
     """Resolve a `supersedes`/`superseded_by` wikilink to its parsed page (or None).
 
     `keep` is the caller's release decision (`None` for the owner): a page it
-    refuses reads as a link to nothing, so a chain never crosses it.
+    refuses reads as a link to nothing, so a chain never crosses it. So does a replaced Source.
     """
+    replaced = source_corrections.silence(vault_root)
+
     def load(resolver) -> ParsedPage | None:
         written = find_module.successor_link_paths(
             vault_root, raw_wikilink, resolver=resolver, visible=keep
@@ -64,7 +66,7 @@ def _load_link(vault_root: Path, raw_wikilink: str, keep: Keep = None) -> Parsed
         return next((
             page for rel in written
             if (page := find_module._CACHE.get(vault_root / rel, vault_root)) is not None
-            and (keep is None or keep(page.rel_path))
+            and (keep is None or keep(page.rel_path)) and not replaced.covers_page(page)
         ), None)
 
     # A link that writes its page's path needs no resolver; any other goes by the vault's link rule.
