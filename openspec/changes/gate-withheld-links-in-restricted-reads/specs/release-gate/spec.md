@@ -343,6 +343,17 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 - **WHEN** a restricted caller sends the path of a withheld page, picture or folder to `browse_memory`, `overview`, `read_media` or any operation of `process_media`
 - **THEN** the answer is the one of a vault without that file
 
+#### Scenario: A guess sent beside the page that holds it
+
+- **WHEN** a restricted caller asks a command about a page or a collection that holds a guessed path, and sends the guess in another path argument of the same call
+- **THEN** the answer shows the guess only in the field that repeats the argument, and the stored value reads as it does without that argument
+- **AND** the answer is the same whether a withheld file has the path or none does
+
+#### Scenario: A path that a command only repeats
+
+- **WHEN** a restricted caller sends a path to a command that looks no page up for it
+- **THEN** the answer is the same whether a withheld file has the path or none does
+
 ## MODIFIED Requirements
 
 ### Requirement: Link resolution for restricted readers follows their view

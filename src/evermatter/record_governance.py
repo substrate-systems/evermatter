@@ -270,7 +270,7 @@ def _inspection_observed_values(value: Any) -> dict[str, dict[str, Any]] | None:
             # Distinctness is NOT asserted here: two distinct values sharing the
             # display window collapse to the same display string, and both are
             # flagged. The invariant lives at the producer instead --
-            # _observed_field_values keys its counter on the full stripped
+            # observed_field_values keys its counter on the full stripped
             # value, so one entry per distinct full value is structural.
             entries.append({"value": observed, "count": count, "value_truncated": cut})
         normalized[field] = {"values": entries, "truncated": summary["truncated"]}
@@ -2661,6 +2661,7 @@ def inspect_collection(
                 manifest,
                 authorize_path=authorize_path,
                 snapshot=shared,
+                by_view=egress.stored_values_by_view(root, rows=True),
             )
         except collections.CollectionError as error:
             inspection = record_formats.CollectionInspection(

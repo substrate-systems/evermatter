@@ -865,6 +865,7 @@ class CollectionWriter:
         row, manifest, declared = self._collection(
             collection, facade_profile=facade_profile or self._facade_profile, action="inspect"
         )
+        from ..governance import egress
         from . import history
 
         history.verify(self.connection, manifest.collection_id, proofs=self.handle.release_cache.history)
@@ -902,6 +903,7 @@ class CollectionWriter:
         allowed = selection.released
         basis = selection.inspection_basis
         release = self._operation.summary_release(manifest.collection_id)
+        by_view = egress.stored_values_by_view(self.root, policy=self._operation.policy, rows=True)
         cached = None
         if release is None and basis is not None:
             epoch, profile = basis
@@ -919,9 +921,11 @@ class CollectionWriter:
                 record_count=release.released, presentation=(), observed_values=None,
             )
         elif cached is None:
-            inspection = self._uncached_inspection(manifest)
+            inspection = self._uncached_inspection(manifest, by_view)
         else:
             contributions, observed, presentation = cached
+            if by_view is not None:  # The cached count is shared by every caller.
+                observed = record_formats.observed_field_values(manifest, contributions, by_view)
             per_row = _renders_rows(manifest)
             contributions = sorted(contributions, key=lambda contribution: (
                 contribution.source.path if per_row else contribution.identity.key
@@ -1105,7 +1109,7 @@ class CollectionWriter:
             json.loads(item["values_json"]), version, record_formats.SourceSpan(0, 0),
         )
 
-    def _uncached_inspection(self, manifest):
+    def _uncached_inspection(self, manifest, by_view=None):
         items, visible_snapshot, _ = self._operation.authorized_rows(manifest.collection_id)
         versions = [manifest.manifest_version]
         parsed = []
@@ -1122,7 +1126,7 @@ class CollectionWriter:
             records=tuple(parsed), snapshot=visible_snapshot, data_snapshot=visible_snapshot,
             source_versions=tuple(versions),
         )
-        return record_formats.inspect_collection(self.root, manifest, snapshot=snapshot)
+        return record_formats.inspect_collection(self.root, manifest, snapshot=snapshot, by_view=by_view)
 
     def _version(self, row: Mapping[str, Any]) -> str:
         return tokens.item_version(

@@ -14562,7 +14562,10 @@ def op_connect_memory(
             continuation=continuation,
         )
         result["recurrence_available"] = observations is not None
-        result["context"] = {"path": path, "target": target}
+        if not egress_module.caller_restricted(vault_root):
+            # No page was looked up for these two, so a restricted caller, whose answer leaves out a withheld page's
+            # path and keeps an absent one's, does not get them back.
+            result["context"] = {"path": path, "target": target}
         return result
     if operation == "accept-relation":
         if item_id is not None:

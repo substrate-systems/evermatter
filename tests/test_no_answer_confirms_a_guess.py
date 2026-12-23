@@ -20,7 +20,7 @@ from test_context_catalogue import _built
 from test_governance_egress import _external
 from test_rows_in_every_answer import world as world  # noqa: F401
 
-from evermatter import commands, lexstore
+from evermatter import commands, lexstore, reserved_paths
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
@@ -58,6 +58,15 @@ KEYED = "\n".join([
 #: A manifest that is only validated, with a field for each guess: a writer chooses the names of fields.
 MANIFEST = ledgers.ledger_text(subject="", fields="    label: {type: string, required: true}\n" + "".join(
     f'    "{guess}": {{type: string}}\n' for guess in (PAGE, *TEXTS, INNER))).replace(ledgers.LEDGER, "9a9a9a9a-0000-4000-8000-000000009a9a")
+#: A collection with one page per row, whose inspection counts the values of each field, and with the guess in its terms
+#: and in a list of a saved view.
+SHELF = "8b8b8b8b-0000-4000-8000-000000008b8b"
+SHELF_TEXT = (f"---\ntype: collection\nexomem_id: {SHELF}\ntitle: Shelf\nsemantic_profile: records\ncollection_version: 1\n"
+              f'schema_version: 1\nlifecycle: active\nclaims:\n  terms: ["{PAGE}", "{INNER}", shelf]\n'
+              "storage:\n  strategy: sqlite\n  source: Items\n  format_version: 1\n"
+              "item_schema:\n  natural_key: [label]\n  fields:\n    label: {type: string, required: true}\n"
+              "    whole: {type: string}\n    files: {type: array, items: {type: string}}\n"
+              f'views:\n  kept:\n    query:\n      filters: [{{column: whole, op: in, value: ["{PAGE}", "{INNER}", plain]}}]\n---\n')
 _VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
 
 
@@ -96,6 +105,21 @@ def _sent(question: tuple[str, dict[str, Any]]) -> list[Any]:
     return list(question[1].values())
 
 
+def _with_a_guess_beside(asked: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
+    """Each question about a page or a collection that holds guesses, once more for each path argument that it leaves
+    out, with a guess in it: a command may repeat an argument that it does not use."""
+    more = []
+    for name, arguments in asked:
+        about = str(arguments.get("path") or arguments.get("collection") or "")
+        if about.startswith(f"{NOTES}/guess-") or "collection" in arguments:
+            inside = "-inside" in about
+            guesses = [INNER] if inside else [PAGE] if about.startswith(NOTES) else [PAGE, INNER]
+            more += [(name, {**arguments, role.argument: guess if not role.value_kind.endswith("-list") else [guess]})
+                     for role in reserved_paths.path_roles_for_command(name) if role.argument not in arguments
+                     for guess in guesses]
+    return more
+
+
 def _questions(world) -> list[tuple[str, dict[str, Any]]]:
     asked: list[tuple[str, dict[str, Any]]] = []
     # A page that holds the guesses, and then each guess itself.
@@ -117,13 +141,19 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
               ("ask_memory", {"query": "zebra words", "deep": True}), ("ask_memory", {"query": "zebra words", "graph_enrich": True}),
               ("browse_memory", {"path": NOTES}), ("list_directory", {"path": NOTES}), ("overview", {}), ("viewer_map", {}),
               ("read_agenda", {}), ("read_memory", {"path": rows.RETIRED}), ("connect_memory", {"operation": "context", "path": rows.RETIRED})]
-    for command, collection in (("record_memory", ledgers.LEDGER), ("plan_memory", rows.PLANS)):
+    for command, collection in (("record_memory", ledgers.LEDGER), ("plan_memory", rows.PLANS), ("record_memory", SHELF)):
         asked += [(command, {"action": action, "collection": collection}) for action in
                   ("describe", "inspect", "query", "history", "timeline", "aggregate", "coverage", "validate", "views", "relations")]
     asked += [("record_memory", {"action": "query", "collection": ledgers.LEDGER, "query": {"version": 1}}),
               ("record_memory", {"action": "query", "sql": 'SELECT label, whole, files, note FROM "Tab"'}),
               ("record_memory", {"action": "find_title", "title": "r1"}), ("record_memory", {"action": "find_title", "title": "guess"})]
-    return asked
+    # Commands that look no page up for a path that they are sent.
+    asked += [("connect_memory", {"operation": operation, **words, argument: guess})
+              for operation, words in (("resolve-relation", {"query": "supports"}), ("relations", {}), ("entity-types", {}),
+                                       ("resolve-entity-type", {"query": "person"}), ("resolve-entity", {"query": "Mara Quillon"}))
+              for argument in ("path", "target") for guess in (PAGE, FILE, INNER)]
+    asked += [("review_memory", {"mode": mode, "sources": [guess]}) for mode in ("attention", "upkeep") for guess in (PAGE, INNER)]
+    return asked + _with_a_guess_beside(asked)
 
 
 def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  # noqa: F811
@@ -141,7 +171,12 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
         for number, (collection, item) in enumerate(items):
             world.append_record(collection, item={"person": ledgers.MARA_REF, "day": "2026-12-01", "amount": 5, **item},
                                 item_key=f"00000000-0000-4000-8000-0000000000d{number}", why="record")
-    ledgers._ready(world, ledgers.LEDGER)
+        world.create_collection("Knowledge Base/Records/Shelf/_collection.md", SHELF_TEXT, why="declare", scaffold=False)
+        for number, guess in enumerate((PAGE, INNER)):
+            world.append_record(SHELF, item={"label": f"shelf {number}", "whole": guess, "files": [guess]},
+                                item_key=f"00000000-0000-4000-8000-0000000000e{number}", why="record")
+    for collection in (ledgers.LEDGER, SHELF):
+        ledgers._ready(world, collection)
     world.reconcile_views()
     _built(world.root).close()
     lexstore.ensure_fresh(world.root)
@@ -162,6 +197,8 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
 
     named = names()
     assert {*TEXTS, "label", egress.UNAVAILABLE_REFERENCE} <= set(named) and PAGE not in named
+    counted = _call(world, _external(), "record_memory", {"action": "inspect", "collection": SHELF})
+    assert egress.UNAVAILABLE_REFERENCE in json.dumps(counted.get("observed_values")) and "closed/" not in json.dumps(counted), counted
     answers()
     # The first round built the caches that a later answer reports on.
     absent = answers()

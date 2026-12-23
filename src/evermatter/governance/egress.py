@@ -7784,22 +7784,24 @@ def _gate_whole_answer(
     gate.read_parts((path, number) for name, number in _answer_parts(result)
                     for path in gate.named_paths((name,)))
     sent = _caller_supplied_references(command_name, request_kwargs)
+    echoes = frozenset((role.argument,) for role in reserved_paths.path_roles_for_command(command_name))
     if command_name == "transfer_artifact":  # Its download pages are no path role, so no other rule reads them.
         sent |= _reference_keys(frozenset(_strings((request_kwargs or {}).get("artifacts"))))
+        echoes |= {("artifacts", "page")}
 
     def gated_rows(rows: Any) -> Any:
-        # The text rules alone, and no page beside the rows: a row reads the same whatever else the answer holds. A path
-        # that the caller sent stays, as elsewhere in the answer.
+        # The text rules alone, and no page beside the rows: a row reads the same whatever else the answer holds, and
+        # whatever path the caller sent.
         pages, gate._pages = gate._pages, {}
         try:
             shown = gate_artifact_references(vault_root, rows, purpose=purpose, scan_all=True, gate=gate)
         finally:
             gate._pages = pages
-        return _with_own_paths(rows, shown, gate, sent)
+        return _with_own_paths(rows, shown, gate)
 
     result = _without_unanswered_entries(_with_rows_held(result, own_rows=command_name in _ROW_COMMANDS), gate)
     gated = gate_artifact_references(vault_root, result, purpose=purpose, scan_all=True, gate=gate)
-    gated = _with_own_paths(result, gated, gate, sent, frozenset(_strings(request_kwargs or {})))
+    gated = _with_own_paths(result, gated, gate, sent, frozenset(_strings(request_kwargs or {})), echoes)
     gated = _without_changed_raw(result, gated, lambda text: any(gate.unavailable_references(page_reference_text(text))))
     gated = _marked_fields(gated, gate)
     for names in _name_lists(gated):
@@ -7810,23 +7812,26 @@ def _gate_whole_answer(
     return _with_rows_shown(_without_unseen_edges(gated, gate), gated_rows)
 
 
-def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sent: frozenset[str],
-                    words: frozenset[str] | None = None) -> Any:
+def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sent: frozenset[str] = frozenset(),
+                    words: frozenset[str] | None = None, echoes: frozenset[tuple[str, ...]] = frozenset(),
+                    location: tuple[Any, ...] = ()) -> Any:
     """`gated` with each path that the operation itself made in place of its marker. None of them names a page.
 
-    They are a path that the caller sent, a listed folder, whose `name` stands beside it, the page that belongs to a
+    They are a path that the caller sent, in the answer's own field that repeats the argument (a place in `echoes`, its
+    names from the top) or names an item, a listed folder, whose `name` stands beside it, the page that belongs to a
     file the caller may see, and, in the answer's own fields, where a new page goes by the title in `words`.
     """
     if isinstance(original, Mapping) and isinstance(gated, dict):
         for key in gated.keys() & original.keys():
-            value = original[key]
+            value, here = original[key], (*location, key)
             if not isinstance(value, str):
-                gated[key] = _with_own_paths(value, gated[key], gate, sent)
+                gated[key] = _with_own_paths(value, gated[key], gate, sent, None, echoes, here)
             elif gated[key] == UNAVAILABLE_REFERENCE != value:
                 name = value.rsplit("/", 1)[-1]
                 named = _canonical_reference(value)
                 file = name.removesuffix(obsidian_links.MARKDOWN_SUFFIX)
                 if (named is not None and named[0] in sent
+                        and (_names_own_item(here) or tuple(name for name in here if isinstance(name, str)) in echoes)
                         or original.get("type") == "directory" and original.get("name") == name
                         or file != name and _has_file_suffix(file) and gate._visible_path(value.removesuffix(".md"))
                         or words is not None and (key == "destination" or key == "path" and file in words)):
@@ -7837,7 +7842,8 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
             line._pages = gate._pages
             gated["outcome"] = line.gate_payload(original["outcome"], scan_strings=True)
     elif isinstance(original, (list, tuple)) and isinstance(gated, list) and len(original) == len(gated):
-        return [_with_own_paths(before, after, gate, sent) for before, after in zip(original, gated, strict=True)]
+        return [_with_own_paths(before, after, gate, sent, None, echoes, (*location, index))
+                for index, (before, after) in enumerate(zip(original, gated, strict=True))]
     return gated
 
 
@@ -7867,7 +7873,7 @@ def _read_by_view(location: tuple[Any, ...], *, own_rows: bool) -> bool:
 
 
 def _with_unseen_paths_marked(
-    result: Any, gate: _ArtifactReferenceGate, *, sent: frozenset[str] = frozenset(), own_rows: bool = False,
+    result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False,
 ) -> Any:
     """A restricted caller's answer with the marker over each text and key that is nothing but the path of a page or an
     attachment outside the managed root, where no file that the caller may see answers it.
@@ -7875,25 +7881,29 @@ def _with_unseen_paths_marked(
     The cross-check after this refuses such a path only where a withheld file has it. An answer prints what a writer put
     into a page or a row in many places, so a writer that reads its own guess back would learn whether the file is there.
     This pass reads a withheld and an absent file alike, wherever the answer prints the path, and leaves the cross-check
-    nothing to refuse. A path that the caller `sent` stays, and so do the rows that their reader decided. So do `path`
-    and `paths`, in which an answer names its own items, such as the files of a skill by their place in its folder; a
-    key of that name that a writer chose is no such field. A producer that fills one of these from stored text reads that text by the caller's view first.
+    nothing to refuse. That includes a path that the caller sent: `_with_sent_echoed` puts it back in the field that
+    repeats the argument. The rows that their reader decided stay, and so do `path` and `paths`, in which an answer names
+    its own items, such as the files of a skill by their place in its folder; a key of that name that a writer chose is
+    no such field. A producer that fills one of these from stored text reads that text by the caller's view first.
+
+    The store proved the paths of a sealed answer that its evidence lists, and nothing else in it, so the rest is read
+    here as in any other answer.
     """
     from ..collection_store import governance as canonical_governance
 
-    if not isinstance(result, (Mapping, list, tuple)) or canonical_governance._metadata_evidence(result) is not None:
-        return result  # The store proved each path of a sealed answer for this caller.
-    if not gate.judges_view():
+    if not isinstance(result, (Mapping, list, tuple)) or not gate.judges_view():
         return result
 
     def hides(text: Any) -> bool:
         if not isinstance(text, str) or (path := _names_a_file(text)) is None or _kb_stripped(path) != path:
             return False
-        named = _canonical_reference(path)
-        return not (named is not None and named[0] in sent) and gate.hides_whole_path(text)
+        return gate.hides_whole_path(text)
 
-    def walked(value: Any, place: tuple[Any, ...]) -> Any:
+    def walked(value: Any, place: tuple[Any, ...], proven: frozenset[tuple[Any, ...]]) -> Any:
         request_budget.checkpoint()
+        # A path in a collection's history is the store's own too; the check of the seal decides an event it did not prove.
+        if place in proven or place[:2] == ("agent_history", "events") and place[-1] == "canonical_path":
+            return value
         if isinstance(value, str):
             return UNAVAILABLE_REFERENCE if hides(value) else value
         if isinstance(value, Mapping):
@@ -7903,18 +7913,35 @@ def _with_unseen_paths_marked(
                 if key == "frontmatter":  # Not every answer took it from the reader of the page.
                     item = gate.without_whole_paths(item)
                 elif not _holds_rows(here, own_rows=own_rows) and (not _names_own_item(here) or isinstance(item, Mapping)):
-                    item = walked(item, here)
+                    item = walked(item, here, proven)
                 shown[UNAVAILABLE_REFERENCE if hides(key) else key] = item
             same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
             return value if same else shown
         if isinstance(value, (list, tuple)):
-            shown_items = [walked(item, (*place, index)) for index, item in enumerate(value)]
+            shown_items = [walked(item, (*place, index), proven) for index, item in enumerate(value)]
             if all(new is old for new, old in zip(shown_items, value, strict=True)):
                 return value
             return shown_items if isinstance(value, list) else getattr(type(value), "_make", tuple)(shown_items)
         return value
 
-    return walked(result, ())
+    return canonical_governance.with_unproven_changed(result, lambda answer, proven: walked(answer, (), proven))
+
+
+def _with_sent_echoed(
+    answer: Any, checked: Any, command_name: str, request_kwargs: Mapping[str, Any] | None,
+) -> Any:
+    """`checked` with a path that the caller sent back in the answer's own field that repeats the argument.
+
+    The marker stood there while the cross-check ran, so the field reads the same whether a withheld file has the path or
+    none does. Anywhere else the path keeps its marker: there it is what a writer stored, and a caller that sends a guess
+    would learn which hidden path stands in that place.
+    """
+    if not isinstance(answer, Mapping) or type(checked) is not dict:
+        return checked
+    echoed = {role.argument: value for role in reserved_paths.path_roles_for_command(command_name)
+              if isinstance(value := (request_kwargs or {}).get(role.argument), str)
+              and answer.get(role.argument) == value and checked.get(role.argument) == UNAVAILABLE_REFERENCE}
+    return {**checked, **echoed} if echoed else checked
 
 
 class _HeldRows:
@@ -8580,10 +8607,11 @@ def _postfilter(
     mcp = surface is not None and surface.surface == "mcp"
     collection_command = command_name in {"record_memory", "plan_memory"}
     artifact_scan_demand = _ArtifactScanDemand()
+    answer = result
     if caller_restricted(vault_root, purpose=(request_kwargs or {}).get("purpose")):
         result = _with_unseen_paths_marked(
             result, _view_gate(vault_root, principal=None, purpose=(request_kwargs or {}).get("purpose")),
-            sent=_caller_supplied_references(command_name, request_kwargs), own_rows=command_name in _ROW_COMMANDS)
+            own_rows=command_name in _ROW_COMMANDS)
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
     with call_spans.span("egress.cross_check"):
@@ -8592,6 +8620,7 @@ def _postfilter(
             _artifact_scan_demand=artifact_scan_demand,
             _current_parent_binding=parent_binding, _item_receipt=mcp and collection_command,
         )
+    result = _with_sent_echoed(answer, result, command_name, request_kwargs)
     from ..collection_store import governance as canonical_governance
 
     metadata_evidence = canonical_governance._metadata_evidence(result)
@@ -13952,7 +13981,8 @@ def _in_writer_keyed(location: tuple[Any, ...]) -> bool:
 
 def _as_key(key: str) -> dict[str, str]:
     """A key of a mapping as an entry that the cross-check can decide. A writer can choose a key, such as the name of a
-    collection's field, so it is judged as a writer's text and never as an item of the answer."""
+    collection's field, so it is judged as a writer's text, except directly under `path` or `paths`, which hold no
+    mapping that a writer keys."""
     return {"key_path": key}
 
 
@@ -13977,7 +14007,7 @@ def _entry_candidate_paths(
 
     def _add(value: Any, own_text: bool = own_fields, place: tuple[Any, ...] = location) -> None:
         if own_text and _in_writer_keyed(place):
-            return  # Refusing it would leave out the mapping only for a withheld page. The gate marks it in both cases.
+            return  # Refusing it would leave out the mapping only for a withheld page. Later passes treat both cases alike.
         if isinstance(value, str):
             if reference_markup is not None:
                 found.extend(reference_markup(value, directory))
