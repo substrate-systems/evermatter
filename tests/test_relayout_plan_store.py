@@ -78,6 +78,7 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission, authority, capability, connection, edit_back, preview, replica
 from evermatter.collection_store.connection import store_path
 from evermatter.governance import receipts
+from evermatter.governance import store as governance_store
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.relayout import journal, plan, preflight, store_change, verify
 from evermatter.vault_store import (
@@ -1920,6 +1921,18 @@ class _Walk:
         _as_owner(self.root, work)
         return results[0]
 
+    def reads(self, path: str) -> dict[str, str]:
+        """The page that each caller gets for `path`, without the callers who are told that there is none."""
+        read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+        found = {}
+        for name, scope in (("owner", library_scope()), ("external", request_scope(EXTERNAL))):
+            with scope:
+                try:
+                    found[name] = writer_lease.invoke_command(read_memory, self.root, path=path)["path"]
+                except ValueError as refused:
+                    assert str(refused).startswith("NOT_FOUND"), refused
+        return found
+
 
 @pytest.fixture
 def walk(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
@@ -2065,18 +2078,8 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     root = walk.root
     restrict_external(root, f'paths: ["{KB}/Sources/Articles/**"]')
     _settle_in_store(root)
-    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     late, text = f"{KB}/Notes/Late.md", _page_text("Late", "Saved on a device that was offline.")
-
-    def reads(path: str) -> dict[str, str]:
-        found = {}
-        for name, scope in (("owner", library_scope()), ("external", request_scope(EXTERNAL))):
-            with scope:
-                try:
-                    found[name] = writer_lease.invoke_command(read_memory, root, path=path)["path"]
-                except ValueError as refused:
-                    assert str(refused).startswith("NOT_FOUND"), refused
-        return found
+    reads = walk.reads
 
     walk.run(walk.command("--apply"))
     walk.take_in({late: text})
@@ -2139,8 +2142,6 @@ def test_a_deleted_page_never_comes_back_with_a_move_and_never_closes_the_way(wa
     assert "move the file out of the vault" in error and "choice keep-mine, which removes the page" in error, error
     walk.move_out(copy)
     walk.run(walk.command("--apply"))
-    # The receipt history moved, and its head names the old place until this step of the runbook.
-    assert "locator" in [repair["kind"] for repair in walk.use(receipts.reconcile)["repairs"]]
 
     # Two pages are deleted at their new places. One comes back at its old place, the other under another name.
     draft = b"---\nexomem_id: 00000000-0000-4000-8000-000000000933\n" + _page_text("Draft")[4:]
@@ -2157,6 +2158,50 @@ def test_a_deleted_page_never_comes_back_with_a_move_and_never_closes_the_way(wa
     walk.move_out(*copies)
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
     assert not any((root / path).exists() for path in (renamed, withdrawn, f"{folder}/Draft.md", f"{folder}/Gone.md"))
+
+
+@pytest.mark.timeout(230)
+def test_restricted_reads_deletions_and_recoveries_work_directly_after_a_move(walk):
+    """A move takes the receipts along and leaves their head at the old place, as each earlier release did. Defect: the
+    product refused that head, so after a move it answered no restricted caller, deleted no restricted page and
+    recovered none until somebody ran a reconcile."""
+    root = walk.root
+    notes, moved = f"{KB}/Notes", "Notes/Harbour"  # a folder of no page type, so a recovery takes a plain note there
+    folder = f"{KB}/{moved}"
+    delete, recover = delete_file.delete_file, recover_from_trash.recover_from_trash
+    restrict_external(root, f'paths: ["{folder}/**"]')
+    _settle_in_store(root)
+    walk.take_in({f"{notes}/{name}.md": _page_text(name) for name in ("First", "Second")})
+    walk.take_in({f"{folder}/{name}.md": _page_text(name) for name in ("Third", "Fourth")})
+    # Everybody may read these two, so their copies in the trash stop no move.
+    first, second = [walk.use(delete, path=f"{notes}/{name}.md", confirm=True).trash_path for name in ("First", "Second")]
+    walk.use(recover, trash_path=walk.use(delete, path=f"{folder}/Third.md", confirm=True).trash_path)
+
+    def head() -> str:
+        with closing(governance_store.open_connection(root)) as sidecar:
+            [(path,)] = sidecar.execute("SELECT path FROM receipts_head").fetchall()
+        return path
+
+    def directly_after(action: str, page: str, tool, **arguments):
+        """Move the vault, then read `page` as each caller and use `tool`, which writes a new head."""
+        before = head()
+        assert (root / before).is_file()
+        walk.run(walk.command(action))
+        assert head() == before and not (root / before).exists()
+        assert walk.reads(page) == {"owner": page, "external": page}
+        assert head() == before
+        result = walk.use(tool, **arguments)
+        assert (root / head()).is_file()
+        return result
+
+    walk.move_out(directly_after("--apply", "Alpha.md", delete, path=f"{moved}/Third.md", confirm=True).trash_path)
+    directly_after("--revert", ALPHA, recover, trash_path=first, restore_path=f"{folder}/First.md")
+    second = second.removeprefix(f"{KB}/")
+    directly_after("--apply", "Alpha.md", recover, trash_path=second, restore_path=f"{moved}/Second.md")
+    directly_after("--revert", ALPHA, delete, path=f"{folder}/Fourth.md", confirm=True)
+    assert [(root / f"{folder}/{name}.md").is_file() for name in ("First", "Second", "Third", "Fourth")] == [
+        True, True, False, False,
+    ]
 
 
 @pytest.mark.timeout(230)

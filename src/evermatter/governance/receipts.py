@@ -34,6 +34,7 @@ from typing import Any
 from .. import (
     foreground_priority,
     held_fs,
+    kbdir,
     memory_refs,
     mutation_lock,
     request_budget,
@@ -54,7 +55,7 @@ from ..mutation_lock import (
 )
 from ..writer_lease import LeaseConfig
 from . import store
-from .policy import governance_root, is_conflict_copy
+from .policy import GOVERNANCE_DIRNAME, governance_root, is_conflict_copy
 
 log = logging.getLogger(__name__)
 
@@ -383,11 +384,20 @@ def _relative_locator(vault_root: Path, path: Path) -> str:
 
 
 def _resolve_locator(vault_root: Path, instance_id: str, locator: str) -> Path:
+    """The receipt file that ``locator`` names, in the folder that holds this instance now.
+
+    A relayout moves the receipt files and leaves the head alone, so the locator may still spell that
+    folder as the other layout does. The next durable append writes the current spelling.
+    """
     if not locator or Path(locator).is_absolute():
         raise ReceiptError("receipt locator must be vault-relative")
     root = Path(vault_root).resolve()
     instance_dir = _instance_dir(root, instance_id)
     target = root / locator
+    folder, _, name = locator.rpartition("/")
+    other = kbdir.Layout.NESTED if kbdir.bound().layout is kbdir.Layout.ROOT else kbdir.Layout.ROOT
+    if folder == kbdir.managed_join(f"{GOVERNANCE_DIRNAME}/events/{instance_id}", layout=other):
+        target = instance_dir / name
     if target.parent != instance_dir or not _valid_month_name(target.name):
         raise ReceiptError("receipt locator escaped its instance directory")
     return target
