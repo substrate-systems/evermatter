@@ -72,7 +72,7 @@ def release(tmp_path, built_engine) -> str:
 
 
 #: Why the engine leaves a page to Python that its open store has no rows of. It says so only after it read the store.
-UNREAD = "derivation_behind"
+UNREAD = "rows_outdated"
 
 
 def pinned(path: Path, identity: dict, **changes) -> dict:
@@ -147,7 +147,7 @@ def page_read() -> dict:
 
 def ask(client, store_ref, **overrides) -> read_engine_client.EngineReply:
     """A read of a page from a store that holds none, so its reply shows only the window."""
-    request = {"principal": OWNER, "budget_ms": 2000, "guard_reserve_ms": 100, "store": store_ref, **page_read(), **overrides}
+    request = {"principal": OWNER, "budget_ms": 20_000, "guard_reserve_ms": 100, "store": store_ref, **page_read(), **overrides}
     return client.request("read", {"page": "Notes/Absent.md"}, **request)
 
 

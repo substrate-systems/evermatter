@@ -280,6 +280,14 @@ def published(root: Path) -> None:
     raise AssertionError("the files of the collections were not written")
 
 
+#: What the next pass of a service ends: its passes over the store's rows, its index and its catalogue.
+FOLLOWED = frozenset({  # nosemgrep: ep-word-set -- the engine's closed set of reasons
+    "catalogue_behind", "collection_pending", "derivation_behind", "entries_behind", "entry_missing", "graph_behind",
+    "index_behind", "index_missing", "links_behind", "pending_writes", "registry_behind", "skills_behind",
+    "vectors_behind",
+})
+
+
 def indexed(root: Path) -> None:
     """Fold every page into the two sidecars that index what exists, with the stamp of the store's state."""
     stamp = working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
@@ -458,11 +466,8 @@ def same_parts(
 
     async def scenario() -> None:
         async with serving() as client:
-            reply = {}
             for tool, args in steps:
-                if args.get("operation") == "files.delete":  # this vault is nested and the scoreboard's is flat
-                    args = {**args, "arguments": {**args["arguments"], "path": reply["path"]}}
-                reply = await call(client, tool, args)
+                await call(client, tool, args)
             saved = await asyncio.to_thread(seed, vault_root, pages)
             await settled(vault_root, saved, files=files)
             if meaning:
@@ -494,7 +499,7 @@ def same_parts(
                         if served.reason != "warming":
                             break
                         await asyncio.sleep(0.1)
-                    if served.reason == "derivation_behind":
+                    if served.reason in FOLLOWED:
                         # A pass of the store that ended late leaves the two indexes behind, and only a service folds them
                         # again.
                         await asyncio.sleep(0.5)
@@ -568,6 +573,67 @@ def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_
     assert "Mooring log" in compact(served), served
 
 
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_an_index_behind_the_pages_is_left_to_python(vault_root, engine, tmp_path, monkeypatch):  # noqa: F811
+    """A fold can stamp the catalogue with the store's newest state over an index that an older state gave. A recall from
+    that index names pages as they were, and Python says so. And a release that changes a shipped rule moves no stamp,
+    while the rows keep the kind and the class that the rule of before gave."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    index_file = working_set_index.sidecar_path(vault_root)
+    catalogue_file = context_catalogue.sidecar_path(vault_root)
+    older = {
+        "a build of an earlier state": (index_file, "index_meta", "freshness_key", "earlier", "index_behind"),
+        "a build with an earlier project registry":
+            (index_file, "index_meta", "project_registry_hash", "earlier", "index_behind"),
+        "a build that could not read the store's collections": (index_file, "index_meta", "store_unread", "1", "index_behind"),
+        "a fold by earlier conventions":
+            (catalogue_file, "catalogue_meta", "conventions_hash", "earlier", "registry_behind"),
+        "a fold by the statuses of an earlier release":
+            (catalogue_file, "catalogue_meta", "status_dependency", '["public", "earlier"]', "registry_behind"),
+        "a fold by an earlier status registry of the vault":
+            (catalogue_file, "catalogue_meta", "status_dependency",
+             '["instances:v1", "[[\\"public\\",null,\\"earlier\\"]]"]', "registry_behind"),
+    }
+    # A status that only the vault's own registry knows, so that the fold records the state of that registry.
+    moored = {
+        "Knowledge Base/_Schema/statuses.yaml":
+            "schema_version: 1\nentries:\n  moored:\n    label: Moored\n    description: Held at the quay\n"
+            "    attributes: {class: live}\n",
+        f"{NOTES}/barge-lines.md":
+            "---\ntype: insight\nstatus: moored\nupdated: 2026-09-08\n---\n\n# Barge lines\n\n## Summary\n\nTwo lines hold it.\n",
+    }
+
+    async def told() -> tuple[str, str | None]:
+        for _ in range(300):
+            reply = await asyncio.to_thread(engine_recall, engine_client, vault_root, {"turn": "When is the harbor quiet?"})
+            if reply.reason != "warming":
+                break
+            await asyncio.sleep(0.1)
+        return reply.status, reply.reason
+
+    async def scenario() -> None:
+        async with serving():
+            saved = await asyncio.to_thread(seed, vault_root, LOOSE | moored)
+            await settled(vault_root, saved, files=False)
+            # The service would bring the index up again between two recalls.
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
+            for shape, (file, table, key, value, reason) in older.items():
+                await asyncio.to_thread(indexed, vault_root)
+                assert await told() == ("served", None), shape
+                with closing(sqlite3.connect(file)) as sidecar, sidecar:
+                    if key == "status_dependency":
+                        read = sidecar.execute("SELECT value FROM catalogue_meta WHERE key = ?", (key,)).fetchone()
+                        assert "instances:v1" in read[0], read
+                    sidecar.execute(f"INSERT OR REPLACE INTO {table} (key, value) VALUES (?, ?)", (key, value))
+                assert await told() == ("not_served", reason), shape
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        readiness.reset()
+
+
 #: A page whose name a longer word of its script may hold without a space around it.
 GAUGE = {
     "Knowledge Base/Entities/Organizations/Water office.md":
@@ -587,4 +653,4 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
     same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
-               steps=fixtures.FIXTURES["open"].steps)
+               steps=fixtures.steps("open", fixtures.NESTED))

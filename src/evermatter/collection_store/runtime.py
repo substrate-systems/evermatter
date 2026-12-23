@@ -27,9 +27,10 @@ from contextlib import (
     nullcontext,
     suppress,
 )
+from contextvars import ContextVar
 from functools import wraps
 from pathlib import Path
-from typing import NamedTuple
+from typing import Any, NamedTuple
 
 from .. import (
     call_spans,
@@ -1761,6 +1762,11 @@ def _pack_route(root):
     return Routed(server, proof)
 
 
+#: What decides an owned page in a process that serves no store: the read door's own reader of the store's last commit,
+#: with ``read_beside`` and ``missed_read`` of a ``StoreServer`` (``read_door_serve._owned_pages``).
+READER_BESIDE: ContextVar[Any] = ContextVar("reader_beside", default=None)
+
+
 def projection_route(vault_root, path):
     """Route only canonically owned paths; a view never substitutes for an unavailable store."""
     import os
@@ -1787,7 +1793,7 @@ def projection_route(vault_root, path):
     entry = ownership.owned(root, path)
     if entry is None:
         return None
-    server = _server(root)
+    server = _server(root) or READER_BESIDE.get()
     if server is None:
         raise OpError("COLLECTION_STORE_UNAVAILABLE", "canonical projections require the serving collection store")
     return server

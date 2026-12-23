@@ -28,8 +28,9 @@ PYTHON_CALL_SECONDS = 120.0
 # The engine's own answer when no store exists to pin: the window cannot open, so nothing is asked.
 NO_STORE = {"status": "fallback", "reason": "no_store", "reply": None, "records": [], "intents": [],
             "revision": None, "timings": {}}
-# What an engine leaves for the worker to record; the door itself adds the third kind that the worker knows (`call`).
-_RECORDED = ("query_log", "heat")
+# What a served read leaves for the worker to record. Two more kinds belong to the door's process alone: the row of the
+# call (`call`) and the count of a caller's recalls (`recalled`).
+_RECORDED = ("query_log", "heat", "served_context")
 
 
 def _carried_out(vault: Path, asked: list[Any], recorder: Any) -> dict[str, list[Any]]:
@@ -85,14 +86,16 @@ async def _serve_case(
         tool, arguments = case.tool, case.args
         row["translated"] = {"refused": {"code": refusal.code, "message": str(refusal)}}
     before = engine_module.revision(store)
-    # The engine goes first: it writes nothing, and Python's read moves heat that the next ask would see.
+    recorder.delta()
+    # The engine goes first: it writes nothing, and Python's read moves heat that the next ask would see. A recall's
+    # receipt is the door's own.
     if leaf is None or engine is None or not row["served"]:
         row["engine"] = None
     elif not store.exists():
         row["engine"] = NO_STORE
     else:
         row["engine"] = engine.ask(case.op, leaf).wire()
-    recorder.delta()
+    written = recorder.delta()
     started = time.perf_counter()
     try:
         outcome = await asyncio.wait_for(door.call(tool, arguments), PYTHON_CALL_SECONDS)
@@ -102,7 +105,8 @@ async def _serve_case(
     row["python"]["seconds"] = round(time.perf_counter() - started, 4)
     row["revision"] = {"before": before, "after": engine_module.revision(store)}
     if row["engine"] is not None:
-        row["engine"]["intents"] = _carried_out(vault, row["engine"]["intents"], recorder)
+        left = _carried_out(vault, row["engine"]["intents"], recorder)
+        row["engine"]["intents"] = {sink: [*written.get(sink, ()), *left.get(sink, ())] for sink in {**written, **left}}
         paths = list(dict.fromkeys(record["path"] for record in row["engine"]["records"]))
         row["engine"]["refs"] = engine_module.references(vault, paths, row["python"].get("reply")) if paths else {}
     return row
@@ -128,7 +132,8 @@ async def run(arguments: argparse.Namespace) -> int:
     runtime_state.join(runtime)
     os.environ[read_door.CONTROL_ENV] = str(runtime / "no-door.sock")
     async with AsyncExitStack() as stack:
-        if not arguments.vault and fixtures.FIXTURES[arguments.fixture].mode == fixtures.STORE:
+        generated_store = not arguments.vault and fixtures.FIXTURES[arguments.fixture].mode == fixtures.STORE
+        if generated_store:
             stack.enter_context(coordinator.store_mode(work))
         layout = None if arguments.vault else fixtures.FIXTURES[arguments.fixture].layout
         door = await stack.enter_async_context(serve.Door(vault, initialise=not arguments.vault, layout=layout))
@@ -143,6 +148,8 @@ async def run(arguments: argparse.Namespace) -> int:
         if not arguments.vault and not all(warm.values()):
             # Work that an earlier write left would look like something that a case wrote.
             raise SystemExit(f"the {arguments.fixture} vault did not come to rest: {warm}")
+        if generated_store and any(case.op == "recall" for case in cases):
+            await door.settle_recall()
         # Python shows a page's links as they are stored until a background pass has read the newest save.
         await asyncio.to_thread(find._get_query_resolver, vault)  # noqa: SLF001
         store = state_paths.vault_state_dir(vault) / "collections.sqlite"

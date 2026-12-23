@@ -117,9 +117,9 @@ impl<'a> Links<'a> {
         };
         let whole: bool = conn
             .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
-            .map_err(links.fail(Reason::DerivationBehind))?;
+            .map_err(links.fail(Reason::LinksBehind))?;
         if !whole {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::LinksBehind);
         }
         let waiting = {
             let mut rows = conn

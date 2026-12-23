@@ -316,12 +316,38 @@ def _slice() -> dict[str, Any]:
     }
 
 
-def _stamp(root: Path) -> dict[str, str]:
+@kept
+def _projects(root: Path) -> str:
+    """The hash of the project registry, which the activation index is built from and records."""
+    from . import project_keys
+
+    return project_keys.load_project_registry(root).content_hash
+
+
+@kept
+def _rules(root: Path) -> dict[str, Any]:
+    """What a whole fold of the catalogue records of the rules that it read each page by (``context_catalogue._Fold``)."""
+    from . import activation_conventions, lifecycle_statuses
+
+    read = lifecycle_statuses.Basis(root)
+    # No registry holds this label, and only the vault's own registry can say so.
+    read.classify("\ufffd")
+    form, of = read.dependency
+    [vault] = json.loads(of) if form == "instances:v1" else [None]
+    return {
+        "conventions": activation_conventions.load_conventions(root).conventions_hash,
+        "statuses": lifecycle_statuses.Basis(None).dependency[1],
+        "vault_statuses": vault,
+    }
+
+
+def _stamp(root: Path) -> dict[str, Any]:
     """What names the state of the recall corpus besides the store's own rows (``freshness.FreshnessSnapshot``)."""
     from . import recall_policy, semantic_index
 
     policy, access = recall_policy.recall_policy_identity(root)
-    return {"parser": str(semantic_index.PARSER_VERSION), "policy": policy, "access": access}
+    return {"parser": str(semantic_index.PARSER_VERSION), "policy": policy, "access": access, "projects": _projects(root),
+            "rules": _rules(root)}
 
 
 def _conversation(args: Mapping[str, Any]) -> dict[str, Any]:

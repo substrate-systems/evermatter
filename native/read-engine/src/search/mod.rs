@@ -322,8 +322,6 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
                 Some("compact") => {}
                 _ => return Err(Reason::ArgsUnported),
             },
-            // Python says beside the hits how many matches belong to no project (`_unfiled_matches_notice`): not ported.
-            "projects" if value.as_array().is_none_or(|names| !names.is_empty()) => return Err(Reason::ArgsUnported),
             "types" | "projects" | "tags" | "file_types" => asked.filters.set(key, value)?,
             "filters" if value.as_object().is_some_and(|filters| filters.is_empty()) => {}
             "options" => {
@@ -456,9 +454,9 @@ pub fn serve(
     };
     // Every lane is read deep enough for all the pages that pass the filters.
     let depth = search.ranking.depth(query.pool).max(eligible.as_ref().map_or(0, Eligible::len));
-    let (meaning, lane) = match &search.vectors {
+    let meaning = match &search.vectors {
         None if cold => return Err(Reason::Warming),
-        None => (None, Lane::default()),
+        None => None,
         Some(vectors) => {
             let name = Path::new(&vectors.sidecar.file);
             let sidecar = window.opened(name)?;
@@ -468,19 +466,15 @@ pub fn serve(
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
             let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
-            let (near, most) = matrix::decisive(near, most);
-            let rows = matrix::exact(sidecar, vector, near, &control)?;
             // Python reports a lane without rows as partial when some of them wait for their page.
-            if rows.is_empty() {
+            if near.is_empty() {
                 for path in &withheld {
                     if held(path)? {
-                        return Err(Reason::DerivationBehind);
+                        return Err(Reason::VectorsBehind);
                     }
                 }
             }
-            let copies = matrix::copies(sidecar, &rows, &control)?;
-            let lane = Lane::new(&rows, |at| copies.contains(&at), most, depth);
-            (Some(Meaning { sidecar, matrix, query: vector, withheld }), lane)
+            Some((Meaning { sidecar, matrix, query: vector, withheld }, matrix::decisive(near, most)))
         }
     };
     let index = if kept { Some(window.opened(values)?) } else { None };
@@ -503,14 +497,9 @@ pub fn serve(
     };
     // The indexes count and rank the replaced Sources, which give their places away here.
     let silence = pages.silence()?;
-    let mut parents = Parents::new(&reader, &pages, &search.parts);
-    // Python joins the lanes in this order, and the first page of a Source is the one that its hit names.
-    let (lane, clip) = (lane.collapse(&mut parents)?, clip.collapse(&mut parents)?);
     let bm25 = silence.refill(depth, |rows| lexical::bm25(&reader, query, rows, eligible.as_ref()))?;
-    let bm25 = parents.collapse(&bm25)?;
     let keyword = silence
         .refill(depth * lexical::ROWS_PER_PAGE, |rows| lexical::keyword(&reader, query, rows, eligible.as_ref()))?;
-    let keyword = parents.collapse(&keyword)?;
     let run = Run {
         reader: &reader,
         search,
@@ -520,23 +509,41 @@ pub fn serve(
         eligible: eligible.as_ref(),
         only_visual,
         depth,
-        meaning: meaning.as_ref(),
+        meaning: meaning.as_ref().map(|(meaning, _)| meaning),
         pictures: pictures.as_deref(),
         found: &found,
     };
-    let field = run.field(lane, clip, bm25, keyword, parents.joined)?;
-    let mut served: Option<Reply> = None;
-    for expansion in field.expansions(&search.graph, eligible.as_ref())? {
-        let (selected, ranks) = run.select(&field, expansion)?;
-        control.stop_reason().map_or(Ok(()), Err)?;
-        let reply = run.render(request, selected, &ranks, revision)?;
-        // Which order of its seeds Python holds is not known here, so all of them must say the same.
-        if served.as_ref().is_some_and(|first| first.reply != reply.reply) {
-            return Err(Reason::VectorLane);
+    let answer = |lane: Lane| -> Result<Reply, Reason> {
+        let mut parents = Parents::new(&reader, &pages, &search.parts);
+        // Python joins the lanes in this order, and the first page of a Source is the one that its hit names.
+        let (lane, clip) = (lane.collapse(&mut parents)?, clip.collapse(&mut parents)?);
+        let (bm25, keyword) = (parents.collapse(&bm25)?, parents.collapse(&keyword)?);
+        let field = run.field(lane, clip, bm25, keyword, parents.joined)?;
+        let mut served: Option<Reply> = None;
+        for expansion in field.expansions(&search.graph, eligible.as_ref())? {
+            let (selected, ranks) = run.select(&field, expansion)?;
+            control.stop_reason().map_or(Ok(()), Err)?;
+            let reply = run.render(request, selected, &ranks, revision)?;
+            // Which order of its seeds Python holds is not known here, so all of them must say the same.
+            if served.as_ref().is_some_and(|first| first.reply != reply.reply) {
+                return Err(Reason::VectorLane);
+            }
+            served.get_or_insert(reply);
         }
-        served.get_or_insert(reply);
+        served.ok_or(Reason::VectorLane)
+    };
+    let (Some((meaning, (near, most))), Some(vectors)) = (&meaning, &search.vectors) else {
+        return answer(Lane::default());
+    };
+    // A filter that most pages pass leaves more rows to read than any other step of a search, and a hit is seldom far
+    // down among them. So the first rows are read alone, and all of them only when the reply depends on the others.
+    if eligible.is_some() && near.len().min(*most) > vectors.first_rows {
+        match answer(meaning.lane(near, *most, vectors.first_rows, depth, &control)?) {
+            Err(Reason::VectorLane) => {}
+            settled => return settled,
+        }
     }
-    served.ok_or(Reason::VectorLane)
+    answer(meaning.lane(near, *most, near.len(), depth, &control)?)
 }
 
 /// The pictures that the worker ranks by what they show, or none when it holds none (`_prepare_clip_query`).
@@ -580,8 +587,7 @@ pub fn current(reader: &Reader, search: &State) -> Result<(), Reason> {
         Some(value) => value.parse::<i64>().ok(),
     };
     let reflected = number(&derived.registry_revision_key)?;
-    let settled = matches!((reflected, changed), (Some(reflected), Some(changed)) if reflected >= changed)
-        && number(&derived.owner_schema_key)?.is_some_and(|owner| owner >= derived.owner_schema)
+    let ours = number(&derived.owner_schema_key)?.is_some_and(|owner| owner >= derived.owner_schema)
         && number(&derived.admission_key)? == Some(derived.admission);
     let (waiting, schema): (bool, Option<String>) = reader
         .conn
@@ -592,7 +598,13 @@ pub fn current(reader: &Reader, search: &State) -> Result<(), Reason> {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(reader.fail(Reason::DerivationBehind))?;
-    if !settled || waiting || schema.as_deref() != Some(&derived.catalogue_schema) {
+    if !ours || schema.as_deref() != Some(&derived.catalogue_schema) {
+        return Err(Reason::RowsOutdated);
+    }
+    if !matches!((reflected, changed), (Some(reflected), Some(changed)) if reflected >= changed) {
+        return Err(Reason::RegistryBehind);
+    }
+    if waiting {
         return Err(Reason::DerivationBehind);
     }
     for overlay in &search.overlays {
@@ -717,7 +729,7 @@ impl Run<'_> {
             let ranked = lane.best.contains_key(path);
             // Python has such a page in the lane or not, and then only its words make it a seed.
             if (!ranked || lane.unsure(path)) && !self.holds_words(path)? {
-                if ranked {
+                if lane.unsure(path) {
                     return Err(Reason::VectorLane);
                 }
                 continue;
@@ -734,7 +746,7 @@ impl Run<'_> {
         let today = calendar_day(&search.today).ok_or(Reason::BadFrame)?;
         let reach = graph::Reach::read(reader, &search.graph, &search.units, today, seeds, |path| pages.recalled(path))?;
         // The graph brings in only what the text lanes lack, so whether they hold the page must be known.
-        if lane.edge().any(|path| !bm25.contains(path) && reach.reaches(path)) {
+        if lane.edge().any(|path| reach.reaches(path) && !bm25.contains(path)) {
             return Err(Reason::VectorLane);
         }
         let recent = if search.policy.temporal(&query.text)? {
@@ -1045,6 +1057,9 @@ impl Run<'_> {
         bare: bool,
     ) -> Result<Selected, Reason> {
         let Run { reader, search, query, pages, meaning, pictures, .. } = *self;
+        if field.lane.guesses(path) {
+            return Err(Reason::VectorLane);
+        }
         let page = pages.page(path)?;
         let stored = pages.stored(path, &page)?;
         let lent = match field.joined.get(path) {
@@ -1672,8 +1687,6 @@ mod tests {
             json!({"query": "tide", "projects": ["alpha"]}),
             json!({"query": "tide", "filters": {"page.type": "alpha"}}),
             json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
-            // Python says beside these hits how many matches belong to no project.
-            json!({"query": "tide", "projects": ["alpha"]}),
             json!({"query": "tide", "detail": "whole"}),
             json!({"query": "tide", "limit": 0}),
             json!({"query": "tide", "limit": true}),

@@ -495,7 +495,7 @@ impl Task {
     ) -> Result<Option<Named>, Reason> {
         let Recall { pages, world, .. } = recall;
         let Rules { advice, skills, .. } = &self.rules;
-        let carrier = world.carriers.get(path).ok_or(Reason::DerivationBehind)?;
+        let carrier = world.carriers.get(path).ok_or(Reason::EntryMissing)?;
         let skill = Some(&carrier.skill).filter(|name| !name.is_empty());
         if skill.is_some() && !skills.modes.offers(&carrier.skill_mode, carrier.class.as_ref()) {
             return Ok(None);
@@ -617,7 +617,7 @@ impl Task {
         if whole == Some(true) && same {
             Ok(())
         } else {
-            Err(Reason::DerivationBehind)
+            Err(Reason::UnitsBehind)
         }
     }
 }

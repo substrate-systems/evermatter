@@ -29,7 +29,8 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
     from . import read_door_state
     from .read_door_process import DOOR
 
-    if any(arguments.get(name) for name in _WHOLE):
+    # An empty anchor is one that Python reads too.
+    if any(arguments.get(name) not in (None, False) for name in _WHOLE):
         return "args_unported"
     if not str(arguments.get("turn") or "").strip() and (
             arguments.get("conversation") or arguments.get("trigger") == "task_refresh"):
@@ -67,11 +68,11 @@ def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], pac
     """Count this recall here, and leave the worker what it counts and logs of one of its own."""
     from . import query_log, read_door_state, working_set_conversation
 
-    copy = read_door_state.COPY
-    if attempt.shadow or copy is None:
+    if attempt.shadow:
         return
-    turn, client, session = str(arguments.get("turn") or ""), arguments.get("client"), arguments.get("session")
-    attempt.leave(**copy.recalled(root, turn, session))
+    client, session = arguments.get("client"), arguments.get("session")
+    if (copy := read_door_state.COPY) is not None:
+        attempt.leave(**copy.recalled(root, str(arguments.get("turn") or ""), session))
     took = round(attempt.elapsed_ms(), 3)
     attempt.leave(
         "query_log", tool=COMMAND,

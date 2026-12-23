@@ -919,7 +919,7 @@ impl Reader<'_> {
             .optional()
             .map_err(self.fail(Reason::StoreError))?;
         if stored != Some(self.state.store.parser_version.to_string()) {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::RowsOutdated);
         }
         Ok(())
     }
@@ -1056,9 +1056,9 @@ impl Reader<'_> {
         let whole: bool = self
             .conn
             .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
-            .map_err(self.fail(Reason::DerivationBehind))?;
+            .map_err(self.fail(Reason::LinksBehind))?;
         if !whole {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::LinksBehind);
         }
         let waiting = listed("SELECT path FROM store_derivation_queue WHERE operation = ?", "derive")?;
         let mut titled = listed("SELECT path FROM wikilink_keys WHERE title_key = ?", &wanted.title)?;
@@ -1227,13 +1227,13 @@ fn custody_known(window: &mut Window, state: &State, control: &Control) -> Resul
                 |row| row.get(0),
             )
             .optional()
-            .map_err(|_| control.stop_reason().unwrap_or(Reason::DerivationBehind))?,
+            .map_err(|_| control.stop_reason().unwrap_or(Reason::CustodyUnknown))?,
     };
     match generation.and_then(|value| value.parse::<i64>().ok()) {
         Some(1..) => Ok(()),
         // The mark is read now, inside the window, so a custody the worker sees later is not missed.
         Some(0) if !custody_observed(window, state)? => Ok(()),
-        _ => Err(Reason::DerivationBehind),
+        _ => Err(Reason::CustodyUnknown),
     }
 }
 
@@ -1241,14 +1241,14 @@ fn custody_known(window: &mut Window, state: &State, control: &Control) -> Resul
 pub(crate) fn recall_settled(window: &mut Window, state: &State, control: &Control) -> Result<(), Reason> {
     let name = Path::new(&state.store.deferred_index);
     if !window.granted(name) {
-        return Err(Reason::DerivationBehind);
+        return Err(Reason::PendingWrites);
     }
     custody_known(window, state, control)?;
     let waiting: i64 = window
         .read(name)?
         .query_row("SELECT count(*) FROM pending_recall_rows WHERE state != 'retired'", [], |row| row.get(0))
-        .map_err(|_| control.stop_reason().unwrap_or(Reason::DerivationBehind))?;
-    if waiting == 0 { Ok(()) } else { Err(Reason::DerivationBehind) }
+        .map_err(|_| control.stop_reason().unwrap_or(Reason::PendingWrites))?;
+    if waiting == 0 { Ok(()) } else { Err(Reason::PendingWrites) }
 }
 
 /// Whether the worker has seen pending custody for this vault. Without a shared mark the engine cannot

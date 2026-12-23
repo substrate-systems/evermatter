@@ -54,7 +54,7 @@ impl Sidecar {
             value::<i64>(sidecar, &self.seen.1)?,
             value::<i64>(sidecar, &self.terms.0)?,
         ) else {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::VectorsBehind);
         };
         let (last, restarted): (i64, bool) = store
             .prepare_cached(
@@ -64,7 +64,7 @@ impl Sidecar {
             .and_then(|mut statement| statement.query_row([seen], |row| Ok((row.get(0)?, row.get(1)?))))
             .map_err(fail)?;
         if terms != self.terms.1 || seen > last || restarted {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::VectorsBehind);
         }
         let changed = strings(
             store,
@@ -73,7 +73,7 @@ impl Sidecar {
         )
         .map_err(fail)?;
         if changed.len() > FOLLOWED {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::VectorsBehind);
         }
         let mut withheld: HashSet<String> =
             strings(sidecar, "SELECT file_path FROM store_page_vectors WHERE owed = 1", []).map_err(fail)?.into_iter().collect();
@@ -173,7 +173,7 @@ mod tests {
         assert!(!named().withheld(&store, &sidecar, &control).unwrap().contains("photo.md"));
         // A migration leaves a row without a path: the trail no longer names what changed.
         store.execute("INSERT INTO store_audit VALUES (6, NULL)", []).unwrap();
-        assert_eq!(named().withheld(&store, &sidecar, &control), Err(Reason::DerivationBehind));
+        assert_eq!(named().withheld(&store, &sidecar, &control), Err(Reason::VectorsBehind));
     }
 
     /// Vectors of two encoders have the same width and compare without an error, but mean nothing together.

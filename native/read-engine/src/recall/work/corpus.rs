@@ -120,7 +120,7 @@ impl Load {
         let read = match &mut self.read {
             Some(read) => read,
             none => none.insert(Corpora {
-                at: Position::read(conn).map_err(fail)?.ok_or(Reason::DerivationBehind)?,
+                at: Position::read(conn).map_err(fail)?.ok_or(Reason::RowsOutdated)?,
                 world: self.world.clone(),
                 rules: self.rules.clone(),
                 pages: Corpus::default(),

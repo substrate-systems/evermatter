@@ -2,7 +2,9 @@
 
 The engine reads the collection store through a window that the worker grants. The read door's own function asks it
 (`read_door_serve._ask`), one case at a time, so the frame here is the frame of a served read. This module reports the
-engine's reply as the door would send it on, with its revision.
+engine's reply as the door would send it on, with its revision. A recall runs the whole served flow
+(`read_door_serve._serve`), because the door adds more to the engine's packet than it does to any other reply: a
+receipt, the served context, a log row, and the short form that the caller asked for.
 """
 
 from __future__ import annotations
@@ -13,8 +15,9 @@ import subprocess
 import tempfile
 import threading
 import time
-from contextlib import closing
-from dataclasses import dataclass
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -30,13 +33,16 @@ from evermatter import (
     read_door_serve,
     read_engine_client,
     read_gate,
+    recall_summary,
     reply_judge,
     reporting_detail,
     runtime_state,
+    structured_collections,
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection, schema
 from evermatter.governance import principal
+from evermatter.read_door_process import DOOR
 
 # The surface that serves the public tools: which spelling a reply uses for its links depends on it.
 _PUBLIC = capabilities.ActiveSurfaceDescriptor(
@@ -68,16 +74,18 @@ def revision(store: Path) -> int | None:
 def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]]:
     """The values by which Python's ``reply`` can name each page when it leaves the path out.
 
-    That is the index's reference, a collection's identity in the store, as a reference or by itself, and each text of
-    the reply with a link that Python resolves to the page.
+    That is the index's reference, a collection's identity in the store, as a reference or by itself, the reference of a
+    row of the collection, and each text of the reply with a link that Python resolves to the page.
     """
     names = {path: [ref] if ref else [] for path, ref in memory_refs.ReferenceIndex(vault).refs_for_paths(paths).items()}
     with closing(sqlite3.connect(f"file:{connection.store_path(vault)}?mode=ro", uri=True, timeout=5)) as link:
-        for path, identity in link.execute("SELECT manifest_path, collection_id FROM collections"):
-            if path in paths:
-                names[path] = [memory_refs.memory_ref(identity), identity]
+        collections = {identity: path for path, identity in link.execute("SELECT manifest_path, collection_id FROM collections")
+                       if path in paths}
+    names |= {path: [memory_refs.memory_ref(identity), identity] for identity, path in collections.items()}
     resolver = find._get_query_resolver(vault)  # noqa: SLF001
     for text in dict.fromkeys(reply_judge._strings(reply)):  # noqa: SLF001
+        if (row := structured_collections.parse_row_ref(text)) is not None and row[1] in collections:
+            names[collections[row[1]]].append(text)
         for target in find_results.wikilink_targets(text):
             page, unresolved = vault_module.normalize_wikilink(target, vault, resolver=resolver)
             path = f"{page.partition('#')[0]}.md"
@@ -86,8 +94,9 @@ def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]
     return names
 
 
-def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
-    """What the door gets from the engine for a call whose leaf arguments are ``leaf``, or the door's own ``Pass``.
+@contextmanager
+def _opened(vault: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
+    """The window and the lease that a door reads under, or its ``Pass``.
 
     The process must have joined a runtime directory (`runtime_state.join`), where its worker keeps the read gate.
     """
@@ -95,16 +104,47 @@ def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.Eng
     state = read_gate.read_state(runtime_state.vault_file(runtime_state.GATE_FILE, vault, runtime))
     if state is None:
         raise read_door_serve.Pass("gate_closed")
-    attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS)
     lease = read_gate.Lease(1, time.monotonic() + 2 * SPARE_SECONDS, state.fencing_token)
     with read_gate.window(vault, runtime, lease) as window:
         if window is None:
             raise read_door_serve.Pass("gate_closed")
+        yield window, lease
+
+
+def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
+    """What the door gets from the engine for a call whose leaf arguments are ``leaf``, or the door's own ``Pass``."""
+    attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS)
+    with _opened(vault) as (window, lease):
         held = read_door_serve._Held(  # noqa: SLF001
             window, lease, read_engine_client.boundary_digest(vault),
             read_engine_client.governance_digest(vault) if op == "records" else None)
         return read_door_serve._ask(  # noqa: SLF001
             attempt, held, _COMMANDS[op], vault, leaf, time.monotonic())
+
+
+def _recalled(vault: Path, _op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
+    """A recall as it leaves the door, with what the door leaves its worker to record, or the door's own ``Pass``."""
+    ask, answers = read_door_serve._ask, []  # noqa: SLF001
+
+    def kept(*given: Any) -> read_engine_client.EngineReply:
+        answers.append(ask(*given))
+        return answers[-1]
+
+    attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS, command=read_door.RECALL)
+    token = read_door.ATTEMPT.set(attempt)
+    try:
+        with (_opened(vault) as (window, lease), principal.invocation_scope(),
+              mock.patch.object(DOOR, "link", SimpleNamespace(lease=lease)),
+              mock.patch.object(read_door_serve, "RECEIPT_SECONDS", SPARE_SECONDS),
+              mock.patch.object(read_door_serve, "_ask", kept)):
+            reply = read_door_serve._serve(  # noqa: SLF001
+                attempt, window, lease, _COMMANDS["recall"], vault, leaf)
+    finally:
+        read_door.ATTEMPT.reset(token)
+        # What this reply told its caller once, Python's own reply to the same case tells again.
+        attempt.take_back()
+    reply = recall_summary.project(reply, str(leaf.get("response_detail") or "compact"))
+    return replace(answers[0], reply=reply, intents=attempt.intents)
 
 
 def sent_on(vault: Path, reply: Any) -> Any:
@@ -172,7 +212,7 @@ class Engine:
               command_surface.rendering_scope(read_door_serve._tool(_COMMANDS[op].name)),  # noqa: SLF001
               mock.patch.object(read_engine_client, "client", client)):
             try:
-                answer = _asked(self._vault, op, leaf)
+                answer = (_recalled if op == "recall" else _asked)(self._vault, op, leaf)
             except read_door_serve.Pass as passed:
                 return Answer("fallback", passed.reason, None, [], [], None, {})
             return Answer(answer.status, answer.reason, sent_on(self._vault, answer.reply), answer.records,

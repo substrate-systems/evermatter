@@ -286,7 +286,10 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
         with closing(sqlite3.connect(f"file:{service.state() / dreamer_store.SIDECAR_NAME}?mode=ro", uri=True)) as sidecar:
             return sidecar.execute("SELECT count(*) FROM deliveries").fetchone()[0] > 0
 
-    service.until(recorded, 120)
+    try:
+        service.until(recorded, 120)
+    except AssertionError as error:
+        raise AssertionError(f"no upkeep item was recorded as told: {told}") from error
     worker = service.pid("worker")
     os.kill(worker, signal.SIGKILL)
     service.until(lambda: service.pid("worker") not in (None, worker)

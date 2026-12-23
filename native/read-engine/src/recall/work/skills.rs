@@ -71,7 +71,7 @@ struct Item<'a> {
 pub fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
     let rules: Rules = parts::rules(sent)?;
     if rules.behind {
-        return Err(Reason::DerivationBehind);
+        return Err(Reason::SkillsBehind);
     }
     let native = match asked.given("native_skills") {
         None => HashSet::new(),

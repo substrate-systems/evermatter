@@ -138,6 +138,10 @@ struct Stamp {
     parser: String,
     policy: String,
     access: String,
+    /// The hash of the project registry, which the index records beside its stamp.
+    projects: String,
+    /// The rules of the catalogue's rows, which it records beside its stamp.
+    rules: catalogue::Rules,
 }
 
 impl Stamp {
@@ -153,7 +157,7 @@ impl Stamp {
             )
             .map_err(reader.fail(Reason::StoreError))?;
         let rows = rows.as_deref().unwrap_or("None");
-        let Stamp { parser, policy, access } = self;
+        let Stamp { parser, policy, access, .. } = self;
         Ok(format!("({pages}, {revision}, 'store:{revision}:{rows}:parser:{parser}'):{policy}:{access}"))
     }
 }
@@ -314,7 +318,7 @@ pub fn serve(
     // The snapshots of the sidecars come before the store's, so their stamps show a page that changed after them.
     for name in sidecars.into_iter().chain(vectors.map(|(_, name)| name)) {
         if !window.granted(name) {
-            return Err(Reason::DerivationBehind);
+            return Err(if sidecars.contains(&name) { Reason::IndexMissing } else { Reason::VectorsBehind });
         }
         window.read(name)?;
     }
@@ -349,7 +353,7 @@ pub fn serve(
     };
     let anchors = anchors::anchors(activation, &frame.anchors)?;
     if anchors.rows.is_empty() {
-        return Err(Reason::DerivationBehind);
+        return Err(Reason::IndexMissing);
     }
     // The revision that Python's snapshot has: a page's commit moves it, unlike the `commit_seq` of the collections.
     let revision: i64 = reader
@@ -357,10 +361,15 @@ pub fn serve(
         .query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))
         .map_err(reader.fail(Reason::StoreError))?;
     let stamp = frame.stamp.written(&reader, revision)?;
-    let current = catalogue::Current { freshness_key: &stamp, activation_token: &anchors.written_token() };
+    let current = catalogue::Current {
+        freshness_key: &stamp,
+        activation_token: &anchors.written_token(),
+        projects: &frame.stamp.projects,
+        rules: &frame.stamp.rules,
+    };
     // Python serves a lagging catalogue from the map it held before, and says so. Nothing here does that yet.
-    if catalogue::lag(catalogue, &frame.placement, &current)?.any() {
-        return Err(Reason::DerivationBehind);
+    if let Some(reason) = catalogue::lag(catalogue, activation, &frame.placement, &current)?.reason() {
+        return Err(reason);
     }
     let world = catalogue::world(catalogue, &frame.placement, pages.silence()?)?;
     let recall = Recall {

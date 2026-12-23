@@ -327,7 +327,7 @@ def test_a_records_reply_that_names_no_record_is_an_answer_while_the_governance_
 
 def test_a_cut_page_that_the_scrub_changed_is_cut_by_the_worker(ask):
     """Catches a continuation that was counted from text which the caller never got."""
-    rows = {"collection_id": CID, "rows": [{"note": TEXT}]}
+    rows = {"collection_id": CID, "rows": [{"berth": TEXT}]}
     way, served, _ = ask("record_memory", QUERY, {**rows, "truncated": False})
     assert way == "served" and "abcdef0123456789" not in str(served)
     assert ask("record_memory", QUERY, {**rows, "truncated": True, "continuation": "next"}, shadow=True)[0] == "scrubbed"

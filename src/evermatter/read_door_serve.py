@@ -21,8 +21,8 @@ import logging
 import threading
 import time
 import urllib.error
-from collections.abc import Iterator
-from contextlib import ExitStack, contextmanager, nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import AbstractContextManager, ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -188,7 +188,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         shown = read_door_search.hits(answer) if search else paths
         with (
             egress.disclosure_boundary(root, command.name) as collector, published_admission.deciding(),
-            companions.request_byte_proofs(), _store_view(root) if records and paths else nullcontext(),
+            companions.request_byte_proofs(),
+            _store_view(root) if records and paths else _owned_pages(root) if asks is not None else nullcontext(),
         ):
             with published_admission.deciding(own=True), nullcontext() if records else _page_view(root):
                 withheld = (_withheld(root, paths, whole=records) if asks is None
@@ -448,7 +449,14 @@ def _store_view(root: Path) -> Iterator[None]:
     """Bind the store's last commit for this process's own reads, as the worker binds it beside its store thread.
 
     Python reads the store for a list of collections (which files the store owns, and which notes wait for a row), and
-    to decide the release of a collection that the store owns. The door has no writer to share anything with, so
+    to decide the release of a collection that the store owns."""
+    with _store_reader(root) as bound, bound():
+        yield
+
+
+@contextmanager
+def _store_reader(root: Path) -> Iterator[Callable[[], AbstractContextManager[Any]]]:
+    """One opened reader of the store, and what binds its last commit. The door has no writer to share anything with, so
     nothing of one is shown."""
     from .collection_store import connection, governance, preview
 
@@ -461,9 +469,40 @@ def _store_view(root: Path) -> Iterator[None]:
         alone = SimpleNamespace(
             kept_projections=governance.KeptProjections(path), _inspection_identity=object(),
             import_proofs={}, import_blocked={}, import_telemetry={}, row_heads={})
-        snapshot = connection.SnapshotHandle(path, reader, alone, derived=False, own_reader=True)
-        with preview.preview_store(root, snapshot, production=True):
+        yield lambda: preview.preview_store(
+            root, connection.SnapshotHandle(path, reader, alone, derived=False, own_reader=True), production=True)
+
+
+class _Beside:
+    """Decides a page that the collection store owns where the worker asks its store server: in a read of its own, over
+    the store's last commit. The rest of the reply is decided with no store bound, as the worker does."""
+
+    def __init__(self, root: Path, held: ExitStack) -> None:
+        self._root, self._held, self._bound = root, held, None
+
+    def read_beside(self, work: Callable[[], Any], **_how: Any) -> Any:
+        if self._bound is None:
+            self._bound = self._held.enter_context(_store_reader(self._root))
+        with self._bound():
+            return work()
+
+    def missed_read(self) -> BaseException:
+        # The worker withholds what it had no time to decide. The door gives no such reply.
+        raise Pass("budget")
+
+
+@contextmanager
+def _owned_pages(root: Path) -> Iterator[None]:
+    """Decide the collections that a search or a recall names. No store server runs in this process, and without one
+    each page that the store owns counts as withheld."""
+    from .collection_store import runtime
+
+    with ExitStack() as held:
+        token = runtime.READER_BESIDE.set(_Beside(root, held))
+        try:
             yield
+        finally:
+            runtime.READER_BESIDE.reset(token)
 
 
 @contextmanager

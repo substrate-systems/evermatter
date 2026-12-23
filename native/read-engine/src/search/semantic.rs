@@ -14,6 +14,7 @@ use crate::read::Reader;
 use crate::recall::band::Chance;
 use crate::resident::matrix::{self, Matrix, Row, ROUNDING};
 use crate::resident::proof::Sidecar;
+use crate::store::Control;
 
 use super::excerpt;
 use super::filters::Eligible;
@@ -36,6 +37,8 @@ pub struct Vectors {
     pub sidecar: Sidecar,
     /// Nothing says yet that the sidecar covers the vault (`recall_migration.coverage_unchecked`).
     pub unchecked: bool,
+    /// How many rows a filtered search reads before it reads the rest.
+    pub first_rows: usize,
 }
 
 /// Pages whose recording Python scores again when a hit lists one (`find.py`, `prefer_source_passages`).
@@ -84,6 +87,19 @@ pub struct Pick {
 }
 
 impl Meaning<'_> {
+    /// The lane over `near`, the rows that can be among the best `most`, of which the best `read` give their stored
+    /// scores.
+    pub fn lane(&self, near: &[Row], most: usize, read: usize, depth: usize, control: &Control) -> Result<Lane, Reason> {
+        let (front, back) = near.split_at(read);
+        let front = matrix::exact(self.sidecar, self.query, front.to_vec(), control)?;
+        let copies = matrix::copies(self.sidecar, &front, control)?;
+        let copied = |at| copies.contains(&at);
+        Ok(match back {
+            [] => Lane::new(&front, copied, most, depth),
+            _ => Lane::rough(&front, back, copied, most),
+        })
+    }
+
     /// For each of `notes` that lists a page in `shown`, its recording nearest to the query, when that is nearer than
     /// chance brings the best row of all the note's recordings (`chance_band.best_above_chance`). Best first.
     pub fn picks(

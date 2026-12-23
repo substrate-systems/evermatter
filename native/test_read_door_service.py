@@ -145,8 +145,9 @@ def answered(call) -> tuple[int, list[str], str]:
     return response.status_code, sorted(response.headers), CLOCK.sub("", response.text)
 
 
-def same_from_both(service: Service, calls: dict, on: dict = ON) -> dict:
-    """The replies to ``calls``, once each went the way it names and the worker alone gave the same reply."""
+def same_from_both(service: Service, calls: dict, on: dict = ON, *, ready=lambda: True) -> dict:
+    """The replies to ``calls``, once each went the way it names and the worker alone gave the same reply. ``ready``
+    says when the worker, which has just started then, has read what the replies need."""
     def replies():
         return {name: answered(call) for name, (_, call) in calls.items()}
 
@@ -156,6 +157,7 @@ def same_from_both(service: Service, calls: dict, on: dict = ON) -> dict:
     through_the_door = replies()
     service.running()
     assert service.door() == {"state": "off", "reason": "switch", "summary": service.door()["summary"]}
+    service.until(ready, 120)
     for name, reply in replies().items():
         for by_the_worker, before in zip(reply, through_the_door[name], strict=True):
             if by_the_worker != before:
