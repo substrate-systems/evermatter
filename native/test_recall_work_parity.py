@@ -209,7 +209,7 @@ def test_a_turn_leads_to_the_collection_whose_claims_it_covers(
     """A collection that is not named keeps its rows from the agent, and one that is named wrongly sends it to other rows."""
     register(f"{LEDGER}/_collection.md", ledger(
         "Beacon ledger", "claims:\n  terms: [beacon fuel, night watch]\n  tags: [lighthouse]\n", "a1",
-        description="Each night with its keeper and the fuel that the beacon burned.",
+        description="Each night with its keeper and the fuel that the beacon burned.", aliases="[Night rota]",
     ))
     register(f"{LEDGER} spare/_collection.md", ledger(
         "Spare ledger", "claims:\n  terms: [spare wicks]\n  tags: [night watch]\n", "a2",
@@ -220,6 +220,9 @@ def test_a_turn_leads_to_the_collection_whose_claims_it_covers(
         "Which spare wicks went to the night watch?",
         "What did the watch say?",
         "Beacon ledger",
+        # A property of someone names a collection by its other name alone.
+        "is Marit's night rota late",
+        "does Marit's beacon ledger night close",
         # A focus claims a collection as the turn does, and an earlier message claims none.
         {"turn": "What did it burn?", "conversation": {"focus": "beacon fuel of the night watch"}},
         {"turn": "What did it burn?", "conversation": {"recent": [
@@ -242,11 +245,11 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
             description=long.format(f"part {at}"), **({"topics": "[ops]"} if at % 7 == 0 else {}),
             **({"when_to_use": "Before the \u00e4lvsborg lamp is lit"} if at % 5 == 0 else {}),
         )
-        for at in range(24)
+        for at in range(48)
     }
     register(f"{LEDGER}/_collection.md", ledger("Beacon ledger", "", "a1", description="Each night. With its keeper."))
     served = same_parts(vault_root, engine, tmp_path, packets, LAMP | many, (
-        "How is part 21 of the lamp cleaned?",
+        "How is part 45 of the lamp cleaned?",
         "What are the Cargo Sled constraints?",
         {"turn": "Is there a spare lantern?", "native_skills": ["lantern-care", " lamp-part-03 ", ""]},
     ))

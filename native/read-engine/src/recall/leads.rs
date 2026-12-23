@@ -20,10 +20,10 @@ use crate::store::Control;
 use super::anchors::Anchors;
 use super::band::{self, Scores};
 use super::conversation::{self, Conversation, Heard, Origins, TURN};
-use super::reach::{self, Hits, Reach};
+use super::reach::{self, Contacts, Hits, Reach};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
-use super::tokens::tokens_of;
+use super::tokens::{name, tokens, tokens_of};
 use super::turn::{Language, Turn};
 use super::work::{ClaimWords, Claims};
 
@@ -170,7 +170,8 @@ impl Basis<'_> {
         }
         let (near, semantic) = self.near()?;
         let subject = self.language.subject(written);
-        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject);
+        let owners = scopes(turn, self.language);
+        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners);
         let paths: BTreeSet<String> =
             self.anchors.rows.iter().map(|row| row.path.clone()).filter(|path| !path.is_empty()).collect();
         let found: HashSet<String> = reach.anchors(&paths)?.into_iter().collect();
@@ -200,7 +201,8 @@ impl Basis<'_> {
             return Err(Reason::NotPorted);
         }
         let subject = self.language.subject(&self.conversation.focus);
-        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject);
+        let owners = scopes(focus, self.language);
+        let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
         self.reached(focus, &reach, heard, &BTreeMap::new(), semantic, leads)
     }
@@ -226,17 +228,20 @@ impl Basis<'_> {
         let mut carried_nothing = false;
         // The pages that the words which name no anchor name beside those that the turn reached.
         let mut beside = Vec::new();
+        let mut contacts = Contacts::new();
         if resolution.status == "resolved" {
             // Where the vector alone drew the pages in, one other page that the words name may take their place. It does
             // when the turn finds a unit on it, and which units those are is not ported.
             if resolution.yields() {
-                let (_, named) = reach.domains(&reach.groups("")?, &HashSet::new());
+                let (_, named) = reach.domains(&reach.groups("", &mut Contacts::new())?, &HashSet::new());
                 let drawn = |path: &str| resolution.anchors.iter().any(|item| item.status == Status::Resolved && item.row.path == path);
-                if matches!(&named[..], [(path, _)] if !drawn(path)) {
-                    return Err(Reason::NotPorted);
+                if let [(path, _)] = &named[..] {
+                    if !drawn(path) && self.may_lead(turn, reach, path, None)? {
+                        return Err(Reason::NotPorted);
+                    }
                 }
             }
-            beside = self.beside(&resolution, reach)?;
+            beside = self.beside(&resolution, reach, &mut contacts)?;
         } else if resolution.status == "unresolved" {
             // What the turn points back at comes before the pages that its words find.
             let silent = !resolution.anchors.iter().any(|anchor| anchor.evidence.has(Evidence::WORDED));
@@ -251,11 +256,15 @@ impl Basis<'_> {
                     return Ok(leads);
                 }
             }
-            let groups = reach.groups("")?;
+            let groups = reach.groups("", &mut contacts)?;
             let (domains, named) = reach.domains(&groups, &HashSet::new());
             if !domains.is_empty() {
-                self.carried(turn, reach, halves, domains, &origins, &mut leads)?;
+                self.carried(turn, reach, halves, domains, &contacts, &origins, &mut leads)?;
                 self.none_named_in(&leads)?;
+                // Where none of the pages may lead, the anchors stand as candidates, and no other page is listed.
+                if leads.leads.is_empty() {
+                    list(&resolution, &HashSet::new(), &origins, &mut leads);
+                }
                 return Ok(leads);
             }
             if !named.is_empty() {
@@ -269,23 +278,8 @@ impl Basis<'_> {
             }
             carried_nothing = groups.is_empty();
         }
-        // `_listed_anchors`: a page that only a ranking reached is no lead.
-        let listed: Vec<_> = resolution
-            .anchors
-            .iter()
-            .filter(|anchor| anchor.status == Status::Resolved || anchor.evidence.has(Evidence::LISTED))
-            .collect();
-        for anchor in &listed {
-            let matched = match anchor.status {
-                _ if senses.contains(anchor.reference()) => Match::Ambiguous,
-                Status::Resolved => Match::Resolved,
-                Status::Partial => Match::Partial,
-            };
-            let origin = origins.of(anchor.reference(), &anchor.row.path);
-            leads.add(anchor.reference(), matched, anchor.evidence, origin);
-        }
+        let listed = list(&resolution, &senses, &origins, &mut leads);
         if resolution.status != "resolved" && carried_nothing {
-            let listed: HashSet<&str> = listed.iter().map(|anchor| anchor.row.path.as_str()).collect();
             let titled = reach.listing()?;
             let named: Vec<&String> = titled
                 .named
@@ -306,7 +300,7 @@ impl Basis<'_> {
             }
             return Ok(leads);
         }
-        self.carried(turn, reach, halves, beside, &origins, &mut leads)?;
+        self.carried(turn, reach, halves, beside, &contacts, &origins, &mut leads)?;
         senses_of(&resolution, &origins, &mut leads);
         Ok(leads)
     }
@@ -319,13 +313,10 @@ impl Basis<'_> {
         reach: &Reach,
         halves: &Halves,
         mut pages: Hits,
+        contacts: &Contacts,
         origins: &Origins,
         leads: &mut Leads,
     ) -> Result<(), Reason> {
-        // After a possessive, a page leads only with a unit that holds the owner and the property together.
-        if !pages.is_empty() && !scopes(turn, self.language).is_empty() {
-            return Err(Reason::NotPorted);
-        }
         for (words, owners) in halves {
             // A page that is an anchor too, and that the turn names in part, must be found without that part of its name.
             let affected: BTreeSet<String> =
@@ -336,6 +327,9 @@ impl Basis<'_> {
             }
         }
         for (path, _) in pages {
+            if !self.may_lead(turn, reach, &path, contacts.get(&path))? {
+                continue;
+            }
             let mut indexed = self.anchors.rows.iter().rev().filter(|row| row.path == path && row.kind != PLAN);
             let title = match indexed.next().map(|row| &row.title).filter(|title| !title.is_empty()) {
                 Some(title) => title.clone(),
@@ -349,6 +343,32 @@ impl Basis<'_> {
             leads.add(&path, matched, evidence, origins.of(&path, ""));
         }
         Ok(())
+    }
+
+    /// `_carry_admission`: a page that only the words of an owner's clause found leads with a unit that holds the owner
+    /// and the property together, and with nothing else.
+    fn may_lead(&self, turn: &Turn, reach: &Reach, path: &str, found: Option<&BTreeSet<(usize, usize)>>) -> Result<bool, Reason> {
+        if reach.scopes.is_empty() {
+            return Ok(true);
+        }
+        let whole = |(start, end): (usize, usize)| turn.clauses.range(start + 1..end).next().is_none();
+        let mut names = vec![self.pages.page(path)?.title.clone()];
+        names.extend(self.pages.aliases(path)?);
+        if names.iter().any(|written| places(&turn.tokens, &tokens(&name(written))).into_iter().any(whole)) {
+            return Ok(true);
+        }
+        let Some(found) = found.filter(|found| !found.is_empty()) else { return Ok(false) };
+        if !found.iter().all(|at| reach.scopes.iter().any(|scope| scope.holds(*at))) {
+            return Ok(true);
+        }
+        // Whose unit it is follows from the unit's relations and categories, which are not ported.
+        let units: bool = self
+            .reader
+            .conn
+            .prepare_cached("SELECT EXISTS (SELECT 1 FROM semantic_units WHERE parent_path = ? AND form = 'rich')")
+            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
+            .map_err(self.reader.fail(Reason::StoreError))?;
+        if units { Err(Reason::NotPorted) } else { Ok(false) }
     }
 
     /// `_carried_links`: an anchor that a carried page links and that one of its served units names is listed too. Which
@@ -404,7 +424,7 @@ impl Basis<'_> {
     }
 
     /// `_named_beside`: the pages that the words which name no resolved anchor name.
-    fn beside(&self, resolution: &resolve::Resolution, reach: &Reach) -> Result<Hits, Reason> {
+    fn beside(&self, resolution: &resolve::Resolution, reach: &Reach, contacts: &mut Contacts) -> Result<Hits, Reason> {
         let mut consumed: BTreeSet<&str> = BTreeSet::new();
         let mut exclude: HashSet<&str> = HashSet::new();
         for anchor in resolution.anchors.iter().filter(|anchor| anchor.status == Status::Resolved) {
@@ -413,7 +433,7 @@ impl Basis<'_> {
             exclude.insert(&anchor.row.path);
         }
         let consumed: Vec<&str> = consumed.into_iter().collect();
-        let groups = reach.groups(&consumed.join(" "))?;
+        let groups = reach.groups(&consumed.join(" "), contacts)?;
         Ok(reach.domains(&groups, &exclude).0)
     }
 
@@ -504,6 +524,27 @@ impl Basis<'_> {
         listed.truncate(reach.most_pages());
         Ok(listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect())
     }
+}
+
+/// `_listed_anchors`: a page that only a ranking reached is no lead. Returns the paths of the anchors that are.
+fn list<'r>(
+    resolution: &'r resolve::Resolution,
+    senses: &HashSet<&str>,
+    origins: &Origins,
+    leads: &mut Leads,
+) -> HashSet<&'r str> {
+    let mut listed = HashSet::new();
+    for anchor in &resolution.anchors {
+        let matched = match anchor.status {
+            Status::Partial if !anchor.evidence.has(Evidence::LISTED) => continue,
+            _ if senses.contains(anchor.reference()) => Match::Ambiguous,
+            Status::Resolved => Match::Resolved,
+            Status::Partial => Match::Partial,
+        };
+        leads.add(anchor.reference(), matched, anchor.evidence, origins.of(anchor.reference(), &anchor.row.path));
+        listed.insert(anchor.row.path.as_str());
+    }
+    listed
 }
 
 /// Each thing that a word of the turn may mean leads as a question.

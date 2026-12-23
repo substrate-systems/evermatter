@@ -89,7 +89,7 @@ pub fn portable(text: &str) -> bool {
 }
 
 /// The raw-text table: symbols and enclosing marks separate, variation selectors go.
-fn separated(stretch: &str) -> String {
+pub fn separated(stretch: &str) -> String {
     use unicode_properties::GeneralCategory::EnclosingMark;
     stretch
         .chars()

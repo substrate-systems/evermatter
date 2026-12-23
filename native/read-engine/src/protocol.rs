@@ -80,6 +80,10 @@ pub enum Reason {
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
     ProjectedLinks,
+    /// The worker's upkeep pass has findings to deliver, which Python serves and records.
+    UpkeepDue,
+    /// The saved due state covers an older commit than the last one that touched a page.
+    DueStateBehind,
 }
 
 impl Serialize for Reason {
@@ -126,6 +130,8 @@ impl Reason {
             Reason::Citations => "citations",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
+            Reason::UpkeepDue => "upkeep_due",
+            Reason::DueStateBehind => "due_state_behind",
         }
     }
 

@@ -13,10 +13,13 @@ use serde::Deserialize;
 
 use crate::protocol::Reason;
 use crate::read::Reader;
+use crate::records::header_value;
 use crate::search::pages::Pages;
 use crate::search::rank::registry_token;
 use crate::search::words::{self, Unit};
+use crate::yaml::Y;
 
+use super::resolve::Scope;
 use super::tokens::{normalize, tokens};
 use super::turn::{letter, Language};
 
@@ -85,12 +88,15 @@ pub struct Budget {
 
 type Pair = (String, String);
 pub type Hits = Vec<(String, f64)>;
-/// The words of one sentence: the token each comes from, and its stems (none for a word that cannot be said beside
-/// another).
+/// The words of one sentence: the token of the text that each comes from, and its stems (none for a word that cannot be
+/// said beside another).
 type Sentence = Vec<(usize, Unit)>;
 
 /// Two rare words said together: the sentence, the places of both words in it, and their stems in order.
 type Occurrence = (usize, usize, usize, Pair);
+
+/// Where in the turn stand the two words that found a page, for each page.
+pub type Contacts = HashMap<String, BTreeSet<(usize, usize)>>;
 
 /// What a row must hold, besides one of the stems asked for.
 enum Test {
@@ -260,6 +266,8 @@ pub struct Reach<'a> {
     pub rules: &'a Rules,
     /// The turn without the paths it cites.
     pub turn: &'a str,
+    /// The clauses of the turn in which one owner stands.
+    pub scopes: &'a [Scope],
     corpus: OnceCell<i64>,
 }
 
@@ -270,8 +278,15 @@ pub struct Titled {
 }
 
 impl<'a> Reach<'a> {
-    pub fn new(reader: &'a Reader<'a>, pages: &'a Pages<'a>, language: &'a Language, rules: &'a Rules, turn: &'a str) -> Reach<'a> {
-        Reach { reader, pages, language, rules, turn, corpus: OnceCell::new() }
+    pub fn new(
+        reader: &'a Reader<'a>,
+        pages: &'a Pages<'a>,
+        language: &'a Language,
+        rules: &'a Rules,
+        turn: &'a str,
+        scopes: &'a [Scope],
+    ) -> Reach<'a> {
+        Reach { reader, pages, language, rules, turn, scopes, corpus: OnceCell::new() }
     }
 
     /// `domain_profile_selection._lexical_scores`: those of `paths` that hold a word of the turn, best first.
@@ -503,8 +518,16 @@ impl<'a> Reach<'a> {
         if !path.ends_with(".md") {
             return Ok(String::new());
         }
-        let title = self.pages.written_title(path)?.filter(|title| !title.is_empty());
-        let title = match title {
+        let title = match self.pages.in_layer(path) {
+            // The manifest of a collection has no row among the stored pages.
+            true => match header_value(&self.pages.manifest_text(path)?, "title").ok_or(Reason::PageUnported)? {
+                Some(Y::Str(title)) => Some(title),
+                None | Some(Y::Null) => None,
+                Some(_) => return Err(Reason::PageUnported),
+            },
+            false => self.pages.written_title(path)?,
+        };
+        let title = match title.filter(|title| !title.is_empty()) {
             Some(title) => title,
             None => self.pages.page(path)?.title.clone(),
         };
@@ -512,8 +535,8 @@ impl<'a> Reach<'a> {
     }
 
     /// `carry_named_groups`: the pages that hold two rare words which the turn says together, by phrase. A word of
-    /// `skipped` counts for none.
-    pub fn groups(&self, skipped: &str) -> Result<Vec<Hits>, Reason> {
+    /// `skipped` counts for none. `contacts` gets what found each page, for a turn with an owner's clause.
+    pub fn groups(&self, skipped: &str, contacts: &mut Contacts) -> Result<Vec<Hits>, Reason> {
         let mut stems = self.pairable(self.turn)?;
         if !skipped.is_empty() {
             let skipped = self.pairable(skipped)?;
@@ -529,11 +552,9 @@ impl<'a> Reach<'a> {
         let sentences = placed(self.turn)?;
         let telling: BTreeSet<&str> = rare.iter().map(|(stem, _)| stem.as_str()).collect();
         let together = occurrences(&sentences, &telling, &telling, self.rules.window);
-        let pairs: BTreeSet<Pair> = match telling.len() >= self.rules.least_rare {
-            true => together.iter().map(|(.., pair)| pair.clone()).collect(),
-            false => BTreeSet::new(),
-        };
-        let mut phrases = components(&pairs);
+        let paired = if telling.len() >= self.rules.least_rare { together.as_slice() } else { &[] };
+        let pairs: BTreeSet<Pair> = paired.iter().map(|(.., pair)| pair.clone()).collect();
+        let mut phrases = self.phrases(&sentences, paired);
         if phrases.len() > self.rules.most_phrases {
             phrases = vec![pairs.iter().cloned().collect()];
         }
@@ -548,7 +569,7 @@ impl<'a> Reach<'a> {
             let (lettered, numeric): (Vec<&Pair>, Vec<&Pair>) = phrase.iter().partition(|(one, other)| {
                 one.chars().chain(other.chars()).any(letter)
             });
-            if numeric.is_empty() {
+            if numeric.is_empty() && self.scopes.is_empty() {
                 if !hits.is_empty() {
                     groups.push(hits);
                 }
@@ -562,27 +583,49 @@ impl<'a> Reach<'a> {
                     .into_iter()
                     .flat_map(|unit| unit.stems)
                     .collect();
-                if lettered.iter().any(|(one, other)| stems.contains(one) && stems.contains(other)) {
+                let told: Vec<&&Pair> =
+                    lettered.iter().filter(|(one, other)| stems.contains(one) && stems.contains(other)).collect();
+                if numeric.is_empty() || !told.is_empty() {
                     supported.push((path.clone(), *score));
+                    self.touch(contacts, path, &sentences, together.iter().filter(|(.., pair)| told.contains(&&pair)));
                 }
             }
             if !supported.is_empty() {
                 groups.push(supported);
             }
-            if !full {
+            if !numeric.is_empty() && !full {
                 let numbers: Vec<Occurrence> =
                     together.iter().filter(|(.., pair)| numeric.contains(&pair)).cloned().collect();
                 let mut titles = Vec::new();
                 for (path, score) in &hits {
                     titles.push((path.clone(), *score, self.pages.page(path)?.title.clone()));
                 }
-                groups.extend(self.titled(&sentences, &stems, titles, &numbers, false)?);
+                groups.extend(self.titled(&sentences, &stems, titles, &numbers, false, contacts)?);
             }
         }
         if groups.is_empty() {
-            groups = self.loose(&sentences, &stems, &rare, &pairs)?;
+            groups = self.loose(&sentences, &stems, &rare, &pairs, contacts)?;
         }
         Ok(groups)
+    }
+
+    /// `_carry_components`: the phrases of the words said together. Words in an owner's clause and words outside it are
+    /// never one phrase.
+    fn phrases(&self, sentences: &[Sentence], together: &[Occurrence]) -> Vec<Vec<Pair>> {
+        let mut clauses: BTreeMap<Option<usize>, BTreeSet<Pair>> = BTreeMap::new();
+        for one in together {
+            let place = place(sentences, one);
+            let clause = self.scopes.iter().position(|scope| scope.holds(place));
+            clauses.entry(clause).or_default().insert(one.3.clone());
+        }
+        clauses.values().flat_map(components).collect()
+    }
+
+    /// Note where the words stand that found a page.
+    fn touch<'o>(&self, contacts: &mut Contacts, path: &str, sentences: &[Sentence], by: impl Iterator<Item = &'o Occurrence>) {
+        if !self.scopes.is_empty() {
+            contacts.entry(path.to_owned()).or_default().extend(by.map(|one| place(sentences, one)));
+        }
     }
 
     /// The text without its stopwords, for a page: `content_words`.
@@ -605,7 +648,14 @@ impl<'a> Reach<'a> {
     }
 
     /// `_carry_title_groups`: a rare word said beside a common one names a page by its title alone.
-    fn loose(&self, sentences: &[Sentence], stems: &[String], rare: &[(String, bool)], strict: &BTreeSet<Pair>) -> Result<Vec<Hits>, Reason> {
+    fn loose(
+        &self,
+        sentences: &[Sentence],
+        stems: &[String],
+        rare: &[(String, bool)],
+        strict: &BTreeSet<Pair>,
+        contacts: &mut Contacts,
+    ) -> Result<Vec<Hits>, Reason> {
         let telling: BTreeSet<&str> = rare.iter().map(|(stem, _)| stem.as_str()).collect();
         let every: BTreeSet<&str> = stems.iter().map(String::as_str).chain(telling.iter().copied()).collect();
         let mut together = occurrences(sentences, &telling, &every, self.rules.window);
@@ -629,19 +679,26 @@ impl<'a> Reach<'a> {
                 titles.push((path.clone(), *score, title));
             }
         }
-        let groups = self.titled(sentences, stems, titles, &together, true)?;
+        let groups = self.titled(sentences, stems, titles, &together, true, contacts)?;
         let lettered = |stem: &&String| stem.chars().any(letter);
         let lone: Vec<&String> = rare.iter().filter(|(_, held)| *held).map(|(stem, _)| stem).filter(lettered).collect();
         let unseen = rare.iter().filter(|(_, held)| !*held).map(|(stem, _)| stem).filter(lettered).count();
         let words = stems.iter().filter(lettered).count();
         if groups.is_empty() && lone.len() == 1 && 2 * unseen <= words {
-            return self.beside(lone[0], &current, &together);
+            return self.beside(sentences, lone[0], &current, &together, contacts);
         }
         Ok(groups)
     }
 
     /// `_loose_body_group`: the pages whose text says the one rare word in a sentence with a word said beside it.
-    fn beside(&self, lone: &str, current: &Hits, together: &[Occurrence]) -> Result<Vec<Hits>, Reason> {
+    fn beside(
+        &self,
+        sentences: &[Sentence],
+        lone: &str,
+        current: &Hits,
+        together: &[Occurrence],
+        contacts: &mut Contacts,
+    ) -> Result<Vec<Hits>, Reason> {
         let wanted: BTreeSet<&Pair> = together
             .iter()
             .map(|(.., pair)| pair)
@@ -656,7 +713,8 @@ impl<'a> Reach<'a> {
             }
             let page = self.pages.page(path)?;
             let text = placed_on(&format!("{}\n{}", page.title_norm, page.body_norm))?;
-            let told = text.iter().any(|sentence| {
+            let mut told: BTreeSet<&Pair> = BTreeSet::new();
+            for sentence in &text {
                 let mut lone_at: Vec<usize> = Vec::new();
                 let mut partner_at: Vec<(usize, &str)> = Vec::new();
                 for (place, (_, unit)) in sentence.iter().enumerate().filter(|(_, (_, unit))| !unit.run) {
@@ -668,12 +726,15 @@ impl<'a> Reach<'a> {
                         }
                     }
                 }
-                lone_at.iter().any(|at| {
-                    partner_at.iter().any(|(place, partner)| place != at && wanted.contains(&pair(lone, partner)))
-                })
-            });
-            if told {
+                for (place, partner) in partner_at {
+                    if lone_at.iter().any(|at| *at != place) {
+                        told.extend(wanted.get(&pair(lone, partner)).copied());
+                    }
+                }
+            }
+            if !told.is_empty() {
                 kept.push((path.clone(), *score));
+                self.touch(contacts, path, sentences, together.iter().filter(|(.., pair)| told.contains(pair)));
             }
         }
         Ok(if kept.is_empty() { Vec::new() } else { vec![kept] })
@@ -688,6 +749,7 @@ impl<'a> Reach<'a> {
         titles: Vec<(String, f64, String)>,
         together: &[Occurrence],
         partial: bool,
+        contacts: &mut Contacts,
     ) -> Result<Vec<Hits>, Reason> {
         struct Title {
             path: String,
@@ -754,23 +816,31 @@ impl<'a> Reach<'a> {
             .iter()
             .map(|(_, paths)| (0..candidates.len()).filter(|at| paths.contains(at)).map(|at| hit(&candidates[at])).collect())
             .collect();
-        if partial {
-            let elsewhere = |(sentence, left, right, (one, other)): &&Occurrence| {
-                one.chars().chain(other.chars()).any(letter)
-                    && !matches.iter().any(|(id, start, end)| {
-                        id == sentence && ((start <= left && left < end) || (start <= right && right < end))
-                    })
-            };
-            let remaining: BTreeSet<Pair> = together.iter().filter(elsewhere).map(|(.., pair)| pair.clone()).collect();
-            for phrase in components(&remaining) {
-                let named = |title: &&Title| {
-                    phrase.iter().any(|(one, other)| title.stems.contains(one) && title.stems.contains(other))
-                };
-                let group: Hits = candidates.iter().filter(named).map(hit).collect();
-                if !group.is_empty() {
-                    groups.push(group);
-                }
+        let elsewhere = |(sentence, left, right, (one, other)): &&Occurrence| {
+            partial
+                && one.chars().chain(other.chars()).any(letter)
+                && !matches.iter().any(|(id, start, end)| {
+                    id == sentence && ((start <= left && left < end) || (start <= right && right < end))
+                })
+        };
+        let holds = |title: &Title, (one, other): &Pair| title.stems.contains(one) && title.stems.contains(other);
+        let remaining: Vec<Occurrence> = together.iter().filter(elsewhere).cloned().collect();
+        for phrase in self.phrases(sentences, &remaining) {
+            let group: Hits =
+                candidates.iter().filter(|title| phrase.iter().any(|pair| holds(title, pair))).map(hit).collect();
+            if !group.is_empty() {
+                groups.push(group);
             }
+        }
+        for (at, title) in candidates.iter().enumerate() {
+            let within = |(sentence, left, right, _): &Occurrence| {
+                qualified.iter().any(|(spans, paths)| {
+                    paths.contains(&at)
+                        && spans.iter().any(|(id, start, end)| id == sentence && start <= left && left < right && right < end)
+                })
+            };
+            let by = together.iter().filter(|one| holds(title, &one.3) && (elsewhere(one) || within(one)));
+            self.touch(contacts, &title.path, sentences, by);
         }
         // A group of a matched title is never empty: the title itself is in it.
         Ok(groups)
@@ -912,16 +982,24 @@ fn sentences(
         start = end;
     }
     parts.push(&text[start..]);
+    let mut before = 0;
     for part in parts {
         let mut words = Vec::new();
-        for (index, token) in tokens(&normal(part)?).iter().enumerate() {
+        let written = tokens(&normal(part)?);
+        for (index, token) in (before..).zip(&written) {
             for part in token.split(['\'', '-']).filter(|part| !part.is_empty()) {
                 words.extend(units(part)?.into_iter().map(|unit| (index, unit)));
             }
         }
+        before += written.len();
         sentences.push(words);
     }
     Ok(sentences)
+}
+
+/// Where in the turn stand two words said together (`_carry_occurrence_positions`).
+fn place(sentences: &[Sentence], (sentence, left, right, _): &Occurrence) -> (usize, usize) {
+    (sentences[*sentence][*left].0, sentences[*sentence][*right].0)
 }
 
 /// `_pair_occurrences`: each two different words said near each other, of which one is telling.

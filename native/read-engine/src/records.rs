@@ -360,7 +360,7 @@ const RECORD_ID: &str = "record_id";
 const INFERRED: &str = "inferred";
 const AMBIGUOUS: &str = "ambiguous";
 const ITEM_VERSION: &str = "item_version";
-const SYSTEM: [&str; 8] = [
+pub(crate) const SYSTEM: [&str; 8] = [
     COLLECTION_ID, RECORD_ID, INFERRED, AMBIGUOUS, ITEM_VERSION, "parent_record_id", "child_field", "child_index",
 ];
 
@@ -487,7 +487,7 @@ fn log(manifest: &str, declared: impl Fn(&str) -> bool) -> Option<Kept> {
 
 /// The declared fields of a manifest in their written order, read from the lines of its header. The stored schema
 /// holds the types, with its keys sorted. None for a header that this reading cannot be sure of.
-fn field_order(manifest: &str) -> Option<Vec<String>> {
+pub(crate) fn field_order(manifest: &str) -> Option<Vec<String>> {
     let (header, _) = read::split_frontmatter(manifest)?;
     if header.contains('\t') {
         return None;

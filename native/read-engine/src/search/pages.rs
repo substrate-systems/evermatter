@@ -12,10 +12,13 @@ use std::rc::Rc;
 
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
+use serde_json::Value;
 
 use crate::protocol::Reason;
 use crate::read::{self, Reader};
+use crate::records::header_value;
 use crate::sha256;
+use crate::yaml::Y;
 
 use super::excerpt::Text;
 use super::passage::{timed_lines, Passages};
@@ -435,6 +438,27 @@ impl<'a> Pages<'a> {
                 Err(Reason::PageUnported)
             }
             title => Ok(title),
+        }
+    }
+
+    /// The other names in the page's front matter.
+    pub fn aliases(&self, path: &str) -> Result<Vec<String>, Reason> {
+        // The manifest of a collection has no row among the stored pages.
+        if self.in_layer(path) {
+            let text = |name| if let Y::Str(name) = name { Ok(name) } else { Err(Reason::PageUnported) };
+            return match header_value(&self.manifest_text(path)?, "aliases").ok_or(Reason::PageUnported)? {
+                None | Some(Y::Null) => Ok(Vec::new()),
+                Some(Y::Seq(names)) => names.into_iter().map(text).collect(),
+                Some(name) => Ok(vec![text(name)?]),
+            };
+        }
+        let held: Option<String> = self.column(path, "SELECT frontmatter_json -> '$.aliases' FROM store_pages WHERE path = ?")?;
+        let held = held.map_or(Ok(Value::Null), |held| serde_json::from_str(&held)).map_err(|_| Reason::PageUnported)?;
+        let one = |name: Value| if let Value::String(name) = name { Ok(name) } else { Err(Reason::PageUnported) };
+        match held {
+            Value::Null => Ok(Vec::new()),
+            Value::Array(names) => names.into_iter().map(one).collect(),
+            name => Ok(vec![one(name)?]),
         }
     }
 

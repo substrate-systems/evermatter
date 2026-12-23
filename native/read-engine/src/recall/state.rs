@@ -169,7 +169,7 @@ impl States<'_> {
     }
 
     /// `Basis.classify(...).live`. A status that the shipped set lacks refuses: the vault's own set decides it.
-    pub(super) fn live(&self, status: Option<&Value>) -> Result<bool, Reason> {
+    pub fn live(&self, status: Option<&Value>) -> Result<bool, Reason> {
         let text = match status {
             None | Some(Value::Null) => return Ok(true),
             Some(Value::String(text)) => text,

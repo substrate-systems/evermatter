@@ -412,7 +412,7 @@ impl Task {
     fn named(&self, recall: &Recall, found: &Found) -> Result<Vec<Named>, Reason> {
         let Recall { asked, reader, pages, language, .. } = recall;
         let rules = recall.frame.leads.reach();
-        let reach = Reach::new(reader, pages, language, rules, &asked.turn);
+        let reach = Reach::new(reader, pages, language, rules, &asked.turn, &[]);
         let mut leads: Vec<Named> = Vec::new();
         for path in &found.leads {
             let origins = found.origins.get(path).map(Vec::as_slice).unwrap_or_default();

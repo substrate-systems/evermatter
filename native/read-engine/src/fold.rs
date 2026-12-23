@@ -149,6 +149,11 @@ pub fn title_key(text: &str) -> Option<String> {
     lower(text.nfc().collect::<String>().trim_matches(is_space))
 }
 
+/// Whether every Python that serves a worker knows `character`, so that its category is the same there.
+pub(crate) fn settled(character: char) -> bool {
+    !OLDEST.predates(character)
+}
+
 /// `held_fs.vault_name_key`: NFC, then `str.casefold()`. None as for `title_key`, and for a Cherokee letter, whose
 /// case folds upwards.
 ///
