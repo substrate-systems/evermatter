@@ -283,6 +283,14 @@ The process now remembers which batches it has handed over and which of their pa
 
 A wake-up hint goes to the worker with each hand-over only. The worker reads the durable rows itself, so a lost hint delays a page and does not lose it.
 
+### Take the vectors that a rebuild already made
+
+While a file-mode vault embeds again, two writers encode the same pages: the rebuild fills a new vector file, and the live queue writes each saved page to the serving file. The rebuild already copied vectors from the serving file when both use one vector space. The live queue did not look at the new file, so a page that the rebuild reached first was encoded twice. This matters most on a new cell, where the first build and a large import run together.
+
+The live queue now looks up in the new file only the texts for which the serving file has no vector. The key is the exact text of a chunk or unit within the same page, so a changed text is encoded. Vectors are taken only when the new file records the space in which this write encodes: the same model, width and encoder fingerprint. An unknown fingerprint on either side proves nothing, so nothing is taken. The new file's space is read in the same transaction as its vectors, and the space of the text that is still encoded is compared afterwards, because the encoder can be replaced in between.
+
+Both readings of a page share one memory allowance. The new file is read once per page, never written, and not opened when the serving file holds every text. When it is missing, busy or unreadable, the page is encoded as before.
+
 ## Build parts
 
 This delivery has three parts. They can be built side by side, because no two of them change the same product file. The sizes are estimates of changed lines.
@@ -320,10 +328,6 @@ One fan-out writes all indexes of a batch, and the batch's components then compl
 2. The files of a batch are hashed at the proof of each claim round and again at each component's completion.
 
 The checks have two reasons: a file can change between the fan-out and the completion, and after a restart any component can run first. The repair keeps both. The pass completes the next components of its own batches beyond its allowance while its window is open. It keeps the file guards of a proven batch and rechecks them without reading the file. A third habit is gone: each component handed the batch's pages to the vector queue again (see "Hand a waiting batch to the vector worker once"). Rejected: ordering claims by batch (a new save waits for all older ones), a larger memory (a restart still loses it), and no check at completion (an edit would be recorded as indexed).
-
-### Reuse computed vectors while a file-mode vault embeds again
-
-**Starts with** a new design in which the live queue copies vectors from the sidecar that the rebuild fills. While a file-mode vault embeds again, a page can be computed twice: once for the serving sidecar and once for the building one.
 
 ## Migration Plan
 

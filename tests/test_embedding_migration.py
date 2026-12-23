@@ -13,8 +13,10 @@ job's threads, never on a request thread.
 
 from __future__ import annotations
 
+import contextlib
 import gc
 import os
+import sqlite3
 import sys
 import threading
 import tracemalloc
@@ -1462,3 +1464,271 @@ def test_a_pass_reports_an_estimate_but_no_totals_while_it_walks(preseeded_world
     assert any(isinstance(status["eta_seconds"], int) for status in walking)
     final = recall_migration.status(vault)
     assert (final["paths_total"], final["paths_done"], final["chunks_pending"]) == (len(_PAGES), len(_PAGES), 0)
+
+
+# ---------------- the live queue takes what the build encoded ----------------
+#
+# The build and the live queue encode the same pages with the same encoder, each into its own
+# sidecar. Whichever comes second takes the other's vectors by exact text.
+
+_LIVE = "Notes/page-0.md"
+_LIVE_PARAGRAPHS = [f"Paragraph {name} says that " + f"{name} waits before it retries. " * 45 for name in ("alpha", "beta")]
+
+
+def _write_live(vault: Path, observations: list[str], paragraphs: list[str] = _LIVE_PARAGRAPHS) -> Path:
+    page = vault / kb_dirname() / _LIVE
+    page.write_text(
+        "---\ntype: note\ntitle: Retry with backoff\nupdated: 2026-09-01\n"
+        "exomem_id: 00000000-0000-4000-8000-000000000001\n---\n\n# Retry with backoff\n\n"
+        + "\n\n".join(paragraphs)
+        + "\n\n## Observations\n\n"
+        + "".join(f"- [fact] {text} ^seed{index}\n" for index, text in enumerate(observations)),
+        encoding="utf-8",
+    )
+    find_module.clear_cache()
+    return page
+
+
+def _live_texts(vault: Path) -> list[str]:
+    """The page's chunk texts, then its unit texts, as a write encodes them."""
+    from evermatter import semantic_index
+
+    path = vault / kb_dirname() / _LIVE
+    chunks = embeddings._chunks_for_page(vault, find_module._CACHE.get(path, vault))
+    units = [unit.content for unit in semantic_index.build_parent_index_state(vault, path).occurrences]
+    assert len(chunks) > 1 and len(units) > 1
+    return [*chunks, *units]
+
+
+def _live_rows(vault: Path, path: Path) -> tuple[list[tuple], list[tuple]]:
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        rel = f"{kb_dirname()}/{_LIVE}"
+        chunks = conn.execute(
+            "SELECT chunk_idx, chunk_text, vector FROM chunks WHERE file_path = ? ORDER BY chunk_idx", (rel,)
+        ).fetchall()
+        units = conn.execute(
+            "SELECT unit_key, content, vector FROM semantic_unit_vectors WHERE parent_path = ? ORDER BY unit_key",
+            (rel,),
+        ).fetchall()
+    return chunks, units
+
+
+@pytest.fixture
+def built(preseeded_world):
+    """A first build that holds every page while the serving sidecar holds none."""
+    vault, log, _loads = preseeded_world
+    page = _write_live(vault, ["Backoff grows.", "Clients wait."])
+    plan = recall_migration.plan(vault)
+    assert plan is not None and recall_migration.build(vault, plan) is True
+    assert recall_migration.building_sidecar(vault) == plan.shadow_path
+    assert embeddings.get_embedding_index(vault).identity is None
+    log.clear()
+    yield vault, log, page, plan.shadow_path
+
+
+@pytest.mark.parametrize("service", [False, True])
+def test_the_live_queue_encodes_nothing_the_build_holds(built, monkeypatch, service) -> None:
+    vault, log, page, shadow = built
+    if service:
+        monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+        monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    with contextlib.closing(sqlite3.connect(shadow)) as conn:
+        before = list(conn.iterdump())
+
+    status = embeddings.upsert_after_write_status(vault, [page])
+
+    assert status.status == "completed"
+    assert _passages_by(log, NEW) == []
+    serving = embeddings.get_embedding_index(vault)
+    assert serving.path != shadow
+    chunks, units = _live_rows(vault, serving.path)
+    assert chunks and units and (chunks, units) == _live_rows(vault, shadow)
+    # The page's space is recorded as an encode here would have recorded it.
+    assert serving.identity == EmbeddingIndex(vault, path=shadow).identity
+    assert serving.identity.fingerprint is not None
+    if service:
+        assert status.publication is not None and status.publication.current(vault)
+    with contextlib.closing(sqlite3.connect(shadow)) as conn:
+        assert list(conn.iterdump()) == before  # The build's sidecar is only read.
+
+
+def test_the_live_queue_encodes_only_the_text_that_changed_since_the_build(built) -> None:
+    vault, log, _page, _shadow = built
+    before = _live_texts(vault)
+    page = _write_live(
+        vault, ["Backoff grows.", "Clients give up."], [_LIVE_PARAGRAPHS[0], _LIVE_PARAGRAPHS[1] + "It gives up."]
+    )
+    after = _live_texts(vault)
+    changed = [text for text in after if text not in before]
+    assert changed and len(changed) < len(after)
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert _passages_by(log, NEW) == changed
+
+
+def test_a_text_the_serving_sidecar_holds_keeps_its_vector(built) -> None:
+    vault, log, page, shadow = built
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+    serving = embeddings.get_embedding_index(vault).path
+    kept, _units = _live_rows(vault, serving)
+    # The serving sidecar loses one chunk, and the build's copies get a mark of their own.
+    mark = np.full(_DIMS[NEW], 0.5, dtype=np.float32).tobytes()
+    with contextlib.closing(sqlite3.connect(serving)) as conn, conn:
+        conn.execute("DELETE FROM chunks WHERE file_path = ? AND chunk_idx = 0", (f"{kb_dirname()}/{_LIVE}",))
+    with contextlib.closing(sqlite3.connect(shadow)) as conn, conn:
+        conn.execute("UPDATE chunks SET vector = ?", (mark,))
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert _passages_by(log, NEW) == []
+    chunks, _units = _live_rows(vault, serving)
+    assert [vector for *_row, vector in chunks] == [mark, *(vector for *_row, vector in kept[1:])]
+
+
+def _record(shadow: Path, key: str, value: object) -> None:
+    with contextlib.closing(sqlite3.connect(shadow)) as conn, conn:
+        conn.execute("DELETE FROM meta WHERE key = ?", (key,))
+        if value is not None:
+            conn.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (key, value))
+
+
+@pytest.mark.parametrize("other", ["fingerprint", "model", "width"])
+def test_vectors_of_another_space_are_not_copied_from_the_build(built, monkeypatch, other) -> None:
+    vault, log, page, shadow = built
+    monkeypatch.setitem(recall_space.DECLARED_DIMS, NEW, _DIMS[NEW])
+    if other == "fingerprint":
+        _record(shadow, recall_space.META_FINGERPRINT, "another-build")
+    elif other == "model":
+        _record(shadow, recall_space.META_MODEL, OLD)
+    else:
+        # Whole vectors of the other width, so only the space check can refuse them.
+        _record(shadow, recall_space.META_DIM, 20)
+        wide = np.ones(20, dtype=np.float32).tobytes()
+        with contextlib.closing(sqlite3.connect(shadow)) as conn, conn:
+            conn.execute("UPDATE chunks SET vector = ?", (wide,))
+            conn.execute("UPDATE semantic_unit_vectors SET vector = ?", (wide,))
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert _passages_by(log, NEW) == _live_texts(vault)
+    assert embeddings.get_embedding_index(vault).dim == _DIMS[NEW]
+
+
+@pytest.mark.parametrize("unknown", ["build", "both"])
+def test_an_unknown_fingerprint_copies_nothing_from_the_build(built, monkeypatch, unknown) -> None:
+    vault, log, page, shadow = built
+    _record(shadow, recall_space.META_FINGERPRINT, None)
+    if unknown == "both":  # Two unknown fingerprints are equal values, and prove nothing.
+        monkeypatch.setattr(embeddings._MODEL, "profile", None)
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert _passages_by(log, NEW) == _live_texts(vault)
+
+
+def test_a_build_that_cannot_be_read_costs_an_encode_and_nothing_else(built, monkeypatch) -> None:
+    vault, log, page, shadow = built
+    read = EmbeddingIndex.stored_text_vectors_with_space
+    refused: list[Path] = []
+
+    def busy(self, rel_path, **kwargs):
+        if self.path == shadow:
+            refused.append(self.path)
+            raise sqlite3.OperationalError("database is locked")
+        return read(self, rel_path, **kwargs)
+
+    monkeypatch.setattr(EmbeddingIndex, "stored_text_vectors_with_space", busy)
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert refused == [shadow]  # One page asks once, for its chunks and its units.
+    assert _passages_by(log, NEW) == _live_texts(vault)
+
+
+def test_the_build_is_not_opened_for_a_page_the_serving_sidecar_holds(built, monkeypatch) -> None:
+    vault, log, page, _shadow = built
+    opened: list[Path] = []
+    get_building_index = embeddings.get_building_index
+
+    def record(vault_root, path):
+        opened.append(path)
+        return get_building_index(vault_root, path)
+
+    monkeypatch.setattr(embeddings, "get_building_index", record)
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+    assert len(opened) == 1  # The serving sidecar held nothing yet.
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert len(opened) == 1
+    assert _passages_by(log, NEW) == []
+
+
+def test_without_a_build_a_write_encodes_as_before(built, monkeypatch) -> None:
+    vault, log, page, shadow = built
+    recall_migration.reset_for_tests()  # A process whose job built nothing; the file is still there.
+    assert shadow.exists() and recall_migration.building_sidecar(vault) is None
+    calls: list[list[str]] = []
+    encode = _Model.encode
+    monkeypatch.setattr(
+        _Model, "encode", lambda self, texts, **kwargs: calls.append(list(texts)) or encode(self, texts, **kwargs)
+    )
+    texts = _live_texts(vault)
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert [text for call in calls for text in call] == texts
+    assert _passages_by(log, NEW) == texts
+
+
+def test_both_readings_of_a_page_share_one_reuse_allowance(built, monkeypatch) -> None:
+    vault, _log, page, shadow = built
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+    page = _write_live(vault, ["Backoff grows.", "Clients give up."])
+    read = EmbeddingIndex.stored_text_vectors_with_space
+    allowed: dict[Path, int] = {}
+    cost: dict[Path, int] = {}
+
+    def observe(self, rel_path, *, max_bytes=None):
+        chunks, units, space = read(self, rel_path, max_bytes=max_bytes)
+        allowed[self.path] = max_bytes
+        cost[self.path] = sum(
+            2 * vector.nbytes + 4 * len(text.encode("utf-8")) + 512
+            for rows in (chunks, units) for text, vector in rows.items()
+        )
+        return chunks, units, space
+
+    monkeypatch.setattr(EmbeddingIndex, "stored_text_vectors_with_space", observe)
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    serving = embeddings.get_embedding_index(vault).path
+    assert cost[serving] > 0
+    assert allowed[shadow] == allowed[serving] - cost[serving]
+
+
+def test_an_encoder_replaced_after_the_space_check_mixes_no_vectors(built, monkeypatch) -> None:
+    import dataclasses
+
+    vault, log, _page, shadow = built
+    read = EmbeddingIndex.stored_text_vectors_with_space
+
+    def replaced(self, rel_path, **kwargs):
+        rows = read(self, rel_path, **kwargs)
+        if self.path == shadow:
+            model = embeddings._MODEL
+            model.profile = dataclasses.replace(model.profile, artifact_digest="later")
+        return rows
+
+    monkeypatch.setattr(EmbeddingIndex, "stored_text_vectors_with_space", replaced)
+    paragraphs = [_LIVE_PARAGRAPHS[0], _LIVE_PARAGRAPHS[1] + "It gives up."]
+    page = _write_live(vault, ["Backoff grows.", "Clients give up."], paragraphs)
+    texts = _live_texts(vault)
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    # Every published vector is the later encoder's: each text was encoded, some of them twice.
+    assert set(_passages_by(log, NEW)) == set(texts)
+    assert embeddings.get_embedding_index(vault).identity.fingerprint == embeddings._MODEL.profile.fingerprint()
