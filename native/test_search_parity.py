@@ -784,6 +784,7 @@ def test_searches_over_files_links_and_collections_match_python(vault_root, engi
                 assert (served.status, served.reason) == ("not_served", "page_unported"), oracle
             else:
                 same_search(oracle, served, row, "a link to a note outside")
+                assert "Outside/hull-log.md" in {record["path"] for record in served.records}, "the door decides its release too"
 
             # The index still holds the old words of a part whose file changed, so a hit would quote neither text.
             part = vault_root / KEPT / "papers/.long-log.pdf.parts/part-02.md"

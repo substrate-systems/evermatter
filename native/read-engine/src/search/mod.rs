@@ -1393,7 +1393,9 @@ impl Run<'_> {
             ]));
         }
         for path in links.named {
-            let revision = pages.revision(&path)?;
+            // The store has no row of a note outside the managed folder. The door decides it by its file.
+            let managed = path.starts_with(&reader.state.vault.managed_prefix);
+            let revision = if managed { pages.revision(&path)? } else { revision.ok_or(Reason::PageUnported)? };
             records.push(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false });
         }
         let count = hits.len();

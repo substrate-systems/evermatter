@@ -176,7 +176,7 @@ def published(vault_root: Path | str) -> tuple[dict[str, Any], Points] | None:
         # A lost one has its rebuild already. One that the drainer has not read from its file yet needs none.
         missing = projection.loaded and projection.published is None and not projection.lost
     if missing:
-        projection.request_rebuild()
+        projection.request_rebuild(inline=False)
     return None
 
 
@@ -754,7 +754,8 @@ class _Projection:
 
     # -- the rebuild -------------------------------------------------------------------
 
-    def request_rebuild(self) -> None:
+    def request_rebuild(self, *, inline: bool = True) -> None:
+        """Start the rebuild. A caller that never waits for it, whatever the mode, says ``inline=False``."""
         from . import due_state
 
         with self.lock:
@@ -763,7 +764,7 @@ class _Projection:
             self.rebuilding = self.keep = True
         with due_state._SCHEDULE_LOCK:
             due_state._WARMING.add(str(self.root))
-        if _sync() and self._may_wait():
+        if inline and _sync() and self._may_wait():
             # The suite asks for background work inline (`due_state._schedule_reconcile`).
             try:
                 self._rebuild(lambda: due_state._rebuilt(self.root), wait=60.0)
