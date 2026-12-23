@@ -117,11 +117,29 @@ pub struct Carrier {
     pub class: Option<String>,
 }
 
-/// The state a catalogue must be in for its rows to be the ones that Python serves as current.
+/// The state that a catalogue has once it followed every commit.
 pub struct Current<'a> {
     pub freshness_key: &'a str,
     /// `json.dumps(list(index.token()))` of the activation index that the anchors mirror.
     pub activation_token: &'a str,
+}
+
+/// What the catalogue has not followed yet. Its rows are whole, and older than the store. It belongs to a request and
+/// not to the `World`, which many requests share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lag {
+    /// The pages of the store have moved since the last fold.
+    pub pages: bool,
+    /// The activation index has moved since.
+    pub index: bool,
+    /// Entries wait for a fold of their own.
+    pub entries: bool,
+}
+
+impl Lag {
+    pub fn any(self) -> bool {
+        self.pages || self.index || self.entries
+    }
 }
 
 struct Entry {
@@ -167,18 +185,11 @@ impl Entry {
     }
 }
 
-/// The world of a settled catalogue. Python serves a lagging one from the map it held before, which no other
-/// process has, so a lag refuses. A replaced Source is left out.
-pub fn world(
-    conn: &Connection,
-    placement: &Placement,
-    current: &Current,
-    silence: &Silence,
-) -> Result<Arc<World>, Reason> {
+/// The world that the catalogue's rows describe, whatever `lag` says of them. A replaced Source is left out.
+pub fn world(conn: &Connection, placement: &Placement, silence: &Silence) -> Result<Arc<World>, Reason> {
     type Known = Option<((i64, i64, i64), Placement, Silence, Arc<World>)>;
     static KNOWN: Mutex<Known> = Mutex::new(None);
     let lost = |_: rusqlite::Error| Reason::StoreError;
-    settled(conn, placement, current)?;
     let token = token(conn).map_err(lost)?;
     let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((at, by, without, world)) = known().as_ref() {
@@ -211,7 +222,9 @@ pub fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
         .optional()
 }
 
-fn settled(conn: &Connection, placement: &Placement, current: &Current) -> Result<(), Reason> {
+/// How far the catalogue is behind. One of another schema, or one that no fold has finished, has no rows to be behind
+/// with, so it refuses.
+pub fn lag(conn: &Connection, placement: &Placement, current: &Current) -> Result<Lag, Reason> {
     let lost = |_: rusqlite::Error| Reason::StoreError;
     let schema: Option<i64> = conn
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
@@ -221,17 +234,14 @@ fn settled(conn: &Connection, placement: &Placement, current: &Current) -> Resul
         return Err(Reason::VersionMismatch);
     }
     let is = |key: &str, expected: &str| Ok(meta(conn, key).map_err(lost)?.as_deref() == Some(expected));
-    let pending: bool =
-        conn.query_row("SELECT EXISTS (SELECT 1 FROM pending)", [], |row| row.get(0)).map_err(lost)?;
-    if pending
-        || !is("built", &placement.built)?
-        || !is("entry_tags_filled", "1")?
-        || !is("freshness_key", current.freshness_key)?
-        || !is("activation_token", current.activation_token)?
-    {
+    if !is("built", &placement.built)? || !is("entry_tags_filled", "1")? {
         return Err(Reason::DerivationBehind);
     }
-    Ok(())
+    Ok(Lag {
+        pages: !is("freshness_key", current.freshness_key)?,
+        index: !is("activation_token", current.activation_token)?,
+        entries: conn.query_row("SELECT EXISTS (SELECT 1 FROM pending)", [], |row| row.get(0)).map_err(lost)?,
+    })
 }
 
 fn pairs(conn: &Connection, sql: &str) -> rusqlite::Result<HashMap<String, Vec<String>>> {
@@ -535,4 +545,45 @@ fn domain_key(raw: &str) -> Result<Option<String>, Reason> {
         }
     }
     Ok((!key.is_empty()).then_some(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recall that misses one of these serves the rows of before a save as the ones of now.
+    #[test]
+    fn each_thing_that_a_catalogue_has_not_followed_is_a_lag() {
+        let placement: Placement = serde_json::from_str(
+            r#"{"topics": {}, "topic_rows": {}, "projects": {}, "carried_projects": {}, "carried_folders": [],
+                "carried_tags": {}, "homes": [], "home_parent": [], "carryable": [], "root_prefix": "",
+                "schema": 7, "built": "whole"}"#,
+        )
+        .unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+             CREATE TABLE catalogue_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE pending (path TEXT);
+             INSERT INTO meta VALUES ('schema_version', 7);
+             INSERT INTO catalogue_meta VALUES
+                 ('entry_tags_filled', '1'), ('freshness_key', 'pages 1'), ('activation_token', 'index 1');",
+        )
+        .unwrap();
+        let of = |pages: &str, index: &str| {
+            lag(&conn, &placement, &Current { freshness_key: pages, activation_token: index })
+        };
+        assert_eq!(of("pages 1", "index 1").unwrap_err(), Reason::DerivationBehind, "no fold has finished");
+        conn.execute("INSERT INTO catalogue_meta VALUES ('built', 'whole')", []).unwrap();
+        let none = Lag { pages: false, index: false, entries: false };
+        let followed = of("pages 1", "index 1").unwrap();
+        assert_eq!((followed, followed.any()), (none, false));
+        let (pages, index) = (of("pages 2", "index 1").unwrap(), of("pages 1", "index 2").unwrap());
+        conn.execute("INSERT INTO pending VALUES ('a page')", []).unwrap();
+        let entries = of("pages 1", "index 1").unwrap();
+        assert_eq!(pages, Lag { pages: true, ..none });
+        assert_eq!(index, Lag { index: true, ..none });
+        assert_eq!(entries, Lag { entries: true, ..none });
+        assert!(pages.any() && index.any() && entries.any());
+    }
 }

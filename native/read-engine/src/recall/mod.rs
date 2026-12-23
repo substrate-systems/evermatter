@@ -358,7 +358,11 @@ pub fn serve(
         .map_err(reader.fail(Reason::StoreError))?;
     let stamp = frame.stamp.written(&reader, revision)?;
     let current = catalogue::Current { freshness_key: &stamp, activation_token: &anchors.written_token() };
-    let world = catalogue::world(catalogue, &frame.placement, &current, pages.silence()?)?;
+    // Python serves a lagging catalogue from the map it held before, and says so. Nothing here does that yet.
+    if catalogue::lag(catalogue, &frame.placement, &current)?.any() {
+        return Err(Reason::DerivationBehind);
+    }
+    let world = catalogue::world(catalogue, &frame.placement, pages.silence()?)?;
     let recall = Recall {
         client,
         asked,
