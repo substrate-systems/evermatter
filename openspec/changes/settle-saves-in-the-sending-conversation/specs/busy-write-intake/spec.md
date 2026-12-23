@@ -2,7 +2,7 @@
 
 ### Requirement: A failed save is named on its sender's next owner reply
 
-After its count line, the `save_notice` of an owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first, for 15 minutes after each failure and on the reply to any call that resends or settles that save. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. After that window, every owner reply SHALL carry one count line with the queued-write review route and no title, reference or diagnostics, and the line SHALL name the review with a tool that the serving surface lists. When every save that the notice counts is past its window (no named save, no save that is not confirmed and no failure inside its window), that line, and the count sentence of a recall reply's block, SHALL also say that the save may come from another conversation, that the agent leaves it out of an answer about something else, and that it tells the person in one line after it saves something for them, or when they ask about their saves; in every other state that line SHALL NOT say so. The block's sentence follows the same rule for the saves that the block itself counts, which are the caller's own sign-in's. The queued-write review SHALL give each save's title to a caller who may read stored details, and SHALL list the failed and kept saves of the caller's client registration to exactly the callers, and under exactly the guard, that a lookup by reference applies to them, from at most as many other sign-ins as the notice ranks for its names, so that it lists what the notice counts. For such a caller, the memory settings SHALL count those saves among the ones that the list shows, and the list's own summary SHALL count each failed and kept save as a failed one. When a counted save can be gathered, that line SHALL also carry the gather offer: one sentence that at wrap-up the agent prepares one dismissal for the handled saves, from the one constant that the gather line uses. Inside the window the dismissal offer SHALL go with the names. The window SHALL change only what a reply names, never what clears a failure: "A named failure clears only by its own call, a redeem, a settlement or the person" decides that. A failed save SHALL stay counted and listed by the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) until then or for its seven days. The window SHALL apply to failed saves and start at the failure time, never at the time of a reply; a kept row that its grace period hides SHALL start it when the grace ends. A save whose outcome is not confirmed SHALL keep its current naming and settle step. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in a save or recall reply's diagnostics. The window SHALL be read from an environment variable, 15 minutes when it is unset; no owner setting SHALL expose it.
+After its count line, the `save_notice` of an owner reply, read or write, SHALL name up to five failed saves of the caller's client registration, newest first, for 15 minutes after each failure and on the reply to any call that resends or settles that save. Each save's reference, code, tool and refusal text SHALL appear only in one diagnostics line. After that window, every owner reply SHALL carry one count line with the queued-write review route and no title, reference or diagnostics, and the line SHALL name the review with a tool that the serving surface lists. When every save that the notice counts is past its window (no named save, no save that is not confirmed and no failure inside its window), that line, and the count sentence of a recall reply's block, SHALL also say that the save may come from another conversation, that the agent leaves it out of an answer about something else, and that it tells the person in one line after it saves something for them, or when they ask about their saves; in every other state that line SHALL NOT say so. The block's sentence follows the same rule for the saves that the block itself counts, which are the caller's own sign-in's. The queued-write review SHALL give each save's title to a caller who may read stored details, and SHALL list the failed and kept saves of the caller's client registration to exactly the callers, and under exactly the guard, that a lookup by reference applies to them, from at most as many other sign-ins as the notice ranks for its names, so that it lists what the notice counts. For such a caller, the memory settings SHALL count those saves among the ones that the list shows, beside the caller's own failed and kept saves. The list's own summary SHALL count each failed save, and each kept save that no later save superseded, as a failed one; the list SHALL mark a superseded save, and neither the summary nor the settings SHALL count it. When a counted save can be gathered, that line SHALL also carry the gather offer: one sentence that at wrap-up the agent prepares one dismissal for the handled saves, from the one constant that the gather line uses. Inside the window the dismissal offer SHALL go with the names. The window SHALL change only what a reply names, never what clears a failure: "A named failure clears only by its own call, a redeem, a settlement or the person" decides that. A failed save SHALL stay counted and listed by the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) until then or for its seven days. The window SHALL apply to failed saves and start at the failure time, never at the time of a reply; a kept row that its grace period hides SHALL start it when the grace ends. A save whose outcome is not confirmed SHALL keep its current naming and settle step. A later sign-in of the registration SHALL be told only while it has no connector restriction. Another registration's failed saves SHALL stay out of the notice and `user_summary`; their count stays in a save or recall reply's diagnostics. The window SHALL be read from an environment variable, 15 minutes when it is unset; no owner setting SHALL expose it.
 
 #### Scenario: A failed save is named inside its window
 
@@ -84,7 +84,7 @@ After its count line, the `save_notice` of an owner reply, read or write, SHALL 
 
 #### Scenario: A later sign-in of the same client is told
 
-- **WHEN** a client signs in again after a save of its earlier login failed
+- **WHEN** a client of a local service signs in again after a save of its earlier login failed
 - **THEN** the new login's next owner reply names that save inside the window and carries the count line after it
 
 #### Scenario: A registration with a connector restriction sees the count
@@ -145,6 +145,15 @@ After the window the `unsettled_writes` block SHALL drop the titles and referenc
 - **WHEN** a failure is open, past its window and within its seven days
 - **THEN** the block is present and its count is at least one
 
+### Requirement: A login with older receipts keeps every name
+
+This is the one exception to the window in the block and in `user_summary`. A login that holds a receipt under an older access identifier outside the scope index SHALL have no window and no retirement in its `unsettled_writes` block, as `land-every-valid-save` sets for retirement. Its block and `user_summary` SHALL go on naming each of its failures, new ones included, until no such receipt is left.
+
+#### Scenario: One older receipt keeps a new failure named
+
+- **WHEN** a login holds an applied save under an older access identifier outside the index and a failure past its window
+- **THEN** its `unsettled_writes` still names that failure, while the notice only counts it
+
 ### Requirement: A reply's summary speaks only of saves inside their window
 
 An agent repeats `user_summary` as it stands, so a recall or save reply SHALL add to it only the block's sentences about saves that are not past their window. When the block holds only failures past their window, the reply SHALL add nothing to `user_summary`; the block keeps its own summary. A signed login's reply, whose block the transport adds after its final login check, SHALL follow the same rule.
@@ -176,12 +185,22 @@ Each login check of a queued-write list read SHALL get the allowance that a look
 
 ### Requirement: A record or plan save is titled by its item
 
-The stored title of a save SHALL be the save's own title. A save that adds a record or a plan item, and has none, SHALL take its item's non-empty `title`, else `name`, with the collection's name in brackets unless the call names the collection by its id. A session recap SHALL take its subject. Any other save SHALL take the file name of its target, or the folder's name for a collection's manifest file. A caller without stored details SHALL get no title.
+The stored title of a save SHALL be its own title. An added record or plan item without one SHALL take its item's `title`, else `name`, with the collection's name in brackets unless the call gives the collection's id. A session recap SHALL take its subject. Any other save SHALL take its target's file name, the folder's name for a manifest file, or the id that the call gives. A caller without stored details SHALL get no title.
 
 #### Scenario: A row and a plan item are named by their item
 
 - **WHEN** a record append or a plan item addition that carries a title or name is kept or fails
-- **THEN** its stored title is that title or name, with the collection's name in brackets
+- **THEN** its stored title is that title or name, with the collection's name in brackets when the call gives a name or path
+
+#### Scenario: A collection given by its id is not shown beside the item
+
+- **WHEN** a record append names its collection by id and its item carries a title
+- **THEN** its stored title is the item's title alone
+
+#### Scenario: A session recap is named by its subject
+
+- **WHEN** a session recap with a subject is kept or fails
+- **THEN** its stored title is that subject, never the id of its episode
 
 #### Scenario: A row without a title is named by its collection
 
@@ -196,7 +215,7 @@ The stored title of a save SHALL be the save's own title. A save that adds a rec
 #### Scenario: A rename is not named by the title it sets
 
 - **WHEN** an edit that changes an item's title is not confirmed
-- **THEN** its stored title is the collection's name, so the settle step never sends the agent to a title that may not exist
+- **THEN** its stored title is the collection as the call names it, so the settle step never sends the agent to a title that may not exist
 
 ### Requirement: The unsettled block keeps the way to every counted failure
 

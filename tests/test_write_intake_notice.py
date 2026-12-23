@@ -2003,6 +2003,40 @@ def test_the_review_lists_every_failure_that_the_count_line_counts_for_a_later_s
     assert write_intake.read(vault, principal=later)["items"] == []
 
 
+def test_the_summary_and_the_settings_count_each_open_refusal_and_no_answered_one(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defects: the settings left out the caller's own refused saves, and a save that a later one answered still
+    counted as failed in the review's summary and in another sign-in's settings."""
+    earlier, later = _login("login-a"), _login("login-b")
+    ref = _keep_as(vault, earlier, "Stale notes")
+    _end_every_grace(vault)
+
+    def told(who) -> tuple[str, str]:
+        return (write_intake.read(vault, principal=who)["user_summary"], " ".join(memory_settings._save_sentences(  # noqa: SLF001
+            write_intake.caller_saves(vault, who), "the review", cloud=True)))
+
+    one, none = (f"0 queued save(s) waiting, {n} failed save(s) to review." for n in (1, 0))
+    assert told(earlier) == (one, "1 save failed and stays listed until dismissed; the review shows it.")
+    assert told(later) == (one, "1 save sent through another sign-in of this app failed; the review shows it.")
+
+    conn = sqlite3.connect(write_intake.store_path(vault))
+    try:
+        conn.execute("UPDATE intake SET superseded_at = ? WHERE state = ?", (time.time(), kept.KEPT))
+        conn.commit()
+    finally:
+        conn.close()
+    # Another app's real failure stays another app's: the answered save does not stand in for it.
+    _keep_as(vault, _login("login-c", client="client-two"), "Other notes")
+    _end_every_grace(vault)
+    assert told(earlier)[0] == told(later)[0] == none
+    assert "another sign-in" not in told(later)[1] and "does not list it" in told(later)[1]
+    assert [item["superseded"] for item in write_intake.read(vault, principal=earlier)["items"]] == [True]
+    # Nor does a refusal still in its grace, which no count of another sign-in's saves holds yet.
+    _keep_as(vault, earlier, "Fresh notes")
+    assert "another sign-in" not in told(later)[1] and "does not list it" in told(later)[1]
+
+
 def test_an_old_failure_alone_stays_out_of_what_a_recall_reply_says(
     vault: Path, managers, drainer, signed_logins,
 ) -> None:

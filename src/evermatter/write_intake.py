@@ -5280,13 +5280,29 @@ def _records_row_lead(outcome: Any) -> str | None:
     return outcome["user_summary"] or None
 
 
-def _summary_line(state_counts: Mapping[str, int]) -> str:
+def _summary_line(state_counts: Mapping[str, int], open_kept: int) -> str:
+    """The list's headline. A refused save is stored as kept; one that a later save answered (`open_kept` leaves it
+    out) is still listed, marked superseded, and is no failure any more."""
+    queued = state_counts.get(QUEUED, 0) + state_counts.get(APPLYING, 0)
+    return f"{queued} queued save(s) waiting, {state_counts.get(FAILED, 0) + open_kept} failed save(s) to review."
+
+
+def _open_kept(conn: sqlite3.Connection, scopes: write_intake_access.Scopes, told_before: float | None = None) -> int:
+    """The refused saves of `scopes`, or of every scope for None, that no later save answered.
+
+    With `told_before`, only the ones past their grace, as a reply's count of another login's saves reads them. Call
+    it only for a store that holds a kept row: an older store has no kept columns. The kept cap bounds the rows read.
+    """
     from .write_intake_kept import KEPT
 
-    queued = state_counts.get(QUEUED, 0) + state_counts.get(APPLYING, 0)
-    # A refused save is stored as kept, and the list shows it as a failed one.
-    failed = state_counts.get(FAILED, 0) + state_counts.get(KEPT, 0)
-    return f"{queued} queued save(s) waiting, {failed} failed save(s) to review."
+    held = "" if scopes is None else f" AND scope IN ({', '.join('?' for _scope in scopes)})"
+    grace = "" if told_before is None else " AND COALESCE(told_at, 0) <= ?"
+    # A literal state: SQLite uses the partial kept-grace index only for its own predicate.
+    return conn.execute(
+        f"SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace WHERE state = '{KEPT}' "
+        f"AND superseded_at IS NULL{held}{grace}",
+        (*(scopes or ()), *(() if told_before is None else (told_before,))),
+    ).fetchone()[0]
 
 
 def declaration_mark(vault_root: Path, *, seconds: float, guard_sensitive: bool = False) -> int | None:
@@ -6105,6 +6121,7 @@ def read(
             for states in held.values():
                 for state, n in states.items():
                     counts[state] = counts.get(state, 0) + n
+            open_kept = (_open_kept(conn, None if scopes is None else (*scopes, *held)) if counts.get(KEPT) else 0)
             # One extra row shows whether another page follows.
             rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after, registration=tuple(held))
             kept = _kept_columns(conn, rows[:cap])
@@ -6114,7 +6131,7 @@ def read(
             if after is not None and after[0] == _OPEN_SEGMENT and not coverage:
                 position = _open_before(conn, scopes, after[1])
     except FileNotFoundError:
-        counts, rows, kept, later, titles, coverage = {}, [], {}, set(), {}, {}
+        counts, open_kept, rows, kept, later, titles, coverage = {}, 0, [], {}, set(), {}, {}
     more, rows = len(rows) > cap, rows[:cap]
     # Open saves come first in arrival order, so a running count of them is each one's place in arrival order.
     # Logins take turns, so a save can run before some of the saves counted ahead of it.
@@ -6131,7 +6148,7 @@ def read(
         if row["seq"] in titles:
             items[-1]["title"] = titles[row["seq"]]
     page: dict[str, Any] = {
-        "user_summary": _summary_line(counts),
+        "user_summary": _summary_line(counts, open_kept),
         "items": items,
         "counts": {state: counts.get(state, 0)
                    for state in (QUEUED, APPLYING, FAILED, APPLIED, KEPT)},
@@ -6220,7 +6237,7 @@ def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any
     caller's login cannot be read; never a zero for either. `lists_all` says that the caller's list shows every
     login's saves.
     """
-    from .write_intake_kept import GRACE_SECONDS
+    from .write_intake_kept import GRACE_SECONDS, KEPT
 
     own = _unsettled_scopes(principal)
     try:
@@ -6238,14 +6255,21 @@ def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any
                     drainer.mark_scope_index_needed()
                 return {"state": "unknown"}
             counts = _counts(conn, scopes)
-            split = failed_saves(conn, own, time.time() - GRACE_SECONDS)
+            told_before = time.time() - GRACE_SECONDS
+            split = failed_saves(conn, own, told_before)
             held = _registration_counts(conn, reach, scopes or ())
-        if reach is not None:
-            # The list shows this caller its registration's failed saves: its own under an older access identifier,
-            # and the ones that its other sign-ins sent.
-            shown = sum(n for states in held.values() for n in states.values())
-            split = replace(split, listed=split.own, older=0,
-                            others_listed=min(split.others, max(0, shown - split.older - split.unmatched)))
+            if counts.get(KEPT):
+                # The list shows the caller's own refused saves as well, from the moment that they are refused.
+                split = replace(split, listed=split.listed + _open_kept(conn, own))
+            if reach is not None:
+                # The list shows this caller its registration's failed saves: its own under an older access
+                # identifier, and the ones that its other sign-ins sent, matched to a login or not.
+                shown = sum(states.get(FAILED, 0) for states in held.values()) - split.older
+                if any(KEPT in states for states in held.values()):
+                    shown += _open_kept(conn, tuple(held), told_before)
+                others = split.others + split.unmatched
+                split = replace(split, listed=split.own, older=0, unmatched=0, others=others,
+                                others_listed=min(others, max(0, shown)))
     except FileNotFoundError:
         counts, split = {}, FailedSaves(0, 0, 0, 0, True, ())
     except (_ScopedRetryUnavailable, _ReceiptUnavailable):

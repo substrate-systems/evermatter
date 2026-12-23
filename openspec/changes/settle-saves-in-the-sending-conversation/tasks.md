@@ -18,6 +18,7 @@
 - [x] 2.5 After the first source-checkout runs of 4.1: when every counted save is past its window, say on the count line and in the recall sentence that it may come from another conversation and when to tell the person, list each save's title in the queued-write review, and word the notice with the tools of the serving surface (`src/evermatter/write_intake_notice.py`, `src/evermatter/write_intake.py`, `src/evermatter/server.py`).
 - [x] 2.6 Keep what is past its window out of a reply's `user_summary`, list in the queued-write review the registration's failed and kept saves that a lookup by reference reaches, and title a record or plan save by its item (`src/evermatter/write_intake.py`).
 - [x] 2.7 Give each login check of a list read the allowance of a lookup by reference, answer a last check that ran out of time as retryable, and word a refused list read as a read (`src/evermatter/write_intake_access.py`, `src/evermatter/write_intake.py`, `src/evermatter/governance/authorization_transport.py`). Tests in `tests/test_write_intake.py`.
+- [x] 2.8 Count a refused save as a failed one in the review's summary and in the memory settings, own and other sign-ins' alike, and leave a superseded one out of both; title a session recap by its subject (`src/evermatter/write_intake.py`, `src/evermatter/memory_settings.py`, `src/evermatter/operation_entries.py`). Tests in `tests/test_write_intake_notice.py`.
 
 ## 3. Tests
 
