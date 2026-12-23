@@ -3480,6 +3480,30 @@ def _bound_hash(vault_root: Path, path: str, keep: Callable[[str], bool] | None)
     return actual
 
 
+def _shown_steps(root: Path, plan: Mapping[str, Any]) -> tuple[list[Any], list[Any]]:
+    """A plan's steps and bindings as this caller may read them.
+
+    A step holds text of the page that it changes: the words to replace, the text before it, the lines to restore. For
+    a page that a restricted caller cannot see, withheld or gone, only the step's id and kind show.
+    """
+    from .governance import egress
+
+    steps, bindings = list(plan["steps"]), list(plan["binding_manifest"])
+    unseen = egress.unseen_page_test(root)
+    if unseen is None:
+        return steps, bindings
+    marker = egress.UNAVAILABLE_REFERENCE
+    for index, item in enumerate(bindings):
+        changed = [row["path"] for row in item.get("effect_before") or () if row.get("path") and row.get("absent") is not True]
+        if item.get("before_hash") is not None:
+            changed.append(item["path"])
+        if any(unseen(str(path)) for path in changed):
+            named = {"step_id": item["step_id"], "kind": item["kind"]}
+            steps[index] = {**named, "args": marker}
+            bindings[index] = {**named, "ordinal": item["ordinal"], "path": marker}
+    return steps, bindings
+
+
 def preview(
     vault_root: Path, *, run_id: str, keep: Callable[[str], bool] | None = None
 ) -> dict[str, Any]:
@@ -3514,6 +3538,7 @@ def preview(
             "blockers": blockers[:SUMMARY_SAMPLE],
             "blocker_count": len(blockers),
         }
+    steps, bindings = _shown_steps(root, plan)
     return {
         "action": "preview",
         "mutated": False,
@@ -3521,11 +3546,11 @@ def preview(
         "plan_id": identity,
         "plan_fingerprint": fingerprint,
         "title": plan["title"],
-        "actions": plan["steps"],
-        "binding_manifest": plan["binding_manifest"],
+        "actions": steps,
+        "binding_manifest": bindings,
         "binding_health": "stale" if blockers else "current",
         "blockers": blockers,
-        **({"warnings": warnings} if (warnings := _plan_warnings(plan["binding_manifest"])) else {}),
+        **({"warnings": warnings} if (warnings := _plan_warnings(bindings)) else {}),
         "compensation_classes": [
             compensation_kind(step["kind"], binding)
             for step, binding in zip(plan["steps"], plan["binding_manifest"], strict=True)

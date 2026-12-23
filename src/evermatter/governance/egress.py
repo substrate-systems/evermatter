@@ -7980,29 +7980,34 @@ def _without_places(value: Any, places: Sequence[str], gate: _ArtifactReferenceG
     return value
 
 
-def _with_plan_places_marked(answer: Any, gate: _ArtifactReferenceGate) -> Any:
+def unseen_page_test(vault_root: Path) -> Callable[[str], bool] | None:
+    """Tells of the path of a page whether no file answers it which this caller may see, or None for a caller who may
+    see every page. A withheld page and one that is gone read alike."""
+    gate = _view_gate(vault_root, principal=None, purpose=None) if caller_restricted(vault_root) else None
+    if gate is None or not gate.judges_view():
+        return None
+    return lambda path: gate.hides_whole_path(path, place=True)
+
+
+def _with_plan_places_marked(
+    vault_root: Path, answer: Any, gate: _ArtifactReferenceGate, request: Mapping[str, Any]
+) -> Any:
     """The answer about a stored plan with the marker over each path that no file answers which the caller may see.
 
-    A `path` there can name a page that the plan has not made yet. The cross-check comes first, because it leaves out
-    what the plan holds about a withheld page, its stored text included, and knows it by its path. The text that a plan
-    holds of a page that is gone by now is the marker too: nothing says who could read that page.
+    A `path` there can name a page that the plan has not made yet, and a title or a reason can repeat one. The paths
+    come from the plan too, because the cross-check before this leaves out the parts that name a withheld page.
     """
     from ..collection_store import governance as canonical_governance
 
     if not gate.judges_view():
         return answer
+    planned = _unseen_plan_places(vault_root, request, gate)
 
     def change(value: Any, proven: frozenset[tuple[Any, ...]]) -> Any:
         kept = {found for place in proven if isinstance(found := functools.reduce(
             lambda part, name: part[name], place, value), str)}
-        places = [path for path in _unseen_places(value, gate) if path not in kept]
-        if not places:
-            return value
-        if isinstance(value, Mapping) and isinstance(items := value.get("binding_manifest"), list):
-            value = {**value, "binding_manifest": [
-                {**item, "preimage": UNAVAILABLE_REFERENCE, "prepared": UNAVAILABLE_REFERENCE}
-                if item.get("path") in places and item.get("preimage") is not None else item for item in items]}
-        return _without_places(value, places, gate)
+        places = {*planned, *_unseen_places(value, gate)} - kept
+        return _without_places(value, sorted(places, key=len, reverse=True), gate)
 
     return canonical_governance.with_unproven_changed(answer, change)
 
@@ -8781,7 +8786,7 @@ def _postfilter(
             _current_parent_binding=parent_binding, _item_receipt=mcp and collection_command,
         )
     if view is not None and _answers_from_stored_plan(command_name, request_kwargs):
-        result = _with_plan_places_marked(result, view)
+        result = _with_plan_places_marked(vault_root, result, view, request_kwargs or {})
     result = _with_sent_echoed(answer, result, command_name, request_kwargs)
     from ..collection_store import governance as canonical_governance
 
