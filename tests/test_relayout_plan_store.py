@@ -2218,7 +2218,7 @@ def test_restricted_reads_and_recoveries_work_directly_after_a_move(walk):
     assert [(root / path).is_file() for path in places] == [True, False, False, True, True]
     with library_scope():
         found = commands.op_find(root, query="amberglass", mode="keyword", graph=False, rerank=False)
-    assert {hit["path"] for hit in found["hits"]} == {f"{folder}/First.md"}
+    assert [hit["path"] for hit in found] == [f"{folder}/First.md"]
 
 
 @pytest.mark.timeout(230)
