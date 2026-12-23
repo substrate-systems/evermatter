@@ -7,7 +7,7 @@ use rusqlite::Connection;
 
 use super::names::waiting;
 use super::page::{check, fingerprint, note_type, stored};
-use super::relations::{cites, facts, only_stored, rejected, stored_edges, unit_at, Added, Edge, Others};
+use super::relations::{cites, citing, facts, only_stored, rejected, stored_edges, unit_at, Added, Edge, Others};
 use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
 use super::routing::Basis;
 use super::rules::Rules;
@@ -35,6 +35,8 @@ pub struct Held {
     pub base: Base,
     pub text: parse::Reading,
     edges: Vec<Edge>,
+    /// The pages that cite the note.
+    citing: BTreeSet<String>,
 }
 
 /// The new text of the note.
@@ -48,8 +50,8 @@ impl Held {
         let held = stored(store, &path)?.ok_or_else(|| back(NameUnresolved))?;
         let text = reading(store, inputs, &path, held.text)?;
         let edges = stored_edges(store, &path)?;
-        only_stored(store, &path, &edges)?;
-        Ok(Held { path, base: held.base, text, edges })
+        let citing = only_stored(store, &path, &edges)?;
+        Ok(Held { path, base: held.base, text, edges, citing })
     }
 
     /// The note with a new text, which keeps its title: a new one gives the file another name.
@@ -292,13 +294,14 @@ impl Sides<'_> {
         let kept_by = HistoryId(id.clone());
         writes.push(Write::Replace { page: named(&held.path)?, base: held.base.clone(), body, kept_by });
 
+        let citing = citing(store, &held.citing, &held.path, names, inputs, rules)?;
         let saved = terminal::Saved {
             operation: edit.operation,
             note: self.note,
             after: &self.after.source_hash,
             written: writes.iter().map(|write| write.page().as_str().to_owned()).collect(),
             standing: &standing,
-            rejected: rejected(&cites(store, self.after, names, rules)?, note, inputs, rules)?,
+            rejected: rejected(&citing, &cites(store, self.after, names, rules)?, note, inputs, rules)?,
             is_first: reviews.slot.is_none(),
             token: &token,
         };

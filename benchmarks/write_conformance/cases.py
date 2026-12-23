@@ -465,6 +465,8 @@ CASES: tuple[Case, ...] = (
         # The index pages do not count the three yet, so Python makes the next page and counts them.
         _create("Pump spare parts", "Two valves are left.\n\n## Observations\n- [finding] Two valves are left #harbor"),
         _create("Bilge pump method", "Prime it first.\n\n## Observations\n- [finding] A primed pump draws #harbor"),
+        # Each answer about the page tells of the two that cite it.
+        _observe("Bilge pump method", "The pump drew after one fill"), _edit("Bilge pump method", "set_tags", tags=["harbor"]),
         _read("Bilge pump method"), _read("Pump repair log"), _read("Pump valve order"), _read("Pump crew briefing"),
     )),
     # Another writer left a page of a class, and a save cites it by the end of its path. A core that does not know that name

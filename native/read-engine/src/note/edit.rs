@@ -207,7 +207,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let call = read(&request.args, rules)?;
     settled(store, inputs, rules)?;
     // Python brings the index pages up to date on every edit.
-    require(rules.listing.is_some(), VaultLayout)?;
+    rules.listing.as_ref().ok_or_else(|| back(VaultLayout))?.check(store)?;
     let names = Resolver::over(store, inputs, rules)?;
     let held = Held::load(store, inputs, names.page(&call.note)?)?;
     let [at, mut second] = clock(&request.given)?;

@@ -136,6 +136,8 @@ def test_every_command_is_known_and_its_refusal_leaves_the_store_and_the_token_f
 
 def test_a_state_that_does_not_fit_the_core_is_refused_with_what_is_wrong(client, store, grant):  # noqa: F811
     """Catches a refusal that leaves open which table differs, and one that hands out a text of the vault."""
+    with sqlite3.connect(store[0]) as held:
+        held.execute("INSERT INTO store_mode VALUES (1, 'store', 1, '2026-02-10T09:00:00Z', '0.0.0')")
     assert grant() is None
     for state, named in (({}, "no inputs"), ({"inputs": {}}, "missing field"),
                          ({"inputs": {"versions": {"unicode": "13.0.0"}}}, "no tables of Unicode 13.0.0"),

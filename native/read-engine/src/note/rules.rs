@@ -3,12 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rusqlite::Connection;
 use serde::Deserialize;
 
 use super::naming::Naming;
+use super::page::stored;
 use super::routing::Routing;
+use super::require;
 use crate::derive::unicode::{casefold, strip};
+use crate::protocol::Reason::{DerivationBehind, VaultLayout};
 use crate::save::secrets::Secrets;
+use crate::save::Refusal;
 use crate::source::Census;
 
 #[derive(Deserialize)]
@@ -123,6 +128,17 @@ pub struct Listing {
     pub rows: BTreeMap<String, Vec<String>>,
     /// The heading in the index of the notes, without its count. None for a type without one there.
     pub headings: BTreeMap<String, Option<String>>,
+}
+
+impl Listing {
+    /// Refuses once an index page, or the number of the pages that they count, is no longer what Python found: its next
+    /// save of a note may write other counts.
+    pub fn check(&self, store: &Connection) -> Result<(), Refusal> {
+        for (page, sha256) in &self.pages {
+            require(stored(store, page)?.is_some_and(|held| held.base.sha256 == *sha256), VaultLayout)?;
+        }
+        require(self.census.stands(store)?, DerivationBehind)
+    }
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]

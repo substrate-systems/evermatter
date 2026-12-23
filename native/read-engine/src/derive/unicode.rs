@@ -6,8 +6,7 @@
 //! refuses text with a character that the worker's version does not assign or that has other facts there, so these
 //! functions answer for each version that a `Version` names.
 
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer};
+use serde::de::{Deserialize, Deserializer, Error};
 use unicode_normalization::UnicodeNormalization;
 
 use super::unicode_tables::{CHANGED, CLASSES, FOLDS, VERSIONS};
@@ -31,7 +30,7 @@ impl TryFrom<String> for Version {
     }
 }
 
-/// By hand, because the derived one reads a `&'static str` only from input that lives as long.
+/// Not derived: for a field of a `'static` text the derived one asks that the whole input lives as long.
 impl<'de> Deserialize<'de> for Version {
     fn deserialize<D: Deserializer<'de>>(stated: D) -> Result<Version, D::Error> {
         Version::try_from(String::deserialize(stated)?).map_err(D::Error::custom)

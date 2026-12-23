@@ -18,6 +18,7 @@ import asyncio
 import inspect
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -80,6 +81,16 @@ def rows(vault: Path, sql: str, *arguments: Any) -> list[tuple]:
 
     with closing(connection.open_reader(store_file(vault), governed=False)) as reader:
         return reader.execute(sql, arguments).fetchall()
+
+
+def swept(vault: Path) -> int:
+    """How many claims of dead processes the sweep of `write_intake_sweep` ended."""
+    from evermatter import write_intake
+
+    if not (path := write_intake.store_path(vault)).exists():
+        return 0
+    with closing(sqlite3.connect(path)) as held:
+        return held.execute("SELECT count(*) FROM intake WHERE json_extract(outcome, '$.swept')").fetchone()[0]
 
 
 #: Cleared from the start of a serving process until its start-up has run the warm turn.
@@ -393,6 +404,8 @@ async def serve(root: Path, build: bool) -> None:
                 answer(await asyncio.to_thread(settled, vault, SETTLE_SECONDS))
             elif kind == "rows":
                 answer(rows(vault, *step[1:]))
+            elif kind == "swept":
+                answer(swept(vault))
             elif kind == "core":
                 answer(await asyncio.to_thread(beside.save, root, *step[1:]))
             elif kind == "go":
