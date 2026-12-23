@@ -3,7 +3,7 @@
 ## 1. Statement vector lane
 
 - [x] 1.1 The matrix load runs once on a background thread with its own connection, catches up before it ends, and a search waits for it until its deadline
-- [x] 1.2 The lane asks between release decisions, after scoring while it reads its hits' metadata and in the member reads that serve only this lane; a cell without a matrix asks between blocks
+- [x] 1.2 The lane asks between release decisions, after scoring, while it reads its hits' metadata and in the member reads that serve only this lane; a cell without a matrix asks between blocks
 - [x] 1.3 A cut or skipped lane reports `unavailable` with reason `request_budget`; the exact-candidate check neither replaces this reason nor records a failure
 - [x] 1.4 No wider rerun starts after a cut
 

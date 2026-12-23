@@ -50,7 +50,7 @@ The statement vector lane SHALL ask for the deadline while it waits for its matr
 
 - **WHEN** the deadline passes in the statement vector lane of a search in vector mode
 - **THEN** for an unmanaged reader the word matches that the search already ranked answer in its place, read from no more parent pages than the reply can show
-- **AND** a managed reader gets `SEARCH_DEADLINE_REACHED`
+- **AND** a managed reader with word matches to read gets `SEARCH_DEADLINE_REACHED`
 
 #### Scenario: A page that the caller may not read
 
@@ -70,5 +70,7 @@ When the deadline ends the read of statement metadata for a reader that then ans
 #### Scenario: A category with many statements
 
 - **WHEN** a search by category, or a mixed search, selects more statements than the caller's limit and the deadline ends the read of their metadata
-- **THEN** the search reads at most that many pages and answers from them
+- **THEN** the search reads at most that many pages
+- **AND** a search by category answers from them
+- **AND** a mixed search answers from them, or ends with `SEARCH_DEADLINE_REACHED` when its page half still needs a needed read
 - **AND** `budget` names the stage that was cut

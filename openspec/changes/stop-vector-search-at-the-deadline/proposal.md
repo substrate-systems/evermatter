@@ -12,7 +12,7 @@ A search asks for its deadline before the statement vector lane starts, and neve
 - When the deadline cut or skipped a stage, the notice says that time ran out, also while the service is still starting.
 - When `budget` names no stage, the reply is byte-identical to the reply before this change.
 
-The reply form of a search cut in this lane is the existing one: `budget.truncated` holds `vector`. In vector mode a managed reader gets the existing refusal `SEARCH_DEADLINE_REACHED`. No field is added.
+The reply form of a search cut in this lane is the existing one: `budget.truncated` holds `vector`. In vector mode a managed reader with word matches to read gets the existing refusal `SEARCH_DEADLINE_REACHED`. No field is added.
 
 ## Impact
 
