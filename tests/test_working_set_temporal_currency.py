@@ -18,7 +18,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from evermatter import context_roles, lexstore, working_set, working_set_currency, working_set_state
+from evermatter import (
+    context_roles,
+    lexstore,
+    relation_registry,
+    semantic_units,
+    working_set,
+    working_set_currency,
+    working_set_state,
+)
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 
 PAGE = "Knowledge Base/Notes/relay-trial.md"
@@ -819,3 +827,18 @@ def test_cached_anchor_packet_changes_currency_after_midnight(tmp_path, monkeypa
     after = commands.op_activate_context(tmp_path, turn="Relay trial")
     reviewed = [unit for unit in after["units"] if unit["ref"].endswith("#review")]
     assert reviewed and all(unit.get("review_due") == "2026-11-04" for unit in reviewed)
+
+
+@pytest.mark.parametrize("scheme", ["exomem", "evermatter"])
+def test_a_replacement_in_the_text_and_in_the_store_is_one_pair(scheme):
+    """A page whose text names a replacement that the store holds too listed the later unit twice."""
+    parent = "memory/00000000-0000-4000-8000-000000000001"
+    document = semantic_units.parse_semantic_units(
+        "- [fact] The earlier view ^old\n\n## Claim\n\n- id: new\n- relations: supersedes: [[#old]]\n\nThe later view.\n",
+        path=PAGE, parent_ref=f"evermatter://{parent}",
+    )
+    old, new = (f"{scheme}://{parent}#{name}" for name in ("old", "new"))
+    pairs = working_set_currency.same_page_supersessions(
+        document, PAGE, relation_registry.core_registry(), ((new, old), (new, f"evermatter://{parent}#new")),
+    )
+    assert [(later.anchor, earlier.anchor) for later, earlier in pairs] == [("new", "old")]

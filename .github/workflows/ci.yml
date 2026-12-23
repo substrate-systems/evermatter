@@ -1044,7 +1044,8 @@ jobs:
           .venv/bin/python -m pytest -q native/test_read_engine.py
           # The comparisons with Python build their stores and vaults with the service tests' fixtures.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
-              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py
+              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
+              native/test_read_units_parity.py
           # The read door in the real service, and the owner steps that replace a store the engine holds open.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_engine_store_swap.py
       # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.

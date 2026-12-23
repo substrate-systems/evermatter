@@ -41,6 +41,7 @@ from evermatter.read_door_shadow import (
     Shadow,
     Tally,
     WorkerReply,
+    asks_again,
     compare,
     moved,
     settled,
@@ -188,6 +189,48 @@ def test_titles_that_a_worker_did_not_have_yet_count_apart_and_hide_nothing_else
     found = compare(mcp(mine), mcp(its), (["heat:a", *cold], ["heat:a"]))
     assert (found.verdict, set(found.classes)) == (verdict, set(classes))
     assert compare(mcp(mine), mcp(its), (["heat:a"], ["heat:a"])).verdict == ("same" if mine == its else "differs")
+
+
+CITED = {"state": "ready", "items": [{"path": "Knowledge Base/Notes/Fog log.md", "title": "Fog log"}], "count": 1,
+         "count_complete": True, "more": None}
+UNCITED = {"state": "ready", "items": [], "count": 0, "count_complete": True, "more": None}
+UNAVAILABLE, WARMING = {"state": "unavailable"}, {"state": "warming"}
+
+
+@pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
+    ({"cited_by": UNAVAILABLE}, {"cited_by": CITED}, "worker_warming", ("$.reply.cited_by",)),
+    ({"cited_by": WARMING}, {"cited_by": UNCITED}, "worker_warming", ("$.reply.cited_by",)),
+    ({"cited_by": UNCITED}, {"cited_by": CITED}, "differs", None),
+    ({"cited_by": CITED}, {"cited_by": UNAVAILABLE}, "differs", None),
+    ({"cited_by": UNAVAILABLE}, {"cited_by": WARMING}, "differs", None),
+    ({"cited_by": UNAVAILABLE}, {}, "differs", None),
+    ({}, {"cited_by": CITED}, "differs", None),
+    ({"cited_by": UNAVAILABLE}, {"cited_by": UNAVAILABLE}, "same", ()),
+    ({"cited_by": UNAVAILABLE}, {"cited_by": CITED, "status": "draft"}, "differs", ("truth", "$.reply.status:value", "worker_warming")),
+], ids=["unavailable", "warming", "another-count", "engine-alone-unavailable", "neither-counts", "engine-without-the-block",
+        "worker-without-the-block", "both-alike", "another-difference"])
+def test_a_worker_that_does_not_know_yet_what_cites_a_page_is_not_compared(worker, door, verdict, classes):
+    """Catches a start of the worker that counts as a fault of the engine, an engine without its index that counts as
+    a warm-up, and a warm-up that hides another difference."""
+    found = compare(mcp({**REPLY, **worker}), mcp({**REPLY, **door}), (["heat:a"], ["heat:a"]))
+    assert found.verdict == verdict
+    assert classes is None or set(found.classes) == set(classes)
+
+
+def test_a_warm_up_hides_neither_marks_nor_what_only_the_door_kept_back():
+    """Catches a hidden page in the engine's list of citations that a warm-up explains away."""
+    warming, whole = mcp({**REPLY, "cited_by": UNAVAILABLE}), mcp({**REPLY, "cited_by": CITED})
+    assert compare(warming, whole, (["heat:a"], [])).verdict == "differs"
+    found = compare(warming, whole, (["heat:a"], ["heat:a"]), {"withheld:x": "$.reply.cited_by"})
+    assert found.verdict == "differs" and "governance" in found.classes
+    assert compare(warming, whole, None).verdict == "worker_warming", "no marks to compare is no difference"
+
+
+def test_a_warm_up_is_neither_asked_again_nor_counted_as_equal():
+    warming = Compared("worker_warming", ("$.reply.cited_by",))
+    for change, marked in ((True, True), (False, False)):
+        assert settled(warming, moved=change, marked=marked, again=False) == warming
+    assert not asks_again(warming)
 
 
 @pytest.fixture

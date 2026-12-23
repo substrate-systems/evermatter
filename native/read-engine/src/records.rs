@@ -436,9 +436,9 @@ pub(crate) const PENDING_CREATE: &str = "SELECT 1 FROM store_meta WHERE key='pen
 /// reading of its lines cannot be sure of it or has no time left (`Control::refusal`).
 fn header_value(manifest: &str, wanted: &str, control: &Control) -> Option<Option<Y>> {
     let (header, _) = read::split_frontmatter(manifest)?;
-    let mut lines = Vec::new();
+    let (mut before, mut lines) = (Vec::new(), Vec::new());
     let mut within = false;
-    for line in header.lines() {
+    for line in yaml::lines(header)? {
         // Any other line opens the next key.
         if !line.trim().is_empty() && !line.starts_with([' ', '\t', '#', '-']) {
             within = yaml::split_key(line).ok()?.0 == wanted;
@@ -448,10 +448,18 @@ fn header_value(manifest: &str, wanted: &str, control: &Control) -> Option<Optio
         }
         if within {
             lines.push(line);
+        } else if lines.is_empty() {
+            before.push(line);
         }
     }
     if lines.is_empty() {
         return Some(None);
+    }
+    // A quoted value can go on at the first column. So after a quote, only the text from the start tells a key from a
+    // part of that value.
+    if before.iter().any(|line| line.contains(['"', '\''])) {
+        before.append(&mut lines);
+        lines = before;
     }
     let value = yaml::parse_while(&lines.join("\n"), Mode::Frontmatter, &|| !control.late()).ok()?;
     value.get(wanted).cloned().map(Some)
@@ -502,7 +510,7 @@ fn field_order(manifest: &str) -> Option<Vec<String>> {
     // The indent of `item_schema`'s own keys, and of the fields below its `fields` key.
     let (mut member, mut declared) = (None, None);
     let mut within_fields = false;
-    for line in header.lines() {
+    for line in yaml::lines(header)? {
         let text = line.trim_start_matches(' ');
         let indent = line.len() - text.len();
         if text.is_empty() || text.starts_with('#') {

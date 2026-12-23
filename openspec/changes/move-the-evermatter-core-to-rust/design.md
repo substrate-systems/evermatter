@@ -104,6 +104,8 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 - The door serves only the vault owner's page reads and records queries.
 - The door serves only through an engine of its own release. With any other it never becomes ready (`engine_version`), so no older engine serves or counts under `this_release`.
 - The door tells the caller of failed saves as the worker does, from the same store.
+- A page read can ask for the whole file (`include_raw`), and the worker refuses that when the stored file holds a secret. The engine states the stored text where the reply shows it otherwise. The door scans that text as the worker does, and passes the read when it holds a secret or when the filter masks any part of the reply (`scrubbed`).
+- The engine leaves every page read that ends in an error to the worker, and also a brief (`part: brief`) and a reference to a save that still waits.
 - The engine reads pages only in a vault of the nested layout so far. A new vault has the root layout, unless its owner chose the other. The worker answers its page reads, and the status counts each under `vault_layout`. A records query has no such limit.
 - The receipt commits before the reply leaves. The door keeps no input of a release decision from one request to the next.
 - A door that is told to end takes no new request and finishes a receipt that it has begun. When a door ends without a goodbye, the worker counts the one receipt that such an end can leave written and not counted. Any other fault in the receipts stays an alarm.
@@ -177,6 +179,7 @@ The one sentence for each command also says how many answers were not compared, 
 - *A commit between the two reads* explains a difference as well as a fault does. The ingress then asks both once more, and that result takes the first one's place. If the store changed again, the read is not compared (`store_moved`).
 - *Two different notices of failed saves* are asked for once more in the same way, because a save can fail between the two reads. If they still differ, that is a `notice` difference. A process that had no time to count tells its caller so, and one that had no time for the names gives only the count. If that happens again on the second try, the read is not compared (`notice_unknown`).
 - *Unknown marks.* Two equal replies are not compared when the worker no longer holds the read's receipt and log marks (`marks_unknown`). Two different replies still count as a difference.
+- *A worker that cannot say yet what cites the page* explains its missing list. The rest of the two replies is compared. An equal rest makes the read one that was not compared (`worker_warming`), and any other difference counts as one.
 - *A worker that could not read then* gives nothing to compare with (`worker_unavailable`). When its store has an unfinished change, such as the create of a collection, the read counts apart (`worker_busy`), because an engine that answers in the middle of that change may be wrong.
 
 Before a switch, somebody reads the classes of the reads under `not_compared` and explains each `worker_busy` read.
