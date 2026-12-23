@@ -164,6 +164,12 @@ def _configuration_signature(root: Path, configured: str) -> tuple:
     return configured, config, requirement, manifest
 
 
+def forget() -> None:
+    """Drop every snapshot this process holds, so the next question reads the configuration again."""
+    with _SNAPSHOTS_LOCK:
+        _SNAPSHOTS.clear()
+
+
 def release_stamp(root: Path) -> tuple:
     return _configuration_signature(root, os.environ.get(CONFIG_ENV, "").strip())
 

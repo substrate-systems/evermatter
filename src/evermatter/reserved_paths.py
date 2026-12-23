@@ -742,6 +742,11 @@ _REGISTRY = (
         exact=_sqlite_family(".served-context.sqlite"),
     ),
     InternalStateDescriptor(
+        "read-door-shadow", "read_door_shadow", StatePlacement.EXTERNAL_STATE,
+        rebuildable=True,
+        exact=_sqlite_family(".read-door-shadow.sqlite"),
+    ),
+    InternalStateDescriptor(
         "brief-watermarks", "brief_watermarks", StatePlacement.EXTERNAL_STATE,
         rebuildable=True,
         exact=_sqlite_family(".brief-watermarks.sqlite"),

@@ -53,7 +53,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Final
 
-from . import call_spans, context_refs, derived_receipts, foreground_priority, freshness
+from . import (
+    call_spans,
+    context_refs,
+    derived_receipts,
+    foreground_priority,
+    freshness,
+    session_emission,
+)
 from .find_types import ParsedPage
 
 #: Bound content hydration, while the complete custody footprint stays available.
@@ -92,6 +99,8 @@ _UNREADABLE: Final = object()
 
 _STATE_LOCK = threading.RLock()
 _STATES: dict[str, _VaultState] = {}
+#: Vaults whose pending custody this process has seen. A worker beside a read door keeps the mark in the vault's
+#: shared file instead (`session_emission`): the read engine reads it there, and a restart of the worker keeps it.
 _OBSERVED_CUSTODY: set[str] = set()
 #: Bodies already proven against their receipt, by vault key and path. Every
 #: publication and retirement fences `_STATES` out, and the rehydration after it
@@ -248,8 +257,8 @@ def _accept_custody_snapshot(
     """Initial absence is compatible; lost observed custody remains unknown."""
     with _STATE_LOCK:
         if snapshot.snapshot_generation or snapshot.paths:
-            _OBSERVED_CUSTODY.add(key)
-        return bool(snapshot.snapshot_generation or snapshot.paths) or key not in _OBSERVED_CUSTODY
+            _note_custody(key)
+        return bool(snapshot.snapshot_generation or snapshot.paths) or not _custody_seen(key)
 
 
 def vault_rel_path(vault_root: Path, path: Path | str) -> str | None:
@@ -728,13 +737,43 @@ def publish(vault_root: Path, receipt: object) -> bool:
         # rehydration reads only what changed. Whether a persistent lane holds
         # an identity is asked of that lane, never cached.
         _STATES.pop(key, None)
-        _OBSERVED_CUSTODY.add(key)
+        _note_custody(key)
     return True
 
 
 # --------------------------------------------------------------------------- #
 # Hydration and the request-time projection
 # --------------------------------------------------------------------------- #
+
+
+def _note_custody(key: str) -> None:
+    """Record, under `_STATE_LOCK`, that pending custody was seen for the vault.
+
+    This process always remembers it; a worker beside a read door also records it in the shared file, so that the read
+    engine and the next worker find it.
+    """
+    _OBSERVED_CUSTODY.add(key)
+    shared = session_emission.shared(key)
+    if shared is not None:
+        shared.note_custody()
+
+
+def _custody_seen(key: str) -> bool:
+    if key in _OBSERVED_CUSTODY:
+        return True
+    shared = session_emission.shared(key)
+    return shared is not None and shared.custody_observed()
+
+
+def custody_observed(vault_root: Path) -> bool:
+    """Whether pending custody has been seen for the vault.
+
+    Once it has, an empty snapshot at generation 0 means custody was lost (``_accept_custody_snapshot``).
+    A worker beside a read door keeps the mark in a file that the engine reads inside its own read window, and
+    that a restart of the worker keeps; the service manager forgets it when the service starts.
+    """
+    with _STATE_LOCK:
+        return _custody_seen(_key(Path(vault_root)))
 
 
 def overlay(vault_root: Path) -> PendingOverlay:
@@ -940,7 +979,8 @@ def reset(vault_root: Path | None = None) -> None:
 
     A restart is exactly this state: no process global survives, and the next
     request hydrates the whole bounded projection from Lane 1's receipts before
-    managed recall may be declared ready.
+    managed recall may be declared ready. The custody mark of a worker beside a read door
+    lives in the vault's shared file and stays: a restart of the worker keeps it.
     """
     with _STATE_LOCK:
         if vault_root is None:
