@@ -4463,7 +4463,8 @@ async def _reconcile_row(
             retry_minutes = observation.statefulset_backup_retry_minutes
         # automate-cloud-releases D10: a new liveness timing alone would replace a serving pod at its next apply, and
         # an hourly backup applies outside the cell's window. The live timing stays while a replica runs on this image
-        # and digest; an upgrade, a stop or a digest re-apply replaces the pod anyway and brings the new timing.
+        # and digest; an upgrade, a stop or a digest re-apply replaces the pod anyway and brings the new timing. The
+        # digest is itself a pod-template annotation, so each of its inputs replaces the pod, the storage size too.
         keeps_pod = (bool(observation.statefulset_replicas) and decision.image == observation.statefulset_image
                      and render_digest == observation.statefulset_render_digest)
         resources, placement = cluster_config.workload_for_cell(row.cell_id)

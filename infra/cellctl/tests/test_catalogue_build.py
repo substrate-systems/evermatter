@@ -326,20 +326,22 @@ def test_bound_image_pull_counts_as_running_but_pending_node_capacity_does_not()
     assert terminating.bound and not terminating.waiting
 
 
-@pytest.mark.parametrize("deleted_at, failed", [(None, True), (NOW, False)], ids=["killed", "cancelled"])
-def test_a_killed_builds_pod_fails_the_build_before_the_job_reports_it(deleted_at, failed):
-    """An attempt that starts in that gap must still log the lost build; a cancelled pod also ends as Failed."""
+@pytest.mark.parametrize("phase, deleted_at, outcome", [
+    ("Failed", None, "failed"), ("Failed", NOW, "pending"), ("Succeeded", None, "succeeded"), ("Succeeded", NOW, "pending"),
+], ids=["killed", "cancelled", "finished", "cancelled-as-it-finished"])
+def test_an_ended_pod_ends_the_build_before_the_job_reports_it(phase, deleted_at, outcome):
+    """An attempt that starts in that gap must log what the build did; a cancelled pod also ends as Failed."""
     name, namespace = catalogue_build_name(IMAGE_B), namespace_name(CELL)
     spec = NS(containers=[NS(image=IMAGE_B)], node_name="worker-one")
     job = NS(metadata=NS(namespace=namespace, name=name, annotations={}, creation_timestamp=NOW),
              spec=NS(template=NS(spec=spec)), status=NS(succeeded=None, failed=None, conditions=None))
     pod = NS(metadata=NS(namespace=namespace, labels={"batch.kubernetes.io/job-name": name}, deletion_timestamp=deleted_at),
-             spec=spec, status=NS(phase="Failed"))
+             spec=spec, status=NS(phase=phase))
     client = ClusterClient.__new__(ClusterClient)
     client._batch = NS(list_job_for_all_namespaces=lambda **kwargs: NS(items=[job], metadata=None))
     client._core = NS(list_pod_for_all_namespaces=lambda **kwargs: NS(items=[pod], metadata=None))
     build = client.observe_catalogue_builds()[namespace][0]
-    assert build.failed is failed and not build.running
+    assert build.outcome == outcome and not build.running
 
 
 @pytest.mark.parametrize("condition, reason, outcome", [

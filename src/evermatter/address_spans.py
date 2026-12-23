@@ -20,11 +20,16 @@ from functools import cache
 
 import linkify_it
 
-#: The release whose scan is mirrored here.
+#: The release whose scan is mirrored here. Delete the mirror, and call `match` for every install,
+#: with the parser-version bump that raises the dependency to 2.2 or later: that release scans in
+#: one pass itself, and its other spans change the results of pages already read.
 _MIRRORED = linkify_it.__version__.startswith("2.1.")
 
 #: Where a hit's leading character sits, then where its address starts and ends.
 _Hit = tuple[int, int, int]
+
+#: The scheme linkify-it writes in front of an address that names none.
+_WEB, _MAIL = "http://", "mailto:"
 
 
 @dataclass(frozen=True, slots=True)
@@ -203,10 +208,15 @@ def _shared() -> linkify_it.LinkifyIt:
 
 def address_spans(text: str) -> Iterator[tuple[int, int]]:
     """The `(start, end)` of each address, in order, as `LinkifyIt().match(text)` reports them."""
+    return ((start, end) for start, end, _url in addresses(text))
+
+
+def addresses(text: str) -> Iterator[tuple[int, int, str]]:
+    """The `(start, end, url)` of each address, in order, as `LinkifyIt().match(text)` reports them."""
     if not _MIRRORED or _SURROGATE.search(text):
         # From 2.2, `match` keeps nothing on the instance. 2.1 does, so each of its calls gets one.
         linkify = linkify_it.LinkifyIt() if _MIRRORED else _shared()
-        yield from ((match.index, match.last_index) for match in linkify.match(text) or ())
+        yield from ((match.index, match.last_index, match.url) for match in linkify.match(text) or ())
         return
     scan = _Scan(text)
     hint_ahead = _ahead(scan.hint_later)
@@ -214,17 +224,17 @@ def address_spans(text: str) -> Iterator[tuple[int, int]]:
     email_ahead = _ahead(scan.email_later)
     tail = 0
     while tail < len(text):
-        best = scan.schema_address(tail)
+        best, scheme = scan.schema_address(tail), ""
         hint = hint_ahead(tail)
         # linkify-it looks for a bare host only if something domain-like comes before the schema's address.
         if hint and (best is None or hint[0] < best[1]):
             host = scan.host_here(tail) or host_ahead(tail)
             if host and (best is None or host[1] < best[1]):
-                best = host
+                best, scheme = host, _WEB
         email = scan.email_here(tail) or email_ahead(tail)
         if email and (best is None or (email[1], -email[2]) < (best[1], -best[2])):
-            best = email
+            best, scheme = email, _MAIL
         if best is None:
             return
-        yield best[1], best[2]
+        yield best[1], best[2], scheme + text[best[1] : best[2]]
         tail = best[2]

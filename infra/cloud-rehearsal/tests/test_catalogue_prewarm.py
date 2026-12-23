@@ -4,6 +4,7 @@ are checked here; the scenarios themselves run in the `catalogue-prewarm` workfl
 
 from __future__ import annotations
 
+import asyncio
 import datetime as dt
 import json
 import logging
@@ -12,6 +13,7 @@ import re
 import subprocess
 import sys
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -19,6 +21,7 @@ from cellctl import reconcile
 
 from cloud_rehearsal import bump_parser_version, images, large_import
 from cloud_rehearsal import catalogue_prewarm as cp
+from cloud_rehearsal.report import StepFailure
 
 BUILD_LABELS = {"exomem.io/cell-job": "catalogue-build"}
 UTC = dt.UTC
@@ -366,3 +369,177 @@ def test_a_settled_cell_passes_an_unpublished_release_is_not_judged_and_an_unrea
     assert cp.scenario_gate(SETTLED_ROW, _cell_statefulset(), {}, RELEASE) == {}
     assert cp.scenario_gate(on_older, _cell_statefulset(), {}, None) == {}
     assert list(cp.scenario_gate(SETTLED_ROW, None, {}, RELEASE)) == ["statefulset_carries_no_hold"]
+
+
+RECEIPT = {"queued_write": {"ref": "evermatter://queued-write/1", "status": "accepted"}}
+
+
+def _run(name: str = "completed_build", **ctx) -> cp.Run:
+    context = SimpleNamespace(b=SimpleNamespace(cell_id="0123456789abcdef"), **ctx)
+    settings = SimpleNamespace(idle_minutes=1, force_minutes=1)
+    plan = SimpleNamespace(settings=settings, scaled=float, notes=12000, scenarios="memory-limit",
+                           images=("cell:2", "cell:3", "cell:4"))
+    return cp.Run(context, plan, {"checks": {}}, name)
+
+
+def _no_pause(monkeypatch) -> None:
+    async def pause(_seconds: float) -> None: ...
+
+    monkeypatch.setattr(cp.asyncio, "sleep", pause)
+
+
+def _edited_cell(answer: dict, states: list[str], lands_after: int):
+    """A cell that applies an accepted save only after `lands_after` looks at the vault for its note."""
+
+    looks: list[str] = []
+
+    def in_cell(script: str, *args: str, what: str):
+        if script == cp.MCP_PROBE and args[1] == "write":
+            looks.append(args[0].rsplit(" ", 1)[-1])
+            return {"is_error": False, "result": answer}
+        if script == cp.MCP_PROBE:
+            assert args == (RECEIPT["queued_write"]["ref"], "receipt")
+            return {"is_error": False, "result": {"queued_write": {"state": states.pop(0) if len(states) > 1 else states[0]}}}
+        if script == cp.TOKEN_NOTES:
+            looks.append(args[0])
+        landed = [f"Notes/edited-{looks[0]}.md"] if looks and len(looks) > lands_after else []
+        if script == cp.MANIFEST:
+            return {"seed.md": [1, 1, "a"], **{path: [1, 1, "b"] for path in landed}}
+        return landed if script == cp.TOKEN_NOTES else {"staged": [cp.STAGED_PREFIX + "new.sqlite"]}
+
+    return in_cell
+
+
+@pytest.mark.parametrize("answer, states, lands_after, written", [
+    ({"path": "Notes/edited.md"}, [], 0, True),
+    (RECEIPT, ["queued", "applying", "applied"], 3, True),
+    (RECEIPT, ["applied"], 4, True),
+    (RECEIPT, ["queued"], 0, False),
+    (RECEIPT, ["queued", "failed"], 10**6, False),
+    (RECEIPT, ["applied"], 10**6, False),
+    ({"path": "Notes/edited.md"}, [], 10**6, False),
+], ids=["committed", "accepted-then-applied", "applied-before-its-note-shows", "never-settles", "fails", "never-lands",
+        "committed-without-a-note"])
+def test_the_edits_footprint_is_read_once_its_save_has_settled_and_its_note_is_on_disk(
+        monkeypatch, answer, states, lands_after, written):
+    _no_pause(monkeypatch)
+    clock = iter(range(0, 10**6, 5))  # each look at the clock is five seconds later
+    monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=lambda: next(clock)))
+    run = _run(kubectl=lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="staged\n"))
+    run.record["before"] = {"identity": "old"}
+    run.in_cell = _edited_cell(answer, list(states), lands_after)
+
+    _prefix, footprint = asyncio.run(cp._evidence_before_stop(run, {"job": "catalogue-build-1"}))
+
+    assert run.checks["edit_after_the_build_written"] is written, run.record["edit"]
+    if lands_after < 10**6:
+        assert run.checks["edit_created_its_note"] and footprint["added"] == [footprint["note"]]
+    else:
+        assert not run.checks["edit_created_its_note"] and footprint["note"] is None
+
+
+def test_a_completed_build_leaves_its_memory_to_the_next_scenarios_when_a_later_check_fails(monkeypatch):
+    run, shared = _run(), {}
+
+    async def nothing(*_args, **_kwargs) -> None: ...
+
+    async def watch(_done, *, what: str, **_kwargs):
+        if what == "the idle attempt to start":
+            raise StepFailure("the attempt never started")
+        run.last_view = {"state": "complete", "started_at": "2026-01-01T10:00:00Z", "completed_at": "2026-01-01T10:03:00Z"}
+        run.samples = [{"mono": 1.0, "memory_unreclaimable": 700}, {"mono": 2.0, "memory_unreclaimable": 900}]
+        return SimpleNamespace(build={"bound": True, "state": "complete"}, idle=None, attempting=False,
+                               row={"hold_kind": None}, serving={"old": "serving"})
+
+    async def evidence(_run, _view):
+        return "new", {"added": [], "changed": [], "removed": [], "note": None}
+
+    monkeypatch.setattr(cp, "_begin", nothing)
+    monkeypatch.setattr(cp, "_manifest", lambda _run, _when: {})
+    monkeypatch.setattr(cp, "_evidence_before_stop", evidence)
+    run.open_window, run.watch, run.touch = nothing, watch, lambda: True
+
+    with pytest.raises(StepFailure, match="never started"):
+        asyncio.run(cp._completed_build(run, shared))
+    assert shared["unreclaimable_bytes"] == 900
+
+
+def test_a_build_that_cannot_be_sized_stops_before_it_publishes_its_release(monkeypatch):
+    began = []
+
+    async def begin(run) -> None:
+        began.append(run.name)
+
+    monkeypatch.setattr(cp, "_begin", begin)
+    for name in ("near_limit_build", "killed_build"):
+        with pytest.raises(StepFailure, match="was not measured"):
+            asyncio.run(cp.SCENARIOS[name][0](_run(name), {"build_resources": {}}))
+    assert began == []
+
+
+@pytest.mark.parametrize("window_works", [True, False], ids=["the-cell-takes-the-release", "the-cell-cannot"])
+def test_a_scenario_that_stops_early_does_not_leave_its_release_to_the_next(monkeypatch, window_works):
+    """The stage publishes one release per scenario, and the next scenario starts from a cell that runs the last one."""
+
+    cell = {"observed_state": "running", "ready": True, "hold_kind": None, "observed_image": "cell:1"}
+    order: list[str] = []
+
+    async def read_cell(_cell_id):
+        return dict(cell)
+
+    async def rollout():
+        return {"paused": False}
+
+    async def wait_cell(_cell_id, done, **_kwargs):
+        if not done(cell):
+            raise StepFailure("the cell did not take the release")
+
+    async def open_window(run, **_kwargs):
+        order.append(f"window for {run.name}")
+        if window_works:
+            cell["observed_image"] = run.record["image"]
+
+    async def stops_early(run, _shared):
+        order.append(run.name)
+        run.record["image"] = run.plan.images[run.index]
+        raise StepFailure("an early stop")
+
+    async def passes(run, _shared):
+        order.append(run.name)
+        run.record["image"] = cell["observed_image"] = run.plan.images[run.index]
+
+    async def provision(_ctx, _plan, _record):
+        return "Fixture"
+
+    class NoDiagnostics:
+        def __init__(self, _ctx) -> None: ...
+        def follow_cellctl(self) -> None: ...
+        def capture(self, *_args) -> list[str]: return []
+        def stop(self) -> dict: return {}
+
+    _no_pause(monkeypatch)
+    monkeypatch.setattr(cp, "GATE_SETTLE_SECONDS", 0)
+    monkeypatch.setattr(cp, "seconds_until_day_fits", lambda _now, _span: 0)
+    monkeypatch.setattr(cp, "Diagnostics", NoDiagnostics)
+    monkeypatch.setattr(cp, "_provision", provision)
+    monkeypatch.setattr(cp, "_configuration", lambda _ctx, _plan: {
+        "cellctl_environment": {cp.RESOURCES_ENV: "{}"}, "build_profile": {}})
+    monkeypatch.setattr(cp.Run, "open_window", open_window)
+    monkeypatch.setattr(cp, "SCENARIOS", {"completed_build": (stops_early, 1), "near_limit_build": (passes, 1),
+                                          "killed_build": (passes, 1)})
+    read = SimpleNamespace(returncode=0, stdout='{"metadata": {}}')
+    ctx = _run(cell=read_cell, rollout=rollout, wait_cell=wait_cell, kubectl=lambda *args, **kwargs: read,
+               report=SimpleNamespace(overlays=[], stages={"catalogue_prewarm": {}})).ctx
+
+    with pytest.raises(StepFailure, match="an early stop"):
+        asyncio.run(cp.run_catalogue_prewarm(ctx, _run().plan))
+
+    scenarios = ctx.report.stages["catalogue_prewarm"]["evidence"]["scenarios"]
+    first = scenarios["completed_build"]
+    assert order[:2] == ["completed_build", "window for completed_build"]
+    if window_works:
+        assert first["recovery"]["outcome"] == "recovered" and not first["gate_after"]["failed"]
+        assert [scenarios[name]["state"] for name in ("near_limit_build", "killed_build")] == ["PASS", "PASS"]
+    else:
+        assert first["recovery"]["outcome"] == "failed" and "cell_on_the_released_image" in first["gate_after"]["failed"]
+        assert [scenarios[name]["state"] for name in ("near_limit_build", "killed_build")] == ["BLOCKED", "BLOCKED"]

@@ -121,6 +121,8 @@ CATCH_UP_SLACK = 150  # seconds beyond the idle minute within which an undeferre
 # The memory-limit set's limits, as shares of the memory that the first build could not reclaim. Above it, the 30%
 # covers a peak between two samples. Below it, the kernel must kill the build, because a container has no swap.
 NEAR_LIMIT_SHARE, KILL_LIMIT_SHARE = 1.3, 0.7
+EDIT_TIMEOUT = 120  # within which an accepted save must be applied and its note be on disk
+EDIT_POLL_SECONDS = 2.0
 NEAR_LIMIT_SLOWDOWN = 3  # how much longer a build that keeps losing its page cache may take (an unverified estimate)
 REPEAT_WATCH_SECONDS = 100.0  # three of cellctl's 30-s passes, in which a failed build must not start again
 LARGE_PAGE_LINES = 40000  # links or open brackets in each large page
@@ -240,6 +242,14 @@ store = lexstore.LexicalStore(Path((os.environ.get('EVERMATTER_VAULT_PATH') or o
 conn = sqlite3.connect(store.path.as_uri() + '?mode=ro', uri=True)
 print(json.dumps({path: conn.execute('SELECT 1 FROM pages WHERE path = ?', (path,)).fetchone() is not None
                   for path in sys.argv[1:]}))
+"""
+
+# Runs inside the cell, read-only: the vault's notes whose file name ends with the harness's own token.
+TOKEN_NOTES = """
+import json, os, sys
+from pathlib import Path
+root = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
+print(json.dumps([str(path.relative_to(root)) for path in root.rglob(f'*-{sys.argv[1]}.md')]))
 """
 
 # Runs inside the cell: size, mtime and hash of every vault file, to compare across the scenario.
@@ -1248,6 +1258,9 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
     run.touch()
     view = run.last_view or {}
     run.check("build_completed", view.get("state") == "complete", blocking=False, said=f"the build ended as {view.get('state')}")
+    if view.get("state") == "complete":
+        # Kept here, so that a check of this scenario that fails later leaves the memory scenarios their measurement.
+        shared.setdefault("unreclaimable_bytes", reduce_samples(run.samples)["unreclaimable_peak_bytes"])
     seconds = _seconds(view.get("started_at"), view.get("completed_at"))
     shared["build_seconds"] = seconds
     run.observe("build_time_in_range", seconds is not None and SHORT_BUILD_SECONDS <= seconds <= long_build,
@@ -1257,7 +1270,7 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
     run.record["phase"] = "evidence_before_stop"
     prefix, footprint = None, {"added": [], "changed": [], "removed": []}
     try:
-        prefix, footprint = _evidence_before_stop(run, view)
+        prefix, footprint = await _evidence_before_stop(run, view)
     except StepFailure as error:  # an in-cell read failed, as it does once the stop has begun
         run.check("evidence_before_stop_read", False, blocking=False, said=str(error)[:300])
 
@@ -1311,7 +1324,6 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
     run.check("vault_changed_only_by_the_edit", not any(unexpected.values()),
               said=json.dumps(run.record["vault_changes"]["counts"]))
     run.finish()
-    shared.setdefault("unreclaimable_bytes", run.record["peaks"].get("unreclaimable_peak_bytes"))
 
 
 async def _large_page_build(run: Run, shared: dict[str, Any]) -> None:
@@ -1365,8 +1377,8 @@ async def _killed_build(run: Run, shared: dict[str, Any]) -> None:
     """A build that needs more memory than its limit costs its cell a cold rebuild and nothing else."""
 
     idle_seconds, long_build = run.plan.settings.idle_minutes * 60, run.plan.scaled(LONG_BUILD_SECONDS)
-    await _begin(run)
     with _build_memory(run, shared, kill_limit_mib) as limit:
+        await _begin(run)
         run.watch_pods()
         await run.open_window(need_seconds=long_build + REPEAT_WATCH_SECONDS + idle_seconds + CATCH_UP_SLACK)
         run.record["phase"] = "killed_build"
@@ -1397,7 +1409,43 @@ async def _killed_build(run: Run, shared: dict[str, Any]) -> None:
     run.finish()
 
 
-def _evidence_before_stop(run: Run, view: dict[str, Any]) -> tuple[str | None, dict[str, list[str]]]:
+def _body(reply: dict[str, Any]) -> dict[str, Any]:
+    """A tool's own answer, which some calls wrap in `result`."""
+
+    body = reply["result"]
+    return nested if isinstance(nested := body.get("result"), dict) else body
+
+
+async def _save_edit(run: Run, phrase: str, token: str) -> None:
+    """Write the edit and wait until its save has settled and its note is on disk.
+
+    A save that meets a busy boundary is accepted into the cell's durable queue and applied after the reply, so the
+    reply alone proves no file. A save that fails, or a note that never lands, fails its check.
+    """
+
+    began, saved = time.monotonic(), run.record.setdefault("edit", {})
+    edit = run.in_cell(MCP_PROBE, phrase, "write", what="the edit after the build")
+    receipt = (_body(edit).get("queued_write") or {}).get("ref")
+    saved["answered"] = "refused" if edit["is_error"] else "accepted" if receipt else "committed"
+    settled, landed, said = not receipt, [], json.dumps(edit["result"])[:300]
+    while not edit["is_error"]:
+        if not settled:
+            reply = run.in_cell(MCP_PROBE, receipt, "receipt", what="the edit's receipt")
+            state = (_body(reply).get("queued_write") or {}).get("state")
+            settled, said = state == "applied", json.dumps(reply["result"])[:300]
+            if state in ("failed", "kept"):  # the save's two ends that write nothing further
+                break
+        landed = run.in_cell(TOKEN_NOTES, token, what="the edit's note on disk")
+        if settled and landed or time.monotonic() - began >= EDIT_TIMEOUT:
+            break
+        await asyncio.sleep(EDIT_POLL_SECONDS)
+    run.last_touch = time.monotonic()  # each read of the receipt is a request, so the idle clock starts here
+    saved.update({"settled": settled, "notes_on_disk": len(landed), "seconds": round(run.last_touch - began, 1)})
+    run.check("edit_after_the_build_written", settled and bool(landed) and not edit["is_error"], blocking=False,
+              said=f"after {saved['seconds']} s: {json.dumps(saved)}; the last answer read {said}")
+
+
+async def _evidence_before_stop(run: Run, view: dict[str, Any]) -> tuple[str | None, dict[str, list[str]]]:
     """The staged copy the build left and an edit written after it. Returns the copy's identity prefix, None
     unless exactly one copy was staged, and the edit's footprint on the vault."""
 
@@ -1413,9 +1461,7 @@ def _evidence_before_stop(run: Run, view: dict[str, Any]) -> tuple[str | None, d
     before_edit = _manifest(run, "before the edit")
     token = secrets.token_hex(4)
     phrase = f"Edited after the build {token}"
-    edit = run.in_cell(MCP_PROBE, phrase, "write", what="the edit after the build")
-    run.last_touch = time.monotonic()
-    run.check("edit_after_the_build_written", not edit["is_error"], blocking=False, said=json.dumps(edit["result"])[:300])
+    await _save_edit(run, phrase, token)
     # The edit's own footprint: what it wrote is the only change the vault may show after the restart.
     footprint = diff_manifests(before_edit, _manifest(run, "after the edit"))
     # A governed write also updates indexes and the log, so the edit is found by the harness's own random title token.
@@ -1670,11 +1716,34 @@ async def _gate(run: Run, image: str | None) -> dict[str, Any]:
         await asyncio.sleep(GATE_POLL_SECONDS)
 
 
+async def _recover(run: Run, image: str | None) -> dict[str, Any]:
+    """Let the cell of a scenario that stopped early take the published release, which the next scenario starts from.
+
+    It opens the cell's window as a scenario does, and it resumes no rollout and clears no hold. It never raises: the
+    gate after it judges the cell.
+    """
+
+    began, recovery = time.monotonic(), {"image": image}
+    try:
+        row, rollout = await run.ctx.cell(run.cell_id), await run.ctx.rollout()
+        if image is None or rollout.get("paused") or _running_ready(image)(row):
+            return {**recovery, "outcome": "not_attempted" if rollout.get("paused") else "not_needed"}
+        if row.get("observed_image") != image and row.get("hold_kind") is None:
+            await run.open_window(need_seconds=0)
+        await run.ctx.wait_cell(run.cell_id, _running_ready(image), timeout=READY_TIMEOUT, interval=3,
+                                description=f"the cell to take the release that {run.name} left behind")
+        recovery["outcome"] = "recovered"
+    except Exception as error:  # noqa: BLE001 - recorded; cancellation passes through
+        recovery.update({"outcome": "failed", "failure": str(error)[:300] if isinstance(error, StepFailure) else _where(error)})
+    return {**recovery, "seconds": round(time.monotonic() - began)}
+
+
 async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
     """Provision the scenario cell, run the plan's scenarios, and fail the stage on any unmet check.
 
-    After each scenario a gate reads whether the cell is fit for the next one; when it is not, the scenarios
-    left are BLOCKED at once instead of each waiting for a cell that will not settle.
+    A scenario that stops early may leave its release untaken, so the cell takes it before the next scenario. After
+    each scenario a gate reads whether the cell is fit for the next one; when it is not, the scenarios left are
+    BLOCKED at once instead of each waiting for a cell that will not settle.
     """
 
     if len(plan.images) != len(RELEASES):
@@ -1702,7 +1771,8 @@ async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
         save()
         blocked: str | None = None
         published: str | None = None  # the last release the stage published, which the cell should run
-        for index, name in enumerate(SCENARIO_SETS[plan.scenarios]):
+        names = SCENARIO_SETS[plan.scenarios]
+        for index, name in enumerate(names):
             runner, span = SCENARIOS[name]
             if blocked:
                 record["scenarios"][name] = {"state": "BLOCKED", "failure": blocked, "checks": {}}
@@ -1733,6 +1803,9 @@ async def run_catalogue_prewarm(ctx: Context, plan: CataloguePlan) -> dict:
                 run.finish()
             save()
             published = run.record.get("image") or published
+            if scenario["state"] == "FAILED" and name != names[-1]:
+                scenario["recovery"] = await _recover(run, published)
+                save()
             gate = scenario["gate_after"] = await _gate(run, published)
             run.check("cell_settled_after_the_scenario", not gate["failed"], blocking=False,
                       said="; ".join(f"{key}: {value}" for key, value in gate["failed"].items()))

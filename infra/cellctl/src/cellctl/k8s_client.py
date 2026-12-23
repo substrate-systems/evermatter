@@ -697,18 +697,17 @@ class ClusterClient:
             # Bound image pulls count as activity; Pending without a node is capacity waiting.
             running = any(p.spec.node_name and p.status.phase in ("Pending", "Running")
                           and p.metadata.deletion_timestamp is None for p in family)
-            # backoffLimit 0 makes one failed pod the end of its Job, whose own status follows later. A deleted pod
-            # also ends as Failed, but that is a cancellation.
-            pod_failed = job is not None and any(
-                p.status.phase == "Failed" and p.metadata.deletion_timestamp is None for p in family)
+            # One ended pod ends its Job, since backoffLimit is 0 and the Job runs one pod. The Job's own status
+            # follows later. A deleted pod also ends, mostly as Failed, but that is a cancellation.
+            ended = {p.status.phase for p in family if p.metadata.deletion_timestamp is None} if job is not None else set()
             status = job.status if job is not None else None
             conditions = [c for c in (status.conditions if status else None) or [] if c.status == "True"]
             observed.setdefault(namespace, []).append(BuildJob(
                 name, spec.containers[0].image, node,
                 _parse_timestamp(job.metadata.creation_timestamp) if job is not None else None,
                 running=running, bound=any(p.spec.node_name for p in family),
-                succeeded=bool(status and status.succeeded),
-                failed=pod_failed or bool(status and status.failed) or any(c.type == "Failed" for c in conditions),
+                succeeded="Succeeded" in ended or bool(status and status.succeeded),
+                failed="Failed" in ended or bool(status and status.failed) or any(c.type == "Failed" for c in conditions),
                 # The Job names its reason before its pods have ended, first on FailureTarget and then on Failed.
                 timed_out=any(c.type in ("FailureTarget", "Failed") and c.reason == "DeadlineExceeded"
                               for c in conditions),

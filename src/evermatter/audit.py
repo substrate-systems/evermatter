@@ -368,7 +368,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RELEVANCE_LOGS_DIR = logging_config.resolve_log_dir()
 _RELEVANCE_GOLDEN = _REPO_ROOT / "tests" / "golden" / "queries.yaml"
 
-# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths.
+# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths. Scan with
+# `vault.iter_wikilinks`, never `finditer`.
 WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
 
 # Counts row in index.md. Captures (label, optional-subcategory, count).
@@ -3536,7 +3537,7 @@ def _check_wikilinks(
         # `[[:space:]]` and similar regex/bash snippets aren't real links.
         request_budget.checkpoint()
         body_masked = _mask_code_spans(page.body)
-        for match in WIKILINK_PATTERN.finditer(body_masked):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, body_masked):
             request_budget.checkpoint()
             target = match.group(1).strip()
             if target.endswith("/"):
@@ -3826,7 +3827,7 @@ def _extract_wikilinks_from_value(value) -> list[str]:
     """Pull `[[...]]` strings out of a frontmatter value (string / list / nested)."""
     out: list[str] = []
     if isinstance(value, str):
-        for m in WIKILINK_PATTERN.finditer(value):
+        for m in vault_module.iter_wikilinks(WIKILINK_PATTERN, value):
             out.append(m.group(1).strip())
     elif isinstance(value, list):
         for item in value:
@@ -6647,8 +6648,8 @@ def _link_targets_observation(
             continue
         if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
-        wikilinks = WIKILINK_PATTERN.findall(text)
-        if any(_relevance_canon(target) in path_keys for target in wikilinks):
+        wikilinks = vault_module.iter_wikilinks(WIKILINK_PATTERN, text)
+        if any(_relevance_canon(link.group(1)) in path_keys for link in wikilinks):
             return True
     return False
 
@@ -8207,7 +8208,7 @@ def _inbound_degree(pages: list[find_module.ParsedPage]) -> dict[str, int]:
             continue
         self_key = _relevance_canon(page.rel_path)
         targets: set[str] = set()
-        for match in WIKILINK_PATTERN.finditer(page.body):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, page.body):
             target = managed_relative(match.group(1).strip()).lstrip("/")
             if target:
                 targets.add(_relevance_canon(target))
