@@ -62,6 +62,7 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 - **GIVEN** two collections that each show all their rows on one page, and the two pages have the same file name
 - **WHEN** a row of the first collection holds a class
 - **THEN** the page of the first collection holds it and the page of the second does not, also after an update from a release that gave it to both
+- **AND** when the page of the first carries its collection's identity, a copy of it and the page of a folder renamed outside the store hold it too
 
 ### Requirement: A claim names an item by a trailing path
 
@@ -299,19 +300,26 @@ A page derivation SHALL update the lineage of each page it derives or removes, a
 
 ### Requirement: A page that cannot be derived stops no other page
 
-A page whose file is there and cannot be read SHALL keep its item and its debt until the store can read it. A page whose derivation raises an error of its own SHALL count as unknown until it changes. Every other page SHALL be derived. A storage error SHALL leave the debt of the page in place.
+A page whose file is there and cannot be read SHALL keep its item and its debt until the store can read it, and the owner SHALL see how many there are and the paths of a few. A page whose derivation raises an error of its own SHALL count as unknown until it changes, and answer to every name that its derivation would give. When those names cannot be told, it SHALL keep its debt. Every other page SHALL be derived. A storage error SHALL leave the debt of the page in place.
 
 #### Scenario: A file cannot be read
 
 - **GIVEN** a labelled Markdown file that the store does not own, and a note that cites it
 - **WHEN** the system refuses to read the file while the store derives it
 - **THEN** each filtering read under a class policy refuses with the retry outcome, and the owner reads as before
+- **AND** the owner's settings count such files and name a few, a restricted caller gets neither, and no log names a file
 - **AND** once the file can be read again, the note is withheld from a caller from whom the class is withheld
+
+#### Scenario: Many files cannot be read, or each try is slow
+
+- **WHEN** the store thread tries files that cannot be read
+- **THEN** each try counts toward the limit and the time of its transaction, and the next one takes the pages that none has tried, then those whose last try is the longest ago
 
 #### Scenario: The derivation of one page raises
 
 - **WHEN** a store-thread tick or a migration derives pages that owe their lineage, and one of them raises an error of its own
-- **THEN** that page and its citers are withheld as unknown, every other page is derived, and filtering reads no longer refuse
+- **THEN** that page is withheld as unknown, and so is each citer that names it by its path, its title, its identity or an earlier path
+- **AND** every other page is derived, and filtering reads no longer refuse
 - **AND** the next change of the page derives it again
 
 ### Requirement: Restricted row writes check derived lineage

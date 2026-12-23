@@ -38,17 +38,18 @@ from test_sensitivity_lineage_trailing_paths import OUTSIDE, SCAN, finish_upgrad
 from test_sensitivity_lineage_unindexed_bodies import not_indexed
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
-from test_vault_store_readers import restrict_external
+from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, kbdir, layout, semantic_units, sensitivity_classes, vault as vault_files
+from evermatter import commands, kbdir, layout, memory_refs, semantic_units, sensitivity_classes, vault as vault_files
 from evermatter.governance import store
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, projector, sensitivity_lineage, write
+from evermatter.vault_store import derivation, projector, read, sensitivity_lineage, write
 
 pytestmark = pytest.mark.timeout(120)
 
+LATER = "Knowledge Base/Notes/Visit Later.md"
 PLAIN = note("title: Harbour Walk\ntype: note\n")
 SAVED = "title: Visit Summary\ntype: note\n"
 LISTED = "## Relations\n\n- derived_from [[Notes/Clinic Visit]]\n"
@@ -486,15 +487,105 @@ def test_a_page_keeps_its_debt_when_storage_fails(served, writer, monkeypatch): 
 
 
 def test_a_migration_goes_on_past_a_page_whose_derivation_raises(vault, monkeypatch):  # noqa: F811
-    """The migration derives many pages at once. A page that raises there must not stop it."""
+    """The migration derives many pages at once. A page that raises there must not stop it. Defect: such a page answered
+    to its path alone, so a page that cites it by its title, its identity or its earlier path was served."""
     restrict_external(vault, HEALTH)
-    for path, body in {CLINIC: PLAIN, DIGEST: cites("Visit Digest", "Notes/Clinic Visit"), OPEN: PLAIN}.items():
+    identity = memory_refs.new_id()
+    citers = {
+        SUMMARY: cites("Visit Summary", CLINIC.removesuffix(".md")),
+        DIGEST: cites("Visit Digest", "Harbour Checkup"),
+        REVIEW: note(f"title: Visit Review\ntype: note\nsources: ['{memory_refs.memory_ref(identity)}']\n"),
+        LATER: cites("Visit Later", "Notes/Spring Visit"),
+    }
+    broken = note(f"title: Harbour Checkup\ntype: note\nexomem_id: {identity}\n"
+                  "moved_from:\n- Knowledge Base/Notes/Spring Visit.md\n")
+    for path, body in {CLINIC: broken, **citers, OPEN: PLAIN}.items():
         (vault / path).parent.mkdir(parents=True, exist_ok=True)
         (vault / path).write_bytes(body)
     build_indexes(vault)
     with derivation_fails_at(monkeypatch, CLINIC, RuntimeError("one page")):
         assert migrate_apply(vault) == 0
-    assert withheld_from_external(vault, [CLINIC, DIGEST, OPEN]) == {CLINIC, DIGEST}
+    assert withheld_from_external(vault, [CLINIC, *citers, OPEN]) == {CLINIC, *citers}
+
+
+def test_a_page_whose_names_cannot_be_read_keeps_its_debt(served, writer, monkeypatch, caplog):  # noqa: F811
+    """The parser raises on the page, so nothing tells its title, by which another page can cite it. That citer must not
+    be served, so reads refuse. The other pages are derived, and the owner sees which file to repair."""
+    restrict_external(served, HEALTH)
+    broken = in_the_trash(3)
+    commit(writer, {in_the_trash(number): PLAIN for number in range(6)} | {
+        broken: note("title: Tide Table\ntype: note\n"), OPEN: PLAIN,
+    })
+    settled(served, writer)
+    owe_the_trash(writer)
+    parse = vault_files.parse_frontmatter
+
+    def raises(text, **options):
+        if "Tide Table" in text:
+            raise RecursionError(f"no parse of {broken}")
+        return parse(text, **options)
+
+    with monkeypatch.context() as deep, caplog.at_level(logging.WARNING):
+        deep.setattr(vault_files, "parse_frontmatter", raises)
+        settle_once(served, writer)
+        assert sensitivity_lineage.page_debt(writer.connection, 9) == [broken]
+        assert "RecursionError" in caplog.text and "walk-3" not in caplog.text
+        with pytest.raises(store.LineageUnsettled):
+            withheld_from_external(served, [OPEN])
+        with request_scope(OWNER):
+            assert broken in sensitivity_lineage.owner_sentence(sensitivity_lineage.owner_view(served))
+    settle_lineage(served, writer)
+    assert withheld_from_external(served, [OPEN]) == set()
+
+
+def test_files_that_cannot_be_read_hold_no_page_back_and_the_owner_sees_them(served, writer, monkeypatch, caplog):  # noqa: F811
+    """Defect: one batch tried every file that cannot be read, also when its time was over, and nothing told the owner
+    which files they are."""
+    restrict_external(served, HEALTH)
+    commit(writer, {CLINIC: LABELLED, OPEN: PLAIN})
+    settled(served, writer)
+    files = [f"Reference/Tides/{number}.md" for number in range(8)]
+    *broken, good = files
+    (served / good).parent.mkdir(parents=True)
+    for path in files:
+        (served / path).write_bytes(PLAIN)
+    with writer.handle.transaction() as tx:
+        tx.executemany(f"INSERT INTO {sensitivity_lineage.OWED}(key) VALUES (?)", [(path,) for path in files])
+    tried = []
+    read_file = read.file_source
+    monkeypatch.setattr(read, "file_source", lambda root, path: (tried.append(path), read_file(root, path))[1])
+
+    def tick():
+        """One batch whose time is over from the start; the files that it tried."""
+        tried.clear()
+        try:
+            sensitivity_lineage.settle(served, writer, deadline=0.0)
+        except ExceptionGroup as raised:  # The store thread logs it and tries again later.
+            assert "Tides" not in repr(raised)
+            return [*tried, "tries again later"]
+        return list(tried)
+
+    with unreadable(monkeypatch, *broken), caplog.at_level(logging.INFO):
+        assert [tick() for _ in files] == [[path] for path in files], "one try in each batch, and no file twice"
+        assert sensitivity_lineage.page_debt(writer.connection, 9) == broken
+        assert tick() == [broken[0], "tries again later"]
+        with request_scope(OWNER):
+            view = sensitivity_lineage.owner_view(served)
+        assert (view["pages_unreadable"], view["unreadable_pages"]) == (7, broken[:5])
+        said = sensitivity_lineage.owner_sentence(view)
+        assert "7 files" in said and all(path in said for path in broken[:5]) and "and 2 more" in said
+        with request_scope(EXTERNAL):
+            assert sensitivity_lineage.owner_view(served) is None
+        with pytest.raises(store.LineageUnsettled) as refused:
+            withheld_from_external(served, [OPEN])
+        assert "Tides" not in str(refused.value) and "Tides" not in caplog.text
+    # The file that waited longest comes first, so a repaired one gets its turn while the others stay broken.
+    with unreadable(monkeypatch, *(path for path in broken if path != broken[2])):
+        assert [tick() for _ in range(2)] == [[broken[1], "tries again later"], [broken[2]]]
+    settle_lineage(served, writer)
+    assert withheld_from_external(served, [OPEN]) == set()
+    with request_scope(OWNER):
+        assert sensitivity_lineage.owner_view(served)["pages_unreadable"] == 0
 
 
 @pytest.mark.parametrize("ends", [{"deadline": 0.0}, {"stop": lambda: True}], ids=["out of time", "a request waits"])
