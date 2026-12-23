@@ -475,7 +475,7 @@ def test_each_link_to_a_moved_page_gets_its_file_name_or_its_full_path(vault, ca
         (LINK_LAB, LIVE_PAGE, "Insights/Why churn rose", True),
         # The anchor and the alias stay as the author wrote them.
         (LINK_LAB, "Why churn rose#Findings|churn", "Insights/Why churn rose#Findings|churn", True),
-        # `Scan` names two pages. The trailing path `a/Scan` is unique, but sensitivity lineage reads no trailing path.
+        # `Scan` names two pages. The trailing path `a/Scan` is unique today, but a later page can share it.
         (LINK_LAB, "Pricing/a/Scan", "Evidence/Pricing/a/Scan", True),
         (LINK_LAB, f"{KB}/Scratch", "Scratch", True),
     ]

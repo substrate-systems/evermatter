@@ -18,6 +18,8 @@ from . import repoint
 
 #: The way back when neither command leads on: a store, a marker or an item that no longer proves what the move did.
 RESTORE_IT = "Keep the service stopped and restore the vault tree and the store from before this move together."
+#: The tree copy lacks the recorded bytes when somebody changed the file between that copy and the command.
+OLDER_COPY = f"If the copy holds other bytes than this run recorded: {RESTORE_IT}"
 
 POLICY_NAMES = frozenset((policy.GOVERNANCE_DIRNAME, access.ACCESS_FILENAME))
 #: What the marker records of an entry: None when there is none, `()` for a folder, the size and the digest for a file.
@@ -187,7 +189,10 @@ def _changed(old: str, new: str, original: Witness, installed: Witness, witness:
         problem = f"{new if original is None else old} appeared during the relayout. Move it out of the vault, {again}"
     else:
         place, state = (old, "is gone") if original is None and installed is None else (new if original is None else old, "changed")
-        problem = f"{place} {state} during the relayout. Put it back from the copy of the vault tree from before the relayout, {again}"
+        problem = (
+            f"{place} {state} during the relayout. Put it back from the copy of the vault tree from before the relayout, "
+            f"{again} {OLDER_COPY}"
+        )
     return OpError("RELAYOUT_DISK_CHANGED", problem)
 
 
@@ -252,7 +257,7 @@ def install_page(fs: held_fs.HeldFilesystem, root: Path, path: str, change: dict
             raise OpError(
                 "RELAYOUT_DISK_PAGE_CHANGED",
                 f"Restore the planned bytes of {path}: copy the file from the vault tree of before the relayout, then run "
-                "the same command again.",
+                f"the same command again. {OLDER_COPY}",
             )
         inverse = tuple(repoint.TextEdit(**edit) for edit in change["inverse"])
         assert current.body is not None
