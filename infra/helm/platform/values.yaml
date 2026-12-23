@@ -267,12 +267,14 @@ cellctl:
   # cells already reserve, so a larger one leaves the build unplaced on a nearly full node. The CPU
   # request covers steady progress and the CPU limit the peak. Keep the memory limit below the memory
   # that every node has available while its cells serve: a build that needs more is then killed at its
-  # own limit, not a cell by the node's shortage. The kernel reclaims page cache at the limit. The
-  # timeout covers a build several times that long.
+  # own limit, not a cell by the node's shortage. The kernel reclaims page cache at the limit. Above
+  # the rehearsed size the memory limit is unproven. The timeout is a cell's one-hour window less
+  # upgradeWindow.forceMinutes: from then on the cell's own upgrade ends its build. A test holds the
+  # two together, so change them together.
   cataloguePrewarm: false
   # Empty until verification is explicitly activated for these cells.
   resticVerificationCellIds: []
-  catalogueBuildTimeoutSeconds: 1800
+  catalogueBuildTimeoutSeconds: 3000
   catalogueBuildResources:
     requests:
       cpu: "1"

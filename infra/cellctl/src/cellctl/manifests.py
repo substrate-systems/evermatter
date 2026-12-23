@@ -70,9 +70,9 @@ logger = logging.getLogger("cellctl")
 RENDER_VERSION = 5
 
 GATEWAY_NAMESPACE = "exomem-cloud"
-# D5: one long native call can hold a server's interpreter, and so /health, for a while. The stall ends by itself and
-# one answer resets the count, so only about three minutes without an answer restart the server. Readiness takes a
-# silent cell out of the gateway within seconds either way.
+# D5: one long native call can hold a server's interpreter, and so /health, for a while. That stall ends by itself and
+# one successful answer resets the count, so only about three minutes of failed probes restart the server. A 503 is a
+# failed probe too. Readiness takes such a cell out of the gateway within seconds either way.
 LIVENESS_TIMING = {"periodSeconds": 10, "timeoutSeconds": 10, "failureThreshold": 18}
 # The protected executor serves the import registration from its own namespace, which the chart passes in
 # (spec.protected_executor_namespace); the name and port are fixed by the chart's executor Service.

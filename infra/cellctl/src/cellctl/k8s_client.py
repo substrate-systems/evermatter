@@ -702,13 +702,16 @@ class ClusterClient:
             pod_failed = job is not None and any(
                 p.status.phase == "Failed" and p.metadata.deletion_timestamp is None for p in family)
             status = job.status if job is not None else None
+            conditions = [c for c in (status.conditions if status else None) or [] if c.status == "True"]
             observed.setdefault(namespace, []).append(BuildJob(
                 name, spec.containers[0].image, node,
                 _parse_timestamp(job.metadata.creation_timestamp) if job is not None else None,
                 running=running, bound=any(p.spec.node_name for p in family),
                 succeeded=bool(status and status.succeeded),
-                failed=pod_failed or bool(status and (status.failed or any(
-                    c.type == "Failed" and c.status == "True" for c in (status.conditions or [])))),
+                failed=pod_failed or bool(status and status.failed) or any(c.type == "Failed" for c in conditions),
+                # The Job names its reason before its pods have ended, first on FailureTarget and then on Failed.
+                timed_out=any(c.type in ("FailureTarget", "Failed") and c.reason == "DeadlineExceeded"
+                              for c in conditions),
             ))
         return {namespace: tuple(family) for namespace, family in observed.items()}
 

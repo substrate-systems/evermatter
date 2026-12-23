@@ -215,11 +215,14 @@ def number(text):
     return int(text) if text and text.isdigit() else None
 cg = '/sys/fs/cgroup/'
 current, peak, limit = (number(read(cg + name)) for name in ('memory.current', 'memory.peak', 'memory.max'))
-anon = None
-for line in (read(cg + 'memory.stat') or '').splitlines():
-    key, _, value = line.partition(' ')
-    if key == 'anon':
-        anon = int(value)
+def counters(name):
+    pairs = (line.partition(' ') for line in (read(cg + name) or '').splitlines())
+    return {key: int(value) for key, _, value in pairs if value.isdigit()}
+memory, events = counters('memory.stat'), counters('memory.events')
+anon = memory.get('anon')
+# What the kernel cannot reclaim at the limit. It counts shmem as file memory, so anon does not hold it.
+unreclaimable = None if anon is None else sum(memory.get(key, 0) for key in (
+    'anon', 'shmem', 'slab_unreclaimable', 'kernel_stack', 'pagetables', 'sec_pagetables', 'percpu', 'sock'))
 if current is None:
     current, peak, limit = (number(read(cg + 'memory/' + name)) for name in
                             ('memory.usage_in_bytes', 'memory.max_usage_in_bytes', 'memory.limit_in_bytes'))
@@ -291,6 +294,7 @@ try:
 except Exception:  # a stopped or starting server leaves the sample without readiness, never without memory
     pass
 print(json.dumps({'memory_current': current, 'memory_anon': anon, 'memory_peak': peak, 'memory_limit': limit,
+                  'memory_unreclaimable': unreclaimable, 'memory_limit_hits': events.get('max'),
                   'cpu_usage_usec': cpu, 'mono': time.monotonic(),
                   'cpu_pressure_some_usec': cpu_pressure.get('some'), 'io_pressure_some_usec': io_pressure.get('some'),
                   'io_pressure_full_usec': io_pressure.get('full'), 'io_read_bytes': io_read, 'io_write_bytes': io_write,

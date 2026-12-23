@@ -10,7 +10,10 @@ from .manifests import ResourceSettings
 # warm-cell-catalogue D4: how long a new build may wait for a node before its own cell's attempt goes on without it.
 # The scheduler places a build that fits within seconds, but the pass that creates it always counts it first.
 PLACEMENT_GRACE = timedelta(minutes=5)
-# The recorded outcomes of a build that has not been seen to end: closed controller protocol, as in BuildJob.outcome.
+# The recorded outcomes of a build that has not been seen to end. With the final ones they are a closed controller
+# protocol (warm-cell-catalogue D4): `succeeded`, `failed` and `timed-out` come from the Job, `unplaced` from a Job no
+# node took, `cut-short` from the cell's own stop, `slot-held` from a build that never started, `cancelled` from any
+# other end that cellctl chose, and `unavailable` from a Job that cellctl could not create or lost sight of.
 UNFINISHED_OUTCOMES = ("requested", "pending", "running")
 
 
@@ -30,6 +33,7 @@ class BuildJob:
     succeeded: bool = False
     failed: bool = False
     bound: bool = False
+    timed_out: bool = False
 
     @property
     def waiting(self) -> bool:
@@ -44,6 +48,8 @@ class BuildJob:
     def outcome(self) -> str:
         if self.succeeded:
             return "succeeded"
+        if self.timed_out:
+            return "timed-out"
         if self.failed:
             return "failed"
         return "running" if self.running else "pending"

@@ -6,14 +6,18 @@ from __future__ import annotations
 
 import datetime as dt
 import json
+import logging
 import os
+import re
 import subprocess
 import sys
 from decimal import Decimal
 
 import pytest
+import yaml
+from cellctl import reconcile
 
-from cloud_rehearsal import bump_parser_version, images
+from cloud_rehearsal import bump_parser_version, images, large_import
 from cloud_rehearsal import catalogue_prewarm as cp
 
 BUILD_LABELS = {"exomem.io/cell-job": "catalogue-build"}
@@ -138,6 +142,68 @@ def test_memory_falls_back_to_the_highest_current_reading_when_the_kernel_has_no
     peaks = cp.reduce_samples(samples)
 
     assert peaks["memory_peak_bytes"] == 700 and "current" in peaks["memory_peak_source"]
+
+
+def test_non_reclaimable_memory_counts_shared_memory_and_leaves_out_what_the_kernel_can_reclaim(tmp_path):
+    # The memory-limit set takes its limits from this figure, so page cache in it would lift a limit that must kill.
+    (tmp_path / "memory.stat").write_text("anon 1000\nfile 90000\nshmem 200\nslab_reclaimable 5000\nslab_unreclaimable 30\n"
+                                          "kernel_stack 4\npagetables 5\nsock 1\n")
+    (tmp_path / "memory.events").write_text("low 0\nhigh 0\nmax 7\noom 0\noom_kill 0\n")
+    script = large_import.SAMPLE_SCRIPT.replace("cg = '/sys/fs/cgroup/'", f"cg = {str(tmp_path) + '/'!r}")
+
+    sample = json.loads(subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True).stdout)
+    peaks = cp.reduce_samples([sample])
+
+    assert peaks["unreclaimable_peak_bytes"] == 1240 and peaks["memory_limit_hits"] == 7
+
+
+def test_a_build_killed_at_its_memory_limit_shows_the_limit_and_the_kill_on_its_pod():
+    pod = _pod(node="node-1", phase="Failed")
+    pod["spec"]["containers"] = [{"name": "catalogue-build", "resources": {"limits": {"cpu": "2", "memory": "90Mi"}}}]
+    pod["status"]["containerStatuses"] = [{"state": {"terminated": {"exitCode": 137, "reason": "OOMKilled"}}}]
+
+    view = cp.build_view([_job(failed=1, conditions=[{"type": "Failed", "status": "True"}]), pod])
+
+    assert view["state"] == "failed"
+    assert (view["pods"][0]["ended_reason"], view["pods"][0]["memory_limit_bytes"]) == ("OOMKilled", 90 * cp.MIB)
+
+
+def test_the_builds_new_resources_replace_the_ones_the_charts_policy_pins_and_nothing_else():
+    # The API server refuses a build whose resources differ from the policy's, so a missed pin stops every build.
+    chart = images.REPO_ROOT / "infra/helm/platform"
+    values = yaml.safe_load((chart / "values.yaml").read_text())["cellctl"]["catalogueBuildResources"]
+    pin = re.compile(r"c\.resources\.(requests|limits) == \{\{ \.Values\.cellctl\.catalogueBuildResources\.\1 \| toJson \}\}")
+    pins = [match[0].replace(match[0].split(" == ")[1], json.dumps(values[match[1]], separators=(",", ":"), sort_keys=True))
+            for match in pin.finditer((chart / "templates/cellctl.yaml").read_text())]
+    policy = {"spec": {"validations": [{"expression": " && ".join(["c.env == [{'name': 'TMPDIR'}]", *pins])},
+                                       {"expression": "true"}]}}
+    lowered = {kind: {**profile, "memory": "90Mi"} for kind, profile in values.items()}
+
+    changed = cp.with_build_resources(policy, lowered)
+
+    assert len(pins) == 2
+    expression = changed["spec"]["validations"][0]["expression"]
+    assert expression.count('"memory":"90Mi"') == 2 and expression.startswith("c.env == [{'name': 'TMPDIR'}] && ")
+    assert values["limits"]["memory"] not in expression
+    assert cp.with_build_resources(changed, values) == policy  # what the harness puts back is what the chart rendered
+    assert cp.with_build_resources({"spec": {"validations": [{"expression": "true"}]}}, lowered) is None
+
+
+def test_the_missed_build_is_counted_from_cellctls_own_log_line_and_only_since_the_scenario_began(caplog):
+    with caplog.at_level(logging.WARNING):
+        reconcile._log_missing_build("0123456789abcdef", "failed")
+    line = caplog.messages[0]
+    text = (f"2026-01-01T10:00:00.123456789Z {line}\n2026-01-01T11:00:00.123456789Z {line}\n"
+            "error: the server closed the stream\n2026-01-01T11:00:01Z another line\n")
+    began = dt.datetime(2026, 1, 1, 10, 30, tzinfo=UTC)
+
+    assert cp.count_lines(text, began, "0123456789abcdef", "no finished catalogue build", "(failed)") == 1
+    assert cp.count_lines(text, began, "0123456789abcdef", "no finished catalogue build", "(cut-short)") == 0
+
+
+def test_every_scenario_set_starts_with_the_build_that_the_others_measure_against_and_has_a_release_for_each():
+    for names in cp.SCENARIO_SETS.values():
+        assert names[0] == "completed_build" and len(names) <= len(cp.RELEASES) and set(names) <= set(cp.SCENARIOS)
 
 
 # Logs as a cloud cell does: the product's redaction and JSON formatter, two adoption and route events and a

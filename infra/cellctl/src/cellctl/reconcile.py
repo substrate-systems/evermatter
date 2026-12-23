@@ -96,6 +96,8 @@ from .manifests import (
     ARTIFACT_BROKER_POD_LABEL_VALUE,
     BACKUP_JOB_NAME,
     CANDIDATE_SINCE_ANNOTATION,
+    CATALOGUE_BUILD_CANCELLED_ANNOTATION,
+    CATALOGUE_BUILD_OUTCOME_ANNOTATION,
     CLONE_CLAIM_NAME,
     GATEWAY_NAMESPACE,
     IMAGE_VIEW_RAISE_MIB,
@@ -1697,12 +1699,8 @@ def _rollout_annotation_items(observation: ClusterObservation) -> tuple[tuple[st
 
         items.append((CATALOGUE_BUILD_JOB_ANNOTATION, observation.catalogue_build_job))
     if observation.catalogue_build_outcome:
-        from .manifests import CATALOGUE_BUILD_OUTCOME_ANNOTATION
-
         items.append((CATALOGUE_BUILD_OUTCOME_ANNOTATION, observation.catalogue_build_outcome))
     if observation.catalogue_build_cancelled:
-        from .manifests import CATALOGUE_BUILD_CANCELLED_ANNOTATION
-
         items.append((CATALOGUE_BUILD_CANCELLED_ANNOTATION, observation.catalogue_build_cancelled))
     if observation.statefulset_upgrade_window:
         items.append((UPGRADE_WINDOW_ANNOTATION, observation.statefulset_upgrade_window))
@@ -1758,6 +1756,9 @@ async def _sync_rollout_annotations(
         behind = is_candidate(row, observation, cell_image) or _active_hold(row, observation) in ("upgrade", "restore")
         if behind and observation.statefulset_candidate_since is None:
             changes[CANDIDATE_SINCE_ANNOTATION] = now.isoformat()
+            if observation.catalogue_build_outcome is not None:
+                # The last upgrade's outcome says nothing about this one, which may get no build at all.
+                changes[CATALOGUE_BUILD_OUTCOME_ANNOTATION] = None
         elif not behind and observation.statefulset_candidate_since is not None:
             changes[CANDIDATE_SINCE_ANNOTATION] = None
         if recompute(row, observation):
@@ -1793,6 +1794,8 @@ async def _sync_rollout_annotations(
         fields: dict[str, object] = {}
         if CANDIDATE_SINCE_ANNOTATION in changes:
             fields["statefulset_candidate_since"] = now if changes[CANDIDATE_SINCE_ANNOTATION] else None
+        if CATALOGUE_BUILD_OUTCOME_ANNOTATION in changes:
+            fields["catalogue_build_outcome"] = None
         if UPGRADE_WINDOW_ANNOTATION in changes:
             fields["statefulset_upgrade_window"] = changes[UPGRADE_WINDOW_ANNOTATION]
             fields["statefulset_upgrade_window_at"] = changes[UPGRADE_WINDOW_AT_ANNOTATION]
@@ -1826,30 +1829,46 @@ def _catalogue_cancellations(
     return key, set(prior.get("jobs", ())) if prior.get("window") == key else set()
 
 
-async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation,
-                                  now: datetime, *, jobs: set[str] | None = None) -> ClusterObservation:
-    from .manifests import CATALOGUE_BUILD_CANCELLED_ANNOTATION, CATALOGUE_BUILD_OUTCOME_ANNOTATION
+def _log_missing_build(cell_id: str, outcome: str) -> None:
+    logger.warning("cellctl: cell %s has no finished catalogue build (%s); an upgrade to a release that needs a new "
+                   "catalogue builds it while the cell is stopped", cell_id, outcome)
 
-    own_attempt = jobs is None
-    outcome = observation.catalogue_build_outcome if own_attempt else "cancelled"
-    if own_attempt:
+
+async def _record_held_slot(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation,
+                            now: datetime) -> ClusterObservation:
+    """warm-cell-catalogue D4: record, once per window, that another cell held the node's build slot. The attempt does
+    not wait for the slot, so this can be the upgrade's only trace of the build it goes without."""
+    window, cancelled = _catalogue_cancellations(observation, now, cell_id=cell_id)
+    record = json.dumps({"window": window, "jobs": sorted(cancelled)}, sort_keys=True)
+    if (observation.catalogue_build_outcome, observation.catalogue_build_cancelled) == ("slot-held", record):
+        return observation
+    await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(cell_id), {
+        CATALOGUE_BUILD_CANCELLED_ANNOTATION: record, CATALOGUE_BUILD_OUTCOME_ANNOTATION: "slot-held",
+    })
+    _log_missing_build(cell_id, "slot-held")
+    return dataclass_replace(observation, catalogue_build_cancelled=record, catalogue_build_outcome="slot-held")
+
+
+async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, observation: ClusterObservation,
+                                  now: datetime, *, jobs: set[str] | None = None,
+                                  unfinished: str = "cut-short") -> ClusterObservation:
+    """End a cell's builds, or only `jobs`. `unfinished` is the outcome of a build that this ends while it runs; the
+    default is the cell's own stop. A build that had already ended keeps its outcome."""
+    if jobs is None:
         jobs = {job.name for job in observation.catalogue_builds or ()}
         if observation.catalogue_build_job:
             jobs.add(observation.catalogue_build_job)
     if not jobs:
         return observation
     window, cancelled = _catalogue_cancellations(observation, now, cell_id=cell_id)
-    for job in observation.catalogue_builds or ():
-        if job.name in jobs - cancelled and (job.waiting or job.failed):
-            logger.warning(
-                "cellctl: cell %s's catalogue build %s; an upgrade to a release that needs a new catalogue builds it "
-                "while the cell is stopped", cell_id, "failed" if job.failed else "was never placed on a node")
-            if own_attempt and job.waiting:
-                outcome = "unplaced"
+    outcome = observation.catalogue_build_outcome
+    if outcome is None or outcome in UNFINISHED_OUTCOMES:
+        outcome = ("unplaced" if any(job.waiting for job in observation.catalogue_builds or () if job.name in jobs)
+                   else unfinished)
+    if jobs - cancelled and outcome != "succeeded":
+        _log_missing_build(cell_id, outcome)
     record = json.dumps({"window": window, "jobs": sorted(cancelled | jobs)}, sort_keys=True)
     # Persist before deletion: a crash between these operations must not re-create a cancelled build.
-    if outcome not in ("succeeded", "failed", "unplaced"):  # Closed Job outcomes from the controller protocol.
-        outcome = "cancelled"
     # A deleted owner has no metadata record left to preserve before deleting its Job.
     if observation.statefulset_exists:
         await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace_name(cell_id), {
@@ -1901,7 +1920,6 @@ async def _sync_catalogue_builds(
     """Build outside attempts; reserve one slot per node, and retain deletion evidence until the stop."""
     from .manifests import (
         CATALOGUE_BUILD_JOB_ANNOTATION,
-        CATALOGUE_BUILD_OUTCOME_ANNOTATION,
         catalogue_build_name,
         render_catalogue_build_job,
         render_network_policies,
@@ -1946,11 +1964,11 @@ async def _sync_catalogue_builds(
                 blocked.add(row.cell_id)
                 continue
             family = obs.catalogue_builds
+            lost = None
             if obs.catalogue_build_job and not family:
-                # Closed Job outcomes from the controller protocol.
-                outcome = obs.catalogue_build_outcome if obs.catalogue_build_outcome in (
-                    "succeeded", "failed", "cancelled", "unplaced"
-                ) else "unavailable"
+                outcome = obs.catalogue_build_outcome
+                if outcome is None or outcome in UNFINISHED_OUTCOMES:
+                    lost, outcome = obs.catalogue_build_job, "unavailable"
                 await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace, {
                     CATALOGUE_BUILD_JOB_ANNOTATION: None, CATALOGUE_BUILD_OUTCOME_ANNOTATION: outcome,
                 })
@@ -1968,18 +1986,23 @@ async def _sync_catalogue_builds(
                         and not row.tenant_locked and obs.pod_exists and obs.pod_ready and not obs.pod_terminating
                         and obs.pod_node is not None and _active_hold(row, obs) is None
                         and is_candidate(row, obs, cell_image))
+            if lost and lost not in cancelled and not eligible:  # An eligible cell gets its build again below.
+                _log_missing_build(row.cell_id, "unavailable")
             target = target_image(row, cell_image)
-            obsolete = any(not eligible or job.image != target or (
-                job.created_at is not None and config is not None
-                and (now - job.created_at).total_seconds() >= config.timeout_seconds
-                and not (job.succeeded or job.failed)) for job in family)
-            if obsolete:
-                obs = await _cancel_catalogue_builds(cluster, row.cell_id, obs, now)
-            elif family:
+            if family and family[-1].name not in cancelled:  # A cancelled one has its outcome; its pods only end.
                 obs = dataclass_replace(obs, catalogue_build_outcome=family[-1].outcome)
+            obsolete = any(not eligible or job.image != target for job in family)
+            overdue = config is not None and any(
+                job.created_at is not None and (now - job.created_at).total_seconds() >= config.timeout_seconds
+                and not (job.succeeded or job.failed) for job in family)
+            if obsolete or overdue:
+                obs = await _cancel_catalogue_builds(cluster, row.cell_id, obs, now,
+                                                     unfinished="cancelled" if obsolete else "timed-out")
             updated[row.cell_id] = obs
-            if (not eligible or not allow_schedule or family or obs.pod_node in occupied
-                    or catalogue_build_name(target) in cancelled):
+            if not eligible or not allow_schedule or family or catalogue_build_name(target) in cancelled:
+                continue
+            if obs.pod_node in occupied:
+                updated[row.cell_id] = await _record_held_slot(cluster, row.cell_id, obs, now)
                 continue
             resources, placement = cluster_config.workload_for_cell(row.cell_id)
             # No image_releases: the catalogue build Job carries no Evermatter setting name to choose a prefix for.

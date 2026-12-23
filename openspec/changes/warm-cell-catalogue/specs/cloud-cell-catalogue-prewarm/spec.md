@@ -16,7 +16,11 @@ A running build Job has a pod Running, including image pull after binding to a n
 
 Before the final force minutes, `cellctl` SHALL count a running build Job as activity in the due rule, like an in-flight request. The force period SHALL retain its existing default of 10 minutes and override build activity. A build Job that no node has taken SHALL defer its own cell's attempt for at most 5 minutes after its creation, and never into the final force minutes. A failed build census SHALL NOT end the deferral of a build that cellctl requested and has not seen end. When the build Job ends, `cellctl` SHALL use ordinary request idleness to determine whether the cell is due. Attempts SHALL retain their existing hold clocks and deadlines.
 
-A build that failed or that no node took SHALL NOT refuse or pause the attempt: cellctl cannot tell whether the release needs a new catalogue. Cellctl SHALL log each such build once per window with its cell. It SHALL raise `cloud-catalogue-build-missed` through the existing alert receiver while that cell's upgrade hold is active, as a content-free transition.
+A missing build SHALL NOT refuse or pause the attempt: cellctl cannot tell beforehand whether the release needs a new catalogue. Cellctl SHALL record a distinct outcome for a build that succeeded, failed, reached its timeout, was cut short by its own cell's attempt, was never placed on a node, was never created because the node's build slot was taken or reserved, was cancelled for another reason, or could not be created or observed. Cellctl SHALL log each outcome except success once per window with its cell. A new upgrade SHALL start without the outcome of an earlier one.
+
+Cellctl SHALL raise `cloud-catalogue-build-missed` through the existing alert receiver, as a content-free transition, while a cell's upgrade hold is active, any outcome except success is recorded, and the target's readiness answer has shown a catalogue rebuild during that upgrade. It SHALL NOT raise the alert for an upgrade whose target shows no rebuild, or for one without a recorded outcome.
+
+The build's timeout SHALL equal the part of a one-hour window before the force minutes, in the chart's defaults. A build that needs longer SHALL end with that window, and the cell SHALL rebuild cold.
 
 #### Scenario: A candidate gets a build Job during its window
 
@@ -41,7 +45,20 @@ A build that failed or that no node took SHALL NOT refuse or pause the attempt: 
 
 - **WHEN** 5 minutes pass after the build's creation and no node has taken it
 - **THEN** ordinary request idleness makes the cell due, and cellctl cancels the build before the stop
-- **AND** cellctl logs that the build was never placed on a node, and `cloud-catalogue-build-missed` fires while the cell upgrades
+- **AND** cellctl logs the build once as `unplaced`, and `cloud-catalogue-build-missed` fires once the target shows a catalogue rebuild
+
+#### Scenario: Another cell holds the node's build slot
+
+- **WHEN** an eligible cell's window opens while another cell's build holds the node's one build slot, or another cell's stop reserves the node
+- **THEN** cellctl creates no build for the cell, and records and logs `slot-held` once in that window
+- **AND** the held slot does not defer the cell's attempt
+- **AND** a slot that comes free while the window is open and the cell is still eligible gets the cell's build
+
+#### Scenario: An upgrade that needs no new catalogue goes on without a build
+
+- **WHEN** a release keeps the catalogue identity, and a cell upgrades to it with a `slot-held` or `unplaced` outcome
+- **THEN** the target shows no catalogue rebuild, apart from a short start-up catch-up
+- **AND** `cloud-catalogue-build-missed` does not fire unless cellctl reads that catch-up as a rebuild
 
 #### Scenario: A build is created shortly before the force minutes
 
@@ -52,7 +69,7 @@ A build that failed or that no node took SHALL NOT refuse or pause the attempt: 
 
 - **WHEN** the force minutes make the attempt due while its build Job still runs
 - **THEN** cellctl deletes the build Job and confirms its pods have ended before stopping the cell
-- **AND** the attempt records the build outcome and continues under its existing deadlines
+- **AND** the attempt records the build as `cut-short` and continues under its existing deadlines
 
 #### Scenario: A waiting build yields to another cell's stop on the same node
 
@@ -70,7 +87,7 @@ A build that failed or that no node took SHALL NOT refuse or pause the attempt: 
 #### Scenario: The build Job fails, expires or no longer applies
 
 - **WHEN** the build Job fails, exceeds its bounded timeout, or no longer applies after a pause, target change or closed window
-- **THEN** cellctl deletes any unfinished build Job
+- **THEN** cellctl deletes any unfinished build Job, and records a timeout as `timed-out` and the other ends as `cancelled`
 - **AND** a due attempt rebuilds cold when no staged copy passes boot validation
 
 #### Scenario: Ordinary work cancels a build without starvation

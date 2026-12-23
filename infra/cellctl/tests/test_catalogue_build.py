@@ -38,7 +38,7 @@ from cellctl.state import SNAPSHOT_BACKUP, CellRow, ClusterObservation, RolloutR
 from cellctl.upgrade_window import Idle, WindowConfig, is_due
 
 from .test_platform_chart_headers import PLATFORM_CHART, _find, _helm_template
-from .test_reconcile import IMAGE_A, IMAGE_B, FakeClusterGateway, _cluster_config
+from .test_reconcile import IMAGE_A, IMAGE_B, FakeClusterGateway, _cluster_config, _rebuild_answer
 
 NOW = datetime(2026, 1, 1, 16, 5, tzinfo=UTC)
 WINDOWS = WindowConfig(True, 14, 0.5, 5, 2, 5, 10)
@@ -156,6 +156,19 @@ def test_enabled_chart_delivers_profile_timeout_admission_and_quota_together(mon
     assert "'catalogue-build' in variables.np.podSelector" in rules
 
 
+def test_the_build_timeout_is_the_window_before_its_force_minutes():
+    """A shorter timeout ends a build that its cell would still wait for; past the force minutes no build survives."""
+    values = yaml.safe_load((PLATFORM_CHART / "values.yaml").read_text(encoding="utf-8"))["cellctl"]
+    timeout = timedelta(seconds=values["catalogueBuildTimeoutSeconds"])
+    window = replace(WINDOWS, force_minutes=values["upgradeWindow"]["forceMinutes"])
+    opened, idle = NOW.replace(minute=0), Idle(0, 900)
+    assert not is_due(16, opened + timeout, idle, window, build_running=True)
+    assert is_due(16, opened + timeout + timedelta(seconds=1), idle, window, build_running=True)
+    schema = json.loads((PLATFORM_CHART / "values.schema.json").read_text(encoding="utf-8"))
+    default = schema["properties"]["cellctl"]["properties"]["catalogueBuildTimeoutSeconds"]["default"]
+    assert default == values["catalogueBuildTimeoutSeconds"]
+
+
 @pytest.mark.parametrize("read_only", [False, True])
 def test_every_backup_excludes_only_state_catalogue_families_and_sidecars(read_only):
     """Hourly and stopped backups must not upload staged databases or exclude similarly named vault notes."""
@@ -264,13 +277,13 @@ async def test_ineligible_cells_receive_no_build_job(skip):
         assert not cluster.events
 
 
-@pytest.mark.parametrize("reason", ["timeout", "pause", "target-change", "window-close", "disable"])
+@pytest.mark.parametrize("reason", ["timed-out", "pause", "target-change", "window-close", "disable"])
 async def test_obsolete_build_is_deleted_but_pods_stay_observed_until_they_end(reason):
     """Job deletion alone must never stand in for proof that its pods released the live claim."""
     cluster = BuildCluster()
     job = BuildJob(catalogue_build_name(IMAGE_B), IMAGE_B, "worker-one", NOW, running=True)
     cluster.builds[namespace_name(CELL)] = (job,)
-    now = NOW + timedelta(seconds=1801) if reason == "timeout" else NOW
+    now = NOW + timedelta(seconds=1801) if reason == "timed-out" else NOW
     if reason == "window-close":
         now = NOW.replace(hour=17)
     result = await reconcile._sync_catalogue_builds(
@@ -280,7 +293,7 @@ async def test_obsolete_build_is_deleted_but_pods_stay_observed_until_they_end(r
     )
     assert ("delete_catalogue_build_job", namespace_name(CELL), job.name) in cluster.events
     assert result[CELL].catalogue_builds == (job,)
-    assert result[CELL].catalogue_build_outcome == "cancelled"
+    assert result[CELL].catalogue_build_outcome == ("timed-out" if reason == "timed-out" else "cancelled")
 
 
 def test_bound_image_pull_counts_as_running_but_pending_node_capacity_does_not():
@@ -327,6 +340,80 @@ def test_a_killed_builds_pod_fails_the_build_before_the_job_reports_it(deleted_a
     client._core = NS(list_pod_for_all_namespaces=lambda **kwargs: NS(items=[pod], metadata=None))
     build = client.observe_catalogue_builds()[namespace][0]
     assert build.failed is failed and not build.running
+
+
+@pytest.mark.parametrize("condition, reason, outcome", [
+    ("FailureTarget", "DeadlineExceeded", "timed-out"),
+    ("Failed", "DeadlineExceeded", "timed-out"),
+    ("Failed", "BackoffLimitExceeded", "failed"),
+])
+def test_a_build_that_the_cluster_ends_at_its_deadline_reads_as_timed_out(condition, reason, outcome):
+    """A build killed at its memory limit needs another remedy than one that needs more time."""
+    name, namespace = catalogue_build_name(IMAGE_B), namespace_name(CELL)
+    job = NS(metadata=NS(namespace=namespace, name=name, annotations={}, creation_timestamp=NOW),
+             spec=NS(template=NS(spec=NS(containers=[NS(image=IMAGE_B)]))),
+             status=NS(succeeded=None, failed=1, conditions=[NS(type=condition, status="True", reason=reason)]))
+    client = ClusterClient.__new__(ClusterClient)
+    client._batch = NS(list_job_for_all_namespaces=lambda **kwargs: NS(items=[job], metadata=None))
+    client._core = NS(list_pod_for_all_namespaces=lambda **kwargs: NS(items=[], metadata=None))
+    assert client.observe_catalogue_builds()[namespace][0].outcome == outcome
+
+
+async def test_a_timed_out_build_keeps_that_outcome_while_its_pods_end():
+    """The next pass sees only an ending pod; the attempt that starts then must not call the build cut short."""
+    cluster, namespace = BuildCluster(), namespace_name(CELL)
+    job = BuildJob(catalogue_build_name(IMAGE_B), IMAGE_B, "worker-one", NOW, running=True, bound=True)
+    cluster.builds[namespace] = (job,)
+    now = NOW + timedelta(seconds=1801)
+    observed = {CELL: _observation(catalogue_build_job=job.name, catalogue_build_outcome="requested")}
+    for _ in range(2):
+        observed = await reconcile._sync_catalogue_builds(
+            cluster, [_row()], observed, RolloutRow(), IMAGE_B, now, WINDOWS, CONFIG, allow_schedule=True)
+        cluster.builds[namespace] = (replace(job, created_at=None, running=False),)
+    after = await reconcile._cancel_catalogue_builds(cluster, CELL, observed[CELL], now)
+    assert after.catalogue_build_outcome == "timed-out"
+
+
+@pytest.mark.parametrize("still_open", [True, False])
+async def test_a_build_whose_job_disappeared_is_created_again_or_logged_once(still_open, caplog):
+    """Once the window has closed nothing builds again, so the loss would leave no trace."""
+    cluster, now = BuildCluster(), NOW if still_open else NOW + timedelta(hours=1)
+    observed = {CELL: _observation(catalogue_build_job=catalogue_build_name(IMAGE_B), catalogue_build_outcome="running")}
+    for _ in range(2):
+        observed = await reconcile._sync_catalogue_builds(
+            cluster, [_row()], observed, RolloutRow(), IMAGE_B, now, WINDOWS, CONFIG, allow_schedule=True)
+    assert observed[CELL].catalogue_build_outcome == ("running" if still_open else "unavailable")
+    assert caplog.text.count(f"cell {CELL} has no finished catalogue build (unavailable)") == int(not still_open)
+
+
+async def test_a_slot_that_another_cell_holds_is_recorded_once_per_window(caplog):
+    """The attempt does not wait for the slot, so without this record nothing says why the cell had no build."""
+    other = "bbbbbbbbbbbbbbbb"
+    cluster = BuildCluster()
+    rows = [_row(), _row(other)]
+    rows[1] = replace(rows[1], rollout_priority=1)
+    ready = _observation(statefulset_image=IMAGE_B, ready_pod_image=IMAGE_B)
+    canary = replace(_row("cccccccccccccccc"), rollout_priority=-1)
+
+    async def later(observations, now):
+        return await reconcile._sync_catalogue_builds(
+            cluster, [canary, *rows], observations, RolloutRow(), IMAGE_B, now, WINDOWS, CONFIG, allow_schedule=True)
+
+    def lines():
+        return caplog.text.count(f"cell {other} has no finished catalogue build (slot-held)")
+
+    observed = await later({canary.cell_id: ready, CELL: _observation(), other: _observation()}, NOW)
+    assert observed[other].catalogue_build_outcome == "slot-held" and lines() == 1
+    observed = await later(observed, NOW + timedelta(minutes=1))
+    assert observed[other].catalogue_build_outcome == "slot-held" and lines() == 1
+    next_day = NOW + timedelta(days=1)
+    cluster.builds[namespace_name(CELL)] = (replace(cluster.builds[namespace_name(CELL)][0], created_at=next_day),)
+    observed = await later(observed, next_day)
+    assert observed[other].catalogue_build_outcome == "slot-held" and lines() == 2
+
+    cluster.builds[namespace_name(CELL)] = (replace(cluster.builds[namespace_name(CELL)][0], running=False, succeeded=True),)
+    observed = await later(observed, next_day + timedelta(minutes=1))
+    assert observed[other].catalogue_build_outcome == "requested", "a slot that comes free still builds"
 
 
 async def test_a_failed_build_is_not_repeated_in_its_window():
@@ -382,16 +469,17 @@ async def test_forced_attempt_waits_for_build_pods_before_stop_without_resetting
         if cancellation_record is not None:
             _annotations(cluster, TENANT)["exomem.io/catalogue-build-cancelled"] = cancellation_record
             _observe(cluster, TENANT, pod_node="worker-one")
-        job = BuildJob(catalogue_build_name(IMAGE_B), IMAGE_B, "worker-one", NOW, running=True)
+        begun = NOW.replace(minute=30)  # Still inside its timeout when the force minutes begin.
+        job = BuildJob(catalogue_build_name(IMAGE_B), IMAGE_B, "worker-one", begun, running=True)
         cluster.builds[namespace_name(TENANT)] = (job,)
-        await fleet.run(NOW + timedelta(seconds=5), cluster_config=CONFIG)
+        await fleet.run(begun + timedelta(seconds=5), cluster_config=CONFIG)
         assert _statefulset(cluster, TENANT)["spec"]["replicas"] == 1
         assert "exomem.io/hold" not in _annotations(cluster, TENANT)
         force = NOW.replace(minute=51)
         await fleet.run(force, cluster_config=CONFIG)
         assert _annotations(cluster, TENANT)["exomem.io/hold"] == "upgrade"
         assert _annotations(cluster, TENANT)["exomem.io/hold-started-at"] == force.isoformat()
-        assert _annotations(cluster, TENANT)["exomem.io/catalogue-build-outcome"] == "cancelled"
+        assert _annotations(cluster, TENANT)["exomem.io/catalogue-build-outcome"] == "cut-short"
         assert _statefulset(cluster, TENANT)["spec"]["replicas"] == 1
         assert not cluster.jobs
         _observe(cluster, TENANT, pod_node="worker-one")
@@ -407,6 +495,8 @@ async def test_forced_attempt_waits_for_build_pods_before_stop_without_resetting
         assert any(job["metadata"]["labels"].get(JOB_KIND_LABEL) == "backup" for job in cluster.jobs)
         assert fleet.config.backup_deadline == timedelta(minutes=15)
         assert fleet.config.upgrade_stall_bound == timedelta(minutes=30)
+        assert _annotations(cluster, TENANT)["exomem.io/catalogue-build-outcome"] == "cut-short"
+        assert caplog.text.count(f"cell {TENANT} has no finished catalogue build (cut-short)") == 1
         malformed_warnings = [record for record in caplog.records if "malformed catalogue cancellation" in record.message]
         assert len(malformed_warnings) == int(cancellation_record is not None)
     finally:
@@ -744,15 +834,49 @@ async def test_build_cancellation_deletes_job_when_the_owning_statefulset_is_gon
     assert cluster.events == [("delete_catalogue_build_job", namespace_name(CELL), job.name)]
 
 
-@pytest.mark.parametrize("placed", [False, True])
-async def test_a_cancelled_build_that_no_node_took_is_logged_once(placed, caplog):
-    """The upgrade that follows can be long for want of node capacity; without this line nothing says so."""
-    job = BuildJob(catalogue_build_name(IMAGE_B), IMAGE_B, "worker-one", NOW, bound=placed)
+@pytest.mark.parametrize("build, outcome", [
+    ({}, "unplaced"),
+    ({"bound": True, "running": True}, "cut-short"),
+    ({"bound": True, "failed": True}, "failed"),
+    ({"bound": True, "failed": True, "timed_out": True}, "timed-out"),
+    ({"bound": True, "succeeded": True}, "succeeded"),
+])
+async def test_an_attempt_logs_once_which_build_it_goes_without(build, outcome, caplog):
+    """The upgrade that follows can be long; without this line nothing says why it had no built catalogue."""
+    job = BuildJob(catalogue_build_name(IMAGE_B), IMAGE_B, "worker-one", NOW, **build)
     after = await reconcile._cancel_catalogue_builds(
-        BuildCluster(), CELL, _observation(catalogue_builds=(job,)), NOW)
-    assert after.catalogue_build_outcome == ("cancelled" if placed else "unplaced")
+        BuildCluster(), CELL, _observation(catalogue_builds=(job,), catalogue_build_outcome=job.outcome), NOW)
+    assert after.catalogue_build_outcome == outcome
     await reconcile._cancel_catalogue_builds(BuildCluster(), CELL, after, NOW)
-    assert caplog.text.count(f"cell {CELL}'s catalogue build was never placed on a node") == int(not placed)
+    logged = f"cell {CELL} has no finished catalogue build ({outcome})"
+    assert caplog.text.count(logged) == caplog.text.count("no finished catalogue build") == int(outcome != "succeeded")
+
+
+@pytest.mark.parametrize("outcome", [None, "succeeded", "failed", "timed-out", "cut-short", "unplaced", "slot-held",
+                                     "cancelled", "unavailable"])
+@pytest.mark.parametrize("hold, rebuilds", [("upgrade", True), ("upgrade", False), (None, False)])
+def test_only_a_rebuild_after_a_build_that_did_not_succeed_raises_the_alert(outcome, hold, rebuilds):
+    """A listed set of bad outcomes loses each one that nobody listed."""
+    observation = _observation(statefulset_hold_kind=hold, catalogue_build_outcome=outcome,
+                               statefulset_rebuild_seen_at=NOW if rebuilds else None)
+    missed = hold == "upgrade" and rebuilds and outcome not in (None, "succeeded")
+    assert alerts.unbuilt_cells([_row()], {CELL: observation}) == ([CELL] if missed else [])
+
+
+async def test_a_new_upgrade_starts_without_the_last_ones_build_outcome():
+    """A cell that gets no build this time must not raise the alert for a build that an earlier release lost."""
+    cluster = BuildCluster()
+
+    async def synced(**fields):
+        observed = {CELL: _observation(catalogue_build_outcome="unplaced", statefulset_upgrade_window_at="2026-01-01",
+                                       **fields)}
+        return (await reconcile._sync_rollout_annotations(
+            cluster, [_row()], observed, IMAGE_B, NOW, WINDOWS, reconcile.LoopMemory()))[CELL]
+
+    assert (await synced(statefulset_candidate_since=NOW)).catalogue_build_outcome == "unplaced"
+    assert not cluster.events
+    assert (await synced()).catalogue_build_outcome is None
+    assert cluster.events[-1][2]["exomem.io/catalogue-build-outcome"] is None
 
 
 async def _build_fleet(cell_db):
@@ -854,14 +978,14 @@ async def test_an_unplaced_build_holds_its_cells_attempt_for_the_grace_and_is_th
         _observe(cluster, TENANT, pod_node="worker-one")
         await fleet.run(NOW + PLACEMENT_GRACE - timedelta(seconds=1), cluster_config=CONFIG)
         assert "exomem.io/hold" not in _annotations(cluster, TENANT)
-        assert _cancelled_builds(cluster) == [] and "catalogue build was never placed" not in caplog.text
+        assert _cancelled_builds(cluster) == [] and "no finished catalogue build" not in caplog.text
 
         _observe(cluster, TENANT, pod_node="worker-one")
         await fleet.run(NOW + PLACEMENT_GRACE, cluster_config=CONFIG)
         assert _annotations(cluster, TENANT)["exomem.io/hold"] == "upgrade"
         assert _annotations(cluster, TENANT)["exomem.io/catalogue-build-outcome"] == "unplaced"
         assert [event[1] for event in _cancelled_builds(cluster)] == [namespace_name(TENANT)]
-        assert f"cell {TENANT}'s catalogue build was never placed on a node" in caplog.text
+        assert f"cell {TENANT} has no finished catalogue build (unplaced)" in caplog.text
     finally:
         await fleet.close()
 
@@ -899,9 +1023,13 @@ async def test_the_force_minutes_start_an_attempt_inside_the_placement_grace(cel
         await fleet.close()
 
 
-@pytest.mark.parametrize("outcome", [{}, {"bound": True, "failed": True}, {"bound": True, "succeeded": True}],
-                         ids=["unplaced", "failed", "succeeded"])
-async def test_the_missed_build_alert_fires_for_the_upgrade_that_goes_on_without_it(cell_db, monkeypatch, outcome):
+@pytest.mark.parametrize("build, rebuilds, fires", [
+    ({}, True, True),
+    ({"bound": True, "failed": True}, True, True),
+    ({}, False, False),
+    ({"bound": True, "succeeded": True}, True, False),
+], ids=["unplaced", "failed", "unplaced-and-not-needed", "succeeded"])
+async def test_the_missed_build_alert_fires_while_the_target_rebuilds(cell_db, monkeypatch, build, rebuilds, fires):
     """An operator must hear that the node had no room before the next release meets the same node."""
     from .test_rollout_automation import ALERTING, TENANT, _observe
 
@@ -916,7 +1044,7 @@ async def test_the_missed_build_alert_fires_for_the_upgrade_that_goes_on_without
 
     try:
         await fleet.run(NOW, cluster_config=alerting)
-        cluster.builds[namespace] = (replace(cluster.builds[namespace][0], **outcome),)
+        cluster.builds[namespace] = (replace(cluster.builds[namespace][0], **build),)
         _observe(cluster, TENANT, pod_node="worker-one")
         started = NOW + PLACEMENT_GRACE
         await fleet.run(started, cluster_config=alerting)
@@ -924,10 +1052,13 @@ async def test_the_missed_build_alert_fires_for_the_upgrade_that_goes_on_without
         cluster.builds.clear()
         _observe(cluster, TENANT, pod_node="worker-one")
         waiting = await fleet.to_target_applied(TENANT, started + timedelta(seconds=5))
-        await fleet.run(waiting, cluster_config=alerting)
-        assert states() == ([False] if outcome.get("succeeded") else [False, True])
-        await fleet.run(await fleet.finish(TENANT, waiting + timedelta(seconds=5)), cluster_config=alerting)
-        assert states() == ([False] if outcome.get("succeeded") else [False, True, False])
+        cluster.target_readiness[TENANT] = _rebuild_answer(*(("building",) if rebuilds else ("idle", None)))
+        for seconds in (0, 5):  # The first pass records the progress that the second reads.
+            await fleet.run(waiting + timedelta(seconds=seconds), cluster_config=alerting)
+            _observe(cluster, TENANT, pod_ready=False, ready_pod_image=None)
+        assert states() == ([False, True] if fires else [False])
+        await fleet.run(await fleet.finish(TENANT, waiting + timedelta(seconds=10)), cluster_config=alerting)
+        assert states() == ([False, True, False] if fires else [False])
     finally:
         await fleet.close()
 
@@ -986,7 +1117,7 @@ async def test_another_cells_waiting_build_yields_only_to_a_same_node_stop(cell_
 
         cancellation = json.loads(_annotations(cluster, TENANT_2)["exomem.io/catalogue-build-cancelled"])
         assert cancellation == {"window": NOW.replace(minute=0).isoformat(), "jobs": [job.name]}
-        assert _annotations(cluster, TENANT_2)["exomem.io/catalogue-build-outcome"] == "cancelled"
+        assert _annotations(cluster, TENANT_2)["exomem.io/catalogue-build-outcome"] == "unplaced"
         assert _annotations(cluster, TENANT)["exomem.io/catalogue-build-cancelled"] == prior
         persisted = next(index for index, event in enumerate(cluster.events)
                          if event[0] == "patch_annotations" and event[1] == namespace_name(TENANT_2)

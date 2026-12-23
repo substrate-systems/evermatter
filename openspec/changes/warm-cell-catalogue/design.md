@@ -41,9 +41,18 @@ Reuse the existing SQLite publication and restart paths instead of adding a stor
 
 ### D2 — One quota slot with requests for steady progress and a memory limit below the node's available memory
 
-The build Job's CPU limit matches the serving-sized value, currently 2 CPU, and covers the measured build peak. Its memory limit is 1536 MiB, lower than a cell's. Its requests cover the build's non-reclaimable memory with headroom and the CPU it needs for steady progress. Task 3.1's rehearsal showed that most of a build's memory is reclaimable page cache. The chart therefore requests 1 CPU and 256 MiB, which covers the non-reclaimable part with headroom. The first profile requested 1 GiB. A node whose cells reserve most of its memory cannot place that, so the build waited until the attempt cancelled it, and the cell rebuilt while it was stopped. The namespace quota adds exactly one pod plus this profile's requests and limits, preserving ordinary Job headroom.
+The build Job's CPU limit matches the serving-sized value, currently 2 CPU, and covers the measured build peak. Its memory limit is 1536 MiB, lower than a cell's. Its requests cover the build's non-reclaimable memory with headroom and the CPU it needs for steady progress. Task 3.1's rehearsal showed that most of a build's memory is reclaimable page cache. The chart therefore requests 1 CPU and 256 MiB, which covers the non-reclaimable part with headroom. The first profile requested 1 GiB. The scheduler leaves such a build unplaced when a node has less than its request unreserved, and the cell then rebuilds while it is stopped. The namespace quota adds exactly one pod plus this profile's requests and limits, preserving ordinary Job headroom.
 
-**Memory limit.** The limit is the most that a build can take from its node, and at most one build runs on a node. It must therefore be lower than the memory that the node has available while its cells serve. The first profile's 3 GiB, a whole cell's limit, could exceed that, and the kernel could then kill a serving cell. The operator checks the rule before raising the limit or adding cells to a node; cellctl does not enforce it. The kernel reclaims the build's page cache at the limit, so only non-reclaimable memory can end the build there, and 1536 MiB leaves ample room for that part. A large build can want more page cache than the limit allows and then runs with less of it; task 3.4 measures the cost.
+**Memory limit.** The limit is the most that a build can take from its node, and at most one build runs on a node. It must therefore be lower than the memory that the node has available while its cells serve. A whole cell's limit of 3 GiB, as in the first profile, can exceed that, and the kernel can then kill a serving cell. The operator checks the rule before raising the limit or adding cells to a node; cellctl does not enforce it. The kernel reclaims the build's page cache at the limit, so only non-reclaimable memory can end the build there.
+
+**Unproven above the rehearsed size.** A serving process can need more than 1536 MiB for the first index build of a large vault (the chart's `memoryLimit` note and `bound-cell-memory`). The builder should need less, because it is a process of its own that writes one SQLite catalogue: it loads no server, embedding model, file watcher or derived-index drain. It still holds the path, signature and row key of every page, so its non-reclaimable memory grows with the vault. Task 3.1 rehearsed one vault size. Nothing proves that 1536 MiB is enough above it. Task 3.4 measures the non-reclaimable memory at two vault sizes, and builds one vault at a lowered limit that leaves it little page cache. A vault whose build needs close to 1536 MiB is too large for the rehearsal's time, so the size that the limit covers stays an extrapolation from those two.
+
+**Timeout.** The build Job's timeout is 3000 s: the one-hour window less the default 10 force minutes. A longer one gives nothing, because the cell's own attempt ends the build when the force minutes begin. A build that needs more time therefore gives no benefit, and the cell rebuilds while it is stopped. A unit test keeps the timeout equal to that part of the window.
+
+- 3000 s is an upper bound. A build gets less when it starts late, after another cell's build has left the node, and when its cell's next backup falls due. A cell on local storage is backed up every hour, 55 minutes after its last backup, so nearly every window there holds one due backup. That backup cancels a running build, and the build is not repeated in the window (D4). A build that takes D minutes is therefore lost in about D of 60 windows: a build of 5 minutes in about 5, one of 50 minutes in about 50. On local storage the build helps short builds and seldom long ones, until `automate-cloud-releases` task 6.3 lets a build finish beside the backup.
+- A page scanner whose time grows with the square of a page's links or open brackets can make a build of a small vault pass any timeout. The scanners that a catalogue build uses are linear as part of this work, and task 3.4 builds over such pages.
+
+**Placement.** The small request does not guarantee a node. A concurrent backup Job, for example another cell's, reserves its own requests and can still leave the build unplaced. The attempt then goes on without it (D4).
 
 **A build at its limit.** The kernel kills it inside its own cgroup, and no other pod is a candidate.
 
@@ -81,7 +90,27 @@ With chart defaults, `is_due` makes an idle cell due about five seconds after it
 
 **A new build.** The pass that creates a build evaluates the due rule at once, before the scheduler has seen the pod. If only a bound build counted, every idle cell's attempt would start in that pass and cancel its own build. A build that no node has taken therefore counts as activity for 5 minutes after its creation. The scheduler places a build that fits within seconds; the rest of the grace lets a finished Job on the node free its capacity. The cell keeps serving meanwhile, so the grace costs only a later start: at most 5 minutes and one pass, and never past the force minutes. It applies to the cell's own attempt. Another cell's stop on the same node still cancels a waiting build. A pass whose build census fails also counts a recorded build as activity, so one failed read does not cancel a running build. A build that could not be created counts as none.
 
-**A missed build.** An attempt goes on without a build that failed or that no node took. Cellctl cannot tell whether a release needs a new catalogue, because only the build Job compares the identities, so a refusal would also block harmless upgrades. Cellctl logs the missed build once per window and records the outcome `failed` or `unplaced`. `cloud-catalogue-build-missed` fires on the existing alert route while that cell upgrades: the operator can free node capacity before the next release.
+**A missed build.** An attempt goes on without a finished build. Cellctl cannot tell beforehand whether a release needs a new catalogue, because only the build Job compares the identities, so a refusal would also block harmless upgrades. Cellctl records one outcome, and logs each one except `succeeded` once per window:
+
+| Outcome | The build |
+|---|---|
+| `succeeded` | ended by itself, with a staged copy or with nothing to do |
+| `failed` | ended with an error, for example at its memory limit |
+| `timed-out` | reached its timeout |
+| `cut-short` | still ran when its own cell's attempt began |
+| `unplaced` | was cancelled before a node took it |
+| `slot-held` | was never created, because another cell's build held the node's one slot, or another cell's stop reserved the node |
+| `cancelled` | still ran when a pause, target change, due backup, closed window or disabled flag ended it |
+| `unavailable` | could not be created, or its Job disappeared before it ended |
+
+A held slot does not defer the attempt: with no build of its own, an idle cell is due at once. A slot that comes free while the window is open still gets the build. A new upgrade starts with no outcome, so an earlier release's build is not reported again.
+
+`cloud-catalogue-build-missed` fires on the existing alert route while a cell upgrades with any recorded outcome except `succeeded`, once the target's readiness answer has shown a catalogue rebuild (`automate-cloud-releases` D10). The rule names the one good outcome, so an outcome that is added later is not lost.
+
+- The outcome alone cannot decide. An upgrade that needs no new catalogue mostly records `succeeded`, because its build compares the identities and exits, or nothing, when there was no build opportunity. It records `slot-held` or `unplaced` when its node had no room for that short build. Its target then shows no rebuild, apart from a short start-up catch-up, and nothing was lost.
+- The alert starts when cellctl first reads the rebuild, not when the build is lost. The log line comes first.
+- A short catch-up repair at the target's start can read as a rebuild and raise the alert for a harmless upgrade. A target whose answers cannot be read raises none.
+- Two rebuilds raise none. One has no recorded outcome, because no build was ever requested: the canary, whose attempt starts at once, a tenant-locked cell, and a cell whose due backup or changed render digest kept its build from starting. The other has `succeeded`, but the target's start-up did not adopt the copy. `cloud-rollout-held` covers both only once the hold is older than 60 minutes, so a shorter rebuild raises nothing.
 
 Before a serving stop or replacement, cancel every unfinished, unbound build targeting that node, including other cells' builds. Persist each cancellation in its own cell's window record before deletion. Wait until a later census shows no waiting builds on that node. Unknown inventory on that node also defers the stop. Bound builds on other cells keep their capacity and continue, including bound, terminating pods. A node without waiting builds adds no delay. When the serving pod is absent, use the cell's volume node.
 
@@ -93,7 +122,7 @@ A census failure affects only known nodes with recorded current Jobs. A waiting 
 
 When the cell becomes due, start its attempt with the existing hold clocks and deadlines. Delete any unfinished build Job and confirm its pods have ended before stopping the serving pod. Record the build outcome with the attempt. Boot may adopt any staged copy that passes D1 validation, including a complete staged copy published during cancellation.
 
-The existing sequence remains stop → backup → recreate → adopt or rebuild. A timeout, pause, target change or closed window deletes an unfinished build Job; planned replacement waits for all build pods to end. A missing or invalid staged copy means a cold rebuild. Building inside the attempt would consume its backup and stall deadlines. Build activity changes only the idle due rule before the force minutes; it changes neither deadline.
+The existing sequence remains stop → backup → recreate → adopt or rebuild. A timeout, pause, target change, due backup or closed window deletes an unfinished build Job; planned replacement waits for all build pods to end. A missing or invalid staged copy means a cold rebuild. Building inside the attempt would consume its backup and stall deadlines. Build activity changes only the idle due rule before the force minutes; it changes neither deadline.
 
 ### D5 — Locks prove liveness; file age does not
 
@@ -118,7 +147,8 @@ Restic backs up `/data/vault` and `/data/host` (`infra/cellctl/src/cellctl/manif
 ## Risks / Trade-offs
 
 - [Catch-up grows between build and boot] → reuse restart reconcile; accept a cold rebuild when reconcile cannot prove the drift.
-- [Build memory could evict a neighbour] → request the build's non-reclaimable memory with headroom, so a build that outgrows its request becomes an eviction candidate; cap builds per node; never bypass scheduling.
+- [Build memory could exhaust the node and end a serving cell] → keep the build's memory limit below the memory that the node has available while its cells serve; run at most one build per node; never bypass scheduling. Nothing chooses the build as the victim (D2).
+- [A build needs more memory or time than its profile] → it ends alone, is logged and leaves nothing to adopt; the cell rebuilds while it is stopped, as without the build. Task 3.4 gives the figures to estimate where that begins for memory.
 - [CPU contention slows serving reads] → use the upgrade window and bounded resources; measure contention in rehearsal.
 - [Image pull and startup consume the pre-attempt window] → build activity defers idle attempts only before the force minutes. The per-node attempt limit still bounds rollout throughput.
 - [Staged copies consume volume space] → retain only the current build Job's completed staged copy, then remove every unadopted staged copy at boot.
@@ -132,10 +162,11 @@ Restic backs up `/data/vault` and `/data/host` (`infra/cellctl/src/cellctl/manif
 1. Ship the cell entrypoint, adoption and cleanup first; without scheduled build Jobs, the build path stays inert.
 2. Ship scheduling, cancellation, admission and quota behind `cellctl.cataloguePrewarm`, default off; existing upgrades still rebuild cold.
 3. Rehearse an identity change and cancellation on a disposable cluster; record adoption, unchanged state, resource peaks and stop times.
-4. Enable the feature through the ordinary platform release; record real stop times for the parent change's measurement task.
+4. Before the platform upgrade that brings the 256 MiB request, the 1536 MiB limit and the 3000 s timeout to a fleet whose flag is on, complete task 3.4. The earlier rehearsal ran with another profile and does not cover this one. The barrier entry `catalogue-build-profile` (`automate-cloud-releases` D3) stops that upgrade until its operator confirms the task, or turns the flag off for the upgrade.
+5. Enable the feature through the ordinary platform release; record real stop times for the parent change's measurement task.
 
-Rollback disables the flag and cancels unfinished build Jobs. Old images ignore staged copies; new images adopt valid staged copies or discard them. No catalogue schema or custody change needs reversal.
+Rollback disables the flag and cancels unfinished build Jobs. Old images ignore staged copies; new images adopt valid staged copies or discard them. No catalogue schema or custody change needs reversal. A rollback of the platform release itself follows `automate-cloud-releases` D10, Costs.
 
 ## Open Questions
 
-- Rehearsal replaces the conservative resource estimate and sets the bounded build Job timeout. Neither value changes the attempt deadlines or scheduling decision. Answered 2026-11-16 from task 3.1's runs. D2 records the resulting profile: 1 CPU and 256 MiB requests (1 GiB at first), so a build fits beside serving cells more often, a 2 CPU limit for larger production vaults, and a memory limit of 1536 MiB (3 GiB at first), so a build cannot exhaust its node by itself. The timeout stays 1800 s, well above the rehearsed builds.
+- Rehearsal replaces the conservative resource estimate and sets the bounded build Job timeout. Neither value changes the attempt deadlines or scheduling decision. Answered 2026-11-16 from task 3.1's runs. D2 records the resulting profile: 1 CPU and 256 MiB requests (1 GiB at first), so a build fits beside serving cells more often, a 2 CPU limit for larger production vaults, and a memory limit of 1536 MiB (3 GiB at first), so a build cannot exhaust its node by itself. The timeout is 3000 s (1800 s at first), all of a window that a build can use. The rehearsed builds are far shorter; a build that needs more gives no benefit (D2).

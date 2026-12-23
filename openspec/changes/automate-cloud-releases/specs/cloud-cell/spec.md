@@ -24,7 +24,7 @@ cellctl SHALL start the canary's attempt as soon as its target changes. The cana
 
 cellctl MUST NOT take the restore point while the cell serves.
 
-The kubelet SHALL restart a cell's server only after it left every liveness probe of a window of 2 to 4 minutes unanswered. A probe SHALL wait up to 10 seconds for its answer. A changed liveness timing SHALL reach a cell only when its pod is started or replaced for another reason, and SHALL NOT restart a running cell by itself.
+The kubelet SHALL restart a cell's server only after every liveness probe of a window of 2 to 4 minutes failed. A probe SHALL wait up to 10 seconds for its answer. A probe without an answer in that time and one answered with an error status, such as `503`, SHALL both count as failed. One successful answer SHALL reset the count. A changed liveness timing SHALL reach a cell only when its pod is started or replaced for another reason, and SHALL NOT restart a running cell by itself.
 
 When the rollout pauses, cellctl SHALL end every attempt that has not applied its pinned target, and SHALL restart that cell on its current image. While paused, cellctl SHALL apply no target to any cell. An attempt that applied its target before the pause SHALL finish its readiness wait and, on a miss, its restore or its forward-only hold. The first failure SHALL set the held cell, and a later concurrent failure SHALL NOT replace it.
 

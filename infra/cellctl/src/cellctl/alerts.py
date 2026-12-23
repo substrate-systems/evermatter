@@ -441,13 +441,16 @@ def held_cells(
 
 
 def unbuilt_cells(rows: Iterable[CellRow], observations: Mapping[str, ClusterObservation]) -> list[str]:
-    """warm-cell-catalogue D4: upgrading cells whose last catalogue build failed or was never placed."""
+    """warm-cell-catalogue D4: upgrading cells whose target rebuilds its catalogue, after a build of it that did not
+    succeed. The rebuild progress is the only sign that the release needed the build: an upgrade that keeps its
+    catalogue can lose its build too, and must not fire. A cell that never had a build records no outcome."""
 
     return sorted(
         row.cell_id for row in rows
         if (observation := observations.get(row.cell_id)) is not None
         and observation.statefulset_hold_kind == "upgrade"
-        and observation.catalogue_build_outcome in ("failed", "unplaced")  # Closed Job outcomes.
+        and observation.catalogue_build_outcome not in (None, "succeeded")
+        and observation.statefulset_rebuild_seen_at is not None
     )
 
 
