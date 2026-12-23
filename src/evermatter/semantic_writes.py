@@ -2187,10 +2187,10 @@ _PUBLIC_STEP = _PROFILE_PREVIEW_STEPS[("public", "edit")]
 _PREFLIGHT_STEPS = {"observe": "observe", "tier2_overwrite": "overwrite", "tier2_append": "append"}
 
 
-#: The steps of the observations that add no line: a supersede, an assess or a remove names the one line it changes,
-#: and a relocation's preview already shows the changed lines of every page.
+#: The steps whose preview does not list the lines that stand: a supersede, an assess or a remove names the one line it
+#: changes. A relocation can put a line on a profile, and its preview shows the changed lines of every page only.
 # nosemgrep: ep-word-set -- the keys of `_PROFILE_PREVIEW_STEPS` above, fixed by this module
-_STEPS_THAT_ADD_NO_LINE = frozenset({"observe_claim", "relocate"})
+_STEPS_WITHOUT_EXISTING_LINES = frozenset({"observe_claim", "relocate"})
 
 
 def _profile_preview_step(step: str) -> str:
@@ -2412,7 +2412,7 @@ def preflight_existing(
         # A typed tool's preview refuses what its commit refuses, naming the tool's own retry arguments, so it never
         # reads as a success. Leaf validation keeps reporting the findings: curation sets some aside for a later step.
         raise _contract_blocked(preflight.contract_result)
-    if validate_only and preflight.profile and profile_step not in _STEPS_THAT_ADD_NO_LINE:
+    if validate_only and preflight.profile and profile_step not in _STEPS_WITHOUT_EXISTING_LINES:
         from . import profile_lines
 
         return replace(

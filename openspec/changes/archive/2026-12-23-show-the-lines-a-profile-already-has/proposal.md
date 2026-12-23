@@ -6,17 +6,19 @@ A removal has a second fault. A profile page refuses it for want of a preview, a
 
 ## What Changes
 
-- A preview that adds a line to a profile page lists the live lines that the page already has in the same category, each with the id that `edit_note` takes. Its `next_action` asks the agent to change one of them when it already says the same.
-- The preview of a second profile page for a domain names the page that the domain has, with its lines of the same categories. It refuses nothing.
-- The list holds only what the caller may read. It has a bound, and the preview says how many lines it leaves out.
+- A preview that adds a line to a profile page lists the live lines that the page already has, those of the same category first, each with the id that `edit_note` takes. Its `next_action` asks the agent to change one of them when it already says the same, in any category.
+- The preview of a second profile page for a domain names the active page that the domain has, with its lines. It refuses nothing.
+- The list holds only what the caller may read. It has a bound, and the preview says how many lines it leaves out and how many it could not check.
 - `remove_observation` previews and commits as the other observation actions do.
 
-The agent judges the meaning. Evermatter compares only categories, so it computes no similarity and holds no word list.
+The agent judges the meaning. Evermatter compares only categories, to order the list, so it computes no similarity and holds no word list.
 
 A goal that is saved in an ordinary note is not covered. No index in memory maps a domain to the lines of its profile, so the save would have to look the page up and read it while it holds the store.
+
+Moving or embedding a line from another page into a profile is not covered either. Its preview shows the changed lines of each page and does not list the lines that stand there.
 
 ## Capabilities
 
 ### Modified Capabilities
 
-- `profile-curation`: a profile preview names the lines that already stand in the category of a new line, and a removal has a preview.
+- `profile-curation`: a profile preview names the lines that already stand beside a new line, and a removal has a preview.
