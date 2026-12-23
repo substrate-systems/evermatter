@@ -628,8 +628,8 @@ _DECLARED_UNBOUNDED_JOINS = {
         "semantic_contract.py",
         "publish_store_corpus",
         "flight.done.wait",
-    ): "S1 startup, standby and link-index warms join the store corpus build's lifetime; only "
-    "warm_corpus_context passes wait=True, and no request thread calls it",
+    ): "S1 startup, standby, link-index and store-corpus warms join the store corpus build's lifetime; "
+    "no request thread calls it",
     (
         "cell_original_offer.py",
         "_dumped",

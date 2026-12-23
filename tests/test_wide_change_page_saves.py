@@ -7,6 +7,7 @@ a wide change equals a build from nothing is in ``test_vault_store_resident_corp
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -16,17 +17,17 @@ from test_collection_store_s1_gate import _until
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401  (the fixture that `stored` builds on)
 from test_vault_store_read_write import stored  # noqa: F401
-from test_vault_store_served import call, commit, store_rows, store_thread, worker_writes
+from test_vault_store_served import call, commit, derived, store_rows, store_thread, worker_writes
 
-from evermatter import cli_ops, command_surface, semantic_contract
+from evermatter import cli_ops, command_surface, find, mutation_journal, semantic_contract
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import runtime
-from evermatter.vault_store import write
+from evermatter.vault_store import derivation, write
 
 NOTES = "Knowledge Base/Notes"
 HUB = f"{NOTES}/Tide hub.md"
 LINKING = semantic_contract._PAGE_DELTA_LIMIT + 6
-REREADING = "Memory is re-reading the notes after a change that affects many of them."
+REREADING = "Memory is re-reading the notes after a change."
 
 
 def note(title, text):
@@ -53,6 +54,24 @@ def resident(root):
     return None if entry is None else entry[1]
 
 
+def at_log_end(root):
+    census = semantic_contract.cached_corpus_census(root)
+    return census is not None and semantic_contract._store_census_point(census) == (
+        store_rows(root, "SELECT max(seq) FROM store_audit")[0][0])
+
+
+def hooks_end(root):
+    """Wait until the store thread has derived every row and run the last commit's hook. Each batch of rows
+    asks for the builder again, so a build that ends earlier is asked again and shows no lost request."""
+    server = runtime._server(root.resolve())
+
+    def idle():
+        return derivation.owed_in(server.root) is None
+
+    derived(root)
+    _until(lambda: idle() and server.call(lambda: None) is None and idle(), seconds=30)
+
+
 @pytest.fixture
 def served(stored, monkeypatch):  # noqa: F811
     """A served vault with a resident corpus: a hub, the pages that name it, and as many that do not. From
@@ -64,6 +83,7 @@ def served(stored, monkeypatch):  # noqa: F811
         commit(stored, puts=(write.PagePut(HUB, note("Tide hub", "The page that the others name.")),
                              *tides("It follows [[Tide hub]]."), *buoys("It marks the channel.")))
         _until(lambda: resident(stored) is not None and HUB in resident(stored).pages, seconds=30)
+        assert find.await_recall_resolver_warm(), "the builder still runs, so it could take a test's change"
 
         def held(root):
             builds.append(root)
@@ -99,6 +119,90 @@ def test_a_page_save_lands_after_a_rename_that_rewrites_many_linking_pages(reque
 
     assert path in resident(root).pages and f"{NOTES}/Tide centre.md" in resident(root).pages
     assert not vault_served.builds, "the save waited for a rebuild of the whole vault"
+
+
+@pytest.mark.parametrize("step", ["collect_store_corpus", "publish_store_corpus"])
+def test_a_wide_change_during_a_background_build_reaches_the_corpus_by_itself(served, monkeypatch, step):
+    """Defect that this guards: the commit's request for the builder joined a pass that had read before the
+    commit. The pass ended behind, and nothing derived the change until the next save or read. The commit lands
+    when the pass has read the pages, or when it is about to end."""
+    root, read, commits_done, run = served.root, threading.Event(), threading.Event(), getattr(semantic_contract, step)
+    request, asked = runtime.request_corpus_warm, []
+
+    def hold_once_read(root):
+        done = run(root)
+        read.set()
+        assert commits_done.wait(60)
+        return done
+
+    def seen(root):
+        asked.append(root)
+        return request(root)
+
+    served.finish.set()
+    semantic_contract.evict_corpus_context(root)
+    monkeypatch.setattr(semantic_contract, step, hold_once_read)
+    assert request(root) and read.wait(30)
+    monkeypatch.setattr(runtime, "request_corpus_warm", seen)
+    commit(root, puts=tides("It leads [[Tide hub]]."))
+    hooks_end(root)
+    assert asked, "the hook derived this change, so this proved nothing"
+    commits_done.set()
+
+    _until(lambda: at_log_end(root), seconds=10)
+    assert len(served.builds) == 1, "the change took a second whole build"
+
+
+def test_a_change_to_most_of_the_vault_during_another_warms_build_reaches_the_corpus_by_itself(served, monkeypatch):
+    """The builder that the commit asks for finds the build of another warm under way. That build ends behind the
+    commit, so the builder must look again after it."""
+    root, read, commits_done, joined = served.root, threading.Event(), threading.Event(), threading.Event()
+    collect, claim = semantic_contract.collect_store_corpus, semantic_contract._claim_corpus_context_flight
+
+    def hold_once_read(root):
+        built = collect(root)
+        read.set()
+        assert commits_done.wait(60)
+        return built
+
+    def seen(*arguments):
+        flight, owned = claim(*arguments)
+        if not owned:
+            joined.set()
+        return flight, owned
+
+    served.finish.set()
+    semantic_contract.evict_corpus_context(root)
+    monkeypatch.setattr(semantic_contract, "collect_store_corpus", hold_once_read)
+    monkeypatch.setattr(semantic_contract, "_claim_corpus_context_flight", seen)
+    other = threading.Thread(target=semantic_contract.warm_corpus_context, args=(root,))
+    other.start()
+    try:
+        assert read.wait(30)
+        commit(root, puts=(*tides("It leads [[Tide hub]]."), *buoys("It marks [[Tide hub]].")))
+        assert joined.wait(30)
+        hooks_end(root)
+    finally:
+        commits_done.set()
+        other.join(30)
+
+    _until(lambda: at_log_end(root), seconds=10)
+
+
+def test_a_builder_whose_advance_fails_builds(served, monkeypatch):
+    root, advance = served.root, semantic_contract.advance_corpus_to_audit_point
+
+    def broken(root, *, for_reader=False, named=()):
+        if for_reader:
+            raise sqlite3.OperationalError("database is locked")
+        return advance(root, named=named)
+
+    served.finish.set()
+    monkeypatch.setattr(semantic_contract, "advance_corpus_to_audit_point", broken)
+    commit(root, puts=tides("It leads [[Tide hub]]."))
+
+    _until(lambda: at_log_end(root), seconds=10)
+    assert len(served.builds) == 1
 
 
 def test_saves_that_wait_together_derive_a_wide_change_once(no_builder, monkeypatch):
@@ -167,9 +271,9 @@ def test_a_change_to_most_of_the_vault_is_refused_at_once_with_its_reason(served
     told = command_surface.agent_refusal_result(cli_ops.public_refusal(error), error, "remember", {}, (), write=True)
     assert told["error"]["message"].startswith(f"Not saved: {REREADING} Try again in about ")
     assert told["error"]["retry"]["after_s"] == 1
+    assert not mutation_journal.claim_refusal(error), "a seam that passes this refusal on would record it again"
     served.finish.set()
-    _until(lambda: semantic_contract._store_census_point(semantic_contract.cached_corpus_census(root))
-           == store_rows(root, "SELECT max(seq) FROM store_audit")[0][0], seconds=30)
+    _until(lambda: at_log_end(root), seconds=30)
     assert save(root)["path"]
 
 

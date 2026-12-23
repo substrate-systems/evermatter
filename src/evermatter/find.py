@@ -9945,6 +9945,8 @@ _TOMBSTONE_PROOF_REBUILDS: dict[Path, Future] = {}
 #: Vaults with a background corpus warm running for a Records query's link index; same lock as above.
 _LINK_INDEX_WARMS: dict[Path, Future] = {}
 _STORE_CORPUS_WARMS: dict[Path, Future] = {}
+#: Vaults whose running corpus warm was asked for again; same lock as above.
+_STORE_CORPUS_WARMS_ASKED_AGAIN: set[Path] = set()
 
 
 def _follower_wait_seconds(*, allow_fallback: bool) -> float:
@@ -10101,6 +10103,7 @@ def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bo
         "exomem-store-corpus-warm",
         stop=stop,
         optional=False,
+        asked_again=_STORE_CORPUS_WARMS_ASKED_AGAIN,
     ) is not None
 
 
@@ -10120,32 +10123,50 @@ def _schedule_resolver_warm(
     *,
     stop: threading.Event | None = None,
     optional: bool = True,
+    asked_again: set[Path] | None = None,
 ) -> Future | None:
     """Run `build(root)` once on a daemon thread, unless one already runs in `inflight`.
 
-    Return the shared result, or None if no build could start.
+    Return the shared result, or None if no build could start. A running build can have read before the change
+    that a later request is about. With ``asked_again``, such a request makes the thread build again before it
+    leaves `inflight`. Two builds in a row without a result end the thread whatever was asked, so a build that
+    cannot succeed does not repeat for as long as requests come.
     """
     if optional and os.environ.get("EVERMATTER_DISABLE_RESOLVER_WARM"):
         return None
     key = Path(root)
     with _RECALL_REBUILD_LOCK:
         if key in inflight:
+            if asked_again is not None:
+                asked_again.add(key)
             return inflight[key]
         result = inflight[key] = Future()
 
     def _run() -> None:
-        value = None
-        try:
-            with foreground_priority.bulk(stop=stop, owner=_warm_owner(key)):
-                value = build(key)
-        except foreground_priority.BulkCancelled:
-            return
-        except Exception as error:  # noqa: BLE001 - a daemon must not escape
-            log.warning("background rebuild %s failed (%s)", thread_name, type(error).__name__)
-        finally:
-            with _RECALL_REBUILD_LOCK:
-                inflight.pop(key)
-            result.set_result(value)
+        value: object = True
+        again = True
+        while again:
+            before, value, again = value, None, False
+            try:
+                with foreground_priority.bulk(stop=stop, owner=_warm_owner(key)):
+                    value = build(key)
+                again = True
+            except foreground_priority.BulkCancelled:
+                pass
+            except Exception as error:  # noqa: BLE001 - a daemon must not escape
+                log.warning("background rebuild %s failed (%s)", thread_name, type(error).__name__)
+                again = True
+            finally:
+                # One step under the lock, so that no request falls between the look at the mark and the pop.
+                with _RECALL_REBUILD_LOCK:
+                    asked = asked_again is not None and key in asked_again
+                    again = again and asked and bool(before or value)
+                    if asked:
+                        asked_again.discard(key)
+                    if not again:
+                        inflight.pop(key)
+                if not again:
+                    result.set_result(value)
 
     # A literal thread name, like every other Evermatter thread: names reach the
     # log through `JsonLinesFormatter`, and hosted-cell redaction blanks a

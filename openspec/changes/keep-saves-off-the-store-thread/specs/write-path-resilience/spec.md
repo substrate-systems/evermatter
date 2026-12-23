@@ -84,6 +84,11 @@ A change over the fixed limit SHALL be derived off the store thread before a reb
 - **THEN** the save is refused with `MUTATION_WARMING` and `committed: false`, or queued where the write intake accepts it, and nothing is committed
 - **AND** the background builder that the refusal woke still derives the change
 
+#### Scenario: A wide change commits while the background builder runs
+
+- **WHEN** a change over the fixed limit commits after the builder's running pass has read the pages
+- **THEN** the builder looks again after that pass and brings the context to the change, without a save or a read
+
 #### Scenario: More than half of the corpus changed
 
 - **WHEN** more pages changed than half of the corpus
@@ -103,7 +108,7 @@ While the corpus cache is on, a corpus build or reconcile SHALL run only on the 
 
 - **WHEN** work on the store thread needs a corpus context that is cold or behind by more than the fixed limit
 - **THEN** it is refused with `MUTATION_WARMING` and `committed: false`
-- **AND** the refusal says that memory is starting up when no context is resident, and otherwise that it re-reads the notes after a large change
+- **AND** the refusal says that memory is starting up when no context is resident, and otherwise that it re-reads the notes after a change
 - **AND** no build or reconcile starts on the store thread, and the builder wakes
 
 #### Scenario: A non-owned file changes during a build

@@ -9848,6 +9848,7 @@ class LeaseManager:
             refusal_journal[:] = [] if current.deferred_refusal is None else [current.deferred_refusal]
             if _corpus_trails(error) and not advance_corpus():
                 journal_refusal(error)
+                mutation_journal.claim_refusal(error)
                 return False
             return True
 
@@ -9863,7 +9864,7 @@ class LeaseManager:
                 return False
             checkpoint = request_budget.ReadCheckpoint(
                 request_budget.RequestBudget(seconds=seconds), bound_store_reads=True,
-                parent=request_budget.current_checkpoint(),
+                waits_for_store_locks=True, parent=request_budget.current_checkpoint(),
             )
             try:
                 with request_budget.checking(checkpoint):

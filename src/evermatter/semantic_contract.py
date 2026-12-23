@@ -4654,30 +4654,51 @@ def _catch_up_published_corpus(root: Path, census: tuple) -> None:
         log.info("semantic corpus left at its build's point", exc_info=True)
 
 
-def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
-    """Publish the background build at its proved point, unless another publisher won."""
+def _advance_to_log_end(
+    root: Path,
+    key: tuple[str, str],
+    registry: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> bool:
+    """Advance the resident corpus to the store's current point in the background. Returns whether it stands there.
+
+    This takes a change wider than a commit's hook derives, at a share of a whole build's cost. Saves wait for
+    it and it holds the corpus lock, so it gives way to no request. Each turn after the first takes only what
+    committed during the last one. An advance that declines or fails leaves the change to a build.
+    """
+    try:
+        for _ in range(_CORPUS_SWAP_ATTEMPTS):
+            if _store_resident_entry(root, key, registry, language) is not None:
+                return True
+            if not _worker_writes() or _store_census_owns(root) is None:
+                return False
+            with foreground_priority.foreground():
+                if not advance_corpus_to_audit_point(root, for_reader=True):
+                    break  # Another thread may have brought the corpus there meanwhile.
+        return _store_resident_entry(root, key, registry, language) is not None
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - a build can still succeed.
+        log.info("semantic corpus advance failed in the background", exc_info=True)
+        return False
+
+
+def publish_store_corpus(vault_root: Path) -> bool:
+    """Publish the background build at its proved point, unless another publisher won.
+
+    Only a background warm calls this, never a request.
+    """
     root = Path(vault_root)
     key = _corpus_cache_key(root)
     registry = relation_registry.core_registry()
     language = semantic_language_registry.core_registry()
-    if _store_resident_entry(root, key, registry, language) is not None:
+    if _advance_to_log_end(root, key, registry, language):
         return True
-    if _worker_writes() and _store_census_owns(root) is not None:
-        # A commit's hook left the corpus behind a change wider than its own bound. The delta costs a share of a
-        # whole build. Saves wait for it and it holds the corpus lock, so it gives way to no request.
-        with foreground_priority.foreground():
-            advanced = advance_corpus_to_audit_point(root, for_reader=True)
-        if advanced and _store_resident_entry(root, key, registry, language) is not None:
-            return True
     flight, owns_flight = _claim_corpus_context_flight(key, None, registry, language)
     if not owns_flight:
-        if not wait:
-            return False
-        # Only a warm waits here (`warm_corpus_context` at startup, at standby promotion or on the
-        # link-index thread), never a request, so it joins the build's whole lifetime.
+        # A warm joins the build's whole lifetime. That build can have read before the change that this warm
+        # was asked about, so it then looks again.
         with foreground_priority.outside_foreground():
             flight.done.wait()
-        return _store_resident_entry(root, key, registry, language) is not None
+        return publish_store_corpus(root)
     try:
         started = time.perf_counter()
         with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -4712,10 +4733,13 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
         )
         flight.result = built.context
         flight.census = built.census
-        return True
     finally:
         flight.discarded = flight.result is None
         _finish_corpus_context_flight(key, flight)
+    # A commit during the build can be wider than the catch-up above takes. Its hook found no corpus that it could
+    # advance, and no later hook takes that change. The build has ended first, so its waiters do not wait for this.
+    _advance_to_log_end(root, key, registry, language)
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -5423,7 +5447,7 @@ def warm_corpus_context(vault_root: Path) -> None:
         and corpus_context_cache_enabled()
         and _store_census_owns(root) is not None
     ):
-        if publish_store_corpus(root, wait=True):
+        if publish_store_corpus(root):
             return
         raise _store_corpus_warming(root)
     held_before = cached_corpus_census(root)
@@ -5456,7 +5480,7 @@ def _rereading(cache_key: tuple[str, str]) -> dict[str, str]:
     """The cause that a warming refusal states when a change, and not a start, has the notes read again."""
     with _CORPUS_CONTEXT_CACHE_LOCK:
         resident = cache_key in _CORPUS_CONTEXT_CACHE
-    return {"lead": "Memory is re-reading the notes after a change that affects many of them."} if resident else {}
+    return {"lead": "Memory is re-reading the notes after a change."} if resident else {}
 
 
 def _store_corpus_warming(root: Path) -> OpError:
@@ -5467,7 +5491,7 @@ def _store_corpus_warming(root: Path) -> OpError:
     details = {"status": "retryable", "committed": False, "retry_after_ms": 750, **cause}
     if cause:
         return CorpusBehind(
-            "MUTATION_WARMING", "the store's semantic corpus trails a large change; retry the same save",
+            "MUTATION_WARMING", "the store's semantic corpus trails a change; retry the same save",
             "Retry after Evermatter has read the changed notes again.", details=details,
         )
     return OpError(
