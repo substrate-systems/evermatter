@@ -190,6 +190,9 @@ def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa
     dated = manifest_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
         "    count: {type: integer}\n", "    count: {type: integer}\n    seen: {type: date}\n")
     writer.create_collection(MOORINGS, dated, why="an invented collection", scaffold=False)
+    # The core saves only to a collection whose rows have columns.
+    while writer.migrate_typed_encoding(MOORINGS_ID) == "building":
+        pass
     row_save(stored, writer, "add_record", KEY, "The pilot boat", seen="2026-01-02")
     row_save(stored, writer, "edit_record", OTHER, "The ferry", seen="2026-01-03")
     assert classes() == {"add_record": {}, "edit_record": {}}

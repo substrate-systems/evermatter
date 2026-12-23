@@ -189,7 +189,7 @@ class Route:
         if (granted := manager.store_grant()) is None:
             raise _Passed("no_lease")
         (store_id, instance_id, fencing_token), expires = granted
-        if (gate := read_gate.frame_paths(self.root, runtime_state.worker_directory())) is None:
+        if (gate := read_gate.frame_paths(self.root, runtime_state.gate_directory())) is None:
             raise _Passed("no_gate")
         path, coordinator = connection.store_path(self.root), manager._mutation_coordinator_for(self.root)
         store = {

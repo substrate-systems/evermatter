@@ -204,7 +204,7 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
 
 def frame(
     store: Path, conn: sqlite3.Connection, planned: Mapping[str, Any], boundary: Mapping[str, str], private: Path,
-    *, save: Mapping[str, Any],
+    *, save: Mapping[str, Any], fencing_token: int = _FENCING_TOKEN,
 ) -> dict[str, Any]:
     """What the binary reads: the plan, and a stand-in for the worker's grant, whose gate is open in ``private``."""
     from evermatter import read_engine_client
@@ -214,13 +214,13 @@ def frame(
     journal.mkdir(mode=0o700, exist_ok=True)
     Path(gate["lock"]).touch(mode=0o600)
     Path(gate["state"]).write_text(
-        json.dumps({"epoch": 1, "open": True, "fencing_token": _FENCING_TOKEN, **identity}), encoding="utf-8")
+        json.dumps({"epoch": 1, "open": True, "fencing_token": fencing_token, **identity}), encoding="utf-8")
     pinned = {"root": str(store.parent), **identity, "gate": gate,
               "files": {store.name: read_engine_client.file_identity(store)}}
     return {
         "store": pinned,
         "grant": {
-            "store": pinned, "fencing_token": _FENCING_TOKEN, "follows": True, "coordinated": False, "boundary": dict(boundary),
+            "store": pinned, "fencing_token": fencing_token, "follows": True, "coordinated": False, "boundary": dict(boundary),
             "expires_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 600_000_000_000, "journal": str(journal),
             # The two processes write in turn, so the damage that this check prevents cannot occur.
             "sqlite_version": "3.51.3",

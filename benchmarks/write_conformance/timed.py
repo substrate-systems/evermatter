@@ -134,9 +134,9 @@ class _Door:
         ask, stated, transactions = core.client.save, self.stated, self.transactions
 
         class Route(save_route.Route):
-            def grant(self, _manager: Any) -> dict[str, Any]:
+            def grant(self, manager: Any) -> dict[str, Any]:
                 save_door.serve(vault, core)
-                return core.grant()
+                return core.grant(manager)
 
             def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
                 began = time.perf_counter()

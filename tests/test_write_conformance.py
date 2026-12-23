@@ -16,7 +16,7 @@ from write_conformance import cli, compare, report
 from write_conformance.cases import SAVED, CaseError, saves
 from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
 from write_conformance.image import STORE, Address, Camera, Whole
-from write_conformance.score import Run, score
+from write_conformance.score import READS, Run, idle, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
 
@@ -88,6 +88,20 @@ def test_a_save_that_python_made_is_never_a_match() -> None:
     handed_back, made = (_board({}, {"python_made": why})["commands"]["edit_note"] for why in ("not_ported", None))
     assert (handed_back["matched"], handed_back["different"], handed_back["uncompared"]) == (0, 0, 1)
     assert (made["matched"], made["different"], made["uncompared"]) == (1, 0, 0)
+
+
+def test_a_run_in_which_the_engine_could_not_save_is_no_result() -> None:
+    # An engine that the lease refuses hands every save back. Python then makes it in both twins, nothing differs, and
+    # the run would look clean though it compared nothing.
+    def told(*reasons: str | None) -> tuple[list[str], list[str]]:
+        runs = [score("open", *_twins({}, {"python_made": reason}), "served") for reason in reasons]
+        return [line for run in runs for line in run.broken], idle(runs)
+
+    [refused], [unproved] = told("no_lease")
+    assert "no_lease" in refused and "edit_note" in unproved
+    # A call that the engine does not serve says nothing against the run, as long as the engine made another of its kind.
+    assert told("args_unported", None) == told(READS) == ([], [])
+    assert told("args_unported")[0] == [] and "edit_note" in told("args_unported")[1][0]
 
 
 def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:

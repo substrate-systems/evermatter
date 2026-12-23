@@ -31,6 +31,7 @@ from typing import Any, NamedTuple
 
 import pytest
 from fastmcp import Client
+from test_collection_store_s1_gate import _until as until
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_note_plans import binary  # noqa: F401
 from test_query_records_parity import CID, HARBOR, LINKS, PILOTS, PUBLIC, WORKS, call, collection
@@ -293,6 +294,11 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
             with closing(sqlite3.connect(held / name)) as copy:
                 conn.backup(copy)
 
+    def is_published(kept_id: str) -> bool:
+        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+            page = "SELECT p.state FROM held_candidates h JOIN projection_state p ON p.path=h.view_path WHERE h.held_id=?"
+            return conn.execute(page, (kept_id,)).fetchone() == ("current",)
+
     def saving(leaf: Any) -> Any:
         def held_open(self: Any, *args: Any, **named: Any) -> Any:
             # Its transaction has begun, so the projector of the views adds nothing before the save itself.
@@ -351,6 +357,8 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
                     case.args["options"] = {"corrects": made[case.corrects]["timeline"]["transition_id"]}
                 if case.held is not None:
                     (case.args["held"],) = [kept_id for kept_id, name in refused.items() if name == case.held]
+                    # A repair whose page the service has not published yet goes back to Python.
+                    await asyncio.to_thread(until, partial(is_published, case.args["held"]), 60)
                 copied(f"{case.name}.sqlite")
                 with capabilities.active_surface(PUBLIC):
                     state = await asyncio.to_thread(
