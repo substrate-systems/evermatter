@@ -331,7 +331,7 @@ Revert runs offline under the same marker sequence. To revert a completed move, 
 - An old path still resolves through the prior-path index, for a caller who may see the page.
 
 **How an existing vault moves.** The store-mode switch is a separate decision, and the relayout runs after it, in its own maintenance window (O6). It waits for two releases: the relayout, and the change of `derive-sensitivity-lineage` that lets an item answer to every trailing path of its path. Without that change, a page that cites a classed page by a trailing path holds no class before the move, so the comparison cannot miss it. After both ship:
-1. Upgrade every host to a build that has both and that knows the layout record. Start the service once, and wait until it has derived the sensitivity lineage again.
+1. Upgrade every host to a build that has both and that knows the layout record. Start the service once, and wait until its sensitivity lineage is settled.
 2. Pause file sync and stop services on all hosts. Close every editor that has the vault open.
 3. Keep a recoverable copy of the complete vault tree at the source layout.
 4. Run `evermatter collections backup --to <source-backup>` to keep the matching store snapshot outside the vault.
