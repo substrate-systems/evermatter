@@ -17,7 +17,6 @@ what the vault holds now, which `layout.of` (the cached answer that service star
 from __future__ import annotations
 
 import os
-import posixpath
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -71,15 +70,15 @@ def _stray_remedy(folders: tuple[str, ...]) -> str:
 def settled(found: dict[str, Any]) -> bool:
     """Whether a `report` result shows a layout that nothing leaves in doubt.
 
-    It is resolved, with no second schema folder, no `unmanaged` entry that holds a product name and no
-    file in the former managed folder, and those last two checks ran.
+    It is resolved, with no second schema folder, no `unmanaged` entry that holds a product name, no
+    file in the former managed folder and no other name for that folder, and those last checks ran.
     """
     former = found["former_folder"]
     return (
         found["layout"] not in (UNRESOLVED, UNKNOWN)
         and not found["leftover_schema_folders"]
         and found["owned_unmanaged"] == []
-        and (former is None or former["files"] == 0)
+        and (former is None or (former["files"] == 0 and former["moved_from"] is None))
     )
 
 
@@ -233,21 +232,44 @@ def _former_folder(
 
     `files` counts the pages and binaries that lie there now (None when that is unknown), and `sample` names some with
     their repair. Only a caller from whom nothing is withheld reads them (`layout.at_former_place`). `withheld` is False
-    when the product uses the folder's name at the root: a relayout refuses such a vault now, and an earlier release
-    moved it. Nothing tells its old places from its new ones, so the count is 0 there.
+    when that rule is off: the product uses the folder's name at the root (`layout.former_folder`), or the vault moved
+    out of the folder `moved_from` and `EVERMATTER_KB_DIRNAME` names another one now. The count is 0 there.
     """
     if resolved.layout is not layout.Layout.ROOT or not layout.was_moved(vault_root):
         return None, None
     name = kbdir.managed_root_key(layout=layout.Layout.NESTED)
-    found: dict[str, Any] = {"name": name, "withheld": True, "files": None, "sample": []}
+    found: dict[str, Any] = {"name": name, "withheld": True, "files": None, "sample": [], "moved_from": None}
     try:
-        if vault_name_key(name) in layout.product_names(vault_root):
-            return {**found, "withheld": False, "files": 0}, None
+        record = _relayout_record(vault_root)
+        moved_from = _other_wrapper(record, name)
+        if moved_from is not None or vault_name_key(name) in layout.product_names(vault_root):
+            return {**found, "withheld": False, "files": 0, "moved_from": moved_from}, None
         files = _files_below(vault_root, name)
-        sample = _repairs(vault_root, files[:_SAMPLE]) if files else []
+        sample = _repairs(vault_root, files[:_SAMPLE], record) if files else []
     except Exception as error:  # noqa: BLE001 - status and doctor report a failed read; they never raise on it
         return found, error
     return {**found, "files": len(files), "sample": sample}, None
+
+
+def _relayout_record(vault_root: Path) -> bytes:
+    from . import reserved_paths
+    from .vault_store import read
+
+    record = f"{layout.schema_folder(layout.Layout.ROOT)}/{reserved_paths.RELAYOUT_RECORD_NAME}"
+    text = read.owned_bytes(vault_root, record)
+    return (vault_root / record).read_bytes() if text is None else text
+
+
+def _other_wrapper(record: bytes, name: str) -> str | None:
+    """The folder of the recorded old paths, when none of them lies in the managed folder `name`."""
+    from . import relayout_record
+
+    if f"old_path: {name}/".encode() in record:
+        return None  # the ordinary case, without a parse of a record that holds a row for each page
+    old_paths = tuple(relayout_record.new_places(record))
+    if not old_paths or any(kbdir.managed_split(old, layout=layout.Layout.NESTED) is not None for old in old_paths):
+        return None
+    return old_paths[-1].partition("/")[0]
 
 
 def _files_below(vault_root: Path, name: str) -> list[str]:
@@ -268,28 +290,20 @@ def _files_below(vault_root: Path, name: str) -> list[str]:
     return sorted(path for path, kind in kinds.items() if kind is not ownership.Ownership.NONE)
 
 
-def _repairs(vault_root: Path, files: list[str]) -> list[dict[str, str]]:
+def _repairs(vault_root: Path, files: list[str], record: bytes) -> list[dict[str, str]]:
     """What the owner does about each file: it goes to its new place only when no other file is there and no trace
     says that the file was deleted or moved again after the relayout."""
-    from . import relayout_record, reserved_paths
+    from . import relayout_record
     from .governance import lifecycle
-    from .vault_store import read
 
-    record = f"{layout.schema_folder(layout.Layout.ROOT)}/{reserved_paths.RELAYOUT_RECORD_NAME}"
-    text = read.owned_bytes(vault_root, record)
-    recorded = relayout_record.new_places((vault_root / record).read_bytes() if text is None else text)
+    recorded = relayout_record.new_places(record)
     registry = layout.load_registry(vault_root)
     tombstones = lifecycle.tombstoned_paths(vault_root)
     # Damaged markers answer yes for every path, which proves no deletion.
     deleted = "can have been deleted" if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones else "was deleted"
     found = []
     for path in files:
-        old = kbdir.managed_join(path.partition("/")[2], layout=layout.Layout.NESTED)
-        new = recorded.get(old)
-        if new is None:
-            # The relayout's own rule for the folder; the file keeps its name.
-            placed = layout.place(old, type_value=None, title=None, registry=registry, files=frozenset())
-            new = posixpath.join(placed.new_dir, posixpath.basename(old))
+        old, new = layout.new_place(path, recorded, registry)
         if any(lifecycle.is_tombstoned_in(tombstones, place) for place in (path, old, new)):
             repair = f"{path} {deleted}. Decide whether you want this copy."
         elif os.path.lexists(vault_root / new):
@@ -300,7 +314,7 @@ def _repairs(vault_root: Path, files: list[str]) -> list[dict[str, str]]:
                 f"Decide whether you want the copy at {path}."
             )
         else:
-            repair = f"Move {path} to {new}."
+            repair = f"Move {path} to {new}. If you made its folder yourself, leave the file there."
         found.append({"path": path, "repair": repair})
     return found
 
@@ -308,11 +322,15 @@ def _repairs(vault_root: Path, files: list[str]) -> list[dict[str, str]]:
 def _former_outcome(former: dict[str, Any]) -> tuple[str, str]:
     """The sentence for the former managed folder, and what to do about the files in it; both empty when it holds none."""
     name, files = former["name"], former["files"]
+    if (old := former["moved_from"]) is not None:
+        return (
+            f" A relayout moved this vault out of {old}/, but the managed folder's name is {name} now. A file that comes "
+            f"back to {old}/ is therefore not withheld from anyone who may read an ordinary file there."
+        ), f"Set EVERMATTER_KB_DIRNAME to {old} again, then restart the service."
     if not former["withheld"]:
         return (
-            f" An earlier release moved this vault out of {name}/, and Evermatter also uses that folder name at the vault "
-            "root. A file that comes back to its old place there looks like one at its new place, so its path decides who "
-            "reads it."
+            f" A relayout moved this vault out of {name}/, and Evermatter also uses that folder name at the vault root. A "
+            "file that comes back to its old place there looks like one at its new place, so its path decides who reads it."
         ), ""
     if files is None:
         return f" Whether files lie in {name}/, the folder that a relayout moved this vault out of, was not checked.", ""
@@ -322,7 +340,7 @@ def _former_outcome(former: dict[str, Any]) -> tuple[str, str]:
     more = " Then run status again for the others." if files > len(former["sample"]) else ""
     return (
         f" {count} in {name}/, the folder that a relayout moved this vault out of. No scope is proven there, so only the "
-        "unrestricted owner reads them."
+        "unrestricted owner reads them, also in a folder of that name that you made yourself."
     ), " ".join(item["repair"] for item in former["sample"]) + more
 
 
