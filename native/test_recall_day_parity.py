@@ -466,6 +466,7 @@ class _Readings(list):
         # The store holds the file that a recall reads.
         importer.Importer(self.root).import_paths([path.relative_to(self.root).as_posix()])
         activation_conventions.clear_cache()
+        semantic_contract.build_corpus_context(self.root)  # as a service does that saves the file itself
         assert activation_conventions.load_conventions(self.root).conventions.budget("records_rows") == budgets["records_rows"]
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
