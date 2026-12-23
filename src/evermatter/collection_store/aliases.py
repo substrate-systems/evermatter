@@ -140,8 +140,6 @@ def _stored_link_targets(vault_root, spellings, paths, reader):
         raise collections.CollectionError(
             collections.STORE_UNAVAILABLE, "The collection store could not check the retired link paths.",
         )
-    if reader is not None and reader != (writer._operation.who, writer._operation.purpose):
-        return {}
     checking = _CHECKING_LINK.set(True)
     try:
         rows = writer.connection.execute(
@@ -157,6 +155,8 @@ def _stored_link_targets(vault_root, spellings, paths, reader):
             request_budget.checkpoint()
             try:
                 with writer.read_collection(cid):
+                    if reader is not None and reader != (writer._operation.who, writer._operation.purpose):
+                        continue
                     runtime.charge_queued_record_visits(len(by_id))
                     released = reference_resolution.decide_release(
                         writer._operation, writer.connection, cid, list(by_id), check=request_budget.checkpoint,
