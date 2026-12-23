@@ -30,12 +30,15 @@ from evermatter import (
     list_inbound_links,
     memory_refs,
     move_file,
+    prior_claims,
     semantic_units,
     unit_references,
 )
 from evermatter import find as find_module
 from evermatter import vault as vault_module
 from evermatter.init import init_vault
+from evermatter.vault_store import derivation
+from evermatter.vault_store import read as store_read
 from evermatter.vault_store import targets as store_targets
 
 # The store-mode fixtures, re-exported by assignment as the store suites do.
@@ -48,6 +51,7 @@ NEW = f"{NOTES}/Kitchen/Butter.md"
 LINKER = f"{NOTES}/Shopping.md"
 EVIDENCE = "Knowledge Base/Evidence/Trial/tasting.md"
 WRONG_CASE = "[[Knowledge Base/Notes/food/Butter]]"
+SHORT = "[[Notes/food/Butter]]"
 RIGHT = f"[[{NEW[:-3]}]]"
 IDENTITY = "exomem_id: 6f1c1f1e-8a55-4a53-9d3b-0a4b1f3f7c11\n"
 LEFT_PATH = "moved_from:\n- path: Knowledge Base/Notes/food/Butter.md\n"
@@ -76,6 +80,12 @@ def _save(root: Path, pages: dict[str, str]) -> None:
     )
     # File mode reads identities and left paths from this index; a store keeps its own rows.
     memory_refs.ReferenceIndex(root).rebuild_all()
+
+
+def _overwrite(root: Path, rel: str, text: str) -> None:
+    vault_module.batch_atomic_write(
+        [write_path.planned(root, rel, text)], vault_root=root, post_commit_fanout=False,
+    )
 
 
 def _bytes(root: Path, rel: str) -> str:
@@ -437,3 +447,59 @@ def test_the_pages_of_one_folder_share_the_seeks_of_its_name() -> None:
     assert found == keys
     # Each page seeks its own name under each of the two spellings of the folder that the index holds.
     assert seeks <= one + 200 * 2 * 3
+
+
+# ---------------- the store's rows ----------------
+
+
+def test_the_name_of_a_link_is_decided_from_keyed_reads_alone(
+    served: Path, writer, monkeypatch: pytest.MonkeyPatch,  # noqa: F811
+) -> None:
+    """Neither the paths that other pages left nor the other pages of the same file name are read."""
+    others = {f"{NOTES}/{n}/Butter.md": _text(f"Butter {n}", "Other.") for n in range(5)}
+    _save(served, {OLD: BUTTER, LINKER: _text("Shopping", f"Buy {SHORT}."), **others})
+    asked: list[set[str]] = []
+    claims: list[int] = []
+    sources, keyed = vault_module.store_inbound_sources, prior_claims.PriorClaims.__init__
+    monkeypatch.setattr(vault_module, "store_inbound_sources",
+                        lambda conn, rels: asked.append(set(rels)) or sources(conn, asked[-1]))
+    monkeypatch.setattr(prior_claims.PriorClaims, "__init__",
+                        lambda self, root, stored, rows, conn=None: claims.append(len(rows)) or keyed(self, root, stored, rows, conn))
+    statements: list[str] = []
+    with writer.handle.transaction() as tx:
+        tx.executemany("INSERT INTO prior_paths(prior_path, path, prior_stem) VALUES (?, ?, ?)",
+                       [(f"{NOTES}/Left/{n}.md", LINKER, str(n)) for n in range(50)])
+    with store_read.snapshot(served) as view:
+        conn = view.connection
+        conn.set_trace_callback(statements.append)
+        try:
+            named = vault_module._store_case_names(conn, [SHORT[2:-2]], None)
+            conn.set_trace_callback(None)
+            plan = [row[3] for text in statements if text.lstrip().startswith("SELECT")
+                    for row in conn.execute(f"EXPLAIN QUERY PLAN {text}")]
+        finally:
+            conn.set_trace_callback(None)
+
+    assert named == {SHORT[2:-2]: OLD}
+    assert asked == [{OLD}]
+    assert claims == [0]
+    # `r` is the list of keys that the statement itself was given; the queue holds the waiting pages alone.
+    walked = {step for step in plan if step.startswith("SCAN") and not step.startswith("SCAN r ")}
+    assert walked <= {"SCAN store_derivation_queue"}, plan
+
+
+def test_a_page_whose_rows_wait_counts_by_its_bytes(served: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The link of a waiting page is found, and a waiting page takes the name by its title or a path it left."""
+    _save(served, {OLD: BUTTER})
+    monkeypatch.setattr(derivation, "drain", lambda *_arguments, **_options: None)
+    _overwrite(served, LINKER, _text("Shopping", f"Buy {SHORT}."))
+    assert _links(served) == [(LINKER, SHORT[2:-2])]
+
+    rival = f"{NOTES}/Toast.md"
+    for text in (_text("Notes/food/Butter", "Burnt."), _text("Toast", "Burnt.", LEFT_PATH)):
+        _overwrite(served, rival, text)
+        assert _links(served) == []
+    _overwrite(served, rival, _text("Toast", "Burnt."))
+    assert _links(served) == [(LINKER, SHORT[2:-2])]
+    _overwrite(served, f"{NOTES}/Old/Notes/Food/Butter.md", _text("Old butter", "Rancid."))
+    assert _links(served) == []

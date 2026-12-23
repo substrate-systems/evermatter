@@ -240,6 +240,25 @@ def from_connection(vault_root: Path, conn: sqlite3.Connection) -> PriorClaims:
     return PriorClaims(vault_root, True, [(str(a), str(b), str(c)) for a, b, c in rows], conn)
 
 
+def keyed_from_connection(
+    vault_root: Path, conn: sqlite3.Connection, keys: Iterable[str], waiting: Iterable[tuple[str, str, str]] = (),
+) -> PriorClaims:
+    """`from_connection` with only the rows that claim one of the link keys `keys`, each read by its key.
+
+    It answers `claimants` for those keys and `has_identity`, whatever number of paths the vault's pages left.
+    `waiting` holds the rows of pages whose own rows wait to be derived.
+    """
+    # A lineage entry can omit the Markdown suffix, as in `claimants_for_keys`.
+    priors = {prior for key in keys for prior in (key, f"{key}.md")}
+    rows = conn.execute(
+        f"SELECT p.prior_path, p.path, p.prior_stem FROM json_each(?) AS r "  # noqa: S608
+        f"CROSS JOIN {trusted_views.source(conn, 'prior_paths')} AS p WHERE p.prior_path = r.value "
+        "ORDER BY p.prior_path, p.path", (json.dumps(sorted(priors)),),
+    ).fetchall()
+    rows = [(str(a), str(b), str(c)) for a, b, c in rows]
+    return PriorClaims(vault_root, True, [*rows, *(row for row in waiting if row[0] in priors)], conn)
+
+
 def claimants_for_keys(
     vault_root: Path,
     keys: Iterable[str],

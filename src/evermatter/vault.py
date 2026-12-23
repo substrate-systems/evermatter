@@ -10463,7 +10463,9 @@ def store_inbound_wikilinks(
     restricted = governed_root is not None and egress.caller_restricted(governed_root)
     underived = _underived_inbound(conn, failed_only=restricted and omit_waiting)
     forms = {target: _inbound_target_forms(target) for target in wanted}
-    case_keys = _store_case_keys(conn, wanted, underived, visible)
+    case_keys = _store_case_keys(
+        conn, wanted, underived, visible, failed_only=restricted and omit_waiting,
+    )
     keys = list(dict.fromkeys([
         *(key for form in forms.values() for key in form[1:]),
         *(key for found in case_keys.values() for key in found),
@@ -10704,6 +10706,7 @@ def _named_page(target_rel_path: str) -> str:
 
 def _store_case_keys(
     conn, targets: Collection[str], underived: Mapping[str, Any], visible: Callable[[str], bool] | None,
+    *, failed_only: bool,
 ) -> dict[str, list[str]]:
     """The bucket keys of the store's inbound rows that spell each target's path in another letter
     case and that resolve to it. A target without one is absent."""
@@ -10723,7 +10726,7 @@ def _store_case_keys(
             candidates.setdefault(key, []).extend(wanted)
     if not candidates:
         return {}
-    named = _store_case_names(conn, candidates, visible)
+    named = _store_case_names(conn, candidates, visible, failed_only=failed_only)
     found: dict[str, list[str]] = {}
     for key, wanted in candidates.items():
         for target in dict.fromkeys(wanted):
@@ -10733,18 +10736,24 @@ def _store_case_keys(
 
 
 def _store_case_names(
-    conn, keys: Collection[str], visible: Callable[[str], bool] | None,
+    conn, keys: Collection[str], visible: Callable[[str], bool] | None, *, failed_only: bool = False,
 ) -> dict[str, str]:
     """The page that each of `keys`, a path in some letter case, names at `conn`'s state.
 
-    The resolver decides over the only pages that can change its answer: those that share the key's
-    file name, are titled like the key, or left its path. Each comes from an indexed read.
+    The resolver decides over the only pages that can change its answer: those whose path ends in the
+    key, are titled like the key, or left its path. Each comes from an indexed read. `visible` is the
+    caller's view; without it every page holds its name. A page whose rows wait to be derived counts by its
+    bytes (`failed_only` as in `_underived_inbound`). The retired path of a converted collection's row is no
+    rival: it lies in a collection's folder, where the store holds no page in any letter case.
     """
-    from . import prior_claims
+    from . import memory_refs, prior_claims
     from .governance import trusted_views
     from .held_fs import vault_name_key
-    from .vault_store import path_keys
+    from .vault_store import derivation, path_keys
     from .vault_store import read as store_read
+
+    def names_of(rel: str, raw: bytes) -> tuple[str | None, list[tuple[str, str, str]]]:
+        return title_key_from_bytes(raw, rel), memory_refs.prior_path_rows(rel, raw, None)
 
     def matching(columns: str, source: str, column: str, values: Iterable[str]) -> Iterator[tuple]:
         wanted = list(dict.fromkeys(values))
@@ -10762,28 +10771,39 @@ def _store_case_names(
             stem_seek, "", unicodedata.normalize(form, key.rsplit("/", 1)[-1]), whole=True
         )
     }
-    pages = {path for path, in matching("path", names, "stem", stems)}
+    tails: dict[str, tuple[str, ...]] = {}
+    for key in keys:
+        tail = f"/{vault_name_key(key)}"
+        name = tail.rsplit("/", 1)[-1]
+        tails[name] = (*tails.get(name, ()), tail)
+
+    def ends_in_a_key(path: str) -> bool:
+        spelled = f"/{vault_name_key(obsidian_links.without_suffix(path))}"
+        return spelled.endswith(tails.get(spelled.rsplit("/", 1)[-1], ()))
+
+    pages = {path for path, in matching("path", names, "stem", stems) if ends_in_a_key(path)}
     if path_keys.indexed_names(conn):
         # The key also joins names whose folded forms differ in length, which no letter-by-letter seek finds.
         pages.update(path for path, in matching(
             "path", "store_path_keys", "name_key", (vault_name_key(key.rsplit("/", 1)[-1]) for key in keys)
-        ))
-    titles = dict(matching(
-        "path, title_key", trusted_views.source(conn, "wikilink_keys"), "title_key", map(title_key, keys)
-    ))
-    claims = prior_claims.from_connection(Path(), conn)
-    claimed = {page for key in keys for spelled in (key, managed_join(key)) for page in claims.claimants(spelled)}
+        ) if ends_in_a_key(path))
+    waiting = derivation.underived_parsed(conn, None, "wikilink names", names_of, failed_only=failed_only)
+    pages.update(path for path, given in waiting.items() if given is not None and ends_in_a_key(path))
+    titled = {title_key(key) for key in keys}
+    titles = {path: title for path, title in matching(
+        "path, title_key", trusted_views.source(conn, "wikilink_keys"), "title_key", titled
+    ) if path not in waiting}
+    titles.update((path, given[0]) for path, given in waiting.items() if given is not None and given[0] in titled)
+    spellings = {spelled for key in keys for spelled in (key, managed_join(key))}
+    claims = prior_claims.keyed_from_connection(
+        Path(), conn, spellings, (row for given in waiting.values() if given is not None for row in given[1]),
+    )
+    claimed = {page for spelled in spellings for page in claims.claimants(spelled)}
     held = store_inbound_sources(conn, {*pages, *titles, *claimed})
     resolver = WikilinkResolver.from_entries(Path(), [(path, titles.get(path)) for path in sorted(held)])
     resolver.bound_claims = claims
-    # A converted collection's row keeps the path of its former page.
-    rows = {path for path, in matching(
-        "view_path", "items", "view_path", (f"{spelled}.md" for key in keys for spelled in (key, managed_join(key)))
-    )}
     found: dict[str, str] = {}
     for key in keys:
-        if rows.intersection((f"{key}.md", f"{managed_join(key)}.md")):
-            continue
         with contextlib.suppress(WikilinkError):
             _canonical, _warning, page = _normalize_wikilink(
                 key, resolver.vault_root, resolver=resolver, strict=True, visible=visible, retired=lambda _name: None,
