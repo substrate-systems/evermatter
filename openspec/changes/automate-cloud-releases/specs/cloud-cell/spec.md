@@ -24,6 +24,8 @@ cellctl SHALL start the canary's attempt as soon as its target changes. The cana
 
 cellctl MUST NOT take the restore point while the cell serves.
 
+The kubelet SHALL restart a cell's server only after it left every liveness probe of a window of 2 to 4 minutes unanswered. A probe SHALL wait up to 10 seconds for its answer. A changed liveness timing SHALL reach a cell only when its pod is started or replaced for another reason, and SHALL NOT restart a running cell by itself.
+
 When the rollout pauses, cellctl SHALL end every attempt that has not applied its pinned target, and SHALL restart that cell on its current image. While paused, cellctl SHALL apply no target to any cell. An attempt that applied its target before the pause SHALL finish its readiness wait and, on a miss, its restore or its forward-only hold. The first failure SHALL set the held cell, and a later concurrent failure SHALL NOT replace it.
 
 If the stopped backup misses its deadline, cellctl SHALL restart the cell on its current image, record `BACKUP_FAILED`, and retry later. It MUST NOT leave the cell stopped on an object-storage failure. A failed off-site backup of the clone SHALL NOT end the attempt.
@@ -77,6 +79,12 @@ No candidate, lock, fixture or promotion artifact SHALL be required to release.
 
 - **WHEN** the target's server exits at every start
 - **THEN** its pod has restarted more than once by the readiness deadline, and cellctl ends the attempt there
+
+#### Scenario: A new cellctl changes the liveness timing
+
+- **WHEN** a new cellctl renders another liveness timing, and it then applies a running cell's StatefulSet for an hourly backup
+- **THEN** the pod template does not change and the cell keeps serving
+- **AND** the cell gets the new timing with its next upgrade
 
 #### Scenario: Object storage unavailable during an upgrade
 

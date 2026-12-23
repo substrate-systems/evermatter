@@ -4422,6 +4422,11 @@ async def _reconcile_row(
         else:
             retry_after = observation.statefulset_backup_retry_after
             retry_minutes = observation.statefulset_backup_retry_minutes
+        # automate-cloud-releases D10: a new liveness timing alone would replace a serving pod at its next apply, and
+        # an hourly backup applies outside the cell's window. The live timing stays while a replica runs on this image
+        # and digest; an upgrade, a stop or a digest re-apply replaces the pod anyway and brings the new timing.
+        keeps_pod = (bool(observation.statefulset_replicas) and decision.image == observation.statefulset_image
+                     and render_digest == observation.statefulset_render_digest)
         resources, placement = cluster_config.workload_for_cell(row.cell_id)
         local_volume = cluster_config.storage.is_local(storage_class)
         media_fields: dict[str, object] = {}
@@ -4486,6 +4491,7 @@ async def _reconcile_row(
             render_digest=render_digest,
             render_digest_applied_at=digest_applied_at.isoformat() if digest_applied_at else None,
             row_generation=row.generation,
+            liveness_timing=observation.statefulset_liveness_timing if keeps_pod else None,
             job_egress_except=cluster_config.job_egress_except,
             artifact_broker_url=cluster_config.artifact_broker_for_cell(row.cell_id),
             media_slot_url=cluster_config.media_slot_for_cell(row.cell_id),

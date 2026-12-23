@@ -11,6 +11,7 @@ import dataclasses
 import json
 import logging
 import time
+from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
@@ -23,7 +24,13 @@ from cellctl.capacity import CapacityObservation, LocalCapacityObservation
 from cellctl.decide import _identity_conflict
 from cellctl.exports import ExportJob
 from cellctl.imports import StagedObjects
-from cellctl.manifests import STORAGE_CLASS, ResourceSettings, memory_mib, namespace_name
+from cellctl.manifests import (
+    LIVENESS_TIMING,
+    STORAGE_CLASS,
+    ResourceSettings,
+    memory_mib,
+    namespace_name,
+)
 from cellctl.reconcile import _augment_deletion_observation
 from cellctl.secrets import wrap_secret
 from cellctl.state import CellRow, ClusterObservation, RolloutRow
@@ -1353,6 +1360,7 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
         if BACKUP_RETRY_MINUTES_ANNOTATION in annotations
         else None,
         statefulset_render_digest=annotations.get(RENDER_DIGEST_ANNOTATION),
+        statefulset_liveness_timing=_liveness_timing(statefulset),
         statefulset_render_digest_applied_at=_parse_timestamp(annotations.get(RENDER_DIGEST_APPLIED_AT_ANNOTATION)),
         statefulset_row_generation=int(annotations[ROW_GENERATION_ANNOTATION])
         if ROW_GENERATION_ANNOTATION in annotations
@@ -1380,6 +1388,22 @@ def _observed_from_applied(cluster: FakeClusterGateway, cell_id: str, **override
     )
     fields.update(overrides)
     return ClusterObservation(**fields)
+
+
+def _liveness_timing(statefulset: dict) -> dict[str, int]:
+    probe = statefulset["spec"]["template"]["spec"]["containers"][0]["livenessProbe"]
+    return {key: probe[key] for key in LIVENESS_TIMING}
+
+
+# A timing that an earlier cellctl rendered: the live object of a cell that has not restarted since.
+EARLIER_LIVENESS_TIMING = {"periodSeconds": 10, "timeoutSeconds": 2, "failureThreshold": 3}
+
+
+def _render_earlier_liveness(cluster: FakeClusterGateway, cell_id: str) -> dict:
+    """Put the earlier timing on the applied StatefulSet and return a copy of its pod template."""
+    template = cluster.applied[(namespace_name(cell_id), "StatefulSet", "cell")]["spec"]["template"]
+    template["spec"]["containers"][0]["livenessProbe"].update(EARLIER_LIVENESS_TIMING)
+    return deepcopy(template)
 
 
 async def _converge(connection, cluster: FakeClusterGateway, cell_id: str, now: datetime) -> None:
@@ -2645,6 +2669,33 @@ async def test_a_target_restarted_during_its_rebuild_still_completes_the_upgrade
         assert "exomem.io/hold" not in _statefulset(cluster, cell_id)["metadata"]["annotations"]
         rollout = await db.read_rollout(connection)
         assert (rollout.paused, rollout.last_good_image) == (False, IMAGE_B)
+    finally:
+        await connection.close()
+
+
+async def test_an_upgrade_brings_the_current_liveness_timing_and_a_routine_apply_does_not(cell_db: CellDatabase) -> None:
+    # automate-cloud-releases D10: the timing alone never replaces a pod. A target that an earlier cellctl applied
+    # keeps the pod that is rebuilding, and the next target gets the current timing.
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+        _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        await _set_cell_image(cell_db, IMAGE_B)
+        applied = await _drive_to_first_target_apply(connection, cluster, cell_id, now)
+        await _pass(connection, cluster, applied)
+        assert _statefulset(cluster, cell_id)["spec"]["template"]["spec"]["containers"][0]["image"] == IMAGE_B
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+
+        waiting = _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id, pod_ready=False, ready_pod_image=None)
+        await _pass(connection, cluster, applied + timedelta(minutes=1))
+        assert _statefulset(cluster, cell_id)["spec"]["template"] == waiting
     finally:
         await connection.close()
 

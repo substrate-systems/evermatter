@@ -491,13 +491,16 @@ Decision:
 4. **Tolerance.** The tolerance is at most 10 minutes after the last progress read. cellctl records the progress time at most once a minute, so a wait can end up to a minute sooner. It covers the silence of one liveness restart: the failed probes, the 30-second stop, the first back-off and the startup probe's whole 5 minutes. A shorter tolerance would end the wait that point 3 allows, and a unit test keeps the sum below it. It also spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
 5. **Cap.** The rebuild deadline (`cellctl.upgradeRebuildDeadlineMinutes`) counts from the target's start, like the readiness deadline, and bounds every wait whatever the answers say. Its range is 30–720 minutes. The chart refuses to render, and cellctl refuses to start, when it is below `upgradeReadyDeadlineMinutes`. Its default, 240 minutes, covers a rebuild of a vault several times the 20,000-page load target on a slower node than the one measured. Task 6.1 revisits it once a production attempt's step log gives a real cell's page count and rebuild time.
 6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding. Each restart of the target adds a line.
+7. **Liveness.** `/health` runs in the server's own interpreter. One long native call that holds the interpreter lock, such as a regular expression over a large page, stops every answer until it returns. `/health` also answers `503` while its own state refresh hangs. Such a stall ends by itself, and a restart loses the whole rebuild. The liveness probe therefore keeps its 10-second period, waits 10 seconds for an answer instead of 2, and fails after 18 misses instead of 3. This is a second line of defence: the stall itself is a defect to fix where it occurs. An endless hang is still restarted after about 3 minutes, and one answer resets the count. Readiness is unchanged, so the gateway still stops routing to a silent cell within seconds.
+
+   The timing is part of the pod template, and an hourly backup's hold applies the whole template to a serving cell at any hour. cellctl therefore keeps the live timing while a replica runs on the image and render digest that it applies. An upgrade, a stop, a render-digest re-apply and a new cell get the new timing. `RENDER_VERSION` stays, because a bump would restart every cell.
 
 **Costs.**
 
 - **Downtime.** A large cell is fully down for its whole rebuild: readiness answers `503`, so the gateway routes nothing to it. This happens on each release that changes the catalogue's identity, until the warm-build covers large cells.
 - **Upgrade slots.** A rebuilding cell keeps its upgrade hold, and with it its node's upgrade slot (`upgradeConcurrencyPerNode`, 1 by default), for up to the cap. Cells without a local volume share one fleet-wide slot. One large network-volume cell therefore holds every such cell's rollout while it rebuilds.
 - **Alert.** `cloud-rollout-held` fires after `alerts.rollout_held_warn_seconds`, so a long rebuild pages the operator before it ends.
-- **Later restores.** A target that goes silent past the readiness deadline is restored up to 5 minutes later than with the first tolerance, and one that restarts repeatedly is restored at its second restart instead of its first.
+- **Later restarts.** A hung server waits about 3 minutes for its restart instead of about 30 seconds. A target that goes silent past the readiness deadline is restored up to 5 minutes later than with the first tolerance, and one that restarts repeatedly is restored at its second restart instead of its first.
 - **Abuse.** A cell's answer is untrusted. It can extend only its own wait, and only up to the cap. Its effect on other tenants is the slot it holds.
 
 **Wrong firing.**
@@ -509,6 +512,7 @@ Decision:
 
 - *Size the deadline from a cell's used bytes.* Media originals dominate used bytes on some cells but cost the rebuild nothing, and the time per page depends on the node.
 - *Raise `upgradeReadyDeadlineMinutes` to cover the largest cell.* It delays the restore of every release that truly fails, not only those that rebuild. It stays available as a stop-gap.
+- *Give only a rebuilding target the longer liveness timing.* Taking it back afterwards changes the pod template and restarts the cell that just became ready.
 - *Tolerate every restart while progress returns.* A target that dies late in each rebuild would keep its cell down until the cap.
 - *Let readiness answer `200` during the rebuild.* The gateway would route requests to a cell whose search refuses with `warming`.
 

@@ -1087,7 +1087,7 @@ class ClusterClient:
         target_applied_at = rebuild_seen_at = restored_snapshot = backup_retry_after = backup_outcome = relocation_volume = None
         backup_family_request = restic_verification = None
         backup_retry_minutes = render_digest = render_digest_applied_at = row_generation = grow_storage_gib = None
-        media_engines_rendered = None
+        media_engines_rendered = liveness_timing = None
         upgrade_target = upgrade_phase = upgrade_window = upgrade_window_at = candidate_since = None
         store_migration = store_restore_point = None
         started_raw = None
@@ -1100,6 +1100,10 @@ class ClusterClient:
             media_engines_rendered = next(
                 (entry.value for entry in env_entries if canonical_name(entry.name) == MEDIA_ENGINES_ENV), None
             )
+            liveness = getattr(containers[0], "liveness_probe", None) if containers else None
+            if liveness is not None:
+                liveness_timing = {"periodSeconds": liveness.period_seconds, "timeoutSeconds": liveness.timeout_seconds,
+                                   "failureThreshold": liveness.failure_threshold}
             # D4: status.updateRevision is trusted only once the controller
             # has observed the current spec; until then it names the revision
             # the pods are leaving, and a pod on it would count as Ready.
@@ -1270,6 +1274,7 @@ class ClusterClient:
             statefulset_backup_retry_after=backup_retry_after,
             statefulset_backup_retry_minutes=backup_retry_minutes,
             statefulset_render_digest=render_digest,
+            statefulset_liveness_timing=liveness_timing,
             statefulset_media_engines=media_engines_rendered,
             statefulset_render_digest_applied_at=render_digest_applied_at,
             statefulset_row_generation=row_generation,

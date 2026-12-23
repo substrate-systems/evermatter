@@ -24,6 +24,7 @@ from cellctl.imports import PHASES, ImportRow
 from cellctl.manifests import (
     CELL_HEALTH_PORT,
     CELL_PORT,
+    LIVENESS_TIMING,
     STORAGE_CLASS,
     CellManifestSpec,
     ResourceSettings,
@@ -481,6 +482,14 @@ def _seconds_to_restart(probe: dict) -> int:
     return probe["periodSeconds"] * (probe["failureThreshold"] + 1)
 
 
+def test_a_stalled_server_gets_minutes_and_a_hung_one_is_still_restarted() -> None:
+    # D5: a stall inside the process ends by itself, and a restart would lose the whole rebuild.
+    liveness = render_statefulset(_spec())["spec"]["template"]["spec"]["containers"][0]["livenessProbe"]
+    assert liveness == {"httpGet": {"path": "/health", "port": "http"},
+                        "periodSeconds": 10, "timeoutSeconds": 10, "failureThreshold": 18}
+    assert 120 <= _seconds_to_restart(liveness) <= 240
+
+
 def test_the_rebuild_tolerance_outlasts_one_liveness_restart() -> None:
     # automate-cloud-releases D10: a liveness restart silences the readiness answer from the hang until the restarted
     # server passes its startup probe. A tolerance below that would end the wait that the restart rule allows.
@@ -490,6 +499,15 @@ def test_the_rebuild_tolerance_outlasts_one_liveness_restart() -> None:
     silence = (_seconds_to_restart(container["livenessProbe"]) + pod["terminationGracePeriodSeconds"] + first_back_off
                + container["startupProbe"]["periodSeconds"] * container["startupProbe"]["failureThreshold"])
     assert timedelta(seconds=silence) + REBUILD_SEEN_REFRESH <= REBUILD_PROGRESS_TOLERANCE
+
+
+def test_a_kept_liveness_timing_changes_only_the_liveness_probe() -> None:
+    kept = {"periodSeconds": 10, "timeoutSeconds": 2, "failureThreshold": 3}
+    new, old = render_statefulset(_spec()), render_statefulset(_spec(liveness_timing=kept))
+    probe = old["spec"]["template"]["spec"]["containers"][0]["livenessProbe"]
+    assert probe == {"httpGet": {"path": "/health", "port": "http"}, **kept}
+    probe.update(LIVENESS_TIMING)
+    assert old == new
 
 
 def test_pvc_uses_the_encrypted_storage_class() -> None:
