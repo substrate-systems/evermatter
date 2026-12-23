@@ -964,3 +964,15 @@ def test_the_settings_tool_writes_a_domain_value_the_registry_reads_back(owner, 
     assert "proactive_capture: 'off'" in text
     assert yaml.safe_load(text)["domains"]["health"]["proactive_capture"] == "off"
     assert _domain_row(shown, "health")["state"] == "in_force"
+
+
+def test_a_domain_write_keeps_its_confirmation_when_the_final_login_check_cannot_run(owner, vault):
+    from evermatter import write_intake
+
+    with request_scope(owner), write_intake.receipt_delivery() as delivery:
+        delivery.counts = True
+        reply = _invoke(vault, change={"saving_without_asking": {"value": "advisory", "domain": "health"}})
+        withheld = write_intake.withhold_receipt_counts(reply, delivery)
+
+    assert "Saving without asking in health is now advisory" in reply["user_summary"]
+    assert withheld["user_summary"] == reply["user_summary"]

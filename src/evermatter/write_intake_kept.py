@@ -579,7 +579,13 @@ def keep(vault_root: Path, attempt: Attempt, *, bound: float | None = None,
         encoded, size = None, 0
     limits = limits or Limits.configured()
     try:
-        keeping = _keep(vault_root, attempt, encoded, size, deadline, limits, pinning=pinning)
+        try:
+            keeping = _keep(vault_root, attempt, encoded, size, deadline, limits, pinning=pinning)
+        except Exception as error:  # noqa: BLE001 - only a store without its table gets the second try
+            if write_intake._store_contention(error) or not _lacks_table(vault_root):  # noqa: SLF001
+                raise
+            _create_store(vault_root)
+            keeping = _keep(vault_root, attempt, encoded, size, time.monotonic() + bound, limits, pinning=pinning)
         if oversized and keeping.intake_id is not None:
             return replace(keeping, not_kept="too_large")
         return keeping
@@ -667,6 +673,14 @@ def _create_store(vault_root: Path) -> None:
             _index_empty_store(conn)
     except Exception:  # noqa: BLE001 - the bounded keep below tries again and counts its miss
         log.warning("the intake store could not be created before a keep", exc_info=True)
+
+
+def _lacks_table(vault_root: Path) -> bool:
+    """Whether the store's file has no intake table: its creation was cut short after the file was made."""
+    from . import write_intake
+
+    with write_intake._store(vault_root, mode="read", deadline=time.monotonic() + WRITE_BOUND_SECONDS) as conn:  # noqa: SLF001
+        return conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'intake'").fetchone() is None
 
 
 def _index_empty_store(conn: sqlite3.Connection) -> None:

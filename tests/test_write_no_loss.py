@@ -742,3 +742,20 @@ def test_a_row_sent_as_an_object_is_refused_with_the_form_that_names_it_and_kept
     assert error["code"] == "INVALID_ARGUMENT"
     assert "name the row by its id as text" in error["message"]
     assert error["kept"]["ref"].startswith(write_intake.REF_PREFIX)
+
+
+def test_a_creation_cut_short_before_its_table_does_not_stop_later_keeps(vault: Path, monkeypatch) -> None:
+    """The file exists after such a creation, so only its table tells that the store is still to be made."""
+    ensure_schema = kept.ensure_schema
+
+    def cut_short(_conn: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(kept, "ensure_schema", cut_short)
+    assert kept.keep(vault, _owner_attempt(title="First")).not_kept == "unavailable"
+    assert write_intake.store_path(vault).exists()
+    monkeypatch.setattr(kept, "ensure_schema", ensure_schema)
+
+    keeping = kept.keep(vault, _owner_attempt(title="Second"))
+
+    assert keeping.not_kept is None and keeping.intake_id is not None
