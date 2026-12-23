@@ -86,13 +86,16 @@ def rederive_expected(vault_root: Path, path: Path, store_file: Path, rels: list
         conn.execute("CREATE TEMP VIEW store_pages AS SELECT * FROM canonical.store_pages")
         conn.execute("BEGIN")
         copied = _copy_relationships(conn)
+        entries = dict(conn.execute("SELECT path, title FROM pages WHERE in_vault = 1"))
+        # One resolver over the whole vault, which each batch passes to the next one.
+        catalogue = (entries, vault.WikilinkResolver.from_entries(vault_root, entries.items()))
         # In batches: a derivation holds the bytes and the parse of each of its pages until it ends.
         for start in range(0, len(rels), _REDERIVE_PAGES):
             # Only the store holds the lineage tables.
-            derive.rederive_pages(
+            catalogue = derive.rederive_pages(
                 conn, vault_root, rels[start:start + _REDERIVE_PAGES],
-                include_relationships=bool(copied), include_lineage=False,
-            )
+                include_relationships=bool(copied), include_lineage=False, catalogue=catalogue,
+            ).catalogue
         for table in copied:
             conn.execute(f"DROP TABLE main.{table}")
         # Every row, after every page: a page that inherits from one of these reads its parent's rows.

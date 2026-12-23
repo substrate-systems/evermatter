@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from sqlite3 import Connection
 
-from .. import extraction_parts, kbdir, layout, pointer_write, relayout_record, vault
+from .. import extraction_parts, kbdir, layout, pointer_write, relayout_record, sensitivity_classes, vault
 from ..cli_ops import OpError
 from ..collection_store import authority, chain, replica, views
 from ..collection_store.writer import CollectionWriter
@@ -240,29 +240,32 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
             ):
                 raise OpError("RELAYOUT_DERIVATION_PENDING", "Finish the pending derivation before serving the relayout.")
             if not reversing:
-                _require_classes(view.connection, audit)
+                require_classes(view.connection, audit)
         disclosure.require_membership(root, audit, destinations)
 
 
-def _require_classes(conn: Connection, audit: dict) -> None:
-    """Refuse to admit readers while an item lacks a sensitivity class that it held before the move.
+def require_classes(conn: Connection, audit: dict, *, unknown: bool = True) -> None:
+    """Refuse a move after which an item lacks a sensitivity class that it held before.
 
-    An added class is allowed: it withholds more, and nothing is disclosed. The audit of an earlier release recorded no
-    classes to compare with.
+    An added class is allowed: it withholds more. An owner can assess an unknown class once the move is complete, so a
+    later check passes `unknown=False` and leaves that marker out. The audit of an earlier release recorded no classes
+    to compare with.
     """
-    lost = sensitivity_lineage.lost_classes(conn, audit.get(CLASSES, {}))
+    lost = sensitivity_lineage.lost_classes(conn, {
+        cls: items for cls, items in audit.get(CLASSES, {}).items() if unknown or cls != sensitivity_classes.UNKNOWN
+    })
     if not lost:
         return
     back = (
-        "Run store-mode relayout --revert to return to the layout that holds it."
+        "run store-mode relayout --revert to return to the layout that holds it."
         if audit["target"] == layout.Layout.ROOT else
-        "Keep the service stopped and restore the vault tree together with the store backup of this run."
+        "restore the vault tree together with the store backup of this run."
     )
     item, cls = lost[0]
     raise OpError(
         "RELAYOUT_CLASS_LOST",
         f"{item} no longer holds the sensitivity class {cls} that it held before the relayout, and {len(lost) - 1} more "
-        f"such losses exist, so no reader is admitted. {back}",
+        f"such losses exist. Keep the service stopped and {back}",
         details={"lost": [{"item": item, "class": cls} for item, cls in lost[:20]], "lost_count": len(lost)},
     )
 

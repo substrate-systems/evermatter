@@ -1532,7 +1532,7 @@ def test_a_relayout_moves_a_pages_inherited_class_with_it(
         assert b'related: ["[[Insights/Scan]]", "[[Glossary]]"]' in summary
     assert sensitivity_lineage.page_classes(vault, MOVED_SUMMARY) == ("health",)
     lineage = sensitivity_lineage.compare_with_fresh(vault)
-    assert (lineage["missing_count"], lineage["unproven_count"]) == (0, 0)
+    assert (lineage["missing_count"], lineage["behind"]) == (0, 0)
     assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
     restrict_external(vault, 'sensitivity: ["health"]')
     assert withheld_from_external(vault, [MOVED_SUMMARY, MOVED_SCAN]) == {MOVED_SUMMARY, MOVED_SCAN}

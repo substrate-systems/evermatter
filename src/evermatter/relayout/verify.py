@@ -15,7 +15,7 @@ from ..cli_ops import OpError
 from ..collection_store import chain, connection
 from ..vault_store import projector, read, relationship_files, sensitivity_lineage
 from ..vault_store import verify as store_verify
-from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links
+from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links, store_change
 from .inventory import BATCH_BYTES, BATCH_PAGES
 from .links import LinkEdit
 from .pointers import PointerEdit
@@ -211,6 +211,9 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         before_edges = _graph_edges(saved, old_ids, retired)
         if before_edges != _graph_edges(view.connection, new_ids, restored):
             raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
+        # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
+        # rewritten link lost.
+        store_change.require_classes(view.connection, audit, unknown=False)
         disclosure.require_membership(root, audit, [*moved.values(), *restored])
     return {
         "store_revision": after[1],
@@ -243,21 +246,19 @@ def _pages_under_a_block(root: Path) -> list[str]:
         ]
 
 
-def _pages_linked_through_an_alias(root: Path) -> list[str]:
-    """The pages that link to a page holding a unit with an earlier reference.
+def _pages_that_an_alias_can_answer(root: Path) -> list[str]:
+    """In a store with unit aliases, every page with a link to a part of a page.
 
-    Only the store holds unit aliases, so a derivation from the files alone lands such a link elsewhere.
+    Only the store holds the aliases, so a derivation from the files alone lands such a link elsewhere. The link can
+    name the page that holds the unit now or one that held it before, so every link with a fragment counts.
     """
     conn, _ = connection._open_read_only(connection.store_path(root), connection.BUSY_TIMEOUT_MS)
     with closing(conn):
         if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'store_unit_aliases'").fetchone():
             return []
-        held = [epistemic_graph.page_file_key(path) for (path,) in conn.execute(
-            "SELECT DISTINCT u.parent_path FROM store_unit_aliases a JOIN store_unit_ids u ON u.id = a.unit_id"
-        )]
         return [path for (path,) in conn.execute(
-            "SELECT DISTINCT source_path FROM graph_edges WHERE dst_page_key IN (SELECT value FROM json_each(?))",
-            (json.dumps(held),),
+            "SELECT DISTINCT source_path FROM graph_dependencies WHERE instr(raw_target, '#') > 0 "
+            "AND EXISTS (SELECT 1 FROM store_unit_aliases)"
         )]
 
 
@@ -283,7 +284,7 @@ def compare_derivation(
             # One request snapshot holds every derivation: a class scope's lineage is read in it, in batches.
             with read.request_snapshot(root):
                 _, policy, _ = disclosure.read_policy(root)
-                again = sorted({*_pages_under_a_block(root), *_pages_linked_through_an_alias(root)})
+                again = sorted({*_pages_under_a_block(root), *_pages_that_an_alias_can_answer(root)})
                 store_verify.derive_expected(root, expected, scopes=not again)
                 if again:
                     store_verify.rederive_expected(root, expected, connection.store_path(root), again)
@@ -302,8 +303,8 @@ def compare_derivation(
 def _with_lineage(root: Path, derived: store_verify.Comparison) -> store_verify.Comparison:
     """Compare the store's sensitivity lineage with a fresh derivation too.
 
-    A missing class refuses, and so does a page whose lineage is not proven for its bytes: a class scope added
-    later would read it as it stands. A class that only the store holds is allowed, as a pending recheck is.
+    A missing class refuses, and so does an item whose lineage is not proven for what the store holds: a class scope
+    added later would read it as it stands. A class that only the store holds is allowed, as a pending recheck is.
     """
     lineage = sensitivity_lineage.compare_with_fresh(root)
     if lineage["state"] == "absent":
@@ -312,7 +313,7 @@ def _with_lineage(root: Path, derived: store_verify.Comparison) -> store_verify.
         store_verify.Difference("sensitivity_support", lineage["missing_count"], tuple(
             f"{item['item']} lacks {', '.join(item['classes'])}" for item in lineage["missing"][:5]
         )),
-        store_verify.Difference("sensitivity_items", lineage["unproven_count"], tuple(lineage["unproven"][:5])),
+        store_verify.Difference("sensitivity_items", lineage["behind"], tuple(lineage["unproven"][:5])),
     ]
     return store_verify.Comparison(
         (*derived.tables, *(difference.table for difference in found)),

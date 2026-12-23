@@ -2676,8 +2676,8 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
 
     The derivation runs on a read-only connection to the store, in private temp copies of the tables it writes,
     so it never writes the store. Items whose stored lineage was derived from other bytes or another row version
-    than the store holds now wait for the store thread and are counted, not compared, and `unproven` names the
-    pages among them. `missing` lists items that lack a fresh class, which no state allows; `extra` lists items
+    than the store holds now wait for the store thread: `behind` counts them, `unproven` names them, and they are
+    not compared. `missing` lists items that lack a fresh class, which no state allows; `extra` lists items
     with a class the fresh derivation lacks, which a pending recheck allows. Its cost grows with the vault, so
     only the doctor and the relayout's proof run it.
     """
@@ -2720,26 +2720,24 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
                 if cls is not None:
                     entry[1].add(cls)
         owed = {row[0] for row in conn.execute(f"SELECT key FROM main.{OWED}")}
-        missing, extra, behind, unproven = [], [], 0, []
+        missing, extra, unproven = [], [], []
         for key, (content, fresh) in sorted(held["temp"].items()):
             stored = held["main"].get(key)
             if stored is None or stored[0] != content or key in owed:
-                behind += 1
-                if not key.startswith("/"):  # A page: rows and binaries have keys of their own, below the root.
-                    unproven.append(key)
+                unproven.append(key)
                 continue
             if fresh - stored[1]:
                 missing.append({"item": _item_label(conn, key), "classes": sorted(fresh - stored[1])})
             if stored[1] - fresh:
                 extra.append({"item": _item_label(conn, key), "classes": sorted(stored[1] - fresh)})
+        named = [_item_label(conn, key) for key in unproven[:limit]]
         conn.execute("ROLLBACK")
     return {
         "state": found["state"],
         "reason": found["reason"],
-        "compared": len(held["temp"]) - behind,
-        "behind": behind,
-        "unproven_count": len(unproven),
-        "unproven": unproven[:limit],
+        "compared": len(held["temp"]) - len(unproven),
+        "behind": len(unproven),
+        "unproven": named,
         "changes_waiting": waiting,
         "missing_count": len(missing),
         "missing": missing[:limit],
