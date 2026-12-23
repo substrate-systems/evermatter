@@ -23,10 +23,11 @@ import sys
 import threading
 import time
 from collections.abc import Callable, Iterable, Mapping
+from contextlib import AbstractContextManager, nullcontext
 from contextvars import Context
 from functools import partial
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from . import (
     __version__,
@@ -89,6 +90,19 @@ _REST_SECONDS = 5.0
 #: `/metrics.json` serves both, so a label holds only names that the code gives.
 SAVES_METRIC = "evermatter_save_core_saves_total"
 TURN_METRIC = "evermatter_save_core_turn_ms"
+
+
+class Filed(NamedTuple):
+    """The files of one save, held for whoever makes it: the core, or this process after the core gave the save back."""
+
+    state: dict[str, Any] | None
+    """What the core reads as ``state.file``. None where only this process can keep the files."""
+    follow: Callable[[dict[str, Any]], None]
+    """Does for a terminal of the core what this process does after it kept such files itself."""
+
+
+_FILED: dict[str, Callable[[LeaseManager, Path, Mapping[str, Any]], AbstractContextManager[Filed]]] = {}
+"""Who holds the files of a save, by its public command. It stands around both writers, so that no file is claimed twice."""
 
 
 class _Passed(Exception):
@@ -321,24 +335,31 @@ def run(
     public = tool or _meant(command, arguments)
     if public not in carried or not is_on(public):  # another operation of the grouped command
         return command.leaf(*injected, **arguments), None
-    token = save_protocol.new_token()
-    try:
-        if tool is None:
-            raise _Passed("args_unported")
-        terminal = _save(manager, Path(injected[0]).resolve(), public, wire, token, key=key, public_key=public_key)
-        return terminal["leaf_result"], terminal
-    except _Passed as passed:
-        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
-    # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for it:
-    # over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was saved.
-    held = key is not None and manager.idempotency.holds(key, token)
-    with save_settle.serving(token if held else None):
-        return command.leaf(*injected, **arguments), None
+    root = Path(injected[0]).resolve()
+    holder = _FILED.get(public) if tool is not None and wire.get("files") else None
+    with nullcontext() if holder is None else holder(manager, root, wire) as filed:
+        token = save_protocol.new_token()
+        try:
+            if tool is None or filed is not None and filed.state is None:
+                raise _Passed("args_unported")
+            terminal = _save(manager, root, public, wire, token, key=key, public_key=public_key,
+                             file=None if filed is None else filed.state)
+            if filed is not None:
+                filed.follow(terminal)
+            return terminal["leaf_result"], terminal
+        except _Passed as passed:
+            metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+        # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for
+        # it: over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was
+        # saved.
+        held = key is not None and manager.idempotency.holds(key, token)
+        with save_settle.serving(token if held else None):
+            return command.leaf(*injected, **arguments), None
 
 
 def _save(
     manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], token: str,
-    *, key: str | None, public_key: str | None,
+    *, key: str | None, public_key: str | None, file: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
@@ -350,6 +371,8 @@ def _save(
                        exc_info=logger.isEnabledFor(logging.DEBUG))
         raise _Passed("error") from None
     route, frame = request
+    if file is not None:
+        frame["state"] = {**frame["state"], "file": file}
     reply = _ask(route, public, dict(wire), token, frame, partial(_confirm, manager, root))
     route.heard(reply.reason)
     if reply.skew is not None:
@@ -381,7 +404,8 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": _state(route, public, reply.unplaced)}
+            held = {name: part for name, part in frame["state"].items() if name == "file"}
+            frame = {**frame, "state": {**_state(route, public, reply.unplaced), **held}}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))

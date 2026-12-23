@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -134,23 +136,75 @@ def test_the_core_is_asked_again_with_the_places_that_it_lacked(pages: int, plac
         return "a policy"
 
     def save(
-        _command: str, _wire: dict, *, token: str, budget_ms: int, state: set[str], confirm: object,
+        _command: str, _wire: dict, *, token: str, budget_ms: int, state: dict[str, dict], confirm: object,
     ) -> save_protocol.SaveReply:
         asks.append((token, budget_ms, confirm))
+        assert state["file"] == held, "a later ask lost the file of the save"
         if missing := [page for page in lacking if page not in state]:
             return save_protocol.SaveReply(save_protocol.REFUSED, save_protocol.UNPLACED, unplaced=missing[:1])
         return save_protocol.SaveReply(save_protocol.SAVED, None)
 
-    known: set[str] = set()
+    held, known = {"path": "a staged file"}, dict[str, dict]()
 
-    def state(_owners: tuple[str, ...], pages: list[str]) -> set[str]:
-        known.update(set(pages) - {placeless})
-        return {*known}
+    def state(_owners: tuple[str, ...], pages: list[str]) -> dict[str, dict]:
+        known.update({page: {} for page in pages if page != placeless})
+        return {**known}
 
     route = SimpleNamespace(client=SimpleNamespace(save=save), state=state)
-    reply = save_route._ask(route, "add_observation", {}, "a token", {"state": set()}, confirm)
+    reply = save_route._ask(route, "add_observation", {}, "a token", {"state": {"file": held}}, confirm)
 
     assert (reply.status == save_protocol.SAVED) is (asked == pages + 1 and not placeless)
     assert len(asks) == asked
     assert {(token, asker) for token, _budget, asker in asks} == {("a token", confirm)}
     assert max(budget for _token, budget, _asker in asks) <= save_route.BUDGET_MS
+
+
+@pytest.mark.parametrize("by", ["core", "core refused", "only python"])
+def test_the_files_of_a_save_are_held_once_around_both_writers(
+    by: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches an upload that is claimed twice when the core gives its save back, a file that is let go before Python
+    has kept it, and a save of the core after which nobody does the late steps of a file."""
+    steps: list[str] = []
+    file = None if by == "only python" else {"path": "a staged file"}
+
+    @contextmanager
+    def hold(_manager: object, root: Path, wire: Mapping[str, object]) -> Iterator[save_route.Filed]:
+        assert (root, wire["files"]) == (tmp_path.resolve(), ["an upload"])
+        steps.append("held")
+        yield save_route.Filed(file, lambda terminal: steps.append(f"followed {terminal['leaf_result']}"))
+        steps.append("let go")
+
+    def save(*_arguments: object, file: object, **_named: object) -> dict:
+        assert file == {"path": "a staged file"}
+        steps.append("core")
+        if by == "core refused":
+            raise save_route._Passed("page_unported")
+        return {"leaf_result": "a reply"}
+
+    def leaf(_root: Path, **_arguments: object) -> str:
+        steps.append("python")
+        return "a reply"
+
+    monkeypatch.setattr(save_route, "is_on", lambda command: command == "save_source")
+    monkeypatch.setattr(save_route.public_surface, "spelled", lambda _command, arguments: ("save_source", arguments))
+    monkeypatch.setattr(save_route, "_save", save)
+    monkeypatch.setitem(save_route._FILED, "save_source", hold)
+    command = SimpleNamespace(name="capture_source", leaf=leaf)
+
+    answer, terminal = save_route.run(None, command, (tmp_path,), {"files": ["an upload"]}, key=None, public_key=None)
+
+    assert (answer, terminal is not None) == ("a reply", by == "core")
+    assert steps == {"core": ["held", "core", "followed a reply", "let go"],
+                     "core refused": ["held", "core", "python", "let go"],
+                     "only python": ["held", "python", "let go"]}[by]
+
+
+def test_a_save_without_files_holds_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(save_route, "is_on", lambda command: command == "save_source")
+    monkeypatch.setattr(save_route.public_surface, "spelled", lambda _command, arguments: ("save_source", arguments))
+    monkeypatch.setattr(save_route, "_save", lambda *_arguments, file, **_named: {"leaf_result": file})
+    monkeypatch.setitem(save_route._FILED, "save_source", lambda *_arguments: pytest.fail("nothing is to be held"))
+    command = SimpleNamespace(name="capture_source", leaf=None)
+
+    assert save_route.run(None, command, (tmp_path,), {"text": "a text"}, key=None, public_key=None)[0] is None
