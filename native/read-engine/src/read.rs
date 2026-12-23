@@ -988,7 +988,7 @@ pub(crate) fn display_title(
 }
 
 /// RFC 4648 base32, lower-case, of `raw`, cut to `chars` (`page_ids._base32`).
-fn base32(raw: &[u8], chars: usize) -> String {
+pub(crate) fn base32(raw: &[u8], chars: usize) -> String {
     const ALPHABET: &[u8; 32] = b"abcdefghijklmnopqrstuvwxyz234567";
     let mut out = String::new();
     let (mut buffer, mut bits) = (0u64, 0u32);
