@@ -429,18 +429,21 @@ def test_a_confirmed_wrong_reply_gives_its_command_back_to_the_worker_until_the_
 
 #: A reply that differs only where ``EXPLAINED`` says that no caller is misled.
 EXPLAINED = {**REPLY, "invented_field": "other"}
+#: A reply that lists what cites the page, while the worker has only begun to count it.
+COUNTED = {**REPLY, "cited_by": {"state": "ready", "items": [], "count": 0, "count_complete": True, "more": None}}
 
 
 @pytest.mark.parametrize(("engine", "silent", "moves", "counts", "asked"), [
     ([EXPLAINED] * 2, 0, 0, {"differs": 1}, 1),
+    ([COUNTED] * 2, 0, 0, {"worker_warming": 1}, 1),
     ([WRONG] * 2, 0, 2, {"store_moved": 1}, 2),
     ([HIDDEN] * 2, 0, 2, {"differs": 1}, 2),
     ([WRONG] * 2, 1, 0, {"worker_unfinished": 1}, 1),
     ([WRONG] * 2, 2, 0, {"differs": 1}, 2),
     ([WRONG, REPLY], 0, 0, {"differs": 1}, 2),
     ([WRONG, None], 0, 0, {"differs": 1}, 2),
-], ids=["an explained difference", "a commit each time", "a hidden page beside a commit each time",
-        "a worker that does not answer", "a worker that does not answer again", "a right second reply",
+], ids=["an explained difference", "a worker that has not counted the citations", "a commit each time",
+        "a hidden page beside a commit each time", "a worker that does not answer", "a worker that does not answer again", "a right second reply",
         "an engine out of time"])
 def test_a_difference_that_no_second_read_confirms_leaves_the_command_with_the_door(
     on, monkeypatch, engine, silent, moves, counts, asked,
@@ -466,7 +469,10 @@ def test_a_difference_that_no_second_read_confirms_leaves_the_command_with_the_d
         if len(on.in_worker) == silent:
             await out_of_time()
         store["commits"] += len(on.in_worker) <= moves
-        return mcp({**REPLY, "invented_field": "one"} if EXPLAINED in engine else REPLY)
+        apart = {"invented_field": "one"} if EXPLAINED in engine else {}
+        if COUNTED in engine:
+            apart = {"cited_by": {"state": "warming"}}
+        return mcp({**REPLY, **apart})
 
     async def scenario():
         async with on:
