@@ -81,11 +81,17 @@ def _commit(writer: Any, edits: Sequence[Edit | Row]) -> None:
             _save(writer, edit)
 
 
+def with_writer(vault: Path, work: Callable[[Any], None]) -> None:
+    """Do ``work`` with the writer on the store thread, once the service's background work lets the vault boundary go."""
+    from evermatter.collection_store import preview
+    from evermatter.vault_store import media
+
+    media.on_store_thread(vault, lambda: work(preview.bound_writer(vault)), operation=_OPERATION)
+
+
 def before(vault: Path, edits: Sequence[Edit | Row]) -> None:
     """Commit ``edits`` now, on the store thread."""
-    from evermatter.vault_store import projector
-
-    projector.store_thread_runner(vault, operation=_OPERATION)(lambda writer: _commit(writer, edits))
+    with_writer(vault, lambda writer: _commit(writer, edits))
 
 
 def on_store_thread(vault: Path, edits: Sequence[Edit | Row]) -> Callable[[], None]:

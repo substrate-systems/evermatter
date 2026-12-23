@@ -178,6 +178,8 @@ AGAIN: dict[Field, Declared] = {
     **DECLARED,
     Field(STORE, "graph_meta", "generation", "value"): Declared("counts how often graph rows were written", True),
     Field(STORE, "graph_meta", "unit_links_generation", "value"): Declared("a copy of graph_meta.generation", True),
+    Field(STORE, "pages", "*", "mtime_ns"): Declared(
+        "the projector gives `store_pages` the file's time once it wrote the file, often after this row was derived", False),
 }
 
 

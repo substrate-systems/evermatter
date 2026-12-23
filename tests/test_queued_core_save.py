@@ -64,7 +64,7 @@ def test_a_queued_save_is_made_once_when_its_worker_stops_beside_the_core(
     """Catches a queued save that is sent to the core again under a new identity although the core made it (``after``),
     and one that is never made because its claim cannot be told from a made one (``before``)."""
     core = _Core(stops)
-    route = SimpleNamespace(client=core, grant=lambda _manager: {}, state=lambda _owners: {}, heard=lambda _reason: None)
+    route = SimpleNamespace(client=core, grant=lambda _manager: {}, state=lambda _owners, _asked: {}, heard=lambda _reason: None)
     monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
     monkeypatch.setattr(save_route, "_route", lambda _root: route)
     monkeypatch.setattr(read_engine_client, "principal_frame", lambda *_: {})

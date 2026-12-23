@@ -374,6 +374,4 @@ class Served(Python):
 
     def _move_on(self) -> None:
         """Python derives in a commit of its own (`planned.Transaction._commit`)."""
-        from evermatter.vault_store import projector
-
-        projector.store_thread_runner(self.vault, operation="write_conformance")(planned.move_on)
+        between.with_writer(self.vault, planned.move_on)

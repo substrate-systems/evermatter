@@ -8,11 +8,13 @@ from __future__ import annotations
 import fcntl
 import os
 import signal
+import sqlite3
 import subprocess
 import time
 from collections import Counter
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -33,8 +35,9 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 #: ``gone`` once the save is sent and before the core reads it, ``slow`` at the same point but only stopped, and
 #: ``lost`` between the core's commit and its reply. The worker kills itself ``before`` it sends a save, or ``after``
 #: the core made one. ``policy`` is no failure: the owner adds a scope to the policy while the core holds the store for
-#: the save. A busy machine makes the core take a save back as too long in the store. Python then makes it, which is no
-#: fault that these tests are about, so the worker asks for it again.
+#: the save. A core that asks for the place of a page has not begun the save, so ``lost``, ``after`` and ``policy`` wait
+#: for the question that brings it. A busy machine makes the core take a save back as too long in the store. Python then
+#: makes it, which is no fault that these tests are about, so the worker asks for it again.
 FAULTS = """
 import os, signal, threading
 from pathlib import Path
@@ -58,10 +61,7 @@ def asking(self, *arguments, **options):
     except OSError:
         return ask(self, *arguments, **options)
     engine = self._engine[0]
-    if point in ("before", "after"):
-        if point == "after" and (reply := ask(self, *arguments, **options)).status != save_protocol.SAVED:
-            fault.write_text(point)
-            return reply
+    if point == "before":
         os.kill(os.getpid(), signal.SIGKILL)
     if point == "policy":
         confirm = options["confirm"]
@@ -70,11 +70,15 @@ def asking(self, *arguments, **options):
             scope.parent.mkdir(parents=True, exist_ok=True)
             scope.write_text('''SCOPE''')
             return confirm(fencing_token)
-        return ask(self, *arguments, **{**options, "confirm": changing})
-    if point == "lost":
+        options = {**options, "confirm": changing}
+    if point in ("policy", "lost", "after"):
         reply = ask(self, *arguments, **options)
+        if reply.reason == save_protocol.UNPLACED or point == "after" and reply.status != save_protocol.SAVED:
+            fault.write_text(point)
+        if point == "policy" or fault.exists():
+            return reply
         assert reply.status == save_protocol.SAVED, reply
-        os.kill(engine, signal.SIGKILL)
+        os.kill(os.getpid() if point == "after" else engine, signal.SIGKILL)
         return save_protocol.SaveReply(save_protocol.UNSETTLED, "engine_exit")
     os.kill(engine, signal.SIGSTOP)
     while Path(f"/proc/{engine}/stat").read_text().rpartition(")")[2].split()[0] != "T":
@@ -99,7 +103,7 @@ def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
         (packages / "z_save_faults.pth").write_text(  # after the one that finds the package
             "import os, sys; 'EVERMATTER_LOG_DIR' in os.environ and __import__('save_faults')\n")
         found.running(**ON)
-        found.owner = found.token()
+        found.owner, found.intake = found.token(), found.run(INTAKE)
         found.pages = [created(found, f"{name} care", f"The invented {name.lower()} is green.")["path"]
                        for name in ("Pump", "Winch", "Tiller")]
         yield found
@@ -125,11 +129,27 @@ def _made(service: Service, command: str = "add_observation") -> Counter[str]:
         if entry["name"] == save_route.SAVES_METRIC and (said := entry["labels"])["command"] == command})
 
 
+INTAKE = """
+import json, os
+from pathlib import Path
+from evermatter import write_intake
+print(json.dumps(str(write_intake.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"])))))
+"""
+
+
+def _queue(service: Service) -> list[tuple[str, int]]:
+    """The state of each save that the service has queued, in their order, and how many turns it had."""
+    with closing(sqlite3.connect(f"file:{service.intake}?mode=ro", uri=True)) as store:
+        return store.execute("SELECT state, attempts FROM intake ORDER BY seq").fetchall()
+
+
 def _on_core(service: Service, page: str, **settings: str) -> None:
-    """Save until the core makes a save: the first after a start of the worker or of the engine may be Python's."""
+    """Save until the core makes a save: the first after a start of the worker or of the engine may be Python's. Leaves
+    no save in the queue, because every later one would then have to wait behind it."""
     def core_saved() -> bool:
         before = _made(service)["core"]
-        _observe(service, page, f"The invented core was asked at {time.monotonic():.0f}.")
+        if _observe(service, page, f"The invented core was asked at {time.monotonic():.0f}.").get("state") == "queued":
+            service.until(lambda: not {"queued", "applying"} & {state for state, _ in _queue(service)}, 60)
         return _made(service)["core"] > before
 
     service.running(**{**ON, **settings})
@@ -240,23 +260,12 @@ def test_the_core_answers_a_repeated_call_with_its_own_save(service: Service) ->
     assert (_made(service)["core"], _times(service, page, text)) == (before + 1, 1)
 
 
-#: The state of each save that the service has queued, in their order.
-QUEUE = """
-import json, os, sqlite3
-from pathlib import Path
-from evermatter import write_intake
-store = write_intake.store_path(Path(os.environ["EVERMATTER_VAULT_PATH"]))
-print(json.dumps([state for (state,) in sqlite3.connect(store).execute("SELECT state FROM intake ORDER BY seq")]))
-"""
-
-
 @pytest.mark.parametrize("stops", ["nowhere", "before", "after"])
 def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) -> None:
     """Catches a queued save that is given up because its first turn met a busy store, and one that the service makes a
     second time, or not at all, when its worker stopped right before or right after the core's commit."""
     page, text = service.pages[1], f"The invented winch waited in the queue and the worker stopped {stops}."
     _on_core(service, page, EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="2")
-    service.until(lambda: not {"queued", "applying"} & {*service.run(QUEUE)}, 60)
     before, worker = _made(service), service.pid("worker")
     leases = Path(service.environment["EVERMATTER_WRITER_LEASE_STATE_DIR"])
     with VaultMutationCoordinator(leases, service.root / "vault").lock_path.open("rb+") as boundary:
@@ -265,15 +274,17 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
             "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
         }, service.owner)
         assert reply.get("state") == "queued", reply
-        time.sleep(5)  # the queue's own turn meets the busy store too, and has to wait for the next one
+        # The queue's own turn meets the busy store too, and has to wait for the next one, which finds the store free.
+        service.until(lambda: (last := _queue(service)[-1])[0] == "queued" and last[1], 60)
         if stops != "nowhere":
             (service.root / "fault").write_text(stops)
     if stops != "nowhere":
         service.until(lambda: service.pid("worker") not in (None, worker), 60)
-    service.until(lambda: service.run(QUEUE)[-1] not in ("queued", "applying"), 120)
-    assert service.run(QUEUE)[-1] == "applied"
+    service.until(lambda: _queue(service)[-1][0] not in ("queued", "applying"), 120)
+    assert _queue(service)[-1][0] == "applied"
     if stops == "nowhere":
-        assert _made(service) - before == Counter(core=1)
+        now = _made(service) - before
+        assert now.pop("core", 0) == 1 and {*now} <= {"boundary_busy"}, now  # what the core gives back while it is busy
     assert _times(service, page, text) == 1
 
 

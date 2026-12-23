@@ -126,6 +126,8 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     commit(writer, "a later save of Python", OMEGA, body("Omega log", "The keeper logs hail."))
     commit(writer, "a save of Python", SIGMA, body("Sigma log", "The harbour master reads [[Gamma log]]."))
     derivation.drain(stored, writer)
+    # The projector gives a page the time of its file (`projector.record_file`), here after the rows were derived.
+    spoil(writer, ("UPDATE store_pages SET mtime_ns = mtime_ns + 1 WHERE path IN (?, ?)", (GAMMA, SIGMA)))
     sound = audited(stored)
     print(json.dumps(sound, indent=1))
     later = {"changed_since": 1}
