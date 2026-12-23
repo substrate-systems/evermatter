@@ -171,6 +171,8 @@ struct Recall<'a> {
     language: Arc<Language>,
     anchors: Arc<Anchors>,
     world: Arc<World>,
+    /// Whether files hold a Records collection: such a collection gives a state, and only Python queries it.
+    filed: bool,
     /// The state of the corpus that this snapshot has, as the reply and the sidecars write it (`FreshnessSnapshot`).
     stamp: String,
     graph: String,
@@ -188,8 +190,11 @@ impl Recall<'_> {
 
     /// The current state of an anchor or a collection.
     fn state(&self, row: &Row) -> Result<Option<State>, Reason> {
-        let states = States { reader: self.reader, pages: self.pages, rules: &self.frame.states };
-        self.anchors.get(&row.id).map_or(Ok(None), |anchor| states.of(anchor))
+        self.anchors.get(&row.id).map_or(Ok(None), |anchor| self.states().of(anchor))
+    }
+
+    fn states(&self) -> States<'_> {
+        States { reader: self.reader, pages: self.pages, rules: &self.frame.states, filed: self.filed }
     }
 
     /// What the turn reached.
@@ -278,6 +283,23 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     Ok(Admitted { read, search, frame, asked, parts })
 }
 
+/// Whether the store does not hold one of these collections.
+fn filed(reader: &Reader, collections: &[String]) -> Result<bool, Reason> {
+    if collections.is_empty() || !reader.has_table("collections")? {
+        return Ok(!collections.is_empty());
+    }
+    let mut held = reader
+        .conn
+        .prepare_cached("SELECT EXISTS(SELECT 1 FROM collections WHERE manifest_path = ?)")
+        .map_err(reader.fail(Reason::StoreError))?;
+    for path in collections {
+        if !held.query_row([path], |row| row.get(0)).map_err(reader.fail(Reason::StoreError))? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 pub fn serve(
     request: &Request,
     admitted: &Admitted,
@@ -336,6 +358,7 @@ pub fn serve(
         .map_err(reader.fail(Reason::StoreError))?;
     let stamp = frame.stamp.written(&reader, revision)?;
     let current = catalogue::Current { freshness_key: &stamp, activation_token: &anchors.written_token() };
+    let world = catalogue::world(catalogue, &frame.placement, &current, pages.silence()?)?;
     let recall = Recall {
         client,
         asked,
@@ -346,7 +369,8 @@ pub fn serve(
         activation,
         catalogue,
         language: turn::language(&frame.language)?,
-        world: catalogue::world(catalogue, &frame.placement, &current, pages.silence()?)?,
+        filed: filed(&reader, &world.records)?,
+        world,
         stamp,
         graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
         anchors,

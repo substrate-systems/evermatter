@@ -141,22 +141,6 @@ def _states(root: Path) -> dict[str, Any]:
     }
 
 
-def _records_in_files(root: Path) -> bool:
-    """Whether files hold a Records collection, or no index of this process says: such a collection gives a state."""
-    from . import working_set_index
-    from .collection_store import ownership
-
-    index = working_set_index.WorkingSetIndex(root)
-    try:
-        token = index.token()
-    finally:
-        index.close()
-    manifests = working_set_index.published_collection_manifests(root, token[1], token=token)
-    return manifests is None or any(
-        ownership.owned(root, manifest.path) is None for manifest in manifests if manifest.semantic_profile == "records"
-    )
-
-
 def _grammar() -> dict[str, Any]:
     from . import working_set_anaphora
 
@@ -410,7 +394,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "map": _map(),
             "slice": _slice(),
             "anchors": _anchors(),
-            "states": {**_states(root), "records_in_files": _records_in_files(root)},
+            "states": _states(root),
             "leads": {
                 "resolution": _resolution(root),
                 "reach": _reach(root),

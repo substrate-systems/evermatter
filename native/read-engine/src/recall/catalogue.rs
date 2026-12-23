@@ -18,6 +18,8 @@ use super::moment::Moment;
 
 pub const ANCHOR: &str = "anchor";
 pub const COLLECTION: &str = "collection";
+/// `collection_profiles.RECORDS_PROFILE`.
+const RECORDS: &str = "records";
 const THREAD: &str = "thread";
 pub const TOPIC: &str = "topic";
 
@@ -78,6 +80,8 @@ pub struct World {
     pub empty: bool,
     /// What the catalogue says of each page, by its path. Of two entries with one page, the last speaks for it.
     pub carriers: HashMap<String, Carrier>,
+    /// The manifests of the Records collections, by their paths.
+    pub records: Vec<String>,
     /// The newest revision of the thread that each older revision belongs to, by their paths.
     pub newest: HashMap<String, String>,
     /// The skills and the collections, as a listing of them reads their entries.
@@ -304,6 +308,11 @@ fn build(
         .filter(|(entry, _)| !entry.row.path.is_empty())
         .map(|(entry, _)| (entry.row.path.clone(), entry.carrier()))
         .collect();
+    let records = entries
+        .iter()
+        .filter(|(entry, _)| entry.row.collection_profile == RECORDS)
+        .map(|(entry, _)| entry.row.path.clone())
+        .collect();
     let newest_revisions = revisions(entries.iter().map(|(entry, _)| entry));
     let mut offers = Vec::new();
     for (entry, declared) in &entries {
@@ -386,7 +395,7 @@ fn build(
     order(&mut map);
     order(&mut rows);
     map.append(&mut rows);
-    Ok(World { map, named, empty, carriers, newest: newest_revisions, offers })
+    Ok(World { map, named, empty, carriers, records, newest: newest_revisions, offers })
 }
 
 /// `working_set.task_candidates`: a thread leads as its newest revision.

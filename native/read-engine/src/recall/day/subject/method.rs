@@ -5,7 +5,6 @@ use std::path::Path;
 use rusqlite::OptionalExtension;
 use serde_json::Value;
 
-use super::super::super::state::States;
 use super::super::super::text::unlinked;
 use super::super::super::Recall;
 use super::super::records::reach::identity;
@@ -35,9 +34,8 @@ pub fn shown(recall: &Recall, most: &Most, named: &str) -> Result<Option<(J, Rec
     if path.rsplit('/').next() == Some(SKILL) {
         let front = recall.reader.stored_frontmatter(&path)?.ok_or(Reason::PageUnported)?;
         let front: Value = serde_json::from_str(&front).map_err(|_| Reason::PageUnported)?;
-        let states = States { reader: recall.reader, pages: recall.pages, rules: &recall.frame.states };
         // Python leaves out a skill that is switched off, and reads the vault's own statuses to say so.
-        if !states.live(front.get("status"))? {
+        if !recall.states().live(front.get("status"))? {
             return Err(Reason::NotPorted);
         }
     }

@@ -159,12 +159,12 @@ impl Claims {
     /// What the collections of the store claim now. None of them is missing from the catalogue that the recall reads.
     pub fn of(recall: &Recall) -> Result<Arc<Claims>, Reason> {
         let Recall { reader, world, .. } = recall;
+        // Only the store's own collections have a manifest here.
+        if recall.filed {
+            return Err(Reason::CollectionShape);
+        }
         if !reader.has_table("collections")? {
             return Ok(Arc::default());
-        }
-        // Only the store's own collections have a manifest here.
-        if recall.frame.states.records_in_files {
-            return Err(Reason::CollectionShape);
         }
         let pending: bool = reader
             .conn

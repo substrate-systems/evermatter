@@ -30,8 +30,6 @@ pub struct Rules {
     /// The spellings of every canonical status.
     statuses: Vec<String>,
     statement_chars: i64,
-    /// Whether some Records collection is held in files, which only Python queries.
-    pub(super) records_in_files: bool,
     profile: String,
     note: String,
 }
@@ -40,6 +38,8 @@ pub struct States<'a> {
     pub reader: &'a Reader<'a>,
     pub pages: &'a Pages<'a>,
     pub rules: &'a Rules,
+    /// Whether some Records collection is held in files, which only Python queries.
+    pub filed: bool,
 }
 
 impl States<'_> {
@@ -51,7 +51,7 @@ impl States<'_> {
             return Ok(None);
         }
         // A collection that the store holds gives no state outside a write.
-        if self.rules.records_in_files {
+        if self.filed {
             return Err(Reason::PageUnported);
         }
         match self.profile(anchor)? {

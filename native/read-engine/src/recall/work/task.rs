@@ -19,7 +19,6 @@ use crate::recall::handed::{Listed, Reached};
 use crate::recall::map::{length, Reserve};
 use crate::recall::parts::{self, Draft, Part};
 use crate::recall::reach::{names, placed, select, Budget, Reach};
-use crate::recall::state::States;
 use crate::recall::text::bare;
 use crate::recall::{pyjson, tokens, Corpora, Recall};
 use crate::records::header_value;
@@ -305,7 +304,7 @@ fn linked(link: &links::Connection) -> Item {
 
 impl Task {
     fn find(&self, recall: &Recall, queries: &[Query]) -> Result<Found, Reason> {
-        let Recall { reader, pages, world, search, .. } = recall;
+        let Recall { reader, world, search, .. } = recall;
         let rules = &self.rules;
         let depth = search.ranking.depth(rules.most);
         let mut worded = Vec::new();
@@ -326,8 +325,7 @@ impl Task {
         let words = |one: &Worded| newest(&mut one.words.iter().take(depth).map(String::as_str));
         let methods = |one: &Worded| newest(&mut one.methods.iter().take(rules.most).map(String::as_str));
 
-        let ordering =
-            Ordering { reader, states: States { reader, pages, rules: &recall.frame.states }, rules: &rules.notes };
+        let ordering = Ordering { reader, states: recall.states(), rules: &rules.notes };
         // Every order of the first query's near pages with every order of the second's.
         let mut orders: Vec<Vec<Vec<String>>> = vec![Vec::new()];
         for query in queries {

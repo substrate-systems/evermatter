@@ -503,7 +503,7 @@ def same_parts(
             assert not wrong, "\n".join(wrong)[:9000]
             expected = carried if isinstance(carried, dict) else dict.fromkeys(carried, "not_ported")
             assert refused == expected, [(turn[:40], why) for turn, why in refused.items()]
-            assert reached, [packet.get("turn_slice") for packet in compared]
+            assert reached or len(refused) == len(turns), [packet.get("turn_slice") for packet in compared]
 
     readiness.reset()
     try:
@@ -539,6 +539,16 @@ def test_a_collection_in_the_vault_does_not_stop_its_recalls(vault_root, engine,
     register(f"{LEDGER} spare/_collection.md", ledger("Spare ledger", "", "a2"))
     served = compact(same_parts(vault_root, engine, tmp_path, packets, {}, ("What does the Beacon ledger say?", "Beacon ledger")))
     assert "Spare ledger" in served and "status: lit every night" in served, served
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Its rows give a state that the store does not hold. An engine that served the recall would leave it out untold."""
+    held = ledger("Mooring log", "", "a3", updated="2026-09-04").replace("strategy: sqlite", "strategy: markdown-items")
+    turn = "What does the Mooring log say?"
+    served = same_parts(vault_root, engine, tmp_path, packets, {f"{LEDGER} loose/_collection.md": held}, (turn,),
+                        {turn: "collection_shape"})
+    assert "Mooring log" in compact(served), served
 
 
 #: A page whose name a longer word of its script may hold without a space around it.
