@@ -559,6 +559,8 @@ def test_a_header_that_yaml_cuts_in_other_places_is_left_to_python(ask, vault_ro
             args = {"title": "Quay", "collection": identity}
             assert (await python_query(client, args))["coverage"] == ("unavailable" if name == "quoted" else "complete"), name
             assert await asker.agree(args) == "collection_shape", name
+            # A lookup in every collection reads this key before it reads the fields.
+            assert await asker.agree({"title": "Quay"}) == "collection_shape", name
             # A query reads the declared fields from the same lines. The invented key is none of them.
             assert await asker.agree({"collection": identity}) == (None if name == "quoted" else "collection_shape"), name
 
