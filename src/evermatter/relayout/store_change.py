@@ -9,7 +9,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
 from sqlite3 import Connection
 
-from .. import extraction_parts, kbdir, layout, pointer_write, relayout_record, sensitivity_classes, vault
+from .. import extraction_parts, kbdir, layout, pointer_write, relayout_record, vault
 from ..cli_ops import OpError
 from ..collection_store import authority, chain, replica, views
 from ..collection_store.writer import CollectionWriter
@@ -43,6 +43,11 @@ from .pointers import PointerEdit
 #: The audit's key for the sensitivity classes of every item before the move, each item under its new path. The commit
 #: writes it, so a run that resumes after a stop compares with the same classes.
 CLASSES = "sensitivity_classes"
+#: The audit's key for the last owner assessment of a removed item before the move (`_lost_classes`).
+ASSESSED = "sensitivity_assessed"
+#: How each command goes on after a move that lost a class.
+REVERT_IT = "Keep the service stopped and run store-mode relayout --revert, which gives every lost class back."
+RESTORE_IT = "Keep the service stopped and restore the vault tree and the store from before this move together."
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,24 +58,22 @@ class Prepared:
 
 
 def land(
-    writer: CollectionWriter, draft: RelayoutPlan | None, backup: Path | None, *, reason: str,
+    writer: CollectionWriter, draft: RelayoutPlan, backup: Path | None, *, reason: str,
     preview_digest: str | None = None, replaces: journal.Pending | None = None,
 ) -> journal.Pending:
     """Publish the marker and commit the prepared store change once under the offline writer.
 
-    `replaces` is the marker of a finished move that this one takes back before that move admits a reader. The store
-    owes no derived row (`settle`): the move compares the classes that each item holds before and after it, and an
-    owed recheck holds a class that it would remove without any move.
+    `replaces` is the marker of a finished move that this one takes back before that move admits a reader. No other
+    marker stands: a run withdraws one without a commit first (`journal.withdraw`). The store owes no derived row
+    (`settle`): the move compares the classes that each item holds before and after it, and an owed recheck holds a
+    class that it would remove without any move.
     """
     root = Path(writer.root)
-    existing = journal.load(root)
-    if replaces is not None and existing == replaces:
-        existing = None
+    if journal.load(root) != replaces:
+        raise OpError("RELAYOUT_MARKER_CHANGED", "Another relayout is pending. Run store-mode relayout again.")
     with layout.relayout_recovery(root):
         with read.snapshot(root) as view:
-            if existing is not None and existing.is_committed(view):
-                return existing
-            if draft is None or backup is None:
+            if backup is None:
                 raise OpError("RELAYOUT_BACKUP_REQUIRED", "Supply a backup of this store before applying the relayout.")
             availability.require_no_governance_catalog(root)
             preflight.require_plan(draft)
@@ -80,13 +83,12 @@ def land(
                     "RELAYOUT_DERIVATION_PENDING",
                     "Start the service until its background work ends, stop it, back up the store again, then run the relayout again.",
                 )
-            pending = existing or journal.Pending.create(
-                root, draft.current, draft.target, revision, None if replaces is None else replaces.operation,
-            )
-            if (pending.source, pending.target) != (draft.current, draft.target):
-                raise OpError("RELAYOUT_DIRECTION_CHANGED", "Resume the move named by the pending relayout record.")
+            pending = journal.Pending.create(root, draft.current, draft.target, revision, replaces)
             try:
-                prepared = build(root, draft, view, operation=pending.operation, reason=reason, takes_back=pending.takes_back)
+                prepared = build(
+                    root, draft, view, operation=pending.operation, reason=reason,
+                    takes_back=None if replaces is None else replaces.operation,
+                )
             except pointer_write.PointerWriteError as error:
                 raise OpError(error.code, error.reason) from error
             try:
@@ -96,8 +98,7 @@ def land(
                 )
             except pointer_write.PointerWriteError as error:
                 raise OpError(error.code, error.reason.replace("`preview_digest`", "`--preview-digest`")) from error
-        if existing is None:
-            journal.write_new(root, pending, writer.handle.require_write_authority, replaces=replaces)
+        journal.write_new(root, pending, writer.handle.require_write_authority, replaces=replaces)
         write.commit(writer, prepared.change, layout_transfer=prepared.transfer)
     return pending
 
@@ -195,11 +196,12 @@ def _require_projected(root: Path, pending: journal.Pending, view: read.StoreSna
     preflight.require_projection_empty(view.connection)
 
 
-def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, reversing: bool = False) -> None:
+def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, reversing: bool = False) -> dict:
     """Derive every page again under the projected layout and its installed policy, then prove who may read the vault.
 
-    `reversing` finishes a move that the same run takes back: no reader sees it, so a class that it lost does not stop
-    the run that restores it.
+    A move to `root` stops when an item lost a class. A move back must never stop there, because no command leads on
+    from it, so it gives the class back. `reversing` finishes a move that the same run takes back: no reader sees it,
+    so a class that it lost does not stop the run that restores it. Return the classes that the move added or gave back.
     """
     root = Path(writer.root)
     with layout.relayout_recovery(root), read.snapshot(root) as view:
@@ -226,6 +228,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
         drained = derivation.drain(root, writer)
         # Class scopes read the lineage at the new paths. Their pass cannot settle while that lineage is owed.
         settle(writer)
+        kept = _give_lost_classes_back(writer, audit) if pending.target is layout.Layout.NESTED else []
         retry = scope_pass.Retry()
         # A completed sweep can still owe a retry for rows it observed before the lineage settled.
         while scope_pass.pending(writer.connection, root, retry) == rederive.READY:
@@ -240,33 +243,58 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
             ):
                 raise OpError("RELAYOUT_DERIVATION_PENDING", "Finish the pending derivation before serving the relayout.")
             if not reversing:
-                require_classes(view.connection, audit)
+                require_classes(
+                    view.connection, audit, go_on=REVERT_IT if pending.target is layout.Layout.ROOT else RESTORE_IT,
+                )
+            added = sensitivity_lineage.added_classes(view.connection, audit[CLASSES]) if CLASSES in audit else []
+            report = {
+                name: _class_sample(view.connection, found)
+                for name, found in (("classes_added", added), ("classes_given_back", kept)) if found
+            }
         disclosure.require_membership(root, audit, destinations)
+    return report
 
 
-def require_classes(conn: Connection, audit: dict, *, unknown: bool = True) -> None:
-    """Refuse a move after which an item lacks a sensitivity class that it held before.
+def _lost_classes(conn: Connection, audit: dict) -> list[tuple[str, str]]:
+    """Each class that an item held before the move and holds no longer, by item key.
 
-    An added class is allowed: it withholds more. An owner can assess an unknown class once the move is complete, so a
-    later check passes `unknown=False` and leaves that marker out. The audit of an earlier release recorded no classes
-    to compare with.
+    The owner releases a class by assessing a removed item, which no move does. So a class that an assessment after the
+    move released is not compared. The audit of an earlier release recorded no classes to compare with.
     """
-    lost = sensitivity_lineage.lost_classes(conn, {
-        cls: items for cls, items in audit.get(CLASSES, {}).items() if unknown or cls != sensitivity_classes.UNKNOWN
-    })
+    released = sensitivity_lineage.released_since(conn, audit.get(ASSESSED, 0))
+    return sensitivity_lineage.lost_classes(
+        conn, {cls: items for cls, items in audit.get(CLASSES, {}).items() if cls not in released},
+    )
+
+
+def _give_lost_classes_back(writer: CollectionWriter, audit: dict) -> list[tuple[str, str]]:
+    with writer.handle.transaction() as tx:
+        lost = _lost_classes(tx, audit)
+        sensitivity_lineage.keep_classes(tx, lost)
+    return lost
+
+
+def _class_sample(conn: Connection, found: list[tuple[str, str]]) -> dict:
+    return {"count": len(found), "sample": [
+        {"item": sensitivity_lineage.item_label(conn, key), "class": cls} for key, cls in found[:20]
+    ]}
+
+
+def require_classes(conn: Connection, audit: dict, *, go_on: str) -> None:
+    """Refuse a move after which an item lacks a sensitivity class that it held before. `go_on` says what to do then.
+
+    An added class is allowed: it withholds more.
+    """
+    lost = _lost_classes(conn, audit)
     if not lost:
         return
-    back = (
-        "run store-mode relayout --revert to return to the layout that holds it."
-        if audit["target"] == layout.Layout.ROOT else
-        "restore the vault tree together with the store backup of this run."
-    )
-    item, cls = lost[0]
+    found = _class_sample(conn, lost)
+    first = found["sample"][0]
     raise OpError(
         "RELAYOUT_CLASS_LOST",
-        f"{item} no longer holds the sensitivity class {cls} that it held before the relayout, and {len(lost) - 1} more "
-        f"such losses exist. Keep the service stopped and {back}",
-        details={"lost": [{"item": item, "class": cls} for item, cls in lost[:20]], "lost_count": len(lost)},
+        f"{first['item']} no longer holds the sensitivity class {first['class']} that it held before the relayout, and "
+        f"{len(lost) - 1} more such losses exist. {go_on}",
+        details={"lost": found["sample"], "lost_count": found["count"]},
     )
 
 
@@ -408,6 +436,7 @@ def build(
         "path_authority": draft.disclosure.authority.membership if draft.disclosure is not None else None,
         "binding_membership": draft.disclosure.binding_membership(draft.target) if draft.disclosure is not None else {},
         CLASSES: sensitivity_lineage.moved_classes(classes, draft.moved, gone=draft.retired),
+        ASSESSED: sensitivity_lineage.last_assessment(view.connection),
         "links": [asdict(edit) for edits in links.values() for edit in edits],
         "pointers": [asdict(edit) for edits in pointers.values() for edit in edits],
         "inverse_edits": inverses,

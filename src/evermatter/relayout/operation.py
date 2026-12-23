@@ -5,9 +5,9 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from .. import layout, state_paths
+from .. import held_fs, layout, state_migration, state_paths
 from ..cli_ops import OpError
-from ..collection_store import admission, chain, custody, owner, replica
+from ..collection_store import admission, authority, chain, connection, custody, owner, replica
 from ..vault_store import availability, mode, read
 from . import disk_entries, journal, plan, store_change, verify
 
@@ -21,7 +21,7 @@ def _finish(session, token, writer, pending: journal.Pending, *, reversing: bool
     availability.require_no_governance_catalog(writer.root)
     store_change.finish_projection(writer, pending)
     store_change.finish_disk_entries(writer, pending)
-    store_change.finish_derivation(writer, pending, reversing=reversing)
+    classes = store_change.finish_derivation(writer, pending, reversing=reversing)
     published = admission.publish_current_epoch(session, writer, token)
     if published.status != "published":
         raise OpError(
@@ -38,13 +38,28 @@ def _finish(session, token, writer, pending: journal.Pending, *, reversing: bool
         "status": "relayout_complete",
         "operation": pending.operation,
         "layout": pending.target.value,
+        **classes,
     }
+
+
+def _taken_back(standing: journal.Pending | None, target: layout.Layout) -> bool:
+    """Whether a run towards `target` reverts the committed move of the marker `standing`, and not only finishes it."""
+    return standing is not None and standing.target is layout.Layout.ROOT and target is layout.Layout.NESTED
+
+
+def _require_unused_backup(root: Path, backup: Path | None) -> Path:
+    if backup is None or backup.exists() or backup.is_symlink():
+        raise OpError("RELAYOUT_BACKUP_REQUIRED", "Give --backup an unused filename for the pre-revert backup.")
+    if not custody.verify_backup_destination(root, backup).verified:
+        raise OpError("RELAYOUT_BACKUP_REQUIRED", "Keep the pre-revert backup outside the vault and store directory.")
+    return backup
 
 
 def apply_route(
     root: Path, target: layout.Layout, *, backup: Path | None, reason: str, preview_digest: str | None = None,
 ) -> dict:
-    """Use the offline writer for a new layout move or to resume its held phases."""
+    """Move the vault to `target` with the offline writer, from whatever an earlier run left (design.md, "Every state
+    has one way on")."""
     root = root.expanduser().resolve()
     pending = journal.load(root)
     backup = backup.expanduser() if backup is not None else None
@@ -53,55 +68,80 @@ def apply_route(
         admission.require_owner(root, "relayout")
         if not mode.store_mode_active(root):
             raise OpError("VAULT_STORE_NOT_ACTIVE", "Activate store mode before relayout.")
+        committed = False
         if pending is not None:
             with read.snapshot(root) as view:
                 committed = pending.is_committed(view)
-            reversing_forward = target is layout.Layout.NESTED and pending.target is layout.Layout.ROOT
-            if committed:
-                if reversing_forward:
-                    if backup is None or backup.exists() or backup.is_symlink():
-                        raise OpError("RELAYOUT_BACKUP_REQUIRED", "Give --backup an unused filename for the pre-revert backup.")
-                    if not custody.verify_backup_destination(root, backup).verified:
-                        raise OpError("RELAYOUT_BACKUP_REQUIRED", "Keep the pre-revert backup outside the vault and store directory.")
+            # Refused before the run takes the lease, which a refusal inside a pending move keeps until it expires.
+            if _taken_back(pending if committed else pending.takes_back, target):
+                _require_unused_backup(root, backup)
 
-                    def reverse_pending(session, token, writer):
-                        _finish(session, token, writer, pending, reversing=True)
-                        layout.bind(root)
-                        draft = plan(root, target)
-                        if draft.preview_digest is not None and draft.preview_digest != preview_digest:
-                            raise OpError(
-                                "POINTER_PREVIEW_REQUIRED",
-                                "The revert also restores the links in append-only pages that the forward move changed. "
-                                f"To agree, run --revert again with --preview-digest {draft.preview_digest}.",
-                            )
-                        owner.backup(root, destination=backup, replace_existing=False)
-                        move = store_change.land(
-                            writer, draft, backup, reason=reason, preview_digest=preview_digest, replaces=pending,
-                        )
-                        return {**_finish(session, token, writer, move), "backup": str(backup.absolute())}
-
-                    return admission.relayout_recovery_route(root, pending, reverse_pending)
-                return admission.relayout_recovery_route(
-                    root, pending, lambda session, token, writer: _finish(session, token, writer, pending),
-                )
-            if reversing_forward:
-                def cancel(_session, _token, writer):
-                    with read.snapshot(root) as view:
-                        if pending.is_committed(view):
-                            raise OpError("RELAYOUT_RESUME_REQUIRED", "Resume the committed relayout with --apply.")
-                    journal.clear(root, pending, writer.handle.require_write_authority)
-                    return {"outcome": "The vault keeps its nested layout.", "status": "relayout_cancelled"}
-
-                return admission.store_mode_route(root, "relayout", cancel)
-            target = pending.target
-
-        def land(session, token, writer):
-            store_change.settle(writer)
+        def move(session, token, writer, standing: journal.Pending | None = None) -> dict:
+            """Plan and commit a move to `target`, which takes back the finished move `standing`."""
             draft = plan(root, target)
-            move = store_change.land(writer, draft, backup, reason=reason, preview_digest=preview_digest)
-            return _finish(session, token, writer, move)
+            if standing is not None:
+                if draft.preview_digest is not None and draft.preview_digest != preview_digest:
+                    raise OpError(
+                        "POINTER_PREVIEW_REQUIRED",
+                        "The revert also restores the links in append-only pages that the forward move changed. "
+                        f"To agree, run --revert again with --preview-digest {draft.preview_digest}.",
+                    )
+                owner.backup(root, destination=_require_unused_backup(root, backup), replace_existing=False)
+            landed = store_change.land(
+                writer, draft, backup, reason=reason, preview_digest=preview_digest, replaces=standing,
+            )
+            return _finish(session, token, writer, landed)
 
-        return admission.store_mode_route(root, "relayout", land)
+        def settle_committed(session, token, writer, standing: journal.Pending) -> dict:
+            if not _taken_back(standing, target):
+                return _finish(session, token, writer, standing)
+            _finish(session, token, writer, standing, reversing=True)
+            layout.bind(root)
+            return {**move(session, token, writer, standing), "backup": str(backup.absolute())}
+
+        def begin(session, token, writer) -> dict:
+            if pending is not None:
+                standing = journal.withdraw(root, pending, writer.handle.require_write_authority)
+                if standing is not None:
+                    return settle_committed(session, token, writer, standing)
+                if target is pending.source:
+                    return {
+                        "outcome": f"The vault keeps its {pending.source.value} layout.", "status": "relayout_cancelled",
+                    }
+            # No marker stands here, so a stop leaves a readable vault, whatever revision the owed work moves it to.
+            store_change.settle(writer)
+            return move(session, token, writer)
+
+        if committed:
+            result = admission.relayout_recovery_route(
+                root, pending, lambda session, token, writer: settle_committed(session, token, writer, pending),
+            )
+        else:
+            result = admission.store_mode_route(root, "relayout", begin)
+    if result.get("layout") == layout.Layout.NESTED:
+        result = {**result, **_without_the_root_copy(root)}
+    return result
+
+
+def _without_the_root_copy(root: Path) -> dict:
+    """Remove the collection replica and marker that a move back left at the root, where they block the next move.
+
+    No build reads a root copy beside the nested layout. The revert is complete, so a copy that cannot go is reported.
+    """
+    folder = authority.marker_path(root, layout=layout.Layout.ROOT).parent
+    if not folder.exists():
+        return {}
+    try:
+        remove_replica_route(root)
+        if not folder.exists():
+            return {}
+        stays = "It holds other files; move them."
+    except (
+        connection.CollectionStoreError, held_fs.HeldFsError, OpError, OSError,
+        state_migration.StateMigrationManifestError, state_migration.StateMigrationOfflineRequired,
+    ) as error:
+        stays = f"{error} Run evermatter doctor --remove-retained-replica."
+    return {"root_copy": f"The folder {folder.name} at the vault root stays and blocks the next move. {stays}"}
 
 
 def verify_route(root: Path, backup: Path) -> dict:
@@ -153,8 +193,8 @@ def remove_replica_route(root: Path) -> dict:
                 raise OpError("RELAYOUT_NOT_COMMITTED", "This store has no recorded relayout replica to remove.")
             _, audit = latest
             old = layout.Layout(audit["source"])
-            authority = audit.get("collection_authority", {})
-            retained, marker = authority.get("replica_sha256"), authority.get("previous_sha256")
+            collection = audit.get("collection_authority", {})
+            retained, marker = collection.get("replica_sha256"), collection.get("previous_sha256")
             if audit.get("target") != target or old is target or not isinstance(retained, str) or not isinstance(marker, str):
                 raise OpError("RELAYOUT_REPLICA_UNVERIFIED", "The current store has no verified retained replica.")
             published = replica.relayout_predecessor(view.connection)

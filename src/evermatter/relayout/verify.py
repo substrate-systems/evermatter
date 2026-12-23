@@ -213,7 +213,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
             raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
         # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
         # rewritten link lost.
-        store_change.require_classes(view.connection, audit, unknown=False)
+        store_change.require_classes(view.connection, audit, go_on=store_change.RESTORE_IT)
         disclosure.require_membership(root, audit, [*moved.values(), *restored])
     return {
         "store_revision": after[1],

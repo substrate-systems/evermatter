@@ -31,8 +31,9 @@ def require_collection_projection_empty(tx: Connection) -> None:
 def require_plan(plan: RelayoutPlan) -> None:
     """Require a complete placement and a full comparison of disclosure membership."""
     if plan.collisions:
-        collision = plan.collisions[0]
-        raise OpError("RELAYOUT_PATH_COLLISION", f"Move the existing {collision.outside_entry} before relayout.")
+        occupied = dict.fromkeys(collision.outside_entry for collision in plan.collisions)
+        shown = ", ".join(list(occupied)[:5]) + (f" and {len(occupied) - 5} more" if len(occupied) > 5 else "")
+        raise OpError("RELAYOUT_PATH_COLLISION", f"Move the existing {shown} before relayout.")
     if plan.unmappable:
         raise OpError("RELAYOUT_UNMAPPABLE", f"Resolve the placement of {plan.unmappable[0].current_path} in relayout --plan.")
     if (plan.registry_findings or plan.diagnostics.get("unreadable_files")

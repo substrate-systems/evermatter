@@ -769,7 +769,7 @@ def _retire(
         tx.execute(
             f"INSERT INTO {REMOVALS}(removal_id, item, label, inherited, unresolved) "
             f"SELECT ?1, ?2, ?3, ?4, COUNT(*) FROM {RETIRED_UNKNOWN} WHERE removal_id=?1 HAVING COUNT(*) > 0",
-            (removal, _item_label(tx, key), label, inherited),
+            (removal, item_label(tx, key), label, inherited),
         )
         tx.execute(
             f"INSERT INTO {RETIRED}(lookup_key, reverse, class, name_id, pending) "
@@ -1014,7 +1014,7 @@ def _plan_removals(conn: sqlite3.Connection, root: Path, limit: int) -> _Plan:
             (json.dumps(sorted(unproven)),),
         ))
         for rid, items in claimed.items():
-            waits[rid].update(_item_label(conn, keys[item]) for item in items & unproven)
+            waits[rid].update(item_label(conn, keys[item]) for item in items & unproven)
     named = json.dumps([[removal.removal_id, key, reverse] for removal in removals for key, reverse in removal.names])
     # What cites the removed names, transitively: the items that resolving the removals may give a class. The bound
     # counts distinct items, so many removals that share one small cone still resolve one by one.
@@ -1395,15 +1395,88 @@ def moved_classes(
 
 
 def lost_classes(conn: sqlite3.Connection, before: Mapping[str, list[str]]) -> list[tuple[str, str]]:
-    """Each `(item, class)` of `before` that the store no longer holds, the item as the owner reads it."""
+    """Each `(item key, class)` of `before` that the store no longer holds."""
     if not before:
         return []
-    return [(_item_label(conn, key), cls) for key, cls in conn.execute(
+    return conn.execute(
         "SELECT k.value, c.key FROM json_each(?) c CROSS JOIN json_each(c.value) k WHERE NOT EXISTS "
         "(SELECT 1 FROM sensitivity_items i JOIN sensitivity_support s ON s.item_id = i.item_id "
         "WHERE i.key = k.value AND s.class = c.key) ORDER BY k.value, c.key",
         (json.dumps(before),),
-    )]
+    ).fetchall()
+
+
+def added_classes(conn: sqlite3.Connection, before: Mapping[str, list[str]]) -> list[tuple[str, str]]:
+    """Each `(item key, class)` that the store holds and `before` lacks."""
+    return sorted(
+        (key, cls) for cls, keys in held_classes(conn).items() for key in set(keys).difference(before.get(cls, ()))
+    )
+
+
+def keep_classes(tx: sqlite3.Connection, lost: Iterable[tuple[str, str]]) -> None:
+    """Give each item key a class that a move lost, for good: nothing that the store derives brings it back.
+
+    The item takes it as it would from the claim of a removed item, through the names that only this item has, so a
+    later derivation and a later move keep it. A title or a file name can also name another page. An item without such
+    a name takes the class as its own. An item that the store does not hold takes nothing, and the caller's check
+    refuses.
+    """
+    from .. import epistemic_graph
+
+    classes: dict[str, set[str]] = {}
+    for key, cls in lost:
+        classes.setdefault(key, set()).add(cls)
+    if not classes:
+        return
+    batch = _Batch(tx)
+    for key, held in sorted(classes.items()):
+        row = tx.execute("SELECT item_id FROM sensitivity_items WHERE key = ? AND retired = 0", (key,)).fetchone()
+        if row is None:
+            continue
+        item = row[0]
+        names = {name for (name,) in tx.execute(
+            "SELECT lookup_key FROM sensitivity_names WHERE item_id = ? AND prior = 0", (item,),
+        )}
+        # A file has only spellings of its path, and none of the exact keys that a page or a record has.
+        exact = {name for name in names if name.startswith((PATH_KEY, REF_KEY))} or (
+            names & epistemic_graph.dependency_lookup_keys(key.removeprefix(BINARY_KEY))
+        )
+        if not exact:
+            own = {cls for (cls,) in tx.execute(
+                f"SELECT class FROM sensitivity_support WHERE item_id = ? AND basis = '{OWN}'", (item,),
+            )}
+            _set_own(batch, item, own | held)
+            continue
+        claims = [(name, 1) for name in sorted(exact)]
+        _retire(tx, key, held, _NAMED, json.dumps(claims), inherited=True)
+        takers = {taker for (taker,) in _retired_targets(tx, claims)}
+        for cls in sorted(held):
+            _spread(batch, cls, takers)
+    _finish(batch)
+
+
+def last_assessment(conn: sqlite3.Connection) -> int:
+    """The number of the owner's last assessment of a removed item, 0 when there is none."""
+    if not _has_assessments(conn):
+        return 0
+    return conn.execute(f"SELECT COALESCE(MAX(seq), 0) FROM {ASSESSMENTS}").fetchone()[0]
+
+
+def released_since(conn: sqlite3.Connection, assessment: int) -> set[str]:
+    """The classes, the unknown marker included, that an owner's assessment after `assessment` took from a name."""
+    if not _has_assessments(conn):
+        return set()
+    return {cls for (cls,) in conn.execute(
+        f"SELECT DISTINCT p.value FROM {ASSESSMENTS} a, json_each(a.prior) p "
+        "WHERE a.seq > ? AND p.value NOT IN (SELECT value FROM json_each(a.assessed))",
+        (assessment,),
+    )}
+
+
+def _has_assessments(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (ASSESSMENTS,),
+    ).fetchone() is not None
 
 
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
@@ -2504,7 +2577,7 @@ def claims_naming_nothing(conn: sqlite3.Connection, limit: int) -> list[dict[str
         "ORDER BY i.key, n.target LIMIT ?",
         (limit,),
     ).fetchall()
-    return [{"item": _item_label(conn, key), "names": target} for key, target in rows]
+    return [{"item": item_label(conn, key), "names": target} for key, target in rows]
 
 
 #: The lead of the lookup keys that a ref or an exact path answers to (`REF_KEY`, `PATH_KEY`). Nobody can type it,
@@ -2727,10 +2800,10 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
                 unproven.append(key)
                 continue
             if fresh - stored[1]:
-                missing.append({"item": _item_label(conn, key), "classes": sorted(fresh - stored[1])})
+                missing.append({"item": item_label(conn, key), "classes": sorted(fresh - stored[1])})
             if stored[1] - fresh:
-                extra.append({"item": _item_label(conn, key), "classes": sorted(stored[1] - fresh)})
-        named = [_item_label(conn, key) for key in unproven[:limit]]
+                extra.append({"item": item_label(conn, key), "classes": sorted(stored[1] - fresh)})
+        named = [item_label(conn, key) for key in unproven[:limit]]
         conn.execute("ROLLBACK")
     return {
         "state": found["state"],
@@ -2777,7 +2850,7 @@ def _witness(conn: sqlite3.Connection, item: int, cls: str) -> dict[str, str]:
         (cls, item),
     ).fetchone()
     if cited is not None:
-        return {"because": "cites", "detail": _item_label(conn, cited[0])}
+        return {"because": "cites", "detail": item_label(conn, cited[0])}
     retired = conn.execute(
         f"SELECT c.target FROM sensitivity_claims c JOIN {RETIRED} r ON r.lookup_key = c.lookup_key AND r.class = ? "
         "WHERE c.stater = ? AND c.reverse = 0 AND r.reverse = 0 ORDER BY c.target LIMIT 1",
@@ -2820,7 +2893,7 @@ def removal_note(root: Path, path: str, removed: Iterable[str], limit: int = 20)
             "ORDER BY i.key LIMIT ?3",
             (path, json.dumps(removed), limit + 1),
         )]
-        items = [_item_label(conn, key) for key in keys[:limit]]
+        items = [item_label(conn, key) for key in keys[:limit]]
     return {
         "classes": removed,
         "when": "at the store's next recheck, which runs in the background shortly after this write",
@@ -2846,7 +2919,7 @@ def owner_view(root: Path, limit: int = 20, *, more: str | None = None) -> dict[
         if found["state"] == "absent":
             return found
         pending = overlay(conn, root)
-        unreadable = [_item_label(conn, row[0]) for row in conn.execute(
+        unreadable = [item_label(conn, row[0]) for row in conn.execute(
             f"SELECT i.key FROM sensitivity_support s JOIN sensitivity_items i ON i.item_id = s.item_id "
             f"WHERE s.class = ? AND s.basis = '{OWN}' ORDER BY i.key LIMIT ?",
             (sensitivity_classes.UNKNOWN, limit),
@@ -2910,7 +2983,7 @@ def owner_sentence(view: Mapping[str, Any]) -> str | None:
             f"{' and '.join(causes)}; memory_settings lists {listed} under sensitivity_lineage.{repair}")
 
 
-def _item_label(conn: sqlite3.Connection, key: str) -> str:
+def item_label(conn: sqlite3.Connection, key: str) -> str:
     """An item key as the owner reads it: a page path, or a Records row by its collection and key."""
     for prefix, label in ((ROW_KEY, "record"), (HISTORY_KEY, "earlier versions of record")):
         if key.startswith(prefix):
