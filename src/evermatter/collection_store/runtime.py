@@ -1377,6 +1377,8 @@ def wal_limit_bytes() -> int:
 #: frames it could not copy (``vault_store.wal_record``).
 WAL_RETRY_SECONDS = 1.0
 WAL_RECORD_SECONDS = 30.0
+#: How that record names a read beside the store thread, whose work can keep its snapshot for as long as it runs.
+READ_BESIDE_HOLDER = "a read beside the store thread"
 _SERVERS: dict[Path, StoreServer] = {}
 _SERVED: dict[Path, object] = {}  # vault root -> the lease manager of the service serving it
 _SERVERS_LOCK = threading.Lock()
@@ -1736,9 +1738,8 @@ class WholePass:
             except (connection.CollectionStoreError, OpError):
                 if len(own) > failed:
                     if failed:
-                        raise
-                    continue  # the store may have closed under the work, so ask once more
-                if self.stopped() or time.monotonic() >= until:
+                        raise  # the store may have closed under the work the first time, so it is asked twice
+                elif self.stopped() or time.monotonic() >= until:
                     self.refused = True
                     raise
             time.sleep(PASS_RETRY_SECONDS)
@@ -3524,6 +3525,7 @@ class StoreServer:
                     request_budget.checkpoint()
                     query_scope = scope.enter_context(ExitStack())
                     with call_spans.span("store.snapshot_open"):
+                        query_scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
                         query = query_scope.enter_context(query_runtime.query_snapshot(
                             runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
                             wait_for_lock=False))
@@ -3559,6 +3561,7 @@ class StoreServer:
                     return read_inside(scope, records_exit)
             else:
                 with call_spans.span("store.snapshot_open"):
+                    scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
                     reader = scope.enter_context(
                         connection.store_reader(runtime.path, handle.readers if borrow else None))
             with call_spans.span("store.snapshot_bind"):
@@ -4331,7 +4334,8 @@ class StoreServer:
                 return
         elif self._wal_recorded is None:
             return
-        pin = connection.oldest_pin(store_path)
+        # Once no frame waits past the limit, no snapshot holds one, whichever reader happens to be open.
+        pin = connection.oldest_pin(store_path) if over else None
         wal_record.record(
             handle, pending_frames=self._wal_pending, limit_frames=CHECKPOINT_WAL_PAGES, pin=pin
         )

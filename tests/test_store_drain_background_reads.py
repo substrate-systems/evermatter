@@ -8,7 +8,9 @@ create, the rebuild and the store thread are the real ones, and events decide th
 
 from __future__ import annotations
 
+import logging
 import threading
+import time
 from contextlib import nullcontext
 
 import pytest
@@ -24,9 +26,12 @@ from test_collection_store_service import (
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_served import (
+    NOTES,
     QUOKKA,
     call,
     claimed_work,
+    commit,
+    declare_work,
     owner_coverage,
     page_ref,
     records_due_state,
@@ -47,7 +52,7 @@ from evermatter.cli_ops import OpError
 from evermatter.collection_store import admission, capability, connection, runtime
 from evermatter.foreground_activity import background_scope
 from evermatter.governance.principal import library_scope
-from evermatter.vault_store import read
+from evermatter.vault_store import read, write
 
 pytestmark = pytest.mark.timeout(300)
 
@@ -86,6 +91,30 @@ def _rebuild_in_the_background(monkeypatch, root):
     return passes
 
 
+def _hold_the_rebuild(monkeypatch, wait):
+    """Run ``wait`` in the rebuild's audit once it has read the pages, and before it reads any collection's claims."""
+    build = artifact_role_state.build
+
+    def held(*args, **kwargs):
+        if threading.current_thread().name == REBUILD:
+            wait()
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(artifact_role_state, "build", held)
+
+
+def _refuse_reads(monkeypatch, refused):
+    """The store refuses each read beside it for which ``refused()`` is true."""
+    read_beside = runtime.StoreServer.read_beside
+
+    def refusing(self, work, **kwargs):
+        if refused():
+            raise connection.busy("the store is taken over")
+        return read_beside(self, work, **kwargs)
+
+    monkeypatch.setattr(runtime.StoreServer, "read_beside", refusing)
+
+
 def _rebuilt(root):
     _until(lambda: not due_state_queue.lost(root), seconds=120)
 
@@ -105,18 +134,15 @@ def test_a_create_finishes_beside_a_due_state_rebuild(served, monkeypatch, audit
     """Defect: a create was refused as busy for as long as a due-state rebuild read the store, because the rebuild
     waited at a yield for requests, or audited longer than the create may wait. The create stayed at the head of the
     save queue, so no later save ran. Or a create that its request left to the publisher never finished there."""
-    building, leave, late, build = threading.Event(), threading.Event(), [publisher], artifact_role_state.build
+    building, leave, late = threading.Event(), threading.Event(), [publisher]
 
-    def long_audit(*args, **kwargs):
-        # The pages are read, and most of the audit is still to come.
-        if threading.current_thread().name == REBUILD:
-            building.set()
-            while not leave.wait(0.01):  # one unit of the audit
-                request_budget.checkpoint()
-                foreground_priority.yield_to_foreground(max_wait=150.0)
-        return build(*args, **kwargs)
+    def long_audit():
+        building.set()
+        while not leave.wait(0.01):  # one unit of the audit
+            request_budget.checkpoint()
+            foreground_priority.yield_to_foreground(max_wait=150.0)
 
-    monkeypatch.setattr(artifact_role_state, "build", long_audit)
+    _hold_the_rebuild(monkeypatch, long_audit)
     with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
         work = claimed_work(served)
         passes = _rebuild_in_the_background(monkeypatch, served)
@@ -253,16 +279,13 @@ def test_a_rebuild_holds_no_borrow_and_no_snapshot_between_its_slices(served, mo
 def test_a_rebuild_that_did_not_read_the_whole_store_starts_again(served, monkeypatch, cause):
     """Defect: a rebuild published a collection as unreadable or empty because the store was busy when the rebuild came
     to it, or because the collection moved from its files into the store during the rebuild."""
-    read_beside, stored_collections = runtime.StoreServer.read_beside, due_state_queue._stored_collections
+    stored_collections = due_state_queue._stored_collections
     publish_build, builds = due_state_queue._Projection._publish_build, []
     passes, refusals, imports = [], [True], [("an-import", "a/collection.md", "a/items", 1)]
 
-    def refusing(self, work, **kwargs):
-        if (cause == "a refused slice" and len(passes) == 1 and refusals
-                and threading.current_thread().name == REBUILD):
-            refusals.pop()
-            raise connection.busy("the store is taken over")
-        return read_beside(self, work, **kwargs)
+    def refused():
+        return (cause == "a refused slice" and len(passes) == 1 and threading.current_thread().name == REBUILD
+                and bool(refusals) and refusals.pop())
 
     def importing(root):
         found = stored_collections(root)
@@ -277,7 +300,7 @@ def test_a_rebuild_that_did_not_read_the_whole_store_starts_again(served, monkey
         row = call(served, "record_memory", action="append", collection=work, item={"title": "A finding"},
                    why="record a finding")
         monkeypatch.setattr(runtime, "PASS_WAIT_SECONDS", 0.0)
-        monkeypatch.setattr(runtime.StoreServer, "read_beside", refusing)
+        _refuse_reads(monkeypatch, refused)
         monkeypatch.setattr(due_state_queue, "_stored_collections", importing)
         monkeypatch.setattr(due_state_queue._Projection, "_publish_build", publishing)
         passes = _rebuild_in_the_background(monkeypatch, served)
@@ -285,6 +308,92 @@ def test_a_rebuild_that_did_not_read_the_whole_store_starts_again(served, monkey
 
     assert len(passes) > 1
     assert len(builds) == 1 and row["item_key"] in builds[0][work]
+
+
+def test_a_rebuild_keeps_the_items_of_a_collection_whose_manifest_changed_meanwhile(served, monkeypatch):
+    """Defect: a row and then a new manifest landed before a rebuild read their collection. The row's delta, replayed on
+    the newer manifest, dropped every other item, and the coverage stayed incomplete with no lost update marked."""
+    building, leave = threading.Event(), threading.Event()
+
+    def wait():
+        building.set()
+        assert leave.wait(120)
+
+    _hold_the_rebuild(monkeypatch, wait)
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        work = claimed_work(served)
+        first = call(served, "record_memory", action="append", collection=work, item={"title": "A finding"},
+                     why="record a finding")
+        passes = _rebuild_in_the_background(monkeypatch, served)
+        try:
+            assert building.wait(120)
+            second = call(served, "record_memory", action="append", collection=work, item={"title": "Another finding"},
+                          why="record a finding")
+            declare_work(served, claims={"terms": ["quokka", "census", "dawn"], "match": {"category": ["finding"]}})
+        finally:
+            leave.set()
+        _rebuilt(served)
+        published = due_state.load(served)
+        with background_scope(served), library_scope():
+            fresh = runtime.read_served(served, lambda: due_state.recompute(served))
+
+    row, whole = published["claims"][work], fresh["claims"][work]
+    assert row["complete"] and row["manifest_stable_hash"] == whole["manifest_stable_hash"]
+    assert {first["item_key"], second["item_key"]} <= _held(published)[0][work] == _held(fresh)[0][work]
+    assert len(passes) == 1, "a new manifest costs no second pass"
+
+
+def test_a_repair_that_the_store_refused_is_left_to_a_background_rebuild(served, monkeypatch):
+    """Defect: a reconcile whose rebuild the store refused reported nothing, and the queue then kept every later item,
+    because only a rebuild that publishes lets them go."""
+    repairing, refusals = threading.current_thread(), [True]
+
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        claimed_work(served)
+        projection = due_state_queue._held(served)
+        _until(lambda: not projection.lost and not projection.keep, seconds=60)
+        monkeypatch.setattr(due_state_queue, "_sync", lambda: False)
+        published = projection.publishes
+        _refuse_reads(monkeypatch, lambda: threading.current_thread() is repairing and refusals and refusals.pop())
+        with background_scope(served), library_scope(), pytest.raises(due_state_queue._Refused):
+            due_state.reconcile(served)
+        _until(lambda: projection.publishes > published, seconds=120)
+        kept = projection.keep, projection.keeping
+
+    assert kept == (False, None)
+
+
+@pytest.mark.parametrize("cause", ["the store refuses", "a fault"])
+def test_a_rebuild_that_fails_again_waits_longer_and_reports_a_fault(served, monkeypatch, caplog, cause):
+    """Defect: a lasting fault at the start of a rebuild read as a store that was busy for a moment, so the rebuild
+    began again every second and no warning said why. Each new start can cost a whole pass."""
+    stored_collections, rebuild = due_state_queue._stored_collections, due_state_queue._Projection._rebuild
+    starts, failures = [], [True, True]
+
+    def fails(kind):
+        return (kind == cause and threading.current_thread().name == REBUILD and bool(failures)) and failures.pop()
+
+    def damaged(root):
+        if fails("a fault"):
+            raise RuntimeError("the store's rows are damaged")
+        return stored_collections(root)
+
+    def timed(self, *args, **kwargs):
+        starts.append(time.monotonic())
+        return rebuild(self, *args, **kwargs)
+
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        claimed_work(served)
+        _refuse_reads(monkeypatch, lambda: fails("the store refuses"))
+        monkeypatch.setattr(due_state_queue, "_stored_collections", damaged)
+        monkeypatch.setattr(due_state_queue._Projection, "_rebuild", timed)
+        with caplog.at_level(logging.WARNING, logger=due_state_queue.log.name):
+            _rebuild_in_the_background(monkeypatch, served)
+            _rebuilt(served)
+
+    warned = [record for record in caplog.records if record.getMessage().startswith("due-state rebuild failed")]
+    assert len(starts) == 3 and starts[2] - starts[1] >= 2.0
+    assert len(warned) == (2 if cause == "a fault" else 0)
 
 
 def test_a_whole_pass_tells_a_busy_store_from_a_collection_with_an_error(monkeypatch):
@@ -328,3 +437,21 @@ def test_a_bulk_pass_reads_every_stored_page_and_holds_no_snapshot_meanwhile(sto
     assert len(whole) > 3
     assert [entry[:2] for entry in batched] == [entry[:2] for entry in whole]
     assert not any(is_open for *_page, is_open in batched)
+
+
+@pytest.mark.parametrize("moment", ["before its batch", "after its batch"])
+def test_a_bulk_pass_reads_a_page_that_moves_meanwhile_once(stored, monkeypatch, moment):  # noqa: F811
+    """Defect: a page that moved after a background pass listed it and before the pass read it was left out, so its due
+    items were gone until the next whole pass. Or a page that moved later was read twice, as two pages."""
+    moving, moved, given = f"{NOTES}/Moving.md", f"{NOTES}/Moved.md", []
+    monkeypatch.setattr(read, "KEYS_PER_QUERY", 1)
+    with store_thread(stored, shutdown_seconds=SHUTDOWN_SECONDS):
+        commit(stored, puts=(write.PagePut(moving, b"# Moving\n\nA page that moves.\n"),))
+        with foreground_priority.bulk():
+            for source in find_corpus.corpus_sources(stored, "kb", lambda *_args, **_kwargs: ()):
+                given.append(source.path.relative_to(stored).as_posix())
+                if given[-1] == (moving if moment == "after its batch" else given[0]):
+                    commit(stored, moves=(write.PageMove(moving, moved),))
+
+    assert given[0] != moving and len(given) == len(set(given))
+    assert [path for path in given if path in {moving, moved}] == [moving if moment == "after its batch" else moved]

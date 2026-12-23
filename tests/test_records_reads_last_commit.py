@@ -3774,6 +3774,28 @@ def test_a_fresh_snapshot_that_cannot_be_served_names_its_cause(service, monkeyp
     assert refused.value.code == code, refused.value.message
 
 
+@pytest.mark.parametrize("route", ["a Records query", "another read"])
+def test_the_stores_wal_record_can_name_a_read_beside_the_store_thread(service, monkeypatch, route):
+    """Defect: a long read beside the store thread kept the WAL from being copied back, while the store's own record
+    of the oldest snapshot named a younger one."""
+    from evermatter.collection_store import connection
+
+    root, holders, eligible = service.root, [], connection.records_snapshot_eligible
+
+    def look(*args):
+        holders.extend(holder for _path, _since, holder in list(connection._PINS.values()))
+        return eligible(*args) if args else None
+
+    monkeypatch.setattr(connection, "records_snapshot_eligible", look)
+    if route == "a Records query":
+        assert call(root, "record_memory", **QUERY)["rows"]
+    else:
+        runtime.read_served(root, look, queue=True)
+
+    assert runtime.READ_BESIDE_HOLDER in holders
+    _until(lambda: connection.oldest_pin(connection.store_path(root)) is None)
+
+
 def test_a_unit_that_holds_the_store_thread_past_the_wal_limit_does_not_close_the_gate(service):
     """No copy can run while a unit holds the thread, so a read still opens its snapshot (design D7)."""
     root, server = service.root, runtime._server(service.root)

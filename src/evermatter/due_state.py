@@ -3631,6 +3631,7 @@ def apply_record_write_delta(
     know what one record just did.
     """
     from . import audit as audit_module
+    from . import due_state_queue
 
     today = today or dt.date.today()
     # A cheap existence probe, not a parse: the only question before the lock is
@@ -3645,14 +3646,18 @@ def apply_record_write_delta(
         claims = dict(current.get("claims") or {})
         claim_row = claims.get(str(manifest.path))
         if (
-            not isinstance(claim_row, Mapping)
-            or claim_row.get("manifest_stable_hash")
-            != str(manifest.manifest_stable_hash)
+            isinstance(claim_row, Mapping)
+            and claim_row.get("manifest_stable_hash")
+            == str(manifest.manifest_stable_hash)
         ):
-            claim_row = _claim_projection_row(manifest, None)
-        else:
             claim_row = dict(claim_row)
             claim_row["manifest_hash"] = str(manifest.manifest_version.hash)
+        elif isinstance(claim_row, Mapping) and due_state_queue.read_past(vault_root):
+            # A rebuild read this row after a later revision of the manifest, so the row is the newer of the two. It
+            # keeps its manifest and its other items, as it does when this write applies before that revision.
+            claim_row = dict(claim_row)
+        else:
+            claim_row = _claim_projection_row(manifest, None)
         items = [
             dict(item)
             for item in claim_row.get("items") or []

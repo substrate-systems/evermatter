@@ -87,7 +87,7 @@ S0 lands and its "before" is recorded before S1 merges, so the before and the af
     - A failed save, then a later save: the saver writes the newest whole payload, which holds every applied item. `save_lost` proves that a failed save keeps the stamp.
     - A second crash: the start check records its gap with the same mark and stop stamp as a failed apply (`rebuild_lost`). The files on disk do not change, so the next start finds the gap again.
     - A one-shot process: the interpreter's exit stops the queue (`_stop_all`). If that save never lands, the next start check rebuilds, as `save_lost` proves.
-- [x] 2.20 Make every due-state rebuild on the S1 arm build in one served snapshot and publish its build, stamped with that snapshot's point pair, and replay onto it the kept items that are not before that pair (`design.md`, D8). Keep `reconcile` and its scheduling as before the change on the off arm. Delete the lineage repair. Tests:
+- [x] 2.20 (The one served snapshot is superseded by the follow-up below.) Make every due-state rebuild on the S1 arm build in one served snapshot and publish its build, stamped with that snapshot's point pair, and replay onto it the kept items that are not before that pair (`design.md`, D8). Keep `reconcile` and its scheduling as before the change on the off arm. Delete the lineage repair. Tests:
   - `test_a_missing_projection_publishes_while_pages_keep_landing` passes on both arms;
   - a delta lost before the rebuild, and a later delta into the same collection that the drainer applies during the rebuild, are both present after the publish (`test_a_rebuild_publishes_every_write_that_lands_while_it_builds`, `lost_update`);
   - a cold rebuild during which saves land publishes every one of them (the same test, `cold`);
