@@ -5214,35 +5214,6 @@ def names_refused(root: Path, steps: Sequence[Mapping[str, Any]], *, episode: bo
     return relocate.names_a_hidden_title(root, steps)
 
 
-def _require_seen_targets(root: Path, steps: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse a step on a page that this caller may not see, as one whose page is gone.
-
-    The writer would refuse it too, and the receipt of that refusal ends the run for its owner as well.
-    """
-    from .governance import egress
-
-    if not egress.caller_restricted(root):
-        return
-    for step in steps:
-        for name in ("path", "old_path"):
-            page = step["args"].get(name)
-            if isinstance(page, str) and egress.write_target_withheld(root, page):
-                raise _error("CURATION_BINDING_STALE", "content hash changed")
-
-
-def _keeps_run_open(root: Path, code: str) -> bool:
-    """Whether a blocker of this caller's step leaves no receipt.
-
-    A restricted caller gets the same code for a page that is gone and for one that it may not see
-    (`_require_seen_targets`). A receipt for the first alone would tell them apart in the run's status.
-    """
-    from .governance import egress
-
-    # The store owns the collection and this is not its thread. Refusing without a receipt
-    # keeps the run's phase, so a run approved before the migration stays resumable there.
-    return code == RECORDS_STORE_UNSUPPORTED or code == "CURATION_BINDING_STALE" and egress.caller_restricted(root)
-
-
 def _require_readable_names(root: Path, steps: Sequence[Mapping[str, Any]]) -> None:
     """Refuse such steps. An episode asks before it marks its attempt too, so a refusal here leaves none open."""
     from . import relocate
@@ -5686,7 +5657,9 @@ def _execute_step(
         return under_boundary()
     if blockers:
         blocker = blockers[0]
-        if _keeps_run_open(root, blocker["code"]):
+        if blocker["code"] == RECORDS_STORE_UNSUPPORTED:
+            # The store owns the collection and this is not its thread. Refusing without a receipt
+            # keeps the run's phase, so a run approved before the migration stays resumable there.
             raise _error(blocker["code"], blocker["reason"])
         _record_failed_attempt(
             store,
@@ -5698,7 +5671,6 @@ def _execute_step(
             retryable=False,
         )
         raise _error(blocker["code"], blocker["reason"])
-    _require_seen_targets(root, [step])
     if not compensation:  # An inverse step takes a name that the page had, or a fixed one.
         # Asked again for each step: another caller may have approved the plan. No receipt, so that caller can go on.
         _require_readable_names(root, [step])
@@ -6201,7 +6173,6 @@ def apply(
             blockers = _blockers_for_uncommitted(root, plan, set())
             if blockers:
                 raise _error(blockers[0]["code"], blockers[0]["reason"])
-            _require_seen_targets(root, plan["steps"])
             _require_readable_names(root, plan["steps"])
             store.create_approval(
                 run_id,
@@ -7546,7 +7517,6 @@ def apply_compensation(
             blockers = _blockers_for_uncommitted(root, plan, set())
             if blockers:
                 raise _error(blockers[0]["code"], blockers[0]["reason"])
-            _require_seen_targets(root, plan["steps"])
             store.create_approval(
                 run_id,
                 plan_id=plan_id,

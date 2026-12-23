@@ -43,7 +43,6 @@ from test_structured_file_migration import FIRST_ID, _seed, _update_title
 from evermatter import (
     adoption_proposals,
     adoption_run,
-    commands,
     curation,
     find,
     note,
@@ -396,15 +395,18 @@ def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans
     assert "arbour" not in str(stale) and "arbour" not in str(refused.value)
 
 
+@pytest.mark.parametrize("title", [LINKED_TITLE, "Plain successor"], ids=["link", "plain"])
 @pytest.mark.parametrize("held", ["withheld", "absent"])
-def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(root_vault: Path, held: str) -> None:
+def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(
+    root_vault: Path, held: str, title: str
+) -> None:
     """The refusal repeated the replaced page's path, and only its last word became the marker."""
     with library_scope():
         old = _write(root_vault, "Zebra quorum lantern", note_type="insight")
         plan = writer_lease.invoke_command(
             MAINTAIN, root_vault, mode="curation", curation_action="propose",
             plan={"version": 1, "title": "Replace a page", "steps": [{"step_id": "s1", "kind": "supersede", "args": {
-                "old_path": old, "title": LINKED_TITLE, "note_type": "insight", "content": UNIT,
+                "old_path": old, "title": title, "note_type": "insight", "content": UNIT,
                 "reason": "The reviewed conclusion changed.", "relation_disposition": "reviewed_none",
                 "relation_review_reason": "The fixture has no page to relate it to."}}]})
         if held == "absent":
@@ -412,22 +414,17 @@ def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(r
     find.clear_cache()
     _withhold_from_external(root_vault, "Insights/**")
 
-    with request_scope(RESTRICTED_WRITER):
-        with pytest.raises((OpError, ValueError)) as applied:
-            _apply(root_vault, plan)
-        with pytest.raises(ValueError) as unavailable:
-            commands._replacement_predecessor_hash(root_vault, old)
-    for refused in (applied, unavailable):
-        assert not any(word in str(refused.value).lower() for word in ("zebra", "quorum", "arbour"))
-    assert "CURATION_BINDING_STALE" in str(applied.value)
-    if held == "withheld":  # The refusal wrote no approval and no receipt, which would end the plan for its owner.
+    with request_scope(RESTRICTED_WRITER), pytest.raises((OpError, ValueError)) as refused:
+        _apply(root_vault, plan)
+    assert not any(word in str(refused.value).lower() for word in ("zebra", "quorum", "arbour"))
+    if held == "withheld" and title == LINKED_TITLE:  # The question about the title comes before the approval, so the plan stays open.
         with library_scope():
             assert _apply(root_vault, plan)["phase"] == "completed"
 
 
 @pytest.mark.parametrize("held", ["withheld", "absent"])
-def test_a_restricted_caller_ends_no_run_whose_next_page_they_cannot_see(root_vault: Path, monkeypatch, held: str) -> None:
-    """The owner approved the plan. A step that the writer refused left a receipt that nobody can go past."""
+def test_the_refusal_of_a_stored_step_names_no_part_of_a_page_the_caller_cannot_see(root_vault: Path, held: str) -> None:
+    """The writer's own refusal repeated the path of the page to edit, and only its last word became the marker."""
     with library_scope():
         page = _write(root_vault, "Zebra quorum lantern", note_type="insight")
         plan = writer_lease.invoke_command(
@@ -438,27 +435,14 @@ def test_a_restricted_caller_ends_no_run_whose_next_page_they_cannot_see(root_va
                     "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
                     "expected_hash": vault.content_hash((root_vault / page).read_text(encoding="utf-8")),
                     "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
-        curation.CurationStore(root_vault).create_approval(
-            plan["run_id"], plan_id=plan["plan_id"], fingerprint=plan["plan_fingerprint"], why="Approved by the owner.")
         if held == "absent":
             (root_vault / page).unlink()
     find.clear_cache()
     _withhold_from_external(root_vault, "Insights/**")
 
-    def resume() -> dict:
-        return writer_lease.invoke_command(MAINTAIN, root_vault, mode="curation", curation_action="resume",
-                                           run_id=plan["run_id"], plan_id=plan["plan_id"])
-
-    with request_scope(RESTRICTED_WRITER):
-        with pytest.raises((OpError, ValueError)) as refused:
-            resume()
-        phase = writer_lease.invoke_command(
-            MAINTAIN, root_vault, mode="curation", curation_action="status", run_id=plan["run_id"])["phase"]
-    assert "CURATION_BINDING_STALE" in str(refused.value) and "zebra" not in str(refused.value).lower()
-    assert phase == "approved"
-    if held == "withheld":
-        with library_scope():
-            assert resume()["phase"] == "completed"
+    with request_scope(RESTRICTED_WRITER), pytest.raises((OpError, ValueError)) as refused:
+        _apply(root_vault, plan)
+    assert not any(word in str(refused.value).lower() for word in ("zebra", "quorum", "lantern"))
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])

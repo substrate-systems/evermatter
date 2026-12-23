@@ -5765,9 +5765,7 @@ def op_replace(
 
 
 def _replacement_predecessor_hash(vault_root: Path, old_path: str) -> str:
-    # A stored plan of another caller can name it, so a restricted caller's refusal repeats no part of the path.
-    named = "" if egress_module.caller_restricted(vault_root) else f": {old_path}"
-    unavailable = f"OLD_NOT_FOUND: replacement predecessor is unavailable{named}"
+    unavailable = f"OLD_NOT_FOUND: replacement predecessor is unavailable: {old_path}"
     try:
         # A restricted writer's predecessor is decided before it is read.
         admit_write_target(vault_root, kb_page_target(vault_root, old_path)[1])

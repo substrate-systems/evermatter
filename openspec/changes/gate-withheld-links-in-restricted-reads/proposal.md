@@ -118,16 +118,13 @@ These are the operations that make a file name:
 
 A test holds the list of the functions that call one of the shared helpers which turn a text into a file name, each with the reason why it is safe. A new caller of such a helper fails that test until it is listed.
 
-A page whose file name is exactly the one that its title gives is not refused, because nothing new is made. A move that keeps the file name is not refused either. When the move would add a number or a suffix to that name, the page is refused, because that name would be new. A step on a page or a collection that the caller may not see, or one that replaces such a page, is refused as for an absent one and names no path. That is asked when the plan is approved and before each step.
-
-No refusal of this kind leaves an approval or a receipt, because a receipt would end the plan for its owner too. For a restricted caller a page that is gone leaves none either. A receipt for that case alone would tell it from a hidden page.
+A page whose file name is exactly the one that its title gives is not refused, because nothing new is made. A move that keeps the file name is not refused either. When the move would add a number or a suffix to that name, the page is refused, because that name would be new. A move of a page and a row of a collection that the caller may not see are left to the step's own checks. The refusal of a stored plan or of its step shows the marker for each path of the plan that no file answers which the caller may see.
 
 Costs:
 
 - A restricted caller cannot rename or import a page with such a title, also when the title only links a page that nobody has written yet. A caller who reads the whole title can. A stored plan is refused whole, not page by page, because a plan is approved whole. One such row blocks the filename maintenance of its whole collection for that caller.
 - A restricted caller cannot finish a run of the owner that still has such a step or item.
 - A restricted caller who previews a stored plan, its own included, does not read where a new page will go. The answer to the call that proposes a plan still says it.
-- A run whose next page is gone stays open when a restricted caller resumes it, and gives the same refusal each time. The owner's resume ends it.
 - The preview of a row import does not ask about names. A job that stops at a rejected row can therefore fail midway and keep its earlier batches.
 - For a restricted caller, each step that makes a name outside a store request builds its own reference gate, an apply reads each page that it renames twice more, the list of stale names decides every title, and each call of an import decides the title of every item that is left.
 - A restricted caller that wrote a hidden reference into a title of its own stored plan, or a name of its own choice for a page with such a title, cannot apply that plan. An exception would tell a right guess from a wrong one.
@@ -192,6 +189,7 @@ The gate needs the census of the vault's files for an answer that holds a refere
 - A caller that sends a whole guess learns that it is right: a complete `item_key`, a property name that a filter tests for, a `unit`, a `tag` or a value that is looked up by its exact text, and a text whose hash is `content_hash`.
 - Positions and lengths count stored characters, so they show how long a marked passage is.
 - A list of collections stops comparing them with pages when half of its time is spent. The time spent on a withheld page's observations counts, so under load `coverage_not_measured` can name a collection sooner than in a vault without that page.
+- A restricted caller that has the id of another caller's stored plan can tell a page of the plan that is withheld from one that is gone: the health in the preview differs, and so does the code of the refusal. It gets no name. When it applies such a plan, the writer's refusal can also end the run for its owner, who then proposes the plan again. Both are older than this change.
 - An answer can repeat a writer's own row or mapping in a place that this change does not know, such as the row inside a curation plan that the caller proposes. A path there, under a field named `path` or another name that Evermatter uses for paths, is left out with the mapping that holds it when a withheld file has it, and printed or marked when none has.
 
 ## Capabilities

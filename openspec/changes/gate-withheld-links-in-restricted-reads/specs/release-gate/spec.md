@@ -361,11 +361,10 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 - **THEN** every field that names the new page reads `[unavailable]`, whatever the title holds
 - **AND** the owner's preview names the page
 
-#### Scenario: A plan of the owner on a page that the caller cannot see
+#### Scenario: A stored step on a page that the caller cannot see
 
-- **WHEN** a restricted caller applies or resumes a stored plan whose next step edits, moves or replaces a page that is withheld from it
-- **THEN** the call is refused with the code and the reason of a page that is gone, names no path, and writes no approval and no receipt
-- **AND** the owner can still finish the plan
+- **WHEN** a restricted caller applies or resumes a stored plan with a step on a page that is withheld from it, and the call is refused
+- **THEN** the refusal reads `[unavailable]` in place of the page's whole path
 
 #### Scenario: A run that the owner began
 

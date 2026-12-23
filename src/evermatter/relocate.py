@@ -1152,9 +1152,8 @@ def names_a_hidden_title(root: Path, steps: Iterable[Mapping[str, Any]]) -> bool
     name its page, and a move that changes the file name follows the title of the page. Another
     caller's stored plan can hold such a name. Its preview shows the marker, and applying it would
     give the name back as the page's own. A name that the caller wrote counts too: an exception for
-    it would tell a guess from a miss. A step on a page or a collection that the caller may not see
-    is left to the step's own checks, which answer as for one that is absent. Those are the page
-    that a new one replaces too.
+    it would tell a guess from a miss. A move of a page and a row of a collection that the caller
+    may not see are left to the step's own checks.
     """
     from . import record_governance, structured_collections
     from .governance import egress
@@ -1171,13 +1170,12 @@ def names_a_hidden_title(root: Path, steps: Iterable[Mapping[str, Any]]) -> bool
                 continue
             if structured_collections.names_hidden_text(manifest, args["item"], hides):
                 return True
-        old, new = args.get("old_path"), args.get("new_path")
-        if isinstance(old, str) and egress.write_target_withheld(root, old):
-            continue
         created = curation._CREATED_TITLE_ARGUMENT.get(step.get("kind"), "title")  # noqa: SLF001
         if isinstance(args.get(created), str) and hides(args[created]):
             return True
-        if step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name:
+        old, new = args.get("old_path"), args.get("new_path")
+        if (step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name
+                or egress.write_target_withheld(root, old)):
             continue
         try:
             _path, text = curation._read_page(root, old)  # noqa: SLF001
