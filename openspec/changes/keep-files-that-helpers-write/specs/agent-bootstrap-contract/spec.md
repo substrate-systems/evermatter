@@ -84,7 +84,7 @@ A file that a report names SHALL count when it is regular, not empty and within 
 
 ### Requirement: The file check leaves out shown, neighbouring and older files
 
-For the main reply, only the files that it names SHALL count, and a path inside a fenced code block SHALL NOT count unless it stands alone on its line. A code block of a list item or a quotation SHALL end where Markdown ends it, so a path after it counts. A code block that never closes SHALL hide no path. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
+For the main reply, only the files that it names SHALL count, and a path inside a fenced code block SHALL NOT count unless it stands alone on its line. A code block of a list item or a quotation SHALL end at its closing line, at any indentation, so a path after it counts. A code block that never closes SHALL hide no path. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
 
 #### Scenario: The main reply names one file of several
 

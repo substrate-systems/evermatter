@@ -1684,7 +1684,7 @@ def _path_words(text: str) -> Iterator[str]:
 def _without_fences(text: str) -> str:
     """A Markdown text without its fenced code blocks: what stands there is shown.
 
-    A fenced line that is one word stays, because a list of results often stands in a fence. A fence that never closes
+    A fenced line that is only a path stays, because a list of results often stands in a fence. A fence that never closes
     hides nothing: a needless name costs less than a lost report.
     """
     fence, hidden, kept = "", [], []
@@ -1693,7 +1693,9 @@ def _without_fences(text: str) -> str:
             hidden.append(line)
             mark = re.fullmatch(r"[ \t>]*(`{3,}|~{3,})\s*", line)
             if mark and mark[1].startswith(fence):
-                kept += [shown for shown in hidden[1:-1] if len(shown.split()) == 1]
+                rows = (re.sub(r"^(?:[ \t>]|[-*+][ \t])+", "", shown).strip() for shown in hidden[1:-1])
+                # One word, or a full path whose folders have spaces: no second path and no option follows in it.
+                kept += [row for row in rows if re.fullmatch(r"\S+|(?:[/~]|[A-Za-z]:[\\/])(?:(?! [-/~]).)*\.\w+", row)]
                 fence, hidden = "", []
             continue
         # A list item or a quotation can open with a fence. A backtick later in the line makes it inline code.

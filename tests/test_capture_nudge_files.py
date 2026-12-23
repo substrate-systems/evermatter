@@ -571,10 +571,11 @@ def test_a_path_in_a_fence_of_the_main_reply_does_not_count(session: Session, op
     assert set(session.listed()) == {"before.md", "after.md" if closing else "shown.md"}
 
 
-def test_a_line_that_is_only_a_path_counts_in_a_fence_of_the_main_reply(session: Session) -> None:
-    tides, gauges, shown = (session.file(name) for name in ("a/tides.md", "b/gauges.md", "c/shown.md"))
+@pytest.mark.parametrize("mark", ["", "- ", "> "], ids=["plain", "bullets", "quoted"])
+def test_a_line_that_is_only_a_path_counts_in_a_fence_of_the_main_reply(session: Session, mark: str) -> None:
+    tides, gauges, shown = (session.file(name) for name in ("a/tides.md", "My Reports/gauges.md", "c/shown.md"))
 
-    session.stop(f"The reports:\n```\n{tides}\n  {gauges}\ncat {shown}\n```\n```{shown}\nx = 1\n```")
+    session.stop(f"The reports:\n```\n{mark}{tides}\n{mark}{gauges}\n{mark}cat {shown}\n/bin/cat {shown}\n```\n```{shown}\nx = 1\n```")
 
     assert set(session.listed()) == {"tides.md", "gauges.md"}
 

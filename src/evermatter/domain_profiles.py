@@ -769,8 +769,10 @@ class _SessionDomains:
             if error.line is not None and not any(unit.line <= error.line <= unit.end_line for unit in document.units)
         }
         rows = page.body.split("\n")
+        served = {item.ref for item in items if item.path == path and item.text}  # the others are counted below
         wrapped = sum(
-            1 for unit in document.units if unit.form == "compact" and unit.end_line < len(rows)
+            1 for unit in document.units
+            if unit.unit_ref in served and unit.form == "compact" and unit.end_line < len(rows)
             and rows[unit.end_line].strip() and not _NEW_BLOCK.match(rows[unit.end_line])
         )
         return max(0, len(document.units) - shown) + len(refused) + wrapped

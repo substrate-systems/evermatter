@@ -411,7 +411,7 @@ BROKEN = "- [goal: warm] A bracket that no category can have.\n"
 def test_a_broken_line_is_counted_and_an_ordinary_bullet_is_not(bound) -> None:
     _profile(
         bound, "cooking", ["cooking"],
-        "- [goal] First. ^a\n- An ordinary bullet.\n" + BROKEN + "- [goal] Twin one. ^twin\n- [goal] Twin two. ^twin\n",
+        "- [goal] First. ^a\n- An ordinary bullet.\n" + BROKEN + "- [goal] Twin one. ^twin\n- [goal] Twin two,\n  in two rows. ^twin\n",
     )
     _refresh(bound)
 
