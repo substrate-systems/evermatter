@@ -47,6 +47,7 @@ from evermatter.collection_store import capability, ownership, served_import
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import mode
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -247,6 +248,14 @@ def import_files(root: Path) -> None:
     assert {row["status"] for row in done["collections"]} == {"admitted"}, done
 
 
+async def written(root: Path) -> None:
+    """Wait until the store has written its files out. The import reads the log of changes from its file, and refuses a
+    collection whose last change is not there yet."""
+    async with asyncio.timeout(120):
+        while await asyncio.to_thread(mode.projections_queued, root):
+            await asyncio.sleep(0.1)
+
+
 async def pages(root: Path, names: dict[str, str]) -> None:
     """Save a page with an id for each title, and wait until the store has derived them."""
     for title, page_id in names.items():
@@ -382,6 +391,7 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
                     "calls": [{"ship": "Dunlin", "hour": "06:00"}] * (day % 3)}
                    for day in (5, 2, 9) for berth in ("north", "south")]
         await collection(client, LOG, WATCH, [{name: value for name, value in row.items() if value} for row in entries])
+        await written(vault_root)
         await asyncio.to_thread(import_files, vault_root)
 
         sorting = {"sort_by": "crew"}
