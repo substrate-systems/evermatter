@@ -75,6 +75,7 @@ from . import capture_attempts as capture_attempts_module
 from . import capture_carrier as capture_carrier_module
 from . import capture_inventory as capture_inventory_module
 from . import capture_scopes as capture_scopes_module
+from . import category_counts as category_counts_module
 from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
@@ -3400,50 +3401,54 @@ def op_find(
             # principal so the edge view a relation filter or `unit.dimension` reads decides under the
             # purpose the release gate below decides under, or a purpose-conditioned rule withholds a
             # page from the hits and not from the filter that names it. Undeclared, nothing is rebound.
+            # The request as `find` reads it; a count of its categories reads the same request.
+            find_request: dict[str, Any] = dict(
+                query=query,
+                types=types,
+                projects=projects,
+                tags=tags,
+                speakers=speakers,
+                file_types=file_types,
+                exclude_file_types=exclude_file_types,
+                categories=categories,
+                kinds=kinds,
+                source_kinds=source_kinds,
+                domains=domains,
+                relations=relations,
+                relation_of=relation_of,
+                relation_direction=relation_direction,
+                filters=filters,
+                people=people,
+                result_level=result_level,
+                scope=scope,
+                mode=mode,
+                graph=graph,
+                rerank=rerank,
+                rerank_max_candidates=(
+                    rerank_max_candidates if ranked_page is None
+                    else ranked_page.rerank_bound(rerank_max_candidates)
+                ),
+                # rerank=None uses the mode/device-gated auto policy. Explicit
+                # true/false from the caller always wins over auto.
+                auto_rerank=auto_rerank,
+                prefer_compiled=prefer_compiled,
+                prefer_source_passages=prefer_source_passages,
+                prefer_active=prefer_active,
+                prefer_used=prefer_used,
+                widen_outside_kb=widen_outside_kb,
+                temporal=temporal,
+                admit_path=admit_path,
+            )
             with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
                 hits = find_module.find(
                     vault_root,
-                    query=query,
-                    types=types,
-                    projects=projects,
-                    tags=tags,
-                    speakers=speakers,
-                    file_types=file_types,
-                    exclude_file_types=exclude_file_types,
-                    categories=categories,
-                    kinds=kinds,
-                    source_kinds=source_kinds,
-                    domains=domains,
-                    relations=relations,
-                    relation_of=relation_of,
-                    relation_direction=relation_direction,
-                    filters=filters,
-                    people=people,
-                    result_level=result_level,
+                    **find_request,
                     limit=retrieval_limit,
-                    scope=scope,
-                    mode=mode,
-                    graph=graph,
-                    rerank=rerank,
-                    rerank_max_candidates=(
-                        rerank_max_candidates if ranked_page is None
-                        else ranked_page.rerank_bound(rerank_max_candidates)
-                    ),
-                    # rerank=None uses the mode/device-gated auto policy. Explicit
-                    # true/false from the caller always wins over auto.
-                    auto_rerank=auto_rerank,
-                    prefer_compiled=prefer_compiled,
-                    prefer_source_passages=prefer_source_passages,
-                    prefer_active=prefer_active,
-                    prefer_used=prefer_used,
-                    widen_outside_kb=widen_outside_kb,
-                    temporal=temporal,
                     timings=timings,
                     degraded_out=degraded,
                     failed_out=failed,
                     retrieval_trace=retrieval_trace,
                     catalog_proof_out=catalog_proof,
-                    admit_path=admit_path,
                     dimension_check_out=dimension_check,
                     dimension_groups_out=dimension_groups,
                     partial_coverage_out=partial_coverage,
@@ -3454,6 +3459,11 @@ def op_find(
                 raise unit_listing_module.not_continuable()
             if ranked_page is not None and ranked_page.cursor is not None:
                 ranked_page.note_pool(len(hits))
+            if (counting := category_counts_module.current()) is not None:
+                # Only an owner's complete list counts: a caller that may be withheld pages has none.
+                if unit_listing is not None and unit_listing.applied:
+                    with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
+                        _count_categories(vault_root, find_request, unit_listing, counting)
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
         if (
@@ -7739,7 +7749,11 @@ def op_ask_memory(
     with recall_timing_module.measure_recall(include_timings) as trace:
         # Reuse request-local placement work; terminal egress opens fresh scopes. A unit filter
         # search lists its matches completely: a total, and a continuation past the first page.
-        with state_paths_module.resolution_scope(), unit_listing_module.requested():
+        with (
+            state_paths_module.resolution_scope(),
+            unit_listing_module.requested(),
+            category_counts_module.requested() as counting,
+        ):
             result = op_find(
                 vault_root,
                 query=query,
@@ -7785,6 +7799,7 @@ def op_ask_memory(
         # Inside the measured call, so the whole-call timing covers the shaping too.
         if isinstance(result, (list, dict)):
             result = _agent_search_reply(result, internals=bool(include_timings or explain))
+            _add_near_categories(result, counting)
             # The citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
                 _cite_search_hits(vault_root, result["hits"])
@@ -7802,6 +7817,17 @@ def op_ask_memory(
                     result["notice"] = " ".join(sentence for sentence in (result.get("notice"), unfiled) if sentence)
             read_next_action.attach(result, search=True)
     return recall_timing_module.completed(result, trace)
+
+
+def _add_near_categories(reply: dict[str, Any], counting: category_counts_module.Request) -> None:
+    """Add a short category search's near categories and their first-line clause, or say why they are missing."""
+    if counting.near:
+        reply["near_categories"] = counting.near
+        reply["user_summary"] = (
+            f"{reply['user_summary']} {category_counts_module.near_line(counting.asked, counting.near)}"
+        )
+    elif counting.missing is not None:
+        reply.setdefault("diagnostics", []).append(f"near_categories_{counting.missing}")
 
 
 def op_served_context(vault_root: Path, *, served_context_id: str | None = None) -> dict:
@@ -7951,6 +7977,68 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
                  if memory_refs_module.parse_memory_ref(hit.get("ref")) is not None}
     for hit in top:
         hit.update(found.get(hit.get("ref"), {}))
+
+
+def _count_categories(
+    vault_root: Path,
+    find_request: Mapping[str, Any],
+    listing: unit_listing_module.UnitListing,
+    counting: category_counts_module.Request,
+) -> None:
+    """Fill `counting` for an owner category search whose complete list ran with fewer than
+    `category_counts.SHORT_TOTAL` matches: the categories in use near the asked ones.
+
+    The count reads the complete list of the same request, page by page, with only the categories
+    changed: the same filters, scope and caller, so it never names more than the request could return.
+    """
+    from .vocabulary import registry as vocabulary_registry
+    from .vocabulary import usage as vocabulary_usage
+
+    categories = find_request.get("categories")
+    if not categories or listing.total >= category_counts_module.SHORT_TOTAL:
+        return
+
+    snapshot = vocabulary_registry.load(semantic_language_registry_module.CATEGORY_SPEC, vault_root)
+    asked = tuple(dict.fromkeys(
+        resolved for raw in categories if (resolved := snapshot.typed.resolve_category(str(raw)).resolved)
+    ))
+    if not request_budget_module.can_afford(category_counts_module.RESERVE_SECONDS):
+        counting.missing = category_counts_module.SKIPPED_FOR_TIME
+        return
+    in_use = vocabulary_usage.categories_in_use(vault_root, snapshot)
+    if not in_use.available:
+        counting.missing = category_counts_module.UNAVAILABLE
+        return
+    pool = category_counts_module.candidates(asked, in_use.counts)
+    if not pool:
+        return
+    keys = [candidate.key for candidate in pool]
+
+    def read_page(cursor: unit_listing_module.Cursor | None) -> tuple[list[Any], Any, bool]:
+        # One union search over the pool, a page of the complete list at a time.
+        page = unit_listing_module.UnitListing(
+            request=listing.request, page_size=unit_listing_module.PAGE_CAP, cursor=cursor,
+        )
+        hits = find_module.find(
+            vault_root,
+            **{**find_request, "categories": keys},
+            limit=unit_listing_module.PAGE_CAP,
+            degraded_out=[],
+            failed_out=[],
+            dimension_check_out={},
+            dimension_groups_out=[],
+            partial_coverage_out=[],
+            unit_listing=page,
+        )
+        return list(hits), page.next, page.applied
+
+    outcome = category_counts_module.count(read_page, keys)
+    if outcome.counts is None:
+        counting.missing = outcome.missing
+        return
+    entries = category_counts_module.near(pool, outcome.counts)
+    if entries:
+        counting.asked, counting.near = asked, entries
 
 
 def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:

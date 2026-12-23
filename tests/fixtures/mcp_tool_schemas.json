@@ -19,7 +19,7 @@
               "type": "array"
             }
           ],
-          "description": "Observation category, such as decision or finding. A list, primary first, files it under each."
+          "description": "One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact, finding, insight, constraint, requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
           "description": "The observation, on one line. Wikilink each person or thing the text names that could have an Entity page, even with no page yet; if the text is about one with no page, resolve it and create its Entity, as capture allows.",
@@ -605,7 +605,7 @@
               "type": "array"
             }
           ],
-          "description": "Omit to keep the categories."
+          "description": "Omit to keep categories. One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact, finding, insight, constraint, requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
         },
         "text": {
           "type": "string"

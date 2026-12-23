@@ -14,6 +14,7 @@ owner only (`egress.owner_only_aggregate`), decided before anything is read.
 from __future__ import annotations
 
 import json
+import threading
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -246,8 +247,12 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
     return _guarded(vault_root, source, read)
 
 
-def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
-    """Semantic units per category, from the graph's unit nodes; a unit counts once under each of its categories."""
+def categories(vault_root: Path, snapshot: Snapshot, *, unregistered: bool = False) -> Usage:
+    """Semantic units per category, from the graph's unit nodes; a unit counts once under each of its categories.
+
+    Only registered keys count unless `unregistered`, which keeps every resolved key that a unit carries:
+    an open category is valid without an entry.
+    """
 
     def read() -> Usage:
         labels = (
@@ -278,7 +283,7 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
             if others:
                 keys.update(canonical(label) for label in json.loads(others))
             for key in keys:
-                if key is not None and key in snapshot.entries:
+                if key is not None and (unregistered or key in snapshot.entries):
                     counts[key] = counts.get(key, 0) + count
         return Usage(
             True,
@@ -288,6 +293,39 @@ def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
         )
 
     return _guarded(vault_root, "graph semantic units", read)
+
+
+#: The categories in use, per vault: `(root, graph rows' identity, registry digest) -> Usage`.
+_IN_USE: dict[str, tuple[tuple[object, ...], Usage]] = {}
+_IN_USE_LOCK = threading.Lock()
+
+
+def categories_in_use(vault_root: Path, snapshot: Snapshot) -> Usage:
+    """`categories(unregistered=True)`, read once per state of the graph rows that it counts.
+
+    The key is the store revision in store mode, and otherwise the graph sidecar's own generation, which a
+    background drain advances after the catalogue (`epistemic_graph.cache_token`), with the registry digest
+    that resolves aliases. A graph whose identity is unknown is read every time; a cached answer is the
+    answer a fresh read gives, so the cache changes no entry.
+    """
+    from .. import epistemic_graph
+
+    reason = restricted(vault_root)
+    if reason is not None:
+        return _unavailable(reason, "graph semantic units")
+    root = str(Path(vault_root).resolve())
+    token = epistemic_graph.cache_token(Path(vault_root), prove=epistemic_graph.SINGLE_FLIGHT)
+    key = None if token is None or token == epistemic_graph.UNPROVEN_TOKEN else (token, snapshot.effective_digest)
+    if key is not None:
+        with _IN_USE_LOCK:
+            held = _IN_USE.get(root)
+        if held is not None and held[0] == key:
+            return held[1]
+    found = categories(vault_root, snapshot, unregistered=True)
+    if key is not None and found.available:
+        with _IN_USE_LOCK:
+            _IN_USE[root] = (key, found)
+    return found
 
 
 def catalogue_axis(vault_root: Path, snapshot: Snapshot, *, column: str) -> Usage:

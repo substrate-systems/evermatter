@@ -1,0 +1,42 @@
+{
+  "about": "A search scoped to one project counts only that project's statements and drops zero counts.",
+  "vault": {
+    "aims": [
+      "aim",
+      10,
+      null
+    ],
+    "shop-aims": [
+      "aim",
+      2,
+      "shop"
+    ],
+    "shop-goals": [
+      "shop_goal",
+      3,
+      null
+    ]
+  },
+  "request": {
+    "query": "",
+    "categories": [
+      "goal"
+    ],
+    "projects": [
+      "shop"
+    ]
+  },
+  "reply": {
+    "user_summary": "Found no matches. Categories in use near goal: aim (2).",
+    "total": 0,
+    "total_exact": true,
+    "near_categories": [
+      {
+        "category": "aim",
+        "count": 2,
+        "why": "often used"
+      }
+    ],
+    "hit_count": 0
+  }
+}
