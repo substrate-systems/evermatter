@@ -12,7 +12,6 @@ from pathlib import Path
 import pytest
 from test_find_release_borrowed import (
     EXTERNAL,
-    OWNER,
     RULE_ID,
     SCOPE_ID,
     STORE_MODES,
@@ -23,11 +22,11 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_picture_words import _page
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 
-from evermatter.governance.principal import RequestPrincipal
+from evermatter.governance.principal import RequestPrincipal, owner_principal
 
 OPEN = "Knowledge Base/Notes/Browse/Harbour"
 CLOSED = f"{OPEN}/Closed"
-READERS = pytest.mark.parametrize("who", [EXTERNAL, OWNER], ids=["external", "owner"])
+READERS = pytest.mark.parametrize("who", [EXTERNAL, owner_principal()], ids=["external", "owner"])
 
 
 def _write(root: Path, pages: list[tuple[str, dict]], withheld: str, who: RequestPrincipal) -> None:
