@@ -39,6 +39,8 @@ from test_sensitivity_lineage import settle_lineage, withheld_from_external
 from test_vault_store_migration import (  # noqa: F401
     ALPHA,
     BETA,
+    DIAGRAM,
+    DIAGRAM_BYTES,
     OPERATOR,
     OPERATOR_SECRET,
     RELEASED,
@@ -60,6 +62,7 @@ from evermatter import (
     find,
     kbdir,
     layout,
+    layout_report,
     memory_refs,
     records,
     relayout_record,
@@ -1995,6 +1998,53 @@ def test_a_changed_file_and_a_page_that_does_not_derive_never_lock_the_vault(wal
 
 
 @pytest.mark.timeout(230)
+def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_the_vault_moves_back(walk):
+    """An offline device brings a page back after the move, and the service takes it in. Defect: no selector names that
+    place, so the page lost its scopes, and `--revert` refused because the page stood in its own way. The relayout
+    record outlives a move back, so its presence alone must not withhold the pages of a `nested` vault."""
+    root = walk.root
+    restrict_external(root, f'paths: ["{KB}/Sources/Articles/**"]')
+    _settle_in_store(root)
+    read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
+    late, text = f"{KB}/Notes/Late.md", _page_text("Late", "Saved on a device that was offline.")
+
+    def external_reads(path: str) -> bool:
+        with request_scope(EXTERNAL):
+            try:
+                writer_lease.invoke_command(read_memory, root, path=path)
+            except ValueError as refused:
+                assert str(refused).startswith("NOT_FOUND"), refused
+                return False
+        return True
+
+    def take_in() -> None:
+        (root / late).parent.mkdir(parents=True, exist_ok=True)
+        (root / late).write_bytes(text)
+        _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(
+            write.Origin.OUTSIDE_EDITOR, "Read the page that a device brought back", refresh=(late,),
+        )))
+
+    walk.run(walk.command("--apply"))
+    take_in()
+    assert not external_reads(late) and external_reads("Alpha.md")
+    with library_scope():
+        assert writer_lease.invoke_command(read_memory, root, path=late)["path"] == late
+    report = layout_report.report(root)
+    assert report["former_folder"]["sample"] == [{"path": late, "repair": f"Move {late} to Late.md."}]
+    assert not layout_report.settled(report)
+
+    assert walk.run(walk.command("--revert"))["layout"] == "nested"
+    assert (root / late).read_bytes() == text and external_reads(late)
+    assert layout_report.settled(layout_report.report(root))
+
+    # The next move takes the page to its new place, and its old place proves nothing again.
+    walk.run(walk.command("--apply"))
+    assert external_reads("Late.md")
+    take_in()
+    assert not external_reads(late)
+
+
+@pytest.mark.timeout(230)
 def test_a_file_that_the_store_does_not_hold_never_locks_the_vault(walk):
     """The same table. Defect: the plan did not see such a file, and the check after the commit counted it. Both
     commands then stopped behind the marker, and their message named no file."""
@@ -2046,8 +2096,18 @@ def test_a_file_that_the_store_does_not_hold_never_locks_the_vault(walk):
     assert f"{ALPHA} is again at the place that the relayout took it from. Move it out" in error, error
     walk.put_aside(ALPHA)
 
+    # The store holds no bytes of a binary. A copy at the old place can be the only good one, so nothing says to delete it.
+    (root / DIAGRAM).parent.mkdir(parents=True, exist_ok=True)
+    (root / moved[DIAGRAM]).rename(root / DIAGRAM)
+    walk.edit(DIAGRAM)
+    error = walk.refused(walk.command("--apply"), behind_marker=True)
+    assert f"{moved[DIAGRAM]} does not hold the recorded bytes" in error and "Do not delete it" in error, error
+    assert "out of the vault, then run" not in error, error
+    (root / DIAGRAM).rename(root / moved[DIAGRAM])
+
     # The other files change nothing that the move proved, so it ends and reports them.
     finished = walk.run(walk.command("--apply"))
+    (root / moved[DIAGRAM]).write_bytes(DIAGRAM_BYTES)
     assert finished["operation"] == forward.operation
     assert finished["files_not_placed"]["sample"] == [new_page, page, new_binary, added]
     assert finished["files_gone"]["sample"] == [removed]

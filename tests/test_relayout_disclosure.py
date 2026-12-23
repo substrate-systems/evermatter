@@ -179,6 +179,31 @@ def test_apply_preflight_names_a_changed_access_tier(renamed_note_vault):
     assert refused.value.code == "RELAYOUT_DISCLOSURE_CHANGED"
 
 
+@pytest.mark.parametrize(
+    ("wrapper", "inside", "repair"),
+    [
+        (KB, KB.lower(), f"Rename the folder {KB.lower()} inside {KB}, then run"),
+        ("sources", "Reference", "rename the folder sources, set EVERMATTER_KB_DIRNAME to its new name"),
+    ],
+)
+def test_apply_preflight_refuses_a_managed_folder_whose_name_the_new_root_also_uses(
+    renamed_note_vault, monkeypatch, wrapper, inside, repair,
+):
+    """A page that comes back to its old place could then not be told from one at its new place, so nothing would
+    withhold it."""
+    (renamed_note_vault / KB).rename(renamed_note_vault / wrapper)
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", wrapper)
+    page = renamed_note_vault / wrapper / inside / "page.md"
+    page.parent.mkdir()
+    page.write_text("# A page\n")
+
+    with pytest.raises(OpError) as refused:
+        preflight.require_plan(plan(renamed_note_vault))
+
+    assert refused.value.code == "RELAYOUT_PATH_COLLISION"
+    assert f"The managed folder {wrapper} has the name" in str(refused.value) and repair in str(refused.value)
+
+
 def test_retiring_the_notes_hub_cannot_drop_its_scope(renamed_note_vault, capsys):
     hub = f"{KB}/Notes/index.md"
     (renamed_note_vault / hub).write_text("# Notes\n\nOwner's navigation.\n", encoding="utf-8")
