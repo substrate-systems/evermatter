@@ -62,7 +62,7 @@ from evermatter import (
     working_set_runtime,
     writer_lease,
 )
-from evermatter.collection_store import capability, connection, date_index, schema
+from evermatter.collection_store import capability, connection, date_index, runtime, schema
 from evermatter.governance.principal import (
     library_scope,
     owner_principal,
@@ -429,16 +429,23 @@ def _row_collections(root: Path) -> None:
             _write(root, "record_memory", action="append", collection=collection, item=item)
 
 
-def _names_follow(monkeypatch) -> None:
-    """Python's index of page names is behind after every commit until a build in the background ends. A recall that
-    comes sooner leaves the linking line out and does not say so. The engine reads the names from the store."""
-    borrow = find.borrow_query_resolver
+def _indexes_follow(monkeypatch) -> None:
+    """Two indexes in the worker's memory can be behind after a commit, until a build in the background ends. Without
+    the page names Python's recall leaves the linking line out and does not say so, and without the corpus it calls
+    the citations unavailable. The engine reads both from the store."""
+    names, corpus = find.borrow_query_resolver, semantic_contract.borrow_link_snapshot
 
-    def follow(root, visible=None, *, schedule_rebuild=True):
-        held = borrow(root, visible, schedule_rebuild=schedule_rebuild)
+    def follow_names(root, visible=None, *, schedule_rebuild=True):
+        held = names(root, visible, schedule_rebuild=schedule_rebuild)
         return held if held is not None or not schedule_rebuild else find.await_query_resolver_build(root, 60)
 
-    monkeypatch.setattr(find, "borrow_query_resolver", follow)
+    def follow_corpus(root, *, declined=None):
+        if corpus(root)[0] is None and not runtime.on_store_thread(root):
+            semantic_contract.build_corpus_context(root)
+        return corpus(root, declined=declined)
+
+    monkeypatch.setattr(find, "borrow_query_resolver", follow_names)
+    monkeypatch.setattr(semantic_contract, "borrow_link_snapshot", follow_corpus)
 
 
 class _Readings(list):
@@ -466,12 +473,10 @@ class _Readings(list):
         # The store holds the file that a recall reads.
         importer.Importer(self.root).import_paths([path.relative_to(self.root).as_posix()])
         activation_conventions.clear_cache()
-        semantic_contract.build_corpus_context(self.root)  # as a service does that saves the file itself
         assert activation_conventions.load_conventions(self.root).conventions.budget("records_rows") == budgets["records_rows"]
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         _known(self.root)
-        semantic_contract.build_corpus_context(self.root)
         yield from self.first
         _write(self.root, "record_memory", action="append", collection=TIDES,
                item={"label": "T-new", "station": "[[Station 1]]", "day": "2030-02-20", "height": 7})
@@ -498,7 +503,7 @@ def test_the_rows_of_a_reached_collection_are_pythons(vault_root, engine, tmp_pa
     collection that a link reaches and the reply leaves out, and a cut that does not say what it left out."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a link is read by what the corpus holds
-    _names_follow(monkeypatch)
+    _indexes_follow(monkeypatch)
 
     async def filled() -> None:
         async with serving():
