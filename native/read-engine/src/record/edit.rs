@@ -109,6 +109,10 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     let changed = named.fields(&call.sent, held.as_ref(), "changes")?;
     // A correction may say a time alone.
     require(!changed.is_empty() || call.body.is_some() || call.corrects.is_some(), ArgsUnported)?;
+    // Python looks up a link each time that a call names it, also one that the row holds already: it may name a page by
+    // now, and the answer warns when it does not.
+    let is_link = |name: &str| target.found.fields.iter().any(|(field, spec)| field == name && spec.links());
+    require(!changed.iter().any(|(name, value)| *value != J::Null && is_link(name)), CollectionShape)?;
     let bound = bound(store, target, &call.row)?;
     let before = Before::read(store, target, &bound.key)?.ok_or_else(|| back(CollectionShape))?;
     // What an older tool refused may be a change of another row, of a body, or of fields that it takes away.

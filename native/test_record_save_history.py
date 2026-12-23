@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import json
 import random
 import sqlite3
 import uuid
@@ -123,6 +124,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
     (tmp_path / "journal").mkdir()
     made: Counter[tuple[str, str]] = Counter()
     given_back: Counter[str] = Counter()
+    spared: list[str] = []  # what the engine gave back and Python made all the same
 
     def asked(command: str, args: dict[str, Any]) -> save_protocol.SaveReply:
         assert grant() is None
@@ -197,9 +199,11 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                     (key,) = [key for (key,) in rows("SELECT item_key FROM items") if page_ids.part_head(key) == head]
                     writes = rows("SELECT t.transition_id FROM txns t JOIN audit_effects e USING (txn_id) WHERE e.item_key=? "
                                   "ORDER BY t.txn_id", key)
+                    # One field, because a write seldom gave the two that are drawn.
+                    one = dict([draw.choice(sorted(values.items()))])
                     return what, "edit_record", {
                         **args, "record": found["id"], "options": {"corrects": draw.choice(writes)[0]},
-                        "changes": {} if "effective_at" in args and draw.random() < 0.6 else values}
+                        "changes": {} if "effective_at" in args and draw.random() < 0.6 else one}
                 if gone and what == "add":
                     return "bring back", "add_record", {**args, "item": {**values, "vessel": gone.pop()}}
                 if what == "add" or draw.random() < 0.2:
@@ -210,12 +214,12 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                 clock.goes_on()
                 what, command, args = await drawn()
                 before = rows("SELECT coalesce(max(txn_id), 0) FROM txns"), {held for (held,) in rows("SELECT held_id FROM held_candidates")}
-                by = "engine" if draw.random() < 0.8 else "python"
+                by, asked_first = "engine" if draw.random() < 0.8 else "python", False
                 if by == "engine":
                     reply = await asyncio.to_thread(asked, command, args)
                     assert reply.status != save_protocol.UNSETTLED, reply
                     if reply.status == save_protocol.REFUSED:
-                        by = "python"
+                        by, asked_first = "python", True
                         given_back[reply.reason] += 1
                 if by == "python":
                     await server.call_tool(public_tool(command), args, raise_on_error=False)
@@ -226,6 +230,8 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                     verified()
                     if rows("SELECT coalesce(max(txn_id), 0) FROM txns") != before[0]:
                         made[by, what] += 1
+                        if asked_first:
+                            spared.append(f"{what} {json.dumps(args)}")
                         assert rows("SELECT committed_at FROM txns ORDER BY txn_id DESC LIMIT 1") == [(clock.text(),)]
                     elif before[1] - after:  # the chain says nothing of a refused row that is thrown away
                         made[by, what] += 1
@@ -233,7 +239,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                     raise AssertionError(f"save {number} of seed {seed}, by {by}: {what}, {command} {args!r}") from error
 
     asyncio.run(run())
-    print(f"seed {seed}: {dict(made)}, given back {dict(given_back)}")
+    print(f"seed {seed}: {dict(made)}, given back {dict(given_back)}, and Python made", *spared, sep="\n  ")
     assert {what for by, what in made if by == "engine"} >= {
         "add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "throw away", "correct"}
     assert sum(count for (by, _what), count in made.items() if by == "engine") >= SAVES / 4

@@ -309,6 +309,8 @@ CASES = [
     replan("another_body", "Étude of the piles", body="Ask the divers again.\n"),
     replan("values_and_body", "Count the piles", changes={"due": "2026-02-03T00:00:00Z"}, body="Twelve so far."),
     replan("done_with_no_result", "Count the piles", status="completed"),
+    # No page has that title. Only Python says so, also when the call repeats what the plan holds already.
+    replan("the_same_result", "Chart the piles", "collection_shape", changes={"results": ["[[Tide log]]"], "health": "at-risk"}),
     replan("done_with_a_result", "Chart the piles", status="completed"),
     replan("done_as_the_vault_says", "Phase two", status="handed-over"),
     replan("laid_away", "Count the piles", changes={"lifecycle": "archived"}),
