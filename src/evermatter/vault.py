@@ -9754,6 +9754,8 @@ class _InboundIndexData:
     stem_paths: dict[str, set[str]] = field(init=False)
     # file -> the bucket keys holding its entries, so a patch visits only those.
     file_targets: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    # casefolded path -> the bucket keys that spell it, for `_file_case_keys`; bare names stay out.
+    folded: dict[str, set[str]] = field(init=False)
     next_seq: int = 0
     # Files patched since `checkpoint`, with the signature of the bytes applied.
     # A later patch proves completeness only for paths whose applied bytes still
@@ -9765,6 +9767,21 @@ class _InboundIndexData:
         self.stem_paths = {}
         for rel in self.sources:
             self.stem_paths.setdefault(PurePosixPath(rel).stem, set()).add(rel)
+        self.folded = {}
+        for key in self.buckets:
+            self._fold(key)
+
+    def _fold(self, key: str) -> None:
+        """Keep the folded spelling of one bucket key in step with `buckets`."""
+        if "/" not in key:
+            return
+        spellings = self.folded.setdefault(key.casefold(), set())
+        if key in self.buckets:
+            spellings.add(key)
+            return
+        spellings.discard(key)
+        if not spellings:
+            del self.folded[key.casefold()]
 
     def _forget(self, rel: str) -> None:
         if rel not in self.sources:
@@ -9838,6 +9855,7 @@ class _InboundIndexData:
                 self.buckets[key] = merged
             else:
                 self.buckets.pop(key, None)
+            self._fold(key)
         for rel in edit.gone:
             self._forget(rel)
         for rel in edit.reread:
@@ -10325,13 +10343,14 @@ def _inbound_candidate_keys(
 def _snapshot_inbound(
     data: _InboundIndexData, target_rel_path: str, *,
     candidate_keys: tuple[str, ...] | None = None, include_stems: bool = True,
+    case_keys: Iterable[str] = (),
 ) -> _InboundIndexData:
     """Copy only this target's evidence. The caller holds `_INBOUND_INDEX_LOCK`.
 
     Visibility checks and ordering then run on the copy, outside the lock.
     """
     _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
-    keys = (full, stripped, basename) if candidate_keys is None else candidate_keys
+    keys = (*((full, stripped, basename) if candidate_keys is None else candidate_keys), *case_keys)
     return _InboundIndexData(
         buckets={key: list(data.buckets.get(key, ())) for key in keys},
         stem_counts={basename: data.stem_counts.get(basename, 0)},
@@ -10444,7 +10463,11 @@ def store_inbound_wikilinks(
     restricted = governed_root is not None and egress.caller_restricted(governed_root)
     underived = _underived_inbound(conn, failed_only=restricted and omit_waiting)
     forms = {target: _inbound_target_forms(target) for target in wanted}
-    keys = list(dict.fromkeys(key for form in forms.values() for key in form[1:]))
+    case_keys = _store_case_keys(conn, wanted, underived, visible)
+    keys = list(dict.fromkeys([
+        *(key for form in forms.values() for key in form[1:]),
+        *(key for found in case_keys.values() for key in found),
+    ]))
     stems = list(dict.fromkeys(form[3] for form in forms.values()))
     if governed_root is not None:
         rows, sources = _released_inbound_candidates(conn, governed_root, keys, stems, visible)
@@ -10494,7 +10517,7 @@ def store_inbound_wikilinks(
     data = _InboundIndexData(buckets=buckets, stem_counts=stem_counts, sources=sources)
     found: dict[str, list[InboundLink]] = {}
     for target in wanted:
-        selected = _select_inbound_wikilinks(data, target, visible)
+        selected = _select_inbound_wikilinks(data, target, visible, case_keys=case_keys.get(target, ()))
         if not target.endswith(".md"):
             # An extensioned link `[[diagram.bin]]` lands in the file's basename bucket, which the
             # page rule only opens for a unique stem: a page stem is `.md`, so a file's stem count
@@ -10564,6 +10587,294 @@ def _released_inbound_candidates(
     admitted = unowned_paths if visible is None else egress.admitted(visible, unowned_paths)
     admitted_rows.extend(row for row in unowned_candidates if row[0] in admitted)
     return [row for row in admitted_rows if row[1] is not None], {row[0]: "" for row in admitted_rows if row[1] is None}
+
+
+# ---------------- links that spell a page's path in another letter case ----------------
+# The resolver's last step ignores letter case, so such a link names the page while nothing else holds
+# the name. The look-ups below find the spellings that the index holds and ask the resolver about each.
+
+
+def link_page_key(link: str) -> str:
+    """The bucket key of a link's text between its brackets, alias and anchor left out."""
+    return _inbound_bucket_key(link.partition("|")[0].strip())
+
+
+@functools.cache
+def _letter_cases() -> dict[str, str]:
+    """Each casefolded letter mapped to the characters that fold to it, in code point order."""
+    cases: dict[str, set[str]] = {}
+    # Unicode's letters with case all lie in its first two planes.
+    for char in map(chr, range(0x20000)):
+        if (folded := char.casefold()) != char:
+            cases.setdefault(folded, set()).add(char)
+            if len(folded) == 1:
+                cases[folded].add(folded)
+    return {folded: "".join(sorted(chars)) for folded, chars in cases.items()}
+
+
+def differs_in_case_only(key: str, path: str) -> bool:
+    """Whether `key` spells `path` with another letter case, in any script."""
+    return key != path and len(key) == len(path) and all(
+        a.casefold() == b.casefold() for a, b in zip(key, path, strict=True)
+    )
+
+
+def _case_paths(target_rel_path: str) -> list[str]:
+    """The paths that a link can give this page, without the bare name, which is no path."""
+    return [path for path in dict.fromkeys(page_link_names(target_rel_path)[:2]) if "/" in path]
+
+
+def _case_matcher(targets: Iterable[str]) -> Callable[[str], list[str]]:
+    """The targets whose path a link key spells in another letter case."""
+    by_fold: dict[str, list[tuple[str, str]]] = {}
+    for target in targets:
+        for path in _case_paths(target):
+            by_fold.setdefault(path.casefold(), []).append((path, target))
+    return lambda key: [
+        target for path, target in by_fold.get(key.casefold(), ()) if differs_in_case_only(key, path)
+    ]
+
+
+def _seek_spellings(seek: Callable[[str], str | None], base: str, name: str, *, whole: bool) -> Iterator[str]:
+    """`base` with each letter case of `name` that starts a key of an ordered index, or is a `whole` key.
+
+    `seek` returns the first key at or after its argument. Each step skips to the next spelling that can
+    still occur, so the seeks follow the letters of `name` and the spellings held, not the number of keys.
+    """
+    choices = [_letter_cases().get(char.casefold(), char) for char in name]
+    lowest = "".join(chars[0] for chars in choices)
+    bound: str | None = lowest
+    while bound is not None:
+        key = seek(base + bound)
+        if key is None or not key.startswith(base):
+            return
+        rest = key[len(base):]
+        shared = 0
+        while shared < min(len(rest), len(name)) and rest[shared] in choices[shared]:
+            shared += 1
+        if shared == len(name) and (not whole or len(rest) == len(name)):
+            yield base + rest[:shared]
+        bound = None
+        for at in range(min(shared, len(name) - 1), -1, -1):
+            later = next((char for char in choices[at] if char > rest[at : at + 1]), None)
+            if later is not None:
+                bound = rest[:at] + later + lowest[at + 1 :]
+                break
+
+
+def _path_speller(seek: Callable[[str], str | None]) -> Callable[[str], list[str]]:
+    """The keys of an ordered index that spell a path in any letter case.
+
+    The spellings of a folder are read once, so each page of a folder costs only the seeks of its own name.
+    """
+
+    @functools.cache
+    def folders(folder: str) -> tuple[str, ...]:
+        if not folder:
+            return ("",)
+        parent, _slash, name = folder.rpartition("/")
+        return tuple(
+            found for base in folders(parent)
+            for found in _seek_spellings(seek, base, name + "/", whole=False)
+        )
+
+    def spellings(path: str) -> list[str]:
+        folder, _slash, name = path.rpartition("/")
+        return [found for base in folders(folder) for found in _seek_spellings(seek, base, name, whole=True)]
+
+    return spellings
+
+
+def _column_seek(conn, source: str, column: str) -> Callable[[str], str | None]:
+    """The first value of an indexed column at or after a text."""
+
+    def seek(bound: str) -> str | None:
+        row = conn.execute(
+            f"SELECT {column} FROM {source} WHERE {column} >= ? ORDER BY {column} LIMIT 1", (bound,)
+        ).fetchone()
+        return None if row is None else row[0]
+
+    return seek
+
+
+def _named_page(target_rel_path: str) -> str:
+    target = target_rel_path.replace("\\", "/")
+    return target if target.lower().endswith(".md") else f"{target}.md"
+
+
+def _store_case_keys(
+    conn, targets: Collection[str], underived: Mapping[str, Any], visible: Callable[[str], bool] | None,
+) -> dict[str, list[str]]:
+    """The bucket keys of the store's inbound rows that spell each target's path in another letter
+    case and that resolve to it. A target without one is absent."""
+    from .governance import trusted_views
+
+    spell = _path_speller(_column_seek(conn, trusted_views.source(conn, "inbound_links"), "bucket_key"))
+    candidates: dict[str, list[str]] = {}
+    for target in targets:
+        for path in _case_paths(target):
+            for key in spell(path):
+                if key != path:
+                    candidates.setdefault(key, []).append(target)
+    waiting = {key for given in underived.values() if given is not None for *_line, key in given[1]}
+    matching = _case_matcher(targets) if waiting else None
+    for key in waiting:
+        if wanted := matching(key):
+            candidates.setdefault(key, []).extend(wanted)
+    if not candidates:
+        return {}
+    named = _store_case_names(conn, candidates, visible)
+    found: dict[str, list[str]] = {}
+    for key, wanted in candidates.items():
+        for target in dict.fromkeys(wanted):
+            if named.get(key) == _named_page(target):
+                found.setdefault(target, []).append(key)
+    return found
+
+
+def _store_case_names(
+    conn, keys: Collection[str], visible: Callable[[str], bool] | None,
+) -> dict[str, str]:
+    """The page that each of `keys`, a path in some letter case, names at `conn`'s state.
+
+    The resolver decides over the only pages that can change its answer: those that share the key's
+    file name, are titled like the key, or left its path. Each comes from an indexed read.
+    """
+    from . import prior_claims
+    from .governance import trusted_views
+    from .held_fs import vault_name_key
+    from .vault_store import path_keys
+    from .vault_store import read as store_read
+
+    def matching(columns: str, source: str, column: str, values: Iterable[str]) -> Iterator[tuple]:
+        wanted = list(dict.fromkeys(values))
+        for start in range(0, len(wanted), store_read.KEYS_PER_QUERY):
+            chunk = wanted[start : start + store_read.KEYS_PER_QUERY]
+            yield from conn.execute(
+                f"SELECT {columns} FROM {source} WHERE {column} IN ({', '.join('?' * len(chunk))})", chunk
+            )
+
+    names = trusted_views.source(conn, "inbound_sources")
+    stem_seek = _column_seek(conn, names, "stem")
+    stems = {
+        spelled for key in keys for form in ("NFC", "NFD")
+        for spelled in _seek_spellings(
+            stem_seek, "", unicodedata.normalize(form, key.rsplit("/", 1)[-1]), whole=True
+        )
+    }
+    pages = {path for path, in matching("path", names, "stem", stems)}
+    if path_keys.indexed_names(conn):
+        # The key also joins names whose folded forms differ in length, which no letter-by-letter seek finds.
+        pages.update(path for path, in matching(
+            "path", "store_path_keys", "name_key", (vault_name_key(key.rsplit("/", 1)[-1]) for key in keys)
+        ))
+    titles = dict(matching(
+        "path, title_key", trusted_views.source(conn, "wikilink_keys"), "title_key", map(title_key, keys)
+    ))
+    claims = prior_claims.from_connection(Path(), conn)
+    claimed = {page for key in keys for spelled in (key, managed_join(key)) for page in claims.claimants(spelled)}
+    held = store_inbound_sources(conn, {*pages, *titles, *claimed})
+    resolver = WikilinkResolver.from_entries(Path(), [(path, titles.get(path)) for path in sorted(held)])
+    resolver.bound_claims = claims
+    # A converted collection's row keeps the path of its former page.
+    rows = {path for path, in matching(
+        "view_path", "items", "view_path", (f"{spelled}.md" for key in keys for spelled in (key, managed_join(key)))
+    )}
+    found: dict[str, str] = {}
+    for key in keys:
+        if rows.intersection((f"{key}.md", f"{managed_join(key)}.md")):
+            continue
+        with contextlib.suppress(WikilinkError):
+            _canonical, _warning, page = _normalize_wikilink(
+                key, resolver.vault_root, resolver=resolver, strict=True, visible=visible, retired=lambda _name: None,
+            )
+            if page is not None:
+                found[key] = page.path
+    return found
+
+
+def _file_case_keys(data: _InboundIndexData, target_rel_path: str) -> tuple[str, ...]:
+    """The bucket keys that spell the target's path in another letter case. The caller holds `_INBOUND_INDEX_LOCK`."""
+    return tuple(
+        key for path in _case_paths(target_rel_path) for key in sorted(data.folded.get(path.casefold(), ()))
+        if differs_in_case_only(key, path)
+    )
+
+
+def _case_keys_naming(
+    vault_root: Path, keys: Mapping[str, Iterable[str]], visible: Callable[[str], bool] | None,
+    *, resolver_factory: Callable[[], WikilinkResolver] | None = None,
+) -> dict[str, frozenset[str]]:
+    """Of each target's `keys`, those that resolve to it. No key costs no resolver.
+
+    A file-mode vault asks the shared resolver, or the one that `resolver_factory` gives.
+    """
+    wanted = {target: list(dict.fromkeys(spelled)) for target, spelled in keys.items()}
+    every = list(dict.fromkeys(key for spelled in wanted.values() for key in spelled))
+    if not every:
+        return dict.fromkeys(wanted, frozenset())
+    named = _at_store_snapshot(vault_root, lambda conn: _store_case_names(conn, every, visible))
+    if named is None:
+        if resolver_factory is None:
+            from .find import shared_resolver
+
+            resolver = shared_resolver(vault_root)
+        else:
+            resolver = resolver_factory()
+        named = {}
+        for key in every:
+            _canonical, warning, page = _normalize_wikilink(key, vault_root, resolver=resolver, visible=visible)
+            if warning is None and page is not None:
+                named[key] = page.path
+    return {
+        target: frozenset(key for key in spelled if named.get(key) == _named_page(target))
+        for target, spelled in wanted.items()
+    }
+
+
+def case_link_keys(links: Iterable[InboundLink], target_rel_path: str) -> frozenset[str]:
+    """The keys of the target's inbound `links` that spell its path in another letter case: a
+    rewrite's `spellings` (`semantic_writes.rewrite_wikilinks_for_move`)."""
+    paths = _case_paths(target_rel_path)
+    return frozenset(
+        key for key in {_inbound_bucket_key(link.raw_target) for link in links}
+        if any(differs_in_case_only(key, path) for path in paths)
+    )
+
+
+def case_spellings(
+    vault_root: Path, targets: Iterable[str], texts: Iterable[str], *,
+    visible: Callable[[str], bool] | None = None,
+    resolver_factory: Callable[[], WikilinkResolver] | None = None,
+) -> dict[str, frozenset[str]]:
+    """For each target, the keys of the live links in `texts` that name it in another letter case.
+
+    It serves a text that the inbound look-up leaves out, such as the page's own. A target without
+    such a link is absent, and texts without one cost no read of the vault.
+    """
+    matching = _case_matcher(targets)
+    keys: dict[str, set[str]] = {}
+    for text in texts:
+        for start, end in rewritable_link_ranges(text):
+            key = link_page_key(text[start + 2 : end - 2])
+            for target in matching(key):
+                keys.setdefault(target, set()).add(key)
+    if not keys:
+        return {}
+    named = _case_keys_naming(vault_root, keys, visible, resolver_factory=resolver_factory)
+    return {target: spelled for target, spelled in named.items() if spelled}
+
+
+def store_case_reached(conn, targets: Iterable[str], keys: Iterable[str]) -> dict[str, set[str]]:
+    """Each of `keys`, the link keys of files that the store holds no rows for, that spells the path of
+    one of `targets` in another letter case and resolves to it, with those targets."""
+    matching = _case_matcher(targets)
+    found = {key: wanted for key in keys if (wanted := matching(key))}
+    named = _store_case_names(conn, found, None) if found else {}
+    return {
+        key: {target for target in wanted if named.get(key) == _named_page(target)}
+        for key, wanted in found.items()
+    }
 
 
 def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
@@ -10796,6 +11107,8 @@ def find_inbound_wikilinks(
     - KB-stripped path: `[[Notes/Insights/foo]]`
     - bare basename (only if unambiguous in the vault): `[[foo]]`
 
+    A path in another letter case counts too while it resolves to the target (`_case_keys_naming`).
+
     The bare-basename match only fires if the target's basename is unique
     across the vault — otherwise an inbound `[[foo]]` could mean any
     same-named file, so we don't claim it.
@@ -10835,10 +11148,13 @@ def find_inbound_wikilinks(
         return _merge_inbound(stored[target] for target in (target_rel_path, *priors))
     data = _inbound_index(vault_root)
     with _INBOUND_INDEX_LOCK:
-        snapshot = _snapshot_inbound(data, target_rel_path)
+        case_keys = _file_case_keys(data, target_rel_path)
+        snapshot = _snapshot_inbound(data, target_rel_path, case_keys=case_keys)
         prior_snapshots = [(prior, _snapshot_inbound(data, prior)) for prior in priors]
+    named = _case_keys_naming(vault_root, {target_rel_path: case_keys}, visible)
     selected = _select_inbound_wikilinks(
-        snapshot, target_rel_path, visible, target_has_no_file=target_has_no_file
+        snapshot, target_rel_path, visible, target_has_no_file=target_has_no_file,
+        case_keys=named[target_rel_path],
     )
     if not prior_snapshots:
         return selected
@@ -10879,13 +11195,18 @@ def find_inbound_wikilinks_many(
         return stored
     data = _inbound_index(vault_root)
     with _INBOUND_INDEX_LOCK:
-        snapshots = {target: _snapshot_inbound(data, target) for target in targets}
+        case_keys = {target: _file_case_keys(data, target) for target in targets}
+        snapshots = {
+            target: _snapshot_inbound(data, target, case_keys=case_keys[target]) for target in targets
+        }
+    named = _case_keys_naming(vault_root, case_keys, visible)
     return {
         target: _select_inbound_wikilinks(
             snapshot,
             target,
             visible,
             target_has_no_file=held and target not in snapshot.sources,
+            case_keys=named[target],
         )
         for target, snapshot in snapshots.items()
     }
@@ -10964,6 +11285,7 @@ def cached_inbound_wikilinks(
         cache_generation = state.generation
         data = cached[1]
         candidate_keys = None
+        case_keys = _file_case_keys(data, target_rel_path)
         exceeded = False
         if candidate_limit is not None:
             _target, full, stripped, basename = _inbound_target_forms(target_rel_path)
@@ -10971,12 +11293,13 @@ def cached_inbound_wikilinks(
             candidate_keys = _inbound_candidate_keys(
                 full, stripped, basename, basename_unique=stems == 1 or (visible is not None and stems > 1),
             )
-            checks = sum(len(data.buckets.get(key, ())) for key in candidate_keys)
+            checks = sum(len(data.buckets.get(key, ())) for key in (*candidate_keys, *case_keys))
             if visible is not None and stems > 1:
                 checks += stems
             exceeded = checks > max(0, candidate_limit)
         snapshot = None if exceeded else _snapshot_inbound(
             data, target_rel_path, candidate_keys=candidate_keys, include_stems=visible is not None,
+            case_keys=case_keys,
         )
     finally:
         _INBOUND_INDEX_LOCK.release()
@@ -11052,7 +11375,23 @@ def cached_inbound_wikilinks(
 
     if not current():
         return None
-    result = _select_inbound_wikilinks(snapshot, target_rel_path, reading) if snapshot is not None else None
+    result = None
+    if snapshot is not None:
+        named: Collection[str] = ()
+        if case_keys:
+            from . import find
+
+            resolver = (
+                find.borrow_query_resolver(vault_root, visible)
+                if read_hashes is None and candidate_limit is None
+                else find.borrow_preview_resolver(vault_root)
+            )
+            if resolver is None:
+                return None  # what these links name is unknown until the resolver is resident
+            named = _case_keys_naming(
+                vault_root, {target_rel_path: case_keys}, reading, resolver_factory=lambda: resolver,
+            )[target_rel_path]
+        result = _select_inbound_wikilinks(snapshot, target_rel_path, reading, case_keys=named)
     if not current() or not _INBOUND_INDEX_LOCK.acquire(blocking=False):
         return None
     try:
@@ -11078,7 +11417,9 @@ def _select_inbound_wikilinks(
     visible: Callable[[str], bool] | None,
     *,
     target_has_no_file: bool = False,
+    case_keys: Collection[str] = (),
 ) -> list[InboundLink]:
+    """`case_keys` are the other spellings of the target's path whose links resolve to it."""
     _target, target_full, target_stripped, target_basename = _inbound_target_forms(
         target_rel_path
     )
@@ -11097,7 +11438,7 @@ def _select_inbound_wikilinks(
     keys = _inbound_candidate_keys(
         target_full, target_stripped, target_basename, basename_unique=basename_unique,
     )
-    candidates = [entry for key in keys for entry in data.buckets.get(key, ())]
+    candidates = [entry for key in (*keys, *case_keys) for entry in data.buckets.get(key, ())]
 
     self_keys = (target_full, target_stripped)
     return [

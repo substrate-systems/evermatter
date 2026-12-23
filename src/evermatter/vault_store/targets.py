@@ -148,20 +148,17 @@ def inbound_links(
             )
         }
         derived = vault.store_inbound_sources(view.connection, candidates)
+        scanned = _unread_links(root, {rel: path for rel, path in candidates.items() if rel not in derived})
+        reached.update(vault.store_case_reached(
+            view.connection, targets,
+            {vault._inbound_bucket_key(link[2]) for found in scanned.values() for link in found} - reached.keys(),
+        ))
     bound = {rel: frozenset(link.path for link in links[rel]) for rel in targets}
-    for source, path in candidates.items():
-        if source in derived:
-            continue
+    for source, found in scanned.items():
         owned = ownership.classify(source) is ownership.Ownership.PAGE
-        try:
-            # The descriptor read refuses a symlink, which a file swapped after the walk could be;
-            # `read_guarded_text` would look for the file in the store instead.
-            raw, _guard = vault._read_bounded_guarded_snapshot(root, source, path.lstat().st_size)
-        except (OSError, vault.PathGuardError):
-            continue
         # A file outside the store's rows keeps its own release check (D9): one decision for each such file.
         shown = released is not None and not owned and visible(source)
-        for line, context, target in vault._scan_wikilinks(raw.decode("utf-8", errors="replace")):
+        for line, context, target in found:
             for rel in reached.get(vault._inbound_bucket_key(target), ()):
                 if rel != source:
                     link = vault.InboundLink(source, line, context, target)
@@ -172,6 +169,20 @@ def inbound_links(
         rel: InboundCheck(links[rel], unimported[rel], bound[rel], None if released is None else released[rel])
         for rel in targets
     }
+
+
+def _unread_links(root: Path, paths: Mapping[str, Path]) -> dict[str, list[tuple[int, str, str]]]:
+    """The links of each file that the store holds no rows for, read off the disk; an unreadable file is absent."""
+    found: dict[str, list[tuple[int, str, str]]] = {}
+    for source, path in paths.items():
+        try:
+            # The descriptor read refuses a symlink, which a file swapped after the walk could be;
+            # `read_guarded_text` would look for the file in the store instead.
+            raw, _guard = vault._read_bounded_guarded_snapshot(root, source, path.lstat().st_size)
+        except (OSError, vault.PathGuardError):
+            continue
+        found[source] = list(vault._scan_wikilinks(raw.decode("utf-8", errors="replace")))
+    return found
 
 
 def visible_links(
