@@ -155,11 +155,11 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     for index, question in enumerate(asked):
         before, after = absent[index], withheld[index]
         # The body of a page is prose, in which a path from a folder that the caller cannot see stays as written.
-        # A provenance row prints its line, and a reference field shows no such path from any folder.
+        # A provenance row prints its line and a claim its section, and a reference field shows no such path from any folder.
         printed = {place: text for place, text in after.items()
                    if (re.search(r"Private/closed/(plan\.md|scan\.pdf)|line of the owner", f"{place} {text}")
                        or SPACED in str(text) and re.match(r"/(supersedes|superseded_by|sources|provenance)\b", place))
-                   and not re.search("zebra|A tagged line", str(text)) and not {PAGE, SPACED} & {*map(str, _sent(question))}}
+                   and not re.search("zebra|A tagged line|^Decision: path", str(text)) and not {PAGE, SPACED} & {*map(str, _sent(question))}}
         if printed:
             wrong.append(("prints the path", question, printed))
         differs = {place: _parting(before.get(place, "-"), after.get(place, "-")) for place in sorted({*before, *after})
