@@ -358,7 +358,8 @@ def _collisions(
         return tuple(TopLevelCollision(wrapper, path, count) for path, count in sorted(occupied.items()))
     # The managed folder stays where it is. With its name in use at the new root too, no path says which layout it
     # belongs to, and `layout.at_former_place` could withhold nothing that comes back.
-    outside[vault_name_key(kbdir.kb_dirname())] = kbdir.kb_dirname()
+    wrapper = kbdir.managed_root_key(layout=layout.Layout.NESTED)
+    outside[vault_name_key(wrapper)] = wrapper
     files: Counter[str] = Counter(new.split("/", 1)[0] for new in moved.values())
     product_names = layout.product_names(inventory.root)
     claimed = {vault_name_key(name) for name in files}

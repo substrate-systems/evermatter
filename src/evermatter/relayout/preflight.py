@@ -157,7 +157,8 @@ def require_plan(plan: RelayoutPlan) -> None:
     """Require a complete placement and a full comparison of disclosure membership."""
     if plan.collisions:
         occupied = {collision.outside_entry: collision.name for collision in plan.collisions}
-        if plan.target is layout.Layout.ROOT and (wrapper := kbdir.kb_dirname()) in occupied:
+        wrapper = kbdir.managed_root_key(layout=layout.Layout.NESTED)
+        if plan.target is layout.Layout.ROOT and wrapper in occupied:
             own = held_fs.vault_name_key(wrapper) in layout.product_names(None) or plan.registry.has_area(wrapper)
             repair = (
                 f"Return the vault to files with evermatter store-mode rollback, rename the folder {wrapper}, set "

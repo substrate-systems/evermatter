@@ -406,7 +406,7 @@ def managed_of(vault_root: Path) -> Managed:
     if fingerprint is not None and cached is not None and cached[0] == fingerprint:
         return cached[1]
     resolved = inspect(root)
-    former = vault_name_key(kbdir.kb_dirname()) if resolved.layout is Layout.ROOT and was_moved(root) else ""
+    former = vault_name_key(key[1]) if resolved.layout is Layout.ROOT and was_moved(root) else ""
     answer = Managed(resolved.layout, resolved.record.unmanaged if resolved.record else (), former)
     if fingerprint is not None:
         with _ANSWERS_LOCK:

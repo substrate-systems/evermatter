@@ -238,11 +238,12 @@ def _former_folder(
     """
     if resolved.layout is not layout.Layout.ROOT or not layout.was_moved(vault_root):
         return None, None
-    found: dict[str, Any] = {"name": kbdir.kb_dirname(), "withheld": True, "files": None, "sample": []}
+    name = kbdir.managed_root_key(layout=layout.Layout.NESTED)
+    found: dict[str, Any] = {"name": name, "withheld": True, "files": None, "sample": []}
     try:
-        if vault_name_key(found["name"]) in layout.product_names(vault_root):
+        if vault_name_key(name) in layout.product_names(vault_root):
             return {**found, "withheld": False, "files": 0}, None
-        files = _files_below(vault_root, found["name"])
+        files = _files_below(vault_root, name)
         sample = _repairs(vault_root, files[:_SAMPLE]) if files else []
     except Exception as error:  # noqa: BLE001 - status and doctor report a failed read; they never raise on it
         return found, error
