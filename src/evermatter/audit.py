@@ -16,6 +16,8 @@ Checks (all read-only; no writes ever):
   default attention set
 - `source_identity_conflict`: captured PDF Source whose `identity_check` found only DOIs other than the
   one its `url` names, and that no correction has replaced; the fix is the metadata-only correction call
+- `source_correction_unanswered`: a correction receipt that cannot be read, or whose replacement page is gone,
+  so that neither the corrected Source nor a replacement answers; the finding names the receipt
 - `uncompiled_episode` (optional): conversation recap whose live revision has a
   Decided line that no recap cited by a live page holds (citation only; items
   unassessed)
@@ -156,6 +158,7 @@ from . import (
     semantic_language_registry,
     semantic_units,
     source_closure,
+    source_corrections,
     source_coverage,
     source_taxonomy,
     temporal,
@@ -202,6 +205,8 @@ RELATIONSHIP_ROLE_UNMAPPED = "relationship_role_unmapped"
 _UNMAPPED_ROLE_EXAMPLES = 5
 #: A Source kept on purpose with no note expected (`custody_only: true`); the unprocessed pass emits it.
 CUSTODY_SOURCE = "custody_source"
+#: A corrected Source for which nothing speaks. In the default audit: a vault whose receipts all lead on never sees it.
+SOURCE_CORRECTION_UNANSWERED = "source_correction_unanswered"
 #: An outside edit whose folder or term a governed write would have spelled another way.
 OUTSIDE_NAME_ADVICE = "outside_name_advice"
 
@@ -255,6 +260,7 @@ ALL_CATEGORIES: tuple[str, ...] = (
     "original_fixity",
     "source_pointer_drift",
     "source_identity_conflict",
+    SOURCE_CORRECTION_UNANSWERED,
     # A folder split blocks a whole-vault export, and nothing else tells the owner it is there.
     "path_variants",
     OUTSIDE_NAME_ADVICE,
@@ -1007,6 +1013,9 @@ def audit(
     with stage('source_identity_conflict') as run:
         if run:
             findings.extend(_check_source_identity_conflicts(vault_root, pages))
+    with stage(SOURCE_CORRECTION_UNANSWERED) as run:
+        if run:
+            findings.extend(_check_unanswered_corrections(vault_root))
     semantic_categories = selected & _SEMANTIC_AUDIT_CATEGORIES
     with stage(semantic_categories) as run:
         if run:
@@ -1030,6 +1039,7 @@ def audit(
                 "truncation": {"findings_complete": False, "observation_complete": False},
             }
 
+    findings = _without_replaced_sources(findings, source_corrections.silence(vault_root))
     summary: dict[str, int] = {}
     for f in findings:
         summary[f.category] = summary.get(f.category, 0) + 1
@@ -1047,6 +1057,24 @@ def audit(
         role_state=role_state,
         backfill_cursors=backfill_cursors,
     )
+
+
+def _without_replaced_sources(
+    findings: list[AuditFinding], replaced: source_corrections.Silence,
+) -> list[AuditFinding]:
+    """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced.
+
+    A group keeps its other members, and goes when fewer than two are left.
+    """
+    if not replaced:
+        return findings
+    kept: list[AuditFinding] = []
+    for finding in findings:
+        members = None if finding.paths is None else [path for path in finding.paths if not replaced.covers(path)]
+        if replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2):
+            continue
+        kept.append(finding if members == finding.paths else replace(finding, paths=members))
+    return kept
 
 
 @call_spans.timed("audit.collection_view_corrections")
@@ -1119,6 +1147,26 @@ def _check_original_fixity(vault_root: Path) -> tuple[list[AuditFinding], str | 
     from . import original_fixity
 
     return original_fixity.attention_findings(vault_root)
+
+
+@call_spans.timed("audit.source_correction_unanswered")
+def _check_unanswered_corrections(vault_root: Path) -> list[AuditFinding]:
+    """A corrected Source for which nothing speaks: the receipt is damaged, or the page that replaced it is gone.
+
+    The finding names the receipt and the Source's ref, never its path, which can hold the very words that the
+    correction took out of every reply.
+    """
+    return [
+        AuditFinding(
+            category=SOURCE_CORRECTION_UNANSWERED,
+            severity="warn",
+            path=path,
+            detail=f"{problem}, so neither the corrected Source nor its replacement answers",
+            proposed_fix="Restore the named file or the replacement page from the trash or a backup.",
+            meta={"source_ref": reference},
+        )
+        for path, reference, problem in source_corrections.unanswered_receipts(vault_root)
+    ]
 
 
 @call_spans.timed("audit.source_identity_conflict")
@@ -2867,6 +2915,8 @@ def _parse_all(
         and (not append_only or in_append_only_tree(rel) is not None)
         and egress.content_permits(vault_root, rel, who, snapshot=content)
         and (admitted is None or admitted(rel)),
+        # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
+        replaced=source_corrections.READS_REPLACED_PAGES,
     )
     # One unit per page. A store-mode walk holds a pooled read snapshot here, which no request waits on.
     for page in foreground_priority.yielding_in_bulk(corpus):
@@ -3806,6 +3856,7 @@ def _check_unprocessed_sources(
             # Built on first use: a vault whose Sources name no derivative never pays for it.
             return find_module.writer_resolver_snapshot(vault_root)
 
+    replaced = source_corrections.silence(vault_root)
     rows: list[tuple[int, AuditFinding]] = []  # (age_days for sort, finding)
     for page in foreground_priority.yielding_in_bulk(pages):
         request_budget.checkpoint()
@@ -3825,6 +3876,9 @@ def _check_unprocessed_sources(
             ).lifecycle_class
             == "superseded"
         ):
+            continue
+        # The same holds for a Source that a correction replaced.
+        if replaced.covers_page(page):
             continue
         # Kept for safekeeping on purpose, a custody Source never waits as `unprocessed_source`.
         custody = page.frontmatter.get("custody_only") is True
@@ -3947,11 +4001,12 @@ def _check_uncompiled_episodes(
     page the caller can see names it in `sources:`. `lookup` finds that page and
     defaults to `pages`, so a citing page the caller cannot see reads as absent.
     """
+    replaced = source_corrections.silence(vault_root)
     rows: list[AuditFinding] = []
     for coverage in episode_coverage.survey(
         vault_root, pages, lookup=lookup, resolver=resolver, status_basis=status_basis
     ):
-        if not coverage.open:
+        if not coverage.open or replaced.covers(coverage.path):
             continue
         captured = _parse_fm_date(coverage.captured)
         rows.append(
@@ -8912,13 +8967,14 @@ def _entity_recurrence_findings(
     if not pages:
         return []
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
+    replaced = source_corrections.silence(vault_root)
     return [
         _entity_recurrence_finding(candidate)
         for candidate in entity_recurrence_module.collect_pages(
             pages,
             vault_root=vault_root,
             entity_types=entity_types_module.load_entity_types(vault_root),
-            indexable=lambda rel_path: access.is_indexable(vault_root, rel_path),
+            indexable=lambda rel_path: not replaced.covers(rel_path) and access.is_indexable(vault_root, rel_path),
             make_resolver=_entity_recurrence_resolver(vault_root),
             attachment_probe=_entity_recurrence_attachment_probe(vault_root),
             status_basis=status_basis,

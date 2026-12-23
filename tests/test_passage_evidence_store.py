@@ -83,6 +83,33 @@ def test_passage_results_return_keys_from_store_without_a_projection(served, enc
     assert reply["withheld_chunks"] == 0
 
 
+def test_a_replaced_source_supplies_no_passage_in_store_mode(served, encoder):
+    """A replaced source whose passages still rank would quote what its successor left out."""
+    source_schema = schema.load_source_schema(served)
+
+    def save(key, text, **options):
+        path = commands.op_capture_source(
+            served, source_schema, title="Harbour week", source_kind="session",
+            passages=[{"key": key, "text": text}], **options,
+        )["source"]["path"]
+        catch_up(served)
+        semantic_contract.warm_corpus_context(served)
+        return path
+
+    def found():
+        reply = commands.op_ask_memory(served, query="lantern choir oil", result_level="passage", limit=1)
+        return [(hit["path"], hit["passage_key"]) for hit in reply["hits"]]
+
+    old = save("old/1", "The lantern choir burns oil.")
+    assert found() == [(old, "old/1")]
+    with read.snapshot(served) as snapshot:
+        text = snapshot.page(old).body.decode()
+    new = save("new/1", "The keeper orders oil.", correction={
+        "supersedes": old, "expected_hash": vault_module.content_hash(text), "reason": "Asked to leave the choir out.",
+    })
+    assert found() == [(new, "new/1")]
+
+
 def test_keys_give_no_lexical_text_vector_or_score_signal_in_store_mode(served, encoder):
     """Store-derived lexical rows must strip declarations without a Markdown projection."""
     paths = []
