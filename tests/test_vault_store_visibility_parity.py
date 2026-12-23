@@ -286,12 +286,19 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
         grant_reads.append(None)  # one lookup of the session's named paths
         raise authorization_session_lifecycle.AuthorizationSessionUnavailable
 
+    view_reads = []
+
+    def view_grants(_connection, **_kwargs):
+        view_reads.append(1)  # the page's own references read the caller's view of the store
+        raise authorization_session_lifecycle.AuthorizationSessionUnavailable
+
     statements = []
     with monkeypatch.context() as patch:
         patch.setattr(egress.store, "open_authorization_session_read_connection",
                       lambda _root: SimpleNamespace(close=lambda: None))
         patch.setattr(authorization_session_authority, "active_session_grants", active_grants)
         patch.setattr(authorization_session_authority, "read_session_grant_index", grant_candidates)
+        patch.setattr(authorization_session_authority, "active_session_grants_for_projection_resolver", view_grants)
         with request_scope(session), read.request_snapshot(vault), read.snapshot(vault) as snapshot:
             snapshot.connection.set_trace_callback(statements.append)
             try:
@@ -300,6 +307,7 @@ def test_a_withheld_derived_duplicate_does_not_change_visible_refs(vault, monkey
                 snapshot.connection.set_trace_callback(None)
     assert page.get("ref") == memory_refs.memory_ref(identity)
     assert grant_reads.count(None) == 1 and not (set(grant_reads) & twins), grant_reads
+    assert len(view_reads) <= 1
     scope_reads = [sql for sql in statements if "page_admission" in sql and any(path in sql for path in twins)]
     assert 1 < len(scope_reads) < len(twins), scope_reads
     body_reads = [

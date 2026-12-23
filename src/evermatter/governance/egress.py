@@ -8863,6 +8863,7 @@ def postfilter_error(
     vault_root: Path,
     *,
     request_kwargs: Mapping[str, Any] | None = None,
+    released: Iterable[str] = (),
 ) -> BaseException:
     """The terminal egress filter applied to a RAISED payload.
 
@@ -8895,6 +8896,10 @@ def postfilter_error(
     the always-on scrubber runs exactly as it does for results. The gate's own
     empty-policy short circuit keeps an ungoverned vault's text byte-identical.
 
+    `released` holds the paths that the caller has just proven released, such as
+    those of a collection that is still being created, whose files the gate
+    cannot find yet.
+
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
     """
@@ -8903,14 +8908,15 @@ def postfilter_error(
     if vars(type(error)).get("fixed_terminal") is True:
         return error
     vault_root = Path(vault_root)
+    # A file name in any argument is the caller's own word. The error shows it whether or not a file has it.
+    own_words = frozenset(
+        name for text in _strings(request_kwargs or {}) for name in _BARE_FILE_NAME.findall(text)
+    ) if caller_restricted(vault_root) else frozenset()
     gate = _ArtifactReferenceGate(
         vault_root,
         principal=None,
         purpose=None,
-        exempt=_caller_supplied_references(command_name, request_kwargs) | (_reference_keys(frozenset(
-            # A file name in any argument is the caller's own word. The error shows it whether or not a file has it.
-            name for text in _strings(request_kwargs or {}) for name in _BARE_FILE_NAME.findall(text)))
-            if caller_restricted(vault_root) else frozenset()),
+        exempt=_caller_supplied_references(command_name, request_kwargs) | _reference_keys(frozenset(released) | own_words),
         # A restricted caller cannot tell a page that is withheld from one that is absent here either.
         by_view=True,
         operation_text=True,
