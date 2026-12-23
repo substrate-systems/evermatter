@@ -35,7 +35,7 @@ A claim SHALL be a citation through a relation whose registry entry carries the 
 
 ### Requirement: A claim names every stored item that answers to its lookup keys
 
-A claim SHALL name every stored item that answers to one of its lookup keys: the path, stem and title keys, each trailing path of its path that starts at a folder boundary, identities, canonical references and prior paths. A trailing path of a prior path SHALL count as well. It SHALL resolve against every item and retired name, withheld ones included, and take the classes of a matching retired name. An ambiguous claim, a namesake and a reused path SHALL only add classes. A claim that names nothing SHALL give no class, and the owner's status SHALL count and list it.
+A claim SHALL name every stored item that answers to one of its lookup keys: the path, stem and title keys, each trailing path of its path that starts at a folder boundary, identities, canonical references and prior paths. A trailing path of a prior path SHALL count as well. In a vault whose managed root is a folder, a claim that starts with that folder SHALL name only the items that answer to that whole text, and no item whose path ends only in the part below the folder. A page's embed of a file is the one exception: it can add classes to a file whose path ends in that part. A claim SHALL resolve against every item and retired name, withheld ones included, and take the classes of a matching retired name. An ambiguous claim, a namesake and a reused path SHALL only add classes. A claim that names nothing SHALL give no class, and the owner's status SHALL count and list it.
 
 #### Scenario: A restricted writer cites a name that carries a withheld class
 
@@ -53,6 +53,23 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 - **THEN** the note holds the label's class, as a reader resolves the link to that page
 - **AND** when a second page is stored whose path also ends in `A/notes.md`, the note holds the classes of both
 
+#### Scenario: A trailing path names a file
+
+- **WHEN** a labelled page embeds `![[Scans/chart.png]]`, the file is stored at `Clinic/Scans/chart.png`, and a note cites `[[Scans/chart.png]]`
+- **THEN** the file and the note hold the label's class
+- **AND** the note keeps the class after the file is removed
+
+#### Scenario: A Records row links a trailing path
+
+- **WHEN** the link field of a row holds `[[A/notes]]` under an inheriting relation, and a labelled page is stored at `Projects/A/notes.md`
+- **THEN** the row holds the label's class, and a caller from whom the class is withheld does not get the row
+
+#### Scenario: A claim gives the full path of its target
+
+- **WHEN** a note cites `[[Knowledge Base/Notes/index]]`, an open page is stored at that path, and a labelled page is stored at `Knowledge Base/Projects/X/Notes/index.md`
+- **THEN** the note gains no class from the labelled page, also after the open page moves or is removed
+- **AND** when a labelled page is stored at the cited path, the note holds that page's class
+
 #### Scenario: A claim that names nothing
 
 - **WHEN** a note cites a title that no item holds and no retired name holds
@@ -65,12 +82,19 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 
 ### Requirement: A removed item's classes stay under its retired names
 
-When a stored item that holds a class is removed, the store SHALL keep its classes in durable store data under each of its names, as retired names, and under each name that its reverse claims named, as retired claims. The unknown marker SHALL retire like a class. An item that answers to the name of a retired claim SHALL hold its classes. No pass SHALL rebuild or prune them. A store-mode rollback SHALL keep them and export them with the audit trail, and a new migration SHALL restore them.
+When a stored item that holds a class is removed, the store SHALL keep its classes in durable store data under each of its names, as retired names, and under each name that its reverse claims named, as retired claims. The unknown marker SHALL retire like a class. An item that answers to the name of a retired claim SHALL hold its classes. No pass SHALL rebuild or prune them. A change of the naming rule SHALL add the trailing paths of each path that a removed item left, and of each path in a pending removal, and SHALL remove no name. It SHALL cut no title, except in a vault whose managed root is the vault root, where a retired name that holds a slash does not show whether it is a path. A store-mode rollback SHALL keep them and export them with the audit trail, and a new migration SHALL restore them.
 
 #### Scenario: A removed source keeps classifying its citer
 
 - **WHEN** the owner removes a page labelled `health` that a note cites
 - **THEN** the note keeps `health`, also after an owner pass, and after a store-mode rollback and a new migration
+
+#### Scenario: An existing store holds a removed page when the naming rule changes
+
+- **WHEN** an earlier release removed a labelled page at `Clinic/Autumn/visit.md` and a labelled page titled `TCP/IP`, and a release that adds trailing paths opens the store
+- **THEN** a note that cites `[[Autumn/visit]]` holds the label's class once lineage is settled
+- **AND** a note that cites `[[ip]]` gains no class from the removed page titled `TCP/IP`
+- **AND** every retired name that the store held before stays
 
 #### Scenario: Deletion replaces a pending save or a replacement reuses the path
 
@@ -299,12 +323,18 @@ Under a class policy, an item whose effective classes the store cannot prove at 
 
 ### Requirement: A read refuses while lineage is unsettled
 
-Under a class policy, a filtering read SHALL refuse with the retry outcome and serve no partial result while the store cannot prove lineage for the vault: the store has no lineage tables, a page debt row remains, the readiness mark is absent, the claim-rules digest differs, or the pending items exceed the overlay bound. A write's reply filter SHALL withhold every item instead of refusing.
+Under a class policy, a filtering read SHALL refuse with the retry outcome and serve no partial result while the store cannot prove lineage for the vault: the store has no lineage tables, a page debt row remains, the readiness mark is absent, the claim-rules digest differs, or the pending items exceed the overlay bound. So a release that changes the claim rules SHALL make these reads refuse until the store has derived every page again. A release that changes only the naming rule SHALL derive lineage alone, and SHALL NOT wait for a queued or held overlay file. A write's reply filter SHALL withhold every item instead of refusing.
 
 #### Scenario: A body edit to a hub adds no refusal
 
 - **WHEN** a hub that many notes cite gets a body edit that changes no class, claim or name
 - **THEN** no filtering read refuses and no citer is withheld for it
+
+#### Scenario: A release changes only the naming rule
+
+- **WHEN** a release that changes only the naming rule opens an existing store
+- **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived, and the owner reads as before
+- **AND** the store starts no registry pass for the change, and derives its lineage once
 
 #### Scenario: A registry edit that leaves the claim rules equal
 
