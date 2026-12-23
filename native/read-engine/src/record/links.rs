@@ -223,7 +223,7 @@ impl Links {
             names.add(path, title, layout);
         }
         let found = match names.find(name, layout)? {
-            Found::Pages(pages) => pages,
+            Found::Pages(_, pages) => pages,
             Found::Nothing(_) => Vec::new(),
         };
         require(!found.iter().chain(&paths).any(|path| self.rules.loose.contains_key(path)), NameUnresolved)?;
