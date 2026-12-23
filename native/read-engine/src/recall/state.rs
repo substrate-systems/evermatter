@@ -136,15 +136,7 @@ impl States<'_> {
         if self.pages.in_layer(path)? {
             return self.manifest(path).map(Some);
         }
-        let text = match self.reader.page_frontmatter(path)? {
-            None => return Ok(None),
-            Some(None) => return Ok(Some(Map::new())),
-            Some(Some(text)) => text,
-        };
-        match serde_json::from_str(&text) {
-            Ok(Value::Object(page)) => Ok(Some(page)),
-            _ => Err(Reason::PageUnported),
-        }
+        self.reader.stored_frontmatter(path)
     }
 
     /// The properties of a collection's manifest that a state can name. The state of any other page of a collection is

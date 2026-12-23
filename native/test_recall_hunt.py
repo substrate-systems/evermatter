@@ -666,13 +666,60 @@ def test_a_page_with_its_tag_as_plain_text_keeps_its_rules_in_force(engine, tmp_
     `tags: [hub]`. Python serves the rule and the position; the engine takes the page for a hub, leaves both out, and says
     that there is none."""
     pages = {"Knowledge Base/Notes/Insights/tallow-kiln.md": (
-        "---\ntype: insight\nstatus: active\ntags: hub\ntitle: Tallow kiln schedule\n---\n\n# Tallow kiln schedule\n\n"
+        "---\nevermatter_id: 2eab97f1-5f25-4bb5-a6ec-1606b0ee0950\ntype: insight\nstatus: active\ntags: hub\n"
+        "title: Tallow kiln schedule\n---\n\n# Tallow kiln schedule\n\n"
         "- [decision] The kiln fires on Mondays ^monday\n- [preference] A slow candle suits the kiln ^candle\n"
     )}
     packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, {"turn": "Tallow kiln schedule"})
     held = {block: len(packet[block]["items"]) for block in ("standing_rules", "positions")}
     assert held == {"standing_rules": 1, "positions": 1}
     assert {block: len(reply[block]["items"]) for block in held} == held
+
+
+@ONE
+def test_a_rule_on_a_page_without_front_matter_stops_no_recall(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
+    """Two plain Markdown files and a page without a type hold a decision. Python reads no rule from them. The engine
+    handed every recall of such a vault back."""
+    rule = "- [decision] The osier barge sails on {day} ^{name}\n"
+    pages = {
+        "Knowledge Base/Notes/Insights/osier-barge.md": page(951, "Osier barge", rule.format(day="Tuesday", name="tuesday")),
+        "Knowledge Base/Notes/Insights/osier-list.md": "# Osier list\n\n" + rule.format(day="Friday", name="friday"),
+        "Knowledge Base/Entities/osier-crew.md": "# Osier crew\n\n" + rule.format(day="Sunday", name="sunday"),
+        "Knowledge Base/Notes/Insights/osier-log.md": "---\nstatus: active\ntitle: Osier log\n---\n\n# Osier log\n\n"
+        + rule.format(day="Monday", name="monday"),
+    }
+    packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, {"turn": "Osier barge"})
+    assert [item["text"] for item in packet["standing_rules"]["items"]] == ["The osier barge sails on Tuesday"]
+    assert reply["standing_rules"] == packet["standing_rules"]
+
+
+@ONE
+def test_a_block_that_adds_to_a_rule_of_another_page_replaces_nothing(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
+    """A block names a decision of another page and says that it refines it. Python keeps the decision in force. The engine
+    could not read what such a block says, and answered no recall that reads the decision."""
+    pages = {
+        "Knowledge Base/Notes/Insights/withy-press.md": page(
+            952, "Withy press", "## Decision\n- id: soak\n\nThe withies soak for two nights.\n"),
+        "Knowledge Base/Notes/Insights/withy-winter.md": page(
+            953, "Withy winter", "## Claim\n- id: frost\n- relations: refines: [[withy-press#soak]]\n\nIn frost it takes three.\n"),
+    }
+    packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, {"turn": "Withy press"})
+    assert [item["text"] for item in packet["standing_rules"]["items"]] == ["The withies soak for two nights."]
+    assert reply["standing_rules"] == packet["standing_rules"]
+
+
+@ONE
+def test_a_method_beside_a_block_that_replaces_one_of_another_page(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
+    """The page on the Hazel rake holds a technique, and a block that replaces a block of another page. Both sides follow
+    that link and serve the packet whole."""
+    pages = {
+        "Knowledge Base/Notes/Insights/hazel-rake.md": page(954, "Hazel rake", (
+            "- [technique] Steam the tines before they bend ^steam\n\n"
+            "## Claim\n- id: bend\n- relations: supersedes: [[hazel-old#cold]]\n\nA cold tine breaks.\n")),
+        "Knowledge Base/Notes/Insights/hazel-old.md": page(955, "Hazel old", "## Claim\n- id: cold\n\nA tine bends cold.\n"),
+    }
+    packet, _reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, pages, {"turn": "Hazel rake"})
+    assert "could not be read" not in json.dumps(packet)
 
 
 @ONE

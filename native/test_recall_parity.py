@@ -88,6 +88,7 @@ from evermatter.governance.principal import (  # noqa: E402
 )
 from evermatter.vault_store import importer  # noqa: E402
 from evermatter.vault_store import media as store_media  # noqa: E402
+from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -300,6 +301,10 @@ def warmed(root: Path) -> None:
         find.await_query_resolver_build(root, 60)
     if semantic_contract.borrow_link_snapshot(root)[0] is None:
         semantic_contract.build_corpus_context(root)
+    # Whether a method is still in force is read with these maps. While they are missing, Python says that a part of memory
+    # could not be read.
+    if find.recall_resolver_snapshot_at_checkpoint(root, store_read.recall_checkpoint(root, "vault")) is None:
+        find.recall_resolver_snapshot(root)
 
 
 @pytest.fixture

@@ -17,7 +17,7 @@ use crate::read::Reader;
 use crate::recall::{pyjson, Recall};
 use crate::search::pages::Pages;
 use crate::search::query::space;
-use crate::search::{calendar_day, rank};
+use crate::search::{calendar_day, graph, rank};
 use crate::sha256;
 use crate::units::{self, Form, Relation, Unit, Vocabulary};
 
@@ -148,8 +148,11 @@ impl Page {
     /// `activation.normalized_page_type`.
     fn kind(&self) -> Result<Option<String>, Reason> {
         match self.own.get("type") {
-            Some(Value::String(kind)) if kind.is_ascii() => Ok(Some(kind.trim_matches(space).to_ascii_lowercase())),
-            // Python takes a page's type from its folder too.
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(kind)) => {
+                let kind = fold::casefold(kind.trim_matches(space)).ok_or(Reason::PageUnported)?;
+                Ok(Some(kind).filter(|kind| !kind.is_empty()))
+            }
             _ => Err(Reason::PageUnported),
         }
     }
@@ -163,6 +166,7 @@ pub struct Session<'a> {
     pub pages: &'a Pages<'a>,
     pub rules: &'a Rules,
     pub units: &'a Vocabulary,
+    pub graph: &'a graph::Config,
     pub today: (u32, u32, u32),
 }
 
@@ -177,7 +181,14 @@ struct Candidate {
 impl<'a> Session<'a> {
     pub fn new(recall: &'a Recall<'a>, rules: &'a Rules) -> Result<Session<'a>, Reason> {
         let search = recall.search;
-        Ok(Session { reader: recall.reader, pages: recall.pages, rules, units: search.units(), today: search.day()? })
+        Ok(Session {
+            reader: recall.reader,
+            pages: recall.pages,
+            rules,
+            units: search.units(),
+            graph: &search.graph,
+            today: search.day()?,
+        })
     }
 
     /// The pages of `paths` that may hold a marked unit, each with its own date. The index only names the page: its
@@ -260,8 +271,8 @@ impl<'a> Session<'a> {
         {
             return Ok(None);
         }
-        let written = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
-        let page = Page { path: path.to_owned(), own: serde_json::from_str(&written).map_err(|_| Reason::PageUnported)? };
+        let own = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
+        let page = Page { path: path.to_owned(), own };
         if !page.kind()?.is_some_and(|kind| rules.compiled.contains(&kind)) || self.broad(&page)? {
             return Ok(None);
         }
@@ -553,16 +564,24 @@ impl<'a> Session<'a> {
             }
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT DISTINCT source_path, relation_type FROM graph_edges \
+                    "SELECT DISTINCT source_path, relation_type, raw_relation FROM graph_edges \
                      WHERE dst_page_key = ? AND origin = 'semantic_relation' AND source_path <> ? \
                      AND json_extract(metadata, '$.target_fragment') IS NOT NULL",
                 )
                 .map_err(lost)?;
+            type Edge = (String, Option<String>, Option<String>);
             let edges = statement
-                .query_map((&page, path), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .query_map((&page, path), |row| -> rusqlite::Result<Edge> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) })
                 .map_err(lost)?;
             for edge in edges {
-                let (from, kind) = edge.map_err(lost)?;
+                let (from, kind, raw) = edge.map_err(lost)?;
+                // The meaning of what a page wrote is decided when it is read. A name that no registry has replaces
+                // nothing.
+                let kind = match kind {
+                    None => self.graph.meaning(&raw.unwrap_or_default())?,
+                    kind => kind,
+                };
+                let Some(kind) = kind else { continue };
                 if self.rules.replaces.get(&kind) != Some(&false) && self.pages.speaks(&from)? {
                     return Err(Reason::PageUnported);
                 }

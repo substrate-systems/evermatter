@@ -12,7 +12,7 @@ use std::rc::Rc;
 
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use crate::fold;
 use crate::protocol::Reason;
@@ -401,7 +401,6 @@ impl<'a> Pages<'a> {
             return Ok(page.page_type.as_deref());
         }
         let front = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
-        let front: Map<String, Value> = serde_json::from_str(&front).map_err(|_| Reason::PageUnported)?;
         for key in ["name", "description"] {
             match front.get(key) {
                 // The store keeps an unquoted day as text, and Python reads it as no text at all.

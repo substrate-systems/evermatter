@@ -228,8 +228,11 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
             print(refused, found)
             assert not wrong, "\n\n".join(f"{query}: {error}" for query, error in wrong.items())
             # Recall and the store disagree on a folder in wide letters, and the matcher of the words that ask for recent
-            # pages takes no dotless i for an i. The engine leaves both to Python.
-            assert refused == {"whimbrel": "page_unported", "kelp kit ton\u0131ght": "args_unported"}, refused
+            # pages takes no dotless i for an i. The store never writes the file of a page whose folder stands on disk in
+            # another spelling. The engine leaves all three to Python.
+            assert refused == {
+                "fulmar": "projection_behind", "whimbrel": "page_unported", "kelp kit ton\u0131ght": "args_unported",
+            }, refused
             missing = [query for query in ("fulmar", "phalarope", *known) if not found[query]]
             assert not missing and "referents" in oracle, f"Python finds nothing for {missing} in {found}"
 

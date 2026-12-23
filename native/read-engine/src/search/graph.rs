@@ -45,7 +45,7 @@ impl Config {
     }
 
     /// `RelationRegistry.resolve(raw).canonical`. Text that lowers here otherwise than in the worker refuses.
-    fn meaning(&self, raw: &str) -> Result<Option<String>, Reason> {
+    pub fn meaning(&self, raw: &str) -> Result<Option<String>, Reason> {
         if !words::portable(raw) {
             return Err(Reason::PageUnported);
         }
