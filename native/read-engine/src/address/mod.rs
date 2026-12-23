@@ -1,9 +1,11 @@
-//! `inspect_source_url`: which Sources hold one web address (`sources_by_url.lookup`), for the vault's owner.
+//! `inspect_source_url`: which Sources hold one web address, and which one keeps a given file (`sources_by_url.lookup`),
+//! for the vault's owner.
 //!
 //! The derived rows only propose pages. Each of them is read again from the store and its address is taken from its own
 //! header, as Python does. A page that this port cannot read as Python does refuses the whole call, because a count
 //! without it would be wrong.
 
+mod bytes;
 mod url;
 
 use std::path::Path;
@@ -43,6 +45,8 @@ struct State {
     retired: Vec<String>,
     /// The document forms that hold a work's text (`document_forms.holds_work_text`), in each spelling.
     full_texts: Vec<String>,
+    /// `originals.binding_for` can say which media store the vault has. While it fails, Python counts no original.
+    store_binding: bool,
     /// `sources_by_url.LIMIT`: the most Sources that one reply lists.
     limit: usize,
     /// `upload_sessions.max_bytes_from_env`.
@@ -58,6 +62,8 @@ pub struct Admitted {
     discussion: J,
     /// The canonical form of the address that the caller asks for.
     url: String,
+    /// The hash of the file that the caller holds.
+    sha256: Option<String>,
 }
 
 /// The decisions that read no store: who asks, what it asks, and the vault's configuration.
@@ -66,27 +72,28 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     let sent = request.state.get("address").ok_or(Reason::BadFrame)?;
     let address = State::deserialize(sent).map_err(|_| Reason::BadFrame)?;
     let discussion = J::from_compact(&address.discussion).ok_or(Reason::BadFrame)?;
-    let url = arguments(&request.args)?;
+    let (url, sha256) = arguments(&request.args)?;
     admit_vault(&read)?;
     read::governance_inert(&read.vault)?;
     if !address.indexed {
         return Err(Reason::RowsOutdated);
     }
-    Ok(Admitted { read, address, discussion, url })
+    Ok(Admitted { read, address, discussion, url, sha256 })
 }
 
-/// The address in its canonical form. A value that Python answers with an error is Python's to answer.
-fn arguments(args: &Value) -> Result<String, Reason> {
-    let mut asked = None;
+/// The address in its canonical form, and the hash. A value that Python answers with an error is Python's to answer.
+fn arguments(args: &Value) -> Result<(String, Option<String>), Reason> {
+    let (mut asked, mut sha256) = (None, None);
     for (key, value) in args.as_object().ok_or(Reason::ArgsUnported)? {
         match key.as_str() {
             "url" => asked = value.as_str(),
             "sha256" if value.is_null() => {}
+            "sha256" => sha256 = Some(value.as_str().filter(|hash| is_sha256(hash)).ok_or(Reason::ArgsUnported)?.to_owned()),
             _ => return Err(Reason::ArgsUnported),
         }
     }
     let asked = asked.filter(|asked| asked.chars().count() <= MAX_URL_CHARS).ok_or(Reason::ArgsUnported)?;
-    url::canonical_url(asked).ok().flatten().ok_or(Reason::ArgsUnported)
+    Ok((url::canonical_url(asked).ok().flatten().ok_or(Reason::ArgsUnported)?, sha256))
 }
 
 /// The vault answers from its store, in one of the two layouts, and the worker can hold its files.
@@ -121,13 +128,13 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let mut held = look.holders(&admitted.url)?;
     let count = held.len();
     held.reverse(); // the newest capture reads first
-    let records = held.iter().map(Source::record).collect();
+    let mut records: Vec<Record> = held.iter().map(Source::record).collect();
     let sources = held.iter().take(admitted.address.limit).map(|source| look.shown(source)).collect::<Result<_, _>>()?;
     let (state, summary) = match count {
         0 => ("none", format!("Not saved: no Source you can read holds {}.", admitted.url)),
         _ => ("found", format!("Already saved: {count} Source(s) hold {}.", admitted.url)),
     };
-    let reply = J::obj([
+    let mut reply = vec![
         ("user_summary", J::Str(summary)),
         ("state", J::str(state)),
         ("url", J::str(&admitted.url)),
@@ -135,13 +142,25 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         ("sources", J::Arr(sources)),
         ("max_upload_bytes", J::Int(admitted.address.max_upload_bytes)),
         ("discussion", admitted.discussion.clone()),
-    ]);
+    ];
+    if let Some(sha256) = &admitted.sha256 {
+        let same = match look.keeper(sha256)? {
+            None => J::obj([("state", J::str("none"))]),
+            Some(source) => {
+                if !held.iter().any(|other| other.path == source.path) {
+                    records.push(source.record());
+                }
+                J::obj([("state", J::str("found")), ("ref", J::Str(source.reference)), ("path", J::Str(source.path))])
+            }
+        };
+        reply.push(("same_bytes", same));
+    }
     control.stop_reason().map_or(Ok(()), Err)?;
     Ok(Reply {
         id: Some(request.id.clone()),
         status: Status::Served,
         reason: None,
-        reply,
+        reply: J::obj(reply),
         records,
         // The lookup writes no log.
         intents: Vec::new(),
@@ -158,8 +177,15 @@ struct Source {
     revision: i64,
     front: Y,
     protected: bool,
-    /// The vault path of the original file, or none for a page whose own text is what it holds.
-    artifact: Option<String>,
+    /// None for a page whose own text is what it holds.
+    original: Option<Original>,
+}
+
+/// The file that a page keeps, as the page states it.
+struct Original {
+    /// Its path in the vault.
+    path: String,
+    sha256: String,
 }
 
 impl Source {
@@ -211,7 +237,10 @@ impl Lookup<'_> {
             if self.silence.covers(&path) || !self.in_sources(&path)? {
                 continue;
             }
-            held.extend(self.source(path, |held| held == url)?);
+            let Some(source) = self.source(path)? else { continue };
+            if address(&source.front)?.is_some_and(|address| address == url) {
+                held.push(source);
+            }
         }
         Ok(held)
     }
@@ -224,29 +253,20 @@ impl Lookup<'_> {
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
-    /// Whether the page is one of the captured Sources (`vault.in_append_only_tree`). A path that Python may read as
-    /// another file, or whose page also asks for the approval of its container, refuses.
+    /// Whether the page is one of the captured Sources (`vault.in_append_only_tree`). One whose path Python may read as
+    /// another file, or that is released only with the signed container it came from, refuses.
     fn in_sources(&self, path: &str) -> Result<bool, Reason> {
-        let hex = |at: Option<&u8>| at.is_some_and(u8::is_ascii_hexdigit);
-        let quoted = |name: &str| {
-            let name = name.as_bytes();
-            (0..name.len()).any(|at| name[at] == b'%' && hex(name.get(at + 1)) && hex(name.get(at + 2)))
-        };
-        let plain = |name: &str| {
-            !name.is_empty()
-                && !name.starts_with(['.', ' '])
-                && !name.ends_with(['.', ' '])
-                && !name.contains(|c: char| c.is_control() || matches!(c, '\\' | ':'))
-                && !quoted(name)
-        };
-        let folded = fold::casefold(path).ok_or(Reason::PageUnported)?;
-        if fold::nfkc(path).as_deref() != Some(path) || !path.split('/').all(plain) || folded.contains(".asice.documents/") {
-            return Err(Reason::PageUnported);
-        }
-        let managed = fold::casefold(&self.reader.state.vault.managed_prefix).ok_or(Reason::PageUnported)?;
+        let fold = |name: &str| fold::casefold(name).ok_or(Reason::PageUnported);
+        let same = |name: &str, other: &str| Ok(fold(name)? == fold(other)?);
+        let managed = self.reader.state.vault.managed_prefix.trim_end_matches('/');
+        let (first, below) = path.split_once('/').unwrap_or((path, ""));
         // Without the name of the managed folder Python reads the path as one below it.
-        let below = folded.strip_prefix(managed.as_str()).unwrap_or(&folded);
-        Ok(below.split('/').next() == fold::casefold(&self.state.sources).as_deref())
+        let head = if same(first, managed)? { below.split('/').next().unwrap_or_default() } else { first };
+        if !path.contains('\\') && !same(head, &self.state.sources)? {
+            return Ok(false);
+        }
+        let folded = fold(path)?;
+        if plain_path(path) && !folded.contains(".asice.documents/") { Ok(true) } else { Err(Reason::PageUnported) }
     }
 
     /// `raw_protection.marked` for a path of `in_sources`.
@@ -255,9 +275,8 @@ impl Lookup<'_> {
         Ok(folded.split('/').any(|name| name.starts_with(&self.state.protected_prefix)))
     }
 
-    /// What the page at `path` holds now (`duplicates.readable_page`), when it has an identity and `wanted` takes its
-    /// address. None when it holds nothing.
-    fn source(&self, path: String, wanted: impl Fn(&str) -> bool) -> Result<Option<Source>, Reason> {
+    /// What the page at `path` holds now (`duplicates.readable_page`). None when it holds nothing or has no identity.
+    fn source(&self, path: String) -> Result<Option<Source>, Reason> {
         self.reader.control.stop_reason().map_or(Ok(()), Err)?;
         let row: Option<(Vec<u8>, String, i64)> = self
             .reader
@@ -282,21 +301,8 @@ impl Lookup<'_> {
         if retired || front.get("episode").is_some() {
             return Ok(None);
         }
-        let address = match front.get("url") {
-            Some(Y::Str(address)) => {
-                // Python drops a line break or a tab inside an address before it reads the scheme.
-                if address.contains(|c: char| c.is_ascii_control()) {
-                    return Err(Reason::PageUnported);
-                }
-                url::canonical_url(address).map_err(|_| Reason::PageUnported)?
-            }
-            _ => None,
-        };
-        if !address.is_some_and(|address| wanted(&address)) {
-            return Ok(None);
-        }
         let present = |key: &str| front.get(key).filter(|value| **value != Y::Null);
-        let artifact = match (present("evidence_file"), present("binary_sha256")) {
+        let original = match (present("evidence_file"), present("binary_sha256")) {
             (None, None) => {
                 let holds = if front.get("original_sha256").is_some() {
                     fenced_capture(&text, &self.state.capture_heading).is_some()
@@ -308,8 +314,8 @@ impl Lookup<'_> {
                 }
                 None
             }
-            (Some(Y::Str(artifact)), Some(Y::Str(digest))) if !artifact.is_empty() && is_sha256(digest) => {
-                Some(artifact.clone())
+            (Some(Y::Str(path)), Some(Y::Str(sha256))) if !path.is_empty() && is_sha256(sha256) => {
+                Some(Original { path: path.clone(), sha256: sha256.clone() })
             }
             _ => return Ok(None),
         };
@@ -318,7 +324,7 @@ impl Lookup<'_> {
         };
         let protected = self.protected(&path)?;
         let reference = format!("{}{id}", self.reader.state.names.ref_prefix);
-        Ok(Some(Source { path, reference, revision, front, protected, artifact }))
+        Ok(Some(Source { path, reference, revision, front, protected, original }))
     }
 
     /// The header and the body of a page. Python must read the same, and must need nothing else to release the page.
@@ -338,7 +344,7 @@ impl Lookup<'_> {
 
     /// One entry of `sources`.
     fn shown(&self, source: &Source) -> Result<J, Reason> {
-        let keeps_original = source.artifact.is_some();
+        let keeps_original = source.original.is_some();
         let full_text = match source.front.get("document_form") {
             Some(Y::Str(form)) => {
                 self.state.full_texts.contains(&fold::casefold(read::py_strip(form)).ok_or(Reason::PageUnported)?)
@@ -355,6 +361,33 @@ impl Lookup<'_> {
             ("holds_content", J::Bool(keeps_original || full_text)),
         ]))
     }
+}
+
+/// The canonical form of the address that a page's own header states.
+fn address(front: &Y) -> Result<Option<String>, Reason> {
+    let Some(Y::Str(address)) = front.get("url") else { return Ok(None) };
+    // Python drops a line break or a tab inside an address before it reads the scheme.
+    if address.contains(|c: char| c.is_ascii_control()) {
+        return Err(Reason::PageUnported);
+    }
+    url::canonical_url(address).map_err(|_| Reason::PageUnported)
+}
+
+/// Whether Python opens the file of exactly this name: it reads names in their NFKC form, a quoted character as the one
+/// it stands for, and a backslash as a slash, and it keeps names with a dot in front for itself.
+fn plain_path(path: &str) -> bool {
+    let hex = |at: Option<&u8>| at.is_some_and(u8::is_ascii_hexdigit);
+    let quoted = |name: &[u8]| {
+        (0..name.len()).any(|at| name[at] == b'%' && hex(name.get(at + 1)) && hex(name.get(at + 2)))
+    };
+    let plain = |name: &str| {
+        !name.is_empty()
+            && !name.starts_with(['.', ' '])
+            && !name.ends_with(['.', ' '])
+            && !name.contains(|c: char| c.is_control() || matches!(c, '\\' | ':'))
+            && !quoted(name.as_bytes())
+    };
+    path.split('/').all(plain) && fold::nfkc(path).as_deref() == Some(path)
 }
 
 /// `str(value or "")` of a header's value. One whose text this port cannot give exactly refuses.

@@ -8,6 +8,7 @@ test runs on a vault with a managed folder and on one without.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 import time
@@ -22,6 +23,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import engine_read, same_reply, save, store_vault
 
+from evermatter import add as add_module
 from evermatter import (
     commands,
     document_forms,
@@ -32,7 +34,6 @@ from evermatter import (
     schema,
     vault,
 )
-from evermatter import add as add_module
 from evermatter import server as server_module
 from evermatter.collection_store import connection
 from evermatter.read_engine_address_state import address_frame_state
@@ -282,6 +283,95 @@ def test_the_owner_sees_a_protected_source_of_an_address(shelf):
     assert (source["path"], source["raw_protected"], source["keeps_original"]) == (secret, True, True)
 
 
+def keep(shelf, name: str, data: bytes, address: str | None = None, *, beside: str = ".bin.md", **fields: str) -> str:
+    """A Source that keeps a file with these bytes. The path of its page."""
+    original = f"{shelf.sources}/{name}.bin"
+    (shelf.root / original).parent.mkdir(parents=True, exist_ok=True)
+    (shelf.root / original).write_bytes(data)
+    held = {"evidence_file": original, "binary_sha256": sha(data), "binary_size": str(len(data))} | fields
+    return shelf.put(f"{name}{beside}".removesuffix(".md"), page(address, **held))
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def test_the_earliest_source_that_keeps_a_file_is_named_and_no_other_holder_of_its_bytes(shelf):
+    plan, text, secret, moved, bare = b"pier plan", "The pier is closed.", b"pier login", b"moved plan", b"lens plan"
+    shelf.put("text holder", page(PIER, body=f"## Capture\n\n{text}"))
+    # Python looks for an original only in the folder of its page.
+    keep(shelf, "moved plan", moved, evidence_file=kbdir.managed_join("Sources/moved plan.bin"))
+    shelf.settle()
+    first = keep(shelf, "willow plan", plan, PIER)
+    shelf.settle()
+    keep(shelf, "aspen plan", plan, TIDE)
+    keep(shelf, "__exomem_raw_v1__pier-login", secret, PIER)
+    # An older page has another name than its original's, and one states no size of it.
+    named = keep(shelf, "lens plan", bare, beside=".md", binary_size=None)
+    keep(shelf, "retired plan", b"retired plan", status="superseded")
+    keep(shelf, "nameless plan", b"nameless plan", evermatter_id=None)
+    shelf.settle()
+
+    said = shelf.same(PIER, "found", 3, sha(plan))
+    assert list(said)[-1] == "same_bytes" and said["same_bytes"]["path"] == first
+    # The file belongs to a Source of another address too, and the reply names it all the same.
+    assert shelf.same("https://harbour.example/none", "none", 0, sha(plan))["same_bytes"]["path"] == first
+    assert shelf.same(TIDE, "found", 1, sha(bare))["same_bytes"]["path"] == named
+    for holder, data in {"no page": b"no page", "a text": text.encode(), "a protected page": secret, "another folder": moved,
+                         "a retired page": b"retired plan", "a page without an identity": b"nameless plan"}.items():
+        assert shelf.same(PIER, "found", 3, sha(data))["same_bytes"] == {"state": "none"}, holder
+    for path, data in ((first, plan), (named, bare)):
+        assert shelf.sql("SELECT count(*) FROM pages WHERE path = ? AND payload_hash = ?", path, sha(data)) == [(1,)]
+    assert shelf.sql("SELECT count(*) FROM pages WHERE payload_hash IN (?, ?)", sha(text.encode()), sha(secret)) == [(2,)]
+    # A row that names a page of other bytes gives none of them.
+    shelf.sql("UPDATE pages SET payload_hash = ? WHERE path = ?", sha(b"no page"), named)
+    assert shelf.same(PIER, "found", 3, sha(b"no page"))["same_bytes"] == {"state": "none"}
+
+
+def test_the_file_of_a_replaced_source_is_not_offered_again(shelf, tmp_path):
+    data = b"the first plan"
+    (tmp_path / "plan.bin").write_bytes(data)
+    old = shelf.written(
+        title="Pier plan, first", content="The plan of the pier.", url=TIDE,
+        artifact=add_module.SourceArtifact(staged_path=tmp_path / "plan.bin", filename="plan.bin"),
+    )
+    shelf.settle()
+    assert shelf.same(TIDE, "found", 1, sha(data))["same_bytes"]["path"] == old
+    new = shelf.corrected(old, PIER)
+    shelf.settle()
+    assert shelf.same(TIDE, "none", 0, sha(data))["same_bytes"] == {"state": "none"}
+    shelf.removed(new)
+    shelf.settle()
+    assert old in [path for path, in shelf.sql("SELECT path FROM pages WHERE payload_hash = ?", sha(data))]
+    assert shelf.same(TIDE, "none", 0, sha(data))["same_bytes"] == {"state": "none"}
+
+
+def test_the_engine_names_no_file_that_it_cannot_prove(shelf):
+    names = ("lost plan", "linked plan", "twin plan", "note plan", "paired plan", "good plan")
+    data = {name: name.encode() for name in names}
+    for name in names:
+        beside = ".md" if name == "paired plan" else ".bin.md"
+        extra = {"evidence_file": f"{shelf.sources}/a note.md"} if name == "note plan" else {}
+        keep(shelf, name, data[name], beside=beside, **extra)
+    # This page lies beside the original of another one, and states other bytes of it.
+    keep(shelf, "paired plan", data["paired plan"], binary_sha256=sha(b"other bytes"))
+    shelf.settle()
+    place = {name: shelf.root / shelf.sources / f"{name}.bin" for name in names}
+    place["lost plan"].unlink()
+    place["linked plan"].rename(place["linked plan"].with_name("elsewhere.bin"))
+    place["linked plan"].symlink_to("elsewhere.bin")
+    place["twin plan"].with_name("twin.bin").hardlink_to(place["twin plan"])
+    for name in names[:-1]:
+        assert shelf.refused("page_unported", TIDE, sha(data[name]))["same_bytes"] == {"state": "none"}, name
+    # Without the hash the same pages stop nothing.
+    shelf.same(TIDE, "none", 0)
+    good = sha(data["good plan"])
+    assert shelf.same(TIDE, "none", 0, good)["same_bytes"]["state"] == "found"
+    shelf.refused("page_unported", TIDE, good, address=lambda sent: sent | {"store_binding": False})
+    for wrong in ("", good.upper(), good[:-1], good + "0", "g" * 64):
+        assert shelf.refused("args_unported", TIDE, wrong) is None, wrong
+
+
 def test_a_row_only_proposes_a_page(shelf):
     """A row that says more than its page must not make a Source out of it."""
     right = shelf.put("right one", page(TIDE))
@@ -295,7 +385,6 @@ def test_a_row_only_proposes_a_page(shelf):
 
 
 def test_the_engine_refuses_what_it_cannot_say(shelf):
-    parked_path = "waiting one"
     unread = {
         "a number": page("https://harbour.example/number", title="1.50"),
         "a list": page("https://harbour.example/list", title="[low, high]"),
@@ -340,7 +429,7 @@ def test_the_engine_refuses_what_it_cannot_say(shelf):
     # A page that was saved but whose rows still wait: Python does not find it yet, and "none" would be wrong soon.
     with shelf.monkeypatch.context() as parked:
         parked.setattr(derivation, "drain", lambda *_a, **_k: SimpleNamespace(left=0))
-        shelf.put(parked_path, page(TIDE))
+        shelf.put("waiting one", page(TIDE))
         assert shelf.sql("SELECT count(*) FROM store_derivation_queue")[0][0]
         shelf.refused("derivation_behind", TIDE)
 
