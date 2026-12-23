@@ -2557,9 +2557,23 @@ def find(
 
         return egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
 
+    # The caller asked for pictures only: its own filters require an image or video kind, or it named people.
+    pictures_only = face_restriction is not None or structured_filters.requires_one_of(
+        filter_plan, "page.file_type", media_types.VISUAL_KINDS
+    )
+    # Pictures take turns by the words they hold, so a page that release withholds later must neither count nor
+    # take a turn (`picture_words.by_turns`). None when release withholds nothing from this caller.
+    picture_release: Callable[[str], bool] | None = None
+    if pictures_only and mode == "hybrid" and query_norm:
+        from .governance import egress
+
+        if admit_path is not None or egress.gate_state(vault_root)[1]:
+            picture_release = egress.page_release_filter(vault_root)
+
     cache_size = (
         0
         if (prefer_used or mixed or retrieval_trace is not None or pending_active or admit_path is not None
+            or picture_release is not None  # the order is this caller's own
             # What a restricted caller may see decides whether BM25 answers, so that answer is its own.
             # The other modes reach a keyword search only as a failed lane, which no cache keeps.
             or (mode == "keyword" and query_norm and _release() is not None))
@@ -2962,10 +2976,7 @@ def find(
     # Only the caller's own filters size the candidate pool. Admission narrows
     # what every lane ranks; it never deepens the pool (`collect_candidates`).
     filtered = eligible_paths is not None
-    # The caller asked for pictures only: its own filters require an image or video kind, or it named people.
-    media_restricted = filtered and (face_restriction is not None or structured_filters.requires_one_of(
-        filter_plan, "page.file_type", media_types.VISUAL_KINDS
-    ))
+    media_restricted = filtered and pictures_only
     if admitted_paths is not None:
         eligible_paths = admitted_paths if eligible_paths is None else eligible_paths & admitted_paths
 
@@ -3045,6 +3056,7 @@ def find(
                 eligible_paths=eligible_paths,
                 filtered=filtered,
                 media_restricted=media_restricted,
+                picture_release=picture_release,
                 admitted_paths=admitted_paths,
                 recall_scope="kb" if scope == "kb-only" else "vault",
                 retrieval_trace=retrieval_trace,
@@ -8088,6 +8100,7 @@ def _find_semantic(
     eligible_paths: set[str] | None = None,
     filtered: bool = False,
     media_restricted: bool = False,
+    picture_release: Callable[[str], bool] | None = None,
     admitted_paths: set[str] | None = None,
     recall_scope: str | None = None,
     retrieval_trace: Any | None = None,
@@ -8232,6 +8245,7 @@ def _find_semantic(
             eligible_paths=eligible_paths,
             filtered=filtered,
             media_restricted=media_restricted,
+            picture_release=picture_release,
             admitted_paths=admitted_paths,
             capture_trace=retrieval_trace is not None,
             query_vector_provider=query_vector_provider,
@@ -8451,7 +8465,7 @@ def _find_semantic(
     if on_pictures:
         # `selected_page` drops the ineligible paths too; dropped there, they would first have taken a turn.
         paths, walked = itertools.tee(path for path in ranked_paths() if path in listed)
-        page_by_turns = picture_words.by_turns(walked, on_pictures.__contains__, len(on_pictures))
+        page_by_turns = picture_words.by_turns(walked, on_pictures.__contains__, len(on_pictures), picture_release)
         if not may_rerank:
             paths, page_by_turns = page_by_turns, ()
     extra_paths: set[str] = set()
@@ -8570,7 +8584,8 @@ def _find_semantic(
 
         select(paths, target_n)
         # A rerank scores the places that it scored without the turns, so no photo leaves its pool, and beside them
-        # the page that the turns alone would show. That brings at most half a page, rounded up, all of one kind.
+        # the page that the turns alone would show. Every second turn takes a result from the first `limit` places,
+        # so that brings only pictures with the words, at most half a page, rounded up.
         brought = select(page_by_turns, limit)
         rerank_candidate_limit = bounded_rerank.candidate_limit(limit, rerank_max_candidates, beyond=brought)
         brought_paths = {path for path, _page, _excerpt in selected[len(selected) - brought:]}
@@ -9017,7 +9032,10 @@ def _find_semantic(
         hits = [hit for hit in hits if hit.path not in extra_paths]
         if on_pictures:
             # After the rerank, which has its own order, and after every page that dropped out and left its turn empty.
-            hits = list(picture_words.by_turns(hits, lambda hit: hit.path in on_pictures, len(on_pictures)))
+            hits = list(picture_words.by_turns(
+                hits, lambda hit: hit.path in on_pictures, len(on_pictures),
+                None if picture_release is None else lambda hit: picture_release(hit.path),
+            ))
         passage_preference = None
         if bundle.neutral_prefix:
             passages = {

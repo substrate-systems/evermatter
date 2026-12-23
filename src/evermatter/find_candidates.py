@@ -520,6 +520,7 @@ def collect_candidates(
     eligible_paths: set[str] | None = None,
     filtered: bool = False,
     media_restricted: bool = False,
+    picture_release: Callable[[str], bool] | None = None,
     admitted_paths: set[str] | None = None,
     capture_trace: bool = False,
     query_vector_provider: Callable[[], Any] | None = None,
@@ -1163,7 +1164,7 @@ def collect_candidates(
     if lexical_members:
         from . import picture_words
 
-        word_pages = picture_words.pages_to_check((bm25_ranking, keyword_ranking), lexical_members)
+        word_pages = picture_words.pages_to_check((bm25_ranking, keyword_ranking), lexical_members, picture_release)
         if rows is not None:
             rows.ensure(page for _result, page in word_pages)
     visibility = _LEXICALLY_VISIBLE

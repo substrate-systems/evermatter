@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator
+from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -26,6 +27,7 @@ from evermatter import (
     picture_words,
     preserve,
     readiness,
+    request_budget,
 )
 from evermatter import find as find_module
 
@@ -209,6 +211,10 @@ def test_an_explained_search_says_which_pictures_hold_the_words(vault: Path, mon
     assert marked == ["greenhouse-sign"]
 
 
+def _row(text: str) -> SimpleNamespace:
+    return SimpleNamespace(body_norm=text, stem_set=frozenset(bm25.tokenize(text)), media_type="image")
+
+
 def _holders(query: str, rows: dict[str, str], opened: list[str]) -> set[str]:
     """The rule over pages given as their searched text, checked in order; `opened` records each file it opens."""
 
@@ -217,9 +223,7 @@ def _holders(query: str, rows: dict[str, str], opened: list[str]) -> set[str]:
         return SimpleNamespace(body="", frontmatter={})
 
     pages = picture_words.pages_to_check([list(rows)], {path: {path} for path in rows})
-    stored = {
-        path: SimpleNamespace(body_norm=text, stem_set=frozenset(bm25.tokenize(text))) for path, text in rows.items()
-    }
+    stored = {path: _row(text) for path, text in rows.items()}
     return picture_words.holders(query, pages, stored.get, open_page)
 
 
@@ -242,6 +246,36 @@ def test_the_pages_to_check_come_by_their_better_place_and_then_by_path() -> Non
     pages = picture_words.pages_to_check([["c", "b", "a"], ["b", "tour"]], members)
 
     assert [page for _result, page in pages] == ["b", "c", "tour", "tour.frames/1", "tour.frames/2", "a"]
+
+
+def test_withheld_pages_take_no_place_among_the_pages_to_check() -> None:
+    withheld = [f"withheld-{n:03}" for n in range(picture_words.MAX_PAGES_CHECKED)]
+    members = {name: {name} for name in [*withheld, "sign"]} | {"tour": {"tour", "withheld-frame"}}
+
+    pages = picture_words.pages_to_check(
+        [[*withheld, "tour", "sign"]], members, lambda path: not path.startswith("withheld")
+    )
+
+    assert pages == [("tour", "tour"), ("sign", "sign")]
+
+
+def test_the_look_for_the_words_stops_at_the_deadline_and_says_so() -> None:
+    signs = [f"sign-{n}" for n in range(5)]
+    budget = request_budget.RequestBudget(seconds=60)
+
+    def row_of(path: str) -> SimpleNamespace:
+        if path == "sign-2":
+            budget.deadline = 0
+        return _row("# sign\n\n## extracted text\n\nquillwort")
+
+    token = request_budget.set_current(budget)
+    try:
+        found = picture_words.holders("quillwort", [(sign, sign) for sign in signs], row_of, lambda _path: None)
+    finally:
+        request_budget.reset_current(token)
+
+    assert found == {"sign-0", "sign-1", "sign-2"}
+    assert budget.truncated == ["words_on_picture"]
 
 
 @pytest.mark.parametrize(("readings", "held"), [(["\u51fa", "\u53e3"], set()), (["\u51fa\n\u53e3"], {"door"})])
@@ -271,10 +305,39 @@ def test_a_search_reads_no_further_than_the_last_picture_with_the_words() -> Non
 
 @pytest.mark.parametrize(
     ("ranked", "expected"),
-    [("abC", "Cab"), ("aBCD", "BaCD"), ("AB", "AB"), ("abc", "abc"), ("abcDEF", "DaEbFc"), ("", "")],
+    [("abC", "Cab"), ("aBCD", "BaCD"), ("ABab", "ABab"), ("abc", "abc"), ("abcDEF", "DaEbFc"), ("", "")],
 )
-def test_the_two_kinds_take_turns_and_the_longer_one_ends_the_list(ranked: str, expected: str) -> None:
+def test_the_next_picture_with_the_words_and_the_next_of_the_list_take_turns(ranked: str, expected: str) -> None:
     assert "".join(picture_words.by_turns(ranked, str.isupper, 6)) == expected
+
+
+def _turns(kinds: str) -> list[int]:
+    """The places of `kinds` in the order the turns give: W holds the words, o does not, x is withheld."""
+    released = (lambda place: kinds[place] != "x") if "x" in kinds else None
+    turns = picture_words.by_turns(range(len(kinds)), lambda place: kinds[place] == "W", kinds.count("W"), released)
+    return list(turns)
+
+
+def test_no_picture_with_the_words_falls_and_no_other_falls_below_double_its_place() -> None:
+    for kinds in (kinds for size in range(1, 10) for kinds in product("Wo", repeat=size)):
+        order = _turns("".join(kinds))
+        assert sorted(order) == list(range(len(kinds)))
+        for place, was in enumerate(order, start=1):
+            assert place <= (was + 1 if kinds[was] == "W" else 2 * (was + 1)), kinds
+
+
+def test_the_released_pictures_stand_as_if_the_withheld_ones_did_not_exist() -> None:
+    for kinds in (kinds for size in range(1, 8) for kinds in product("Wox", repeat=size)):
+        released = [place for place, kind in enumerate(kinds) if kind != "x"]
+        alone = _turns("".join(kinds[place] for place in released))
+        assert [place for place in _turns("".join(kinds)) if place in released] == [released[n] for n in alone], kinds
+
+
+@pytest.mark.parametrize("line", ["[1:02:30] [Speaker A]: Hello", "[0:30] Hello", "[Speaker A]: Hello", "Hello"])
+def test_the_times_and_labels_of_a_transcript_are_not_words_in_it(line: str) -> None:
+    own = picture_words.own_text(f"# tour\n\n## extracted text\n\nwelcome\n{line.lower()}", transcript=True)
+
+    assert [word.forms[0] for word in bm25.written_words(own)] == ["welcome", "hello"]
 
 
 @pytest.mark.parametrize(

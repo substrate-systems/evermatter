@@ -1,7 +1,7 @@
 {
   "about": [
     "Searches over small invented picture libraries, for every engine that ranks pictures.",
-    "pictures: name; kind (image unless it says video); text, the words read off the picture, or the transcript of a video; similarity, the cosine of the picture and the query. A picture without text holds the no-text placeholder.",
+    "pictures: name; kind (image unless it says video); text, the words read off the picture, or the transcript of a video, whose lines may begin with a time and a speaker's label; similarity, the cosine of the picture and the query. A picture without text holds the no-text placeholder.",
     "Optional fields of a picture: title, caption, folder, notes; unsure_text, the words the reader was not sure of; readings, each a text that a client read off the picture, or that text with the client's confidence from 0 to 1; people; frames, each with at (seconds), text and similarity. A video with frames has no similarity of its own. An entry with a count is a series: name-01, name-02 and so on, evenly spaced from the first similarity to the last.",
     "Pictures enter the library in the order listed, which decides nothing: pictures of equal similarity rank by the path of the picture file.",
     "others: a series of textless pictures named other, with an optional kind and people.",
@@ -342,7 +342,7 @@
       ],
       "others": {"count": 8, "from": 0.3, "to": 0.1},
       "search": {"query": "quillwort", "file_types": ["image"]},
-      "expected": ["sign-a", "photo-a", "sign-b", "photo-b", "other-01"]
+      "expected": ["sign-a", "sign-b", "photo-a", "photo-b", "other-01"]
     },
     {
       "name": "equal-pictures-rank-by-path-in-a-larger-library",
@@ -369,15 +369,46 @@
       "listed": 4
     },
     {
-      "name": "a-rerank-keeps-the-photo-that-stands-behind-many-pictures-with-the-word",
+      "name": "a-rerank-holds-back-no-picture-with-the-word-for-a-photo-behind-them",
       "pictures": [
         {"name": "flyer", "count": 12, "from": 0.35, "to": 0.24, "text": "Dog show"}
       ],
       "others": {"count": 20, "from": 0.2, "to": 0.1},
       "search": {"query": "dog", "file_types": ["image"], "limit": 3},
       "rerank": {"flyer-09": 1},
-      "expected": ["flyer-09", "other-01", "flyer-01"],
+      "expected": ["flyer-09", "flyer-01", "flyer-02"],
       "listed": 3
+    },
+    {
+      "name": "pictures-with-all-the-words-stay-ahead-of-those-with-some",
+      "pictures": [
+        {"name": "pass", "count": 4, "from": 0.35, "to": 0.32, "text": "Blue ferry ticket, adult"},
+        {"name": "timetable", "count": 4, "from": 0.31, "to": 0.28, "text": "Blue ferry timetable, winter"}
+      ],
+      "others": {"count": 20, "from": 0.2, "to": 0.1},
+      "search": {"query": "blue ferry ticket", "file_types": ["image"], "limit": 8},
+      "expected": ["pass-01", "pass-02", "pass-03", "pass-04", "timetable-01", "timetable-02", "timetable-03", "timetable-04"],
+      "listed": 8
+    },
+    {
+      "name": "pictures-with-all-the-words-fill-a-short-page-that-they-filled-before",
+      "pictures": [
+        {"name": "pass", "count": 4, "from": 0.35, "to": 0.32, "text": "Blue ferry ticket, adult"},
+        {"name": "timetable", "count": 4, "from": 0.31, "to": 0.28, "text": "Blue ferry timetable, winter"}
+      ],
+      "others": {"count": 20, "from": 0.2, "to": 0.1},
+      "search": {"query": "blue ferry ticket", "file_types": ["image"], "limit": 4},
+      "expected": ["pass-01", "pass-02", "pass-03", "pass-04"],
+      "listed": 4
+    },
+    {
+      "name": "the-label-of-a-speaker-is-not-a-word-of-the-video",
+      "pictures": [
+        {"name": "garden-tour", "kind": "video", "text": "[0:05] [Speaker A]: welcome to the garden", "similarity": -0.2}
+      ],
+      "others": {"count": 59, "from": 0.3, "to": 0.01, "kind": "video"},
+      "search": {"query": "speaker", "file_types": ["video"]},
+      "expected": ["other-01", "other-02"]
     }
   ]
 }
