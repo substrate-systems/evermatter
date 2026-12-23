@@ -67,12 +67,13 @@ pytestmark = pytest.mark.timeout(900)
 DRIVER = "record::proof::save_the_captures"
 RECORDS, PLANNING = "Knowledge Base/Records", "Knowledge Base/Planning"
 HARBOR_WHY, PLAN_WHY = "An invented vessel.", "An invented aim."
-#: The register of vessels with dates for the agenda, and indexes over its cells, whose keys the engine's functions make.
+#: The register of vessels with dates for the agenda, indexes over its cells, whose keys the engine's functions make, and
+#: two fields whose names differ in case only.
 VESSELS = HARBOR.replace("item_schema:", """dated: {starts: built, ends: moored, state: rig}
 indexes:
   by_when:
     keys: [{field: moored}, {field: tons}]
-item_schema:""")
+item_schema:""").replace("    note: {type: string}\n", "    note: {type: string}\n    Note: {type: string}\n")
 TODAY = dt.datetime.now(dt.UTC).date().isoformat()
 #: A register whose rows may lack a part of their natural key, with projects and a page for each saved view.
 BOOK = f"{RECORDS}/Tide book/_collection.md"
@@ -111,11 +112,12 @@ item_schema:
     due: {{type: datetime}}
     put_off: {{type: date}}
     assignee: {{type: string}}
+    Assignee: {{type: string}}
     results: {{type: array, items: {{type: link}}}}
 ---
 """
 SMALL = f"{PLANNING}/Pier plan/_collection.md"
-SMALL_PLAN = (re.sub(r"dated:.*\n|follow_up:.*\n|    (window_\w+|due|put_off|assignee|results):.*\n", "", PLAN)
+SMALL_PLAN = (re.sub(r"dated:.*\n|follow_up:.*\n|    (window_\w+|due|put_off|assignee|Assignee|results):.*\n", "", PLAN)
               .replace(WORK_ID, "00000000-0000-4000-8000-0000000000c1").replace("Harbor plan", "Pier plan"))
 
 
@@ -222,6 +224,18 @@ CASES = [
     edit("a_held_past", "Gannet", "args_unported", changes={"tons": 3.0, "crew": "many"}, effective_at="2026-01-18"),
     edit("its_repair_in_the_past", "Gannet", held="a_held_past", changes={"crew": 8, "afloat": False}, effective_at="2026-01-18"),
     edit("a_present_field", "Gannet", changes={"built": "1998-05-07"}, effective_at=TODAY),
+    # The engine reads an object without the order of its names. A byte that keeps the caller's order shows here.
+    add("names_in_another_case", effective_at="2026-01-02", item={
+        "vessel": "Pintail", "note": "Small.", "Note": "Large.", "crew": 2,
+        "keeper": {"zone": "south", "since": "2024-02-29", "Zone": "north", "name": "Ines",
+                   "at": {"pier": 1, "Pier": 2, "\ufb01n": 3, "Étude": 4}}}),
+    edit("names_changed_in_another_case", "Pintail", effective_at="2026-01-05", changes={
+        "note": "Small again.", "keeper": {"zone": "north", "name": "Ines", "Zone": "south"}, "Note": "Large again."}),
+    edit("names_of_the_past_in_another_case", "Pintail", effective_at="2026-01-03", changes={
+        "note": "Then.", "crew": 1, "Note": "Then too."}),
+    edit("names_corrected_in_another_case", "Pintail", corrects="names_changed_in_another_case", changes={"note": "A.", "Note": "B."}),
+    add("held_names_in_another_case", "args_unported", item={"vessel": "Smew", "note": "Small.", "crew": "many", "Note": "Large."}),
+    add("their_resumption", held="held_names_in_another_case", item={"note": "Smaller.", "crew": 4, "Note": "Larger."}),
     # A correction keeps the time or the values that it does not name.
     edit("a_corrected_value", "Gannet", changes={"crew": 2}, corrects="a_correction"),
     edit("a_correction_of_a_correction", "Gannet", changes={}, corrects="a_corrected_value", effective_at="2026-01-26"),
@@ -268,7 +282,7 @@ CASES = [
     plan("an_idea", "Dredge the basin"),
     plan("an_outcome", "Open the west pier", kind="outcome", priority="high", window_start="2026-01-02",
          window_end="2026-03-31", **UNDER_WAY),
-    plan("a_child", "Étude of the piles", kind="initiative", parent="@an_outcome", assignee="Ines", put_off="2026-02-01",
+    plan("a_child", "Étude of the piles", kind="initiative", parent="@an_outcome", assignee="Ines", Assignee="Ola", put_off="2026-02-01",
          due="2026-01-20T10:00:00+02:00", body="Ask the divers.\n", **UNDER_WAY),
     plan("a_grandchild", "Count the piles", kind="work-item", parent="@a_child", status="waiting", **AGREED),
     plan("a_phase", "Phase one", kind="phase", parent="@an_outcome", **UNDER_WAY),
@@ -290,7 +304,7 @@ CASES = [
     plan("a_result", "Chart the piles", "collection_shape", parent="@a_child", results=["[[Tide log]]"], **UNDER_WAY),
     replan("a_status", "Dredge the basin", status="waiting"),
     replan("other_values", "Étude of the piles", changes={
-        "assignee": None, "put_off": "2026-02-15", "window_end": "2026-02-28", "priority": "critical"}),
+        "assignee": None, "Assignee": "Una", "put_off": "2026-02-15", "window_end": "2026-02-28", "priority": "critical"}),
     replan("another_title", "Dredge the basin", changes={"title": "Dredge the harbor basin", "health": "at-risk"}),
     replan("another_body", "Étude of the piles", body="Ask the divers again.\n"),
     replan("values_and_body", "Count the piles", changes={"due": "2026-02-03T00:00:00Z"}, body="Twelve so far."),

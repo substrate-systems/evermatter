@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, KEY, OTHER, manifest_text
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_default_migration import _recording_backup, vault_root  # noqa: F401
@@ -220,7 +221,8 @@ def test_a_row_taken_back_and_a_refused_row_thrown_away_are_judged(stored, write
     def judged() -> dict:
         return audited(stored)["commands"]["change_records"]["rows"]
 
-    dated = manifest_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
+    # Python takes no row back from a collection that shows each row on a page of its own.
+    dated = sqlite_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
         "    count: {type: integer}\n", "    count: {type: integer}\n    seen: {type: date}\n")
     writer.create_collection(MOORINGS, dated, why="an invented collection", scaffold=False)
     while writer.migrate_typed_encoding(MOORINGS_ID) == "building":

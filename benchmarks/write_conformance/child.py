@@ -184,6 +184,16 @@ def _stored_mints(mints: list[Mint], changed: dict[Any, Any]) -> list[Mint]:
     return found
 
 
+def _asked(at: Any, step: Step, replies: list[Any]) -> Any:
+    """What ``step`` sends. An earlier step that went wrong is named with its reply, which no log of the twin holds."""
+    if not callable(step.arguments):
+        return step.arguments
+    try:
+        return step.arguments(replies)
+    except (KeyError, TypeError) as absent:
+        raise LookupError(f"{at.case}#{at.step} asks an earlier reply for {absent}: {json.dumps(replies, default=str)}") from None
+
+
 async def _build(work: Path, fixture: str, layout: str, sources: Sources) -> None:
     from read_conformance import coordinator, fixtures
 
@@ -333,7 +343,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 view.ready()
                 sources.step(f"{case.id}#{number}")
                 left_out.clear()
-                sent = step.arguments(replies) if callable(step.arguments) else step.arguments
+                sent = _asked(at, step, replies)
                 started, titles_moved = time.perf_counter(), False
                 async with order.reply_first():
                     if step.meanwhile and not arguments.served:

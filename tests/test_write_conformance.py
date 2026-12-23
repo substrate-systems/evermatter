@@ -130,7 +130,8 @@ def test_the_title_index_stays_where_another_writer_left_it_for_the_core_alone()
     def after(behind: bool, python_made: str | None = None) -> set[str]:
         twins = _twins({"titles_moved": True}, {"python_made": python_made})
         for twin, found in zip(twins, (False, behind), strict=True):
-            twin["steps"].append({**twin["steps"][0], "at": ("edit_note/one", 1), "titles_moved": False, "titles_behind": found})
+            twin["steps"].append({**twin["steps"][0], "at": ("edit_note/one", 1), "changed": {}, "claims": False,
+                                  "titles_moved": False, "titles_behind": found})
         return {diff.cls for diff in score("open", *twins, "served").steps[-1].diffs}
 
     assert after(True) == after(False, "args_unported") == set()

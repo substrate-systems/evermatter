@@ -54,6 +54,7 @@ VESSEL: dict[str, Callable[[random.Random], Any]] = {
     "berths": lambda draw: [_text(draw) for _ in range(draw.randrange(3))],
     "keeper": lambda draw: {"name": _text(draw), "since": "2024-02-29"},
     "note": lambda draw: _text(draw),
+    "Note": lambda draw: _text(draw),
 }
 ITEM: dict[str, Callable[[random.Random], Any]] = {
     "priority": lambda draw: draw.choice(["low", "high", "critical"]),
