@@ -42,6 +42,8 @@ from . import (
     relation_registry,
     relation_review,
     review_state,
+    save_state_entities,
+    save_state_fields_note,
     semantic_contract,
     semantic_kinds,
     semantic_language_registry,
@@ -314,8 +316,11 @@ def _lone(names: frozenset[str], paths: Mapping[str, str]) -> dict[str, str]:
 
 
 def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dict[str, dict[str, object]]:
-    """Each type that a new page may have, with its folder, for the types that ask for no value of their own."""
+    """Each type that a new page may have, with its folder and its values, for the types that ask for none."""
+    from . import save_state_typed
+
     basis, found = note_types.Basis(vault_root), {}
+    topics, verdicts = save_state_typed.topics(vault_root), save_state_typed.verdicts(vault_root)
     for key, (folder, by_project) in _folders(vault_root).items():
         made = basis.resolve(key).note_type
         if made.required_fields or made.stem != "slug" or made.partition not in {"none", "project"} \
@@ -341,6 +346,7 @@ def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dic
             "projects": made.project_field,
             "needs_project": made.partition == "project",
             "needs_sources": note_types.sources_required(made),
+            "typed": save_state_typed.typed(made, topics, verdicts),
         }
     return found
 
@@ -506,6 +512,7 @@ def rules(vault_root: Path) -> dict[str, object]:
         "categories": _categories(language),
         "own_categories": sorted({*language.categories, *language.category_aliases}),
         "relations": _relations(relations),
+        "entity_ends": save_state_entities.stated(vault_root, relations),
         "registry": f"{relations.core_version}:{relations.extension_hash}",
         "statuses": {key: str(entry.attributes["class"]) for key, entry in statuses.items()},
         "types": {
@@ -525,6 +532,7 @@ def rules(vault_root: Path) -> dict[str, object]:
         "entities": entity_recurrence.entities_prefix(),
         "foreign_fields": sorted(
             {"stance"} | page_fields.SHIPPED_IDENTITY_FIELDS | page_fields.identity_fields(vault_root)),
+        "fields": save_state_fields_note.kept(vault_root),
         "secrets": [
             [list(form.anchors), list(form.also_requires), form.pattern] for form in scrubber.CREDENTIAL_PATTERNS
         ],

@@ -771,7 +771,11 @@ CASES: tuple[Case, ...] = (
     )),
 )
 
-from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402 (it builds on the helpers above)
+from .cases_entity_links import CASES as _LINKED  # noqa: E402 (they build on the helpers above)
+from .cases_note_fields import CASES as _FIELDS  # noqa: E402
+from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
+from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
+from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
-CASES += _SUPERSEDE
+CASES += _SUPERSEDE + _FIELDS + _SMALL_EDITS + _TYPED_NOTES + _LINKED
 BY_ID = {case.id: case for case in CASES}
