@@ -185,11 +185,7 @@ def _listed(
         item for item, _review_due in session_units.current(admitted.items, admitted.basis, today=date.today()).items
         if kept is None or (item.categories, item.text) in kept
     ]
-    # A correction on another page names its line by an anchor, and Evermatter adds one to a line that has none. So the
-    # page alone proves a line without an anchor current, and only the others need the link index.
-    unchecked = set() if admitted.replacements == session_units.REPLACEMENTS_CHECKED else {
-        context_refs.stored(item.ref) for item in items if semantic_units.fingerprint_bound_parent(item.ref) is None
-    }
+    checked = admitted.replacements == session_units.REPLACEMENTS_CHECKED
     ids: dict[str, str] = {}
     nodes: dict[str, tuple[str, tuple[str, str]]] = {}
     errors = 0
@@ -210,13 +206,12 @@ def _listed(
                     )
             errors += _with_errors(after or state.document)
         # `admit` leaves this lookup out for every caller of a bound store, and gives it a recall's short time.
-        if unchecked and (replaced := unit_corrections.discover(
-            root, (), replacement_nodes=dict(nodes[ref] for ref in unchecked),
+        if items and not checked and (replaced := unit_corrections.discover(
+            root, (), replacement_nodes=dict(nodes[context_refs.stored(item.ref)] for item in items),
             deadline=time.monotonic() + REPLACEMENT_SECONDS,
         ).get("replaced")) is not None:
-            gone = {ref for ref in unchecked if nodes[ref][0] in replaced}
-            items = [item for item in items if context_refs.stored(item.ref) not in gone]
-            unchecked = set()
+            items = [item for item in items if nodes[context_refs.stored(item.ref)][0] not in replaced]
+            checked = True
     lines: list[dict[str, Any]] = []
     used = 0
     for item in sorted(items, key=lambda item: first.isdisjoint(item.categories)):
@@ -228,7 +223,7 @@ def _listed(
             **({"id": unit} if unit else {"ref": context_refs.emitted(item.ref)}),
             **({"page": item.path} if named else {}), "categories": list(item.categories), "text": item.text,
         })
-    return _Found(tuple(live), tuple(lines), len(items) - len(lines), len(unchecked) + errors)
+    return _Found(tuple(live), tuple(lines), len(items) - len(lines), errors + (0 if checked else len(items)))
 
 
 def _with_errors(document: semantic_units.SemanticUnitDocument) -> int:

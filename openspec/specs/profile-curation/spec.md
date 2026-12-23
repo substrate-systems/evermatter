@@ -160,8 +160,8 @@ The preview SHALL say how many live lines its bound leaves out, and how many lin
 
 #### Scenario: A preview right after a save calls no checked line unchecked
 
-- **WHEN** an agent adds one line to a profile and then previews another line, while one line of the page is replaced on another page
-- **THEN** the preview lists every other line, leaves the replaced line out, and does not say that lines could not be checked
+- **WHEN** an agent adds one line to a profile and then previews another line, one line of the page is replaced on another page, and the lookup of replaced lines succeeds
+- **THEN** the preview lists every other line, leaves the replaced line out, and does not say that lines could not be checked; when the lookup fails, it counts every listed line as not checked
 
 #### Scenario: The lines of a draft profile are not listed
 

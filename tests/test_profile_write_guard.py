@@ -404,8 +404,8 @@ def test_a_line_the_caller_may_not_read_is_neither_listed_nor_counted(pages: Pat
         ).as_dict()
 
     assert _listed(preview) == [COOP, FINISH, SUBTITLES]
-    # This caller's access does not allow the check for replacements, and one of the lines it was given has an anchor.
-    assert "Left out" not in preview["next_action"] and "could not check: 1." in preview["next_action"]
+    # This caller's access does not allow the check for replacements, and the count names only the lines it was given.
+    assert "Left out" not in preview["next_action"] and "could not check: 3." in preview["next_action"]
     assert not any("id" in line for line in preview["existing_lines"])
 
 
@@ -415,8 +415,8 @@ def test_a_line_that_could_not_be_checked_is_not_shown_as_a_checked_one(pages: P
     # The last line has no readable category, so recall never serves it and no list can show it.
     _live(pages, PROFILE, f"{LINES}- [no/category] Local play first.\n")
 
-    # No link index exists yet, so nothing can say whether another page replaced the line that it can name by its anchor.
-    assert "could not check: 2." in _add(pages, "One game at a time.")["next_action"]
+    # No link index exists yet, so nothing can say whether another page replaced one of the three listed lines.
+    assert "could not check: 4." in _add(pages, "One game at a time.")["next_action"]
     _built(pages).close()
     preview = _add(pages, "One game at a time.")
 
@@ -450,6 +450,36 @@ def test_the_preview_right_after_a_save_looks_replaced_lines_up_itself(pages: Pa
     # A line that another page replaced is left out, and the lines that were checked are not called unchecked.
     assert _listed(preview) == [FINISH, "Play together at the weekend.", SUBTITLES]
     assert "could not check" not in preview["next_action"]
+
+
+def test_a_line_without_an_anchor_that_another_page_replaced_is_left_out_or_counted(pages: Path, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
+    from evermatter import unit_corrections
+
+    newer = f"{KB}/Notes/Insights/newer-rule.md"
+    _live(pages, PROFILE, LINES)
+    _live(pages, newer, "- [rule] The group met today.\n", "insight")
+    _built(pages).close()
+    page = semantic_contract.build_page_state(pages, PROFILE, _bytes(pages, PROFILE).decode())
+    name = next(unit.unit_ref for unit in page.document.units if unit.content == FINISH).rpartition("#")[2]
+    assert name.startswith("unit-")
+    commands.op_observe_memory(
+        pages, newer, kind="claim", category="rule", content="Several games at once are fine.",
+        relations=[{"kind": "supersedes", "target": f"[[games#{name}]]"}],
+    )
+    # The governed save names the line as it is, and gives it no anchor.
+    assert f"{FINISH}\n" in _bytes(pages, PROFILE).decode()
+    monkeypatch.setattr(unit_corrections, "REPLACEMENT_SECONDS", 0.0)
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 30.0)
+
+    preview = _add(pages, "One game at a time.")
+
+    assert _listed(preview) == [COOP, SUBTITLES] and "could not check" not in preview["next_action"]
+    # When the preview's own lookup has no time either, it says so of every line that it lists.
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 0.0)
+    unproven = _add(pages, "One game at a time.")
+    assert _listed(unproven) == [COOP, FINISH, SUBTITLES] and "could not check: 3." in unproven["next_action"]
 
 
 def test_a_preview_of_a_draft_profile_says_that_its_lines_are_not_listed(pages: Path) -> None:
@@ -574,7 +604,7 @@ def test_a_restricted_caller_is_told_only_of_the_domain_profile_it_may_read(vaul
 
     assert found is not None and '"travel"' in found.say and "surprise" not in found.say
     assert [line["text"] for line in found.lines] == ["Trains over planes."] and "id" not in found.lines[0]
-    assert "could not check" not in found.say
+    assert "could not check: 1." in found.say
 
 
 def test_a_connected_agent_removes_a_profile_line_with_the_review_its_preview_returned(pages: Path, mcp) -> None:
