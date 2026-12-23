@@ -772,6 +772,7 @@ class _Projection:
 
     def request_rebuild(self) -> None:
         from . import due_state
+        from .request_budget import ReadBudgetExhausted
 
         with self.lock:
             if self.rebuilding or self.stopping:
@@ -783,7 +784,7 @@ class _Projection:
             # The suite asks for background work inline (`due_state._schedule_reconcile`).
             try:
                 self._rebuild(lambda: due_state._rebuilt(self.root), wait=60.0)
-            except Exception:  # noqa: BLE001 -- the mark stays; a later read starts it again
+            except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; a later read starts it again
                 log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
                 with self.lock:
                     self.rebuilding = False
@@ -796,7 +797,6 @@ class _Projection:
             from . import foreground_priority
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
-            from .request_budget import ReadBudgetExhausted
 
             delay = 1.0
             try:

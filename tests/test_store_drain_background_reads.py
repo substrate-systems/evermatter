@@ -504,6 +504,22 @@ def test_an_older_build_that_publishes_last_tells_readers_of_the_update_it_lacks
     assert repaired
 
 
+def test_an_inline_rebuild_that_a_read_bound_ends_can_start_again(tmp_path, monkeypatch):
+    """Defect: a read that ran out of its bound left the inline rebuild marked as running, so none started again."""
+    projection, tries = due_state_queue._Projection(tmp_path), []
+
+    def ended(_build):
+        tries.append(True)
+        raise request_budget.ReadBudgetExhausted()
+
+    monkeypatch.setattr(due_state_queue, "_sync", lambda: True)
+    monkeypatch.setattr(projection, "_build_served", ended)
+    for _ in range(2):
+        projection.request_rebuild()
+
+    assert len(tries) == 2 and not projection.rebuilding
+
+
 @pytest.mark.parametrize("cause", ["the store refuses", "a fault"])
 def test_a_rebuild_that_fails_again_waits_longer_and_reports_a_fault(served, monkeypatch, caplog, cause):
     """Defect: a lasting fault at the start of a rebuild read as a store that was busy for a moment, so the rebuild
