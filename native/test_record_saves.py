@@ -374,6 +374,10 @@ def captured(
             with closing(sqlite3.connect(held / name)) as copy:
                 conn.backup(copy)
 
+    def filed(name: str) -> None:
+        with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
+            shutil.copytree(vault_root, held / f"{name}.files", dirs_exist_ok=True)
+
     def is_published(kept_id: str) -> bool:
         with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
             page = "SELECT p.state FROM held_candidates h JOIN projection_state p ON p.path=h.view_path WHERE h.held_id=?"
@@ -386,8 +390,7 @@ def captured(
             if now.get("is_equal"):
                 now["thread"] = threading.get_ident()
                 copied(f"{now['name']}.sqlite")
-                with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
-                    shutil.copytree(vault_root, held / f"{now['name']}.files", dirs_exist_ok=True)
+                filed(now["name"])
                 now["queued"] = self.connection.execute(
                     "SELECT EXISTS(SELECT 1 FROM projection_state WHERE pending_sha256 IS NOT NULL)").fetchone()[0] == 1
             return leaf(self, *args, **named)
@@ -445,6 +448,8 @@ def captured(
                         # A repair whose page the service has not published yet goes back to Python.
                         await asyncio.to_thread(until, partial(is_published, args["held"]), 60)
                 copied(f"{case.name}.sqlite")
+                if case.reason is not None:  # the others get theirs with the store, once the save has begun
+                    filed(case.name)
                 with capabilities.active_surface(PUBLIC):
                     state = await asyncio.to_thread(
                         save_state_records.state, vault_root, plans="plan_item" in case.tool)
