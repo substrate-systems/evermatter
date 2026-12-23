@@ -12,7 +12,7 @@ A whole-catalogue pass SHALL leave the serving catalogue in use until it publish
 
 ### Requirement: A row that filing could not write is retried without a later save
 
-When filing cannot write the row of a page, the derived worker in that process SHALL try to write it before each pass until it succeeds. A page whose file is gone stays owed until the next duplicate lookup drops it. The retry SHALL NOT wait for another save, the end of a whole-catalogue pass, or the page's turn in the derived queue. Its wait for the publication barrier SHALL be short, end when the worker is told to stop, and SHALL NOT hold the vault's mutation boundary or take time from the pass.
+When filing cannot write the row of a page, the derived worker of that process SHALL try to write it before each pass until it succeeds. A page whose file is gone stays owed until the next duplicate lookup drops it. The retry SHALL NOT wait for another save, the end of a whole-catalogue pass, or the page's turn in the derived queue. Its wait for the barrier SHALL be short, end when the worker is told to stop, and SHALL NOT hold the vault's mutation boundary or take time from the pass.
 
 #### Scenario: The last batch of an import misses the write barrier
 
