@@ -126,12 +126,12 @@ A refusal that differs by whether the words exist would tell a restricted reader
 
 | Place | What is done | Piece |
 |---|---|---|
-| Pages, titles, links on other pages | Sentence cut. A page marked whole goes with its history, through the bin, because the proof of a deletion compares with that entry until it is finished (`governance/lifecycle.py:1394`); the removal then deletes the entry. The proof keeps the path, so a page with the words in its name is renamed first; links to it become plain words or "removed on request". A title or file name with the words is renamed | 2 |
+| Pages, titles, links on other pages | Sentence cut. A page marked whole goes with its history, through the bin, because the proof of a deletion compares with that entry until it is finished (`governance/lifecycle.py:1394`); the removal then deletes the entry. The proof keeps the path, so a page with the words in its path first gets another one, in another folder where the folder's name holds them. A new name is one that no proof of a deletion holds, because such a path is hidden for good (`governance/lifecycle.py:2222`); links to it become plain words or "removed on request". A title or file name with the words is renamed | 2 |
 | Sources with a custody record | Never cut. Removed whole where `sources.erase` accepts them, otherwise named | 2 |
 | Page history, recaps and their earlier versions | Sentence cut from each version, numbers computed again | 2 |
 | Collections that still keep rows as files | Not cleaned. Named; once piece 0 is out, the answer offers to move the collection into the store first | 2 |
 | Record store: rows, retracted rows, versions, collection descriptions, reasons, receipts, held entries | Words cut, removal event, then the file is compacted and its journal emptied | 2 |
-| Field and choice names, type declarations, a collection's folder name, a row's file name | Not changed. Named | 2 |
+| Field and choice names, type declarations, folder names, a row's file name, the names of an original that feeds a derived collection and of its page | Not changed. Named. A rebuild finds that original by its logged path (`derived_rows.py:1132`) | 2 |
 | Original files of an imported collection inside the store | Words cut, each file's number computed again. An export gives the cleaned file | 2 |
 | The store's copy in the memory folder | Written again from the cleaned store | 2 |
 | Copies of another computer's store set aside after a conflict (`.foreign-*`) | Not cleaned: they are the only record of what that computer wrote. Named; the person can delete them once the conflict is settled | 2 |
@@ -144,7 +144,7 @@ A refusal that differs by whether the words exist would tell a restricted reader
 | Text read out of media but never applied (`media_job_results`) | Shown, result deleted, job closed, file compacted | 2 |
 | Stored replies for repeats | Identity stays, text becomes `removed on request` | 2 |
 | Search data, meaning data, links map, claims, context lists, sensed model, table values, usage counts, due list | Cleaned, then the search files are compacted | 2 |
-| Saved documents, pictures, recordings, exports brought in whole | Never changed inside. The person removes each whole or keeps it | 2 |
+| Saved documents, pictures, recordings, exports brought in whole | Never changed inside. The person removes each whole or keeps it, except one that feeds a derived collection | 2 |
 | Encrypted copies of originals in a separate store | Follow the original. Where the program may not delete (an object store key that cannot delete versions, `docs/stored-original-replicas.md`), the store is named with who can delete there | 2 |
 | Text read out of saved originals, older readings (`*.prior-N.md`), part pages, previews | Follow the original | 2 |
 | Faces and voices | Not cleaned. Named with the existing command: `manage_faces`, `remove-speaker` | 2 |
@@ -217,7 +217,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Done 7: refusals without list, with old list, as restricted reader | A removal without a current list is refused; Only the owner with full access |
 | Done 8: older program | The checker ships one release before any removal |
 | Done 9: waiting save shown first | A waiting save is shown in full before it is dropped |
-| Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; An original that feeds a derived collection stays and is named; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; A page deleted whole leaves only the proof of its deletion; Logs, receipts and reasons lose only their words; A review decision outlives the removal; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |
+| Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; Some paths with the words stay and are named; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; An original that feeds a derived collection stays and is named; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; A page deleted whole leaves only the proof of its deletion; Logs, receipts and reasons lose only their words; A review decision outlives the removal; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |
 
 ## Risks / Trade-offs
 

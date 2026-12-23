@@ -5,7 +5,7 @@
 - [ ] 1.3 Define the fixed list behind the new check number and its format number, and prove that an added column or another value form keeps an old removal valid.
 - [ ] 1.4 Add the schema step: store version number and compatibility ids. No history trigger changes for good.
 - [ ] 1.5 Teach every history check (cold, from a watermark, inspect, published copy) to accept a named event or description under its newest removal, and to check every neighbour event against the stored numbers.
-- [ ] 1.6 Decide and record whether the schema step needs an entry in `infra/contracts/upgrade-barriers-v1.json`, as `CONTRIBUTING.md` requires.
+- [ ] 1.6 Decide and record whether the schema step needs an entry in `infra/contracts/upgrade-barriers-v1.json`, as `CONTRIBUTING.md` requires: it needs none (Migration Plan, step 1).
 - [ ] 1.7 Get two independent reviews and release with no visible change.
 
 ## 2. Piece 1: find
@@ -23,7 +23,7 @@
 - [ ] 3.1 Settle what happens to encrypted copies before the code that depends on it.
 - [ ] 3.2 Write failing tests for the refusals without a list and with an overtaken list, and for a removal that its own changes or a grown log do not stop.
 - [ ] 3.3 Carry a standing review decision in the write of every page whose text, links or name change, and let a page lose its last connection or semantic unit. Cut pages and every version, compute the version numbers again and name what is lost, the origin notes of a cut Source among it.
-- [ ] 3.4 Delete the named whole things with their history, through the bin so that the proof of a deletion holds, and empty that bin entry in the same removal; prove a stop between the two. Rename such a page first when its name holds the words. Remove Sources with a custody record through `sources.erase` where it accepts them, rename pages whose title or file name holds the words without recording the old path, and replace links to deleted pages.
+- [ ] 3.4 Delete the named whole things with their history, through the bin so that the proof of a deletion holds, and empty that bin entry in the same removal; prove a stop between the two. Give such a page a path without the words first when its path holds them, and wait for an unfinished deletion before its bin entry goes. Remove Sources with a custody record through `sources.erase` where it accepts them, rename pages whose title or file name holds the words without recording the old path, and replace links to deleted pages.
 - [ ] 3.5 Cut the record store: current rows and the current description by a new version, older ones and retracted rows in place under a removal event in one transaction that lifts and restores the update triggers and compares the trigger set; compact, empty the journal and write the copy again.
 - [ ] 3.6 Clean imported originals, the row archive, store pages and, after its followers have passed, the page journal, and build derived files again.
 - [ ] 3.7 Handle the bin, corrected texts and unapplied media text; hand over the person's confirmation for failed saves, wait for saves under way, and replace the text of stored replies with their check values.
