@@ -9,16 +9,16 @@ Tests come before the code they cover. All fixtures use invented products and li
 ## 2. Service
 
 - [ ] 2.1 The path. Tests: a bound product with 24 lines is whole; a second bound product and a parent, inside and over the ceiling; a bound project without a profile; no project; missing or wrong credentials.
-- [ ] 2.2 The states. Tests: an unreadable catalogue, a pending profile page and a release lost after the compile are each `unavailable`; the switch and a budget of 0 are `off`; a page hidden from the caller gives the same reply as a store without it.
+- [ ] 2.2 The states. Tests: an unreadable catalogue, an unreadable project registry, a pending page of the bound product and a release lost after the compile are each `unavailable`; a pending page of another product changes nothing; a new page with unknown topics counts only when no bound profile was found; the switch and a budget of 0 are `off`; a page hidden from the caller gives the same reply as a store without it.
 - [ ] 2.3 The counts. Tests: `live` and `omitted` at the ceiling, with a long line in the middle; `unreadable` for a broken bracket and not for an ordinary bullet; null for a restricted caller and for a named profile; archived, expired and review-due lines as today.
 - [ ] 2.4 Nothing else changes. Test: the replies of `recall_context` for a profile fixture are byte-identical before and after, over REST and the connector, also in a vault that sets `domain_profile_max_chars` to 8,000 and after a call of the new path; the tool list is unchanged.
 
 ## 3. Hook, installer and plugin
 
-- [ ] 3.1 The entry. Tests: it prints without waiting for the packet; the other entry then leaves those lines out; both at once; the profile alone; the packet alone; neither; 404; ended before the print; level `off`; no lane.
+- [ ] 3.1 The entry. Tests: another activation mode sends nothing; it prints without waiting for the packet; the other entry then leaves those lines out; both at once; the profile alone; the packet alone; neither; 404; ended before the print; level `off`; no lane.
 - [ ] 3.2 The text. Tests: no reference per line; the page line; the counted lines for the ceiling, the client's cap and unreadable lines, in characters and in UTF-8 bytes; `none`, `unavailable` and `off`; the counted line in the fallback.
-- [ ] 3.3 The installer and the self-hosted plugin register the entry once, with a timeout; another mode of the installer removes it; no Cloud edition gains one.
-- [ ] 3.4 Regenerate the hook copies, the plugin trees and `docs/capabilities.md`.
+- [ ] 3.3 The installer registers the entry once, with a timeout, and another mode removes it. No plugin edition gains one.
+- [ ] 3.4 Regenerate the hook copies and `docs/capabilities.md`.
 
 ## 4. Counting
 
@@ -33,4 +33,4 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 - [ ] 6.1 Add one file under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate, the public-artifact gate and the changed test modules, and get the blind review.
-- [ ] 6.3 After the release, read the last 20 `session profile` rows with a known product per client. Report the complete starts under one second, the misses by outcome, and `none` beside them. Compare the product that was printed with the folder of each of these starts. Then archive this change.
+- [ ] 6.3 After the release, read the last 20 `session profile` rows per client whose outcome is not `none`. Report the complete starts under one second, the misses by outcome, and the number of `none` rows beside them. In the client's transcripts, compare the printed product with the folder of each of these starts. Then archive this change.

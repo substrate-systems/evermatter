@@ -24,10 +24,10 @@ The reply holds `state`, `profiles` and `about`.
 | --- | --- |
 | `ready` | at least one bound product's profile is served |
 | `none` | everything was read, and no working subject has a profile that this caller may see |
-| `unavailable` | the catalogue or a profile page could not be read, or the release was lost before the answer left |
+| `unavailable` | the catalogue or the project registry could not be read, a page of a bound product's profile is still being read, or the release was lost before the answer left |
 | `off` | the switch is off, or a profile budget of the vault is 0 |
 
-A failure is never `none`. The path has its own egress guard over the served lines, because today's profile guard runs only as part of a map reply. When a release is lost, the whole reply becomes `unavailable`, as the block does today.
+A failure is never `none`. A pending page of another product changes nothing. A new page whose topics are not known yet gives `unavailable` only when no bound product's profile was found. The path has its own egress guard over the served lines, because today's profile guard runs only as part of a map reply. When a release is lost, the whole reply becomes `unavailable`, as the block does today.
 
 Each profile holds `domain`, `label`, `role` (`product` or `parent`), `pages`, `lines`, `live`, `omitted` and `unreadable`. A line keeps `ref`, `categories`, `text` and `review_due` as today.
 
@@ -59,7 +59,7 @@ The text has the framing sentence, one line per profile line without a reference
 
 The `--session-start` entry reads that file just before it prints, and leaves out the profiles of the domains that were printed after its own start. If both print at the same moment, the profile appears twice, which is harmless. If the profile entry fails, meets an old service (404) or ends early, the packet's profile is printed as today. That fallback also says how many lines it leaves out and names the page: `omitted` is in the packet already.
 
-The entry stores no continuity token. When the packet times out as well, the first prompt's fetch brings the shorter profile block once more, as today. A level that was just changed to `off` in the service reaches this entry at the next start.
+The entry stores no continuity token. When the packet times out as well, the first prompt's fetch brings the shorter profile block once more, as today. The other entry stores a level that was saved as `off` in the service, so this entry obeys it from the next start.
 
 Rejected: *both requests in one entry*. It needs no file and no second registration, but one text cap would have to hold the policy, the profile and everything else. *A cached profile on the client*, which copies vault text outside the service's access rules.
 
@@ -68,10 +68,10 @@ Rejected: *both requests in one entry*. It needs no file and no second registrat
 | Package | Entry |
 | --- | --- |
 | Installer, Claude Code and Codex, native activation mode | yes, beside `--session-start` |
-| Self-hosted Claude Code plugin | yes, in every activation mode; without a local service it exits at once and prints nothing |
+| Self-hosted Claude Code plugin | no: it makes no recall request until the person switches that on, and it has no session-start entry today |
 | Cloud editions, Grok, Antigravity, editions without hooks | no: their hooks have no route to a service |
 
-The entry itself does not look at the activation mode. It sends nothing when the level is `off`, when `EVERMATTER_RETRIEVE_NUDGE_DISABLE` is set, or when no credentialed lane exists. With the installer's hooks and the plugin both present, the installer's rule that removes duplicates covers this entry too.
+Like `--session-start`, the entry works in native activation mode only. It sends nothing in another mode, when the level is `off`, when `EVERMATTER_RETRIEVE_NUDGE_DISABLE` is set, or when no credentialed lane exists.
 
 ### D5. The mark and the log
 
@@ -85,12 +85,12 @@ Each run of the entry that had a lane writes one `session profile` row, also whe
 | `shown`, `live`, `unreadable` | for the first bound product; null when not read |
 | `ready_ms` | from the entry's first statement until the answer was held; null without an answer |
 
-- `complete` in under one second meets the mark. `cut`, `unavailable`, `timeout`, `no_path` and `failed` are misses.
+- `complete` means that shown equals live and `unreadable` is 0 or null. A page with a broken line is `cut`, because a goal may be in it. `complete` in under one second meets the mark. `cut`, `unavailable`, `timeout`, `no_path` and `failed` are misses.
 - `none` is reported beside the mark: no product was known.
 - `off` and a run without a lane write no row.
 - A run that the client stops leaves no row. The number of `session start` rows of the same client shows whether that happens often.
 - `ready_ms` does not hold the start of the interpreter. Task 1 measures that part from outside.
-- No row can say that the product was the wrong one. Task 6.3 compares the printed product with the folder for the 20 starts it reads.
+- No row can say that the product was the wrong one. Task 6.3 compares the printed product with the session's folder in the client's own transcripts.
 
 No row holds a domain, label, reference or text, or a hash of one. An unread count is null, never 0.
 

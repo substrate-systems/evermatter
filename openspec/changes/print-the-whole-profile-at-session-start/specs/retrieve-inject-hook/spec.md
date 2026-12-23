@@ -23,7 +23,7 @@ At every `SessionStart` source, the retrieve hook with `--session-profile` SHALL
 - **THEN** the profile may appear twice, and it is never left out
 
 #### Scenario: The level and the lane decide first
-- **WHEN** the prominence level is `off`, the nudge is disabled, or no credentialed lane exists
+- **WHEN** the activation mode is not native, the prominence level is `off`, the nudge is disabled, or no credentialed lane exists
 - **THEN** the profile entry sends no request, prints nothing and exits at once
 
 ### Requirement: The printed profile names its page once and hides no gap
@@ -41,15 +41,15 @@ The profile entry's text SHALL carry no reference on a line and SHALL name each 
 
 ### Requirement: The profile entry is registered where a service can answer
 
-In native activation mode the installer SHALL register one `--session-profile` entry on `SessionStart` for Claude and for Codex, with no matcher and a timeout of 10 s, and it SHALL remove it when it installs another mode. The self-hosted Claude Code plugin SHALL register the same entry, whatever its activation mode. An edition whose hook has no route to a service SHALL NOT register it.
+In native activation mode the installer SHALL register one `--session-profile` entry on `SessionStart` for Claude and for Codex, with no matcher and a timeout of 10 s, and it SHALL remove it when it installs another mode. No plugin edition SHALL register it.
 
 #### Scenario: The installer runs twice
 - **WHEN** the installer runs twice for one client in native activation mode
 - **THEN** settings hold exactly one `--session-profile` entry beside the `--session-start` entry
 
-#### Scenario: The plugin runs without a local service
-- **WHEN** the plugin finds no credentialed lane
-- **THEN** the entry prints nothing and exits without waiting
+#### Scenario: Another mode is installed
+- **WHEN** the installer runs for the same client in another mode
+- **THEN** settings hold no `--session-profile` entry
 
 ### Requirement: Each start's profile is counted
 
@@ -58,3 +58,7 @@ Each run of the profile entry that had a lane SHALL write one `session profile` 
 #### Scenario: A start whose profile was never read
 - **WHEN** a session starts and the profile request times out
 - **THEN** its row has the outcome `timeout` and null for each count
+
+#### Scenario: A page holds a broken line
+- **WHEN** every readable line was shown and one unit of the page has a parser error
+- **THEN** the outcome is `cut`

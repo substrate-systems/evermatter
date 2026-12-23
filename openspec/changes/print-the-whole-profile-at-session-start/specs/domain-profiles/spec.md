@@ -13,8 +13,12 @@ The service SHALL answer `POST /api/session_profile` with only the profiles of t
 - **THEN** the reply has `state` `none` and no profile, and it does not say why
 
 #### Scenario: Something could not be read
-- **WHEN** the catalogue or a profile page that this caller sees cannot be read, or a release is lost before the answer leaves
+- **WHEN** the catalogue, the project registry or a page of the bound product's profile cannot be read, or a release is lost before the answer leaves
 - **THEN** the reply has `state` `unavailable` and no profile
+
+#### Scenario: Another product's page is being read
+- **WHEN** the bound product's profile is readable and a visible page of another product's profile is still being read
+- **THEN** the reply serves the bound product's profile as if that page were read
 
 #### Scenario: Profiles are switched off
 - **WHEN** `EVERMATTER_ACTIVATION_PROFILES` is `off`, or a profile budget of the vault is 0
