@@ -187,6 +187,24 @@ def test_a_rename_enrols_no_voice_and_points_the_owner_to_enroll_speaker(vault: 
     assert "enroll-speaker" in reply["next_action"]
 
 
+def test_swapping_two_speakers_in_one_call_records_both_names(vault: Path) -> None:
+    relative, page = _attached(vault)
+
+    _rename(vault, relative, {"Speaker A": "Speaker B", "Speaker B": "Speaker A"})
+
+    assert _fields(page)["speaker_names"] == [
+        {"name": "Speaker B", "label": "Speaker A", "basis": "person"},
+        {"name": "Speaker A", "label": "Speaker B", "basis": "person"},
+    ]
+
+    _rename(vault, relative, {"Speaker B": "Speaker A", "Speaker A": "Speaker B"})
+
+    assert _fields(page)["speaker_names"] == [
+        {"name": "Speaker A", "label": "Speaker A", "basis": "person"},
+        {"name": "Speaker B", "label": "Speaker B", "basis": "person"},
+    ]
+
+
 def _drop_voice_list(page: Path) -> None:
     """The header of an older page: labelled lines, and no list of the voices."""
     text = page.read_text(encoding="utf-8")
