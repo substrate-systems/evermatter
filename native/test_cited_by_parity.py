@@ -168,6 +168,9 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
                     oracle = await python_read(client, args)
                     served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
                     same_reply(oracle, served, f"{page} {option}")
+            # The store holds no units of a manifest, and Python reads them from its text.
+            units = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": TIDE_TABLE, "part": "units"})
+            assert (units.status, units.reason) == ("not_served", "page_unported")
             beside = vault_root / TIDE_TABLE.replace("_collection", "tide")
             await asyncio.to_thread(beside.write_text, "# Tide table\n")
             stray = await asyncio.to_thread(

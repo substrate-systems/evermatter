@@ -37,6 +37,7 @@ from evermatter import (
     operation_entries,
     procedure_approval,
     read_engine_client,
+    read_engine_unit_state,
     read_gate,
     reserved_paths,
     runtime_state,
@@ -229,7 +230,7 @@ def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame
         "digests": {"connector_boundary": read_engine_client.boundary_digest(root)},
     }
     with capabilities.active_surface(SURFACE):
-        request["state"] = {"read": read_engine_client.read_frame_state(root)}
+        request["state"] = {"read": read_engine_client.read_frame_state(root, units=read_engine_unit_state.wanted(args))}
     for name, change in frame.items():
         request[name] = change(request[name])
     return engine_client.request(op, args, **request)
@@ -394,7 +395,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
                 "history": ({"page": path, "part": "history"}, {}, "args_unported"),
-                "units": ({"page": path, "part": "units"}, {}, "args_unported"),
+                "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
+                    **state["read"], "units": None}}}, "registry_skew"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
                 "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),

@@ -32,6 +32,7 @@ use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
 use crate::store::{Control, Window, STORE_FILE};
+use crate::units::{self, Units};
 use crate::yaml::{self, Mode, Y};
 
 /// The shipped note-type pack. The frame names the digest of the pack the worker loaded, so an
@@ -78,6 +79,21 @@ pub struct State {
     refuse_header_keys: Vec<String>,
     reserved: Reserved,
     scan_skip: ScanSkip,
+    /// The vocabulary of a read that asks for units. Null in the frame of any other read, and where a registry cannot be
+    /// read.
+    units: Option<units::Vocabulary>,
+}
+
+/// What a read asks of its page (`public_tools.ReadPage`).
+#[derive(Debug, PartialEq, Eq)]
+enum Part {
+    Text,
+    /// The frontmatter alone.
+    Header,
+    /// The text, and the page's units.
+    Units,
+    /// The unit at this address alone.
+    Unit(String),
 }
 
 #[derive(Debug, Deserialize)]
@@ -213,7 +229,7 @@ pub struct Admitted {
     state: State,
     name: Name,
     page: String,
-    header_only: bool,
+    part: Part,
     /// The files outside the store, listed for a bare name.
     loose: Option<Files>,
     deadline: Instant,
@@ -251,6 +267,10 @@ impl State {
         }
     }
 
+    pub(crate) fn parser_version(&self) -> i64 {
+        self.store.parser_version
+    }
+
     fn loose_rule(&self) -> loose::Rule<'_> {
         loose::Rule {
             root: Path::new(&self.vault.root),
@@ -286,7 +306,10 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     if state.surface.kind != "mcp" || state.surface.sensing {
         return Err(Reason::Surface);
     }
-    let (page, header_only) = page_argument(&request.args)?;
+    let (page, part) = arguments(&request.args)?;
+    if matches!(part, Part::Units | Part::Unit(_)) && state.units.is_none() {
+        return Err(Reason::RegistrySkew);
+    }
     admit_vault(&state.vault)?;
     if sha256::hex_digest(NOTE_TYPES_PACK.as_bytes()) != state.registry.note_types {
         return Err(Reason::RegistrySkew);
@@ -311,35 +334,38 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
         Name::Bare(_) => Some(Files::list(&state.loose_rule(), deadline)?),
         _ => None,
     };
-    Ok(Admitted { state, name, page, header_only, loose, deadline })
+    Ok(Admitted { state, name, page, part, loose, deadline })
 }
 
-/// `read_page`'s arguments (`public_tools.ReadPage`): the page, and whether only its frontmatter is asked for.
-fn page_argument(args: &Value) -> Result<(String, bool), Reason> {
+/// `read_page`'s arguments (`public_tools.ReadPage`): `page` with its text, with its units (`part`), for its frontmatter
+/// alone (`options.frontmatter_only`) or for one unit of it (`options.unit_ref`).
+/// `part: brief` stays with Python. A brief ranks the topic's pages with an index that the worker holds, and writes what
+/// it showed to whom.
+fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     let args = args.as_object().ok_or(Reason::ArgsUnported)?;
-    let mut header_only = false;
-    for (key, value) in args {
-        let plain = match key.as_str() {
-            "page" => value.is_string(),
-            "part" => value.is_null() || value.as_str() == Some("text"),
-            "more" => value.is_null(),
-            "options" => match value.as_object() {
-                Some(options) => {
-                    header_only = options.get("frontmatter_only") == Some(&Value::Bool(true));
-                    options.iter().all(|(key, value)| key == "frontmatter_only" && value.is_boolean())
-                }
-                None => value.is_null(),
-            },
-            _ => false,
-        };
-        if !plain {
-            return Err(Reason::ArgsUnported);
+    let given = |name: &str| args.get(name).filter(|value| !value.is_null());
+    if given("more").is_some() || !args.keys().all(|key| matches!(key.as_str(), "page" | "part" | "more" | "options")) {
+        return Err(Reason::ArgsUnported);
+    }
+    let mut asked = Part::Text;
+    if let Some(options) = given("options") {
+        let options = options.as_object().filter(|options| options.len() <= 1).ok_or(Reason::ArgsUnported)?;
+        for (option, value) in options {
+            asked = match (option.as_str(), value) {
+                ("unit_ref", Value::String(reference)) => Part::Unit(reference.to_owned()),
+                ("frontmatter_only", Value::Bool(true)) => Part::Header,
+                ("frontmatter_only", Value::Bool(false)) => Part::Text,
+                _ => return Err(Reason::ArgsUnported),
+            };
         }
     }
-    args.get("page")
-        .and_then(Value::as_str)
-        .map(|page| (page.to_owned(), header_only))
-        .ok_or(Reason::ArgsUnported)
+    let part = match given("part").map(Value::as_str) {
+        None | Some(Some("text")) => asked,
+        Some(Some("units")) if given("options").is_none() => Part::Units,
+        _ => return Err(Reason::ArgsUnported),
+    };
+    let page = given("page").and_then(Value::as_str).ok_or(Reason::ArgsUnported)?;
+    Ok((page.to_owned(), part))
 }
 
 fn admit_vault(vault: &Vault) -> Result<(), Reason> {
@@ -853,18 +879,18 @@ fn head_range(head: &str) -> (String, String) {
 }
 
 /// Reads inside the window. A failed statement maps to the window's stop reason, else `fallback`.
-struct Reader<'a> {
-    conn: &'a Connection,
-    control: &'a Control,
-    state: &'a State,
+pub(crate) struct Reader<'a> {
+    pub(crate) conn: &'a Connection,
+    pub(crate) control: &'a Control,
+    pub(crate) state: &'a State,
 }
 
 impl Reader<'_> {
-    fn fail(&self, fallback: Reason) -> impl Fn(rusqlite::Error) -> Reason + '_ {
+    pub(crate) fn fail(&self, fallback: Reason) -> impl Fn(rusqlite::Error) -> Reason + '_ {
         move |_error| self.control.stop_reason().unwrap_or(fallback)
     }
 
-    fn has_table(&self, name: &str) -> Result<bool, Reason> {
+    pub(crate) fn has_table(&self, name: &str) -> Result<bool, Reason> {
         self.conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?)",
@@ -1257,6 +1283,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     };
     reader.parser_current()?;
     reader.backlog_readable()?;
+    if let Part::Unit(asked) = &admitted.part {
+        units::direct(&reader, asked)?;
+    }
     let resolved = match &admitted.name {
         Name::Path(path) => Resolved::Page(reader.found(path)?),
         Name::Ref(id) => {
@@ -1314,7 +1343,10 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if let Identity::Valid(id) = &held {
         state.current(id)?;
     }
-    let header_only = admitted.header_only;
+    let header_only = admitted.part == Part::Header;
+    if manifest && matches!(admitted.part, Part::Units | Part::Unit(_)) {
+        return Err(Reason::PageUnported);
+    }
     let raw = raw_page(&page, state)?;
     if raw && !header_only && !state.sources.whole(&page.body) {
         return Err(Reason::PageUnported);
@@ -1359,6 +1391,29 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
     }
+    let memory_ref = memory_ref(reference.as_deref(), state);
+    let units = match &state.units {
+        Some(vocabulary) if admitted.part != Part::Text => {
+            // Python lists the units of a waiting page from its text.
+            if !derived {
+                return Err(Reason::DerivationBehind);
+            }
+            let source = units::Source {
+                path: &page.path,
+                sha256: &page.sha256,
+                revision: page.revision,
+                body: &page.body,
+                parent: memory_ref.clone().unwrap_or_else(|| units::vault_ref(&page.path)),
+            };
+            Some(Units::read(&reader, vocabulary, source)?)
+        }
+        _ => None,
+    };
+    if let (Part::Unit(asked), Some(units)) = (&admitted.part, &units) {
+        let (mut fields, found) = units.one(asked, &page.frontmatter)?;
+        fields.extend(evidence_version(&page).filter(|_| raw && found));
+        return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
+    }
     let cited = match &reference {
         None => None,
         Some(id) => {
@@ -1370,10 +1425,31 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             Some((reply, records))
         }
     };
-    // A raw page keeps the links that it was captured with.
-    let shown = shown_body(&reader, admitted, &page, state.surface.links_by_title && !raw)?;
+    // The fields stand as `page_names._name_read` (page_names.py:800) orders them. A raw page keeps the links that it was
+    // captured with.
+    let titled = state.surface.links_by_title && !raw;
+    let (shown, listed) = shown_text(&reader, admitted, &page, titled, units.as_ref())?;
     control.stop_reason().map_or(Ok(()), Err)?;
-    render(request, &page, reference.as_deref(), shown, cited, state, revision)
+    // Python takes the title from the reply, so a heading with a link gives it as shown.
+    let title = display_title(&page.path, Some(&page.frontmatter), &shown.body)?;
+    let id = page_id(reference.as_deref(), &page.path, &page.sha256);
+    let mut fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
+    fields.extend(memory_ref.as_ref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
+    fields.extend([
+        ("path".to_owned(), J::str(&page.path)),
+        ("frontmatter".to_owned(), page.frontmatter.to_json()),
+        ("body".to_owned(), J::Str(shown.body)),
+        ("content_hash".to_owned(), J::str(&page.sha256)),
+        ("mtime".to_owned(), J::Float(page.mtime)),
+    ]);
+    fields.extend(evidence_version(&page).filter(|_| raw));
+    fields.extend(listed.map(|units| ("units".to_owned(), units)));
+    let mut records = shown.records;
+    if let Some((reply, citing)) = cited {
+        fields.push(("cited_by".to_owned(), reply));
+        records.extend(citing);
+    }
+    Ok(served(request, &page, memory_ref, fields, records, false, revision))
 }
 
 /// A file's bytes and `st_mtime`, when nothing changed it while it was read.
@@ -1400,22 +1476,48 @@ fn ocr_told(frontmatter: &Y) -> bool {
     is("processing_state", "completed") && (untyped || is("media_type", "image"))
 }
 
-/// The body with its links shown by title where Python shows them, and the linked pages that decided it.
-fn shown_body(reader: &Reader, admitted: &Admitted, page: &Page, titled: bool) -> Result<Shown, Reason> {
+fn evidence_version(page: &Page) -> Option<(String, J)> {
+    evidence::version(&page.frontmatter, &page.body).map(|version| ("evidence_version".to_owned(), J::Str(version)))
+}
+
+/// The body, and the units that the read asks for, with their links shown by title where Python shows them, and the
+/// linked pages that decided it.
+fn shown_text(
+    reader: &Reader, admitted: &Admitted, page: &Page, titled: bool, units: Option<&Units>,
+) -> Result<(Shown, Option<J>), Reason> {
     let state = &admitted.state;
-    if !page.body.contains("[[") {
-        return Ok(Shown { body: page.body.clone(), records: Vec::new() });
-    }
     let listed;
-    let files = match &admitted.loose {
-        Some(files) => files,
-        None => {
-            listed = Files::list(&state.loose_rule(), admitted.deadline)?;
-            &listed
-        }
+    // A unit's text is a part of the body, so it has no link where the body has none.
+    let mut links = if page.body.contains("[[") {
+        let files = match &admitted.loose {
+            Some(files) => files,
+            None => {
+                listed = Files::list(&state.loose_rule(), admitted.deadline)?;
+                &listed
+            }
+        };
+        Some(Links::new(reader.conn, reader.control, &state.links, &state.vault.managed_prefix, files)?)
+    } else {
+        None
     };
-    Links::new(reader.conn, reader.control, &state.links, &state.vault.managed_prefix, files)?
-        .show(&page.body, titled)
+    let mut show = |text: &str| match &mut links {
+        Some(links) => links.show(text, titled),
+        None => Ok(Shown { body: text.to_owned(), records: Vec::new() }),
+    };
+    let mut shown = show(&page.body)?;
+    let listed = units.map(|units| {
+        units.list(reader, |text| {
+            let part = show(text)?;
+            for record in part.records {
+                if !shown.records.contains(&record) {
+                    shown.records.push(record);
+                }
+            }
+            Ok(part.body)
+        })
+    });
+    let listed = listed.transpose()?;
+    Ok((shown, listed))
 }
 
 /// Whether more than one valid row names `id`: Python then admits owners by release
@@ -1429,43 +1531,6 @@ fn duplicated(reader: &Reader, id: &str) -> Result<bool, Reason> {
             |row| row.get(0),
         )
         .map_err(reader.fail(Reason::StoreError))
-}
-
-/// The served reply, ordered as `page_names._name_read` (page_names.py:800) orders it.
-fn render(
-    request: &Request,
-    page: &Page,
-    reference: Option<&str>,
-    shown: Shown,
-    cited: Option<(J, Vec<Record>)>,
-    state: &State,
-    revision: Option<i64>,
-) -> Result<Reply, Reason> {
-    // Python takes the title from the reply, so a heading with a link gives it as shown.
-    let title = display_title(&page.path, Some(&page.frontmatter), &shown.body)?;
-    let id = page_id(reference, &page.path, &page.sha256);
-    let memory_ref = memory_ref(reference, state);
-    let mut fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
-    if let Some(memory_ref) = &memory_ref {
-        fields.push(("ref".to_owned(), J::str(memory_ref)));
-    }
-    fields.extend([
-        ("path".to_owned(), J::str(&page.path)),
-        ("frontmatter".to_owned(), page.frontmatter.to_json()),
-        ("body".to_owned(), J::Str(shown.body)),
-        ("content_hash".to_owned(), J::str(&page.sha256)),
-        ("mtime".to_owned(), J::Float(page.mtime)),
-    ]);
-    if raw_page(page, state)? {
-        let version = evidence::version(&page.frontmatter, &page.body);
-        fields.extend(version.map(|version| ("evidence_version".to_owned(), J::Str(version))));
-    }
-    let mut records = shown.records;
-    if let Some((reply, citing)) = cited {
-        fields.push(("cited_by".to_owned(), reply));
-        records.extend(citing);
-    }
-    Ok(served(request, page, memory_ref, fields, records, false, revision))
 }
 
 /// The reply to `frontmatter_only`. It has no content hash, so Python names the page as it does in a write's reply: title
@@ -1665,14 +1730,14 @@ mod tests {
 
     #[test]
     fn only_a_stated_frontmatter_only_asks_for_the_frontmatter() {
-        let read = |args: Value| page_argument(&args);
-        for (options, header_only) in [
-            (serde_json::json!(null), false),
-            (serde_json::json!({}), false),
-            (serde_json::json!({"frontmatter_only": false}), false),
-            (serde_json::json!({"frontmatter_only": true}), true),
+        let read = |args: Value| arguments(&args);
+        for (options, part) in [
+            (serde_json::json!(null), Part::Text),
+            (serde_json::json!({}), Part::Text),
+            (serde_json::json!({"frontmatter_only": false}), Part::Text),
+            (serde_json::json!({"frontmatter_only": true}), Part::Header),
         ] {
-            assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Ok(("a".into(), header_only)));
+            assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Ok(("a".into(), part)));
         }
         for options in [
             serde_json::json!({"include_raw": true}),

@@ -26,6 +26,7 @@ mod rows;
 mod sha256;
 mod shown;
 mod store;
+mod units;
 mod yaml;
 
 use std::io::Read;
