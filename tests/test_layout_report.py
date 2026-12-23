@@ -11,7 +11,7 @@ import pytest
 from test_vault_store_readers import restrict_external
 
 from evermatter import doctor as doctor_module
-from evermatter import layout, layout_report
+from evermatter import held_operation, layout, layout_report
 from evermatter.__main__ import main
 from evermatter.governance import lifecycle
 
@@ -174,6 +174,7 @@ def test_each_file_in_the_folder_that_the_vault_was_moved_out_of_is_listed_with_
     assert f"4 files lie in {KB}/" in check.message
     assert f"Move {old}/free.md to Insights/free.md." in check.remediation
     assert "Do not delete such a file with Evermatter" in check.remediation
+    assert held_operation.REMOVE_THE_PAGE_TOO in check.remediation
 
     # The setting names another folder since the move, so nothing withholds the files in the real one.
     monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Sources")

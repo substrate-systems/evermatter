@@ -8,7 +8,7 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
-from .. import originals, reserved_paths
+from .. import held_operation, originals, reserved_paths
 from ..governance import lifecycle, policy, raw_protection
 from ..vault_store import read as store_read
 
@@ -17,6 +17,16 @@ LIFECYCLE_TOMBSTONE = "lifecycle_tombstone"
 TOMBSTONE_AT_NEW_PATH = "lifecycle_tombstone_at_new_path"
 EXACT_RELEASE = "exact_release_grant"
 FIELD_RELEASE = "collection_field_release"
+#: A removal marker outlives a crash and stands until a recovery is settled. The running service settles a recovery only
+#: after the page is embedded, and a page that leaves the vault before that keeps its marker for good.
+SETTLE_MARKERS = "run manage_memory operation maintenance.reconcile"
+#: How the owner goes on from the files that `LIFECYCLE_TOMBSTONE` names, most often copies in the trash.
+MOVE_OUT_MARKED = (
+    "Start the service. For a file in the trash, recover its page if you still need it, or move the file out of the "
+    f"vault. For a file at another place, {SETTLE_MARKERS}, which ends an interrupted deletion or recovery. Move that "
+    f"file out only when this refusal names it again. {held_operation.REMOVE_THE_PAGE_TOO} Then stop the service, back up "
+    "the store again and run this command again."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,18 +37,19 @@ class Change:
     approval: str | None = None
 
     def resolution(self) -> str:
+        """How the owner goes on from this change alone. `MOVE_OUT_MARKED` answers all of `LIFECYCLE_TOMBSTONE` at once."""
         if self.rule == RAW_PROTECTION:
             return f"Keep RAW protection on {self.path} before relayout."
-        if self.rule == LIFECYCLE_TOMBSTONE:
-            return f"Resolve the lifecycle protection for {self.path} before relayout."
         if self.rule == TOMBSTONE_AT_NEW_PATH:
             # Two pages cannot share an identity, so a recovery refuses while the page that moves stands. That page
             # never goes through the trash, because a recovery also refuses a page with a contract finding.
             return (
-                f"{self.path} cannot go to {self.new_path}: a copy that Evermatter deleted there blocks that place. "
-                "Start the service, recover that copy from the trash and move it out of the vault. If the recovery "
-                f"refuses because {self.path} has the same identity, move {self.path} out first and put it back last. "
-                "Then stop the service, back up the store again and run this command again."
+                f"Evermatter deleted a copy at {self.new_path}, which blocks that place, so {self.path} cannot go there. "
+                f"Start the service, recover that copy from the trash and {SETTLE_MARKERS}, which ends the block. Then "
+                f"move the copy out of the vault. If the recovery refuses because {self.path} has the same identity, move "
+                f"{self.path} out first. At the end, put the same file back to the same path. "
+                f"{held_operation.REMOVE_THE_PAGE_TOO} Then stop the service, back up the store again and run this command "
+                "again."
             )
         if self.rule == FIELD_RELEASE:
             return f"Review the collection field release in {self.approval} before moving {self.path}."
@@ -108,7 +119,8 @@ def compare(
         if raw_protection.marked(path):
             changes.append(Change(path, path, RAW_PROTECTION))
         if tombstones.paths and lifecycle.is_tombstoned_in(tombstones.paths, path):
-            changes.append(Change(path, path, LIFECYCLE_TOMBSTONE))
+            # A restored page has no file yet, so only the end of the marker opens its place.
+            changes.append(Change(path, path, TOMBSTONE_AT_NEW_PATH if path in restored else LIFECYCLE_TOMBSTONE))
 
     approved = []
     raw_digests: dict[str, str | None] = {}

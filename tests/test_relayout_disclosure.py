@@ -31,7 +31,7 @@ from test_vault_store_read_write import put, stored, writer  # noqa: F401
 from test_vault_store_readers import restrict_external
 
 from evermatter.cli_ops import OpError
-from evermatter.governance import lifecycle, raw_protection
+from evermatter.governance import lifecycle, raw_protection, receipts
 from evermatter.governance import policy as governance_policy
 from evermatter.governance.principal import library_scope
 from evermatter.relayout import disclosure as disclosure_module
@@ -64,7 +64,7 @@ def paths_of(sample: list[dict]) -> set[str]:
     return {entry["path"] for entry in sample}
 
 
-def test_an_interrupted_governed_deletion_blocks_the_planned_move(plain_vault, capsys, monkeypatch):
+def test_an_interrupted_governed_deletion_blocks_the_planned_move_until_a_reconcile(plain_vault, capsys, monkeypatch):
     from test_governance_receipts import _write_restricting_policy
 
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(plain_vault.parent / "writer-state"))
@@ -80,6 +80,10 @@ def test_an_interrupted_governed_deletion_blocks_the_planned_move(plain_vault, c
     assert {
         "path": source, "new_path": "Insights/withheld.md", "rule": "lifecycle_tombstone", "approval": None,
     } in report["disclosure"]["path_authority"]["changes"]["items"]
+
+    with library_scope():
+        receipts.reconcile(plain_vault)  # the step that the refusal of `--apply` names for this file
+    assert not full_report(capsys, plain_vault)["disclosure"]["path_authority"]["changes"]["items"]
 
 
 def test_a_marked_raw_folder_and_a_marked_orphan_page_keep_their_mark(plain_vault, capsys):
@@ -182,7 +186,7 @@ def test_apply_preflight_names_a_changed_access_tier(renamed_note_vault):
 @pytest.mark.parametrize(
     ("wrapper", "inside", "repair"),
     [
-        (KB, KB.lower(), f"Rename the folder {KB.lower()} inside {KB}, then run"),
+        (KB, KB.lower(), f"Start the service, rename the folder {KB.lower()} inside {KB}, stop the service"),
         ("sources", "Reference", "rename the folder sources, set EVERMATTER_KB_DIRNAME to its new name"),
     ],
 )

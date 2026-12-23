@@ -21,7 +21,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any
 
-from . import kbdir, layout
+from . import held_operation, kbdir, layout
 from .cli_ops import OpError
 from .held_fs import vault_name_key
 
@@ -338,7 +338,10 @@ def _former_outcome(former: dict[str, Any]) -> tuple[str, str]:
         return "", ""
     count = "1 file lies" if files == 1 else f"{files} files lie"
     more = " Then run status again for the others." if files > len(former["sample"]) else ""
-    keep = " Do not delete such a file with Evermatter, because that can block a later relayout --revert."
+    keep = (
+        " Do not delete such a file with Evermatter, because that can block a later relayout --revert. "
+        + held_operation.REMOVE_THE_PAGE_TOO
+    )
     return (
         f" {count} in {name}/, the folder that a relayout moved this vault out of. No scope is proven there, so only the "
         "unrestricted owner reads them, also in a folder of that name that you made yourself."

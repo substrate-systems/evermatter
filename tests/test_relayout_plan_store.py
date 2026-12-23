@@ -62,6 +62,7 @@ from evermatter import (
     epistemic_graph,
     extraction_parts,
     find,
+    held_operation,
     kbdir,
     layout,
     layout_report,
@@ -74,15 +75,17 @@ from evermatter import (
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import admission, authority, capability, connection, preview, replica
+from evermatter.collection_store import admission, authority, capability, connection, edit_back, preview, replica
 from evermatter.collection_store.connection import store_path
-from evermatter.governance import lifecycle, receipts
+from evermatter.governance import receipts
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.relayout import journal, plan, preflight, store_change, verify
 from evermatter.vault_store import (
     canonicity,
     derivation,
     derive,
+    held,
+    importer,
     mode,
     ownership,
     projector,
@@ -1866,15 +1869,42 @@ class _Walk:
     def put_aside(self, path: str) -> None:
         (self.root / path).rename(self.tmp_path / f"aside {next(self.numbers)}")
 
-    def commit(self, origin: write.Origin = write.Origin.GOVERNED, **change) -> None:
-        _as_owner(self.root, lambda owner: write.commit(owner, write.StoreChange(origin, "Save the pages.", **change)))
+    def imported(self, *paths: str) -> importer.ImportReport:
+        """What the running service settles when it sees that another program changed `paths`."""
+        reports = []
+        _as_owner(self.root, lambda owner: reports.append(
+            importer.Importer(self.root, run=lambda job: job(owner)).import_paths(paths)
+        ))
+        return reports[0]
 
     def take_in(self, pages: dict[str, bytes]) -> None:
         """Save `pages` in another program, and let the service take them in."""
         for path, body in pages.items():
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             (self.root / path).write_bytes(body)
-        self.commit(write.Origin.OUTSIDE_EDITOR, puts=tuple(write.PagePut(path, body) for path, body in pages.items()))
+        assert sorted(self.imported(*pages).imported) == sorted(pages)
+
+    def hold_gone(self, *paths: str) -> None:
+        """Move the files of stored pages out of the vault. The service holds each deletion and keeps the page."""
+        for path in paths:
+            self.put_aside(path)
+        assert sorted(self.imported(*paths).held) == sorted(paths)
+
+    def keep_mine(self) -> None:
+        """Answer each held item as `held_operation.REMOVE_THE_PAGE_TOO` tells the owner."""
+
+        def answer(owner):
+            with preview.offline_owner(self.root, owner, production=False):
+                for item in held_operation.listing(self.root)["items"]:
+                    held_operation.resolve(
+                        self.root, item["path"], held.KEEP_MINE, item["item_version"], "The owner moved the file out.",
+                    )
+
+        _as_owner(self.root, answer)
+
+    def move_out(self, *paths: str) -> None:
+        self.hold_gone(*paths)
+        self.keep_mine()
 
     def use(self, tool, **arguments):
         """The result of the product's `tool`, with its removal marker settled as the running service settles it."""
@@ -1894,6 +1924,7 @@ class _Walk:
 @pytest.fixture
 def walk(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    monkeypatch.setattr(edit_back, "SETTLE_SECONDS", 0)  # the importer takes a file in without its pause
     return _Walk(stored, tmp_path, monkeypatch, capsys)
 
 
@@ -2029,9 +2060,8 @@ def test_a_changed_file_and_a_page_that_does_not_derive_never_lock_the_vault(wal
 def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_the_vault_moves_back(walk):
     """An offline device brings a page back after the move, and the service takes it in. Defect: no selector names that
     place, so the page lost its scopes, and `--revert` refused because the page stood in its own way. The relayout
-    record outlives a move back, so its presence alone must not withhold the pages of a `nested` vault. A removal marker
-    of a page deleted since the move names no place in `nested`, so the move back published such a page again, also
-    under another file name. A tier that the owner wrote for the new place does not cover the old one in `nested`."""
+    record outlives a move back, so its presence alone must not withhold the pages of a `nested` vault. A tier that the
+    owner wrote for the new place does not cover the old one in `nested`."""
     root = walk.root
     restrict_external(root, f'paths: ["{KB}/Sources/Articles/**"]')
     _settle_in_store(root)
@@ -2071,25 +2101,12 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
 
     # Two pages now want one place in `nested`.
     error = walk.refused(walk.command("--revert"), behind_marker=False)
-    assert f"{late} and Late.md cannot both" in error and f"Start the service, give {late} another place" in error, error
+    assert f"{late} and Late.md cannot both" in error and f"Start the service and give {late} another place" in error, error
+    walk.move_out(late)
 
-    # Two pages were deleted at their new places. One comes back at its old place, the other under another name.
-    draft = b"---\nexomem_id: 00000000-0000-4000-8000-000000000933\n" + _page_text("Draft")[4:]
-    deleted = {"Sources/Articles/withdrawn.md": _page_text("Withdrawn"), "Sources/Articles/draft.md": draft}
-    walk.take_in(deleted)
-    with library_scope():
-        for path in deleted:
-            assert lifecycle.begin_deletion(root, source_rel=path, trash_rel=f"_trash/{path}").governed
-    walk.commit(deletes=tuple(map(write.PageDelete, deleted)))
-    renamed, withdrawn = f"{KB}/Sources/Articles/First version.md", f"{KB}/Sources/Articles/withdrawn.md"
-    walk.take_in({renamed: draft, withdrawn: _page_text("Withdrawn")})
-    error = walk.refused(walk.command("--revert"), behind_marker=False)
-    assert "after their pages were deleted" in error, error
-    assert f"(2): {renamed}; {withdrawn}. Start the service, move each file out of the vault" in error, error
-
-    # Without them, a tier that names the new place only stops the move back, and the plan names the page.
+    # Without it, a tier that names the new place only stops the move back, and the plan names the page.
     (root / "_access.yaml").write_text("excluded: [Insights]\n")
-    walk.commit(deletes=tuple(map(write.PageDelete, (late, renamed, withdrawn))))
+    _as_owner(root, lambda owner: None)
     error = walk.refused(walk.command("--revert"), behind_marker=False)
     assert "Resolve the scope or access changes named by relayout --plan --target nested" in error, error
     [change] = planned_back(walk.capsys, root)["disclosure"]["access_tiers"]["changes"]
@@ -2098,8 +2115,46 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     (root / "_access.yaml").write_text("excluded: [Notes/Insights]\n")  # each layout reads this spelling
     _as_owner(root, lambda owner: None)
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
-    assert (root / late).is_file() and not (root / renamed).exists() and not (root / withdrawn).exists()
+    assert (root / late).read_bytes() == text
     assert (root / kept).is_file() and access.access_tier(root, kept) == access.TIER_EXCLUDED
+
+
+@pytest.mark.timeout(230)
+def test_a_deleted_page_never_comes_back_with_a_move_and_never_closes_the_way(walk):
+    """The product deletes pages before and after a move. Defects: a removal marker written since the move names no place
+    in `nested`, so the move back published such a page again when a device had brought it back, also under another file
+    name. The refusal that followed named no repair, and the copy in the trash stopped each move without one."""
+    root = walk.root
+    folder = f"{KB}/Notes/Insights"
+    restrict_external(root, f'paths: ["{folder}/**"]')
+    _settle_in_store(root)
+
+    def deleted(*paths: str) -> list[str]:
+        return sorted(walk.use(delete_file.delete_file, path=path, confirm=True).trash_path for path in paths)
+
+    walk.take_in({f"{folder}/Gone.md": _page_text("Gone")})
+    [copy] = deleted(f"{folder}/Gone.md")
+    error = walk.refused(walk.command("--apply"), behind_marker=False)
+    assert f"name these files, and the move would part the files from them (1): {copy}. Start the service" in error, error
+    assert "move the file out of the vault" in error and "choice keep-mine, which removes the page" in error, error
+    walk.move_out(copy)
+    walk.run(walk.command("--apply"))
+
+    # Two pages are deleted at their new places. One comes back at its old place, the other under another name.
+    draft = b"---\nexomem_id: 00000000-0000-4000-8000-000000000933\n" + _page_text("Draft")[4:]
+    walk.take_in({"Insights/Withdrawn.md": _page_text("Withdrawn"), "Insights/Draft.md": draft})
+    copies = deleted("Insights/Withdrawn.md", "Insights/Draft.md")
+    renamed, withdrawn = f"{folder}/First version.md", f"{folder}/Withdrawn.md"
+    walk.take_in({renamed: draft, withdrawn: _page_text("Withdrawn")})
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert "after their pages were deleted" in error, error
+    assert f"(2): {renamed}; {withdrawn}. Start the service and move each file out of the vault" in error, error
+    walk.move_out(renamed, withdrawn)
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert all(copy in error for copy in copies) and "the move would part the files from them (2)" in error, error
+    walk.move_out(*copies)
+    assert walk.run(walk.command("--revert"))["layout"] == "nested"
+    assert not any((root / path).exists() for path in (renamed, withdrawn, f"{folder}/Draft.md", f"{folder}/Gone.md"))
 
 
 @pytest.mark.timeout(230)
@@ -2107,7 +2162,8 @@ def test_a_returned_copy_of_a_page_that_still_stands_never_closes_the_way_back(w
     """An offline device brings back a page that the move took away, with the same identity. Defects: `--revert` named
     the page at its new place, whose move helps nobody, because the revert finds it by its identity. An owner who then
     deleted the copy with the product got a refusal without a repair, because the copy's removal marker closes the
-    place that the page returns to."""
+    place that the page returns to. A file that leaves the vault leaves its page in the store until the owner answers,
+    and the refusal for that held item named no answer."""
     root = walk.root
     old, new = f"{KB}/Notes/Insights/Harbour.md", "Insights/Harbour.md"  # the page at the root sorts first
     page = b"---\nexomem_id: 00000000-0000-4000-8000-000000000934\n" + _page_text("Harbour", "The tide ledger.")[4:]
@@ -2118,21 +2174,26 @@ def test_a_returned_copy_of_a_page_that_still_stands_never_closes_the_way_back(w
     assert (root / new).is_file()
     walk.take_in({old: page + b"\nSaved on a device that was offline.\n"})
     error = walk.refused(walk.command("--revert"), behind_marker=False)
-    assert f"{old} and {new} cannot both" in error and f"Start the service, give {old} another place" in error, error
+    assert f"{old} and {new} cannot both" in error and f"Start the service and give {old} another place" in error, error
 
     copy = walk.use(delete_file.delete_file, path=old, confirm=True).trash_path
     error = walk.refused(walk.command("--revert"), behind_marker=False)
-    assert f"{new} cannot go to {old}" in error and "recover that copy from the trash and move it out" in error, error
-    assert f"has the same identity, move {new} out first and put it back last" in error, error
+    assert f"deleted a copy at {old}, which blocks that place, so {new} cannot go there. Start the service" in error, error
+    assert "recover that copy from the trash and run manage_memory operation maintenance.reconcile" in error, error
+    assert f"has the same identity, move {new} out first. At the end, put the same file back to the same path" in error, error
 
-    # The copy has the page's identity, so its recovery needs the last sentence of the repair.
+    # The copy has the page's identity, so its recovery needs those last sentences of the repair.
     recover = recover_from_trash.recover_from_trash
     with pytest.raises(recover_from_trash.RecoverError) as refused:
         walk.use(recover, trash_path=copy)
     assert f"another corpus owner: {new}" in refused.value.reason, refused.value.reason
-    walk.commit(write.Origin.OUTSIDE_EDITOR, deletes=(write.PageDelete(new),))
+    walk.hold_gone(new)
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert f"Resolve the held item {new} before relayout. Its file is gone" in error, error
+    assert "keep-mine removes the page, and keep-store writes its file back" in error, error
+    walk.keep_mine()
     returned = walk.use(recover, trash_path=copy).restored_path
-    walk.commit(write.Origin.OUTSIDE_EDITOR, deletes=(write.PageDelete(returned),))
+    walk.move_out(returned)
     walk.take_in({new: page})
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
     assert (root / old).read_bytes() == page

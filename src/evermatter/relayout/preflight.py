@@ -9,10 +9,10 @@ from contextlib import closing
 from pathlib import Path
 from sqlite3 import Connection, DatabaseError
 
-from .. import held_fs, kbdir, layout
+from .. import held_fs, held_operation, kbdir, layout
 from ..cli_ops import OpError
 from ..collection_store import chain, connection, custody, edit_back, schema
-from ..vault_store import derivation, mode, read, rollback
+from ..vault_store import derivation, mode, ownership, projector, read, rollback
 from . import disclosure as disclosure_module
 from . import path_authority, reverse
 from .inventory import unheld_files
@@ -76,10 +76,11 @@ def require_files(root: Path, view: read.StoreSnapshot, *, behind_marker: bool) 
         changed += _changed_binaries(root, conn) + _changed_views(root, conn)
     if changed:
         others = f" and {len(changed) - 1} more" if len(changed) > 1 else ""
+        take_it_in = f"{TAKE_IT_IN} {held_operation.REMOVE_THE_PAGE_TOO}" if found.deleted else TAKE_IT_IN
         raise OpError(
             "RELAYOUT_DISK_PAGE_CHANGED",
             f"Another program changed or removed {changed[0]}{others} while the service was stopped. "
-            f"{PUT_IT_ASIDE if behind_marker else TAKE_IT_IN}",
+            f"{PUT_IT_ASIDE if behind_marker else take_it_in}",
             details={"changed": changed[:SAMPLE_LIMIT], "changed_count": len(changed)},
         )
     if not behind_marker:
@@ -164,8 +165,11 @@ def require_plan(plan: RelayoutPlan) -> None:
             own = held_fs.vault_name_key(wrapper) in layout.product_names(None) or plan.registry.has_area(wrapper)
             repair = (
                 f"Return the vault to files with evermatter store-mode rollback, rename the folder {wrapper}, set "
-                "EVERMATTER_KB_DIRNAME to its new name, run evermatter store-mode migrate, then run this command again."
-                if own else f"Rename the folder {occupied[wrapper]} inside {wrapper}, then run this command again."
+                "EVERMATTER_KB_DIRNAME to its new name, run evermatter store-mode migrate, back up the store, then run "
+                "this command again."
+                if own else
+                f"Start the service, rename the folder {occupied[wrapper]} inside {wrapper}, stop the service, back up "
+                "the store again, then run this command again."
             )
             raise OpError(
                 "RELAYOUT_PATH_COLLISION",
@@ -174,12 +178,14 @@ def require_plan(plan: RelayoutPlan) -> None:
             )
         shown = ", ".join(list(occupied)[:5]) + (f" and {len(occupied) - 5} more" if len(occupied) > 5 else "")
         raise OpError("RELAYOUT_PATH_COLLISION", f"Move the existing {shown} before relayout.")
-    again = "stop it, back up the store again, then run --revert again."
+    again = (
+        f"{held_operation.REMOVE_THE_PAGE_TOO} Then stop the service, back up the store again and run --revert again."
+    )
     require_none(
         [item.current_path for item in plan.unmappable if item.reason == reverse.PAGE_WAS_DELETED],
         "These files came back to their old places after their pages were deleted, and the move back would show them to "
         "every reader of their folder",
-        f"Start the service, move each file out of the vault without deleting it with Evermatter, {again}",
+        f"Start the service and move each file out of the vault, without deleting it with Evermatter. {again}",
         code="RELAYOUT_PAGE_DELETED",
     )
     if plan.unmappable:
@@ -189,7 +195,7 @@ def require_plan(plan: RelayoutPlan) -> None:
             raise OpError(
                 "RELAYOUT_UNMAPPABLE",
                 f"{first.current_path} and {first.also[0]} cannot both get their places in the managed folder. Start the "
-                f"service, give {first.current_path} another place or move it out of the vault, {again}",
+                f"service and give {first.current_path} another place, or move it out of the vault. {again}",
             )
         raise OpError("RELAYOUT_UNMAPPABLE", f"Resolve the placement of {first.current_path} in {listing}.")
     if (plan.registry_findings or plan.diagnostics.get("unreadable_files")
@@ -200,9 +206,18 @@ def require_plan(plan: RelayoutPlan) -> None:
         if disclosure.authority.unresolved:
             raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", disclosure.authority.unresolved)
         if changes := disclosure.authority.changes:
-            # The deleted copy lies in the trash, and its own change can come first. Only this one names the repair.
+            # The deleted copy lies in the trash, and its own change can come first. Its recovery ends both changes, while
+            # nothing opens the blocked place once that copy has left the trash.
             blocked = (item for item in changes if item.rule == path_authority.TOMBSTONE_AT_NEW_PATH)
-            raise OpError("RELAYOUT_PATH_AUTHORITY_CHANGED", next(blocked, changes[0]).resolution())
+            change = next(blocked, changes[0])
+            if change.rule == path_authority.LIFECYCLE_TOMBSTONE:
+                # The owner settles all of them in one start of the service.
+                require_none(
+                    [item.path for item in changes if item.rule == change.rule],
+                    "Removal markers of deleted pages name these files, and the move would part the files from them",
+                    path_authority.MOVE_OUT_MARKED, code="RELAYOUT_PATH_AUTHORITY_CHANGED",
+                )
+            raise OpError("RELAYOUT_PATH_AUTHORITY_CHANGED", change.resolution())
     if disclosure is not None and disclosure.not_evaluated.get(disclosure_module.RESTORED_UNDER_CLASS_SCOPES):
         raise OpError(
             "RELAYOUT_DISCLOSURE_UNVERIFIED",
@@ -253,6 +268,21 @@ def _derivation_refusal(path: str, attempts: int, failed_code: str | None) -> st
     )
 
 
+def _held_refusal(root: Path, path: str, kind: str) -> str:
+    """How the owner answers a held item before the marker, and which answer removes the page of a file that is gone."""
+    if kind == projector.HELD_DELETE and ownership.classify(path, layout.managed_of(root)) is ownership.Ownership.PAGE:
+        found = f"Resolve the held item {path} before relayout. Its file is gone."
+        answer = held_operation.how_to_answer(
+            "a choice: keep-mine removes the page, and keep-store writes its file back"
+        )
+    else:
+        found = f"Resolve the held item {path} before relayout."
+        answer = (
+            f"{held_operation.how_to_answer('one of the choices that the list gives')} An item without a choice says why."
+        )
+    return f"{found} Start the service. {answer} Then stop the service, back up the store again and run the relayout again."
+
+
 def require_store(root: Path, tx: Connection, backup: Path, *, derived: bool = True) -> int:
     """Require a quiescent store and a backup of this activation at its current revision.
 
@@ -261,8 +291,8 @@ def require_store(root: Path, tx: Connection, backup: Path, *, derived: bool = T
     current = _store_stamp(tx)
     if current is None or current[0] != mode.STORE_MODE:
         raise OpError("VAULT_STORE_NOT_ACTIVE", "Activate store mode before relayout.")
-    if held := tx.execute("SELECT path FROM store_held ORDER BY path LIMIT 1").fetchone():
-        raise OpError("RELAYOUT_HELD_ITEM", f"Resolve the held item {held[0]} before relayout.")
+    if held := tx.execute("SELECT path, kind FROM store_held ORDER BY path LIMIT 1").fetchone():
+        raise OpError("RELAYOUT_HELD_ITEM", _held_refusal(root, *held))
     if candidate := tx.execute("SELECT view_path FROM held_candidates ORDER BY held_id LIMIT 1").fetchone():
         subject = candidate[0] or "the held collection candidate"
         raise OpError("RELAYOUT_HELD_ITEM", f"Resolve {subject} before relayout.")
