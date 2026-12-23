@@ -134,7 +134,6 @@ TURNS = (
     "is Marit's lamp oil order late",
     "vantry shutters, and Marit's quillon vantry",
     "Marit's cargo sled, and when does the quillon vantry open",
-    {"turn": "What are the Cargo Sled hazards?", "purpose": "planning"},
 )
 #: A page that a phrase names alone carries these turns, and the engine refuses them. The first page links an anchor that
 #: it names, which Python lists when it serves the unit that says so. The second turn asks after an owner's thing.

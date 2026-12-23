@@ -458,7 +458,7 @@ fn strip(text: &str) -> &str {
 }
 
 /// `obsidian_links.without_suffix`: one Markdown extension less, however it is written.
-fn without_suffix(text: &str) -> &str {
+pub fn without_suffix(text: &str) -> &str {
     let end = text.len().saturating_sub(3);
     match text.get(end..) {
         Some(extension) if extension.eq_ignore_ascii_case(".md") => &text[..end],

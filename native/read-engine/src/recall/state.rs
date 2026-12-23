@@ -132,7 +132,7 @@ impl States<'_> {
 
     /// A page's properties, None for a page that the vault no longer has.
     pub(super) fn frontmatter(&self, path: &str) -> Result<Option<serde_json::Map<String, Value>>, Reason> {
-        if self.pages.in_layer(path) {
+        if self.pages.in_layer(path)? {
             return self.manifest(path).map(Some);
         }
         let Some(text) = self.reader.stored_frontmatter(path)? else {

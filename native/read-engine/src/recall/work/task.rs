@@ -592,7 +592,7 @@ impl Task {
     /// Whether the page is the manifest of a collection that names a method for what it keeps
     /// (`context_task._declared_methods`).
     fn guides(&self, recall: &Recall, path: &str) -> Result<bool, Reason> {
-        if !recall.pages.in_layer(path) {
+        if !recall.pages.in_layer(path)? {
             return Ok(false);
         }
         let text = manifest(recall, path)?.ok_or(Reason::PageUnported)?;
@@ -613,7 +613,7 @@ impl Task {
             .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))))
             .map_err(reader.fail(Reason::PageUnported))?;
         // The view that the store publishes of a manifest is written in an order of its own.
-        let same = pages.in_layer(path) || of.as_deref() == Some(version);
+        let same = pages.in_layer(path)? || of.as_deref() == Some(version);
         if whole == Some(true) && same {
             Ok(())
         } else {

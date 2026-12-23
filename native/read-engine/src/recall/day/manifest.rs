@@ -230,7 +230,7 @@ impl<'a> Header<'a> {
     fn of(manifest: &'a str) -> Option<Header<'a>> {
         let (header, _) = read::split_frontmatter(manifest)?;
         let mut keys: Vec<(String, Vec<&str>)> = Vec::new();
-        for line in header.lines() {
+        for line in yaml::lines(header)? {
             // Any other line opens the next key.
             if !line.trim().is_empty() && !line.starts_with([' ', '\t', '#', '-']) {
                 let key = yaml::split_key(line).ok()?.0;

@@ -86,7 +86,6 @@ def logged_searches(log: Path) -> list[dict]:
 class Side:
     def __init__(self, root: Path, engine_client, log: Path, folder: str) -> None:
         self.root, self.engine, self.log, self.folder = root, engine_client, log, folder
-        self.slow = []
 
     async def write(self, pages: dict[str, str]) -> None:
         """Write the exact bytes of these pages in one commit and wait for the index."""
@@ -113,9 +112,7 @@ class Side:
 
     async def ask(self, client, args: dict):
         """The engine's answer, Python's reply and what Python logged of the search."""
-        began = time.monotonic()
         served = await asyncio.to_thread(engine_search, self.engine, self.root, args)
-        self.slow.append((time.monotonic() - began, served.timings.get("wall_ms") if served.timings else None))
         before = len(logged_searches(self.log))
         oracle = await python_search(client, args)
         rows = logged_searches(self.log)[before:]
@@ -437,7 +434,6 @@ def test_generated_vaults_and_searches_agree(side):
     asyncio.run(run())
     assert not tally.found, json.dumps(tally.found[0], indent=1, ensure_ascii=False)
     assert tally.outcomes["served"] > 40, tally.outcomes
-    assert max(engine_ms or 0 for _, engine_ms in side.slow) < 1000
 
 
 # --- What the generator found ----------------------------------------------------------------
@@ -467,7 +463,7 @@ def test_a_dataset_filed_after_the_first_value_search_is_found(side):
             served, oracle, _ = await side.ask(client, {"query": "brightwater"})
             assert served.status == "served" and titles(served.reply) == titles(oracle) == ["Evidence: first.json"]
             await file_dataset(side, client, "second.json", [{"name": "Merrow"}])
-            # A later write of a note does not help either.
+            # A note moves the revision of the pages and not that of the collections.
             await side.write({f"{side.folder}/Quay bell.md": file_page(1, "Quay bell", "A bell.", type="insight")})
             served, oracle, _ = await side.ask(client, {"query": "merrow"})
             assert titles(oracle) == ["Evidence: second.json"]

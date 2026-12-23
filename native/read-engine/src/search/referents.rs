@@ -372,7 +372,7 @@ fn entities(reader: &Reader, pages: &Pages, config: &Config) -> Result<Vec<Entit
     let mut found = Vec::new();
     for held in config.types.values() {
         let folder = format!("{root}{}/", held.folder);
-        if pages.in_layer(&folder) {
+        if pages.in_layer(&folder)? {
             return Err(Reason::PageUnported);
         }
         let rows: Vec<(String, String, Option<String>, bool, bool)> = reader

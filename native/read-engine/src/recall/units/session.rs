@@ -694,7 +694,7 @@ fn own_time(context: &str) -> Result<String, Reason> {
             }
             from = found.end();
             let start = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
-            if !due.is_match(&before[start..]) && calendar_day(found.as_str()).is_some() {
+            if !due.is_match(&fold::caseless(&before[start..])) && calendar_day(found.as_str()).is_some() {
                 return Ok(found.as_str().to_owned());
             }
         }
@@ -785,6 +785,8 @@ mod tests {
             ("2026-01-02", "2026-01-02"),
             ("due on 2026-01-02, said 2026-01-01", "2026-01-01"),
             ("expires: 2026-01-02", ""),
+            // `re.IGNORECASE` takes a dotless i for an i.
+            ("deadl\u{131}ne 2026-01-02", ""),
             ("nearby 2026-01-02", "2026-01-02"),
             ("no later than 2026-01-02", ""),
             ("12026-01-02", ""),

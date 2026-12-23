@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -289,28 +288,11 @@ def _room() -> dict[str, int]:
     }
 
 
-def _open_for(root: Path, purpose: str | None) -> bool:
-    """Whether the caller reads the whole vault under the purpose that it declares, as it does without one."""
-    from . import context_views, read_engine_client
-    from .governance import principal
-
-    if purpose is None:
-        return True
-    plain, declared = (replace(context_views.CallerView.current(root, purpose=each), purpose=None, binding="")
-                       for each in (None, purpose))
-    with principal.request_scope(principal.effective_principal().with_purpose(purpose)):
-        return declared == plain and read_engine_client._released_whole(root)
-
-
-def _host(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
-    """Where a recall is served: whether a model judges a task there, and whether the caller's purpose leaves the
-    vault open."""
+def _host() -> dict[str, bool]:
+    """Where a recall is served: whether a model judges a task there."""
     from . import context_fit
 
-    return {
-        "judged": any(os.environ.get(name, "").strip() for name in context_fit.JUDGMENT_ENVS),
-        "open": _open_for(root, args.get("purpose")),
-    }
+    return {"judged": any(os.environ.get(name, "").strip() for name in context_fit.JUDGMENT_ENVS)}
 
 
 @kept
@@ -432,7 +414,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "room": _room(),
             "conversation": _conversation(args),
             "token": _token(root, args),
-            "host": _host(root, args),
+            "host": _host(),
             "parts": {name: rules(root, args) for name, rules in parts.items()},
             # A second encoder makes vectors that the engine has no copy of.
             "shares_encoder": embeddings.activation_encoder_is_shared(),

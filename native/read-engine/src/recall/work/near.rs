@@ -238,7 +238,7 @@ impl Recordings<'_, '_> {
         for lead in leads {
             // A collection's manifest is compiled from nothing.
             if (self.sliced)(lead)
-                || pages.in_layer(lead)
+                || pages.in_layer(lead)?
                 || !self.types.compiled(pages.page(lead)?.page_type.as_deref())?
             {
                 continue;
@@ -337,7 +337,7 @@ impl Recordings<'_, '_> {
             .map_err(reader.fail(Reason::StoreError))?;
         let mut citing: HashMap<String, HashSet<String>> = HashMap::new();
         for (key, page) in found {
-            let leads = world.carriers.contains_key(&page) && !pages.in_layer(&page) && pages.recalled(&page)?;
+            let leads = world.carriers.contains_key(&page) && !pages.in_layer(&page)? && pages.recalled(&page)?;
             if leads && self.types.compiled(pages.facts(&page)?.page_type.as_deref())? {
                 let recording = key.strip_prefix(FILE).unwrap_or(&key).to_owned();
                 citing.entry(recording).or_default().insert(page);

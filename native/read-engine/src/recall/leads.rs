@@ -17,6 +17,7 @@ use crate::resident::proof::Sidecar;
 use crate::search::pages::Pages;
 use crate::search::query::space;
 use crate::search::ties::NEAR;
+use crate::shown;
 use crate::store::Control;
 
 use super::anchors::Anchors;
@@ -424,12 +425,12 @@ impl Basis<'_> {
         Ok(())
     }
 
-    /// The anchors' pages that are used much.
+    /// The anchors' pages that are used much, by the key of `usage.canon`.
     fn used(&self) -> Result<HashSet<String>, Reason> {
         let mut used = HashSet::new();
         for row in self.anchors.rows.iter().filter(|_| !self.rules.used.is_empty()) {
-            let path = row.path.trim_matches(space);
-            let path = path.strip_suffix(".md").unwrap_or(path);
+            let path = row.path.trim_matches(space).replace('\\', "/");
+            let path = shown::without_suffix(&path);
             let key = path.strip_prefix(&self.rules.root_prefix).unwrap_or(path);
             if !key.is_empty() && self.rules.used.contains(&fold::lower(key).ok_or(Reason::PageUnported)?) {
                 used.insert(row.path.clone());

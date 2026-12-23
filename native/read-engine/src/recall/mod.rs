@@ -233,7 +233,7 @@ impl Recall<'_> {
     /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
     /// generation of the collection.
     fn revision(&self, path: &str) -> Result<i64, Reason> {
-        if !self.pages.in_layer(path) {
+        if !self.pages.in_layer(path)? {
             return self.pages.revision(path);
         }
         self.reader

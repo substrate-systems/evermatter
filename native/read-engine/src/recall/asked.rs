@@ -13,8 +13,9 @@ const ARGUMENTS: [&str; 17] = [
     "include_timings",
 ];
 
-/// The arguments that change the whole packet, and that no version of the engine follows yet.
-const WHOLE: [&str; 3] = ["anchor", "pending_write_refs", "include_timings"];
+/// The arguments that change the whole packet, and that no version of the engine follows yet. A recall with a purpose
+/// withholds every collection (`collection_store.preview`).
+const WHOLE: [&str; 4] = ["anchor", "pending_write_refs", "include_timings", "purpose"];
 
 /// The characters that a packet may take: `read_engine_recall_state._room`.
 #[derive(Debug, Deserialize)]
@@ -33,8 +34,6 @@ pub struct Bounds {
 pub struct Host {
     /// Whether a model judges a task's methods or its interpretation there.
     pub judged: bool,
-    /// Whether the caller reads the whole vault under the purpose that it declares.
-    open: bool,
 }
 
 /// What the caller's continuity token says that it holds, so that nothing is served to it twice:
@@ -90,9 +89,6 @@ impl Asked {
             None => bounds.default,
             Some(value) => value.as_i64().ok_or(Reason::ArgsUnported)?.min(bounds.most).max(bounds.least),
         };
-        if given.remove("purpose").is_some_and(|purpose| !purpose.is_string() || !host.open) {
-            return Err(Reason::ArgsUnported);
-        }
         let refresh = match given.get("trigger").map(Value::as_str) {
             None | Some(Some("user_turn")) => false,
             Some(Some("task_refresh")) => true,
@@ -133,7 +129,7 @@ mod tests {
     #[test]
     fn an_argument_is_followed_or_refused() {
         let bounds = Bounds { least: 500, most: 8000, default: 6000, next_action: 240 };
-        let host = Host { judged: false, open: true };
+        let host = Host { judged: false };
         let token = Token::default();
         let parse = |args: Value| Asked::parse(&args, &bounds, &host, &token);
         let limit = |chars: Value| parse(json!({"turn": "t", "max_chars": chars})).unwrap().limit;
@@ -144,6 +140,7 @@ mod tests {
             json!({"turn": "", "conversation": {"focus": "x"}}),
             json!({"turn": "t", "continuity": 1}),
             json!({"turn": "t", "anchor": "x"}),
+            json!({"turn": "t", "purpose": "planning"}),
             json!({"turn": "t", "trigger": "later"}),
             json!({"turn": "t", "later": 1}),
             json!({"turn": "t", "max_chars": "700"}),
@@ -154,10 +151,6 @@ mod tests {
         assert_eq!(parse(json!({"turn": " \n"})).unwrap().turn, "");
         let methods = Token { methods: true, ..Token::default() };
         assert_eq!(Asked::parse(&json!({"turn": "t"}), &bounds, &host, &methods).unwrap_err(), Reason::ArgsUnported);
-        let shut = Host { open: false, ..host.clone() };
-        let declared = json!({"turn": "t", "purpose": "planning"});
-        assert!(parse(declared.clone()).is_ok());
-        assert_eq!(Asked::parse(&declared, &bounds, &shut, &token).unwrap_err(), Reason::ArgsUnported);
         let asked = parse(json!({"turn": "t", "trigger": "user_turn", "session": "s"})).unwrap();
         assert_eq!(asked.refuse(&["conversation"]), Ok(()));
         assert_eq!(asked.refuse(&["conversation", "session"]), Err(Reason::ArgsUnported));

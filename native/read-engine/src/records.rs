@@ -438,7 +438,7 @@ pub(crate) fn header_value(manifest: &str, wanted: &str) -> Option<Option<Y>> {
     let (header, _) = read::split_frontmatter(manifest)?;
     let mut lines = Vec::new();
     let mut within = false;
-    for line in header.lines() {
+    for line in yaml::lines(header)? {
         // Any other line opens the next key.
         if !line.trim().is_empty() && !line.starts_with([' ', '\t', '#', '-']) {
             within = yaml::split_key(line).ok()?.0 == wanted;
@@ -501,7 +501,7 @@ pub(crate) fn field_order(manifest: &str) -> Option<Vec<String>> {
     // The indent of `item_schema`'s own keys, and of the fields below its `fields` key.
     let (mut member, mut declared) = (None, None);
     let mut within_fields = false;
-    for line in header.lines() {
+    for line in yaml::lines(header)? {
         let text = line.trim_start_matches(' ');
         let indent = line.len() - text.len();
         if text.is_empty() || text.starts_with('#') {

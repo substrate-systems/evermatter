@@ -94,7 +94,7 @@ impl Ordering<'_> {
         for reference in named {
             let Some(note) = self.locate(&reference, links, |page| Ok(among.contains(page)))? else { continue };
             // A collection's manifest is no note: it is compiled from nothing.
-            if !among.contains(note.as_str()) || self.states.pages.in_layer(&note) {
+            if !among.contains(note.as_str()) || self.states.pages.in_layer(&note)? {
                 continue;
             }
             let Some(page) = self.page(&note, pages)?.cloned() else { continue };

@@ -520,7 +520,7 @@ impl<'a> Reach<'a> {
         if !path.ends_with(".md") {
             return Ok(String::new());
         }
-        let title = match self.pages.in_layer(path) {
+        let title = match self.pages.in_layer(path)? {
             // The manifest of a collection has no row among the stored pages.
             true => match header_value(&self.pages.manifest_text(path)?, "title").ok_or(Reason::PageUnported)? {
                 Some(Y::Str(title)) => Some(title),

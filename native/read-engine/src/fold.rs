@@ -123,6 +123,12 @@ pub(crate) fn settled(character: char) -> bool {
     !OLDEST.predates(character)
 }
 
+/// The text for a pattern of ASCII letters that ignores case. Python's `re.IGNORECASE` also takes the dotless and the
+/// dotted i of Turkish for an i, which the case table of `regex` keeps apart.
+pub fn caseless(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\u{131}', '\u{130}']) { text.replace(['\u{131}', '\u{130}'], "i").into() } else { text.into() }
+}
+
 /// `str.isspace()`: Unicode's White_Space, and the four information separators that Python counts too.
 pub fn is_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
