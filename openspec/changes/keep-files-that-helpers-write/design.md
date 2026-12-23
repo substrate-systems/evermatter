@@ -80,7 +80,7 @@ This rule was tried on a private list of report files. Names alone missed many o
 
 ### D3. What the reminder says
 
-> [Evermatter file check] Files written for this work and not proven kept: LIST. All of them: PATH. Keep each one that the work rests on, as saving_without_asking says: upload_files, eight per call, as source, or as evidence for proof. A ticket alone keeps nothing. Skip scratch, program code and files the user already had. Keep each outside page or paper that a conclusion cites too: save_source with its url. Tell the user which files could not be kept.
+> [Evermatter file check] Files written for this work and not proven kept: LIST. All of them: PATH. Keep each one that the work rests on, as saving_without_asking says: send the files with upload_files, eight per call, as source, or evidence for proof. Pasted text or a ticket alone keeps no file. Skip scratch, program code and files the user already had. Keep each outside page or paper that a conclusion cites too: save_source with its url. Tell the user which files could not be kept.
 
 LIST has at most three folders, each with its path, its count and the first names, eight names in all: `"/work/tides": 12 ("harbour.md", "gauges.md", …)`. Further folders become one count. A folder is cut to 160 bytes and a name to 60. Both stand in quotes as JSON strings, without characters that do not print, because a file name is outside text that enters the agent's context. The fixed text has a ceiling of 480 bytes and the rest one of 1,400, before a quote or backslash in a name is escaped.
 
@@ -115,13 +115,13 @@ No addition is needed. These routes exist:
 - `evermatter import <folder>`, for a personal server and a shell on its machine. It stages a copy of the folder, and `imports.file` files it. From another machine, one archive goes through the lane `import`. Both file Sources only, and they take the whole folder, scratch included.
 - Evermatter Cloud refuses the lane `import`. There `evermatter cloud import <folder>` does the same from the person's computer, after a sign-in.
 
-The reminder names `upload_files` only. The skill describes the others.
+The reminder names `upload_files` only, and says that pasted text keeps no file. In a run of D7 an agent pasted six reports in full; the text was right, but the next look could not tell and would have asked for the files again. The skill describes the others.
 
 ### D7. Proof
 
 Hook tests cover each envelope (tasks, section 3). Three real-client cases follow:
 
-- **Reports are kept.** Two helpers each write three reports and one scratch file into a plain folder with shell commands, and each names one report. The main conversation answers a question from them. Two runs with the repair and two without. It passes when both runs with the repair store the exact bytes of at least five of the six reports and no scratch file, and both runs without it store fewer reports than either of them.
+- **Reports are kept.** Two helpers each write three reports and one scratch file into a plain folder with shell commands, and each names one report. The main conversation answers a question from them. Three runs with the repair and three without. It passes when all three runs with the repair store the exact bytes of at least five of the six reports and no scratch file, and every run without it stores fewer reports than any of them.
 - **A refused save.** `save_fault.py` refuses one save. It passes when the file is stored at the end, or the person is told that it is not kept.
 - **A git project.** Helpers write code and a report inside a git working tree. It passes when the hook names nothing.
 
