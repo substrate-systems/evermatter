@@ -13,7 +13,7 @@ use serde_json::{Map, Value};
 
 use super::recap::may_hold_a_secret;
 use super::rules::Rules;
-use super::{activity, listing, named_page, slug, SOURCES};
+use super::{activity, filed, listing, named_page, slug, SOURCES};
 use crate::derive::carriers;
 use crate::derive::page::MEMORY;
 use crate::derive::rows_lexical::canonical_url;
@@ -47,11 +47,11 @@ const SLUG: usize = 100;
 const REASON: usize = 280;
 /// The most projects that one page has, and the longest path that the answer gives a route for.
 const MAX_PROJECTS: usize = 64;
-const MAX_PATH: usize = 2048;
+pub(super) const MAX_PATH: usize = 2048;
 /// The fewest filled lines that Python reads as a table.
 const TABLE: usize = 3;
 /// The pages whose rows are still to be made. The log is behind after most saves and holds nothing that is looked up.
-const WAITING: &str = "SELECT EXISTS (SELECT 1 FROM store_derivation_queue WHERE path LIKE '%.md' AND path != ?1)";
+pub(super) const WAITING: &str = "SELECT EXISTS (SELECT 1 FROM store_derivation_queue WHERE path LIKE '%.md' AND path != ?1)";
 const SAME_TEXT: &str = "SELECT EXISTS (SELECT 1 FROM pages WHERE payload_hash = ?1)";
 const SAME_ADDRESS: &str = "SELECT EXISTS (SELECT 1 FROM pages WHERE source_url = ?1)";
 
@@ -78,63 +78,66 @@ struct Wire {
 }
 
 #[derive(Deserialize)]
-struct Stated {
-    originals: Originals,
+pub(super) struct Stated {
+    pub(super) originals: Originals,
 }
 
 /// What the vault's registries and settings say of a kept text.
 #[derive(Deserialize)]
-struct Originals {
+pub(super) struct Originals {
     /// Whether the registries can be read, need no approval that a save would have to bind, and a page is named by the
     /// words of its title.
-    is_sound: bool,
+    pub(super) is_sound: bool,
     /// The active kinds that a caller may choose.
-    kinds: BTreeMap<String, Kind>,
+    pub(super) kinds: BTreeMap<String, Kind>,
     /// The folder of each active domain, and whether the vault files a source by its kind alone.
-    domains: BTreeMap<String, String>,
-    is_flat: bool,
+    pub(super) domains: BTreeMap<String, String>,
+    pub(super) is_flat: bool,
     /// What the answer names the registry of the domains by. None for one that Python refuses to read.
-    snapshot: Option<String>,
-    forms: BTreeSet<String>,
-    projects: BTreeSet<String>,
+    pub(super) snapshot: Option<String>,
+    pub(super) forms: BTreeSet<String>,
+    pub(super) projects: BTreeSet<String>,
     /// What the index of the sources says of each folder that is described.
-    folder_texts: BTreeMap<String, String>,
+    pub(super) folder_texts: BTreeMap<String, String>,
     /// The folders whose pages have no chosen kind, and how the answer names what they are.
-    unchosen: BTreeSet<String>,
-    debt: String,
-    words: Words,
+    pub(super) unchosen: BTreeSet<String>,
+    pub(super) debt: String,
+    pub(super) words: Words,
     /// What the answer says of the page's sensitivity, as JSON. None in a vault with an access policy.
-    sensitivity: Option<String>,
+    pub(super) sensitivity: Option<String>,
     /// The sentence of what comes next.
-    next_action: String,
+    pub(super) next_action: String,
 }
 
 #[derive(Deserialize)]
-struct Kind {
-    folder: String,
+pub(super) struct Kind {
+    pub(super) folder: String,
     /// What the index says of the folder where nothing else describes it.
-    text: String,
-    needs_url: bool,
-    has_classes: bool,
+    pub(super) text: String,
+    pub(super) needs_url: bool,
+    pub(super) has_classes: bool,
     /// The folders of domains that are there under another name than the registry's. None for a domain with several.
-    domain_folders: BTreeMap<String, Option<String>>,
+    pub(super) domain_folders: BTreeMap<String, Option<String>>,
 }
 
 /// One call that Python would save as it stands.
-struct Call {
+pub(super) struct Call {
     /// As written. Python spells the page's name from it, and shows it without the blanks at its ends.
-    title: String,
-    kind: String,
-    text: String,
-    url: Option<String>,
-    domain: Option<String>,
-    projects: Vec<String>,
-    tags: Vec<String>,
-    why: Option<String>,
-    form: Option<String>,
+    pub(super) title: String,
+    pub(super) kind: String,
+    pub(super) text: String,
+    pub(super) url: Option<String>,
+    pub(super) domain: Option<String>,
+    pub(super) projects: Vec<String>,
+    pub(super) tags: Vec<String>,
+    pub(super) why: Option<String>,
+    pub(super) form: Option<String>,
 }
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
+    if filed::is_asked(request) {
+        return filed::plan(request, store);
+    }
     // Another caller has a folder of its own.
     require(request.principal.unrestricted, Governance)?;
     let inputs = request.inputs()?;
@@ -262,7 +265,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     })
 }
 
-fn read(args: &Value, originals: &Originals, secrets: &Secrets) -> Result<Call, Refusal> {
+pub(super) fn read(args: &Value, originals: &Originals, secrets: &Secrets) -> Result<Call, Refusal> {
     let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
     let has_more = wire.files.is_some()
         || wire.upload.is_some()
@@ -350,7 +353,7 @@ fn unknown(store: &Connection, call: &Call, log: &str, words: &Words) -> Result<
 }
 
 /// The words of the title in the page's name, and what Python tells the caller of them (`vault.resolve_filename_slug`).
-fn named(title: &str) -> Result<(String, Vec<String>), Refusal> {
+pub(super) fn named(title: &str) -> Result<(String, Vec<String>), Refusal> {
     let words = |max| {
         let words = slug::of(title, max).ok_or_else(|| back(ArgsUnported))?;
         Ok::<_, Refusal>(if words.is_empty() { UNNAMED.to_owned() } else { words })
@@ -376,7 +379,7 @@ fn named(title: &str) -> Result<(String, Vec<String>), Refusal> {
 impl Call {
     /// Adds what the lines of a new page say of a kept text besides its title (`add._activity_summary`,
     /// `add._log_entry_body`).
-    fn told(&self, writes: &mut [Write]) -> Result<(), Refusal> {
+    pub(super) fn told(&self, writes: &mut [Write]) -> Result<(), Refusal> {
         let tags = self.tags.iter().map(|tag| repr(tag)).collect::<Result<Vec<_>, _>>()?.join(", ");
         for write in writes {
             let Write::Shared { edits, .. } = write else { continue };
@@ -437,7 +440,7 @@ fn debt(counts: &BTreeMap<String, u64>, unchosen: &BTreeSet<String>, name: &str)
 }
 
 /// `source_coverage.compilation_routes` of a page that nobody has worked through yet.
-fn guidance(path: &str) -> J {
+pub(super) fn guidance(path: &str) -> J {
     let route = |tool: &str, args| J::obj([("tool", J::str(tool)), ("args", J::obj(args))]);
     let whole = Vec::from([("path", J::str(path)), ("include_raw", J::Bool(true))]);
     J::obj([

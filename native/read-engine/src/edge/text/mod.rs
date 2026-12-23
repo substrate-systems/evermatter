@@ -4,6 +4,7 @@
 pub mod edited;
 pub mod evidence;
 pub mod fields;
+pub mod filed;
 pub mod history;
 pub mod note;
 pub mod observation;

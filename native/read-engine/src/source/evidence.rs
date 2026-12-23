@@ -67,11 +67,11 @@ struct Wire {
 
 /// What Python states of the vault's originals (`evermatter.save_state_evidence`).
 #[derive(Deserialize)]
-struct Tree {
+pub(super) struct Tree {
     /// Whether an original is a plain file here, and its page has no class of its own.
-    is_sound: bool,
-    vault: PathBuf,
-    stage: PathBuf,
+    pub(super) is_sound: bool,
+    pub(super) vault: PathBuf,
+    pub(super) stage: PathBuf,
     /// The free space below which Python refuses an original, and the file that says how much of it uploads still take.
     floor: Option<u64>,
     credits: PathBuf,
@@ -241,7 +241,7 @@ fn is_name(name: &str) -> bool {
 
 /// A character of a class outside letters, marks, numbers and symbols that may be a format or a private one. The common
 /// punctuation of Unicode is none.
-fn is_hidden(c: char) -> bool {
+pub(super) fn is_hidden(c: char) -> bool {
     let is_latin = matches!(c, '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{bf}');
     let is_general = matches!(c, '\u{2010}'..='\u{2027}' | '\u{2030}'..='\u{205e}');
     let is_wide = matches!(c, '\u{3001}'..='\u{3003}' | '\u{3008}'..='\u{3011}' | '\u{3014}'..='\u{301f}');
@@ -306,7 +306,7 @@ fn from(table: &str) -> String {
 
 /// The names in a folder, in the store and on the disk. A stored page may have no file yet, and a folder with only
 /// other files has no page. Of a folder in it only the first path is read.
-fn beside(store: &Connection, vault: &Path, folder: &str) -> Result<BTreeSet<String>, Refusal> {
+pub(super) fn beside(store: &Connection, vault: &Path, folder: &str) -> Result<BTreeSet<String>, Refusal> {
     let below = if folder.is_empty() { String::new() } else { format!("{folder}/") };
     let mut found = BTreeSet::new();
     for table in ["store_pages", "store_binaries"] {
@@ -343,7 +343,7 @@ fn beside(store: &Connection, vault: &Path, folder: &str) -> Result<BTreeSet<Str
 
 /// Refuses bytes that a page or a file of the vault has already: Python then adds the family to that page, or finds that
 /// the caller may not know of it.
-fn is_new(store: &Connection, tree: &Tree, sha256: &str) -> Result<(), Refusal> {
+pub(super) fn is_new(store: &Connection, tree: &Tree, sha256: &str) -> Result<(), Refusal> {
     let is_there = |sql: &str, value: &str| store.query_row(sql, [value], |_| Ok(())).optional();
     let held = "SELECT 1 WHERE EXISTS (SELECT 1 FROM pages WHERE payload_hash = ?1) \
                 OR EXISTS (SELECT 1 FROM store_binaries WHERE sha256 = ?1)";
@@ -354,7 +354,7 @@ fn is_new(store: &Connection, tree: &Tree, sha256: &str) -> Result<(), Refusal> 
 }
 
 /// Refuses a file for which the volume may lack the room that Python leaves free (`media_capacity.upload_room`).
-fn has_room(tree: &Tree, size: u64) -> Result<(), Refusal> {
+pub(super) fn has_room(tree: &Tree, size: u64) -> Result<(), Refusal> {
     let Some(floor) = tree.floor else {
         return Ok(());
     };
