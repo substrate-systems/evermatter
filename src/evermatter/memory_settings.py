@@ -709,8 +709,8 @@ def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) 
         # it sends this summary and state in their place.
         write_intake.offer_reply_without_counts(
             {"user_summary": summary(without_counts, uncounted + 1), "state": without_counts})
-    # The standalone nudge hooks resolve from their environment, the saved level their own session fetch carried,
-    # then the client machine's config, so a coding-context client is told that; a conversation client has no hooks.
+    # The standalone nudge hooks resolve their level on the client machine (`prominence.hook_cadence`), so a
+    # coding-context client is told from what; a conversation client has no hooks.
     cadence = prominence._hook_cadence_for_context(applied)
     if cadence is not None:
         reply["hook_cadence"] = cadence

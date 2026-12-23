@@ -5,7 +5,7 @@ this text is the only prompt to check, so read it as a standing instruction.
 
 ## Prominence
 
-`read_instructions()` reports the effective level under `engagement` for every client. Use that
+The session call in the core skill's "Loading the tools" reports the effective level under `engagement`. Use that
 live value; the table describes the levels and is not a request to change one.
 
 | Level | Shift from the balanced baseline below |
@@ -18,8 +18,8 @@ live value; the table describes the levels and is not a request to change one.
 Only an explicit user request to change the setting authorizes a `memory_settings`
 `change` or `reset`. Call `memory_settings` with nothing first; it shows the settings and
 guards the change itself. Recall, capture, reading instructions,
-installation and missing hooks never authorize a change. When `engagement` carries `hook_cadence`,
-`evermatter prominence <level>` (CLI only) sets that client's local reminders only while no saved level reaches its hooks, and never changes the saved level.
+installation and missing hooks never authorize a change.
+A remote-account plugin takes the level from the account.
 
 ## Proactive retrieval
 
@@ -131,7 +131,7 @@ follow [tools](tools.md#turn-an-episode-into-typed-candidates).
 ## Recurring entities
 
 At balanced or maximal, check recurring identities once per session: on the first user turn after
-`read_instructions`, after primary work and before the final response. Call
+the session call, after primary work and before the final response. Call
 `list_review_items(queue="due", categories=["entity_recurrence"], limit=3)`. Do not rescan on later
 prompts. It returns at most three candidates with at most eight contexts each. It is evidence for
 you, not an entity decision; you remain the only judge of identity. At off and light, run it only

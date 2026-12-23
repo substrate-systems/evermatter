@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "evermatter": {
+      "type": "http",
+      "url": "https://mcp.evermatter.ai/mcp"
+    }
+  }
+}

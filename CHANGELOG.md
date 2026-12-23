@@ -5,6 +5,152 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.257.0](https://github.com/substrate-systems/evermatter/compare/v0.256.0...v0.257.0) (2026-12-22)
+
+
+### What's new
+
+- **Collection lists answer in time**
+
+  Listing your collections now answers in time\, and names the collections it had no time to check\, instead of running long and failing\.
+
+- **Record edits survive unrelated changes**
+
+  An edit to a record that changed meanwhile in other fields now goes through\, instead of being refused and asking for the record again\.
+
+- **Record values with units now save**
+
+  A record value you give with a unit\, such as 5 g\, now saves when the save also adds a field or Evermatter is busy\, instead of being refused as the wrong type\.
+
+- **Refused record saves no longer look saved**
+
+  A record save that also adds a new field and is refused now says so and keeps what you sent\, instead of reporting it as saved\.
+
+- **Refused saves say what to change**
+
+  When the content of a note is refused\, the message now lists the fix for each problem found in it\, and a change to a note that is still waiting to be saved is refused at once instead of failing later\.
+
+- **More saves go through as sent**
+
+  Saves now go through when your assistant names a page by its id\, sends one recap point as plain text\, or gives a research note its one project in a list\.
+
+- **Saves that collide now finish**
+
+  A save that ran into another save changing a shared file at the same moment now tries again by itself and finishes\, instead of failing and waiting for you\.
+
+- **Update older plugins to keep uploading**
+
+  Older plugins stop uploading files until you update them\. On Evermatter Cloud\, your assistant no longer downloads a stored original\; you open it from a link\.
+
+- **Saved photos and decisions say more**
+
+  A saved photo takes its title from the title your assistant gives it\, or else from its caption\, and a saved decision points your assistant to the older decision it may replace\.
+
+- **Old failed saves become a count**
+
+  Your assistant names a failed save for 15 minutes\, then only counts it and says where to find the full list\, so a failure from hours ago no longer fills every reply\.
+
+- **Restoring and moving pages is quicker**
+
+  Bringing a page or a small folder back from the trash\, or moving it\, now takes less time when you have many pages\, because Evermatter no longer reads all of them again\.
+
+- **Recall finds the latest state of your work**
+
+  When you ask about earlier work\, your assistant now gets its latest saved state instead of older drafts\, and a search kept to one project says what it left out\.
+
+- **Assistants check your decisions first**
+
+  Your assistant is now told to check the decisions you recorded before it asks you to choose\. It should still ask you about money\, live systems and anything public\.
+
+- **Quicker answers beside your data tables**
+
+  If your memory holds data tables\, your assistant now recalls what it knows much faster\, above all right after you save something\.
+
+- **Faster records when some are private**
+
+  When you keep some topics private from an app\, that app now gets answers from your records much faster\, and your own saves to those records take less time too\.
+
+- **Saving a note answers sooner**
+
+  When you save a note\, your assistant now gets its answer sooner\, even if you keep many record collections\. It still tells you which collection the note belongs in\.
+
+- **Every request does a little less work**
+
+  Evermatter no longer rewrites its whole activity log each time your assistant asks it something\.
+
+- **Removing a field from records works**
+
+  Your assistant can now remove a field from a record\, and when it tries to drop a field that records still hold\, it is told which records to clear first\.
+
+- **Restoring an older backup works again**
+
+  A backup made before an update can now be restored on a new computer after the update\, where before it could stop with a message that the data still needed updating\.
+
+- **New saves show up in your next recall**
+
+  Something you save now shows up when your assistant next recalls your memory a little later\, instead of only after several more recalls\.
+
+- **Saved notes find their list in every vault**
+
+  Saving a note now suggests the tracked list it belongs in\, with its page on how to fill it in\, in every kind of vault\.
+
+- **More wrong saves refused at once when busy**
+
+  While Evermatter is busy\, adding a plan item or editing a record row with a field the collection does not have\, or saving to a collection that does not exist\, is now refused at once\, with what to fix\.
+
+- **Queued notes show their title**
+
+  When Evermatter queues a new note\, its answer now names the note by its title\. A queued save\'s reference given as a note now says it is not a note\, instead of saying the note is missing\.
+
+- **Waiting saves list reports delays truthfully**
+
+  Listing the waiting saves now says Evermatter is starting only when it really is\, and reports any other delay as it is\, instead of calling it a start\.
+
+- **Refused saves keep what you sent**
+
+  When your assistant\'s save is refused\, Evermatter now keeps what it sent\, even the first time\, and tells it a way to finish the save that actually works\.
+
+- **Measured numbers keep their units**
+
+  Your assistant can now save measurements with their units and link a new list to the one it belongs to\, so totals and percentages work out later\.
+
+- **Saved calculations rerun on your latest numbers**
+
+  Where SQL queries are turned on for your memory\, your assistant can save a calculation with a list\, such as a yield or a percentage\, and rerun it on the numbers stored now\.
+
+
+### Features
+
+* **capture:** captured files and decisions say what they are; failed saves stay with their conversation ([#4343](https://github.com/substrate-systems/evermatter/issues/4343)) ([286bd54](https://github.com/substrate-systems/evermatter/commit/286bd54218268a947f98dcf70dd538d14bc3af9e))
+* **recall:** consult standing decisions at every decision point ([#4376](https://github.com/substrate-systems/evermatter/issues/4376)) ([34a878c](https://github.com/substrate-systems/evermatter/commit/34a878c13c21471dfc1b25cc316d509703ba0217))
+* **records:** an update can remove fields, and a refused field removal names the items to clear ([#4371](https://github.com/substrate-systems/evermatter/issues/4371)) ([93ee1da](https://github.com/substrate-systems/evermatter/commit/93ee1dae7d1f73af624b83d681a5b14c6014b6c3))
+* **records:** link collections, keep units and save SQL views ([#4357](https://github.com/substrate-systems/evermatter/issues/4357)) ([aff28ef](https://github.com/substrate-systems/evermatter/commit/aff28ef5f356854559fdeacb0bc3c2ed7ba9a2bd))
+* **tests:** one command runs the tests a change is likely to break ([#4385](https://github.com/substrate-systems/evermatter/issues/4385)) ([b938afa](https://github.com/substrate-systems/evermatter/commit/b938afa8b140c1bfede4c2cea2475341c62b78f7))
+* **upload:** return upload values, not commands, and ship one upload block ([#4378](https://github.com/substrate-systems/evermatter/issues/4378)) ([b2a4c0c](https://github.com/substrate-systems/evermatter/commit/b2a4c0c1407c65e885ca7ccb4e3ef0eb5d0e3a70))
+
+
+### Bug Fixes
+
+* **activation:** keep the REST door within its budget and attribute recall time ([#4360](https://github.com/substrate-systems/evermatter/issues/4360)) ([55fbd15](https://github.com/substrate-systems/evermatter/commit/55fbd1570de5d50000959698a4e5daa424a2759a))
+* **ci:** keep the likely-tests job inside its time ([#4390](https://github.com/substrate-systems/evermatter/issues/4390)) ([faed174](https://github.com/substrate-systems/evermatter/commit/faed17458ce98b1f2e2efb25193bdd834338849e))
+* **intake:** refuse the last certain busy failures at the call and name the right input for a non-note reference ([#4377](https://github.com/substrate-systems/evermatter/issues/4377)) ([05a8865](https://github.com/substrate-systems/evermatter/commit/05a8865da4833488490ca3bfea8e604a7da8acd2))
+* **ledger:** stop rewriting the whole call ledger on every call ([#4383](https://github.com/substrate-systems/evermatter/issues/4383)) ([4d61dca](https://github.com/substrate-systems/evermatter/commit/4d61dcad00d867aac3f1befe0bd18ccca43c5bef))
+* **recall:** a save reaches the next recall, and declared collections route in every vault mode ([#4375](https://github.com/substrate-systems/evermatter/issues/4375)) ([9e1695f](https://github.com/substrate-systems/evermatter/commit/9e1695fd46dfcfb3cc52349f865560c7e7e21718))
+* **recall:** lead with a thread's newest revision and say what a project filter left out ([#4386](https://github.com/substrate-systems/evermatter/issues/4386)) ([eb3f232](https://github.com/substrate-systems/evermatter/commit/eb3f2325dd72e93509dbee08c754e4ee2a68900d))
+* **saves:** keep a vault's first refused save, land the offered redeem, refuse unbound redeems ([#4359](https://github.com/substrate-systems/evermatter/issues/4359)) ([feacd2c](https://github.com/substrate-systems/evermatter/commit/feacd2ce3b521ca2f46b9e21aaabd264bb70f1bc))
+* **saves:** keep the records routing step inside its allowance ([#4384](https://github.com/substrate-systems/evermatter/issues/4384)) ([a8004f6](https://github.com/substrate-systems/evermatter/commit/a8004f644458a98a5c389ec9e8b5e273859053d2))
+* **saves:** land refused and colliding saves, and never report an unwritten row as saved ([#4396](https://github.com/substrate-systems/evermatter/issues/4396)) ([b578575](https://github.com/substrate-systems/evermatter/commit/b5785751bcc67a0697985cd9560791f2238928fd))
+* **store:** an owner can adopt a restored store that an earlier release wrote ([#4380](https://github.com/substrate-systems/evermatter/issues/4380)) ([3440729](https://github.com/substrate-systems/evermatter/commit/3440729dbc04cf55583a3ea2b2f2f86c739fbe7f))
+
+
+### Performance
+
+* **records:** decide private rows once per kind and find a table's page without a full read ([#4382](https://github.com/substrate-systems/evermatter/issues/4382)) ([f9f4d0b](https://github.com/substrate-systems/evermatter/commit/f9f4d0b9070ba760844733bda19ac8d8419b9fe7))
+* **store:** page reads, moves and recoveries stop repeating whole-vault work ([#4389](https://github.com/substrate-systems/evermatter/issues/4389)) ([9eeac15](https://github.com/substrate-systems/evermatter/commit/9eeac15c612f9b07ef2440af6aa7b2f97443d3b1))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.256.0](https://github.com/substrate-systems/evermatter/compare/v0.255.2...v0.256.0) (2026-12-22)
 
 

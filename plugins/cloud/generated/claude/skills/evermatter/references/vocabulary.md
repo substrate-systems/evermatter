@@ -4,15 +4,15 @@ Read the current registry before you choose or change vocabulary. A saved regist
 A queued proposal changes nothing. Use the caller's existing authority and the returned result: do not assume
 that every caller can save.
 
-`read_instructions(section='vocabulary')` gives the policy block, and `read_instructions(topic='schema.save')`
+`read_instructions(topic='schema.save')`
 lists the fields of one operation. If the registry is unavailable, report that limitation. Never treat the
 registry as empty.
 
 The `subject` of a `schema.*` operation names a registry, such as `note-types`, `statuses` or `domains`. It is
 not a list of allowed entries. Read the entries with
 `inspect_memory(operation="schema.inspect", arguments={"subject": ...})`. A page type is compiled when its
-`note-types` entry has the note-type role `compiled`. Current structural applicability comes from
-`semantic_authoring.minimum_semantic_unit` in `read_instructions(section='authoring')`.
+`note-types` entry has the note-type role `compiled`. "Exact applicability" in
+[the authoring contract](semantic-authoring.md) says which pages need a semantic unit.
 
 ## Reuse before promotion
 
@@ -36,7 +36,7 @@ category needs no registry write to author it.
 class there before a capture names it. The shipped classes are fixed; a vault overlay only adds.
 
 Counts describe the returned projection and its source. `counts="unavailable"` or an omitted count is unknown,
-not zero. A `read_instructions` summary is not the complete registry. Page through the inspection before you
+not zero. The session reply's summary is not the complete registry. Page through the inspection before you
 conclude that a key is absent.
 
 ## Propose and save
