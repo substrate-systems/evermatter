@@ -4,6 +4,9 @@
 //! particular order. So the places of such rows are not known here. A lane says for each page which places it can
 //! hold, and `Contest` compares two pages at their worst and best places: the reply is served only when no order
 //! of these rows changes it.
+//!
+//! Copies of one text are the exception. Nothing tells them apart but their paths, so no order of them is more right
+//! than another, and they stand here by path.
 
 use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
@@ -40,8 +43,9 @@ pub struct Lane {
 }
 
 impl Lane {
-    /// The lane over the best `most` of `rows`, which are sorted best first, with at most `depth` pages.
-    pub fn new(rows: &[Row], most: usize, depth: usize) -> Lane {
+    /// The lane over the best `most` of `rows`, with at most `depth` pages. The rows are sorted best first, then by
+    /// path, and `copied` says of a place whether its row holds the same vector as the row before it.
+    pub fn new(rows: &[Row], copied: impl Fn(usize) -> bool, most: usize, depth: usize) -> Lane {
         let mut lane = Lane::default();
         let mut taken = 0;
         for group in rows.chunk_by(|one, next| one.score - next.score <= NEAR) {
@@ -49,6 +53,7 @@ impl Lane {
             if room == 0 || first >= depth {
                 break;
             }
+            let copies = (taken + 1..taken + group.len()).all(&copied);
             taken += group.len();
             let mut fresh: Vec<&str> = Vec::new();
             for (at, row) in group.iter().enumerate() {
@@ -63,6 +68,9 @@ impl Lane {
                     }
                 }
                 lane.alike.entry(row.path.to_string()).or_default().push(row.chunk);
+            }
+            if copies {
+                continue;
             }
             if first + fresh.len() > depth || (group.len() > room && !fresh.is_empty()) {
                 lane.edge.extend(fresh.into_iter().map(str::to_owned));
@@ -290,9 +298,14 @@ mod tests {
     use std::sync::Arc;
 
     use super::*;
+    use crate::resident::matrix::{decisive, ROUNDING};
 
     fn row(path: &str, chunk: i64, score: f32) -> Row {
         Row { path: Arc::from(path), chunk, score }
+    }
+
+    fn lane_of(rows: &[Row], most: usize, depth: usize) -> Lane {
+        Lane::new(rows, |_| false, most, depth)
     }
 
     fn places(lane: &Lane) -> Vec<(&str, Option<usize>, Option<usize>)> {
@@ -308,24 +321,76 @@ mod tests {
     fn a_lane_knows_the_places_that_pages_alike_can_hold() {
         let rows = [row("a", 0, 0.9), row("b", 0, 0.9 - 5.0e-7), row("a", 1, 0.8), row("c", 0, 0.5), row("d", 0, 0.5)];
         let first = [("a", Some(0), Some(1)), ("b", Some(0), Some(1))];
-        let whole = Lane::new(&rows, 9, 9);
+        let whole = lane_of(&rows, 9, 9);
         assert_eq!(places(&whole), [first[0], first[1], ("c", Some(2), Some(3)), ("d", Some(2), Some(3))]);
         assert_eq!(whole.leads().collect::<Vec<_>>(), ["a", "b"]);
         assert_eq!((whole.shared(1), whole.shared(2), whole.shared(9)), (Some(vec![0..2]), Some(vec![0..2]), Some(vec![0..2, 2..4])));
-        for cut in [Lane::new(&rows, 4, 9), Lane::new(&rows, 9, 3)] {
+        for cut in [lane_of(&rows, 4, 9), lane_of(&rows, 9, 3)] {
             assert_eq!(places(&cut), [first[0], first[1], ("c", Some(2), None), ("d", Some(2), None)]);
             assert_eq!(cut.ranking, ["a", "b", "c"]);
             assert_eq!(cut.shared(3), None);
         }
         // A second row of a page that the lane holds changes nothing.
-        assert!(!Lane::new(&[row("a", 0, 0.9), row("a", 1, 0.5), row("b", 0, 0.5)], 9, 9).open());
-        assert!(!Lane::new(&rows[..3], 9, 9).unsure("a"));
+        assert!(!lane_of(&[row("a", 0, 0.9), row("a", 1, 0.5), row("b", 0, 0.5)], 9, 9).open());
+        assert!(!lane_of(&rows[..3], 9, 9).unsure("a"));
+    }
+
+    /// A vault can hold one text twice. Their order says nothing, so it must not send the search to the worker, also not
+    /// where the lane ends between them. Another text that scores alike still does.
+    #[test]
+    fn copies_of_one_text_stand_by_path() {
+        let rows = [row("a", 0, 0.9), row("b", 0, 0.5), row("c", 0, 0.5), row("d", 0, 0.5)];
+        let copies = |at: usize| at > 1;
+        assert!(lane_of(&rows, 9, 9).open());
+        for (most, depth, held) in [(9, 9, 4), (3, 9, 3), (9, 2, 2)] {
+            let lane = Lane::new(&rows, copies, most, depth);
+            assert!(!lane.open());
+            assert_eq!(lane.ranking, ["a", "b", "c", "d"][..held]);
+        }
+        assert!(Lane::new(&rows, |at| at == 2, 9, 9).open());
+    }
+
+    /// A wide filter reads only the rows that can decide a place. One left out too many, or not counted at the cut,
+    /// would move every page behind it.
+    #[test]
+    fn a_lane_is_the_same_without_the_rows_that_decide_nothing() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |most: u64| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state % most
+        };
+        let sorted = |mut rows: Vec<Row>| {
+            rows.sort_by(|one, other| other.score.total_cmp(&one.score).then((&one.path, one.chunk).cmp(&(&other.path, other.chunk))));
+            rows
+        };
+        let mut left = 0;
+        for most in [1, 7, 60, 150, 299, 300, 900] {
+            let exact: Vec<Row> = (0..300)
+                .map(|chunk| row(&format!("page {}", next(40)), chunk, 0.5 + next(10_000) as f32 * 2.0e-6))
+                .collect();
+            let blur = |score: f32, by: u64| score + ROUNDING * 0.99 * (by as f32 / 500.0 - 1.0);
+            let coarse = exact.iter().map(|held| Row { score: blur(held.score, next(1001)), ..held.clone() }).collect();
+            let near = sorted(coarse);
+            let cut = near.get(most - 1).map_or(0.0, |last| last.score - 2.0 * ROUNDING);
+            let near: Vec<Row> = near.into_iter().filter(|held| held.score >= cut).collect();
+            let read = |rows: Vec<Row>| sorted(rows.iter().map(|held| exact[held.chunk as usize].clone()).collect());
+            let (few, taken) = decisive(near.clone(), most);
+            left += near.len() - few.len();
+            for depth in [5, 40] {
+                let (whole, lane) = (lane_of(&read(near.clone()), most, depth), lane_of(&read(few.clone()), taken, depth));
+                assert_eq!((places(&lane), &lane.ranking, &lane.best), (places(&whole), &whole.ranking, &whole.best));
+                assert_eq!(lane.alike, whole.alike);
+            }
+        }
+        assert!(left > 300, "{left}");
     }
 
     /// The best chunk decides which text a hit shows, so two chunks of a page that score alike are both named.
     #[test]
     fn a_page_with_two_best_chunks_names_both() {
-        let lane = Lane::new(&[row("a", 3, 0.5), row("a", 7, 0.5), row("a", 9, 0.4)], 9, 9);
+        let lane = lane_of(&[row("a", 3, 0.5), row("a", 7, 0.5), row("a", 9, 0.4)], 9, 9);
         assert_eq!((lane.open(), lane.rows("a")), (false, vec![3, 7]));
     }
 
@@ -333,14 +398,14 @@ mod tests {
     /// a machine rounds, can differ from the worker's.
     #[test]
     fn a_place_or_a_score_that_can_differ_is_not_stated() {
-        let lane = Lane::new(&[row("a", 0, 0.9), row("b", 0, 0.8), row("c", 0, 0.8), row("d", 0, 0.12345)], 9, 9);
+        let lane = lane_of(&[row("a", 0, 0.9), row("b", 0, 0.8), row("c", 0, 0.8), row("d", 0, 0.12345)], 9, 9);
         assert_eq!(["a", "b", "d", "absent"].map(|path| lane.states(path)), [true, false, false, true]);
     }
 
     /// A page wins only when its worst place still beats the other's best one.
     #[test]
     fn a_page_beats_another_in_every_order_or_not_at_all() {
-        let lane = Lane::new(&[row("a", 0, 0.9), row("b", 0, 0.9), row("c", 0, 0.8)], 9, 9);
+        let lane = lane_of(&[row("a", 0, 0.9), row("b", 0, 0.9), row("c", 0, 0.8)], 9, 9);
         let words: Vec<String> = ["a", "c"].map(str::to_owned).to_vec();
         let config = rank::tests::config();
         let none: Vec<String> = Vec::new();

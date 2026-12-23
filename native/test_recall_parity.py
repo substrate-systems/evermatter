@@ -12,6 +12,7 @@ import dataclasses
 import datetime as dt
 import functools
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -196,9 +197,17 @@ def seed(root: Path, pages: dict[str, str]) -> list[str]:
     for path in filed:
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(pages[path], encoding="utf-8")
-    # The watcher of a running service brings a changed file into the store.
-    importer.Importer(root).import_paths(filed)
-    return list(pages)
+    # The watcher of a running service brings a changed file into the store, and a busy vault leaves one for its next look.
+    bring, left = importer.Importer(root).import_paths, filed
+    for _ in range(300):
+        report = bring(left)
+        left = [*report.unjudged, *report.deferred]
+        if not left:
+            assert not report.held, report.held
+            return list(pages)
+        logging.getLogger(__name__).warning("the store took a file at a later look: %s %s", report.unjudged, report.deferred)
+        time.sleep(0.1)
+    raise AssertionError(f"the store took no file: {report.unjudged} {report.deferred}")
 
 
 LEDGER = "Knowledge Base/Records/Beacon ledger"

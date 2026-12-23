@@ -786,7 +786,7 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path)
     engine_client.reopen_store(1)
-    told, bell = "Lantern fee as first told", f"{FOLDER}/Quay bell.md"
+    told, bell = "Fee as first told", f"{FOLDER}/Quay bell.md"
 
     async def scenario():
         async with serving() as client:

@@ -80,7 +80,7 @@ pub struct Meaning<'a> {
 pub struct Pick {
     pub path: String,
     pub chunks: Vec<i64>,
-    score: f32,
+    best: Row,
 }
 
 impl Meaning<'_> {
@@ -125,21 +125,30 @@ impl Meaning<'_> {
             if above < -blur {
                 continue;
             }
-            let alike: Vec<&Row> = rows.iter().take_while(|row| best.score - row.score <= NEAR).collect();
-            if above <= blur || alike.iter().any(|row| row.path != best.path) {
+            let alike = &rows[..rows.partition_point(|row| best.score - row.score <= NEAR)];
+            // Copies of one recording stand by path, as in `ties`.
+            if above <= blur || (alike.iter().any(|row| row.path != best.path) && !self.copies(alike, reader)?) {
                 return Err(Reason::VectorLane);
             }
             if picks.iter().all(|pick| *pick.path != *best.path) {
-                let chunks = alike.iter().map(|row| row.chunk).collect();
-                picks.push(Pick { path: best.path.to_string(), chunks, score: best.score });
+                let chunks = alike.iter().filter(|row| row.path == best.path).map(|row| row.chunk).collect();
+                picks.push(Pick { path: best.path.to_string(), chunks, best: best.clone() });
             }
         }
-        picks.sort_by(|one, other| other.score.total_cmp(&one.score));
+        picks.sort_by(|one, other| other.best.score.total_cmp(&one.best.score).then_with(|| one.path.cmp(&other.path)));
         // Which of two alike comes first is not known.
-        if picks.windows(2).any(|pair| pair[0].score - pair[1].score <= NEAR) {
-            return Err(Reason::VectorLane);
+        for pair in picks.windows(2) {
+            if pair[0].best.score - pair[1].best.score <= NEAR
+                && !self.copies(&[pair[0].best.clone(), pair[1].best.clone()], reader)?
+            {
+                return Err(Reason::VectorLane);
+            }
         }
         Ok(picks)
+    }
+
+    fn copies(&self, rows: &[Row], reader: &Reader) -> Result<bool, Reason> {
+        Ok(matrix::copies(self.sidecar, rows, reader.control)?.len() + 1 == rows.len())
     }
 }
 
@@ -248,18 +257,17 @@ pub fn cites(
     let name = key(source);
     let below = name.strip_prefix(&links.reader.state.vault.managed_prefix).unwrap_or(name);
     let names = |link: &str| link == name || link == below;
-    if texts.iter().any(|link| names(key(link))) {
-        return Ok(true);
-    }
-    Ok(listed(links, recordings, path, |page| Ok(page == source))?.iter().any(|link| names(link)))
+    Ok(texts.iter().any(|link| names(key(link)))
+        || listed(links, &recordings.fields, path, |page| Ok(page == source))?.contains(source))
 }
 
-/// The pages that the page lists in its source fields (`find._listed_sources`), without `.md`. A link names the page
-/// that the same link in a text names. One that names no page, and a text without a link, stand for the path that they
-/// write. A link that Python may read in another way refuses only when a page that it may name `matters`.
-fn listed(
+/// The paths that the page at `path` lists in these source fields (`transcript_passages.cited_paths` of
+/// `epistemic_graph.source_link_paths`). A link names the page that the same link in a text names. One that names no
+/// page, and a text without a link, stand for the path that they write, which can be relative to the managed root. A
+/// link that Python may read in another way refuses only when a page that it may name `matters`.
+pub fn listed(
     links: &Links,
-    recordings: &Recordings,
+    fields: &[String],
     path: &str,
     matters: impl Fn(&str) -> Result<bool, Reason>,
 ) -> Result<HashSet<String>, Reason> {
@@ -273,8 +281,17 @@ fn listed(
         let below = !text.contains('/') || text.starts_with(prefix.as_str());
         if below { text.to_owned() } else { format!("{prefix}{text}") }
     };
-    let mut pages = HashSet::new();
-    for field in &recordings.fields {
+    let mut paths = HashSet::new();
+    let mut list = |link: &str| {
+        let name = key(link);
+        if !name.is_empty() {
+            paths.insert(format!("{name}.md"));
+            if !name.starts_with(prefix.as_str()) {
+                paths.insert(format!("{prefix}{name}.md"));
+            }
+        }
+    };
+    for field in fields {
         let mut statement = reader
             .conn
             .prepare_cached(
@@ -289,18 +306,18 @@ fn listed(
         for text in &texts {
             let mut linked = LINK.captures_iter(text).filter_map(|link| link.get(1)).peekable();
             if linked.peek().is_none() {
-                pages.insert(key(&written(text)).to_owned());
+                list(&written(text));
             }
             for link in linked {
                 let link = link.as_str().split('#').next().unwrap_or_default().trim_matches(space);
                 let named = if link.is_empty() || link.ends_with('/') { None } else { links.target(link, &matters)? };
                 // `epistemic_graph.linked_page`: only a page of the managed folder counts as named.
                 let named = named.filter(|page| page.starts_with(prefix.as_str()));
-                pages.insert(key(&named.unwrap_or_else(|| written(link))).to_owned());
+                list(&named.unwrap_or_else(|| written(link)));
             }
         }
     }
-    Ok(pages)
+    Ok(paths)
 }
 
 /// The recordings among the sources that the page lists (`find._speech_pages` over `_listed_sources`), without those
@@ -324,14 +341,9 @@ pub fn listed_recordings(
             && pages.admissible(path)?)
     };
     let mut found = HashSet::new();
-    let prefix = &reader.state.vault.managed_prefix;
-    for link in listed(links, recordings, path, recording)?.iter().filter(|link| !link.is_empty()) {
-        for path in [Some(format!("{link}.md")), (!link.starts_with(prefix)).then(|| format!("{prefix}{link}.md"))] {
-            if let Some(path) = path.filter(|path| !found.contains(path)) {
-                if recording(&path)? {
-                    found.insert(path);
-                }
-            }
+    for path in listed(links, &recordings.fields, path, recording)? {
+        if recording(&path)? {
+            found.insert(path);
         }
     }
     Ok(found)

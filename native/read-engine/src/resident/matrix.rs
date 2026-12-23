@@ -6,7 +6,8 @@
 //!
 //! Python ranks chunks by page, and a chunk names no unit, so a row's key is its page and its chunk number.
 
-use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 
@@ -86,42 +87,6 @@ impl Matrix {
         Ok((rows + rows / 16 + 1024) as usize * (width * 2 + 8))
     }
 
-    /// Read every row, in the order of the file. This takes seconds, so it runs on no request's thread.
-    pub fn load(conn: &Connection, width: usize, most: usize, control: &Control) -> Result<Matrix, Reason> {
-        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
-        if !halves() || !width.is_multiple_of(LANES) {
-            return Err(Reason::VectorLane);
-        }
-        let token = Token::read(conn).map_err(fail)?;
-        // A generation of zero moves for no write, so nothing would show that these rows are old.
-        if token.generation <= 0 {
-            return Err(Reason::VectorLane);
-        }
-        let mut pages: HashMap<Arc<str>, Block> = HashMap::new();
-        let (mut current, mut chunks, mut values) = (String::new(), Vec::new(), Vec::new());
-        let mut held = 0;
-        let mut statement = conn.prepare("SELECT file_path, chunk_idx, vector FROM chunks").map_err(fail)?;
-        let mut rows = statement.query([]).map_err(fail)?;
-        while let Some(row) = rows.next().map_err(fail)? {
-            let path = row.get_ref(0).ok().and_then(|path| path.as_str().ok()).ok_or(Reason::StoreError)?;
-            if path != current {
-                keep(&mut pages, &current, &mut chunks, &mut values);
-                path.clone_into(&mut current);
-            }
-            chunks.push(row.get(1).map_err(fail)?);
-            let blob = row.get_ref(2).ok().and_then(|blob| blob.as_blob().ok()).ok_or(Reason::StoreError)?;
-            halve(blob, width, &mut values)?;
-            held += width * 2 + 8;
-            if held > most {
-                return Err(Reason::MemoryGrant);
-            }
-        }
-        keep(&mut pages, &current, &mut chunks, &mut values);
-        let mut pages: Vec<_> = pages.into_iter().map(|(path, block)| (path, Arc::new(block))).collect();
-        pages.sort_by(|one, other| one.0.cmp(&other.0));
-        Ok(Matrix::of(token, width, pages))
-    }
-
     fn of(token: Token, width: usize, pages: Vec<(Arc<str>, Arc<Block>)>) -> Matrix {
         let mut starts = Vec::with_capacity(pages.len() + 1);
         let mut rows = 0;
@@ -165,39 +130,10 @@ impl Matrix {
         if !now.follows(&self.token) {
             return Ok(None);
         }
-        let mark = |key: &str| {
-            conn.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?", [key], |row| row.get::<_, i64>(0))
-        };
-        let (Ok(from), Ok(upto)) = (mark("chunk_path_log_from"), mark("chunk_path_log_upto")) else {
-            return Ok(None);
-        };
-        if from > self.token.generation || upto != now.generation {
-            return Ok(None);
-        }
-        let changed: Vec<String> = conn
-            .prepare_cached("SELECT file_path FROM chunk_path_log WHERE generation > ? LIMIT ?")
-            .and_then(|mut statement| {
-                statement
-                    .query_map([self.token.generation, FOLLOWED as i64 + 1], |row| row.get(0))
-                    .and_then(|rows| rows.collect())
-            })
-            .map_err(fail)?;
-        if changed.len() > FOLLOWED {
-            return Ok(None);
-        }
+        let Some(changed) = changed(conn, &self.token, now, FOLLOWED).map_err(fail)? else { return Ok(None) };
         let mut pages = self.pages.clone();
         for path in changed {
-            let (mut chunks, mut values) = (Vec::new(), Vec::new());
-            let mut statement = conn
-                .prepare_cached("SELECT chunk_idx, vector FROM chunks WHERE file_path = ? ORDER BY chunk_idx")
-                .map_err(fail)?;
-            let mut rows = statement.query([&path]).map_err(fail)?;
-            while let Some(row) = rows.next().map_err(fail)? {
-                chunks.push(row.get(0).map_err(fail)?);
-                let blob = row.get_ref(1).ok().and_then(|blob| blob.as_blob().ok()).ok_or(Reason::StoreError)?;
-                halve(blob, self.width, &mut values)?;
-            }
-            let block = Arc::new(Block { chunks: chunks.into(), values: values.into() });
+            let block = Arc::new(block(conn, &path, self.width, control)?);
             match pages.binary_search_by(|(held, _)| (**held).cmp(path.as_str())) {
                 Ok(at) if block.chunks.is_empty() => drop(pages.remove(at)),
                 Ok(at) => pages[at].1 = block,
@@ -295,14 +231,196 @@ impl Matrix {
     }
 }
 
-/// The rows of `nearest` that can decide the place of their page. Only its best one does when all of them fit, and a
-/// filter that lets most pages through leaves more rows to read than any other step of a search.
-pub fn decisive(mut near: Vec<Row>, most: usize) -> Vec<Row> {
-    if near.len() <= most {
-        let mut best: HashMap<Arc<str>, f32> = HashMap::new();
-        near.retain(|row| row.score >= *best.entry(row.path.clone()).or_insert(row.score) - 2.0 * ROUNDING);
+/// The rows that a load has read so far. A load takes longer than one store window on a busy machine, so it goes on in
+/// the next window from here. The pages that the log names since then are read again; no other row has moved.
+pub struct Partial {
+    width: usize,
+    /// The state of the sidecar that these rows are of; none before the first window.
+    token: Option<Token>,
+    pages: HashMap<Arc<str>, Arc<Block>>,
+    rows: usize,
+    /// Every row up to this one of the file is read, but for the pages in `named`.
+    upto: i64,
+    /// The pages that are read by their name, wherever their rows lie in the file.
+    named: HashSet<String>,
+    /// Those of them that are still to be read.
+    unread: BTreeSet<String>,
+}
+
+impl Partial {
+    pub fn new(width: usize) -> Partial {
+        Partial {
+            width,
+            token: None,
+            pages: HashMap::new(),
+            rows: 0,
+            upto: i64::MIN,
+            named: HashSet::new(),
+            unread: BTreeSet::new(),
+        }
     }
-    near
+
+    /// A load that starts from a matrix which is too far behind for a request to catch up with.
+    pub fn of(matrix: &Matrix) -> Partial {
+        let pages = matrix.pages.iter().cloned().collect();
+        Partial { token: Some(matrix.token), pages, rows: matrix.rows(), upto: i64::MAX, ..Partial::new(matrix.width) }
+    }
+
+    /// Read what is missing of the state that `conn` reads. This takes seconds, so it runs on no request's thread. When
+    /// the window ends first, what was read stays here.
+    pub fn read(&mut self, conn: &Connection, most: usize, control: &Control) -> Result<Matrix, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        if !halves() || !self.width.is_multiple_of(LANES) {
+            return Err(Reason::VectorLane);
+        }
+        let now = Token::read(conn).map_err(fail)?;
+        // A generation of zero moves for no write, so nothing would show that these rows are old.
+        if now.generation <= 0 {
+            return Err(Reason::VectorLane);
+        }
+        if self.token != Some(now) {
+            let changed = match self.token {
+                Some(held) if now.follows(&held) => changed(conn, &held, now, usize::MAX).map_err(fail)?,
+                _ => None,
+            };
+            match changed {
+                Some(paths) => paths.into_iter().for_each(|path| self.forget(path)),
+                None => *self = Partial::new(self.width),
+            }
+            self.token = Some(now);
+        }
+        while let Some(path) = self.unread.first() {
+            let (path, read) = (path.clone(), block(conn, path, self.width, control)?);
+            self.unread.remove(&path);
+            self.keep(Arc::from(path), read, most)?;
+        }
+        self.scan(conn, most, control)?;
+        // Places in the file show what is read. A file whose rows were numbered anew would lose some here.
+        let stored: i64 = conn.query_row("SELECT count(*) FROM chunks", [], |row| row.get(0)).map_err(fail)?;
+        if stored as usize != self.rows {
+            return Err(Reason::StoreError);
+        }
+        let mut pages: Vec<_> = std::mem::take(&mut self.pages).into_iter().collect();
+        pages.sort_by(|one, other| one.0.cmp(&other.0));
+        Ok(Matrix::of(now, self.width, pages))
+    }
+
+    /// Read the rows after `upto`, in the order of the file.
+    fn scan(&mut self, conn: &Connection, most: usize, control: &Control) -> Result<(), Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let mut statement = conn
+            .prepare("SELECT rowid, file_path, chunk_idx, vector FROM chunks WHERE rowid > ? ORDER BY rowid")
+            .map_err(fail)?;
+        let mut rows = statement.query([self.upto]).map_err(fail)?;
+        let (mut current, mut upto, mut chunks, mut values) = (String::new(), self.upto, Vec::new(), Vec::new());
+        loop {
+            let next = rows.next().map_err(fail);
+            let row = match &next {
+                Ok(Some(row)) => Some(row),
+                _ => None,
+            };
+            let path = row.map(|row| row.get_ref(1).ok().and_then(|path| path.as_str().ok()).ok_or(Reason::StoreError));
+            let path = path.transpose()?;
+            if path != Some(current.as_str()) {
+                // The end of the window is one end of a page's rows: the page takes the rest of them later.
+                let read = Block { chunks: chunks.as_slice().into(), values: values.as_slice().into() };
+                self.keep(Arc::from(current.as_str()), read, most)?;
+                self.upto = upto;
+                chunks.clear();
+                values.clear();
+            }
+            let (Some(row), Some(path)) = (row, path) else { return next.map(|_| ()) };
+            if path != current {
+                path.clone_into(&mut current);
+            }
+            upto = row.get(0).map_err(fail)?;
+            if !self.named.contains(path) {
+                chunks.push(row.get(2).map_err(fail)?);
+                let blob = row.get_ref(3).ok().and_then(|blob| blob.as_blob().ok()).ok_or(Reason::StoreError)?;
+                halve(blob, self.width, &mut values)?;
+            }
+        }
+    }
+
+    /// Let go of a page that the log names, and read it by its name.
+    fn forget(&mut self, path: String) {
+        self.rows -= self.pages.remove(path.as_str()).map_or(0, |block| block.chunks.len());
+        self.unread.insert(path.clone());
+        self.named.insert(path);
+    }
+
+    /// Add these rows to their page, which holds rows already when the file keeps them apart.
+    fn keep(&mut self, path: Arc<str>, read: Block, most: usize) -> Result<(), Reason> {
+        if read.chunks.is_empty() {
+            return Ok(());
+        }
+        self.rows += read.chunks.len();
+        if self.rows * (self.width * 2 + 8) > most {
+            return Err(Reason::MemoryGrant);
+        }
+        match self.pages.entry(path) {
+            Entry::Vacant(page) => drop(page.insert(Arc::new(read))),
+            Entry::Occupied(mut page) => {
+                let held = page.get();
+                *page.get_mut() = Arc::new(Block {
+                    chunks: [&held.chunks[..], &read.chunks].concat().into(),
+                    values: [&held.values[..], &read.values].concat().into(),
+                });
+            }
+        }
+        Ok(())
+    }
+}
+
+/// The pages whose rows changed after the state `held`, at most `most` of them. None when the log does not say, or when
+/// it names more.
+fn changed(conn: &Connection, held: &Token, now: Token, most: usize) -> rusqlite::Result<Option<Vec<String>>> {
+    let mark = |key: &str| {
+        conn.query_row("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?", [key], |row| row.get::<_, i64>(0))
+    };
+    let (Ok(from), Ok(upto)) = (mark("chunk_path_log_from"), mark("chunk_path_log_upto")) else { return Ok(None) };
+    if from > held.generation || upto != now.generation {
+        return Ok(None);
+    }
+    let most = i64::try_from(most).unwrap_or(i64::MAX);
+    let paths: Vec<String> = conn
+        .prepare_cached("SELECT file_path FROM chunk_path_log WHERE generation > ? LIMIT ?")?
+        .query_map([held.generation, most.saturating_add(1)], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    Ok((paths.len() as i64 <= most).then_some(paths))
+}
+
+/// The rows of one page, none for a page that has none.
+fn block(conn: &Connection, path: &str, width: usize, control: &Control) -> Result<Block, Reason> {
+    let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+    let (mut chunks, mut values) = (Vec::new(), Vec::new());
+    let mut statement = conn
+        .prepare_cached("SELECT chunk_idx, vector FROM chunks WHERE file_path = ? ORDER BY chunk_idx")
+        .map_err(fail)?;
+    let mut rows = statement.query([path]).map_err(fail)?;
+    while let Some(row) = rows.next().map_err(fail)? {
+        chunks.push(row.get(0).map_err(fail)?);
+        let blob = row.get_ref(1).ok().and_then(|blob| blob.as_blob().ok()).ok_or(Reason::StoreError)?;
+        halve(blob, width, &mut values)?;
+    }
+    Ok(Block { chunks: chunks.into(), values: values.into() })
+}
+
+/// The rows of `nearest` that can decide the place of their page, and how many of them the lane takes: `most`, less the
+/// rows left out. Only its best row decides for a page, and a filter that lets most pages through leaves more rows to
+/// read than any other step of a search. When there are more rows than the lane takes, those near its last one stay,
+/// since each of them can be that one.
+pub fn decisive(mut near: Vec<Row>, most: usize) -> (Vec<Row>, usize) {
+    let cut = most > 0 && near.len() > most;
+    let sure = if cut { near[most - 1].score + 2.0 * ROUNDING } else { f32::NEG_INFINITY };
+    let all = near.len();
+    let mut best: HashMap<Arc<str>, f32> = HashMap::new();
+    near.retain(|row| {
+        let best = *best.entry(row.path.clone()).or_insert(row.score);
+        row.score <= sure || row.score >= best - 2.0 * ROUNDING
+    });
+    let taken = most - (all - near.len());
+    (near, taken)
 }
 
 /// The scores of these rows from the sidecar's own bytes, best first; equal ones by page and chunk.
@@ -326,26 +444,30 @@ pub fn exact(conn: &Connection, query: &[f32], mut rows: Vec<Row>, control: &Con
     Ok(scored)
 }
 
+/// The places in `exact`'s rows that hold the same vector as the place before them, as copies of one text do.
+pub fn copies(conn: &Connection, rows: &[Row], control: &Control) -> Result<HashSet<usize>, Reason> {
+    let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+    let mut statement = conn
+        .prepare_cached(
+            "SELECT one.vector = other.vector FROM chunks one, chunks other \
+             WHERE one.file_path = ? AND one.chunk_idx = ? AND other.file_path = ? AND other.chunk_idx = ?",
+        )
+        .map_err(fail)?;
+    let mut found = HashSet::new();
+    for (at, pair) in rows.windows(2).enumerate().filter(|(_, pair)| pair[0].score == pair[1].score) {
+        let places = rusqlite::params![&*pair[0].path, pair[0].chunk, &*pair[1].path, pair[1].chunk];
+        if statement.query_row(places, |row| row.get(0)).map_err(fail)? {
+            found.insert(at + 1);
+        }
+    }
+    Ok(found)
+}
+
 /// The dot product of a stored row and the query, summed at double width; None when their widths differ.
 pub fn product(blob: &[u8], query: &[f32]) -> Option<f32> {
     let (values, rest) = blob.as_chunks::<4>();
     (values.len() == query.len() && rest.is_empty())
         .then(|| values.iter().zip(query).map(|(a, b)| f64::from(f32::from_le_bytes(*a)) * f64::from(*b)).sum::<f64>() as f32)
-}
-
-/// Add the rows read last to their page, which holds rows already when the file keeps them apart.
-fn keep(pages: &mut HashMap<Arc<str>, Block>, path: &str, chunks: &mut Vec<i64>, values: &mut Vec<u16>) {
-    if chunks.is_empty() {
-        return;
-    }
-    if let Some(page) = pages.get_mut(path) {
-        page.chunks = [&page.chunks, chunks.as_slice()].concat().into();
-        page.values = [&page.values, values.as_slice()].concat().into();
-    } else {
-        pages.insert(Arc::from(path), Block { chunks: chunks.as_slice().into(), values: values.as_slice().into() });
-    }
-    chunks.clear();
-    values.clear();
 }
 
 /// Values that one instruction converts.
@@ -388,7 +510,7 @@ mod half {
 
     pub fn to(row: &[[u8; 4]], out: &mut [u16]) {
         assert!(row.len() == out.len() && row.len().is_multiple_of(LANES));
-        // SAFETY: `Matrix::load` refuses a processor without these instructions, and the lengths agree.
+        // SAFETY: `Partial::read` refuses a processor without these instructions, and the lengths agree.
         unsafe { convert(row, out) }
     }
 
@@ -441,6 +563,7 @@ mod half {
 #[cfg(test)]
 mod tests {
     use std::collections::HashSet;
+    use std::sync::atomic::{AtomicI64, Ordering::Relaxed};
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -470,7 +593,7 @@ mod tests {
     fn sidecar() -> Connection {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE chunks(file_path TEXT, chunk_idx INTEGER, vector BLOB);
+            "CREATE TABLE chunks(file_path TEXT, chunk_idx INTEGER, vector BLOB, PRIMARY KEY (file_path, chunk_idx));
              CREATE TABLE meta(key TEXT PRIMARY KEY, value);
              CREATE TABLE chunk_path_log(file_path TEXT, generation INTEGER);
              INSERT INTO meta VALUES ('generation', 7), ('instance', 3), ('chunk_path_log_from', 0),
@@ -502,6 +625,20 @@ mod tests {
         Control::until(Instant::now() + Duration::from_secs(20))
     }
 
+    fn load(conn: &Connection, most: usize) -> Result<Matrix, Reason> {
+        Partial::new(WIDTH).read(conn, most, &control())
+    }
+
+    /// What a matrix holds, whatever the order in which a load met the rows of a page.
+    fn rows(matrix: &Matrix) -> Vec<(&str, i64, &[u16])> {
+        let mut rows = Vec::new();
+        for (path, block) in &matrix.pages {
+            rows.extend(block.chunks.iter().zip(block.values.chunks(WIDTH)).map(|(chunk, row)| (&**path, *chunk, row)));
+        }
+        rows.sort_unstable();
+        rows
+    }
+
     fn found(matrix: &Matrix, conn: &Connection, query: &[f32], most: usize, without: &str) -> Vec<Row> {
         let near = matrix.nearest(query, most, |path| Ok(path != without)).unwrap();
         let mut rows = exact(conn, query, near, &control()).unwrap();
@@ -516,16 +653,34 @@ mod tests {
             return;
         }
         let conn = sidecar();
-        let matrix = Matrix::load(&conn, WIDTH, usize::MAX, &control()).unwrap();
+        let matrix = load(&conn, usize::MAX).unwrap();
         for (seed, most) in [(1000, 1), (1001, 9), (1002, 60), (1003, 5000)] {
             let query = vector(seed);
             assert_eq!(found(&matrix, &conn, &query, most, "page 4.md"), best(&conn, &query, most, "page 4.md"));
         }
-        assert_eq!(Matrix::load(&conn, WIDTH, matrix.bytes() - 1, &control()).err(), Some(Reason::MemoryGrant));
+        assert_eq!(load(&conn, matrix.bytes() - 1).err(), Some(Reason::MemoryGrant));
+    }
+
+    /// Two texts can score alike to the last bit. Only the stored bytes say that they are one.
+    #[test]
+    fn only_the_same_stored_vector_is_a_copy() {
+        let conn = sidecar();
+        for (path, chunk) in [("copy.md", 0), ("another copy.md", 4)] {
+            put(&conn, path, chunk, 77);
+        }
+        let row = |path: &str, chunk: i64, score: f32| Row { path: Arc::from(path), chunk, score };
+        let rows = [
+            row("another copy.md", 4, 0.5),
+            row("copy.md", 0, 0.5),
+            row("page 77.md", 77, 0.5),
+            row("page 78.md", 78, 0.5),
+            row("page 78.md", 78, 0.4),
+        ];
+        assert_eq!(copies(&conn, &rows, &control()), Ok(HashSet::from([1, 2])));
     }
 
     /// Rounded scores can put another row of a page first, so to read that one alone would show the wrong text and rank
-    /// the page too low. A lane that is cut short counts every row.
+    /// the page too low.
     #[test]
     fn a_page_keeps_every_row_that_can_be_its_best_one() {
         if !halves() {
@@ -535,7 +690,7 @@ mod tests {
         // A row in quite another direction can never be the best one.
         let far: Vec<u8> = (0..WIDTH).flat_map(|at| f32::from(u8::from(at == 0)).to_le_bytes()).collect();
         conn.execute("INSERT INTO chunks VALUES ('page 1.md', 600, ?)", [far]).unwrap();
-        let matrix = Matrix::load(&conn, WIDTH, usize::MAX, &control()).unwrap();
+        let matrix = load(&conn, usize::MAX).unwrap();
         let query = vector(1004);
         let near = |most| matrix.nearest(&query, most, |_| Ok(true)).unwrap();
         let first = |rows: Vec<Row>| -> Vec<Row> {
@@ -543,9 +698,9 @@ mod tests {
             let rows = exact(&conn, &query, rows, &control()).unwrap();
             rows.into_iter().filter(|row| seen.insert(row.path.clone())).collect()
         };
-        assert_eq!(first(decisive(near(601), 601)), first(near(601)));
-        assert_eq!((near(601).len(), decisive(near(601), 601).len()), (601, 600));
-        assert_eq!(decisive(near(60), 60), near(60));
+        let (rows, taken) = decisive(near(601), 601);
+        assert_eq!((near(601).len(), rows.len(), taken), (601, 600, 600));
+        assert_eq!(first(rows), first(near(601)));
     }
 
     /// A page that was saved again would keep its old rows, and a deleted one would still be found.
@@ -555,7 +710,7 @@ mod tests {
             return;
         }
         let conn = sidecar();
-        let matrix = Matrix::load(&conn, WIDTH, usize::MAX, &control()).unwrap();
+        let matrix = load(&conn, usize::MAX).unwrap();
         conn.execute_batch(
             "DELETE FROM chunks WHERE file_path IN ('page 3.md', 'page 8.md');
              INSERT INTO chunk_path_log VALUES ('page 3.md', 8), ('page 8.md', 9), ('a new page.md', 9);
@@ -566,9 +721,13 @@ mod tests {
         put(&conn, "a new page.md", 0, 5001);
         let now = Token::read(&conn).unwrap();
         let next = matrix.follow(&conn, now, &control()).unwrap().expect("the log names the changes");
-        assert_eq!((next.token, next.rows()), (now, Matrix::load(&conn, WIDTH, usize::MAX, &control()).unwrap().rows()));
+        let anew = load(&conn, usize::MAX).unwrap();
+        assert_eq!((next.token, next.rows()), (now, anew.rows()));
         let query = vector(5000);
         assert_eq!(found(&next, &conn, &query, 700, ""), best(&conn, &query, 700, ""));
+
+        // A load takes the rows that stand, when a request would have too many pages to read.
+        assert_eq!(rows(&Partial::of(&matrix).read(&conn, usize::MAX, &control()).unwrap()), rows(&anew));
 
         // A log that starts after the resident state does not name every change.
         conn.execute("UPDATE meta SET value = 8 WHERE key = 'chunk_path_log_from'", []).unwrap();
@@ -576,5 +735,60 @@ mod tests {
         // A rebuilt sidecar counts its generations anew.
         conn.execute("UPDATE meta SET value = 4 WHERE key = 'instance'", []).unwrap();
         assert!(matrix.follow(&conn, Token::read(&conn).unwrap(), &control()).unwrap().is_none());
+    }
+
+    /// On a busy machine every window ends before the last row. A load that started again would never be ready, and one
+    /// that went on past a change would keep a page's old rows, or have the rows at the edge twice.
+    #[test]
+    fn a_load_goes_on_from_the_rows_that_its_last_window_read() {
+        if !halves() {
+            return;
+        }
+        let mut conn = sidecar();
+        let steps = Arc::new(AtomicI64::new(i64::MAX));
+        let left = steps.clone();
+        conn.progress_handler(50, Some(move || left.fetch_sub(1, Relaxed) < 0)).unwrap();
+        let save = |path: &str, chunks: std::ops::Range<i64>, generation: i64| {
+            conn.execute("DELETE FROM chunks WHERE file_path = ?", [path]).unwrap();
+            chunks.for_each(|chunk| put(&conn, path, chunk, 7000 + (generation * 10 + chunk) as u64));
+            conn.execute("DELETE FROM chunk_path_log WHERE file_path = ?", [path]).unwrap();
+            conn.execute("INSERT INTO chunk_path_log VALUES (?, ?)", rusqlite::params![path, generation]).unwrap();
+            conn.execute(
+                "UPDATE meta SET value = ? WHERE key IN ('generation', 'chunk_path_log_upto')",
+                [generation],
+            )
+            .unwrap();
+        };
+        let mut read = Partial::new(WIDTH);
+        let mut windows = 0;
+        let matrix = loop {
+            windows += 1;
+            assert!(windows < 100, "{} rows", read.rows);
+            steps.store(8, Relaxed);
+            let found = read.read(&conn, usize::MAX, &Control::until(Instant::now()));
+            steps.store(i64::MAX, Relaxed);
+            match found {
+                Ok(matrix) => break matrix,
+                Err(reason) => assert_eq!(reason, Reason::Deadline),
+            }
+            match windows {
+                // Its first rows are read, the others not.
+                2 => save("page 3.md", 0..4, 8),
+                3 => save("page 8.md", 0..0, 9),
+                4 => save("a new page.md", 0..2, 10),
+                5 => save("page 3.md", 0..1, 11),
+                // A rebuilt sidecar: the log names no change since then.
+                6 => conn
+                    .execute_batch(
+                        "DELETE FROM chunks WHERE file_path = 'page 5.md';
+                         UPDATE meta SET value = 4 WHERE key = 'instance';",
+                    )
+                    .unwrap(),
+                12 => save("page 60.md", 0..3, 12),
+                _ => {}
+            }
+        };
+        assert!(windows > 12, "{windows}");
+        assert_eq!(rows(&matrix), rows(&load(&conn, usize::MAX).unwrap()));
     }
 }

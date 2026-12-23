@@ -21,10 +21,15 @@ pub struct Parts {
     file: String,
 }
 
+/// A lane longer than this looks its pages up among all that have a Source, in place of a read for each.
+const LONG: usize = 1000;
+
 pub struct Parents<'a> {
     reader: &'a Reader<'a>,
     pages: &'a Pages<'a>,
     parts: &'a Parts,
+    /// Every page that has a Source, once a long lane has asked for them.
+    sources: Option<HashMap<String, String>>,
     /// The Sources that a page of theirs brought into a lane, each with the first such page.
     pub joined: HashMap<String, Joined>,
 }
@@ -39,7 +44,7 @@ pub struct Joined {
 
 impl<'a> Parents<'a> {
     pub fn new(reader: &'a Reader<'a>, pages: &'a Pages<'a>, parts: &'a Parts) -> Parents<'a> {
-        Parents { reader, pages, parts, joined: HashMap::new() }
+        Parents { reader, pages, parts, sources: None, joined: HashMap::new() }
     }
 
     /// The lane with each such page as its Source, at the place of the best of them.
@@ -54,6 +59,9 @@ impl<'a> Parents<'a> {
         lane: &[String],
         mut moved: impl FnMut(&str, &str),
     ) -> Result<Vec<(usize, String)>, Reason> {
+        if lane.len() > LONG && self.sources.is_none() {
+            self.sources = Some(self.sources()?);
+        }
         let mut out = Vec::new();
         let mut seen = HashSet::new();
         for (at, path) in lane.iter().enumerate() {
@@ -85,7 +93,21 @@ impl<'a> Parents<'a> {
         Ok(Some(parent))
     }
 
+    fn sources(&self) -> Result<HashMap<String, String>, Reason> {
+        let fail = self.reader.fail(Reason::StoreError);
+        let mut statement = self
+            .reader
+            .conn
+            .prepare_cached("SELECT path, emitted_parent_path FROM pages WHERE emitted_parent_path IS NOT NULL")
+            .map_err(&fail)?;
+        let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?))).map_err(&fail)?;
+        rows.collect::<Result<_, _>>().map_err(&fail)
+    }
+
     fn parent(&self, path: &str) -> Result<Option<String>, Reason> {
+        if let Some(sources) = &self.sources {
+            return Ok(sources.get(path).cloned());
+        }
         self.reader
             .conn
             .prepare_cached("SELECT emitted_parent_path FROM pages WHERE path = ?")

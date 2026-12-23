@@ -347,18 +347,27 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches,
             signals |= {name for hit in row["top_k"] for name in hit["signals"]}
         assert {"vector_rank", "bm25_rank"} <= signals
         # A detailed hit states its place and its score, so the engine refuses it when two pages can change places.
-        served = 0
+        served, copies = 0, {path for path in texts if " copy/" in path}
         for query in SEARCHES:
             args = {"query": query, "detail": "full"}
             reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
-            if reply.reason != "vector_lane":
+            if reply.reason != "vector_lane" and not copies & {hit["path"] for hit in reply.reply["hits"]}:
                 await compared(client, engine_client, vault_root, log, args)
                 served += 1
         assert served > len(SEARCHES) // 2
+        # A vault can hold one text twice. The worker ranks the copies in either order, the engine by path, and all else
+        # is the same. Refused, each such search would wait for the worker, however often it is asked.
+        args = {"query": "lantern pilot", "detail": "full", "limit": 4}
+        reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+        assert (reply.status, reply.reason) == ("served", None)
+        oracle = await python_search(client, args)
+        ours, theirs = ([hit["signals"].pop("vector_rank") for hit in hits if hit["path"] in copies]
+                        for hits in (reply.reply["hits"], oracle["hits"]))
+        assert (reply.reply, ours) == (oracle, sorted(theirs)) and len(ours) == 2
         row = await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": len(texts)})
         alike = {hit["path"] for hit in row["top_k"] if "vector_rank" not in hit["signals"]}
-        assert {path for path in texts if " copy/" in path} <= alike, "the search shows both copies"
-        # The graph starts from one of the two copies, and the engine cannot know which one the worker takes. Neither
+        assert copies <= alike, "the search shows both copies"
+        # The graph starts from one of the two copies, and the worker can take the other one than the engine. Neither
         # leads to a page that the lanes lack, so the reply is the same. Every page is shown, because the row in the log
         # keeps the place of a copy by meaning, and `scores` can only set that aside beside the other copy.
         with monkeypatch.context() as patch:

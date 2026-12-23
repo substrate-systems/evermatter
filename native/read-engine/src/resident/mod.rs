@@ -20,12 +20,12 @@ use crate::encoder::{Encoder, Settings};
 use crate::protocol::{Reason, StoreRef};
 use crate::recall::{Corpora, Stand, WordRules, World};
 use crate::store::{Control, Store, STORE_FILE};
-use matrix::{Matrix, Token};
+use matrix::{Matrix, Partial, Token};
 use pictures::Pictures;
 
 /// Kept out of what the grant can hold: the connections' page caches and the requests themselves.
 const RESERVE: u64 = 128 << 20;
-/// The longest a load may read. A sidecar that takes longer is not one to serve from memory.
+/// The longest that one store window of a load may last, and the longest that a load waits for the store to open again.
 const LOAD: Duration = Duration::from_secs(180);
 /// A request waits for loads of so many bytes together, and for so long. More does not load in that time, and then
 /// waiting would only delay Python's answer.
@@ -34,6 +34,8 @@ const PATIENCE: Duration = Duration::from_millis(250);
 /// After a load that what the store holds made fail, requests are refused with that reason for so long, and then it is
 /// tried again. Without this pause every request would start the same load, and be told that it is under way.
 const PAUSE: Duration = Duration::from_secs(30);
+/// How often a load looks whether the store is open again.
+const CLOSED: Duration = Duration::from_millis(250);
 
 /// One resident thing: what it was asked for with, and where it stands.
 struct Slot<K, V> {
@@ -72,8 +74,8 @@ impl<K: PartialEq, V> Slot<K, V> {
                 State::Ready(Arc::new(value))
             }
             Err(reason @ (Reason::MemoryGrant | Reason::VectorLane)) => State::Failed(reason),
-            // The store closed or changed under the load: the next request tries again.
-            Err(Reason::StoreClosed | Reason::IdentityMismatch) => State::Absent,
+            // The store closed or changed under the load, or outgrew its room: the next request tries again.
+            Err(Reason::StoreClosed | Reason::IdentityMismatch | Reason::Warming) => State::Absent,
             Err(reason) => State::Paused(reason, Instant::now()),
         };
     }
@@ -194,6 +196,7 @@ impl Resident {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         let now = Token::read(conn).map_err(fail)?;
         let path = store.root.join(file);
+        let mut read = Partial::new(width);
         if let Some(matrix) = self.known(PAGES, &path)?.filter(|matrix| matrix.width() == width) {
             if matrix.token == now {
                 return Ok(matrix);
@@ -214,10 +217,31 @@ impl Resident {
             if matrix.token.follows(&now) {
                 return Err(Reason::Warming);
             }
+            read = Partial::of(&matrix);
         }
         let bytes = Matrix::size(conn, width).map_err(fail)?;
-        Err(self.read(PAGES, store, file, bytes, move |conn, control| {
-            Matrix::load(conn, width, bytes, control).map(|matrix| (matrix.bytes() as u64, matrix))
+        let (store, file) = (only(store, file), file.to_path_buf());
+        Err(self.start(PAGES, path, bytes as u64, move |resident| {
+            let mut opened = Instant::now();
+            loop {
+                let found = resident.store.begin(&store, Instant::now() + LOAD, None).and_then(|mut window| {
+                    opened = Instant::now();
+                    let control = window.control();
+                    read.read(window.read(&file)?, bytes, &control)
+                });
+                match found {
+                    // Only the window ended: the next one goes on from the rows that this one read.
+                    Err(Reason::Deadline | Reason::StoreClosed) if opened.elapsed() < 2 * LOAD => std::thread::sleep(CLOSED),
+                    // More rows came meanwhile than the room was made for: the next request makes it anew.
+                    Err(Reason::MemoryGrant) => return Err(Reason::Warming),
+                    found => {
+                        return found.map(|matrix| {
+                            let bytes = matrix.bytes() as u64;
+                            (matrix, bytes)
+                        })
+                    }
+                }
+            }
         }))
     }
 
@@ -305,9 +329,7 @@ impl Resident {
         bytes: usize,
         load: impl FnOnce(&Connection, &Control) -> Result<(u64, V), Reason> + Send + 'static,
     ) -> Reason {
-        let files = store.files.iter().filter(|(name, _)| [Path::new(STORE_FILE), file].contains(&name.as_path()));
-        let files: BTreeMap<_, _> = files.map(|(name, identity)| (name.clone(), *identity)).collect();
-        let (store, file) = (StoreRef { files, ..store.clone() }, file.to_path_buf());
+        let (store, file) = (only(store, file), file.to_path_buf());
         self.start(which, store.root.join(&file), bytes as u64, move |resident| {
             let mut window = resident.store.begin(&store, Instant::now() + LOAD, None)?;
             let control = window.control();
@@ -351,6 +373,13 @@ impl Resident {
     }
 }
 
+/// The store with this file alone, beside the one that holds its identity.
+fn only(store: &StoreRef, file: &Path) -> StoreRef {
+    let files = store.files.iter().filter(|(name, _)| [Path::new(STORE_FILE), file].contains(&name.as_path()));
+    let files: BTreeMap<_, _> = files.map(|(name, identity)| (name.clone(), *identity)).collect();
+    StoreRef { files, ..store.clone() }
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::mpsc::channel;
@@ -381,7 +410,8 @@ mod tests {
     /// A request that is told `warming` asks again, so a load that always fails would run without end behind it.
     #[test]
     fn a_load_that_the_stored_rows_make_fail_is_refused_with_its_own_reason() {
-        for (reason, known) in [(Reason::ProjectionBehind, Err(Reason::ProjectionBehind)), (Reason::StoreClosed, Ok(()))] {
+        for reason in [Reason::ProjectionBehind, Reason::StoreClosed, Reason::Warming] {
+            let known = if reason == Reason::ProjectionBehind { Err(reason) } else { Ok(()) };
             let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
             let rows = PathBuf::from("rows");
             assert_eq!(resident.start(PAGES, rows.clone(), 1, move |_| Err(reason)), Reason::Warming);

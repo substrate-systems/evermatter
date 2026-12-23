@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex, Weak};
 
 use rusqlite::{params_from_iter, OptionalExtension};
 use serde::Deserialize;
-use serde_json::Value;
 
 use crate::protocol::Reason;
 use crate::recall::band::Scores;
@@ -14,8 +13,8 @@ use crate::recall::catalogue::World;
 use crate::recall::leads::Meaning;
 use crate::recall::Recall;
 use crate::resident::matrix::{Matrix, ROUNDING};
-use crate::search::links::link;
-use crate::search::query::space;
+use crate::search::links::Links;
+use crate::search::semantic::listed;
 use crate::search::ties::NEAR;
 
 use super::ordering;
@@ -231,7 +230,11 @@ impl Recordings<'_, '_> {
 
     /// `_from_leads`: refuses when a note that leads cites a recording of which a line may beat chance.
     fn cited(&self, meaning: &Meaning, leads: &[String]) -> Result<(), Reason> {
-        let Recall { pages, frame, .. } = self.recall;
+        let Recall { reader, pages, frame, .. } = self.recall;
+        let links = Links::new(reader, pages.silence()?, pages.passages);
+        let recorded = |path: &str| -> Result<bool, Reason> {
+            Ok(!meaning.matrix.span(path).is_empty() && pages.speaks(path)? && self.recorded(path)?)
+        };
         for lead in leads {
             // A collection's manifest is compiled from nothing.
             if (self.sliced)(lead)
@@ -241,11 +244,11 @@ impl Recordings<'_, '_> {
                 continue;
             }
             let (mut rows, mut best) = (0, f32::NEG_INFINITY);
-            for path in self.named(lead)? {
-                let span = meaning.matrix.span(&path);
-                if span.is_empty() || !pages.speaks(&path)? || !self.recorded(&path)? {
+            for path in listed(&links, &self.rules.sources, lead, recorded)? {
+                if !recorded(&path)? {
                     continue;
                 }
+                let span = meaning.matrix.span(&path);
                 rows += span.len();
                 best = meaning.scores()?[span].iter().copied().fold(best, f32::max);
             }
@@ -255,29 +258,6 @@ impl Recordings<'_, '_> {
             }
         }
         Ok(())
-    }
-
-    /// `transcript_passages.cited_paths` of the links in a page's source fields.
-    fn named(&self, page: &str) -> Result<HashSet<String>, Reason> {
-        let Recall { reader, .. } = self.recall;
-        let text = reader.stored_frontmatter(page)?.ok_or(Reason::PageUnported)?;
-        let properties: Value = serde_json::from_str(&text).map_err(|_| Reason::PageUnported)?;
-        let mut links = Vec::new();
-        for field in &self.rules.sources {
-            written(properties.get(field), &mut links);
-        }
-        let managed = &reader.state.vault.managed_prefix;
-        let mut paths = HashSet::new();
-        for link in links {
-            let key = link.strip_suffix(".md").unwrap_or(&link).trim_matches(space).trim_matches('/');
-            if !key.is_empty() {
-                paths.insert(format!("{key}.md"));
-                if !key.starts_with(managed.as_str()) {
-                    paths.insert(format!("{managed}{key}.md"));
-                }
-            }
-        }
-        Ok(paths)
     }
 
     /// Whether the page is the transcript of a recording.
@@ -370,40 +350,8 @@ impl Recordings<'_, '_> {
 /// What a page's key in the graph starts with (`epistemic_graph._file_key`).
 const FILE: &str = "file:";
 
-/// `epistemic_graph._frontmatter_links`.
-fn written(value: Option<&Value>, found: &mut Vec<String>) {
-    match value {
-        Some(Value::String(text)) => {
-            let (mut rest, mut linked) = (text.as_str(), false);
-            while let Some(at) = rest.find("[[") {
-                rest = &rest[at..];
-                match link(rest) {
-                    // A bar without a name behind it is no link.
-                    Some((target, alias, length)) if alias.len() != 1 => {
-                        linked = true;
-                        if !target.trim_matches(space).is_empty() {
-                            found.push(target.split('#').next().unwrap_or(target).trim_matches(space).to_owned());
-                        }
-                        rest = &rest[length..];
-                    }
-                    _ => rest = &rest[1..],
-                }
-            }
-            let whole = text.trim_matches(space);
-            if !linked && !whole.is_empty() {
-                found.push(whole.to_owned());
-            }
-        }
-        Some(Value::Array(items)) => items.iter().for_each(|item| written(Some(item), found)),
-        Some(Value::Object(items)) => items.values().for_each(|item| written(Some(item), found)),
-        _ => {}
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
 
     /// Two vectors whose scores differ in a last bit stand either way in the worker, so an answer that hangs on one order
@@ -437,16 +385,5 @@ mod tests {
         assert_eq!(orders(&apart, 5), Err(Reason::VectorLane));
         // Those after the cut turn nothing.
         assert_eq!(orders(&[&[("z", 0.9, &[6][..])], &apart[..]].concat(), 1), is("z"));
-    }
-
-    /// A source field is written in several ways, and one that is misread would hide the recording that it names.
-    #[test]
-    fn a_source_field_names_what_it_links() {
-        let mut found = Vec::new();
-        written(
-            Some(&json!(["[[Sources/Tides|the tides]] and [[Hull#Keel]]", " plain ", {"a": "[[b|]]"}, 7])),
-            &mut found,
-        );
-        assert_eq!(found, ["Sources/Tides", "Hull", "plain", "[[b|]]"]);
     }
 }

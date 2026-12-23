@@ -463,7 +463,8 @@ pub fn serve(
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
             let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
-            let rows = matrix::exact(sidecar, vector, matrix::decisive(near, most), &control)?;
+            let (near, most) = matrix::decisive(near, most);
+            let rows = matrix::exact(sidecar, vector, near, &control)?;
             // Python reports a lane without rows as partial when some of them wait for their page.
             if rows.is_empty() {
                 for path in &withheld {
@@ -472,7 +473,9 @@ pub fn serve(
                     }
                 }
             }
-            (Some(Meaning { sidecar, matrix, query: vector, withheld }), Lane::new(&rows, most, depth))
+            let copies = matrix::copies(sidecar, &rows, &control)?;
+            let lane = Lane::new(&rows, |at| copies.contains(&at), most, depth);
+            (Some(Meaning { sidecar, matrix, query: vector, withheld }), lane)
         }
     };
     let index = if kept { Some(window.opened(values)?) } else { None };
