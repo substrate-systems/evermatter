@@ -156,7 +156,7 @@ Removal SHALL cut the marked sentence from the page and from every earlier versi
 
 ### Requirement: Named things are deleted whole, after they are shown
 
-These SHALL be deleted whole, and only when the call marks them whole in a find list whose reply contained them: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
+These SHALL be deleted whole, and only when the call marks them whole in a find list whose reply contained them: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops and that no derived collection needs. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
 
 #### Scenario: A page only about the statement
 
@@ -173,6 +173,7 @@ These SHALL be deleted whole, and only when the call marks them whole in a find 
 
 - **WHEN** a bin entry holds the words and the call marks it whole
 - **THEN** the entry and its side file are deleted
+- **AND** where the deletion that made the entry is not finished, the removal waits for it first
 
 #### Scenario: Text read out but never applied
 
@@ -188,12 +189,17 @@ These SHALL be deleted whole, and only when the call marks them whole in a find 
 
 ### Requirement: A page deleted whole leaves only the proof of its deletion
 
-A page that a removal deletes SHALL take the way of every deletion, its proof and its bin entry included. The same removal SHALL delete that bin entry once the deletion is recorded as finished, and before the removal reports done. Because the proof keeps the page's path for good, a page whose path holds a wording SHALL be renamed first.
+A page that a removal deletes SHALL take the way of every deletion, its proof and its bin entry included. The same removal SHALL delete that bin entry once the deletion is recorded as finished, and before the removal reports done. Because the proof keeps the page's path for good, a page whose path holds a wording SHALL first get a path without one, in another folder where the folder's name holds it.
 
 #### Scenario: The name of a page that goes whole holds the words
 
 - **WHEN** such a page is marked whole
-- **THEN** it is renamed before it is deleted, and the lasting proof of its deletion holds only the new name
+- **THEN** it is renamed before it is deleted, and the lasting proof of its deletion holds only the new path
+
+#### Scenario: The folder of a page that goes whole holds the words
+
+- **WHEN** a page is marked whole in a folder whose name holds the words
+- **THEN** it leaves that folder before it is deleted, and the lasting proof of its deletion holds none of the words
 
 #### Scenario: A stop between the deletion and the bin
 
@@ -202,7 +208,7 @@ A page that a removal deletes SHALL take the way of every deletion, its proof an
 
 ### Requirement: A title or file name with the words is renamed
 
-Where a title or a file name holds the words, removal SHALL give a page that stays a name without them and SHALL repoint links to it. The rename SHALL NOT record the old name in lineage, history, a log or a new record, and SHALL take older old-path entries with the words out of the page. The answer SHALL say that an old link from outside then finds nothing. A path with the words in a log, journal or index line SHALL follow the new name, or read `removed on request` where the page was deleted.
+Where a title or a file name holds the words, removal SHALL give a page that stays a name without them, one that no proof of a deletion holds, and SHALL repoint links to it. The rename SHALL NOT record the old name anywhere, and SHALL take older old-path entries with the words out of the page. The answer SHALL say that an old outside link then finds nothing. A path with the words in a log, journal or index line SHALL follow the new name, or read `removed on request` where the page was deleted.
 
 #### Scenario: A file name with the words
 
@@ -211,6 +217,22 @@ Where a title or a file name holds the words, removal SHALL give a page that sta
 - **THEN** the page has a new name and links in the memory resolve to it
 - **AND** no page field, history entry, activity log, journal or index line holds either old name
 - **AND** the answer says that an old link from outside now finds nothing
+
+### Requirement: Some paths with the words stay and are named
+
+A folder whose name holds the words SHALL keep its name. The original of a derived collection and its page SHALL keep their names, because a rebuild finds the original by them. The answer SHALL name each as still holding the words.
+
+#### Scenario: A folder name with the words
+
+- **GIVEN** a page that stays in a folder whose name holds the words
+- **WHEN** a removal cuts a sentence from the page
+- **THEN** the page stays in its folder and the answer names the folder as still holding the words
+
+#### Scenario: The export of a listening history
+
+- **GIVEN** a collection derived from an export whose file name holds the words
+- **WHEN** a removal completes
+- **THEN** the export and its page keep their names, the answer names them, and the collection can be built again
 
 ### Requirement: A saved original is never changed inside
 
@@ -361,7 +383,7 @@ Removal SHALL first clean everything that a chat could be handed and then the ot
 #### Scenario: What a chat could be handed goes first
 
 - **WHEN** a removal is cut off while it cleans the other copies
-- **THEN** no reply that serves current pages, rows, recaps or search results holds the words
+- **THEN** no reply that serves current pages, rows, recaps or search results holds the words, except from a place that is named as staying
 
 ### Requirement: No reading reply gives the words back
 
@@ -620,12 +642,12 @@ A waiting, kept or failed save, or a refused draft, that holds the words SHALL b
 
 ### Requirement: Stored data built from the words is cleaned
 
-Search data, meaning data, the links map, claims, context lists, the sensed model, table values, usage counts and the due list SHALL hold none of the words after a removal, except in a name that the answer names as staying. Derived record files, views and history pages SHALL be built again from the cleaned store. Past-search lines that hold the words SHALL be deleted without being shown. Check numbers in the readings list SHALL stay.
+Search data, meaning data, the links map, claims, context lists, the sensed model, table values, usage counts and the due list SHALL hold none of the words after a removal, except in a name or in what is built from a place that the answer names as staying. Derived record files, views and history pages SHALL be built again from the cleaned store. Past-search lines that hold the words SHALL be deleted without being shown. Check numbers in the readings list SHALL stay.
 
 #### Scenario: Derived stores
 
 - **WHEN** a removal completes
-- **THEN** no derived store, view or history page holds the words, except in a name that the answer names as staying
+- **THEN** no derived store, view or history page holds the words, except in a name or in what is built from a place that the answer names as staying
 
 #### Scenario: A past search
 
@@ -644,7 +666,7 @@ Removal SHALL call each derived store's own cleaner and wait for it, also for th
 #### Scenario: All cleaners have reported
 
 - **WHEN** a removal says `done`
-- **THEN** the sensed model and every other derived store hold none of the words, except in a name that the answer names as staying, without waiting for a background tick
+- **THEN** the sensed model and every other derived store hold none of the words, except in a name or in what is built from a place that the answer names as staying, without waiting for a background tick
 
 #### Scenario: A builder that started before the cut
 
