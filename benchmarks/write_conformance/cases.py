@@ -216,11 +216,11 @@ def _page(title: str, number: int, name: str | None = None, *, front: str = "", 
                 f"# {title}\n\n{text}\n{_OBSERVATIONS}- [finding] The ice came late #harbor\n")
 
 
-def _letter(title: str, number: int) -> Edit:
+def _letter(title: str, number: int, front: str = "") -> Edit:
     """Another writer's new source, in a folder of its own that no index page names yet."""
     return Edit(f"Sources/Ice letters/{title}", None,
                 f"---\ntype: source\nsource_type: letter\ntitle: {title}\n"
-                f"evermatter_id: 00000000-0000-4000-8000-{number:012x}\n---\n# {title}\n\nThe ice is a foot thick.\n")
+                f"evermatter_id: 00000000-0000-4000-8000-{number:012x}\n{front}---\n# {title}\n\nThe ice is a foot thick.\n")
 
 
 def _renamed(page: str, to: str) -> Edit:
@@ -467,14 +467,14 @@ CASES: tuple[Case, ...] = (
         _create("Bilge pump method", "Prime it first.\n\n## Observations\n- [finding] A primed pump draws #harbor"),
         _read("Bilge pump method"), _read("Pump repair log"), _read("Pump valve order"), _read("Pump crew briefing"),
     )),
-    # Another writer left a page of a class, and a save cites it by the end of its path. A core that does not know that name
+    # Another writer left a source of a class, and a save cites it by the end of its path. A core that does not know that name
     # would write the page without the class, and another reader would see it.
     Case("create_note/cites_a_class", (
-        _observe(_ROSTER, "The bell rota was agreed", meanwhile=(_page("Fog bell log", 0xE5, front="sensitivity: health\n"),)),
+        _observe(_ROSTER, "The bell rota was agreed", meanwhile=(_letter("Fog bell letter", 0xE5, "sensitivity: health\n"),)),
         _create("Bell rope stock", "One rope is left.\n\n## Observations\n- [finding] One rope is left #harbor"),
         _create("Fog bell summary", "The bell rang twice.\n\n## Observations\n- [finding] The bell rang twice #harbor",
-                sources=["[[Insights/Fog bell log]]"]),
-        _read("Fog bell summary"), _read("Fog bell log"),
+                sources=["[[Ice letters/Fog bell letter]]"]),
+        _read("Fog bell summary"), _read("Fog bell letter"),
     )),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
