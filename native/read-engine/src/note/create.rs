@@ -11,7 +11,7 @@ use super::logged::Record;
 use super::names::{referred, settled, Resolver};
 use super::naming::named;
 use super::page::{self, check, stored, Side};
-use super::relations::{citations, Cited, Said};
+use super::relations::{citations, unrelated, Cited, Said};
 use super::review::{base64url, fingerprint};
 use super::rules::{New, Projects};
 use super::tags;
@@ -92,6 +92,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let page = Page::new(&path, place, &reading, inputs)?;
     check(&page, rules)?;
     require(place.routed && page.title == call.title, PageUnported)?;
+    unrelated(store, &page)?;
     let side = Side::of(&page, rules)?;
     let units = units(&page)?;
     require(side.id == id && !units.is_empty(), PageUnported)?;

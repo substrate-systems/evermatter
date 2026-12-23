@@ -10,11 +10,12 @@ use super::review::{CONNECTIVITY, TYPED};
 use super::rules::Rules;
 use super::{back, require};
 use crate::derive::edges::{FRONTMATTER, NAME_MENTION, SEMANTIC_RELATION, WIKILINK};
+use crate::derive::graph::path_keys;
 use crate::derive::inputs::{self, Inputs};
 use crate::derive::page::{Page, MEMORY};
 use crate::derive::pyjson::{dumps, Style, UNICODE_COMPACT_SORTED};
-use crate::derive::resolve::{Found, Names};
-use crate::derive::unicode::strip;
+use crate::derive::resolve::{title_key, Found, Names};
+use crate::derive::unicode::{casefold, strip};
 use crate::derive::value::V;
 use crate::json::J;
 use crate::model::{End, PageRef, Placement, Relation, RelationChange, RelationId, Unit, UnitId};
@@ -66,11 +67,13 @@ pub fn stored_edges(store: &Connection, path: &str) -> Result<Vec<Edge>, Refusal
     Ok(edges.collect::<Result<_, _>>()?)
 }
 
-/// Refuses a page to which another page's own text relates in a way that the store does not hold as a relation.
+/// Refuses a page to which another page's own text relates in a way that the store does not hold as a relation. A field
+/// of a header may state its relation from the other end, so the page can be either end of it.
 pub fn only_stored(store: &Connection, path: &str, edges: &[Edge]) -> Result<(), Refusal> {
     let mut rows = store.prepare(
         "SELECT source_path, source_anchor, raw_relation FROM graph_edges \
-         WHERE dst_page_key = 'file:' || ?1 AND source_path != ?1 AND origin NOT IN (?2, ?3)",
+         WHERE (dst_page_key = 'file:' || ?1 OR src_key = 'file:' || ?1) AND source_path != ?1 \
+           AND origin NOT IN (?2, ?3)",
     )?;
     let mut rows = rows.query([path, WIKILINK, NAME_MENTION])?;
     let held: HashSet<_> = edges
@@ -80,6 +83,23 @@ pub fn only_stored(store: &Connection, path: &str, edges: &[Edge]) -> Result<(),
     while let Some(row) = rows.next()? {
         let found: (String, Option<String>, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
         require(held.contains(&(found.0.as_str(), found.1.as_deref(), found.2.as_str())), PageUnported)?;
+    }
+    Ok(())
+}
+
+/// Refuses a new page to which the text of another page relates already, by its path or by a name that leads to it:
+/// Python's answer tells of each such relation.
+pub fn unrelated(store: &Connection, page: &Page) -> Result<(), Refusal> {
+    only_stored(store, page.path, &[])?;
+    let mut related = store.prepare(
+        "SELECT 1 FROM graph_dependencies AS named JOIN graph_edges AS edge \
+         ON edge.source_path = named.source_path AND edge.raw_target = named.raw_target \
+         WHERE named.lookup_key = ?1 AND edge.origin NOT IN (?2, ?3)",
+    )?;
+    let mut keys = path_keys(page.path, page.inputs);
+    keys.extend([casefold(&page.title), title_key(&page.title)]);
+    for key in keys {
+        require(!related.exists([key.as_str(), WIKILINK, NAME_MENTION])?, PageUnported)?;
     }
     Ok(())
 }

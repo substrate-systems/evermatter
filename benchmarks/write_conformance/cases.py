@@ -454,17 +454,21 @@ CASES: tuple[Case, ...] = (
     )),
     Case("create_note/blank_title", (_create(" ", "A page without a name.", expect="MISSING_ARGUMENT"),)),
     Case("create_note/taken_title", (_create(_TIDE, "The same name again.\n\n## Observations\n- [finding] Twice"),)),
-    # Another writer left three pages that name one which nobody has written: a field and a text by the end of its path, and
-    # a field by its file name alone. The save that writes the page has to lead all three to it, though it changes no byte
-    # of them.
+    # Another writer left two pages that link to one which nobody has written, by the end of its path and by its file name.
+    # The save that writes the page has to lead both to it, though it changes no byte of them. Two other pages relate to a
+    # page in a field, one of them from the other end. The answer of the save that writes such a page tells of the field, and
+    # so does the answer of every later save to it.
     Case("create_note/named_before", (
         _observe(_ROSTER, "The pump rota was agreed", meanwhile=(
-            _page("Pump repair log", 0xE2, front='sources:\n  - "[[Insights/Bilge pump method]]"\n'),
+            _page("Pump repair log", 0xE2, text="Repaired as [[Bilge pump method]] says."),
             _page("Pump valve order", 0xE3, text="Ordered as [[Insights/Bilge pump method]] says."),
-            _page("Pump crew briefing", 0xE4, front='sources:\n  - "[[Bilge pump method]]"\n'))),
-        # The index pages do not count the three yet, so Python makes the next page and counts them.
+            _page("Pump crew briefing", 0xE4, front='sources:\n  - "[[Pump oil chart]]"\n'),
+            _page("Old pump parts", 0xE6, front='superseded_by: "[[Insights/Pump spare parts]]"\n'))),
+        # The index pages do not count the four yet, so Python makes the next page and counts them.
         _create("Pump spare parts", "Two valves are left.\n\n## Observations\n- [finding] Two valves are left #harbor"),
         _create("Bilge pump method", "Prime it first.\n\n## Observations\n- [finding] A primed pump draws #harbor"),
+        _create("Pump oil chart", "Oil it monthly.\n\n## Observations\n- [finding] Thin oil runs out #harbor"),
+        _observe("Pump spare parts", "One valve went to the bilge"),
         _read("Bilge pump method"), _read("Pump repair log"), _read("Pump valve order"), _read("Pump crew briefing"),
     )),
     # Another writer left a page of a class, and a save cites it by the end of its path. A core that does not know that name
