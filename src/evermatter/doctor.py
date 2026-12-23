@@ -1551,7 +1551,8 @@ def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
             "governance.sensitivity", "warn",
             f"{found['extra_count']} item(s) hold a sensitivity class that a fresh derivation does not give them, "
             "and no recheck is waiting to remove it.",
-            "Report this as a defect. These items are withheld more than they need to be; nothing is disclosed.",
+            "These items are withheld more than they need to be; nothing is disclosed. After an update, a page can "
+            "hold such a class until its next edit. Report an item that still holds it after an edit as a defect.",
             details=found,
         )
     waiting = f"; {found['behind']} item(s) wait for the store thread" if found["behind"] else ""

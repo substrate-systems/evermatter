@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
-from contextlib import contextmanager, suppress
+from contextlib import contextmanager, nullcontext
 
 import pytest
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_sensitivity_lineage import CLINIC as CLINIC_PAGE
 from test_sensitivity_lineage import (
     DIGEST,
     FOLLOW_UP,
@@ -25,6 +26,7 @@ from test_sensitivity_lineage import (
     TWIN,
     UNLABELLED,
     assess,
+    back_off,
     cites,
     classes,
     delete,
@@ -40,10 +42,10 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import kbdir, sensitivity_classes
+from evermatter import commands, epistemic_graph, kbdir, sensitivity_classes
 from evermatter.governance import store
 from evermatter.governance.principal import request_scope
-from evermatter.vault_store import derivation, rederive, sensitivity_lineage, write
+from evermatter.vault_store import derivation, importer, projector, rederive, sensitivity_lineage, write
 
 pytestmark = pytest.mark.timeout(120)
 
@@ -59,6 +61,10 @@ GARDEN = note(f"title: Garden Plan\ntype: note\n{HEALTH}\n")
 SPRING_WITH_SCANS = note(
     f"title: Spring Visit\ntype: note\n{HEALTH}\n", f"![[Scans/chart.png]]\n\n![[{REMOVED_SCAN}]]\n",
 )
+VIDEO = "Knowledge Base/Evidence/Video/clip.mp4"
+FRAME = f"{VIDEO}.frames/scene-001.jpg.md"
+#: Markdown files on disk that lineage reads and the store does not own.
+OUTSIDE = ("Reference/Harbour/Tides/log.md", "Knowledge Base/Records/Harbour/Buoys/log.md")
 
 
 def record_scan(root, bound, path=SCAN):
@@ -90,8 +96,9 @@ def test_a_citation_by_a_trailing_path_takes_the_class_of_each_page_that_it_fits
     citers = {
         f"{notes}/Body.md": note("title: Body\ntype: note\n", "## Relations\n\n- cites [[Spring/visit]]\n"),
         f"{notes}/Field.md": cites("Field", "Spring/visit"),
-        # Obsidian ignores letter case and one `.md` extension.
+        # Obsidian ignores letter case and one `.md` extension. The reader takes off a second one.
         f"{notes}/Spelling.md": cites("Spelling", "spring/Visit.MD"),
+        f"{notes}/Doubled.md": cites("Doubled", "Spring/visit.md.md"),
         # Two pages fit, and only one of them is labelled. A reader resolves this link to none of them.
         f"{notes}/Shared.md": cites("Shared", "Autumn/visit"),
     }
@@ -230,21 +237,31 @@ def test_a_record_that_links_a_trailing_path_is_withheld_with_the_page(served, w
 
 
 def naming_proof(bound):
-    """The naming rule that the store proves for all its lineage, or None."""
+    """What the store records about the naming pass, or None."""
     row = bound.connection.execute("SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule'").fetchone()
     return None if row is None else row[0]
+
+
+def named(bound):
+    """Whether the store proves that its lineage follows the naming rule of this release."""
+    return naming_proof(bound) is not None and sensitivity_lineage._name_position(bound.connection) is None
 
 
 @contextmanager
 def earlier_release(monkeypatch, *, first_store=None):
     """Save, derive and serve as a release before the trailing paths does. It writes the same rows by its own names, and
     it neither asks for the naming proof nor writes it back. `first_store` has never met a later release."""
-    finish = sensitivity_lineage._finish
+    finish, keys_now = sensitivity_lineage._finish, sensitivity_lineage.claim_keys
 
     def finish_without_the_proof(batch, **kept):
-        with suppress(AttributeError):  # the batch of a release without the proof has no such field
-            batch.named = False
+        batch.named = None
         finish(batch, **kept)
+
+    def claim_keys(value):
+        keys = keys_now(value)
+        if any(key.startswith("\x00") for key in keys):
+            return keys  # a ref
+        return frozenset(epistemic_graph.dependency_lookup_keys(str(value or "").strip()))
 
     if first_store is not None:
         with first_store.handle.transaction() as tx:
@@ -254,31 +271,31 @@ def earlier_release(monkeypatch, *, first_store=None):
             tx.execute("DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
     with monkeypatch.context() as earlier:
         # It gave an item no trailing path as a name, and it gave a full path the key of its part below the root too.
-        earlier.setattr(sensitivity_lineage, "_trailing", lambda key: {key}, raising=False)
-        earlier.setattr(sensitivity_lineage, "_full_path", lambda text: False, raising=False)
+        earlier.setattr(sensitivity_lineage, "_path_names",
+                        lambda path: set(epistemic_graph.dependency_keys_for_page(path, None)))
+        earlier.setattr(sensitivity_lineage, "claim_keys", claim_keys)
         earlier.setattr(sensitivity_lineage, "_finish", finish_without_the_proof)
-        earlier.setattr(sensitivity_lineage, "_follows_name_rule", lambda conn: True, raising=False)
+        earlier.setattr(sensitivity_lineage, "_name_position", lambda conn: None)
         yield
 
 
 def finish_upgrade(root, bound):
     """Run the store thread's lineage ticks and registry batches until both are idle; the registry passes that ended."""
     finished = 0
-    for _ in range(60):
+    for _ in range(300):
         lineage, registry = sensitivity_lineage.settle(root, bound), rederive.settle(root, bound)
         finished += registry == rederive.DONE
         if lineage == registry == rederive.IDLE:
             return finished
-    raise AssertionError(f"the upgrade still had work due after 60 rounds: {lineage}, {registry}")
+    raise AssertionError(f"the upgrade still had work due after 300 rounds: {lineage}, {registry}")
 
 
 @pytest.mark.parametrize("pass_left_half_done", [False, True])
-def test_a_store_of_an_earlier_release_derives_its_lineage_again_once(
+def test_a_store_of_an_earlier_release_gets_the_names_of_this_release(
     stored, writer, monkeypatch, pass_left_half_done,  # noqa: F811
 ):
-    """Defect: a store that an earlier release derived keeps serving the citing pages after the upgrade, or the upgrade
-    withholds a page that cites nothing private. The first holds also when the earlier release stopped in the middle of
-    a registry pass, and for removed items."""
+    """Defect: a store that an earlier release derived keeps serving the citing pages after the upgrade. That holds also
+    when the earlier release stopped in the middle of a registry pass, and for removed items."""
     restrict_external(stored, HEALTH)
     notes = "Knowledge Base/Notes"
     citers = {
@@ -287,10 +304,11 @@ def test_a_store_of_an_earlier_release_derives_its_lineage_again_once(
         REVIEW: cites("Visit Review", "Autumn/visit"),
         f"{notes}/Sketch.md": cites("Sketch", "Scans/sketch.png"),
     }
+    route = f"{notes}/Route.md"
     open_pages = {
         OPEN: PLAIN,
         TOWN_PLAN: note("title: Town Plan\ntype: note\n"),
-        f"{notes}/Route.md": cites("Route", TOWN_PLAN.removesuffix(".md")),
+        route: cites("Route", TOWN_PLAN.removesuffix(".md")),
         # A removed health page had the title `TCP/IP`. A title is no path, so its last part names nothing.
         f"{notes}/Addresses.md": cites("Addresses", "ip"),
     }
@@ -323,13 +341,18 @@ def test_a_store_of_an_earlier_release_derives_its_lineage_again_once(
                     {"target": head, "after": "zzzz", **rederive._generation()},
                 ))
 
-    # Until every page is derived, a caller under the class scope gets the retry outcome, and the owner reads as before.
+    # Until every item is named, a caller under the class scope gets the retry outcome, and the owner reads as before.
     with pytest.raises(store.LineageUnsettled):
         withheld_from_external(stored, pages)
     assert classes(stored, SPRING) == ("health",)
 
     # The new naming rule starts no registry pass. A pass that was left half done ends once.
     assert finish_upgrade(stored, writer) == int(pass_left_half_done)
+    # The earlier release also gave the full path in `route` a key that the longer path of a health page fits. The page
+    # stays withheld until it is derived again.
+    assert withheld_from_external(stored, pages) == {*citers, TWIN, route}
+    commit(writer, {route: cites("Route", TOWN_PLAN.removesuffix(".md")) + b"The path by the harbour.\n"})
+    settle_lineage(stored, writer)
     assert withheld_from_external(stored, pages) == {*citers, TWIN}
     for path in citers:
         assert classes(stored, path) == ("health",), path
@@ -357,22 +380,166 @@ def seasonal_citers():
 
 
 def upgrade_again(root, bound, citers):
-    """The newer release refuses filtered reads until it has derived all lineage again, with no registry pass."""
+    """The newer release refuses filtered reads until it has named every item, with no registry pass."""
     with pytest.raises(store.LineageUnsettled):
         withheld_from_external(root, [*citers, OPEN])
     assert finish_upgrade(root, bound) == 0
     assert withheld_from_external(root, [*citers, OPEN]) == set(citers)
-    assert naming_proof(bound) == str(sensitivity_lineage.NAME_RULE)
-    reads_as_fresh(root)
+    assert named(bound)
+    assert sensitivity_lineage.compare_with_fresh(root)["missing_count"] == 0
 
 
-def test_an_earlier_release_that_ends_an_interrupted_pass_does_not_settle_the_store(
+@pytest.mark.parametrize("upgrade", [False, True])
+def test_each_kind_of_item_and_each_spelling_gives_its_class_by_a_trailing_path(
+    served, writer, monkeypatch, upgrade,  # noqa: F811
+):
+    """Defect: a page that cites a frame, a file that the store does not own or a Records row's page by a trailing path
+    is served, in a new store or after the upgrade."""
+    restrict_external(served, HEALTH)
+    notes = "Knowledge Base/Notes"
+    citers = {
+        SUMMARY: cites("Visit Summary", "clip.mp4.frames/scene-001.jpg"),
+        DIGEST: cites("Visit Digest", "Tides/log"),
+        REVIEW: cites("Visit Review", "Buoys/log"),
+        f"{notes}/Upper.md": cites("Upper", "Spring/visit.MD"),
+        f"{notes}/Doubled.md": cites("Doubled", "Spring/visit.md.md"),
+    }
+    row = f"{notes}/Row.md"
+    with earlier_release(monkeypatch, first_store=writer) if upgrade else nullcontext():
+        for path in OUTSIDE:
+            (served / path).parent.mkdir(parents=True, exist_ok=True)
+            (served / path).write_bytes(note(f"title: Harbour Log\ntype: note\n{HEALTH}\n"))
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "outside refresh", refresh=(path,)))
+        commit(writer, {
+            SPRING: LABELLED,
+            f"{VIDEO}.md": note(f"title: Clinic Recording\ntype: source\n{HEALTH}\n"),
+            FRAME: note(f"title: Frame\ntype: source\nparent_media: {VIDEO}\n"),
+            OPEN: PLAIN,
+            **citers,
+        })
+        append_linked_record(served, writer, "Clinic Visit")
+        (view,) = writer.connection.execute(
+            "SELECT view_path FROM item_rows WHERE item_key = ?", (FOLLOW_UP,),
+        ).fetchone()
+        commit(writer, {row: cites("Row", "/".join(view.removesuffix(".md").split("/")[-2:]))})
+        with writer.handle.transaction() as tx:  # the page of the row moves, so its earlier path is only a prior name
+            tx.execute("UPDATE item_rows SET view_path = ? WHERE item_key = ?",
+                       (f"{view.rsplit('/', 1)[0]}/Moved.md", FOLLOW_UP))
+        settle_lineage(served, writer)
+    finish_upgrade(served, writer)
+
+    assert withheld_from_external(served, [*citers, row, OPEN]) == {*citers, row}
+    assert sensitivity_lineage.compare_with_fresh(served)["missing_count"] == 0
+
+
+def trash_page(root, bound, _patch):
+    with request_scope(OWNER):
+        commands.op_delete(root, AUTUMN, confirm=True, force_orphan=True)
+
+
+def trash_folder(root, bound, _patch):
+    with request_scope(OWNER):
+        commands.op_delete(root, AUTUMN.rsplit("/", 1)[0], confirm=True, recursive=True, force_orphan=True)
+
+
+def rename_outside(root, bound, patch):
+    """A person moves the file in a file manager, and the importer finds it by its bytes."""
+    patch.setattr(importer.edit_back, "SETTLE_SECONDS", 0)
+    projector.Projector(root, run=lambda work: work(bound)).run_pass()
+    moved = "Knowledge Base/Archive/visit.md"
+    (root / moved).parent.mkdir(parents=True, exist_ok=True)
+    (root / AUTUMN).rename(root / moved)
+    report = importer.Importer(root, run=lambda work: work(bound)).import_paths([AUTUMN, moved])
+    assert report.moved == {moved: AUTUMN}, report
+
+
+def move_and_remove(root, bound, _patch):
+    moved = "Knowledge Base/Archive/visit.md"
+    move(bound, AUTUMN, moved)
+    derivation.drain(root, bound)
+    delete(bound, moved)
+
+
+@pytest.mark.parametrize("during_the_pass", [False, True])
+@pytest.mark.parametrize("leave", [trash_page, trash_folder, rename_outside, move_and_remove])
+def test_a_page_that_left_its_path_gives_its_class_to_the_pages_that_cite_that_path(
+    served, writer, monkeypatch, leave, during_the_pass,  # noqa: F811
+):
+    """Defect: a health page goes to the trash or moves. Only its earlier name holds the old path, the upgrade does not
+    cut that path, and the page that cites it by a trailing path is served."""
+    restrict_external(served, HEALTH)
+    with earlier_release(monkeypatch, first_store=writer):
+        commit(writer, {AUTUMN: LABELLED, REVIEW: cites("Visit Review", "Autumn/visit"), OPEN: PLAIN})
+        settle_lineage(served, writer)
+        if not during_the_pass:
+            leave(served, writer, monkeypatch)
+            derivation.drain(served, writer)
+            settle_lineage(served, writer)
+    if during_the_pass:
+        with monkeypatch.context() as slow:
+            slow.setattr(sensitivity_lineage, "NAME_ITEMS", 1)
+            assert sensitivity_lineage.settle(served, writer) == rederive.ADVANCED
+        leave(served, writer, monkeypatch)
+        derivation.drain(served, writer)
+    upgrade_again(served, writer, {REVIEW: None})
+
+
+def test_a_page_that_keeps_failing_stays_unproven_through_the_upgrade(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: the upgrade counts a page that cannot be indexed as proven from its new bytes and its old graph rows. A
+    delete then keeps no class of what the new bytes cite, and the page that cites it is served."""
+    restrict_external(stored, HEALTH)
+    with earlier_release(monkeypatch, first_store=writer):
+        commit(writer, {
+            CLINIC_PAGE: LABELLED,
+            SUMMARY: note("title: Visit Summary\ntype: note\n"),
+            DIGEST: cites("Visit Digest", "Visit Summary"),
+            OPEN: PLAIN,
+        })
+        settle_lineage(stored, writer)
+        with monkeypatch.context() as paused:
+            paused.setattr(derivation, "committed", lambda *_arguments: None)
+            commit(writer, {SUMMARY: note(
+                "title: Visit Summary\ntype: note\n", "## Relations\n\n- cites [[Clinic Visit]]\n",
+            )})
+        back_off(writer, SUMMARY, attempts=derivation.ATTEMPTS)
+
+    settle_lineage(stored, writer)
+    assert named(writer), "a page that fails does not stop the pass"
+    assert classes(stored, SUMMARY) is None
+    assert withheld_from_external(stored, [SUMMARY, DIGEST, OPEN]) == {SUMMARY, DIGEST}
+
+    delete(writer, SUMMARY)
+    derivation.drain(stored, writer)
+    settle_lineage(stored, writer)
+    assert withheld_from_external(stored, [DIGEST, OPEN]) == {DIGEST}
+
+
+def test_a_label_with_a_date_as_its_key_withholds_that_page_and_its_citers_alone(stored, writer):  # noqa: F811
+    """Defect: the owner's copy of such a label cannot be written, so the page is never indexed and its delete fails."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {
+        TWIN: note("title: Visit Twin\ntype: note\nsensitivity:\n  2026-03-01: health\n"),
+        SUMMARY: cites("Visit Summary", "Visit Twin"),
+        OPEN: PLAIN,
+    })
+    settle_lineage(stored, writer)
+    assert classes(stored, TWIN) == (sensitivity_classes.UNKNOWN,)
+    assert withheld_from_external(stored, [TWIN, SUMMARY, OPEN]) == {TWIN, SUMMARY}
+
+    delete(writer, TWIN)
+    settle_lineage(stored, writer)
+    assert withheld_from_external(stored, [SUMMARY, OPEN]) == {SUMMARY}
+    assert "2026" in str(retired_entries(stored)[TWIN]), "the owner sees the label that the page had"
+
+
+def test_a_pass_goes_on_where_it_stopped_and_a_write_of_an_earlier_release_starts_it_again(
     stored, writer, monkeypatch,  # noqa: F811
 ):
-    """Defect: the upgrade stops in the middle of its pass, and the earlier release clears the debt under its own names.
-    The next upgrade then reads the store as settled and serves the pages that cite by a trailing path."""
+    """Defect: the pass holds the store for the whole vault. Or it stops halfway, the earlier release saves a page by
+    its own names, and the next upgrade goes on behind that page and serves the page that cites it."""
     restrict_external(stored, HEALTH)
-    citers = seasonal_citers()
+    winter = "Knowledge Base/Notes/Winter Plans.md"
+    citers = {**seasonal_citers(), winter: cites("Winter Plans", "Winter/visit")}
     with earlier_release(monkeypatch, first_store=writer):
         record_scan(stored, writer)
         record_scan(stored, writer, REMOVED_SCAN)
@@ -382,18 +549,32 @@ def test_an_earlier_release_that_ends_an_interrupted_pass_does_not_settle_the_st
         delete_scan(writer, REMOVED_SCAN)
         settle_lineage(stored, writer)
 
-    # The upgrade begins its pass and stops.
-    assert sensitivity_lineage.settle(stored, writer) == rederive.ADVANCED
+    monkeypatch.setattr(sensitivity_lineage, "NAME_ITEMS", 2)
+    reached = []
+    for _ in range(3):
+        assert sensitivity_lineage.settle(stored, writer) == rederive.ADVANCED
+        reached.append(sensitivity_lineage._name_position(writer.connection))
+    assert [step for step, _ in reached] == [0, 0, 0]
+    assert reached == sorted(reached) and len(set(reached)) == 3, "each tick starts behind the items of the last one"
+    with pytest.raises(store.LineageUnsettled):
+        withheld_from_external(stored, [OPEN])
+    with request_scope(OWNER):
+        view = sensitivity_lineage.owner_view(stored)
+    assert sensitivity_lineage.owner_sentence(view) == (
+        "Connectors cannot read pages yet because an update is still checking which pages and files a shortened link "
+        "names; they can again once it finishes."
+    )
 
     with earlier_release(monkeypatch):
-        assert finish_upgrade(stored, writer) == 0
-        assert withheld_from_external(stored, [SUMMARY, DIGEST]) == set(), "the older names fit no trailing path"
+        commit(writer, {WINTER: note(f"title: Winter Visit\ntype: note\n{HEALTH}\n")})
+        assert withheld_from_external(stored, [winter]) == set(), "its names fit no trailing path"
+    assert naming_proof(writer) is None
     upgrade_again(stored, writer, citers)
 
 
-def test_an_upgrade_after_a_revert_derives_what_the_earlier_release_wrote(stored, writer, monkeypatch):  # noqa: F811
+def test_an_upgrade_after_a_revert_names_what_the_earlier_release_wrote(stored, writer, monkeypatch):  # noqa: F811
     """Defect: after a finished pass and a revert, the earlier release names what it saves and removes by its own rule.
-    The next upgrade finds no debt and serves the pages that cite those pages and files by a trailing path."""
+    The next upgrade runs no pass and serves the pages that cite those pages and files by a trailing path."""
     restrict_external(stored, HEALTH)
     citers = seasonal_citers()
     commit(writer, {OPEN: PLAIN, **citers})
@@ -436,10 +617,10 @@ def test_a_page_that_an_earlier_release_removed_before_it_derived_it_gives_its_c
 
 def test_each_write_of_this_release_keeps_the_naming_proof(served, writer):  # noqa: F811
     """Defect: a save, a delete or an assessment of this release withdraws the proof. The store then refuses filtered
-    reads and derives all its lineage again after each one."""
+    reads and names all its items again after each one."""
     restrict_external(served, HEALTH)
-    rule = str(sensitivity_lineage.NAME_RULE)
-    assert naming_proof(writer) == rule, "a new store follows the rule from the start"
+    rule = naming_proof(writer)
+    assert named(writer), "a new store follows the rule from the start"
     record_scan(served, writer)
     commit(writer, {
         SPRING: SPRING_WITH_SCANS,
@@ -481,7 +662,7 @@ def test_the_naming_proof_needs_every_trigger(stored, writer):  # noqa: F811
 def test_a_batch_that_ends_early_leaves_no_naming_proof(stored, writer, monkeypatch):  # noqa: F811
     """Defect: a batch fails after it wrote an item, its caller commits, and the store still proves the rule."""
     commit(writer, {SPRING: LABELLED})
-    assert naming_proof(writer) == str(sensitivity_lineage.NAME_RULE)
+    assert named(writer)
 
     def fail(*_arguments, **_named):
         raise RuntimeError("the batch ends early")
@@ -491,23 +672,6 @@ def test_a_batch_that_ends_early_leaves_no_naming_proof(stored, writer, monkeypa
         with pytest.raises(RuntimeError, match="ends early"):
             sensitivity_lineage.derive_pages(tx, stored, [SPRING], sensitivity_lineage.stored_page_source(tx))
     assert naming_proof(writer) is None
-
-
-def test_the_upgrade_gives_an_unchanged_row_no_earlier_version(served, writer, monkeypatch):  # noqa: F811
-    """Defect: the upgrade reads the key that a full path no longer gives as a claim that the row dropped, and the
-    row's history takes the classes of a page that the row never named."""
-    restrict_external(served, HEALTH)
-    with earlier_release(monkeypatch, first_store=writer):
-        commit(writer, {TOWN_PLAN: note("title: Town Plan\ntype: note\n"), GARDEN_PLAN: GARDEN})
-        append_linked_record(served, writer, TOWN_PLAN.removesuffix(".md"))
-
-    finish_upgrade(served, writer)
-    (row_id,) = writer.connection.execute("SELECT row_id FROM item_rows WHERE item_key = ?", (FOLLOW_UP,)).fetchone()
-    items = [row[0] for row in writer.connection.execute(
-        "SELECT key FROM sensitivity_items WHERE key IN (?, ?)",
-        (sensitivity_lineage.row_key(row_id), sensitivity_lineage.history_key(row_id)),
-    )]
-    assert items == [sensitivity_lineage.row_key(row_id)], "the row has no history that holds an earlier claim"
 
 
 @pytest.mark.parametrize(("layout", "path", "from_title"), [

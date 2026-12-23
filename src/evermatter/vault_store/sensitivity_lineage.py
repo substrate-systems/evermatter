@@ -67,8 +67,9 @@ OWED = "sensitivity_owed"
 #: The `store_meta` keys of this module.
 READY = "sensitivity_lineage_ready"
 DIGEST = "sensitivity_claim_rules"
-#: Its value is the naming rule that every stored item and every retired name follows, or owes a derivation under
-#: (`prove_name_rule`). A trigger deletes it with each lineage write, and only a release that knows it writes it back.
+#: Its value is how far the store follows `NAME_RULE`, as JSON: the rule, the step of the naming pass and the last key
+#: that the step read (`_name_again`). A trigger deletes it with each lineage write, and only a release that knows it
+#: writes it back.
 NAME_PROOF = "sensitivity_name_rule"
 PAGES_STAMP = "sensitivity_pages_stamp"
 #: A rows stamp is kept for each collection, under this prefix and the collection id.
@@ -289,11 +290,12 @@ def claim_keys(value: object) -> frozenset[str]:
 
     A ref names its page before any fragment, by the rule that admits a `sources` value
     (`vault.split_wikilink_target`), so a citation of a unit or an anchor names the page that holds it.
-    A path or a title gives the dependency index's keys and the key that Obsidian's rule compares (`_link_key`).
+    A path or a title gives the dependency index's keys and the key that Obsidian's rule compares (`_link_key`), also
+    without a second `.md`, which the reader takes off as well (`vault.normalize_wikilink`).
     A full path gives no key of its part below the managed root, which other items answer to by a trailing path.
     Without that key no citation is lost: an item answers to its own full path, also after it moves or goes.
     """
-    from .. import epistemic_graph, vault
+    from .. import epistemic_graph, obsidian_links, vault
 
     text = str(value or "").strip()
     if not text:
@@ -303,7 +305,8 @@ def claim_keys(value: object) -> frozenset[str]:
     keys = {key for key in (ref_key(page), ref_key(text)) if key is not None}
     if keys:
         return frozenset(keys)
-    keys = epistemic_graph.dependency_lookup_keys(text) | ({_link_key(page)} - {""})
+    links = {_link_key(page), _link_key(obsidian_links.without_suffix(page))} - {""}
+    keys = epistemic_graph.dependency_lookup_keys(text) | links
     return frozenset({key for key in keys if _full_path(key)} if _full_path(_link_key(page)) else keys)
 
 
@@ -343,8 +346,8 @@ def _claim(claims: Claims, target: str, *, reverse: bool = False, both: bool = F
 
 
 #: The version of the rule that matches a claim to an item: the item's names (`page_names`) and the claim's keys
-#: (`claim_keys`). The store records it as `NAME_PROOF`, so it derives every item again after a release that changes the
-#: rule. 2: an item answers to every trailing path of its path, and a claim by a full path names that path alone.
+#: (`claim_keys`). The store records it in `NAME_PROOF`, so a release that changes the rule gives every item its names.
+#: 2: an item answers to every trailing path of its path, and a claim by a full path names that path alone.
 NAME_RULE = 2
 
 
@@ -525,11 +528,11 @@ class _Batch:
     tx: sqlite3.Connection
     #: Items whose effective classes changed in this transaction.
     changed: set[int] = field(default_factory=set)
-    #: Whether the store held the proof of today's naming rule before this batch wrote. `_finish` writes it back then.
-    named: bool = field(init=False)
+    #: How far the store followed today's naming rule before this batch wrote (`NAME_PROOF`). `_finish` writes it back.
+    named: str | None = field(init=False)
 
     def __post_init__(self) -> None:
-        self.named = _follows_name_rule(self.tx)
+        self.named = _name_progress(self.tx)
 
 
 def _name_rule_triggers() -> list[tuple[str, str]]:
@@ -545,18 +548,26 @@ def _name_rule_triggers() -> list[tuple[str, str]]:
     ]
 
 
-def _follows_name_rule(conn: sqlite3.Connection) -> bool:
-    """Whether the store proves that every item and every retired name follows `NAME_RULE` or owes a derivation.
+def _name_progress(conn: sqlite3.Connection) -> str | None:
+    """The value of `NAME_PROOF`, or None when the store says nothing about today's rule.
 
     The key alone proves nothing: a store that lost a trigger with its table, or a copy without it, may keep the key
     while an earlier release writes.
     """
     triggers = [name for name, _event in _name_rule_triggers()]
-    return bool(conn.execute(
-        "SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ? AND value = ?) AND (SELECT COUNT(*) FROM sqlite_master "
-        f"WHERE type = 'trigger' AND name IN ({', '.join('?' for _ in triggers)})) = ?",
-        (NAME_PROOF, str(NAME_RULE), *triggers, len(triggers)),
-    ).fetchone()[0])
+    row = conn.execute(
+        "SELECT value FROM store_meta WHERE key = ? AND json_extract(value, '$[0]') = ? AND (SELECT COUNT(*) "
+        f"FROM sqlite_master WHERE type = 'trigger' AND name IN ({', '.join('?' for _ in triggers)})) = ?",
+        (NAME_PROOF, NAME_RULE, *triggers, len(triggers)),
+    ).fetchone()
+    return None if row is None else row[0]
+
+
+def _name_position(conn: sqlite3.Connection) -> tuple[int, Any] | None:
+    """The next step of the naming pass and the last key that this step read, or None when the pass has ended."""
+    progress = _name_progress(conn)
+    step, after = json.loads(progress)[1:] if progress is not None else (0, None)
+    return None if step == len(_NAME_STEPS) else (step, after)
 
 
 def _item(tx: sqlite3.Connection, key: str) -> int:
@@ -769,7 +780,13 @@ def _set_names(batch: _Batch, item: int, names: set[str]) -> None:
         "UPDATE sensitivity_names SET prior = 0 WHERE item_id = ? AND lookup_key = ?",
         [(item, key) for key, prior in held.items() if key in names and prior],
     )
-    new = sorted(names - held.keys())
+    _add_names(batch, item, names - held.keys())
+
+
+def _add_names(batch: _Batch, item: int, names: set[str]) -> None:
+    """Give the item names that it lacks, and give each claim that waited for one of them its edge and its classes."""
+    tx = batch.tx
+    new = sorted(names)
     if not new:
         return
     tx.executemany("INSERT INTO sensitivity_names(lookup_key, item_id) VALUES (?, ?)", [(key, item) for key in new])
@@ -801,12 +818,17 @@ def _set_claims(batch: _Batch, item: int, claims: Claims) -> None:
     lost_retired = {key for key, reverse in held - claims.keys() if not reverse}
     if lost_retired:
         _recheck_later(tx, [(item, cls) for cls in _retired_classes(tx, lost_retired)])
-    added = claims.keys() - held
+    _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in held})
+
+
+def _add_claims(batch: _Batch, item: int, added: Claims) -> None:
+    """Give the item claims that it lacks, each with its edges and the classes that it brings."""
+    tx = batch.tx
     if not added:
         return
     tx.executemany(
         "INSERT INTO sensitivity_claims(stater, lookup_key, reverse, target) VALUES (?, ?, ?, ?)",
-        [(item, key, reverse, claims[key, reverse]) for key, reverse in added],
+        [(item, key, reverse, target) for (key, reverse), target in added.items()],
     )
     _cite(batch, [
         (other, item, item, key) if reverse else (item, other, item, key)
@@ -1247,20 +1269,16 @@ def keep_removed_binaries(tx: sqlite3.Connection, root: Path, paths: Iterable[st
         row = tx.execute("SELECT item_id, retired FROM sensitivity_items WHERE key = ?", (key,)).fetchone() if ready else None
         if row is not None and row[1]:
             continue
-        named_now = {(name, 0) for name in page_names(path, None, None, ())}
-        names = sorted(named_now)
+        names: list[tuple[str, int]] = [(name, 0) for name in sorted(page_names(path, None, None, ()))]
         claims: set[str] = set()
         known: set[str] = set()
         if row is not None:
-            stored = set(tx.execute(_REMOVED_NAMES, (row[0],)))
-            names = sorted(stored | named_now)
+            names = sorted(tx.execute(_REMOVED_NAMES, (row[0],)).fetchall())
             claims = {key for (key,) in tx.execute(
                 "SELECT lookup_key FROM sensitivity_claims WHERE stater = ? AND reverse = 0", (row[0],),
             )}
             known = _classes(tx, row[0])
-            # A binary has no label of its own. A name that its last proof lacks (`NAME_RULE`) still owes its citers
-            # the classes.
-            _retire(tx, key, known, _NAMED, json.dumps(names), pending=not named_now <= stored, inherited=True)
+            _retire_stored(tx, key, row[0])
         named = {name for name, reverse in names if not reverse}
         if exact:
             owners = claims | {PATH_KEY + owner for owner in _binary_owners(tx, path, named)}
@@ -1331,10 +1349,10 @@ def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
     """Raise the generation of each changed item, queue its scope-set row, and move the stamp that names it.
 
     It also writes back the naming proof that the batch's own writes deleted. A batch that ends early leaves the store
-    without the proof, so the store derives its lineage again."""
+    without the proof, so the naming pass starts again."""
     tx = batch.tx
-    if batch.named:
-        tx.execute("INSERT OR IGNORE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, str(NAME_RULE)))
+    if batch.named is not None:
+        tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, batch.named))
     if batch.changed:
         changed = json.dumps(sorted(batch.changed))
         tx.execute(
@@ -1484,7 +1502,11 @@ def _unreadable_label(frontmatter: Mapping[str, Any] | None, own: tuple[str, ...
     """The JSON of the own `sensitivity` value when that value is what cannot be read, else None."""
     if sensitivity_classes.UNKNOWN not in own or not frontmatter or sensitivity_classes.FIELD not in frontmatter:
         return None
-    return json.dumps(frontmatter[sensitivity_classes.FIELD], default=str)
+    value = frontmatter[sensitivity_classes.FIELD]
+    try:
+        return json.dumps(value, default=str)
+    except (TypeError, ValueError):  # YAML allows a date as a key and a value that holds itself; JSON allows neither
+        return json.dumps(str(value))
 
 
 def stored_page_source(tx: sqlite3.Connection) -> Callable[[str], bytes | None]:
@@ -1813,12 +1835,7 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
     _set_own(batch, item, own)
     tx.execute("UPDATE sensitivity_items SET content = ? WHERE item_id = ?", (f"{version}:{manifest}", item))
     lost_own = (earlier_own | historical_floors) - set(own)
-    # A row that did not change since its last proof lost no claim when only the rule for a target's keys changed.
-    changed = stamp != f"{version}:{manifest}"
-    lost_claims = {
-        (key, reverse): target for (key, reverse), target in earlier_claims.items()
-        if (key, reverse) not in claims and (changed or key in claim_keys(target))
-    }
+    lost_claims = {claim: target for claim, target in earlier_claims.items() if claim not in claims}
     if lost_own or lost_claims:
         companion = _item(tx, history_key(row_id))
         kept_own = {row[0] for row in tx.execute(
@@ -2063,13 +2080,13 @@ def retired_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
 
 
 def _names_of_path(key: str) -> set[str]:
-    """The names that `NAME_RULE` gives a removed item for one name that it left; none for a name that is no path.
+    """The names that `NAME_RULE` gives an item for one name that it has or left; none for a name that is no path.
 
-    The exact path that a page left (`PATH_KEY`) says which of its names are paths, so a title is never cut: a page
-    titled `TCP/IP` leaves no name `ip`. A removed file and a row's view page left no exact path, but each left its
-    full path, which starts with the managed root's folder (`_full_path`). In a vault whose managed root is the vault
-    root, nothing tells their paths from a title that holds a slash, so every such name is cut there: that can only
-    withhold a citer too many.
+    The exact path of a page (`PATH_KEY`) says which of its names are paths, so a title is never cut: a page titled
+    `TCP/IP` gets no name `ip`. An older path of a page, a file and a row's view page have no exact path, but each has
+    its full path, which starts with the managed root's folder (`_full_path`). In a vault whose managed root is the
+    vault root, nothing tells such a path from a title that holds a slash, so every name with a slash is cut there: that
+    can only withhold a citer too many.
     """
     from .. import kbdir
 
@@ -2080,26 +2097,87 @@ def _names_of_path(key: str) -> set[str]:
     return _trailing(key) - {""}
 
 
-def _name_retired_again(tx: sqlite3.Connection) -> None:
-    """Keep the classes of removed items under each trailing path of the paths that they left (`NAME_RULE`).
+#: The rows that one transaction of the naming pass reads. It parses no page, so it takes more than a tick derives.
+NAME_ITEMS = 256
 
-    The step only adds. No pass derives a retired name again, because the item is gone. A new name waits to spread
-    (`pending`), so the overlay withholds its citers until the store thread has given them the class. A path that holds
-    the unknown marker gives each trailing path a name of its own for the owner to assess, with the classes that the
-    path holds now. A pending removal gets the new names in its inputs. A second run adds nothing.
+
+def _name_items(batch: _Batch, after: int | None) -> int | None:
+    """Give each stored item the names of every path that it has or had, and the claim keys of its stored targets.
+
+    A name brings its waiting citers the item's classes. A binary's owners are read again, because an owner that embeds
+    it by a trailing path states no claim on it. A claim key that `NAME_RULE` no longer gives stays until its item is
+    derived, which can only withhold too much: two targets of an item can share a key, and only its source tells
+    whether one of them still gives it.
     """
-    known = tx.execute(f"SELECT lookup_key, class FROM {RETIRED} WHERE reverse = 0 AND name_id = ''").fetchall()
-    tx.executemany(
-        f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, class, pending) VALUES (?, ?, 1)",
-        sorted({(name, cls) for key, cls in known for name in _names_of_path(key)}),
+    tx = batch.tx
+    items = tx.execute(
+        "SELECT item_id, key FROM sensitivity_items WHERE item_id > ? ORDER BY item_id LIMIT ?",
+        (after or 0, NAME_ITEMS),
+    ).fetchall()
+    for item, key in items:
+        held = {row[0] for row in tx.execute("SELECT lookup_key FROM sensitivity_names WHERE item_id = ?", (item,))}
+        stated: Claims = {(row[0], row[1]): row[2] for row in tx.execute(
+            "SELECT lookup_key, reverse, target FROM sensitivity_claims WHERE stater = ?", (item,))}
+        claims: Claims = {}
+        if key.startswith(BINARY_KEY):
+            path = key.removeprefix(BINARY_KEY)
+            names = _path_names(path)
+            claims = {(PATH_KEY + owner, 0): owner for owner in _binary_owners(tx, path, names)}
+        else:
+            names = set().union(*map(_names_of_path, held))
+            for target, reverse in dict.fromkeys((target, reverse) for (_, reverse), target in stated.items()):
+                _claim(claims, target, reverse=bool(reverse))
+        _add_names(batch, item, names - held)
+        _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in stated})
+    return items[-1][0] if len(items) == NAME_ITEMS else None
+
+
+def _name_retired(batch: _Batch, after: str | None) -> str | None:
+    """Keep the classes of removed items under each trailing path of the paths that they left.
+
+    A new name waits to spread (`pending`), so the overlay withholds its citers until a tick has given them the class.
+    """
+    keys = [row[0] for row in batch.tx.execute(
+        f"SELECT DISTINCT lookup_key FROM {RETIRED} WHERE lookup_key > ? AND reverse = 0 AND name_id = '' "
+        "ORDER BY lookup_key LIMIT ?",
+        (after or "", NAME_ITEMS),
+    )]
+    batch.tx.executemany(
+        f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, class, pending) SELECT ?, class, 1 FROM {RETIRED} "
+        "WHERE lookup_key = ? AND reverse = 0 AND name_id = ''",
+        [(name, key) for key in keys for name in sorted(_names_of_path(key))],
     )
-    held: dict[str, dict[str, set[str]]] = {}
-    for removal, key, cls in tx.execute(
-        f"SELECT u.removal_id, u.lookup_key, r.class FROM {RETIRED_UNKNOWN} u LEFT JOIN {RETIRED} r "
-        "ON r.lookup_key = u.lookup_key AND r.reverse = 0 AND r.name_id = u.name_id WHERE u.reverse = 0",
-    ):
-        held.setdefault(removal, {}).setdefault(key, set()).update(() if cls is None else (cls,))
-    for removal, names in held.items():
+    return keys[-1] if len(keys) == NAME_ITEMS else None
+
+
+def _name_removals(batch: _Batch, after: str | None) -> str | None:
+    """Give each removal the trailing paths of the paths that its item left.
+
+    A pending removal gets them in its inputs. A path that holds the unknown marker gives each trailing path a name of
+    its own for the owner to assess, with the classes that the path holds now.
+    """
+    tx = batch.tx
+    removals = tx.execute(
+        f"SELECT removal_id, inputs FROM {REMOVALS} WHERE removal_id > ? ORDER BY removal_id LIMIT ?",
+        (after or "", NAME_ITEMS),
+    ).fetchall()
+    for removal, inputs in removals:
+        if inputs is not None:
+            named = {(key, int(reverse)) for key, reverse in json.loads(inputs)["names"]}
+            named |= {(name, 0) for key, reverse in named if not reverse for name in _names_of_path(key)}
+            tx.execute(
+                f"UPDATE {REMOVALS} SET inputs = json_set(inputs, '$.names', json(?)) WHERE removal_id = ?",
+                (json.dumps(sorted(named)), removal),
+            )
+            continue
+        names: dict[str, set[str]] = {}
+        for key, cls in tx.execute(
+            f"SELECT u.lookup_key, r.class FROM {RETIRED_UNKNOWN} u LEFT JOIN {RETIRED} r "
+            "ON r.lookup_key = u.lookup_key AND r.reverse = 0 AND r.name_id = u.name_id "
+            "WHERE u.removal_id = ? AND u.reverse = 0",
+            (removal,),
+        ):
+            names.setdefault(key, set()).update(() if cls is None else (cls,))
         added: dict[str, set[str]] = {}
         for key, classes in names.items():
             # A name that the owner assessed as holding no class leaves nothing to keep.
@@ -2119,47 +2197,45 @@ def _name_retired_again(tx: sqlite3.Connection) -> None:
             f"UPDATE {REMOVALS} SET unresolved = unresolved + ? WHERE removal_id = ?",
             (sum(sensitivity_classes.UNKNOWN in classes for classes in added.values()), removal),
         )
-    for removal in _pending_removals(tx):
-        names = set(removal.names) | {(name, 0) for key in removal.named for name in _names_of_path(key)}
-        if len(names) > len(removal.names):
-            tx.execute(
-                f"UPDATE {REMOVALS} SET inputs = json_set(inputs, '$.names', json(?)) WHERE removal_id = ?",
-                (json.dumps(sorted(names)), removal.removal_id),
-            )
+    return removals[-1][0] if len(removals) == NAME_ITEMS else None
 
 
-def prove_name_rule(tx: sqlite3.Connection) -> None:
-    """Record that the lineage follows `NAME_RULE`, once every item is new or owes a derivation under it.
+#: Items come first, so an item that goes during the pass leaves its names to a later step.
+_NAME_STEPS = (_name_items, _name_retired, _name_removals)
 
-    The retired names get the names of the rule here, because nothing derives them again. The triggers then make every
-    later lineage write delete the proof, also a write of a release that knows neither the proof nor the rule.
+
+def _name_again(tx: sqlite3.Connection) -> None:
+    """Run the next bounded part of the pass that gives stored lineage the names of `NAME_RULE`.
+
+    The pass only adds, and it derives no item: it reads no page and leaves each item's `content`, so an item that was
+    not proven stays so. The triggers make every later lineage write delete the position, also a write of a release that
+    knows neither the position nor the rule. The pass then starts again and adds only what is missing.
     """
-    _name_retired_again(tx)
+    position = _name_position(tx)
+    if position is None:
+        return
+    step, after = position
     for name, event in _name_rule_triggers():
         tx.execute(
             f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} "
             f"BEGIN DELETE FROM store_meta WHERE key = '{NAME_PROOF}'; END"
         )
-    tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, str(NAME_RULE)))
+    batch = _Batch(tx)
+    after = _NAME_STEPS[step](batch, after)
+    batch.named = json.dumps([NAME_RULE, step + (after is None), after])
+    _finish(batch)
+
+
+def prove_name_rule(tx: sqlite3.Connection) -> None:
+    """Run the whole naming pass at once, for a store whose lineage tables are empty: only removed items left names."""
+    while _name_position(tx) is not None:
+        _name_again(tx)
 
 
 def _name_rule_due(conn: sqlite3.Connection) -> bool:
-    """Whether a store whose first pass has ended lacks the proof of today's naming rule."""
+    """Whether the naming pass has work in a store whose first lineage pass has ended."""
     ready = conn.execute("SELECT 1 FROM store_meta WHERE key = ? AND value = '1'", (READY,)).fetchone()
-    return ready is not None and not _follows_name_rule(conn)
-
-
-def _derive_all_again(tx: sqlite3.Connection) -> None:
-    """Owe every item a new derivation under `NAME_RULE`, and record that proof.
-
-    The naming rule changes no search row and no graph row, so the ticks derive the lineage alone, from the stored pages
-    and their graph rows, and wait for no overlay file. A filtering read under a class policy refuses until they have
-    derived every page.
-    """
-    tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT path FROM store_pages")
-    owe_every_binary(tx)
-    owe_every_row(tx)
-    prove_name_rule(tx)
+    return ready is not None and _name_position(conn) is not None
 
 
 def mark_ready(tx: sqlite3.Connection, digest: str) -> None:
@@ -2235,7 +2311,7 @@ def settle(root: Path, writer) -> str:
 
     A claim-rules change that no registry pass will reach, such as a release that changes the pack's
     inheriting relations, asks the registry pass for one; it derives every page again and sets the mark.
-    A store without the proof of today's naming rule needs no such pass: the ticks derive all lineage again.
+    A store whose items may lack names of today's rule needs no such pass: the first ticks add them (`_name_again`).
     Pending removals that wait for other saves answer `waiting`, so the store thread does not spin on them.
     """
     from ..governance import policy
@@ -2250,7 +2326,7 @@ def settle(root: Path, writer) -> str:
     current = policy.load(root)
     with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         if _name_rule_due(tx):
-            _derive_all_again(tx)
+            _name_again(tx)
             return rederive.ADVANCED
         rules = claim_rules(root)
         removals = _removals_waiting(tx)
@@ -2465,8 +2541,8 @@ def unsettled(conn: sqlite3.Connection, digest: str | None) -> str | None:
     ).fetchall())
     if meta.get(READY) != "1":
         return "the store has not derived lineage for every item yet"
-    if not _follows_name_rule(conn):
-        return "stored items can lack a name that this release gives them, and the store is deriving lineage again"
+    if _name_position(conn) is not None:
+        return "an update is still checking which pages and files a shortened link names"
     if digest is not None and meta.get(DIGEST) != digest:
         return "the relations that carry a class changed, and the store is deriving lineage again"
     if conn.execute(f"SELECT {_OWNED_PAGE_DEBT}").fetchone()[0]:
@@ -3251,9 +3327,9 @@ def _binary_seeds(conn: sqlite3.Connection, paths: list[str]) -> set[int]:
         "SELECT p.value, i.item_id FROM json_each(?) p LEFT JOIN sensitivity_items i ON i.key = ? || p.value",
         (json.dumps(paths), BINARY_KEY),
     ):
-        # The names count for a known binary too: until its new proof, no edge leads to a citer by a new name.
-        names.update(page_names(path, None, None, ()))
-        if item is not None:
+        if item is None:
+            names.update(page_names(path, None, None, ()))
+        else:
             seeds.add(item)
     if names:
         seeds.update(item for (item,) in conn.execute(
