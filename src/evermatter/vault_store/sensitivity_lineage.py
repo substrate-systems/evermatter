@@ -1546,10 +1546,13 @@ def _binary_owners(conn: sqlite3.Connection, path: str, names: Iterable[str]) ->
 
     The index includes plain body links alongside embeds. Conservatively inherit from both."""
     from .. import originals
+    from ..governance import trusted_views
 
     owners = set(originals.companion_paths(path))
+    # A plan of the waiting removals reads this on a guarded reader, which only its trusted views may read.
+    links = trusted_views.source(conn, "graph_dependencies")
     owners.update(source for (source,) in conn.execute(
-        "SELECT DISTINCT source_path FROM graph_dependencies WHERE body_link = 1 "
+        f"SELECT DISTINCT source_path FROM {links} WHERE body_link = 1 "
         "AND lookup_key IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(names)),),
     ))
@@ -2129,11 +2132,11 @@ NAME_ITEMS = 256
 NAME_CLAIMS = 256
 
 
-def _late(deadline: float | None) -> bool:
-    return deadline is not None and time.monotonic() >= deadline
+def _never() -> bool:
+    return False
 
 
-def _name_items(batch: _Batch, after: int | None, deadline: float | None) -> int | None:
+def _name_items(batch: _Batch, after: int | None, over: Callable[[], bool]) -> int | None:
     """Give each stored item the names of every path that it has or had, and the claim keys of its stored targets.
 
     A name brings its waiting citers the item's classes. A binary's owners are read again, because an owner that embeds
@@ -2141,7 +2144,7 @@ def _name_items(batch: _Batch, after: int | None, deadline: float | None) -> int
     derived, which can only withhold too much: two targets of an item can share a key, and only its source tells
     whether one of them still gives it.
 
-    An item takes its names after the claims that wait for them have their edges. When the time runs out between those,
+    An item takes its names after the claims that wait for them have their edges. When the part is `over` between those,
     the item stays the next one, and the claims without an edge show what is left.
     """
     tx = batch.tx
@@ -2163,17 +2166,17 @@ def _name_items(batch: _Batch, after: int | None, deadline: float | None) -> int
             for target, reverse in dict.fromkeys((target, reverse) for (_, reverse), target in stated.items()):
                 _claim(claims, target, reverse=bool(reverse))
         while _cite_waiting(batch, item, names - held, NAME_CLAIMS):
-            if _late(deadline):
+            if over():
                 return after
         _add_names(batch, item, names - held)
         _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in stated})
         after = item
-        if _late(deadline):
+        if over():
             return after
     return after if len(items) == NAME_ITEMS else None
 
 
-def _name_retired(batch: _Batch, after: str | None, deadline: float | None) -> str | None:
+def _name_retired(batch: _Batch, after: str | None, over: Callable[[], bool]) -> str | None:
     """Keep the classes of removed items under the names and claims that the rule gives for those that they left.
 
     A new one waits to spread (`pending`), so the overlay withholds the items that it reaches until a tick has given
@@ -2189,12 +2192,12 @@ def _name_retired(batch: _Batch, after: str | None, deadline: float | None) -> s
             f"FROM {RETIRED} WHERE lookup_key = ? AND reverse = ? AND name_id = ''",
             [(new, key, reverse) for reverse in (0, 1) for new in sorted(_keys_again(key, reverse))],
         )
-        if _late(deadline):
+        if over():
             return key
     return keys[-1] if len(keys) == NAME_ITEMS else None
 
 
-def _name_removals(batch: _Batch, after: str | None, deadline: float | None) -> str | None:
+def _name_removals(batch: _Batch, after: str | None, over: Callable[[], bool]) -> str | None:
     """Give each removal the names and claims that the rule gives for those that its item left.
 
     A pending removal gets them in its inputs. One that holds the unknown marker gives each new one a name of its own
@@ -2218,7 +2221,7 @@ def _name_removals(batch: _Batch, after: str | None, deadline: float | None) -> 
             )
         else:
             _name_unknown(tx, removal)
-        if _late(deadline):
+        if over():
             return removal
     return removals[-1][0] if len(removals) == NAME_ITEMS else None
 
@@ -2258,9 +2261,9 @@ def _name_unknown(tx: sqlite3.Connection, removal: str) -> None:
 _NAME_STEPS = (_name_items, _name_retired, _name_removals)
 
 
-def _name_again(tx: sqlite3.Connection, deadline: float | None = None) -> None:
-    """Run the next part of the pass that gives stored lineage the names of `NAME_RULE`, until `deadline` at the latest
-    plus one item, or one group of the claims on one item (`NAME_CLAIMS`).
+def _name_again(tx: sqlite3.Connection, over: Callable[[], bool] = _never) -> None:
+    """Run the next part of the pass that gives stored lineage the names of `NAME_RULE`. It ends when it is `over`,
+    asked after each item and after each group of the claims on one item (`NAME_CLAIMS`).
 
     The pass only adds, and it derives no item: it reads no page and leaves each item's `content`, so an item that was
     not proven stays so. The triggers make every later lineage write delete the position, also a write of a release that
@@ -2276,7 +2279,7 @@ def _name_again(tx: sqlite3.Connection, deadline: float | None = None) -> None:
             f"BEGIN DELETE FROM store_meta WHERE key = '{NAME_PROOF}'; END"
         )
     batch = _Batch(tx)
-    after = _NAME_STEPS[step](batch, after, deadline)
+    after = _NAME_STEPS[step](batch, after, over)
     batch.named = json.dumps([NAME_RULE, step + (after is None), after])
     _finish(batch)
 
@@ -2361,9 +2364,27 @@ def _rules_moved(conn: sqlite3.Connection, root: Path) -> bool:
     return changed and rederive.read(conn).state == rederive.CURRENT
 
 
-def settle(root: Path, writer, *, deadline: float | None = None) -> str:
+@contextmanager
+def _on_its_own(tx: sqlite3.Connection, failed: list[Exception]) -> Iterator[None]:
+    """One part of a lineage batch: when it fails, its writes go and its error waits in `failed`, and the batch goes on.
+    """
+    tx.execute("SAVEPOINT sensitivity_part")
+    try:
+        yield
+    except Exception as error:  # noqa: BLE001 - `settle` raises it once the other parts are stored
+        tx.execute("ROLLBACK TO sensitivity_part")
+        failed.append(error)
+    tx.execute("RELEASE sensitivity_part")
+
+
+def settle(
+    root: Path, writer, *, deadline: float | None = None, stop: Callable[[], bool] | None = None,
+) -> str:
     """Run one bounded lineage batch on the store thread, then use any remaining budget for rechecks.
-    A part of the naming pass also ends by time, at `deadline`.
+
+    A part of the naming pass also ends at `deadline`, or once `stop` is true, such as when a request waits. In any
+    other batch each part fails alone (`_on_its_own`), and the batch raises once it has stored the others. Removals and
+    rechecks read what the parts before them derive, so they wait until none of those fails.
 
     A claim-rules change that no registry pass will reach, such as a release that changes the pack's
     inheriting relations, asks the registry pass for one; it derives every page again and sets the mark.
@@ -2382,7 +2403,8 @@ def settle(root: Path, writer, *, deadline: float | None = None) -> str:
     current = policy.load(root)
     with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         if _name_rule_due(tx):
-            _name_again(tx, deadline)
+            _name_again(tx, lambda: (deadline is not None and time.monotonic() >= deadline)
+                        or (stop is not None and stop()))
             return rederive.ADVANCED
         rules = claim_rules(root)
         removals = _removals_waiting(tx)
@@ -2393,30 +2415,39 @@ def settle(root: Path, writer, *, deadline: float | None = None) -> str:
                 rederive.record_overlay_change(tx, head[0])
             return rederive.WAITING if removals else rederive.DONE
         held = frozenset(sensitivity_classes.held_keys(root))
-        budget = TICK_ITEMS - _spread_removals(tx, TICK_ITEMS)
-        pages = page_debt(tx, budget)
-        if pages:
-            derive_pages(tx, root, pages, stored_page_source(tx), rules=rules, held=held)
-            budget -= len(pages)
+        failed: list[Exception] = []
+        budget = TICK_ITEMS
+        with _on_its_own(tx, failed):
+            budget -= _spread_removals(tx, budget)
+        if pages := page_debt(tx, budget):
+            with _on_its_own(tx, failed):
+                derive_pages(tx, root, pages, stored_page_source(tx), rules=rules, held=held)
+                budget -= len(pages)
         if budget > 0 and (binaries := _binary_debt(tx, budget)):
-            _derive_binaries(tx, binaries)
-            budget -= len(binaries)
+            with _on_its_own(tx, failed):
+                _derive_binaries(tx, binaries)
+                budget -= len(binaries)
         if budget > 0:
-            known = _Collections(tx, rules)
-            owe_changed_collections(tx, known)
-            rows = row_debt(tx, budget)
-            if rows:
-                derive_rows(tx, root, rows, rules=rules, held=held, known=known)
-                budget -= len(rows)
+            with _on_its_own(tx, failed):
+                known = _Collections(tx, rules)
+                owe_changed_collections(tx, known)
+                if rows := row_debt(tx, budget):
+                    derive_rows(tx, root, rows, rules=rules, held=held, known=known)
+                    budget -= len(rows)
         resolved = 0
-        if budget > 0 and _removals_waiting(tx):
-            resolved = _resolve_removals(tx, _plan_removals(tx, root, budget).batch)
-            budget -= resolved
-        if budget > 0:
-            recheck(tx, budget)
-        if _due(tx) or (resolved and _removals_waiting(tx)):
-            return rederive.ADVANCED
-        return rederive.WAITING if _removals_waiting(tx) else rederive.DONE
+        if budget > 0 and not failed:
+            with _on_its_own(tx, failed):
+                if _removals_waiting(tx):
+                    resolved = _resolve_removals(tx, _plan_removals(tx, root, budget).batch)
+                    budget -= resolved
+            if budget > 0:
+                with _on_its_own(tx, failed):
+                    recheck(tx, budget)
+        advanced = _due(tx) or bool(resolved and _removals_waiting(tx))
+        waiting = _removals_waiting(tx)
+    if failed:
+        raise ExceptionGroup("parts of a sensitivity lineage batch failed; the others are stored", failed)
+    return rederive.ADVANCED if advanced else rederive.WAITING if waiting else rederive.DONE
 
 
 # ---------------------------------------------------------------------------------------------- the reader
@@ -2852,8 +2883,9 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
     The derivation runs on a read-only connection to the store, in private temp copies of the tables it writes,
     so it never writes the store. Items whose stored lineage was derived from other bytes or another row version
     than the store holds now wait for the store thread and are counted, not compared. `missing` lists items that
-    lack a fresh class, which no state allows; `extra` lists items with a class the fresh derivation lacks, which
-    a pending recheck allows. Its cost grows with the vault, so only the doctor runs it.
+    lack a fresh class, which no state but `names_waiting` allows: the naming pass still runs, and filtering reads
+    refuse until it ends. `extra` lists items with a class the fresh derivation lacks, which a pending recheck allows.
+    Its cost grows with the vault, so only the doctor runs it.
     """
     from contextlib import closing
 
@@ -2865,6 +2897,7 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
         if not owner_tables_present(conn):
             return {"state": "absent"}
         found = figures(conn)
+        names_waiting = _name_rule_due(conn)
         waiting = conn.execute(
             "SELECT (SELECT COUNT(*) FROM store_derivation_queue) + "
             f"(SELECT COUNT(*) FROM {OWED}) + (SELECT COUNT(*) FROM sensitivity_work) + "
@@ -2883,6 +2916,16 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
         rebuild(conn, root, temp=True)
         while rows := row_debt(conn, TICK_ITEMS):
             derive_rows(conn, root, rows)
+        # An item keeps the names that it left, such as those of a page in the trash, and its bytes do not tell them.
+        batch = _Batch(conn)
+        for item, names in conn.execute(
+            "SELECT i.item_id, json_group_array(n.lookup_key) FROM temp.sensitivity_items i "
+            "JOIN main.sensitivity_items s ON s.key = i.key JOIN main.sensitivity_names n ON n.item_id = s.item_id "
+            "WHERE NOT EXISTS (SELECT 1 FROM temp.sensitivity_names h WHERE h.item_id = i.item_id "
+            "AND h.lookup_key = n.lookup_key) GROUP BY i.item_id",
+        ).fetchall():
+            _add_names(batch, item, set(json.loads(names)))
+        _finish(batch)
         held = {}
         for side in ("main", "temp"):
             held[side] = {}
@@ -2911,6 +2954,7 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
         "compared": len(held["temp"]) - behind,
         "behind": behind,
         "changes_waiting": waiting,
+        "names_waiting": names_waiting,
         "missing_count": len(missing),
         "missing": missing[:limit],
         "extra_count": len(extra),

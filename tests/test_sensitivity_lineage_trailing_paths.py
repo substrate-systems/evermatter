@@ -34,6 +34,7 @@ from test_sensitivity_lineage import (
     reads_as_fresh,
     retired_entries,
     settle_lineage,
+    settle_once,
     withheld_from_external,
 )
 from test_vault_store_migration import build_indexes, vault  # noqa: F401
@@ -42,7 +43,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, epistemic_graph, kbdir, sensitivity_classes
+from evermatter import commands, doctor, epistemic_graph, kbdir, sensitivity_classes
 from evermatter.governance import store
 from evermatter.governance.principal import request_scope
 from evermatter.vault_store import derivation, importer, projector, rederive, sensitivity_lineage, write
@@ -283,7 +284,7 @@ def finish_upgrade(root, bound):
     """Run the store thread's lineage ticks and registry batches until both are idle; the registry passes that ended."""
     finished = 0
     for _ in range(300):
-        lineage, registry = sensitivity_lineage.settle(root, bound), rederive.settle(root, bound)
+        lineage, registry = settle_once(root, bound), rederive.settle(root, bound)
         finished += registry == rederive.DONE
         if lineage == registry == rederive.IDLE:
             return finished
@@ -485,6 +486,7 @@ def test_a_page_that_left_its_path_gives_its_class_to_the_pages_that_cite_that_p
         leave(served, writer, monkeypatch)
         derivation.drain(served, writer)
     upgrade_again(served, writer, {REVIEW: None})
+    assert doctor._check_sensitivity_lineage(served).status == "pass", "the old path is still a name of the page"
 
 
 def test_a_page_that_keeps_failing_stays_unproven_through_the_upgrade(stored, writer, monkeypatch):  # noqa: F811
@@ -620,6 +622,8 @@ def test_a_pass_goes_on_where_it_stopped_and_a_write_of_an_earlier_release_start
     assert reached == sorted(reached) and len(set(reached)) == 3, "each tick starts behind the items of the last one"
     with pytest.raises(store.LineageUnsettled):
         withheld_from_external(stored, [OPEN])
+    check = doctor._check_sensitivity_lineage(stored)
+    assert check.details["missing_count"] and check.status == "warn", "the pass that still runs gives those classes"
     with request_scope(OWNER):
         view = sensitivity_lineage.owner_view(stored)
     assert sensitivity_lineage.owner_sentence(view) == (

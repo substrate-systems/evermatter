@@ -5226,7 +5226,7 @@ class StoreServer:
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
                     outcome = sensitivity_lineage.settle(
-                        self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS)
+                        self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS, stop=self._aside)
         except Exception:  # noqa: BLE001 - a refused batch leaves the debt rows, and a later tick retries
             logger.warning("the sensitivity lineage of the vault store could not advance; retrying later", exc_info=True)
             return IMPORT_RETRY_SECONDS

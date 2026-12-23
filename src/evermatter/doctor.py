@@ -1538,6 +1538,14 @@ def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
             "The store keeps no sensitivity lineage yet, so connectors under the policy's class scopes are refused.",
             "Restart the service on this build; the store derives lineage when it starts.",
         )
+    if found["names_waiting"]:
+        return _check(
+            "governance.sensitivity", "warn",
+            "An update is still checking which pages and files a shortened link names. Connectors under the policy's "
+            "class scopes are refused until it has finished.",
+            "Leave the service running, then run doctor again.",
+            details=found,
+        )
     if found["missing_count"]:
         shown = "; ".join(f"{entry['item']} ({', '.join(entry['classes'])})" for entry in found["missing"])
         return _check(
