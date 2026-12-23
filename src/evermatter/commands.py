@@ -167,6 +167,7 @@ from . import provenance as provenance_module
 from . import public_tools as public_tools_module
 from . import query_data as query_data_module
 from . import ranked_paging as ranked_paging_module
+from . import read_door as read_door_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
 from . import recall_request as recall_request_module
@@ -2034,9 +2035,9 @@ def op_bootstrap(
                 "identify supporting Sources/ or Evidence/ pages for `sources:`; each receives an `ingested_into:` back-reference",
                 f"run {call_text('connect_memory', {'operation': 'suggest-links'})} and, when directional meaning matters, suggest-relations on the draft",
                 (
-                    "write accepted note-level edges under `## Relations`, for example "
+                    "write accepted edges under `## Relations`, e.g. "
                     f"`- supports [[{layout_module.example_note_path('Research', 'example-target')}]]`; "
-                    "Dataview-style `supports:: [[...]]` fields are not relation syntax"
+                    "Dataview `supports:: [[...]]` is not relation syntax"
                 ),
                 f"write with create_note, {tools_text('observe_memory', 'write')}, edit_note, supersede_note, capture_source, preserve_evidence, or {tools_text('connect_memory', 'write')}",
                 (
@@ -2651,15 +2652,17 @@ def op_bootstrap(
             core_payload["due_state"] = _filter_bootstrap_payload(
                 core_payload["due_state"], active_descriptor
             )
-    # Compact sections and session carry the calling client's retained-ring advisory;
-    # the core carries only a pointer. The bootstrap contract fixes the full-detail
-    # profiles below; session already normalizes to compact.
+    # Compact sections and session carry the open core-command items and the calling client's
+    # retained-ring advisory; the core carries the items in words, else only a pointer. The
+    # bootstrap contract fixes the full-detail profiles below; session already normalizes to compact.
     latency_block = _bootstrap_latency_block(full=profile in ("full", "diagnostics"))
     if latency_block is not None and core_payload is not None:
         compact_payload = {**compact_payload, "latency": latency_block}
-        # The core carries the fact, not the figures: a client that has gone slow
-        # learns it and where the detail is, at no cost while the service is healthy.
-        core_payload["latency"] = bootstrap_core_module.LATENCY_POINTER
+        # An item says itself; a breach carries the fact and where the figures are. A healthy
+        # service pays nothing.
+        from .latency_watch import core_line
+
+        core_payload["latency"] = core_line(latency_block, bootstrap_core_module.LATENCY_POINTER)
     if section is not None:
         result = bootstrap_core_module.section_payload(compact_payload, section)
     elif session_unavailable is not None:
@@ -2727,7 +2730,7 @@ def _attach_owner_page(vault_root: Path, packet: dict) -> None:
 
 
 def _bootstrap_latency_block(*, full: bool = False) -> list[dict] | None:
-    """The calling client's recall-latency breaches, from the in-process watch only."""
+    """The open core-command items and the calling client's recall breaches, from memory only."""
     try:
         from . import latency_watch
         from .command_surface import mcp_caller_identity
@@ -3905,6 +3908,8 @@ def _withheld_page_refusal(vault_root: Path, path: str, page_path: str) -> Excep
     exists and the wait ends on its own; `preview.import_finishing` keeps that notice from anyone else.
     """
     from .collection_store import preview as collection_preview
+
+    read_door_module.left_to_record(read_door_module.WITHHELD, path=page_path)
 
     finishing = collection_preview.import_finishing(vault_root, page_path)
     if finishing is not None:
@@ -10559,6 +10564,7 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     visible = egress_module.visible_page_filter(vault_root)
     resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
     if resolver is None:
+        read_door_module.left_to_record(read_door_module.COLD_TITLES)
         return result
 
     def shown(text: str) -> str:

@@ -50,6 +50,58 @@ Rejected: signing the value with a server key. It would add key custody and rota
 
 The governed projected path keeps its own continuation contract. Restricted callers, the legacy `find` tool, passage results (`result_level="passage"`, served by passage evidence) and searches whose page a later step cuts (a pack, a person filter, a dimension check or grouping, or an exact scan stopped at its bound) keep "Found N matches." or their own notice.
 
+## D7. Frozen values for a port
+
+A port checks itself against these values; `tests/test_search_token_vectors.py` asserts each of them, so a change of format fails there. Every input is invented. A `more` value is `ul1.` or `rp1.`, then the payload as compact JSON with ASCII escapes, compressed by zlib at level 9, in lowercase base32 without padding. The compressed bytes depend on the deflate build (classic zlib and zlib-ng differ), so the portable contract is the payload: a port decodes each token below to its cursor, and mints a token that inflates to the payload. The tokens were minted by classic zlib 1.3.
+
+A request digest is the first 16 hex of the SHA-256 of the request fields as JSON with sorted keys, compact separators and UTF-8 text. A ranked request adds `pack`, its ranking switches and `"paging": "ranked"` before the digest.
+
+| Request fields | Digest |
+|---|---|
+| `{"query": "", "categories": ["finding"], "limit": 2}` | `a056bd2a4534e6c6` |
+| `{"query": "café 港口", "limit": 15}` | `33b692fd1c1df588` |
+| `{"categories": ["finding"], "widen_categories": true, "limit": 100}` | `0dfc43348e4bfa91` |
+| ranked: `{"query": "harbor", "limit": 2}`, `pack` false, `graph` true, `rerank` and `rerank_max_candidates` null, `explain` false | `a54ceca71187fdb8` |
+
+A complete list's tokens, all for the request `a056bd2a4534e6c6`:
+
+| Cursor | Payload | Token |
+|---|---|---|
+| position 2, revision `0123456789abcdef`, after `[0, "2026-03-01", "Insights/Harbor tide log.md", 0]` | `{"v":1,"r":"a056bd2a4534e6c6","p":2,"g":"0123456789abcdef","a":[0,"2026-03-01","Insights/Harbor tide log.md",0]}` | `ul1.pdna3sknb2bdaeag2cvza3z55d2fp3ij4qgmnrmu2zfceyqkmfr3zo65x334ldvabakqdqwoy6smkotdwmpt2ca7argsqlkznfrz2p45f4jmpfa7fuc6drqezxnpo3d2k3gyn5z2sxt3mhvpklrvfo3njk4xwlpfgatrbx37p4u4yhpo` |
+| position 4, revision `0123456789abcdef`, after `[0, "2026-03-01", "Insights/Naïve café — 港口 notes.md", 3]` | `{"v":1,"r":"a056bd2a4534e6c6","p":4,"g":"0123456789abcdef","a":[0,"2026-03-01","Insights/Na\u00efve caf\u00e9 \u2014 \u6e2f\u53e3 notes.md",3]}` | `ul1.pdnb3cjrclbcaeaax7bfytpu4dqdj7gayyhrqcyci62daousury7zo4m2xxoy7taqnqdjpbbibcm6y5w2f4xfqujihbqxawtgc2ytrus6n6dr5trjrmuvgyryictkwfu3qqxk2c2hpg7kpw5s25d7r3biwklfckkwh6l2v6dnli3qbqw3oncoijvh4l2to2hazg5p3ypjfxsoaq` |
+| position 100, revision `fedcba9876543210`, after `[1, "0000-00-00", "Patterns/Dockside mooring checklist.md", 12]`, changed | `{"v":1,"r":"a056bd2a4534e6c6","p":100,"g":"fedcba9876543210","a":[1,"0000-00-00","Patterns/Dockside mooring checklist.md",12],"c":1}` | `ul1.pdnb3df3bybccfcep5stgnjkzmbcvni7mbxszwalvzsb6gbag3dh756gzgu6mzhgqm3vyl2q4dqklmldkbpjwqkhjmlael4wkifezla7ghiort5hum2xuuf5mtw6c3r4s2on2h7ov27lkwfwpk4gjgtlbkyvw4zongntu6sgtklvjw36buil3oqlcd7x676puase4` |
+| position 3, revision `0123456789abcdef`, after `[0, "2026-02-11", "Insights/Quay sighting notes.md", 1]`, tier 1 | `{"v":1,"r":"a056bd2a4534e6c6","p":3,"g":"0123456789abcdef","a":[0,"2026-02-11","Insights/Quay sighting notes.md",1],"t":1}` | `ul1.pdnb3dj3b3bdaeafv4jl26qdl37qbx4asinfc3dcmnjgaebwjaehc5zmxliuymi7xqijr4caqauopj5iyu5ghe47huehobcdza6svvwghk75t3tetjrtv5zibbduluck7ni6tenzxn62ss56ws5d4phfhx6hsklzfc3zn2xkdjaxyivux36p4adp4qqr6` |
+| position 7, revision `0123456789abcdef`, after `[0, "2026-01-04", "Insights/Naïve café — 港口 notes.md", 42]`, changed, tier 0 | `{"v":1,"r":"a056bd2a4534e6c6","p":7,"g":"0123456789abcdef","a":[0,"2026-01-04","Insights/Na\u00efve caf\u00e9 \u2014 \u6e2f\u53e3 notes.md",42],"c":1,"t":0}` | `ul1.pdnb3dr3ckbdafcfw7bnyoxizpfqpsiontoiawee6baaxumridr3q5ztkt34yoon7vrehuakd4cei4v6d44fuz5m7dskd4cgnakkmesjwoy44n5hg33gtefrysehajife33dl2m2nry6o6lzjt33yhbpwfnyszg4urfhdxfzvw5jkso3gjplqodhyrkpgk6loj4a4uewn4fgtp4tchupob2vpqu4k` |
+
+A ranked hit's digest is the first 12 hex of the SHA-256 of its identity: `u`, a NUL and the unit ref for a unit; `v`, a NUL and the path for a dataset value; else `p`, a NUL and the path. A ranking's fingerprint is the first 16 hex of the SHA-256 of its hit digests joined by newlines.
+
+| Identity | Digest |
+|---|---|
+| `u` NUL `u-harbor-1` | `01966628f369` |
+| `p` NUL `Insights/Naïve café — 港口 notes.md` | `627929219ab3` |
+| `v` NUL `Records/Harbor deliveries/rope.md` | `79d47aaf857e` |
+| fingerprint of the three, in that order | `a354cb8bbd634f18` |
+
+A ranked page's tokens, all for the request `a54ceca71187fdb8`:
+
+| Cursor | Payload | Token |
+|---|---|---|
+| seen `01966628f369627929219ab3`, position 0 | `{"v":1,"r":"a54ceca71187fdb8","s":"01966628f369627929219ab3","p":0,"f":"","a":""}` | `rp1.pdnblcvrbwadadaeo74turpmqbrwogzhsanicred3aovhppo5yp5y2euocrmdv3f5tbsxeowxf2ulqqvhkjyschlfrrmfvoytdghxcl4udsyignhad76p7iagi6bgei` |
+| seen `01966628f369`, position 2, fingerprint `9cf5c8d43636feac`, after `79d47aaf857e` | `{"v":1,"r":"a54ceca71187fdb8","s":"01966628f369","p":2,"f":"9cf5c8d43636feac","a":"79d47aaf857e"}` | `rp1.pdna3sjrb2acadaf2c57zgkbatnme3lkugz5drgfpb33xpxx4la4qcixa22fkw5gtsz3bt2dsbyao35zcpis4xvia6orq64ci52pgzrsnoqufpwuei2zr65mvtvne6hb7ma2ajiype` |
+| seen `627929219ab379d47aaf857e`, position 1, fingerprint `105653023726b6cc`, after `01966628f369`, changed | `{"v":1,"r":"a54ceca71187fdb8","s":"627929219ab379d47aaf857e","p":1,"f":"105653023726b6cc","a":"01966628f369","c":1}` | `rp1.pdnb3cz3b2acadca57jntaiwnau3okkfm2rytc7r5y3k537tyagr2nzyugb5lyv3tmqdmwltgtmoacwmerfevkbwwlucyyvwlkkt35hrx4vsetevnnhjjblywb5uqc44kcmztwwkvsatz6xxanyosg4g` |
+| seen `01966628f369627929219ab379d47aaf857e`, position 0 | `{"v":1,"r":"a54ceca71187fdb8","s":"01966628f369627929219ab379d47aaf857e","p":0,"f":"","a":""}` | `rp1.pdnblczzb2adadae76zhlcryq4o6on6okurza2aqp4tvjkyzzu7lquoj4fcilzoum43sckvsiyvxbofw62smyhgkrkwbyredazjgwulueqyvwjol3tuyd2q52y7gzmd73yhudxywqe` |
+| seen `79d47aaf857e`, position 42, fingerprint `a354cb8bbd634f18`, after `627929219ab3` | `{"v":1,"r":"a54ceca71187fdb8","s":"79d47aaf857e","p":42,"f":"a354cb8bbd634f18","a":"627929219ab3"}` | `rp1.pdnblsz5b2acadag2c5xym2lbnjmu3k2pztkhcml6hxmf6us67redjmabmkxnjbwtievdeozxuqoaxrm3kjzrtlszbmhjirgb2mdxrbvxs4pohgtuqowy4lgkflcmnmp7b7nodqys4` |
+
+The tie expansion digest (`relate-signals-and-widen-search`) is the first 16 hex of the SHA-256 of `[asked, added, sorted reasons]` as JSON with the default separators and UTF-8 text. The count of categories cut off is not part of it.
+
+| Asked | Added, with reasons | Digest |
+|---|---|---|
+| `finding` | none | `2cea6f8c38c55b35` |
+| `finding` | `sighting`: "a kind of finding" | `3d86387d96094d9c` |
+| `goal` | `vision`: "related to goal" | `5dfd2da741854fac` |
+| `café`, `港口` | `naïve`: "a kind of café" | `c3cf137da81cae0c` |
+| `direction`, `level_2` | `menu_direction`: "a kind of direction", `level_3`: "a kind of level_2"; 7 cut off | `d27591df19446d1b` |
+
 ## Risks
 
 - The release gate runs after the cut on a continued page. `annotate_hits` both decides release and cuts to the page, and its notices take result slots; running it over the whole deep ranking would put notices for hits on other pages into this one. So a hit that release withholds shortens its page without a backfill. The cursor counts it, so no later page repeats or shows it. For an owner's unrestricted call only floors (a tombstone, a content floor) and borrowed-page refusals withhold, so the cost is a short page, not a disclosure. Moving the gate before the cut needs `annotate_hits` to release without cutting and to scope its notices to the page.

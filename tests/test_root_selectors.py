@@ -46,13 +46,16 @@ def _page(title: str, kind: str = "insight") -> str:
     return f"---\ntitle: {title}\ntype: {kind}\n---\n\nThe {TOKEN} gasket needs a check.\n"
 
 
+def _forget() -> None:
+    for clear in (policy._CACHE.clear, membership.clear_memo, egress.clear_decision_memo, find_module.clear_cache):
+        clear()
+
+
 @pytest.fixture(autouse=True)
 def _clear_caches():
-    for clear in (policy._CACHE.clear, membership.clear_memo, egress.clear_decision_memo, find_module.clear_cache):
-        clear()
+    _forget()
     yield
-    for clear in (policy._CACHE.clear, membership.clear_memo, egress.clear_decision_memo, find_module.clear_cache):
-        clear()
+    _forget()
 
 
 @pytest.fixture
@@ -361,6 +364,89 @@ def test_a_wrapper_form_path_scope_withholds_the_row_it_selects_from_a_restricte
 
 
 # --------------------------------------------------------------------------- #
+# The folder that a relayout moved the vault out of
+# --------------------------------------------------------------------------- #
+
+RESIDUAL_ID = "01ARZ3NDEKTSV4RRFFQ69G5FC1"
+_READS = {"search", "find", "list", "get"}
+
+
+def _reads_that_show(vault: Path, who: RequestPrincipal, page: str) -> set[str]:
+    """The read entry points through which `who` learns of `page` or of its top-level folder."""
+    top = page.partition("/")[0]
+    with request_scope(who):
+        found = {
+            "search": {item["id"] for item in commands.op_search(vault, query=TOKEN, limit=50)["results"]},
+            "find": {hit["path"] for hit in commands.op_find(vault, query=TOKEN, limit=10)},
+            "list": {entry["path"] for entry in commands.op_list_directory(vault, recursive=True)["entries"]},
+        }
+        shown = {name for name, paths in found.items() if any(path.partition("/")[0] == top for path in paths)}
+        try:
+            commands.op_get(vault, path=page)
+        except ValueError as refused:
+            assert str(refused).startswith("NOT_FOUND"), refused
+            return shown
+    return {*shown, "get"}
+
+
+@pytest.mark.parametrize(
+    ("governed", "wrapper", "record"),
+    [(True, KB, "schema_version: 1\nrelayouts: {}\n"), (False, KB.lower(), "relayouts: [unfinished")],
+    ids=["residual scope", "no policy, other case, unreadable record"],
+)
+def test_a_folder_with_the_wrappers_name_is_for_the_owner_alone_only_in_a_vault_that_moved(
+    root_vault: Path, governed: bool, wrapper: str, record: str
+) -> None:
+    """No selector names a page at its old place, so the residual scope released it after a move. In a vault that never
+    moved the same folder is the owner's own, and it keeps the residual scope and every reader that it had."""
+    page = f"{wrapper}/Notes/Insights/gasket-history.md"
+    _write(root_vault, page, _page("Gasket history"))
+    if governed:
+        _withhold(root_vault, paths=f'["{KB}/Notes/Insights/**"]')
+        _write(root_vault, "_Governance/scopes/rest.yaml", f"governance_version: 1\nid: {RESIDUAL_ID}\nresidual: true\n")
+        _write(
+            root_vault,
+            "_Governance/rules/rest-external.yaml",
+            f'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC2\nscope_ids: ["{RESIDUAL_ID}"]\n'
+            f"audience: external\nceiling: {egress.LEVEL_FULL}\n",
+        )
+        scopes = membership.evaluate_subject(
+            root_vault, membership.MarkdownSubject(path=page), policy.load(root_vault), None,
+        )
+        assert scopes == {RESIDUAL_ID}
+    assert _reads_that_show(root_vault, EXTERNAL, page) == _READS
+
+    _write(root_vault, "_Schema/relayout-record.yaml", record)
+    layout.bind(root_vault)
+    _forget()
+
+    assert _reads_that_show(root_vault, EXTERNAL, page) == set()
+    assert _reads_that_show(root_vault, EXTERNAL, OPEN) == _READS
+    assert _reads_that_show(root_vault, owner_principal(), page) == _READS
+
+
+@pytest.mark.parametrize(
+    ("wrapper", "path", "former"),
+    [
+        ("Caf\u00e9", "CAFE\u0301/Notes/page.md", True),
+        ("Caf\u00e9", "Caf\u00e9teria/page.md", False),
+        # The product names this folder at the root too, so old and new places cannot be told apart.
+        ("sources", "Sources/Articles/page.md", False),
+        # An area of a registered type is such a folder as well.
+        ("Insights", RESTRICTED, False),
+    ],
+)
+def test_the_former_folder_is_found_by_its_name_as_the_file_system_and_the_store_compare_names(
+    root_vault: Path, monkeypatch: pytest.MonkeyPatch, wrapper: str, path: str, former: bool
+) -> None:
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", wrapper)
+    _write(root_vault, "_Schema/relayout-record.yaml", "schema_version: 1\nrelayouts: {}\n")
+    layout.bind(root_vault)
+
+    assert layout.at_former_place(path) is former
+
+
+# --------------------------------------------------------------------------- #
 # `_access.yaml` tiers
 # --------------------------------------------------------------------------- #
 
@@ -392,6 +478,30 @@ def test_a_readonly_tier_refuses_a_write_into_its_area_however_it_is_authored(ro
         commands.op_append_to_file(root_vault, path=RESTRICTED, content="tail\n")
 
     assert (root_vault / RESTRICTED).read_bytes() == before
+
+
+def test_a_tier_reaches_a_page_that_a_device_brings_back_at_its_old_place(root_vault: Path) -> None:
+    """The tier covered the new place only, so the owner's own AI clients read and changed a page that the owner kept
+    from them. The index was built before the move was known. In a vault that never moved, the folder is an ordinary one."""
+    excluded, readonly = f"{KB}/Personal/Journal/returned.md", f"{KB}/Notes/Insights/returned.md"
+    _write(root_vault, excluded, _page("Returned entry"))
+    _write(root_vault, readonly, _page("Returned pump"))
+    _write(root_vault, "_access.yaml", "excluded:\n  - Personal/Journal\nreadonly:\n  - Notes/Insights\n")
+
+    def searched() -> set[str]:
+        _forget()
+        with library_scope():
+            found = {item["id"] for item in commands.op_search(root_vault, query=TOKEN, limit=50)["results"]}
+        return found & {excluded, readonly}
+
+    assert searched() == {excluded, readonly}
+
+    _write(root_vault, "_Schema/relayout-record.yaml", "schema_version: 1\nrelayouts: {}\n")
+    layout.bind(root_vault)
+
+    assert searched() == {readonly}
+    with library_scope(), pytest.raises(ValueError, match="WRITE_REFUSED"):
+        commands.op_append_to_file(root_vault, path=readonly, content="tail\n")
 
 
 # --------------------------------------------------------------------------- #
