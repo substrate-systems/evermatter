@@ -22,7 +22,7 @@ memory's revision, so the case file never holds one.
 | `governed` | store | The same, plus a rule that makes the pattern pages confidential, so every read writes its receipt. |
 | `nested` | store | All that `open` holds, a source, and a collection with a row that cites one of the pages, in the layout that keeps them in a folder inside a larger vault. |
 | `file` | file | A file-mode vault, the case the plan's D3 keeps in Python. It has no collection store, so the engine is never asked and its cases end `uncompared:engine_no_store`. |
-| `signals` | store | The pages of `open` without its records, a second category tied to the first as a kind of it on a page of its own project, a page of more statements than a ranked search can page through, and lists and a ranking asked before the last save. Its cases are the `search_memory` replies that page, count, name and widen categories, one for each reply shape that `page-through-search-results` design D7 lists. |
+| `signals` | store | The pages of `open` without its records, a second category tied to the first as a kind of it on a page of its own project, a page of more statements than a ranked search can page through, and lists and a ranking asked before the last save. Its cases are the `search_memory` replies that page, count, name and widen categories, one for each reply shape that `page-through-search-results` design D7 lists with a case. |
 
 A store-mode fixture is built the way the product's own store tests build one: the child process serves the
 shipped lease coordinator on a loopback port, releases the default store-mode capability for itself only, and
