@@ -207,6 +207,19 @@ def test_a_page_read_through_the_door_is_the_workers_reply(service):
     assert "record was not kept" not in (service.root / "logs/exomem.log").read_text(encoding="utf-8")
 
 
+def test_a_whole_file_that_holds_a_secret_is_refused_as_the_worker_refuses_it(service):
+    """Catches a door that hands out a masked copy as the whole file, or the secret itself."""
+    service.running()
+    masked = created(service, "Kiosk token", f"Authorization: Bearer {SECRET}")["path"]
+    whole = lambda page: lambda: service.post_mcp(  # noqa: E731
+        "read_page", {"page": page, "options": {"include_raw": True}}, service.owner)
+    replies = same_from_both(service, {
+        "a whole file": ("served", whole(service.page["path"])),
+        "a whole file with a secret": ("scrubbed", whole(masked)),
+    })
+    assert "SECRET_BLOCKED" in replies["a whole file with a secret"][2] and SECRET not in str(replies)
+
+
 def test_a_caller_who_is_not_the_owner_gets_the_workers_answer(service):
     """Catches a door that treats every signed-in caller as the owner."""
     service.running(**ON)

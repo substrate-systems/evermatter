@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 from contextlib import closing
 from pathlib import Path
@@ -36,6 +37,7 @@ from evermatter import (
     operation_entries,
     procedure_approval,
     read_engine_client,
+    read_engine_unit_state,
     read_gate,
     reserved_paths,
     runtime_state,
@@ -228,7 +230,7 @@ def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame
         "digests": {"connector_boundary": read_engine_client.boundary_digest(root)},
     }
     with capabilities.active_surface(SURFACE):
-        request["state"] = {"read": read_engine_client.read_frame_state(root)}
+        request["state"] = {"read": read_engine_client.read_frame_state(root, units=read_engine_unit_state.wanted(args))}
     for name, change in frame.items():
         request[name] = change(request[name])
     return engine_client.request(op, args, **request)
@@ -295,12 +297,18 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             # A file outside the store whose header the engine cannot read: it stops no link that it cannot answer.
             unread = "---\nkinds: [a,\n  b]\n---\n\nWrite \\x41 for A.\n"
             (vault_root / "Tide table.md").write_text(unread, encoding="utf-8")
+            # A skill takes its title from its name, so one kept in a hidden folder is not the page that a link does not find.
+            skill = vault_root / "Knowledge Base" / "Guides" / ".kept" / "tides" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("---\nname: tide-logs\ndescription: Read the tides.\n---\n\n# No such page\n", encoding="utf-8")
             odd = f"{INSIGHTS}/Odd scalars.md"
             await asyncio.to_thread(save, vault_root, odd, ODD + LINKS)
             await asyncio.to_thread(save, vault_root, path, await asyncio.to_thread(stored, vault_root, path) + LINKS)
             marked = f"{INSIGHTS}/L'été — harbour, quay (old) & b; c + d.md"
             await asyncio.to_thread(save, vault_root, marked, "---\ntype: insight\n---\n\nSee [[Odd scalars]].\n")
-            for rel in (path, odd, marked):
+            bare = f"{INSIGHTS}/bare-page.md"
+            await asyncio.to_thread(save, vault_root, bare, "# A page with no header\n\nSee [[Odd scalars]].\n")
+            for rel in (path, odd, marked, bare):
                 await derived(vault_root, rel)
 
             read = await python_read(client, {"page": path}, current=vault_root)
@@ -324,6 +332,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "path with the marks of a title": {"page": marked},
                 "file name with the marks of a title": {"page": marked.rpartition("/")[2].removesuffix(".md")},
                 "frontmatter of a path with marks": {"page": marked, **HEADER},
+                "page with no header": {"page": bare},
+                "frontmatter of a page with no header": {"page": bare, **HEADER},
                 "no option": {"page": path, "options": {}},
                 "the option, off": {"page": path, "options": {"frontmatter_only": False}},
             }
@@ -385,7 +395,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
                 "history": ({"page": path, "part": "history"}, {}, "args_unported"),
-                "units": ({"page": path, "part": "units"}, {}, "args_unported"),
+                "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
+                    **state["read"], "units": None}}}, "registry_skew"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
                 "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),
@@ -440,14 +451,16 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
     asyncio.run(scenario())
 
 
-def test_every_reserved_name_pattern_needs_a_dot_which_no_name_the_engine_serves_has():
+def test_no_reserved_name_pattern_matches_a_page_that_the_engine_serves():
     """The engine reads reserved names from the frame's exact names and trees; it cannot run the patterns.
 
-    Each pattern matches only names with a dot outside the page's `.md` extension, which the engine's path
-    rule refuses, so a pattern added without one must also reach the engine.
+    Each folder that it serves has no dot in its name, and each page starts with a letter or digit and ends in `.md`.
+    So each pattern must need a dot at the start of a name, or a file with another ending, or it must also reach the
+    engine.
     """
     for descriptor in reserved_paths.internal_state_registry():
         patterns = (*descriptor.patterns, *descriptor.tree_patterns, *descriptor.leaf_patterns,
                     *descriptor.component_tree_patterns)
         for pattern in patterns:
-            assert r"\." in pattern.pattern, (descriptor.id, pattern.pattern)
+            source = pattern.pattern.removeprefix("^").removesuffix("$")
+            assert source.startswith(r"\.") or re.search(r"\\\.[^/]*[a-ce-z0-9]$", source), (descriptor.id, pattern.pattern)
