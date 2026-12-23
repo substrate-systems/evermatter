@@ -115,8 +115,22 @@ For a restricted caller, the projected path, a query in any mode but keyword or 
 - **THEN** it runs one exact search, returns exact `goal` hits with no `related_reason`, and its first line says related categories were not added because a search ranked by its text has no complete list, and to set mode to keyword to add them
 
 ### Requirement: A Tie Comes First Among Near Categories
-Where near categories are served, a category that a tie would add to an asked category SHALL be a near category before any spelling or use entry, with `why` the tie kind's label and the asked category, and the first line SHALL then say to search again with `widen_categories`.
+Where near categories are served, which is only on an exact search, a category that a tie would add to an asked category SHALL be a near category before any spelling or use entry, with `why` the tie kind's label and the asked category, and the first line SHALL then say to search again with `widen_categories`.
 
 #### Scenario: A related word is named first
 - **WHEN** `aim` is related to `goal`, a vault has 12 `aim` and 3 `shop_goal` statements and no `goal` statement, and an exact search asks for `goal`
 - **THEN** `near_categories` holds `aim`, why "related to goal", before `shop_goal`, and the first line says to search again with `widen_categories`
+
+### Requirement: A Widened Search Names No Near Categories
+A widened search SHALL return no `near_categories`, whatever its total, because its ties already add the tied categories; near categories SHALL be served only on an exact search.
+
+#### Scenario: A short widened search names none
+- **WHEN** a widened search for `goal` returns 1 match
+- **THEN** the reply carries no `near_categories` and its first line names no nearby category
+
+### Requirement: A Category List Is Never Widened
+A request that sets both `widen_categories` and `list_categories` SHALL be refused with INVALID_ARGUMENT before any search runs, and the refusal SHALL name both fixes: leave out `widen_categories`, or leave out `list_categories` to search the tied categories too.
+
+#### Scenario: Both options are refused
+- **WHEN** a request sets `widen_categories` true and `list_categories` true
+- **THEN** it is refused with INVALID_ARGUMENT naming both fixes, and no search runs
