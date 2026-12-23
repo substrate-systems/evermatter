@@ -13,9 +13,7 @@ import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from pathlib import Path
 
-import dreamer_fixture
 import pytest
 import test_read_door_service as pages
 from read_door_service import READY_SECONDS, result_of
@@ -34,7 +32,6 @@ from test_recall_parity import (  # noqa: F401
 
 from evermatter import (
     access,
-    dreamer_store,
     kbdir,
     read_door_recall,
     read_door_state,
@@ -229,9 +226,10 @@ def test_a_folder_that_the_owner_closes_leaves_the_recall_at_once(service):
     served(service, ask)
 
 
-#: A recall of each step, or two at the same moment, and what its callers are told once.
+#: A recall of each step, or two at the same moment, and what its callers are told once. A vault in store mode tells no
+#: upkeep item: the upkeep worker waits for the watcher's file signatures, which such a vault does not have.
 STORY = {
-    "the first two recalls": ["upkeep"],
+    "the first two recalls": [],
     "the next one": [],
     "two after a new relation": ["vocabulary_delta"],
     "one while the door starts again": [],
@@ -241,16 +239,6 @@ STORY = {
     "two of a new worker": [],
     "the last one": [],
 }
-PLANT = """
-import json, sys, time
-from pathlib import Path
-sys.path.insert(0, {tests!r})
-import dreamer_fixture
-from evermatter.governance.principal import library_scope
-with library_scope():
-    dreamer_fixture.seed(Path({root!r}))
-    print(json.dumps(dreamer_fixture.plant_deliverable(Path({root!r}), {subject!r}, {others!r}, now=time.time())))
-"""
 HEARD = """
 import json
 from pathlib import Path
@@ -278,12 +266,8 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
 
     warm = recall(service, "What is our retry policy?", session="another")
     served(service, warm) if door else warm()
-    # An upkeep item is told when two pages of independent origin say something new of its subject.
-    others = [service.linked["path"], pages.created(service, "Jitter policy", "Spread what [[Retry policy]] repeats #reliability")["path"]]
     # A saved recap starts the count of a caller's recalls again.
     saved(service, "save_episode", {"summary": "An invented recap.", "subject": "Retry policy", "worked_on": ["The cap"]})
-    service.run(PLANT.format(tests=str(Path(dreamer_fixture.__file__).parent), root=root,
-                             subject=service.page["path"], others=others))
     ask_at_once(2)
     ask_at_once()
     held = service.mcp("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": "relations"}}, service.owner)
@@ -302,14 +286,6 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
     ask_at_once(2)
     ask_at_once()
 
-    def recorded() -> bool:
-        with closing(sqlite3.connect(f"file:{service.state() / dreamer_store.SIDECAR_NAME}?mode=ro", uri=True)) as sidecar:
-            return sidecar.execute("SELECT count(*) FROM deliveries").fetchone()[0] > 0
-
-    try:
-        service.until(recorded, 120)
-    except AssertionError as error:
-        raise AssertionError(f"no upkeep item was recorded as told: {told}") from error
     worker = service.pid("worker")
     os.kill(worker, signal.SIGKILL)
     service.until(lambda: service.pid("worker") not in (None, worker)
@@ -320,13 +296,12 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
 
 
 def test_a_session_is_told_each_thing_once_with_and_without_the_door(tmp_path_factory, built_engine):  # noqa: F811
-    """Catches an upkeep item, a new vocabulary entry or an advice to save that comes twice, or never, because one
-    process answers a recall that the other one counts: at the same moment, after a save, after either starts again."""
+    """Catches a new vocabulary entry or an advice to save that comes twice, or never, because one process answers a recall
+    that the other one counts: at the same moment, after a save, after either starts again."""
     stories, answered = {}, 0
     for door in (False, True):
-        settings = {"EVERMATTER_DREAMER": "paused", "EVERMATTER_SURFACE": "claude-ai", **(ON if door else {})}
         with store_mode_service(tmp_path_factory.mktemp(f"told-{door}"), built_engine) as found:
-            found.running(**settings)
+            found.running(EVERMATTER_SURFACE="claude-ai", **(ON if door else {}))
             filled(found)
             stories[door] = played(found, door=door)
             if door:
