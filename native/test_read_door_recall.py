@@ -239,6 +239,8 @@ STORY = {
     "two of a new worker": [],
     "the last one": [],
 }
+#: Beside a door the worker keeps what it told in a file that outlives it. Alone it forgets, and tells it once more.
+ALONE = {**STORY, "two of a new worker": ["vocabulary_delta"]}
 HEARD = """
 import json
 from pathlib import Path
@@ -307,7 +309,7 @@ def test_a_session_is_told_each_thing_once_with_and_without_the_door(tmp_path_fa
             if door:
                 answered = found.door()["ingress"]["served"]
                 print("== ingress", json.dumps(found.door()["ingress"]))
-    assert stories[False] == STORY, "control: the worker alone"
+    assert stories[False] == ALONE, "control: the worker alone"
     assert stories[True] == STORY
     assert answered >= 3, "the door answered too few of them to say anything"
 

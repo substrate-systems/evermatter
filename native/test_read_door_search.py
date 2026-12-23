@@ -62,11 +62,11 @@ def search(service, query: str, *, options: dict | None = None, **more):
 
 
 def names_read(service):
-    """Whether the worker has read the vault's names since its start. A search shows a link as it is stored until then,
-    and never starts to read them. A read of a page with a link does."""
+    """Whether the worker has read the vault's names since its start. A search shows a link as it is stored until then.
+    A read of a page with a link starts to read them. The excerpt of another search may end inside the link."""
     def ready() -> bool:
         service.post_mcp("read_page", {"page": "Backoff policy"}, service.owner)
-        return "[[Retry policy]]" in search(service, "policy wait")().text
+        return "[[Retry policy]]" in search(service, "retries")().text
 
     return ready
 

@@ -634,7 +634,7 @@ def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_do
     and one that shows a collection that the owner closed."""
     from test_collection_store_writer import manifest_path
 
-    from evermatter import read_door_search, read_door_serve
+    from evermatter import read_door_recall, read_door_serve
     from evermatter.governance import egress
 
     root = service.root
@@ -653,7 +653,7 @@ def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_do
         with request_scope(OWNER):
             # The filter also gives each recall a number of its own.
             shown = egress.postfilter("activate_context", packet, root)["map"]
-            return read_door_search.withheld(root, answer), shown
+            return read_door_recall.withheld(root, answer), shown
 
     worker = decided()
     assert worker == (([manifest_path()], {"items": []}) if closed else ([], packet["map"]))

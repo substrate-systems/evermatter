@@ -16,8 +16,7 @@ import functools
 from pathlib import Path
 from typing import Any
 
-from . import read_door, read_engine_client
-from .read_door_search import withheld as withheld  # the same rule: each page at its own level
+from . import read_door, read_door_search, read_engine_client
 
 COMMAND = read_door.RECALL
 #: The arguments that no recall of the engine's follows yet.
@@ -45,6 +44,23 @@ def frame_state(root: Path, args: dict[str, Any]) -> tuple[dict[str, Any], list[
 
     recall = read_engine_recall_state.recall_frame_state(root, args)
     return recall, [*recall["files"].values()]
+
+
+def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
+    """The pages that the reply names and that may not leave now, each at its own level as in a search.
+
+    A receipt lists a collection of the store where it is first decided. The worker decides its catalogue in the order
+    of the paths before it ranks anything, so the collections of this reply are recorded in that order here. The filter
+    that runs behind this step would list them in the order of the reply."""
+    from .collection_store import ownership
+    from .governance import egress
+
+    kept_back = read_door_search.withheld(root, answer)
+    if not kept_back:
+        for path in sorted({record["path"] for record in answer.records}):
+            if ownership.owned(root, path) is not None:
+                egress.release_level_for(root, path)
+    return kept_back
 
 
 def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client.EngineReply, session: Any) -> None:
