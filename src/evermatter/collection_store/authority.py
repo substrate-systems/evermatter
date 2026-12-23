@@ -159,8 +159,21 @@ def _owned_regions(entry):
     return ((entry["manifest_path"], False),
             (entry["source_path"], entry["layout"] == "markdown-items"),
             ((directory / records._HELD_DIRECTORY).as_posix(), True),
-            ((directory / "_history").as_posix(), True),
-            ((directory / "_history.md").as_posix(), False))
+            *_history_regions(entry))
+
+
+def _history_regions(entry):
+    directory = Path(entry["manifest_path"]).parent
+    return ((directory / "_history").as_posix(), True), ((directory / "_history.md").as_posix(), False)
+
+
+def history_pages(marker, paths):
+    """The pages among ``paths`` that the store renders from the audit of a collection that it owns."""
+    regions = [(collections._portable_path_key(region), subtree)
+               for entry in marker["collections"] for region, subtree in _history_regions(entry)]
+    exact, subtrees = {key for key, _ in regions}, tuple(key + "/" for key, subtree in regions if subtree)
+    return frozenset(path for path in paths
+                     if (key := collections._portable_path_key(path)) in exact or key.startswith(subtrees))
 
 
 def _overlap(entry, other):
