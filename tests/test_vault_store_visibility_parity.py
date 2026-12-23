@@ -136,6 +136,7 @@ LINEAGE_NO_PAGE: dict[str, str] = {
     "browse_memory": "the folders at the top of the browsed tree",
     "configure_memory:inspect": "the configuration of the coding context",
     "connect_memory:resolve-entity": "no match: the sample vault holds no entity page",
+    "connect_memory:resolve-relation": "the vocabulary: a restricted caller does not get its own path back",
     "connect_memory:suggest-links": "no suggestion: the sample's page links nothing that a suggestion could add",
     "coordination_status": "the coordinator's state",
     "evolution": "no timeline: the sample vault holds no dated revisions",

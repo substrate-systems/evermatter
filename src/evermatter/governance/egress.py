@@ -7838,7 +7838,7 @@ def _gate_whole_answer(
 
 
 #: Where the preview of a relocation says where each page goes. A page's new name comes from its own title and identity.
-_PLANNED_MOVE = ("summary", "moves", "shown", "to")
+_PLANNED_MOVE = ("summary", "moves", "shown", "to")  # nosemgrep: ep-word-set -- keys of the relocation preview
 
 
 def _planned_name_tag(answer: Mapping[str, Any]) -> str | None:
