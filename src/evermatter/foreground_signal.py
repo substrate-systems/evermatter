@@ -55,8 +55,10 @@ def flight(vault_root: os.PathLike[str] | str, runtime_dir: os.PathLike[str] | s
         yield
     finally:
         if descriptor is not None:
+            # The time is named: the kernel's own for a file runs some milliseconds behind the clock that a prober reads.
+            now = time.time_ns()
             with contextlib.suppress(OSError):
-                os.utime(descriptor)
+                os.utime(descriptor, ns=(now, now))
             os.close(descriptor)
 
 

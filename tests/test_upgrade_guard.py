@@ -198,6 +198,7 @@ def _fixture(tmp_path: Path, *, installed: str | None) -> tuple[Path, Path, dict
     python = bin_dir / ("python.cmd" if os.name == "nt" else "python")
 
     env = os.environ.copy()
+    env.pop("UV_PYTHON_INSTALL_DIR", None)  # The trace shows only the directory that the script itself names.
     env.update(
         {
             "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",

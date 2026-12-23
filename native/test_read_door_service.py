@@ -57,9 +57,9 @@ SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up va
 
 
 @contextmanager
-def store_mode_service(root, engine, layout: str | None = "nested") -> Iterator[Service]:
-    """A service over a new store-mode vault, not started. The engine reads the pages of a nested layout only, so far;
-    without a ``layout`` the vault has a new vault's own, the root layout."""
+def store_mode_service(root, engine, layout: str = "nested") -> Iterator[Service]:
+    """A service over a new store-mode vault, not started. The engine reads the pages of a nested layout only, so
+    far. A new vault of a user has the root layout, and the suite's conftest makes every unnamed one nested."""
     with loopback_coordinator(root, LEASE_CREDENTIAL) as url, pytest.MonkeyPatch.context() as patch:
         settings = {**_lease_environment(root, url), "EVERMATTER_WRITER_LEASE_TOKEN": LEASE_CREDENTIAL,
                     "EVERMATTER_STATE_ROOT": str(root / "state"), OPERATOR: OPERATOR_SECRET}
@@ -587,7 +587,7 @@ def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path
     def programs(service: Service) -> str:
         return str([(Path("/proc") / str(pid) / "cmdline").read_bytes().decode() for pid in service.left()])
 
-    with store_mode_service(tmp_path, built_engine, layout=None) as service:
+    with store_mode_service(tmp_path, built_engine, layout="root") as service:
         shipped = {name: value for name, value in service.environment.items() if "_READ_ENGINE" not in name}
         with_an_engine, service.environment = service.environment, shipped
         service.running()

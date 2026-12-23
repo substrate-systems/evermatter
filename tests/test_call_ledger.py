@@ -1326,18 +1326,25 @@ def test_a_wrapped_call_records_what_served_it_and_the_leafs_own_cpu(
     _drive("activate_context", {"turn": "fixture"}, dispatch)
 
     row = _rows(ledger_dir)[0]
-    assert (row["implementation"], row["release"]) == (implementation, release_notes.running_version())
+    running = release_notes.running_version()
+    assert (row["implementation"], row["release"]) == (implementation, running)
     [span] = [span for span in row["spans"] if span["name"] == "command.leaf"]
     assert 30_000 <= span["fields"]["thread_cpu_us"] <= (span["ms"] - 90) * 1000
 
 
-@pytest.mark.parametrize(("reason", "implementation"), [("vault_layout", "fallback"), ("not_a_read", "python")])
-def test_only_a_read_that_the_core_handed_back_counts_as_a_fallback(ledger_dir, reason, implementation):
-    """Catches a slow save that the judge books on the core's account, because the door had passed the save on."""
+@pytest.mark.parametrize(
+    ("reason", "implementation"), [("vault_layout", "fallback"), ("not_a_read", "python")]
+)
+def test_only_a_read_that_the_core_handed_back_counts_as_a_fallback(
+    ledger_dir, reason, implementation
+):
+    """Catches a slow save that the judge books on the core's account, because the door had
+    passed the save on."""
     async def app(*_asgi):
         await asyncio.to_thread(_drive, "remember", {"title": "x"}, _ok)
 
-    asyncio.run(read_door.DoorNoted(app)({"headers": [read_door.pass_header(reason, 2.0)]}, None, None))
+    scope = {"headers": [read_door.pass_header(reason, 2.0)]}
+    asyncio.run(read_door.DoorNoted(app)(scope, None, None))
 
     [row] = _rows(ledger_dir)
     assert row["implementation"] == implementation

@@ -399,8 +399,9 @@ def note_released_items(count: int | None) -> None:
 
 
 def note_implementation(implementation: str) -> None:
-    """Record what served this call: `python` (every call today), `core`, or `fallback` when the core
-    refused and Python served. The door that runs a command in the core states it here, and nowhere else."""
+    """Record what served this call: `python` (every call today), `core`, or `fallback` when the
+    core refused and Python served. The door that runs a command in the core states it here, and
+    nowhere else."""
     _note_call_fact(lambda entry: entry.update(implementation=str(implementation)))
 
 
