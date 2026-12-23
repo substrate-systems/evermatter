@@ -53,6 +53,7 @@ from test_working_set_index import _seed_structure  # noqa: E402
 from benchmarks.read_conformance import cases, fixtures  # noqa: E402
 from evermatter import (  # noqa: E402
     capabilities,
+    cli_ops,
     commands,
     context_catalogue,
     context_task,
@@ -192,10 +193,19 @@ def coordinator_url(tmp_path, tmp_path_factory):
 def seed(root: Path, pages: dict[str, str]) -> list[str]:
     """Write these pages with one batch through the store's own write path, and the vault's settings as a person does."""
     filed = [path for path in pages if path.endswith(".yaml")]
-    store_media.on_store_thread(root, lambda: vault.batch_atomic_write(
-        [vault.PlannedWrite(path=root / path, content=text) for path, text in pages.items() if path not in filed],
-        vault_root=root,
-    ))
+    for later in reversed(range(50)):
+        try:
+            store_media.on_store_thread(root, lambda: vault.batch_atomic_write(
+                [vault.PlannedWrite(path=root / path, content=text) for path, text in pages.items() if path not in filed],
+                vault_root=root,
+            ))
+            break
+        except cli_ops.OpError as refused:
+            # A service that starts right after another one can hand its store over once more. The refusal says that
+            # nothing was written, and that the caller may ask again.
+            if refused.code != "COLLECTION_STORE_BUSY" or not later:
+                raise
+            time.sleep(0.2)
     for path in filed:
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(pages[path], encoding="utf-8")
