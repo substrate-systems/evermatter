@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextvars
 import fcntl
+import json
 import os
 import shutil
 import time
@@ -29,9 +30,12 @@ from evermatter import (
     find_corpus,
     memory_refs,
     ownership_rotation,
+    review_state,
     save_door,
     save_protocol,
+    save_settle,
     semantic_contract,
+    write_advice,
     writer_lease,
 )
 from evermatter.collection_store import connection, core_witness, runtime
@@ -89,6 +93,21 @@ def another_process(monkeypatch, *, marked: bool):
             yield
         finally:
             core_witness._OWN.update(own)
+
+
+def save_row(tx, collection: str, transition: str) -> None:
+    """A row's commit as the core leaves it, inside `another_process`: its transaction, its result and the mixed mark."""
+    txn = connection.pin_commit(tx) + 1
+    tx.execute(
+        "INSERT INTO txns(txn_id, transition_id, collection_id, operation, generation_before, generation_after, actor, why, "
+        "receipt_json, committed_at, event_hash, commit_seq, store_head_hash) "
+        "VALUES (?, ?, 'tides', 'append', ?, ?, 'core', 'saved', '{}', '2026-03-10T09:00:00Z', ?, ?, ?)",
+        (txn, transition, txn, txn + 1, transition, txn, transition))
+    result = {"terminal": {"leaf_result": {"audit_correlation": transition}},
+              "intents": [{"wrote": []}, {"row_saved": collection}], "revision": 1}
+    tx.executemany("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", [
+        (f"{save_settle.RESULT}{transition}", json.dumps(result)),
+        (core_witness.MIXED, str(core_witness.counts(tx)[0] + 1))])
 
 
 def answer(root: Path) -> None:
@@ -178,22 +197,27 @@ def test_the_commits_of_this_service_never_drop_its_caches(followed, writer, mon
 
 def test_a_followed_commit_reaches_the_due_state_queue_with_its_point(followed, writer, monkeypatch):  # noqa: F811
     """An item without its point reads as a lost update, so the next start rebuilds the whole projection. A page whose
-    observation is not offered stays out of the count that asks for its record."""
+    observation is not offered stays out of the count that asks for its record. The core stops before it answers here, so
+    only the store says that it saved a row. The point covers that row, and no later start would find its due item."""
     root, _dropped = followed
     observed = []
     monkeypatch.setattr(
         due_state, "apply_observation_write_delta", lambda _root, **delta: observed.append((delta["path"], delta["terms"])))
+    row = ("Records/Tides/_collection.md", "0" * 24)
+    monkeypatch.setattr(due_state, "apply_saved_row", due_state._queued(lambda _root, *saved: observed.append(saved)))
     due_state.reconcile(root)  # without a projection the drainer applies nothing
     due_state_queue.start(root)
     try:
         with another_process(monkeypatch, marked=True):
             write.commit(writer, put(PAGE.format("Tide table"), identified("Tide table")))
+            with writer.handle.transaction() as tx:
+                save_row(tx, *row)
         answer(root)
         store_thread_looks(root)
         projection = due_state_queue._held(root)
         with projection.lock:
-            assert projection.lock.wait_for(lambda: projection.done == 2, timeout=30), "one was not offered"
-        assert observed == [(PAGE.format("Tide table"), ["Tide table"])]
+            assert projection.lock.wait_for(lambda: projection.done == 3, timeout=30), "one was not offered"
+        assert observed == [(PAGE.format("Tide table"), ["Tide table"]), row]
         assert projection.covered.audit == rows(root, "SELECT max(seq) FROM store_audit")[0][0]
         assert projection.unstamped == 0
     finally:
@@ -206,10 +230,15 @@ def test_a_save_of_this_service_does_not_cover_a_core_commit_that_is_not_offered
     point covers the core's commit too tells the next start that the projection holds it. That start then rebuilds
     nothing, and the due item of the core's page is missing until a later rebuild, with no sign of it."""
     root, _dropped = followed
+    # A queue that the limit cuts off at its close reports a lost item too, and here only the point may decide.
+    monkeypatch.setattr(due_state_queue, "STOP_SECONDS", 60.0)
     due_state.reconcile(root)
     due_state_queue.start(root)
     applied, projection = [], due_state_queue._held(root)
     try:
+        # The projection has no covered points yet, so the start rebuilds it, and until then it says "lost" by itself.
+        with projection.lock:
+            assert projection.lock.wait_for(lambda: projection.publishes and not projection.lost, timeout=60)
         with another_process(monkeypatch, marked=True):
             write.commit(writer, put(PAGE.format("Tide table"), identified("Tide table")))
         write.commit(writer, put(PAGE.format("Reef chart"), identified("Reef chart")))
@@ -252,6 +281,44 @@ def test_a_page_that_the_core_created_has_its_question_whose_it_is_opened(follow
     contextvars.copy_context().run(follow)
     page_id = memory_refs.read_identity(find_corpus.parse_page(root / tide, 0, root).frontmatter).id
     assert list(ownership_rotation.asked(root)) == ([page_id] if created else [])
+
+
+@pytest.mark.parametrize("linked", ["for the first time", "before the save too", "while no corpus is at hand"])
+def test_a_name_without_a_page_that_a_core_save_links_is_offered(followed, writer, monkeypatch, linked):  # noqa: F811
+    """The core asks nobody whether a name deserves a page, so a question that the door drops is lost, and one without a
+    record cannot be dismissed. A page that linked the name before would ask again at each edit. Without a corpus the
+    reply must say that advice is missing, or it passes for one with nothing to ask."""
+    root, _dropped = followed
+    worker_writes(monkeypatch)
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
+    tide = PAGE.format("Tide table")
+    write.commit(writer, put(tide, page("Tide table")))
+    if linked != "while no corpus is at hand":
+        semantic_contract.warm_corpus_context(root)
+    with another_process(monkeypatch, marked=True):
+        write.commit(writer, put(tide, page("Tide table", "See the [[Lantern ferry]].")))
+    terminal = {"_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed", "path": tide,
+                "leaf_result": {"path": tide, "semantic": {"kept": True}}}
+    reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=terminal, intents=[
+        {"wrote": [tide], "created": [], "named_before": ["lantern ferry"] if linked == "before the save too" else []}])
+
+    def answered() -> dict:
+        writer_lease._ACTIVE_MUTATION_TRACE.set(("a-request", "edit_note", "none"))
+        with write_advice.collecting(root) as collector:
+            run = write_advice.Run(collector, save_door.follow_saved(root, reply))
+            run.before()
+            with read.snapshot(root):
+                run.inside()
+        return run.merged(with_due=True)
+
+    given = contextvars.copy_context().run(answered)
+    offered = given["leaf_result"]["semantic"].pop("undeclared_referents", {"names": []})["names"]
+    recorded = [row["family"] for row in review_state.ReviewStateStore(root).load()["surfaced"].values()]
+    is_new = linked == "for the first time"
+    assert [(name["name"], name["origin"]) for name in offered] == [("Lantern ferry", tide)] * is_new
+    assert recorded == ["undeclared_referents"] * is_new
+    assert given["_worker_advice_unavailable"] == write_advice.ADVICE_SKIPPED
+    assert given["leaf_result"] == terminal["leaf_result"]
 
 
 def test_no_number_of_core_saves_makes_a_page_save_wait_for_a_whole_build(followed, writer, monkeypatch):  # noqa: F811

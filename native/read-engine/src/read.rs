@@ -803,8 +803,12 @@ pub fn page_id(id: Option<&str>, path: &str, content_hash: &str) -> String {
 
 /// `page_ids.part_id`: the short id of a part, of its lasting identity and its present version.
 pub(crate) fn part_id(identity: &str, version: &str) -> String {
-    let head = base32(&sha256::digest(identity.as_bytes())[..5], HEAD_CHARS);
-    format!("{head}.{}", base32(&sha256::digest(version.as_bytes())[..3], VERSION_CHARS))
+    format!("{}.{}", part_head(identity), base32(&sha256::digest(version.as_bytes())[..3], VERSION_CHARS))
+}
+
+/// `page_ids.part_head`: the half of the id that lasts.
+pub(crate) fn part_head(identity: &str) -> String {
+    base32(&sha256::digest(identity.as_bytes())[..5], HEAD_CHARS)
 }
 
 /// The first 8 hex digits an id with this head starts with, and the first string after them

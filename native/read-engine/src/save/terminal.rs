@@ -6,8 +6,9 @@ use crate::json::J;
 /// The mark that Python's own save has for advice that it could not give.
 pub const ADVICE_SKIPPED: (&str, &str) = ("_worker_advice_unavailable", "advice_skipped");
 
-/// The terminal of a save that changed `path` and answers `leaf`, with `warnings` warnings in it.
-pub fn committed(given: &Given, path: &str, warnings: usize, leaf: J, marks: &[(&str, &str)]) -> J {
+/// The terminal of a save that answers `leaf`, with `warnings` warnings in it. `changed` is `path` with the page of the
+/// save, or `paths` with those of a row.
+pub fn committed(given: &Given, changed: (&str, J), warnings: usize, leaf: J, marks: &[(&str, &str)]) -> J {
     let fields = [
         ("_terminal", J::str("exomem.mutation-terminal")),
         ("version", J::Int(1)),
@@ -16,7 +17,7 @@ pub fn committed(given: &Given, path: &str, warnings: usize, leaf: J, marks: &[(
         ("status", J::str("committed")),
         ("terminal", J::Bool(true)),
         ("mutated", J::Bool(true)),
-        ("path", J::str(path)),
+        changed,
         ("request_id", J::str(&given.request_id)),
         ("receipt_id", given.receipt_id.as_ref().map_or(J::Null, J::str)),
         ("warnings_count", J::Int(warnings as i64)),

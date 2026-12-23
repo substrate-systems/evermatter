@@ -5,16 +5,19 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import closing
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from write_conformance import cli, compare, report
-from write_conformance.cases import SAVED, CaseError, saves
+from write_conformance import score as scoring
+from write_conformance.cases import SAVED, Case, CaseError, saves
 from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
 from write_conformance.image import STORE, Address, Camera, Whole
-from write_conformance.score import READS, Run, idle, score
+from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
 
@@ -70,10 +73,10 @@ def _twins(
     told = {
         "at": ("edit_note/one", 0), "tool": "edit_note", "expect": SAVED, "says": SAVED, "error": False, "claims": True,
         "reply": {"path": PAGE}, "changed": SAVE, "minted": [], "python_made": None, "titles_behind": False,
-        "advice_left_out": [],
+        "titles_moved": False, "advice_left_out": [],
     }
     return [{
-        "columns": columns, "append_only": frozenset(), "opening": OPENING, "steps": [{**told, **step}], "missed": [],
+        "columns": columns, "append_only": frozenset(), "opening": OPENING, "steps": [{**told, **step}], "missed": [], "unasked": [],
         "commits": made or {}, "audit": None, "proofs": {"integrity": ["ok"], "chain": []},
     } for step in (python, candidate)]
 
@@ -102,6 +105,31 @@ def test_a_run_in_which_the_engine_could_not_save_is_no_result() -> None:
     # A call that the engine does not serve says nothing against the run, as long as the engine made another of its kind.
     assert told("args_unported", None) == told(READS) == ([], [])
     assert told("args_unported")[0] == [] and "edit_note" in told("args_unported")[1][0]
+    # A step that another command's case needs on its way asks nothing about its own command.
+    on_the_way = _twins({"tool": "create_note"}, {"tool": "create_note", "python_made": "args_unported"})
+    assert idle([score("open", *on_the_way, "served")]) == []
+
+
+def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A case whose save goes back to Python finds no difference whatever the engine does. When another case of its command
+    # is served, only its own line can show that it tests nothing, or that it does again once the engine takes the call.
+    def told(python_made: str | None, why: str) -> list[str]:
+        monkeypatch.setitem(scoring.BY_ID, "edit_note/one", Case("edit_note/one", (), python=why))
+        run = score("open", *_twins({}, {"python_made": python_made}), "served")
+        board = report.build([run], {"candidate": "served", "fixtures": ["open"]})
+        assert board["silent"] == ({"edit_note/one": why} if python_made else {})
+        return misdeclared([run])
+
+    [silent], [outdated] = told("args_unported", ""), told(None, "not ported yet")
+    assert "compares nothing" in silent and "out of date" in outdated
+    assert told("args_unported", "not ported yet") == told(None, "") == []
+
+
+def test_a_case_with_a_refused_step_says_what_python_said_and_leaves_the_others_standing() -> None:
+    refused = {"says": "INVALID_PLAN", "reply": {"error": {"code": "INVALID_PLAN", "message": "an invented reason"}}, "claims": False}
+    twins = [{**twin, "unasked": ["edit_note/one#1"]} for twin in _twins(refused, refused)]
+    [unasked, answered] = score("open", *twins, "served").broken
+    assert "edit_note/one#1: no call" in unasked and "'INVALID_PLAN': an invented reason" in answered
 
 
 def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:
@@ -124,7 +152,62 @@ def test_waiting_for_the_title_index_does_not_hide_that_one_twin_had_lost_it() -
     assert "Before 1 of the saves" in report.markdown(both) and "made 1 of these saves" in report.markdown(both)
 
 
-def test_advice_that_the_engine_leaves_out_still_stores_what_python_stores(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_title_index_stays_where_another_writer_left_it_for_the_core_alone() -> None:
+    # Another writer's page comes between the core's plan and its commit, and before Python's save, which waits for the
+    # index. Without this the run accuses each save of a row that such a page met.
+    def after(behind: bool, python_made: str | None = None) -> set[str]:
+        twins = _twins({"titles_moved": True}, {"python_made": python_made})
+        for twin, found in zip(twins, (False, behind), strict=True):
+            twin["steps"].append({**twin["steps"][0], "at": ("edit_note/one", 1), "changed": {}, "claims": False,
+                                  "titles_moved": False, "titles_behind": found})
+        return {diff.cls for diff in score("open", *twins, "served").steps[-1].diffs}
+
+    assert after(True) == after(False, "args_unported") == set()
+    assert after(False) == after(True, "args_unported") == {"title_index:behind"}
+
+
+@pytest.fixture
+def advised(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[str]]:
+    """`advise_as_the_engine` for one test: what it replaces for the rest of a twin's process is put back."""
+    from evermatter import records, write_advice
+    from evermatter.collection_store import related_pages
+
+    def begin() -> list[str]:
+        for owner, name in ((records, "_due_state_carrier"), (records, "_capture_sweep_carrier"),
+                            (records._RecurrenceAdvice, "due"), (related_pages.RelatedPages, "notes"),
+                            (write_advice.Run, "_advice_inside")):
+            monkeypatch.setattr(owner, name, getattr(owner, name))
+        return advise_as_the_engine()
+
+    return begin
+
+
+def test_the_advice_of_a_row_is_worked_out_and_named_and_no_answer_holds_it(
+    monkeypatch: pytest.MonkeyPatch, advised: Callable[[], list[str]],
+) -> None:
+    # Python's advice beside a row would be a difference of every save. Left out without its name, an engine that never
+    # gives it would look complete.
+    from evermatter import records, save_door
+    from evermatter.collection_store import related_pages
+
+    marked: list[Any] = []
+    monkeypatch.setattr(save_door, "_leave_advice_out", lambda _root, ref: marked.append(ref))
+    monkeypatch.setattr(records, "_structured_reference", lambda _manifest, key: f"the row {key}")
+    monkeypatch.setattr(records, "_due_state_carrier", lambda *_row, **_said: {"open": 1})
+    monkeypatch.setattr(records, "_capture_sweep_carrier", lambda *_row, **_said: {"writes": 3})
+    monkeypatch.setattr(records._RecurrenceAdvice, "due", lambda _this: {"recurrence": {"every": "week"}})
+    monkeypatch.setattr(related_pages.RelatedPages, "notes", lambda _this, _created=None: {"related_pages": [PAGE]})
+    left_out = advised()
+    assert records._due_state_carrier(Path(), None, path=PAGE, key="a", values={}) is None
+    assert records._capture_sweep_carrier(Path(), None, key="a") is None
+    assert records._RecurrenceAdvice(None).due() == {}  # type: ignore[arg-type]
+    assert related_pages.RelatedPages(SimpleNamespace(root=Path(), _operation=SimpleNamespace(allows_file=None)), None).notes() == {}
+    assert (left_out, marked) == (["due_state", "capture_sweep", "recurrence", "related_pages"], ["the row a"])
+
+
+def test_advice_that_the_engine_leaves_out_still_stores_what_python_stores(
+    monkeypatch: pytest.MonkeyPatch, advised: Callable[[], list[str]],
+) -> None:
     # A reference that skips the advice whole also skips the question that a created page is asked once, and then the
     # engine's save, which never records that question, looks equal.
     from evermatter import semantic_writes, write_advice
@@ -136,8 +219,7 @@ def test_advice_that_the_engine_leaves_out_still_stores_what_python_stores(monke
         return {"structure_suggestion": {"question": "whose"}, "capture_sweep": None, "records_routing": {"to": "Log"}}
 
     monkeypatch.setattr(semantic_writes._PageAdvice, "inside", inside)
-    monkeypatch.setattr(write_advice.Run, "_advice_inside", write_advice.Run._advice_inside)
-    left_out = advise_as_the_engine()
+    left_out = advised()
     advice = semantic_writes._PageAdvice(Path(), None, None, None, None, None, created=True)
     run = write_advice.Run(write_advice.Collector(Path()), {})
     assert run._advice_inside(advice) == {"records_routing": {"to": "Log"}}

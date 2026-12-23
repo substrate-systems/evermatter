@@ -7,6 +7,7 @@ one change through Python's own commands, on a store that a service serves.
 from __future__ import annotations
 
 import sqlite3
+import threading
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,6 +23,7 @@ from test_vault_store_served import call, store_thread, stored, worker_writes  #
 from evermatter import (
     access,
     due_state,
+    due_state_queue,
     indexes,
     review_state,
     save_route,
@@ -31,7 +33,7 @@ from evermatter import (
     semantic_contract,
     structured_collections,
 )
-from evermatter.collection_store import capability, connection, runtime
+from evermatter.collection_store import admission, capability, connection, replica, runtime
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault import kb_root
 from evermatter.vault_store import projector, read, rederive, write
@@ -67,8 +69,15 @@ class Door:
         return target
 
     def reconcile(self) -> None:
+        """Rebuild the due-state projection. The store thread never waits for the queue, so wait here until the queue
+        has published the rebuild: until then a reader, Python's own route too, finds the projection before it."""
+        queue = due_state_queue._held(self.root)
+        published = queue.publishes
         with request_scope(owner_principal(surface="mcp")):
             runtime._SERVERS[self.root.resolve()].call(lambda: due_state.reconcile(self.root))
+        with queue.lock:
+            assert queue.lock.wait_for(lambda: queue.publishes > published and not (
+                queue.building or queue.handed or queue.build or queue.items), timeout=60), "the rebuild was not published"
 
 
 @pytest.fixture
@@ -76,7 +85,7 @@ def door(stored, monkeypatch):  # noqa: F811
     worker_writes(monkeypatch)
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
-    with store_thread(stored):
+    with store_thread(stored, shutdown_seconds=120):
         semantic_contract.warm_corpus_context(stored)
         yield Door(stored)
 
@@ -88,14 +97,25 @@ def remember(door: Door, title: str, text: str) -> dict[str, Any]:
 
 def declare(door: Door, method: str | None = None) -> None:
     """A collection whose rows cite pages, and which says that a page with a finding is one of its own."""
+    create(door, method)
+    set_up(door)
+    door.reconcile()
+    semantic_contract.warm_corpus_context(door.root)
+
+
+def set_up(door: Door) -> None:
+    """Wait until the service has set up the collection. A create that runs out of time to copy the store answers
+    `pending`, and until the store thread ends it, neither Python nor the core names the collection."""
+    _until(lambda: runtime._SERVERS[door.root.resolve()].pending_create is None, seconds=120)
+
+
+def create(door: Door, method: str | None = None) -> None:
     text = manifest_text().replace(CID, "77777777-7777-4777-8777-777777777777").replace("title: Work", "title: Fauna census")
     text = text.replace("strategy: markdown-items\n  source: Items\n", "strategy: sqlite\n  source: Summary\n")
     text = text.replace("    count: {type: integer}\n", "    count: {type: integer}\n    page: {type: link}\n")
     capture = f"capture:\n  method: '{method}'\n" if method else ""
     text = f"{text.removesuffix('---' + chr(10))}claims:\n  terms: [quokka, census]\n  match: {{category: [finding]}}\n{capture}---\n"
     call(door.root, "record_memory", action="create", why=WHY, manifest_path=FAUNA, manifest_text=text)
-    door.reconcile()
-    semantic_contract.warm_corpus_context(door.root)
 
 
 def test_a_page_whose_citing_row_is_gone_is_no_longer_filed(door):
@@ -126,6 +146,20 @@ def test_a_collection_with_a_row_that_cannot_be_read_counts_none(door):
             door.root, manifest, snapshot=SimpleNamespace(records=(), diagnostics=("a row that cannot be read",)))
 
     _until(lambda: door.target()["has_whole_rows"] is False)
+
+
+def test_a_collection_that_is_set_up_after_its_create_answered_is_a_target_then(door, monkeypatch):
+    """Catches a save that never asks whether its page belongs to a collection, once the state was read too early."""
+    covering, is_copied = replica.covering_head, threading.Event()
+    monkeypatch.setattr(admission, "_attempt_deadline", lambda manager, root: 0.0)
+    monkeypatch.setattr(replica, "covering_head", lambda *asked: covering(*asked) if is_copied.is_set() else None)
+    create(door)
+    assert door.settled()["routing"]["targets"] == []
+
+    is_copied.set()
+    set_up(door)
+
+    assert door.target()["path"] == FAUNA
 
 
 def test_a_method_that_is_gone_is_not_named(door):

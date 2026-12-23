@@ -28,6 +28,8 @@ START = datetime(2026, 3, 10, 9, 0, 0, 250_000, tzinfo=UTC)
 # One second: enough to tell two steps apart in every stamp, and far below the writer lease's lifetime.
 STEP = timedelta(seconds=1)
 _PRODUCT = "evermatter"
+#: The module that commits as another writer, and what a site says of a draw below it.
+_BETWEEN, ANOTHER = f"{__package__}.between", "another writer"
 
 
 class Mint(NamedTuple):
@@ -39,10 +41,16 @@ class Mint(NamedTuple):
 
 
 def _site(frame: FrameType | None) -> str:
-    """The product functions on the stack, innermost first; empty when the product is not on it."""
+    """The product functions on the stack, innermost first; empty when the product is not on it.
+
+    Each twin calls the other writer (`between`) from elsewhere, so a draw of that writer names no function above it.
+    """
     names = []
     while frame is not None:
         module = frame.f_globals.get("__name__") or ""
+        if module == _BETWEEN:
+            names.append(ANOTHER)
+            break
         if module == _PRODUCT or module.startswith(f"{_PRODUCT}."):
             names.append(f"{module.removeprefix(f'{_PRODUCT}.')}.{frame.f_code.co_qualname}")
         frame = frame.f_back

@@ -14,6 +14,8 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from read_conformance.fixtures import FOLDERS
+
 SAVED = "saved"
 READ = "read"
 OPEN, GOVERNED = "open", "governed"
@@ -23,7 +25,9 @@ _ROSTER, _UNICODE, _LONG, _CHECKLIST = (
     "Lighthouse keeper roster", "Naïve café — 港口 notes", "Long fog watch journal", "Dockside mooring checklist",
 )
 _DELIVERIES, _BOATS, _REPAIRS = "Harbor deliveries", "Boote im Hafen", "Reparaturen am Boot"
-_WORK = "Harbor work plan"
+_DREDGING, _WORK = "Dredging season", "Harbor work plan"
+_AGREED = {"status": "planned", "commitment": "committed", "horizon": "quarter"}
+
 KEPT_ORIGINAL = "bell-count.csv"
 
 Replies = list[Any]
@@ -47,6 +51,17 @@ class Edit(NamedTuple):
     to: str | None = None
 
 
+class Row(NamedTuple):
+    """What another writer saves in the collection of this title: a new row, or new ``values`` of the row that ``of`` names.
+
+    ``of`` is a part of that row's natural key that no other row of the collection has.
+    """
+
+    collection: str
+    values: dict[str, Any]
+    of: str | None = None
+
+
 class Step(NamedTuple):
     """One public call. ``arguments`` may be a function of the case's earlier replies: a revert names a version."""
 
@@ -55,13 +70,15 @@ class Step(NamedTuple):
     expect: str
     external: bool = False
     #: What another writer commits between the core's plan for this save and its commit (`between`).
-    meanwhile: Sequence[Edit] = ()
+    meanwhile: Sequence[Edit | Row] = ()
 
 
 class Case(NamedTuple):
     id: str
     steps: Sequence[Step]
     fixture: str = OPEN
+    #: Why Python makes every save of this case in the engine's twin too, so that the case compares none (`score.unheard`).
+    python: str = ""
 
     @property
     def command(self) -> str:
@@ -80,8 +97,27 @@ def _recall(turn: str) -> Step:
     return Step("recall_context", {"turn": turn}, READ)
 
 
+def plans(layout: str) -> tuple[str, dict[str, Any]]:
+    """What a build adds to the shared fixture: a plan collection, with a due day."""
+    folder = f"{FOLDERS[layout].records.removesuffix('Records')}Planning/{_DREDGING}"
+    return "manage_memory", {"operation": "plans.create", "arguments": {
+        "manifest_path": f"{folder}/_collection.md", "why": "An invented season.",
+        "manifest_text": f"---\ntype: collection\nexomem_id: 00000000-0000-4000-8000-0000000000d5\ntitle: {_DREDGING}\n"
+                         "semantic_profile: planning\ncollection_version: 1\nschema_version: 1\nlifecycle: active\n"
+                         "storage: {strategy: sqlite, source: Items, format_version: 1}\ndated: {due: due}\n"
+                         "item_schema:\n  natural_key: [title]\n  fields:\n    title: {type: string, required: true}\n"
+                         + "".join(f"    {name}: {{type: string}}\n" for name in (
+                             "kind", "status", "lifecycle", "priority", "commitment", "horizon", "health", "area", "parent"))
+                         + "    due: {type: date}\n---\n",
+    }}
+
+
 def _rows() -> Step:
     return Step("query_records", {"collection": _DELIVERIES}, READ)
+
+
+def _plans() -> Step:
+    return Step("query_plan_items", {"collection": _DREDGING}, READ)
 
 
 def _observe(
@@ -120,25 +156,44 @@ def _episode(subject: str, summary: str, expect: str = SAVED, *, meanwhile: Sequ
     return Step("save_episode", arguments, expect, meanwhile=meanwhile)
 
 
-def _deliver(item: str, date: str, quantity: int, expect: str = SAVED, **more: Any) -> Step:
+def _deliver(
+    item: str, date: str, quantity: Any, expect: str = SAVED, *, meanwhile: Sequence[Edit | Row] = (), **more: Any,
+) -> Step:
     return Step("add_record", {
         "collection": _DELIVERIES, "item": {"item": item, "date": date, "quantity": quantity},
         "why": "An invented delivery.", **more,
-    }, expect)
+    }, expect, meanwhile=meanwhile)
 
 
-def _amend(record: Any, changes: dict[str, Any], expect: str = SAVED, **more: Any) -> Step:
+def _amend(
+    record: Any, changes: dict[str, Any], expect: str = SAVED, *, meanwhile: Sequence[Edit | Row] = (), **more: Any,
+) -> Step:
     return Step("edit_record", lambda replies: {
         "collection": _DELIVERIES, "record": record(replies) if callable(record) else record, "changes": changes,
         "why": "An invented miscount.", **more,
-    }, expect)
+    }, expect, meanwhile=meanwhile)
+
+
+def _plan(
+    title: str, expect: str = SAVED, *, body: str | None = None, meanwhile: Sequence[Edit | Row] = (), **item: Any,
+) -> Step:
+    return Step("add_plan_item", lambda replies: {
+        "collection": _DREDGING, "why": "An invented aim.", **({"body": body} if body else {}),
+        "item": {name: value(replies) if callable(value) else value for name, value in {"title": title, **item}.items()},
+    }, expect, meanwhile=meanwhile)
+
+
+def _replan(**more: Any) -> Step:
+    """A change of the item that the step before saved."""
+    return Step("edit_plan_item", lambda replies: {
+        "collection": _DREDGING, "plan_item": replies[-1]["id"], "why": "An invented turn of the weather.", **more}, SAVED)
 
 
 def _row(collection: str, item: dict[str, Any], expect: str = SAVED, **more: Any) -> Step:
     return Step("add_record", {"collection": collection, "item": item, "why": "An invented row.", **more}, expect)
 
 
-def _plan(replies: Replies) -> dict[str, Any]:
+def _work_plan(replies: Replies) -> dict[str, Any]:
     """The call that makes a plan collection from the example that `records.describe` gave, with a column of its own."""
     example = replies[-1]["examples"]["planning_work"]
     text = example["manifest_text"].replace("title: Intended work", f"title: {_WORK}")
@@ -397,7 +452,7 @@ CASES: tuple[Case, ...] = (
         _read(_UNICODE), _read(_UNICODE, "history"),
         _observe(_ROSTER, "The night rota has two keepers"),
         _edit(_ROSTER, "link_observation", span="The night rota has two keepers", unlinked_reason=None,
-              links=[{"relation": "supports", "page": _TIDE}, {"page": _UNICODE, "relation": "relates_to"}]),
+              links=[{"relation": "supports", "page": _TIDE}, {"page": _UNICODE, "relation": "refines"}]),
         _read(_ROSTER, "units"),
         _edit(_ROSTER, "set_fields", fields={"größe": "klein"}), _read(_ROSTER),
         _edit(_ROSTER, "set_fields", fields={"severity": "low", "größe": "groß"}, expect="INVALID_ARGUMENT"),
@@ -489,20 +544,21 @@ CASES: tuple[Case, ...] = (
     )),
     Case("create_note/blank_title", (_create(" ", "A page without a name.", expect="MISSING_ARGUMENT"),)),
     Case("create_note/taken_title", (_create(_TIDE, "The same name again.\n\n## Observations\n- [finding] Twice"),)),
-    # Another writer left two pages that link to one which nobody has written, by the end of its path and by its file name.
-    # The save that writes the page has to lead both to it, though it changes no byte of them. Two other pages relate to a
-    # page in a field, one of them from the other end. The answer of the save that writes such a page tells of the field, and
-    # so does the answer of every later save to it.
+    # Another writer left three pages that name one which nobody has written: a field and a text by the end of its path, and
+    # a field by its file name alone. The save that writes the page has to lead all three to it, though it changes no byte
+    # of them. A fourth names another such page in a field that states its relation from the other end.
     Case("create_note/named_before", (
         _observe(_ROSTER, "The pump rota was agreed", meanwhile=(
-            _page("Pump repair log", 0xE2, text="Repaired as [[Bilge pump method]] says."),
+            _page("Pump repair log", 0xE2, front='sources:\n  - "[[Insights/Bilge pump method]]"\n'),
             _page("Pump valve order", 0xE3, text="Ordered as [[Insights/Bilge pump method]] says."),
-            _page("Pump crew briefing", 0xE4, front='sources:\n  - "[[Pump oil chart]]"\n'),
+            _page("Pump crew briefing", 0xE4, front='sources:\n  - "[[Bilge pump method]]"\n'),
             _page("Old pump parts", 0xE6, front='superseded_by: "[[Insights/Pump spare parts]]"\n'))),
         # The index pages do not count the four yet, so Python makes the next page and counts them.
         _create("Pump spare parts", "Two valves are left.\n\n## Observations\n- [finding] Two valves are left #harbor"),
         _create("Bilge pump method", "Prime it first.\n\n## Observations\n- [finding] A primed pump draws #harbor"),
-        _create("Pump oil chart", "Oil it monthly.\n\n## Observations\n- [finding] Thin oil runs out #harbor"),
+        # Each answer about the page tells of the two that cite it.
+        _observe("Bilge pump method", "The pump drew after one fill"), _edit("Bilge pump method", "set_tags", tags=["harbor"]),
+        # Each answer about this one would tell of the page that it replaced.
         _observe("Pump spare parts", "One valve went to the bilge"),
         _read("Bilge pump method"), _read("Pump repair log"), _read("Pump valve order"), _read("Pump crew briefing"),
     )),
@@ -518,7 +574,8 @@ CASES: tuple[Case, ...] = (
     Case("create_note/key_order", (
         _create("Lamp oil trial", "Two oils burned side by side.\n\n## Observations\n- [finding] Thin oil burns longer #harbor",
                 type="experiment",
-                fields={"started": "2026-02-01", "hypothesis": "Dünnes Öl brennt länger", "duration": "two weeks", "n": 2}),
+                fields={"started": "2026-02-01", "hypothesis": "Dünnes Öl brennt länger", "domain": "harbor", "n": 2,
+                        "duration": "two weeks"}),
         _read("Lamp oil trial"),
         _create("Lamp wick trial", "Two wicks.\n\n## Observations\n- [finding] The broad wick smokes #harbor",
                 type="experiment", fields={"started": "2026-02-01", "größe": "klein", "farbe": "rot"}, expect="INVALID_ARGUMENT"),
@@ -556,7 +613,8 @@ CASES: tuple[Case, ...] = (
         _deliver("canvas", "2026-03-10", 1),
         _amend(_reply(0, "id"), {"quantity": 4, "größe": "klein", "anmerkung": "nass"},
                options={"new_fields": ["größe", "anmerkung"]}),
-        _amend(_reply(1, "id"), {"zustand": "gut", "quantity": 5, "anmerkung": "trocken"},
+        _amend(_reply(1, "id"), {"quantity": 6, "größe": "mittel", "anmerkung": "feucht"}),
+        _amend(_reply(2, "id"), {"zustand": "gut", "quantity": 5, "anmerkung": "trocken"},
                options={"new_fields": ["zustand"], "delete_fields": ["größe"]}),
         _rows(),
     )),
@@ -569,14 +627,57 @@ CASES: tuple[Case, ...] = (
         _amend(_reply(0, "id"), {"quantity": 5}, expect="STALE_ITEM"), _rows(),
     )),
     Case("edit_record/absent_row", (_amend("aaaaaaa.bbbb", {"quantity": 5}, expect="ITEM_NOT_FOUND"),)),
+    Case("add_record/body_and_date", (
+        _deliver("anchor", "2026-03-10", 2, body="Two anchors, one *bent*.\n", effective_at="2026-03-11"), _rows(),
+    )),
+    Case("add_record/held", (
+        _deliver("chain", "2026-03-12", "many", expect="SCHEMA_FIELD_TYPE"),
+        Step("add_record", lambda replies: {
+            "collection": _DELIVERIES, "held": replies[0]["error"]["retry"]["arguments"]["held"], "item": {"quantity": 4},
+            "why": "An invented count."}, SAVED),
+        _rows(),
+    )),
+    # Another writer's commit between the plan of a row and its commit. The row hashes over the head of its collection, so a
+    # plan of the older head would break the chain or drop the other writer's row.
+    Case("add_record/meanwhile_row", (
+        _deliver("oakum", "2026-03-13", 3, meanwhile=(Row(_DELIVERIES, {"item": "hemp", "date": "2026-03-13", "quantity": 1}),)),
+        _rows(),
+    )),
+    Case("add_record/meanwhile_same_key", (
+        _deliver("resin", "2026-03-14", 3, expect="RECORD_ID_CONFLICT", meanwhile=(
+            Row(_DELIVERIES, {"item": "resin", "date": "2026-03-14", "quantity": 8}),)),
+        _rows(),
+    )),
+    Case("add_record/meanwhile_page", (_deliver("beeswax", "2026-03-15", 2, meanwhile=(_line(_ROSTER),)), _rows())),
+    Case("edit_record/meanwhile_same_row", (
+        _deliver("twine", "2026-03-16", 1),
+        _amend(_reply(0, "id"), {"quantity": 2}, expect="STALE_ITEM", meanwhile=(Row(_DELIVERIES, {"quantity": 5}, of="twine"),)),
+        _rows(),
+    )),
     # add_plan_item and edit_plan_item
+    Case("add_plan_item/plain", (
+        _plan("Clear the channel", kind="outcome", due="2026-05-01", body="Before the herring fleet.\n"),
+        _plan("Hire a dredger", kind="initiative", **_AGREED,
+              parent=lambda replies: "evermatter://plan/{collection_id}/{plan_id}".format(**replies[0])), _plans(),
+    )),
+    Case("add_plan_item/unknown_status", (_plan("Sound the basin", status="halfway", expect="INVALID_PLAN"),)),
+    Case("add_plan_item/no_parent", (_plan("Buoy the wreck", kind="work-item", **_AGREED, expect="INVALID_PLAN_RELATION"),)),
+    Case("edit_plan_item/plain", (
+        _plan("Paint the lamp house", kind="outcome", **_AGREED),
+        _replan(changes={"due": "2026-06-01"}), _replan(status="active"),
+        _replan(status="completed"), _plans(),
+    )),
+    Case("add_plan_item/meanwhile_registry", (  # Python reads the registries for the core, so it makes the first save
+        _plan("Sound the harbor mouth", meanwhile=(
+            Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote before the plan.\n"),)),
+        _plan("Sound the inner basin"), _plans(),
+    )),
     Case("add_plan_item/key_order", (
         Step("inspect_memory", {"operation": "records.describe"}, READ),
-        Step("manage_memory", _plan, SAVED),
+        Step("manage_memory", _work_plan, SAVED),
         Step("add_plan_item", {
             "why": "An invented task.", "collection": _WORK,
-            "item": {"title": "Repair the north light", "kind": "outcome", "größe": "klein", "commitment": "committed",
-                     "area": "harbor"}}, SAVED),
+            "item": {"title": "Repair the north light", "kind": "outcome", "größe": "klein", **_AGREED, "area": "harbor"}}, SAVED),
         Step("query_plan_items", {"collection": _WORK}, READ),
         Step("edit_plan_item", lambda replies: {
             "why": "An invented change.", "plan_item": replies[2]["id"], "collection": _WORK,

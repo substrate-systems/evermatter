@@ -309,7 +309,9 @@ class Service:
     ) -> dict[str, Any]:
         response = self.post_mcp(tool, arguments, token, local=local, key=key)
         assert response.status_code == 200, (response.status_code, response.text, self.tail())
-        return result_of(response)["structuredContent"]
+        result = result_of(response)
+        assert "structuredContent" in result, (result, self.tail())
+        return result["structuredContent"]
 
     def post_rest(self, command: str, arguments: dict[str, Any]) -> httpx.Response:
         return self.ask(

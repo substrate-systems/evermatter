@@ -28,10 +28,17 @@ pytestmark = [
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
 @pytest.mark.parametrize(("command", "python_keeps"), [
-    ("add_observation", {"args_unported", "name_unresolved", "not_owner", "registry_skew", "vault_layout"}),
-    ("create_note", {"args_unported", "derivation_behind", "vault_layout"}),
-    ("edit_note", {"args_unported", "name_unresolved", "not_owner"}),
-    ("save_episode", {"args_unported", "derivation_behind"}),
+    ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "registry_skew"}),
+    # A case in which another writer leaves a page, or cites a source of a class, hands saves back; so do its other steps.
+    ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
+                     "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
+    ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner"}),
+    ("save_episode", {"args_unported", "derivation_behind", "registry_skew",
+                      "Python: add_observation args_unported", "Python: add_observation page_unported"}),
+    ("add_record", {"args_unported"}),
+    ("edit_record", {"args_unported"}),
+    ("add_plan_item", {"args_unported", "registry_skew"}),
+    ("edit_plan_item", set()),
 ])
 def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     command: str, python_keeps: set[str], layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
@@ -43,6 +50,8 @@ def test_a_save_of_the_engine_stores_and_answers_what_python_does(
     assert (board["different"], board["broken"]) == (0, [])
     made = board["layouts"][layout]["commits"]
     assert made.pop("core") > 0
+    if (command, layout) == ("add_observation", "nested"):  # its link lands on a page outside the knowledge folder
+        python_keeps = {*python_keeps, "page_unported"}
     assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps
     # The daily audit judges the same saves from the store and the journal alone, and Python's own pages beside them.
     for audit in board["audits"].values():

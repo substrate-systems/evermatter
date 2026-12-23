@@ -25,15 +25,17 @@ commits the others, and the run prints how many commits each made and why.
 A `served` run prints the same count, with the engine's name for each save that it left to Python. Python makes such a
 save in both twins, so the two always agree and the step says nothing about the engine. The report counts it as
 `uncompared`, with the engine's reason and the step's name, and so it counts a step that only reads. Only a save that
-the engine made can be `matched`. A difference counts whoever made the step. The reason `deadline` is the machine's: the
+the engine made can be `matched`. A case of which Python made every save compares nothing, so it has to say why
+(`Case.python`) and the report lists it. The run fails when such a case says nothing, and when a case that says so is served
+after all. A difference counts whoever made the step. The reason `deadline` is the machine's: the
 engine gives a save back when its commit would hold the store too long, so take a release build and a quiet machine.
 
-The engine works out only a part of the advice that Python gives with a save, so the reference answers with that part
-too and marks the rest as Python marks advice that ran out of time (`served.advise_as_the_engine`). The report names
-each block that was left out and its steps, neither as equal nor as different. What the advice stores is compared:
-Python's whole advice still runs, so a question that it records as asked is a difference when the engine's save
-records none. Before each save the run also reads the parts of the state that a door keeps, and fails when one of them
-is older than the vault (`evermatter.save_state`).
+A save of the engine carries only a part of the advice that Python gives with a save, so the reference answers with
+that part too and marks the rest as Python marks advice that ran out of time (`served.advise_as_the_engine`). The
+report names each block that was left out and its steps, neither as equal nor as different. What the advice stores is
+compared: Python's whole advice still runs, so a question that it records as asked is a difference when the engine's
+save records none. Before each save the run also reads the parts of the state that a door keeps, and fails when one of
+them is older than the vault (`evermatter.save_state`).
 
 A new vault keeps its pages at its root, and an older one in a folder inside, which changes how a page is named and
 linked. A run therefore builds and judges each fixture in both layouts, at the same time, and prints one line for each.
@@ -66,10 +68,10 @@ it. Every step says what Python must answer, so a case that tests nothing fails 
 
 Two shapes of a save need more than a public call:
 
-- Another writer's commit comes between the core's plan and its commit (`between.py`, `Step.meanwhile`). The child holds
-  the write boundary until the core waits for it, stops the core's process, commits, and lets the core go on. In Python's
-  twin the same commit is made before the save. The core must then store what Python stores after that commit, or hand
-  the save back.
+- Another writer's commit, of a page or of a row, comes between the core's plan and its commit (`between.py`,
+  `Step.meanwhile`). The child holds the write boundary until the core waits for it, stops the core's process, commits,
+  and lets the core go on. In Python's twin the same commit is made before the save. The core must then store what
+  Python stores after that commit, or hand the save back.
 - A nested vault has pages outside the knowledge folder (`cases.OUTSIDE`), which the store does not hold. A link reaches
   such a page by its name.
 
@@ -147,4 +149,4 @@ run from then on. Where the copy has to stand is as above.
   step's comparison is the drill's result.
 - **The daily audit of real saves** (`evermatter.save_audit`) shares its comparison with this oracle
   (`evermatter.stored_rows`). A `served` run ends with it, over the saves that the engine just made. A command that the
-  engine takes on is audited without a change.
+  engine takes on is audited without a change, also one that saves a collection's row and no page.

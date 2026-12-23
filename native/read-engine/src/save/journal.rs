@@ -10,11 +10,12 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use rusqlite::Connection;
 use serde_json::{json, Value};
 
 use super::canonical::Stored;
 use super::token::Token;
-use super::{boundary, Command, Refusal};
+use super::{boundary, rows, Command, Refusal};
 use crate::model::PageRef;
 
 pub struct Journal {
@@ -74,9 +75,16 @@ impl Journal {
     }
 }
 
-/// Remove the files of tokens that are older than an outcome is kept.
-pub fn prune(folder: &Path, now_ms: u64) {
-    let expired = Token::expired_below(now_ms);
+/// Remove the files of tokens that are past their time and older than every outcome in `store`. The store keeps its last
+/// outcomes however old the clock makes them (`txn::KEPT_ROWS`), and by the clock alone one jump ahead would take the
+/// files of all of them.
+pub fn prune(folder: &Path, store: &Connection, now_ms: u64) {
+    let oldest = "SELECT MIN(key) FROM store_meta WHERE key >= ?1 AND key < ?1 || 'g'"; // a token has no digit above f
+    let Ok(oldest) = store.query_row(oldest, [rows::OUTCOME], |row| row.get::<_, Option<String>>(0)) else { return };
+    let mut expired = Token::expired_below(now_ms);
+    if let Some(kept) = oldest.as_deref().and_then(|key| key.strip_prefix(rows::OUTCOME)) {
+        expired = expired.min(kept.to_owned());
+    }
     for entry in fs::read_dir(folder).into_iter().flatten().flatten() {
         let name = entry.file_name();
         if name.to_str().is_some_and(|name| name.ends_with(".jsonl") && name < expired.as_str()) {

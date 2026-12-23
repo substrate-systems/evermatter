@@ -13,7 +13,7 @@ from evermatter import save_audit
 
 from .compare import BLOCKING
 from .declared import NOT_READ, entries
-from .score import DIFFERENT, MATCHED, OPENING, UNCOMPARED, Run, Scored
+from .score import DIFFERENT, MATCHED, OPENING, UNCOMPARED, Run, Scored, silence, unheard
 
 SCHEMA = 2
 
@@ -33,11 +33,13 @@ def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
     for step in steps:
         if step.verdict == UNCOMPARED:
             reasons.setdefault(f"{step.command}: {step.python_made}", []).append(step.name)
+    silent = sorted(case for case, alone in unheard(runs).items() if alone)
     commands = {}
     for command in dict.fromkeys(step.command for step in steps):
         mine = [step for step in steps if step.command == command]
         commands[command] = {
-            "cases": len({step.at.case for step in mine}), "steps": len(mine),
+            "cases": len({step.at.case for step in mine}), "silent": sum(case.startswith(f"{command}/") for case in silent),
+            "steps": len(mine),
             **_counts(mine), "carried": sum(step.carried for step in mine),
         }
     layouts = {}
@@ -58,7 +60,8 @@ def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema": SCHEMA, "source": source,
         "steps": len(steps), **_counts(steps), "layouts": layouts,
-        "commands": commands, "uncompared_reasons": dict(sorted(reasons.items())),
+        "commands": commands, "silent": {case: silence(case) for case in silent},
+        "uncompared_reasons": dict(sorted(reasons.items())),
         "advice_left_out": dict(sorted(left_out.items())),
         "classes": dict(sorted(classes.items(), key=lambda pair: (rank.get(pair[0], len(rank)), pair[0]))),
         "broken": [line for run in runs for line in run.broken],
@@ -102,11 +105,15 @@ def markdown(board: dict[str, Any]) -> str:
               f"uncompared: {board['uncompared']}.", "",
               *(f"- Layout {layout}: {row['steps']} steps, {row['matched']} matched, {row['different']} different, "
                 f"{row['uncompared']} uncompared{_commits(row['commits'])}." for layout, row in board["layouts"].items()), "",
-              "| command | cases | steps | matched | different | uncompared | carried values |",
-              "|---|---:|---:|---:|---:|---:|---:|"]
+              "| command | cases | of these without a save of the candidate's own | steps | matched | different | uncompared "
+              "| carried values |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|"]
     for command, row in board["commands"].items():
-        lines.append(f"| {command} | {row['cases']} | {row['steps']} | {row['matched']} | {row['different']} "
+        lines.append(f"| {command} | {row['cases']} | {row['silent']} | {row['steps']} | {row['matched']} | {row['different']} "
                      f"| {row['uncompared']} | {row['carried']} |")
+    if board["silent"]:
+        lines += ["", "| Case that compares none of the candidate's own saves | why |", "|---|---|"]
+        lines += [f"| {case} | {why or '**not said**'} |" for case, why in board["silent"].items()]
     if board["uncompared_reasons"]:
         lines += ["", "| Python made it in both twins, so uncompared | steps |", "|---|---|"]
         lines += [f"| {reason} | {', '.join(names)} |" for reason, names in board["uncompared_reasons"].items()]

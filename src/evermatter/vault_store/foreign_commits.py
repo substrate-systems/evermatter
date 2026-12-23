@@ -19,6 +19,7 @@ and a core may commit only while it does (``save_door.serve``).
 
 from __future__ import annotations
 
+import json
 import logging
 import threading
 from dataclasses import dataclass, field
@@ -65,6 +66,10 @@ class _Followed:
     #: Paths whose after-reply work the store thread still owes, and whether any foreign commit owes some.
     paths: dict[str, None] = field(default_factory=dict)
     owes: bool = False
+    #: Rows of the core whose due-state step is owed: each one's collection and transition.
+    rows: list[tuple[str, str]] = field(default_factory=list)
+    #: The last records transaction whose row these caches know.
+    txn: int = 0
     #: How many of the core's commits handed their paths on. The start check covers what an earlier run left.
     handed: int = 0
     #: Whether a core served at the last look, so one that is gone since may have left a commit.
@@ -136,6 +141,8 @@ def notice(vault_root: Path, conn: Connection, revision: int) -> None:
                 followed.handed = now.commits
             if foreign:
                 _follow(Path(vault_root), conn, revision, followed, marked=marked)
+                _follow_rows(conn, followed)
+            followed.txn = connection.pin_commit(conn)  # this process's own rows owe nothing here
             for made in tuple(followed.own):
                 if made <= now.revision:
                     followed.own.discard(made)
@@ -170,11 +177,12 @@ def _accounted(followed: _Followed, now: _Seen) -> bool:
     return counted + sum(made in own for made in range(seen.revision + 1, now.revision + 1)) == moved
 
 
-def look(vault_root: Path) -> tuple[tuple[str, ...], Points] | None:
+def look(vault_root: Path) -> tuple[tuple[str, ...], tuple[tuple[str, str], ...], Points] | None:
     """On the store thread: follow what the store holds now.
 
-    The paths whose after-reply work the caller hands on next, and the store's point pair at a snapshot whose
-    commits they all come from, or None. A later pair would cover a commit whose paths are still owed.
+    The paths whose after-reply work the caller hands on next, the rows whose due-state step it does, and the
+    store's point pair at a snapshot whose commits they all come from, or None. A later pair would cover a commit
+    that is still owed.
     """
     from .. import due_state_queue, save_door
 
@@ -188,10 +196,11 @@ def look(vault_root: Path) -> tuple[tuple[str, ...], Points] | None:
     if points is None:
         return None
     with followed.lock:
-        paths, followed.paths, followed.owes = tuple(followed.paths), {}, False
+        paths, rows = tuple(followed.paths), tuple(followed.rows)
+        followed.paths, followed.rows, followed.owes = {}, [], False
         if followed.seen is not None:
             followed.handed = followed.seen.commits
-        return paths, points
+        return paths, rows, points
 
 
 def unoffered(vault_root: Path, conn: Connection) -> bool:
@@ -243,6 +252,29 @@ def _follow(root: Path, conn: Connection, revision: int, followed: _Followed, *,
         # The corpus has a point of its own in the log. It must not wait for a resolver that nobody keeps.
         find.advance_corpus(root, followed.seen.revision, revision, holds)
     followed.paths.update(dict.fromkeys(holds))
+
+
+def _follow_rows(conn: Connection, followed: _Followed) -> None:
+    """Take the rows that the core saved since the last step. The audit log names pages only, so its results name them.
+
+    They are read with the commits that the point pair covers. A pair that covers a row whose step nobody took would
+    hide the row from the start check, and a process that then stopped would lose its due item without a trace.
+    """
+    from ..save_settle import RESULT
+
+    mixed = conn.execute("SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = ?", (core_witness.MIXED,)).fetchone()
+    # Every commit of the core that saves a row is a mixed one.
+    if mixed is not None and mixed[0] > followed.seen.commits:
+        for (transition,) in conn.execute(
+                "SELECT transition_id FROM txns WHERE txn_id > ? ORDER BY txn_id", (followed.txn,)).fetchall():
+            # Tokens rise with time, so a new result is among the last. A row that this process saved has none.
+            result = conn.execute(
+                "SELECT value FROM store_meta WHERE key > ? AND key < ? "
+                "AND json_extract(value, '$.terminal.leaf_result.audit_correlation') = ? ORDER BY key DESC LIMIT 1",
+                (RESULT, RESULT + "~", transition)).fetchone()
+            for intent in json.loads(result[0])["intents"] if result else []:
+                if "row_saved" in intent:
+                    followed.rows.append((intent["row_saved"], transition))
 
 
 def _drop(root: Path) -> None:
