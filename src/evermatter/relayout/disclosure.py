@@ -960,13 +960,13 @@ def _assignment(
 
 def require_membership(
     root: Path, audit: dict, moved: Mapping[str, str], restored: Collection[str] = (),
-) -> list[str]:
+) -> tuple[list[str], list[str]]:
     """Check the actual memberships of the moved files and of the files that only the disk holds.
 
     The marker keeps the service out, so nobody but a person can repair a file here, and each refusal names the file. The
     audit states the outside files that the plan read. A person can therefore move such a file away: the checks of paths
-    keep it in the count, with the scopes that the plan proved. Return each outside file that the plan did not read. It
-    is in neither state, so the move took nothing from it, and nothing compares it.
+    keep it in the count, with the scopes that the plan proved. Return each outside file that the plan did not read, and
+    each that is gone. The first is in neither state, so the move took nothing from it, and nothing compares it.
     """
     state, compiled, _ = read_policy(root)
     cfg_state, cfg, _, _ = _load_access(root)
@@ -1062,7 +1062,7 @@ def require_membership(
                 f"{disk_entries.PUT_IT_BACK}",
             )
         raise _differs("The committed layout has different scope members.")
-    return unread
+    return unread, sorted(path for path in gone if not os.path.lexists(root / path))
 
 
 def _differs(problem: str) -> OpError:

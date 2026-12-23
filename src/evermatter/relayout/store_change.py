@@ -243,7 +243,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
     from it, so it gives the class back. `reversing` finishes a move that the same run takes back: no reader sees it,
     so neither a class that it lost nor a page that does not derive stops the run that restores it. That run compares
     with the classes in this move's audit, so an audit without them must derive. Return the classes that the move added
-    or gave back, and the files that it did not place.
+    or gave back, and the files that came or went since the plan.
     """
     root = Path(writer.root)
     with layout.relayout_recovery(root), read.snapshot(root) as view:
@@ -306,20 +306,23 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
 
 
 def require_membership(root: Path, audit: dict, moved: dict[str, str], restored: Collection[str]) -> dict:
-    """Prove who may read the vault after a move, and report each file that the move did not place.
+    """Prove who may read the vault after a move, and report each file that came or went since the plan.
 
-    Such a file came after the plan, or no walk of the vault keeps it. It stands where it stood, and it takes the path
-    scopes of its place in the other layout too (`layout.places`), so a restricted reader gains nothing from it.
+    One that came stands where it stood, and it takes the path scopes of its place in the other layout too
+    (`layout.places`), so a restricted reader gains nothing from it.
     """
-    left = set(disclosure.require_membership(root, audit, moved, restored))
+    came, gone = disclosure.require_membership(root, audit, moved, restored)
     with read.snapshot(root) as view:
-        left.update(inventory.unheld_files(root, view.connection))
-    if not left:
-        return {}
-    return {"files_not_placed": {
-        "count": len(left), "sample": sorted(left)[:SAMPLE_LIMIT],
-        "note": "The relayout left these files where they are. The service takes in the ones that lie in its managed folder.",
-    }}
+        came = sorted({*came, *inventory.unheld_files(root, view.connection)})
+    return {
+        name: {"count": len(files), "sample": files[:SAMPLE_LIMIT], "note": note}
+        for name, files, note in (
+            ("files_not_placed", came, "The relayout left these files where they are. The service takes in the ones that lie "
+                                       "in its managed folder."),
+            ("files_gone", gone, "Another program removed these files during the relayout. They were outside the managed "
+                                 "folder, so no copy is in the store."),
+        ) if files
+    }
 
 
 def _lost_classes(conn: Connection, audit: dict) -> list[tuple[str, str]]:

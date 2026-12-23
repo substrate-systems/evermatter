@@ -1994,6 +1994,91 @@ def test_a_changed_file_and_a_page_that_does_not_derive_never_lock_the_vault(wal
     assert json.loads(walk.capsys.readouterr().out)["graph_edges_checked"] is None
 
 
+@pytest.mark.timeout(230)
+def test_a_file_that_the_store_does_not_hold_never_locks_the_vault(walk):
+    """The same table. Defect: the plan did not see such a file, and the check after the commit counted it. Both
+    commands then stopped behind the marker, and their message named no file."""
+    root = walk.root
+    text = _page_text("Manual", "Saved in another program.")
+
+    def save(*paths: str) -> None:
+        for path in paths:
+            (root / path).parent.mkdir(parents=True, exist_ok=True)
+            (root / path).write_bytes(text)
+
+    # No store row proves a file outside the managed folder, so the marker states the scopes that the plan read.
+    kept, removed, added = "Reference/Manual.md", "Reference/Old manual.md", "Reference/New manual.md"
+    save(kept, removed)
+    restrict_external(root, f'paths: ["{KB}/Sources/Articles/**", "Reference/**"]')
+    _settle_in_store(root)
+    _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(
+        write.Origin.OUTSIDE_EDITOR, "Read the pages outside the managed folder", refresh=(kept, removed),
+    )))
+    moved = plan(root).moved
+    page, binary = f"{KB}/Notes/Insights/Late.md", f"{KB}/Notes/late.bin"
+    new_page, new_binary = "Insights/Late.md", "Notes/late.bin"
+
+    # Before the marker the command names each file, and the service that takes them in can start.
+    save(page, binary)
+    error = walk.refused(walk.command("--apply"), behind_marker=False)
+    assert f"does not hold these files (2): {page}; {binary}. Start the service" in error, error
+    walk.put_aside(page)
+    walk.put_aside(binary)
+
+    # Behind the marker, each file that the command names has a repair that needs no service.
+    apply = walk.command("--apply")
+    forward = walk.stop_after(store_change, "land", apply)
+    save(new_page, new_binary, page, added)
+    walk.put_aside(removed)
+    (root / "Notes").chmod(0o555)
+    error = walk.refused(walk.command("--apply"), behind_marker=True)
+    assert "Finish projecting " in error and "let this user write to that file and its folder" in error, error
+    (root / "Notes").chmod(0o755)
+    policy = (root / KB / "_Governance/scopes/secret.yaml").read_bytes()
+    (root / KB / "_Governance/scopes/secret.yaml").write_bytes(policy + b"# Saved in another program.\n")
+    error = walk.refused(walk.command("--apply"), behind_marker=True)
+    assert "_Governance/scopes/secret.yaml is not as relayout --plan read it. Put it back" in error, error
+    (root / "_Governance/scopes/secret.yaml").write_bytes(policy)
+    save(ALPHA)
+    error = walk.refused(walk.command("--apply"), behind_marker=True)
+    assert f"{ALPHA} is again at the place that the relayout took it from. Move it out" in error, error
+    walk.put_aside(ALPHA)
+
+    # The other files change nothing that the move proved, so it ends and reports them.
+    finished = walk.run(walk.command("--apply"))
+    assert finished["operation"] == forward.operation
+    assert finished["files_not_placed"]["sample"] == [new_page, page, new_binary, added]
+    assert finished["files_gone"]["sample"] == [removed]
+    assert {(root / path).read_bytes() for path in (new_page, new_binary, page, added)} == {text}
+    verify_it = [*apply[:6], "--verify"]
+    assert f"after the relayout, and the service did not read them yet (1): {added}. Move them out" in walk.refused(
+        verify_it, behind_marker=False,
+    )
+    walk.put_aside(added)
+    assert walk.run(verify_it)["files_not_placed"]["sample"] == [new_page, page, new_binary]
+
+    # The same for a move back, where `page` is a file that a device brought to its place from before the move.
+    walk.put_aside(new_page)
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert f"does not hold these files (2): {page}; {new_binary}. Start the service" in error, error
+    walk.put_aside(new_binary)
+    walk.put_aside(page)
+    walk.stop_after(store_change, "finish_projection", walk.command("--revert"))
+    save(moved[ALPHA], new_page, added)
+    walk.put_aside(kept)
+    error = walk.refused(walk.command("--revert"), behind_marker=True)
+    assert f"{moved[ALPHA]} is again at the place that the relayout took it from. Move it out" in error, error
+    walk.put_aside(moved[ALPHA])
+    back = walk.run(walk.command("--revert"))
+    assert (back["layout"], back["files_not_placed"]["sample"], back["files_gone"]["sample"]) == (
+        "nested", [new_page, added], [kept],
+    )
+
+    # A file that keeps an area folder at the vault root blocks the next move, so the result names that folder.
+    assert "stay at the vault root: Insights." in back["root_entries"]
+    assert "Move the existing Insights" in walk.refused(walk.command("--apply"), behind_marker=False)
+
+
 @pytest.mark.timeout(140)
 def test_the_relayout_verify_refuses_lineage_that_it_cannot_prove(vault, tmp_path, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)

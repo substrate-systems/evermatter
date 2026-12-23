@@ -10,7 +10,7 @@ from pathlib import Path
 from sqlite3 import Connection, DatabaseError
 from tempfile import TemporaryDirectory
 
-from .. import epistemic_graph, held_fs, layout, memory_refs, relayout_record
+from .. import epistemic_graph, held_fs, layout, lexstore, memory_refs, relayout_record, vault
 from ..cli_ops import OpError
 from ..collection_store import chain, connection
 from ..vault_store import canonicity, projector, read, referrer_review, relationship_files, relayout_rows, sensitivity_lineage
@@ -350,6 +350,9 @@ def compare_derivation(
                 raise OpError("RELAYOUT_NOT_COMMITTED", "Commit the store change before verifying its derived rows.")
             preflight.require_projection_empty(view.connection)
             revision = view.revision
+            known = {path for (path,) in view.connection.execute(
+                f"SELECT path FROM store_pages UNION SELECT path FROM {lexstore.lexical_source(view.connection, 'pages')}"
+            )}
             if ((expected_revision is not None and revision != expected_revision)
                     or (expected_collection_head is not None and chain.recorded_head(view.connection) != expected_collection_head)):
                 raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
@@ -360,6 +363,12 @@ def compare_derivation(
             expected = Path(temporary) / "expected.sqlite3"
             # One request snapshot holds every derivation: a class scope's lineage is read in it, in batches.
             with read.request_snapshot(root):
+                # The derivation reads every page on the disk. One that came since the move would look like a wrong row.
+                preflight.require_none(
+                    sorted({vault.relative_posix(path, root) for path in lexstore.corpus_paths(root)} - known),
+                    "These pages came after the relayout, and the service did not read them yet",
+                    "Move them out of the vault and run --verify again. Bring them back when the service runs.",
+                )
                 _, policy, _ = disclosure.read_policy(root)
                 again = sorted({*_pages_under_a_block(root), *_pages_that_an_alias_can_answer(root)})
                 store_verify.derive_expected(root, expected, scopes=not again)

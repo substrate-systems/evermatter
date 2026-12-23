@@ -80,13 +80,9 @@ def require_files(root: Path, view: read.StoreSnapshot, *, behind_marker: bool) 
             f"{PUT_IT_ASIDE if behind_marker else TAKE_IT_IN}",
             details={"changed": changed[:SAMPLE_LIMIT], "changed_count": len(changed)},
         )
-    if not behind_marker and (unheld := unheld_files(root, conn)):
-        shown = "; ".join(unheld[:SAMPLE_LIMIT])
-        more = f"; and {len(unheld) - SAMPLE_LIMIT} more" if len(unheld) > SAMPLE_LIMIT else ""
-        raise OpError(
-            "RELAYOUT_FILE_NOT_STORED",
-            f"The store does not hold these files ({len(unheld)}): {shown}{more}. {TAKE_IT_IN} Or move them out of the vault.",
-            details={"unheld": unheld[:SAMPLE_LIMIT], "unheld_count": len(unheld)},
+    if not behind_marker:
+        require_none(
+            unheld_files(root, conn), "The store does not hold these files", f"{TAKE_IT_IN} Or move them out of the vault.",
         )
 
 
@@ -130,6 +126,17 @@ def require_views_unchanged(root: Path, conn: Connection) -> None:
             raise OpError(
                 "RELAYOUT_DISK_PAGE_CHANGED", f"Another program changed the collection view {path}. {PUT_IT_ASIDE}",
             )
+
+
+def require_none(unheld: list[str], problem: str, go_on: str) -> None:
+    """Refuse files that the store does not know, by name, with the `problem` and the repair `go_on`."""
+    if unheld:
+        shown = "; ".join(unheld[:SAMPLE_LIMIT])
+        more = f"; and {len(unheld) - SAMPLE_LIMIT} more" if len(unheld) > SAMPLE_LIMIT else ""
+        raise OpError(
+            "RELAYOUT_FILE_NOT_STORED", f"{problem} ({len(unheld)}): {shown}{more}. {go_on}",
+            details={"unheld": unheld[:SAMPLE_LIMIT], "unheld_count": len(unheld)},
+        )
 
 
 def _digest(path: Path) -> str | None:

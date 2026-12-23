@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from pathlib import Path
 
-from .. import held_fs, layout, state_migration, state_paths
+from .. import held_fs, kbdir, layout, state_migration, state_paths
 from ..cli_ops import OpError
 from ..collection_store import admission, authority, chain, connection, custody, owner, replica
 from ..vault_store import availability, mode, read
@@ -149,9 +149,11 @@ def _without_the_root_copy(root: Path) -> dict:
 def _names_in_the_way(root: Path) -> dict:
     """Name each entry at the vault root that a finished move back left under a name that the next move needs.
 
-    A move leaves a file that it does not own, such as the relations file of a page that nobody holds any more.
+    A move leaves a file that it does not own, such as the relations file of a page that nobody holds any more. The next
+    move takes each name inside the managed folder to the root, beside the names that the product creates there.
     """
-    needed = layout.product_names(root)
+    managed = kbdir.managed_root(root, layout=layout.Layout.NESTED)
+    needed = layout.product_names(root) | {held_fs.vault_name_key(entry.name) for entry in managed.iterdir()}
     copy = authority.marker_path(root, layout=layout.Layout.ROOT).parent.name  # `root_copy` reports it
     names = sorted(
         entry.name for entry in root.iterdir()
