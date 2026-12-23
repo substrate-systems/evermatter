@@ -3,11 +3,12 @@
 Above `pending_recall.PENDING_HYDRATION_LIMIT` search hides every waiting page. It does so even
 for a page whose exact current text the word index already holds.
 
-TWO TESTS IN THIS FILE FAIL UNTIL THE FIX, and neither is skipped or marked `xfail`. Each
+THREE TESTS IN THIS FILE FAIL UNTIL THE FIX, and none is skipped or marked `xfail`. Each
 failure message starts with `FAILS UNTIL THE FIX`:
 
 - `test_a_waiting_page_with_its_current_text_indexed_is_found`
 - `test_a_moved_waiting_page_is_found_at_its_new_path`
+- `test_a_waiting_page_is_found_while_the_index_checkpoint_stands_still`
 
 The fix is group 5 of the OpenSpec change `keep-recall-available-during-pending-recovery`. The
 other tests pass today. They state what the fix must not break: search never serves a waiting page
@@ -28,6 +29,7 @@ from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F40
 from evermatter import (
     commands,
     derived_receipts,
+    freshness,
     lexstore,
     pending_recall,
     source_corrections,
@@ -119,6 +121,31 @@ def test_a_waiting_page_with_its_current_text_indexed_is_found(tmp_path: Path) -
     assert _search(tmp_path, "ordinary operations"), "pages that do not wait stay searchable"
     found = {mode: _search(tmp_path, "zetaharbour", mode) for mode in ("keyword", "hybrid")}
     assert found == {"keyword": [REL], "hybrid": [REL]}, FAILS_UNTIL_FIX
+
+
+def test_a_waiting_page_is_found_while_the_index_checkpoint_stands_still(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails until the fix. During a whole-catalogue pass the checkpoint is old and the row is exact."""
+    monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", lambda *_args, **_kwargs: None)
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    text = _text("The lock keeper noted nustandstill at noon.")
+    _publish(tmp_path, "batch-standstill", (REL, None, text))
+    owed = tmp_path / "Knowledge Base" / "Notes" / "owed.md"
+    owed.write_text(_text("This page has no row yet.", title="Owed"), encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[tmp_path / REL, owed])
+    _index(tmp_path, REL, text)
+    store = lexstore.get_store(tmp_path)
+
+    def lags() -> bool:
+        return store.catalog_checkpoint("kb") != freshness.recall_checkpoint(tmp_path, "kb")
+
+    assert lags() and delta._keyword(tmp_path, "nustandstill") == [REL]
+    _overflow(tmp_path)
+    found = _search(tmp_path, "nustandstill")
+    assert lags()
+    assert found == [REL], FAILS_UNTIL_FIX
 
 
 @pytest.mark.parametrize("mode", ["keyword", "hybrid"])

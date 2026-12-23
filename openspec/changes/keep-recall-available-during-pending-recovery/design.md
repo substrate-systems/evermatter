@@ -83,7 +83,58 @@ This reuses the footprint read, the retained view and the hydration comparison. 
 - Drop suppression and trust the terminal check: rows of old text take result places, and enter counts and filters, before the check drops them.
 - Compare modification times: a copy or a restore can keep the time and change the text.
 
-**Limit of this decision.** It shows what the word index holds and does not make the word index faster. While saves arrive faster than the catalogue catches up, `live-index-freshness` lets the worker run a whole-catalogue pass, and the serving catalogue can then lag by about one pass. A page that is not in the index yet stays hidden, correctly. Task 5.6 measures that lag, because it can break the five-minute rule of the rehearsal by itself.
+**Limit of this decision.** It shows what the word index holds and does not make the word index faster. A page with no row yet stays hidden, correctly. "Keep the catch-up going during an import" says when a row can be late.
+
+### Keep the catch-up going during an import
+
+The word index has two states that move apart. Its **rows** change with each bounded write. Its **stored checkpoint** says up to which saved change the rows are complete. The repair worker moves the checkpoint with a catch-up, which replays the missing pages in steps. When a catch-up can record nothing, the worker builds the whole catalogue again.
+
+**What starts the whole build.** `_run` in `lexstore.py` runs `rebuild_atomic` when a lag-only catch-up declines. During an import, two of its refusals are wrong:
+
+1. *Outpaced* (`_stamp_outpaced_round`). A catch-up may take the steps that its first lag needs plus two. At the end it looks for a round whose target it can record. A page from an earlier step counts as proven only while nothing has touched it **until now**. An import rewrites the shared index and log pages in some batches and leaves them alone in others. So a round skips the shared page, because it is settled, and the import then rewrites it during the last step. The page was exact at the round's target, but the check no longer sees that. The older rounds fail as well, because later steps added rows for pages that did not exist at their targets. Nothing is recorded, although every round was complete.
+2. *Not current* (`_caught_up_without_rebuild`). A page is saved after the catch-up and before the proof, so the proof fails. A watcher batch then covers the page before the worker reads the lag again. The lag is empty, and the worker concludes that the catalogue is wrong.
+
+`tests/test_catch_up_during_import.py` shows both on generated pages. They are the shapes that the code allows. A closed log token names the refusal but not the page or the round, so it is an inference that these shapes stop the checkpoint in a real import.
+
+**What search serves meanwhile.** The build works on a copy, and the old catalogue keeps serving and keeps taking rows. Three writers add rows without the worker: a save, a watcher batch, and filing itself. `adoption_run._file_survivors` calls `record_payload_commit` directly after each batch, and that call waits for the write barrier for up to 30 seconds. A request reads the rows of its view, whatever the stored checkpoint says. So a filed page is found during the build, and the test proves it. Two kinds of page wait for the end of the build:
+
+- a page whose writer missed the barrier. An ordinary save waits only 50 ms and then hands the page to the worker, which is busy. The shared pages of an import and a person's own edits are in this group;
+- a filed page whose writer missed the 30 seconds and that no later import call retries.
+
+The build can also end with nothing. It may replay at most 32 pages while it holds the barrier and tries three times, so an import that files larger batches can make it decline with `delta_unavailable`.
+
+**Decision.** Repair the two refusals:
+
+- A round records which pages were settled when its target was read. Those pages count as proven for that target, also when they change later. The registry names the later change after the target, so the next catch-up replays it.
+- When the proof fails and nothing lags, the worker compares the registry's checkpoints with those from before the proof. If they moved, a save explains the failure, and the worker asks for the proof once more. If they did not move, or the second proof fails, the whole build runs as today.
+- The finish line of an outpaced catch-up names, as a closed token, why the scope stayed frozen, with the number of pages and steps.
+
+**What the whole build protects, and keeps.** It is the only way out when a scope can never record a checkpoint, for example because one page changes during each step, and when the catalogue itself is in doubt: another schema, identity or process instance, an incomplete history, a changed source, a failed store, or a failed proof that no save explains. None of these causes changes. A round still records nothing when a page changed between its step and the target; a test fails when that rule is loosened.
+
+**Comparison.**
+
+| Way | Effect on the five minutes | Cost |
+| --- | --- | --- |
+| Serve the old catalogue plus the new rows during the build | This gives the five minutes for filed text, together with the release of waiting pages. It is today's behaviour for every writer that gets the barrier. | No build. Two guard tests keep it. |
+| Keep the catch-up incremental (chosen repair) | It does not make filed text searchable by itself. It bounds the wait of the pages that missed the barrier, and it ends builds that read every page of the vault while the import runs. | A small change in one file. One more set of paths for each round, and at most one more proof. |
+| Import in batches that never pass the trigger | None that can be promised. The trigger is the time of a rewrite, not the number of pages, and any other writer can cause it. | Slower filing, or index and log pages that stay old until the import ends. |
+
+Also considered: let the running build replay the pages that missed the barrier. It would cover the remaining causes too, but it adds a second replay path inside the build. Take it only if the rehearsal shows such a page waiting longer than five minutes.
+
+**What rests on proof and what on estimate.**
+
+| Promise | Rests on |
+| --- | --- |
+| A page that does not wait is found while the whole build runs | Test, passes today |
+| A waiting page with an exact row is found, also while the checkpoint stands still | Tests that fail until group 5 is built |
+| The two import shapes start no whole build | Tests that fail until group 8 is built. A temporary patch made them pass and kept the guards of the same file |
+| These two shapes are the ones that stop the checkpoint in a real import | Inference. The closed token of 8.3 shows it |
+| Filing gets the barrier within its 30 seconds on a loaded cell | Estimate. The rehearsal reads how many hidden pages have no row |
+| Each filed text file is found within five minutes among 21,000 files | Estimate until the rehearsal passes |
+| The checkpoint never stands still for more than five minutes while files are filed | Estimate until the rehearsal passes |
+| No restart, and pages without vectors become fewer | Estimate until the rehearsal passes |
+
+**Not known.** No existing record shows how many pages were waiting when a search missed a filed page. That more than 512 waited is therefore an inference from the code, and the limit may not be the only cause. The rehearsal records the number with each late sample.
 
 ### Retain one catalogue during bounded selection
 
@@ -220,12 +271,28 @@ The former protects data and authorization; the latter avoids making unrelated r
 
 - Large active footprints use memory and metadata time. Check their query plan against substantial retired history and measure active backlog cost.
 - A wrong release would show an outdated page. Three equal hashes are required, and the tests in `tests/test_pending_catalogue_current.py` cover an older text, a deletion, a move, two waiting saves, a later edit, a private page and a replaced Source.
+- A wrong stamp would hide an old row behind a current checkpoint. Only pages that were settled when the target was read are added to the proof, and a guard test fails when any applied page is accepted.
 - Two footprints can be confused. The full one is the default, and only the word lanes ask for the smaller one.
 - An omitted pending page reduces answer completeness. Disclose the omission and keep partial answers out of shared caches.
 - Missing reference identity can hide a duplicate. Preserve typed unavailability for exact identifier operations that need a uniqueness proof.
 - Automatic replay can disturb retry order. Preserve backoff, fair bounded selection, exact claims, and existing fan-out ownership.
 - A completed batch can retain custody after a crash. Retire it independently of new foreground requests or hydrated overlay state.
 - A retained reader can delay publication. Close it before provider work and preserve the publisher's existing safe decline and recovery. The maps packet's request read view is the one reader held across provider work: it closes after the packet's compilation, which the request budget stops cooperatively, it binds only in WAL mode, and while it is held the publisher declines with `wal_busy` and keeps the pass for a later flight.
+
+## Build parts
+
+Six parts can be built side by side. No two parts change the same product file. The sizes are estimates of changed lines, code and tests.
+
+| Part | Tasks | Files | Code | Tests |
+| --- | --- | --- | --- | --- |
+| 1. Release waiting pages | 5.2 to 5.5 | `pending_recall.py`, `find.py` | 200 | 250 |
+| 2. Catch-up | group 8 | `lexstore.py` | 60 | 60 |
+| 3. One check for each batch | 5.1 and group 6 | `derived_receipts.py`, `derived_drain.py`, `index_sync.py` | 250 | 300 |
+| 4. Vectors in file mode | `embed-a-store-mode-vault-once` group 2 | `recall_migration.py`, `deferred_index.py` | 120 | 200 |
+| 5. Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` | 5 | 20 |
+| 6. Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` | 450 | 350 |
+
+Together this is about 1,100 lines of code and 1,200 lines of tests. Part 1 reads the hashes that part 3 returns, so both first agree on the field: `PendingVisibilitySnapshot.after_hashes`, a mapping from path to hash, or to null when the active rows differ. Part 1 puts its statement in `pending_recall.py`, over the retained view, and leaves `lexstore.py` to part 2. The full rehearsal run (5.4 of `scale-agent-led-imports`) needs all six.
 
 ## Migration Plan
 

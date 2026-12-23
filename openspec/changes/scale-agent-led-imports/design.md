@@ -118,12 +118,16 @@ The rehearsal required empty index queues one hour after each folder. That rule 
 2. **No restart.** The cell's container has restart count 0 in each pod that served, and no termination reason. The pods that an upload or a discard replaces on purpose are listed apart.
 3. **Meaning.** The number of eligible pages with no current vectors is lower after the second hour than after the first, or 0 at both. The clock starts at the last `file` call. The report states the projected finish: the pages left after the second hour, divided by the pages gained in it.
 
+4. **Index progress.** While files are filed, the stored checkpoint of the word index never stays the same for more than 300 seconds in a row of readiness samples that all report a lag. The first sample of the row starts the clock, so quiet time before the lag does not count.
+
+Rule 4 prevents a release in which most samples are found but a page that missed the index's write barrier waits for a whole-catalogue pass. When it fires wrongly, because every page was found in time, the cost is one more hosted run and the time to read its log; the maintainer pays it. `keep-recall-available-during-pending-recovery` ("Keep the catch-up going during an import") is the repair that this rule tests.
+
 The existing criteria for the stage proof, the Source hashes, the residual, free space and the compact reply stay. The criterion `index_drained` goes, and `index_queues` stays in the report.
 
 **Evidence, recorded and not judged.** Each reading has a time:
 
 - hidden pages: the waiting pages, how many of them the word index holds exactly, and how many have no row yet. A late sample gets the same state, so the report says whether it was hidden or not indexed;
-- the longest time in which the word index took no new page while files were filed, with the kind and cause of each repair pass from the cell's log;
+- the kind, cause, refusal and result of each repair pass from the cell's log, next to the longest time of rule 4. An old checkpoint does not mean that no row arrived, so the count of hidden pages with no row stands beside it;
 - memory by kind from `memory.stat`: `anon`, `file`, `kernel`, `slab`, `sock` and `shmem`, with the current value, the peak and the limit;
 - the runner's kernel log, on a pass too.
 
@@ -137,7 +141,7 @@ The existing criteria for the stage proof, the Source hashes, the residual, free
 
 ## Risks
 
-- **The word index can be late by itself.** While files are filed faster than the catalogue catches up, the worker may run a whole-catalogue pass, and new pages reach search only after it. The five-minute rule then fails although no indexed page is hidden. The evidence above tells the two apart.
+- **The word index can be late by itself.** Filing writes the row of each page itself, also during a whole-catalogue pass. A page whose writer missed the write barrier waits for the repair worker, which a whole-catalogue pass keeps busy. The five-minute rule can then fail although no indexed page is hidden. Rule 4 and the evidence above tell the two apart.
 - **The probe adds load.** One search at a time, and one state reading in ten minutes, on a cell that is busy anyway.
 - **A wrong consume deletes the only staged copy.** D1 and D2 restrict it to manifest-listed artifacts in a recorded stage, verified against the Knowledge Base copy. The person's own folder or device keeps the original bytes in every route, because both importers copy.
 - **A loan stalls the call.** A borrower keeps the boundary for as long as its work takes. D8 admits only brief derived holds, and the call stops offering when its room ends.

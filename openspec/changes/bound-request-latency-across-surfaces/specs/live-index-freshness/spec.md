@@ -194,7 +194,7 @@ callers and deployments with event-maintained indexes disabled MAY keep their sy
 
 ### Requirement: A lexical catch-up that writes outran stays a catch-up
 
-When the exact-current proof fails after a successful lag-only catch-up, the lexical repair worker SHALL re-read the lag the way the catch-up reads it. When lag remains, the worker SHALL queue another lag-only catch-up instead of a whole-corpus pass. When no lag remains or the re-read is refused, the worker SHALL run the whole-corpus pass as before.
+When the exact-current proof fails after a successful lag-only catch-up, the lexical repair worker SHALL re-read the lag the way the catch-up reads it. When lag remains, the worker SHALL queue another lag-only catch-up instead of a whole-corpus pass. When no lag remains and the live checkpoints moved during the proof, it SHALL ask for the proof once more. When they did not move, the second proof fails or the re-read is refused, it SHALL run the whole-corpus pass as before.
 
 #### Scenario: A catch-up outrun before its admission proof stays a catch-up
 
@@ -203,7 +203,12 @@ When the exact-current proof fails after a successful lag-only catch-up, the lex
 - **AND** it runs no whole-corpus pass
 - **AND** readiness keeps reporting the catalogue as lagging until the strict proof admits it
 
+#### Scenario: A save is covered before the lag is read again
+
+- **WHEN** a save makes the proof fail and a watcher batch covers it before the worker re-reads the lag
+- **THEN** the worker asks for the proof once more and runs no whole-corpus pass when it holds
+
 #### Scenario: A catalogue that is wrong at the live checkpoint is still rebuilt
 
-- **WHEN** the proof fails with no lag remaining, or the lag re-read is refused
+- **WHEN** the proof fails with no lag remaining and no live checkpoint moved, the second proof fails, or the lag re-read is refused
 - **THEN** the worker runs the whole-corpus pass and logs the reason

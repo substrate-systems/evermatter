@@ -29,11 +29,11 @@
 ## 5. Search during a large import
 
 - [ ] 5.1 Return the active after hashes with the pending footprint, also on overflow; verify that two different waiting hashes of one path give no hash.
-- [ ] 5.2 Release waiting pages to the word lanes inside the retained view. Two tests in `tests/test_pending_catalogue_current.py` fail until this task is done, and the module text names them; verify that all tests of the module pass and then remove that notice.
+- [ ] 5.2 Release waiting pages to the word lanes inside the retained view. Three tests in `tests/test_pending_catalogue_current.py` fail until this task is done, and the module text names them; verify that all tests of the module pass and then remove that notice.
 - [ ] 5.3 Keep the full footprint for vector, image, graph, unit-vector, reference and redaction consumers; verify with a released page whose vectors and edges hold an older text.
 - [ ] 5.4 Verify with a restricted caller that a waiting private page changes no hit, count, notice or diagnostic, released or not.
 - [ ] 5.5 Verify on 21,000 generated waiting pages that the proof opens no page file and runs one statement per search.
-- [ ] 5.6 Measure, in the `large-import` rehearsal, the longest time that a filed page waits for its word-index row. If a whole-catalogue pass during filing makes that longer than the rehearsal allows, change the rule in `live-index-freshness` that lets a frozen scope start that pass; do not weaken the proof of 5.2.
+- [ ] 5.6 Read in the `large-import` rehearsal how many hidden pages have no word-index row, and how long. If one waits longer than five minutes for its row, let the running whole build replay the pages that missed the barrier; do not weaken the proof of 5.2.
 
 ## 6. One check for each batch
 
@@ -47,3 +47,9 @@
 - [ ] 7.2 Coordinate managed release and rollback; verify real recall and coverage through the shared canary under natural concurrent traffic.
 - [ ] 7.3 Synchronize and archive the completed change through OpenSpec; verify strict validation before and after archival.
   `serve-lag-after-warm-proof` archived first and changed the same recall-read-path requirement. This change's `MODIFIED` block now carries that change's scenarios "A warm that proved its catalogue serves a later lag" and "A warm that has not proved its catalogue still refuses"; keep them when this block is next edited.
+
+## 8. Catch-up during an import
+
+- [ ] 8.1 Keep, with each round of a catch-up, the pages that were settled when its target was read, and count them as proven for that target. `test_a_shared_page_rewritten_after_a_quiet_round_costs_no_full_pass` in `tests/test_catch_up_during_import.py` fails until this is done; verify that it passes and that the guard for older rows and `tests/test_lexical_deferred_upsert.py` still pass.
+- [ ] 8.2 When the proof fails with no lag and the registry's checkpoints moved during it, ask for the proof once more before the whole build. `test_a_save_covered_before_the_lag_is_read_again_costs_no_full_pass` fails until this is done; verify also that a failure without a move, and a second failure, still start the build. Then remove the notice in the module text.
+- [ ] 8.3 Name on the finish line of an outpaced catch-up why the scope stayed frozen, as a closed token, with the counts of pages and steps; verify that the line carries no path and survives the hosted log filter.
