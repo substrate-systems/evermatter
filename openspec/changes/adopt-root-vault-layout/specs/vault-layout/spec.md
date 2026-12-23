@@ -593,7 +593,7 @@ Before the marker, `--apply` and `--revert` SHALL refuse while the managed folde
 - **AND** the same command completes the move once the file is out
 
 #### Scenario: A page that nobody has read yet is named by the verification
-- **WHEN** another program added a page outside the managed folder behind the marker, and `--verify` runs before the service starts
+- **WHEN** another program added a page to the vault behind the marker, and `--verify` runs before the service starts
 - **THEN** the error names that page and says to move it out of the vault
 
 #### Scenario: A folder that blocks the next move is named

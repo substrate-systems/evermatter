@@ -13,10 +13,10 @@ from tempfile import TemporaryDirectory
 from .. import epistemic_graph, held_fs, layout, lexstore, memory_refs, relayout_record, vault
 from ..cli_ops import OpError
 from ..collection_store import chain, connection
-from ..vault_store import canonicity, projector, read, referrer_review, relationship_files, relayout_rows, sensitivity_lineage
+from ..vault_store import canonicity, ownership, projector, read, referrer_review, relationship_files, relayout_rows, sensitivity_lineage
 from ..vault_store import verify as store_verify
 from . import collection_move, disclosure, disk_entries, journal, part_move, preflight, repoint, reverse_links, store_change
-from .inventory import BATCH_BYTES, BATCH_PAGES
+from .inventory import BATCH_BYTES, BATCH_PAGES, unheld_files
 from .links import LinkEdit
 from .pointers import PointerEdit
 
@@ -353,6 +353,8 @@ def compare_derivation(
             known = {path for (path,) in view.connection.execute(
                 f"SELECT path FROM store_pages UNION SELECT path FROM {lexstore.lexical_source(view.connection, 'pages')}"
             )}
+            is_page = ownership.page_classifier(layout.managed_of(root))
+            came = {path for path in unheld_files(root, view.connection) if is_page(path)}
             if ((expected_revision is not None and revision != expected_revision)
                     or (expected_collection_head is not None and chain.recorded_head(view.connection) != expected_collection_head)):
                 raise OpError("RELAYOUT_STORE_CHANGED", "Rerun verification against the current store revision.")
@@ -365,7 +367,7 @@ def compare_derivation(
             with read.request_snapshot(root):
                 # The derivation reads every page on the disk. One that came since the move would look like a wrong row.
                 preflight.require_none(
-                    sorted({vault.relative_posix(path, root) for path in lexstore.corpus_paths(root)} - known),
+                    sorted(came | ({vault.relative_posix(path, root) for path in lexstore.corpus_paths(root)} - known)),
                     "These pages came after the relayout, and the service did not read them yet",
                     "Move them out of the vault and run --verify again. Bring them back when the service runs.",
                 )

@@ -2053,14 +2053,16 @@ def test_a_file_that_the_store_does_not_hold_never_locks_the_vault(walk):
     assert finished["files_gone"]["sample"] == [removed]
     assert {(root / path).read_bytes() for path in (new_page, new_binary, page, added)} == {text}
     verify_it = [*apply[:6], "--verify"]
-    assert f"after the relayout, and the service did not read them yet (1): {added}. Move them out" in walk.refused(
+    assert f"the service did not read them yet (3): {new_page}; {page}; {added}. Move them out" in walk.refused(
         verify_it, behind_marker=False,
     )
+    walk.put_aside(new_page)
+    walk.put_aside(page)
     walk.put_aside(added)
-    assert walk.run(verify_it)["files_not_placed"]["sample"] == [new_page, page, new_binary]
+    assert walk.run(verify_it)["files_not_placed"]["sample"] == [new_binary]
 
     # The same for a move back, where `page` is a file that a device brought to its place from before the move.
-    walk.put_aside(new_page)
+    save(page)
     error = walk.refused(walk.command("--revert"), behind_marker=False)
     assert f"does not hold these files (2): {page}; {new_binary}. Start the service" in error, error
     walk.put_aside(new_binary)
