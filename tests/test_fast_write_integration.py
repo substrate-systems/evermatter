@@ -2445,6 +2445,73 @@ def test_a_degraded_fanout_is_rerun_and_never_replayed_from_the_memo(
     index_sync.reset_derived_fanout_memo()
 
 
+def test_a_newer_save_leaves_the_older_batch_to_end_without_its_page(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The older batch's hand-over says nothing about the page a newer batch carries."""
+    from evermatter import deferred_index, index_sync, semantic_drain
+
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    index_sync.reset_derived_fanout_memo()
+    published: dict[str, str] = {}
+    handed_over: list[list[str]] = []
+    request = semantic_drain.request
+
+    def counted(root, paths, **kwargs):
+        handed_over.append([path.relative_to(root).as_posix() for path in paths])
+        return request(root, paths, **kwargs)
+
+    monkeypatch.setattr(semantic_drain, "request", counted)
+
+    def publication_ready(_root, rel, *, expected_hash=None, claims_required=False):
+        return rel in published and expected_hash in {None, published[rel]}
+
+    monkeypatch.setattr(semantic_drain, "publication_ready", publication_ready)
+
+    def save(batch_id: str, changes):
+        for rel, _before, after in changes:
+            _put(vault, rel, after)
+        receipt = _prepare_store_batch(
+            vault, batch_id=batch_id, generation=batch_id, changes=changes,
+            required={DerivedComponent.EMBEDDINGS},
+        )
+        proof = derived_receipts.prove_committed(vault, receipt, current_generation=batch_id)
+        assert proof.outcome == "ready"
+        # Newer custody of a page counts only once its bytes are visible.
+        assert derived_receipts.publish_pending_visibility(vault, receipt, publisher=pending_recall.publish)
+        return receipt
+
+    def finish(receipt, rel: str) -> None:
+        published[rel] = next(path.after_hash for path in receipt.paths if path.rel_path == rel)
+        deferred_index.clear_receipts(vault, deferred_index.snapshot(vault, paths={rel}))
+
+    def converge(receipt):
+        return index_sync.converge_derived_component(vault, receipt, DerivedComponent.EMBEDDINGS)
+
+    shared, own = "Knowledge Base/Notes/handover-a.md", "Knowledge Base/Notes/handover-b.md"
+    first, second = _compiled_page("Shared", "firsttext"), _compiled_page("Shared", "secondtext")
+    older = save("handover-older", ((shared, None, first), (own, None, _compiled_page("Own", "owntext"))))
+    assert converge(older) == "pending"
+    finish(older, shared)
+    assert converge(older) == "pending"
+
+    newer = save("handover-newer", ((shared, first, second),))
+    published.pop(shared)
+    assert converge(newer) == "pending"
+    assert {row.rel_path for row in deferred_index.snapshot(vault)} == {shared, own}
+    finish(newer, shared)
+    assert converge(newer) is True
+    # The newer batch's end leaves the older one's hand-over alone.
+    assert converge(older) == "pending"
+    published.pop(shared)
+    finish(older, own)
+    assert converge(older) is True
+    assert handed_over == [[shared, own], [shared]]
+    index_sync.reset_derived_fanout_memo()
+
+
 def test_a_required_component_the_fanout_never_reached_does_not_converge(
     vault: Path, tmp_path: Path
 ) -> None:

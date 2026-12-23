@@ -29,6 +29,7 @@ import os
 import sqlite3
 import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -2475,10 +2476,122 @@ def _derived_memo_put(key: tuple[str, str, str], reports: tuple[IndexSyncReport,
         _derived_fanout_memo[key] = (time.time(), reports)
 
 
+#: Batches whose pages this process handed to the vector queue, each with the
+#: pages a call has proven finished since. Thousands of batches can wait at once
+#: and take turns, so it holds far more entries than the fan-out memo. It is an
+#: economy, never a proof: a lost entry costs one more hand-over.
+_SEMANTIC_HANDOVER_LIMIT: Final = 4096
+#: Paths per read of the vector queue; SQLite bounds the variables of a statement.
+_SEMANTIC_ROW_READ_BATCH: Final = 400
+#: Vault root, batch, canonical generation, claims required, serving vector file.
+_SemanticHandoverKey = tuple[str, str, str, bool, str]
+_semantic_handovers: OrderedDict[_SemanticHandoverKey, set[tuple[str, str]]] = OrderedDict()
+#: Never held while a page is proven or the queue is touched.
+_semantic_handover_lock = threading.Lock()
+
+
+def _semantic_handover_finished(key: _SemanticHandoverKey) -> set[tuple[str, str]] | None:
+    """The pages proven since this batch's hand-over, or None when it is not known as handed over."""
+    with _semantic_handover_lock:
+        finished = _semantic_handovers.get(key)
+        if finished is None:
+            return None
+        _semantic_handovers.move_to_end(key)
+        return set(finished)
+
+
+def _semantic_handover_record(key: _SemanticHandoverKey) -> None:
+    with _semantic_handover_lock:
+        _semantic_handovers.setdefault(key, set())
+        _semantic_handovers.move_to_end(key)
+        while len(_semantic_handovers) > _SEMANTIC_HANDOVER_LIMIT:
+            _semantic_handovers.popitem(last=False)
+
+
+def _semantic_handover_update(
+    key: _SemanticHandoverKey, proven: set[tuple[str, str]], unfinished: tuple[str, str]
+) -> None:
+    with _semantic_handover_lock:
+        finished = _semantic_handovers.get(key)
+        if finished is not None:
+            finished |= proven
+            finished.discard(unfinished)
+
+
+def _semantic_handover_forget(key: _SemanticHandoverKey) -> None:
+    with _semantic_handover_lock:
+        _semantic_handovers.pop(key, None)
+
+
+def _restore_lost_semantic_rows(root: Path, rel_paths: Sequence[str], *, claims_required: bool) -> None:
+    """Hand over again an unfinished page whose queue row is gone, and the later pages without one.
+
+    ``rel_paths`` starts with the unfinished page. While its row is there this is
+    one read, so a queued page costs no write transaction.
+    """
+    from . import semantic_drain
+
+    first, later = rel_paths[0], rel_paths[1:]
+    if deferred_index.snapshot(root, paths={first}):
+        return
+    lost = [first]
+    for start in range(0, len(later), _SEMANTIC_ROW_READ_BATCH):
+        rels = later[start:start + _SEMANTIC_ROW_READ_BATCH]
+        queued = {row.rel_path for row in deferred_index.snapshot(root, paths=set(rels))}
+        lost.extend(rel for rel in rels if rel not in queued)
+    semantic_drain.request(root, [root / rel for rel in lost], edited=False, claims_required=claims_required)
+
+
+def _converge_semantic_pages(
+    root: Path,
+    pages: Sequence[tuple[str, str]],
+    key: _SemanticHandoverKey,
+    finished: set[tuple[str, str]] | None,
+    *,
+    claims_required: bool,
+) -> bool | Literal["pending"]:
+    """Prove a batch's pages up to the first unfinished one.
+
+    ``pages`` are relative paths with their after hash. ``finished`` are those an
+    earlier call proved, or None when this call handed the batch over. They are
+    proven last, and only once nothing else is unfinished: ``True`` needs every
+    page proven in this call, because a page can lose its publication again.
+    """
+    from . import index_paths, recall_policy, semantic_drain
+
+    def owed(rel: str) -> bool:
+        target = root / rel
+        return index_paths.is_embeddable_path(target) and recall_policy.is_recall_candidate(root, target)
+
+    known = finished or set()
+    proven: set[tuple[str, str]] = set()
+    for group in ([page for page in pages if page not in known], [page for page in pages if page in known]):
+        for position, page in enumerate(group):
+            rel, after_hash = page
+            if not owed(rel):
+                continue
+            if semantic_drain.publication_ready(root, rel, expected_hash=after_hash, claims_required=claims_required):
+                proven.add(page)
+                continue
+            _semantic_handover_update(key, proven, page)
+            if finished is not None:
+                waiting = [rel, *(later for later, _hash in group[position + 1:] if owed(later))]
+                try:
+                    _restore_lost_semantic_rows(root, waiting, claims_required=claims_required)
+                except Exception:
+                    # An unknown queue state is no hand-over: the next call hands over the whole batch.
+                    _semantic_handover_forget(key)
+                    raise
+            return "pending"
+    return True
+
+
 def reset_derived_fanout_memo() -> None:
-    """Drop every memoized batch fan-out. Durable custody is untouched."""
+    """Drop every memoized batch fan-out and hand-over. Durable custody is untouched."""
     with _derived_fanout_lock:
         _derived_fanout_memo.clear()
+    with _semantic_handover_lock:
+        _semantic_handovers.clear()
 
 
 def converge_paths_from_current_bytes(
@@ -2540,7 +2653,7 @@ def converge_derived_component(
     if key not in _DERIVED_COMPONENT_REPORT_KEY:
         return False
     root = Path(vault_root)
-    from . import claims, derived_receipts, index_paths, mode, recall_policy, semantic_drain
+    from . import claims, derived_receipts, index_paths, mode, semantic_drain
 
     # A page a newer batch carries is that batch's to converge. Replaying it here
     # races every later write: a shared page such as the vault log changes on each
@@ -2553,27 +2666,34 @@ def converge_derived_component(
     # including semantic components whose service path normally only queues work.
     has_removals = any(path.after_hash is None for path in paths)
     semantic_outcome: bool | Literal["pending"] | None = None
+    # The hand-over that every page's proof has settled, dropped once this component answers True.
+    settled_key: _SemanticHandoverKey | None = None
     if service:
-        semantic_paths = [root / path.rel_path for path in paths if path.after_hash is not None]
-        if not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
-            semantic_drain.request(root, semantic_paths, edited=False, claims_required=key == DerivedComponent.CLAIMS.value and claims.claim_level_enabled())
+        embeddings_enabled = not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS")
+        claims_required = key == DerivedComponent.CLAIMS.value and claims.claim_level_enabled()
+        pages = [(path.rel_path, path.after_hash) for path in paths if path.after_hash is not None]
+        finished = None
+        if embeddings_enabled:
+            handover_key = (
+                str(root), str(receipt.batch_id), str(receipt.canonical_generation),
+                claims_required, str(index_paths.sidecar_path(root)),
+            )
+            finished = _semantic_handover_finished(handover_key)
+            if finished is None:
+                semantic_drain.request(
+                    root, [root / rel for rel, _hash in pages], edited=False, claims_required=claims_required,
+                )
+                _semantic_handover_record(handover_key)
         if key in {DerivedComponent.EMBEDDINGS.value, DerivedComponent.CLAIMS.value}:
             semantic_outcome = True
-            enabled = not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS") and (
-                key != DerivedComponent.CLAIMS.value or claims.claim_level_enabled()
-            )
-            for path in paths if enabled else ():
-                target = root / path.rel_path
-                if (
-                    path.after_hash is None
-                    or not index_paths.is_embeddable_path(target)
-                    or not recall_policy.is_recall_candidate(root, target)
-                ):
-                    continue
-                if not semantic_drain.publication_ready(root, path.rel_path, expected_hash=path.after_hash, claims_required=key == DerivedComponent.CLAIMS.value):
-                    semantic_outcome = "pending"
-                    break
+            if embeddings_enabled and (key != DerivedComponent.CLAIMS.value or claims_required):
+                semantic_outcome = _converge_semantic_pages(
+                    root, pages, handover_key, finished, claims_required=claims_required,
+                )
+                settled_key = handover_key if semantic_outcome is True else None
             if not has_removals:
+                if settled_key is not None:
+                    _semantic_handover_forget(settled_key)
                 return semantic_outcome
     memo_key = (
         str(root),
@@ -2612,6 +2732,8 @@ def converge_derived_component(
             return False
         _derived_memo_put(memo_key, reports)
     if semantic_outcome is not None:
+        if settled_key is not None:
+            _semantic_handover_forget(settled_key)
         return semantic_outcome
     report_key = _DERIVED_COMPONENT_REPORT_KEY[key]
     if report_key is None:

@@ -970,3 +970,107 @@ def test_derived_batch_larger_than_proof_cache_finishes_without_reencoding(live,
     assert embeddings.upsert_after_write_status(vault, [first]).status == "completed"
     first.write_text(_source([]), encoding="utf-8")
     assert not owner.publication_ready(paths[0].rel_path, expected_hash=paths[0].after_hash)
+
+
+def _handed_over_batch(vault: Path, target: Path, count: int) -> SimpleNamespace:
+    from evermatter import vault as vault_module
+
+    paths = []
+    for number in range(count):
+        path = target.with_name(f"handover-{number}.md")
+        source = _source([f"- [config_rule] Keep option {number} enabled #sqlite ^obs-aaaa111{number}"])
+        source = source.replace(PAGE_ID, f"00000000-0000-4000-8000-{number + 1:012d}")
+        path.write_text(source, encoding="utf-8")
+        paths.append(SimpleNamespace(
+            rel_path=path.relative_to(vault).as_posix(), before_hash=None,
+            after_hash=vault_module.content_hash(source),
+        ))
+    return SimpleNamespace(batch_id="handover", canonical_generation="exact-after", paths=paths)
+
+
+def _publish_queued(owner, vault: Path, rel: str) -> None:
+    from evermatter import deferred_index
+
+    [receipt] = deferred_index.snapshot(vault, paths={rel})
+    owner._execute(receipt, "foreground", "signature", "policy")
+
+
+@pytest.mark.parametrize("loss", ["vectors", "edit"])
+def test_batch_waits_for_a_page_whose_real_publication_was_lost_again(live, monkeypatch, loss) -> None:
+    """An earlier call's proof must not complete a batch whose page no longer holds."""
+    from evermatter import deferred_index, index_sync, semantic_drain
+    from evermatter.derived_receipts import DerivedComponent
+
+    vault, target, _encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
+    index_sync.reset_derived_fanout_memo()
+    owner = semantic_drain.SemanticDrain(vault)
+    monkeypatch.setitem(semantic_drain._ACTIVE, str(vault.resolve()), owner)
+    batch = _handed_over_batch(vault, target, 2)
+    first, last = (path.rel_path for path in batch.paths)
+
+    def converge():
+        return index_sync.converge_derived_component(vault, batch, DerivedComponent.EMBEDDINGS)
+
+    assert converge() == "pending"
+    _publish_queued(owner, vault, first)
+    assert converge() == "pending"
+    original = (vault / first).read_text(encoding="utf-8")
+    if loss == "vectors":
+        with sqlite3.connect(embeddings.get_embedding_index(vault).path) as connection:
+            connection.execute("DELETE FROM semantic_unit_vectors WHERE parent_path = ?", (first,))
+        owner._proofs.clear()
+    else:
+        (vault / first).write_text(original + "\nMore.\n", encoding="utf-8")
+    _publish_queued(owner, vault, last)
+    assert converge() == "pending"
+    assert {row.rel_path for row in deferred_index.snapshot(vault)} == {first}
+    if loss == "edit":
+        (vault / first).write_text(original, encoding="utf-8")
+    _publish_queued(owner, vault, first)
+    assert converge() is True
+    assert not deferred_index.snapshot(vault)
+
+
+def test_restart_hands_a_half_finished_batch_over_again_and_completes_it(live, monkeypatch) -> None:
+    """The memory dies with the process; the rows may have too, and the batch still ends."""
+    from evermatter import deferred_index, index_sync, semantic_drain
+    from evermatter.derived_receipts import DerivedComponent
+
+    vault, target, _encoder = live
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
+    index_sync.reset_derived_fanout_memo()
+    handed_over = []
+    request = semantic_drain.request
+    monkeypatch.setattr(
+        semantic_drain, "request",
+        lambda root, paths, **kwargs: (handed_over.append(len(paths)), request(root, paths, **kwargs))[1],
+    )
+    batch = _handed_over_batch(vault, target, 3)
+    rels = [path.rel_path for path in batch.paths]
+
+    def converge():
+        return index_sync.converge_derived_component(vault, batch, DerivedComponent.EMBEDDINGS)
+
+    owner = semantic_drain.SemanticDrain(vault)
+    monkeypatch.setitem(semantic_drain._ACTIVE, str(vault.resolve()), owner)
+    assert converge() == "pending"
+    _publish_queued(owner, vault, rels[0])
+    assert converge() == "pending"
+    assert handed_over == [3]
+
+    index_sync.reset_derived_fanout_memo()
+    owner = semantic_drain.SemanticDrain(vault)
+    monkeypatch.setitem(semantic_drain._ACTIVE, str(vault.resolve()), owner)
+    deferred_index.clear_receipts(vault, deferred_index.snapshot(vault, paths={rels[2]}))
+    assert converge() == "pending"
+    assert handed_over == [3, 3]
+    # The published page needs no row; the lost one has its row again.
+    assert {row.rel_path for row in deferred_index.snapshot(vault)} == set(rels[1:])
+    for rel in rels[1:]:
+        _publish_queued(owner, vault, rel)
+    assert converge() is True

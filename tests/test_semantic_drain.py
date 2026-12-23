@@ -467,3 +467,225 @@ def test_a_stuck_row_for_a_page_that_is_never_embedded_is_retired(vault: Path, m
         assert [row.rel_path for row in deferred_index.snapshot(vault)] == [rel]
 
     assert deferred_index.snapshot(vault) == []
+
+
+class _HandoverBatches:
+    """Batches of real pages and queue rows, with publication decided by the test.
+
+    ``proofs`` lists the pages that a component call proves itself (they name the
+    after hash), ``requests`` the pages of each hand-over.
+    """
+
+    def __init__(self, vault: Path, monkeypatch) -> None:
+        from evermatter import semantic_drain
+
+        self.vault = vault
+        self.published: dict[str, str] = {}
+        self.proofs: list[str] = []
+        self.requests: list[list[str]] = []
+        request = semantic_drain.request
+
+        def publication_ready(_root, rel, *, expected_hash=None, claims_required=False):
+            if expected_hash is not None:
+                self.proofs.append(rel)
+            held = self.published.get(rel)
+            return held is not None and (expected_hash is None or held == expected_hash)
+
+        def counted(root, paths, **kwargs):
+            self.requests.append([path.relative_to(root).as_posix() for path in paths])
+            return request(root, paths, **kwargs)
+
+        monkeypatch.setattr(semantic_drain, "publication_ready", publication_ready)
+        monkeypatch.setattr(semantic_drain, "request", counted)
+
+    def batch(self, batch_id: str, rels: list[str]) -> SimpleNamespace:
+        for rel in rels:
+            (self.vault / rel).write_text(f"# Page\n\nWritten by {batch_id}.\n", encoding="utf-8")
+        return SimpleNamespace(
+            batch_id=batch_id, canonical_generation=f"generation-{batch_id}",
+            paths=[SimpleNamespace(rel_path=rel, before_hash=None, after_hash=f"{batch_id}:{rel}") for rel in rels],
+        )
+
+    def finish(self, batch: SimpleNamespace, *rels: str) -> None:
+        """What the vector worker does: publish the page, then retire its row."""
+        for rel in rels:
+            self.published[rel] = f"{batch.batch_id}:{rel}"
+            self.lose_row(rel)
+
+    def lose_row(self, rel: str) -> None:
+        deferred_index.clear_receipts(self.vault, deferred_index.snapshot(self.vault, paths={rel}))
+
+    def queued(self) -> set[str]:
+        return {row.rel_path for row in deferred_index.snapshot(self.vault)}
+
+    def call(self, batch: SimpleNamespace, component: str = "embeddings"):
+        """One component call: its answer, the pages it proved and its hand-overs."""
+        from evermatter.derived_receipts import DerivedComponent
+
+        self.proofs.clear()
+        self.requests.clear()
+        answer = index_sync.converge_derived_component(self.vault, batch, DerivedComponent(component))
+        return answer, list(self.proofs), list(self.requests)
+
+
+HANDOVER_PAGES = [f"Knowledge Base/handover-{number}.md" for number in range(4)]
+
+
+@pytest.fixture
+def handover(vault: Path, monkeypatch):
+    monkeypatch.setenv("EVERMATTER_CLOUD_CELL", "1")
+    monkeypatch.setenv("EVERMATTER_CLOUD_RESOURCE_POLICY", "service-v1")
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
+    monkeypatch.delenv("EVERMATTER_CLAIM_LEVEL", raising=False)
+    index_sync.reset_derived_fanout_memo()
+    yield _HandoverBatches(vault, monkeypatch)
+    index_sync.reset_derived_fanout_memo()
+
+
+def test_a_waiting_batch_is_handed_over_once_and_proves_one_page_per_call(handover, monkeypatch) -> None:
+    """Every repeat of the hand-over proves the whole batch again for nothing."""
+    first, *_rest = HANDOVER_PAGES
+    batch = handover.batch("waiting", HANDOVER_PAGES)
+    assert handover.call(batch) == ("pending", [first], [HANDOVER_PAGES])
+    assert handover.queued() == set(HANDOVER_PAGES)
+    # A queued page is looked up with a read: no call takes the queue's write lock.
+    monkeypatch.setattr(deferred_index, "_add_receipts", lambda *a, **kw: pytest.fail("queue write"))
+    monkeypatch.setattr(deferred_index, "_clear", lambda *a, **kw: pytest.fail("queue write"))
+    for _ in range(9):
+        assert handover.call(batch) == ("pending", [first], [])
+
+
+def test_another_component_reuses_the_hand_over_and_required_claims_have_their_own(handover, monkeypatch) -> None:
+    """The queue is asked once per value of claims_required, whichever component comes first."""
+    from evermatter import claims
+
+    monkeypatch.setattr(claims, "claim_level_enabled", lambda: True)
+    monkeypatch.setattr(index_sync, "upsert_after_write", lambda *a, **kw: SimpleNamespace(
+        reconcile_required=False, components=(SimpleNamespace(component="lexstore", outcome="completed"),)))
+    batch = handover.batch("components", HANDOVER_PAGES)
+    assert handover.call(batch, "lexstore") == (True, [], [HANDOVER_PAGES])
+    assert handover.call(batch) == ("pending", HANDOVER_PAGES[:1], [])
+    assert handover.call(batch, "claims") == ("pending", HANDOVER_PAGES[:1], [HANDOVER_PAGES])
+    assert handover.call(batch, "claims") == ("pending", HANDOVER_PAGES[:1], [])
+
+
+def test_a_finished_page_moves_the_batch_on_to_the_next_page_only(handover) -> None:
+    first, second, third, fourth = HANDOVER_PAGES
+    batch = handover.batch("moving", HANDOVER_PAGES)
+    handover.call(batch)
+    handover.finish(batch, first)
+    assert handover.call(batch) == ("pending", [first, second], [])
+    assert handover.call(batch) == ("pending", [second], [])
+    # The last call proves its own pages once, then those only an earlier call proved.
+    handover.finish(batch, second, third, fourth)
+    assert handover.call(batch) == (True, [second, third, fourth, first], [])
+    assert not index_sync._semantic_handovers
+
+
+def test_lost_queue_rows_of_unfinished_pages_are_put_back(handover) -> None:
+    """Without its row no worker ever publishes the page, and the batch would wait for ever."""
+    first, second, third, fourth = HANDOVER_PAGES
+    batch = handover.batch("lost", HANDOVER_PAGES)
+    handover.call(batch)
+    [kept] = deferred_index.snapshot(handover.vault, paths={second})
+    handover.lose_row(first)
+    handover.lose_row(third)
+    assert handover.call(batch) == ("pending", [first], [[first, third]])
+    assert handover.queued() == set(HANDOVER_PAGES)
+    assert deferred_index.snapshot(handover.vault, paths={second}) == [kept]
+
+    handover.lose_row(fourth)
+    assert handover.call(batch) == ("pending", [first], [])
+    handover.finish(batch, first, second, third)
+    assert handover.call(batch) == ("pending", [first, second, third, fourth], [[fourth]])
+    assert handover.queued() == {fourth}
+
+
+def test_a_page_that_loses_its_proof_again_holds_the_batch_back(handover) -> None:
+    """The memory of a proof is never the proof: True covers every page at the time of the answer."""
+    first, second = pages = HANDOVER_PAGES[:2]
+    batch = handover.batch("regressed", pages)
+    handover.call(batch)
+    handover.finish(batch, first)
+    assert handover.call(batch)[0] == "pending"
+    del handover.published[first]
+    handover.finish(batch, second)
+    assert handover.call(batch) == ("pending", [second, first], [[first]])
+    assert handover.queued() == {first}
+    assert handover.call(batch) == ("pending", [first], [])
+    handover.finish(batch, first)
+    assert handover.call(batch)[0] is True
+
+
+def test_a_failed_hand_over_does_not_count(handover, monkeypatch) -> None:
+    pages = HANDOVER_PAGES[:2]
+    batch = handover.batch("failed", pages)
+
+    def locked(*_args, **_kwargs):
+        raise OSError("queue unavailable")
+
+    with monkeypatch.context() as broken:
+        broken.setattr(deferred_index, "ensure_receipts", locked)
+        with pytest.raises(OSError):
+            handover.call(batch)
+    assert handover.call(batch) == ("pending", pages[:1], [pages])
+    handover.lose_row(pages[0])
+    with monkeypatch.context() as broken:
+        broken.setattr(deferred_index, "ensure_receipts", locked)
+        with pytest.raises(OSError):
+            handover.call(batch)
+    assert handover.call(batch) == ("pending", pages[:1], [pages])
+    assert handover.queued() == set(pages)
+
+
+def test_a_newer_batch_takes_its_page_out_of_the_older_one(handover, monkeypatch) -> None:
+    """The older batch ends without the page; what it handed over says nothing about the newer batch."""
+    from evermatter import derived_receipts
+
+    first, second, third = pages = HANDOVER_PAGES[:3]
+    older = handover.batch("older", pages)
+    handover.call(older)
+    handover.finish(older, first)
+    assert handover.call(older)[0] == "pending"
+    newer = handover.batch("newer", [first])
+    del handover.published[first]
+    monkeypatch.setattr(
+        derived_receipts, "converge_paths",
+        lambda _root, receipt: tuple(p for p in receipt.paths if receipt is newer or p.rel_path != first),
+    )
+    handover.finish(older, second)
+    assert handover.call(older) == ("pending", [second, third], [])
+    assert handover.call(newer) == ("pending", [first], [[first]])
+    assert handover.queued() == {first, third}
+    handover.finish(older, third)
+    assert handover.call(older) == (True, [third, second], [])
+    handover.finish(newer, first)
+    assert handover.call(newer) == (True, [first], [])
+
+
+def test_another_serving_vector_file_starts_the_batch_again(handover) -> None:
+    """Pages proven in the file a rebuild replaced prove nothing about the new one."""
+    from evermatter import index_paths
+
+    first, second = pages = HANDOVER_PAGES[:2]
+    batch = handover.batch("rebuilt", pages)
+    handover.call(batch)
+    handover.finish(batch, first)
+    assert handover.call(batch) == ("pending", [first, second], [])
+    index_paths.publish_active_sidecar(handover.vault, index_paths.space_sidecar_name("another-space"))
+    handover.published.clear()
+    assert handover.call(batch) == ("pending", [first], [pages])
+    assert handover.queued() == set(pages)
+
+
+def test_the_hand_over_memory_is_bounded_and_drops_the_oldest_use(handover, monkeypatch) -> None:
+    """A dropped batch is only handed over once more."""
+    monkeypatch.setattr(index_sync, "_SEMANTIC_HANDOVER_LIMIT", 2)
+    one, two, three = (handover.batch(name, [rel]) for name, rel in zip("abc", HANDOVER_PAGES, strict=False))
+    handover.call(one)
+    handover.call(two)
+    assert handover.call(one)[2] == []
+    handover.call(three)
+    assert len(index_sync._semantic_handovers) == 2
+    assert handover.call(one)[2] == []
+    assert handover.call(two)[2] == [[HANDOVER_PAGES[1]]]
