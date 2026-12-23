@@ -420,6 +420,27 @@ def test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_th
     assert not (root_vault / page).is_file()
 
 
+@pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
+def test_a_restricted_caller_applies_no_plan_that_creates_a_page_with_a_title_they_do_not_read_whole(
+    root_vault: Path, title: str
+) -> None:
+    """The preview of the owner's plan shows the marker in the title. The new page's file name spelled what it hides."""
+    step = {"step_id": "s1", "kind": "create-note", "args": {
+        "title": title, "note_type": "insight", "content": UNIT, "relation_disposition": "reviewed_none"}}
+    with library_scope():
+        plan = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="propose",
+            plan={"version": 1, "title": "Add a page", "steps": [step]},
+        )
+    _withhold_from_external(root_vault, "Insights/Harbour budget.md", "Private/**")
+
+    with request_scope(RESTRICTED_WRITER), pytest.raises((OpError, ValueError)) as applied:
+        _apply(root_vault, plan)
+    assert egress.TITLE_NOT_READABLE in str(applied.value) and "arbour" not in str(applied.value)
+    with library_scope():
+        assert _apply(root_vault, plan)["phase"] == "completed"
+
+
 def test_a_restricted_caller_still_applies_a_rename_whose_title_they_read_whole(root_vault: Path) -> None:
     with library_scope():
         page = _retitled(root_vault, "Old plan", "Retry budget")
