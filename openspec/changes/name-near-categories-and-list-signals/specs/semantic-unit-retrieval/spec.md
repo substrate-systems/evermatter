@@ -39,3 +39,21 @@ Near categories SHALL be computed within the request's remaining time budget. Wh
 #### Scenario: A slow count leaves the field out
 - **WHEN** the request's time budget runs out before the counts finish
 - **THEN** the reply carries the search results without `near_categories`, and its diagnostics say they were skipped for time
+
+### Requirement: An Agent Can List The Categories In Use
+`search_memory` SHALL accept `list_categories: true` in `options`. Its reply SHALL carry `categories_in_use`: each category that the units matching the request's filters, scope and caller carry, with its count, sorted by count descending then key, at most 200 entries, and the number left out when more exist. It SHALL be refused with `INVALID_ARGUMENT` when the request has query text.
+
+#### Scenario: The list stays within the project
+- **WHEN** an owner asks `list_categories` scoped to project `shop`, where 9 `goal` and 2 `aim` statements sit
+- **THEN** `categories_in_use` holds `goal` 9 then `aim` 2, and no category used only outside `shop`
+
+#### Scenario: Text has no true count
+- **WHEN** a request sets `list_categories` and the query text `oven`
+- **THEN** it is refused with `INVALID_ARGUMENT`, naming the query text to leave out
+
+### Requirement: The Category List Follows The Complete List's Rules
+The list of categories in use SHALL be served only where the complete list runs; elsewhere the reply SHALL carry no counts and its first line SHALL say why. It SHALL keep within the request's time budget as near categories do, and the same request with no write between SHALL give the same bytes.
+
+#### Scenario: A restricted caller gets no counts
+- **WHEN** a restricted caller sets `list_categories`
+- **THEN** the reply carries no `categories_in_use`, and its first line says that the list is not available to this caller

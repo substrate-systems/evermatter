@@ -4,58 +4,68 @@
 
 - **Categories.** A unit carries an ordered set of categories, primary first. Each resolves through the category registry: the shipped `categories.yaml` pack plus the vault's `_Schema/semantic-language-registry.yaml`. Well-formed categories that are not registered stay valid. An alias makes two spellings one category for every reader.
 - **Exact search over a union.** `options.categories` and a `unit.category` filter match any of a unit's categories exactly, after alias resolution. Several categories in one shortcut already run as one search over their union (`semantic-unit-retrieval`, scenario "Multiple category filter is a union").
-- **The complete list.** An owner's exact-plan unit search reads the whole eligible list in its final order, ids and order keys only, before it cuts a page (`unit_listing.py`). The reply carries `total`, and a `more` value when more remain. A `more` value binds a digest of the request and of the ordered key list. Restricted callers, the governed projected path, page searches and searches with relation, person or dimension checks keep their ordinary page.
-- **Domain ties.** `vocabulary-topics` is an overlay-only registry with an empty shipped pack and `page_input=False`. A tie in it therefore changes no hash that a page binds, and re-reads no page.
-- **Rollback.** The semantic-language registry refuses unknown fields, and its pages bind the core registries' hashes.
+- **The complete list.** An owner's exact-plan unit search reads the whole eligible list in its final order before it cuts a page (`unit_listing.py`). The reply carries `total`, and a `more` value when more remain. Restricted callers, the governed projected path, page searches and searches with relation, person or dimension checks keep their ordinary page.
+- **Domain ties.** `vocabulary-topics` is an overlay-only registry with an empty shipped pack and `page_input=False`. A tie in it changes no hash that a page binds, and re-reads no page.
+- **Registry entries.** An entry's `status` is `active` or `deprecated`. A deprecated entry stays in history.
+- **Rollback.** The semantic-language registry refuses unknown fields.
 - **Rust (unverified here, from the programme's brief).** The Rust search hands every request with a category option back to Python. The Rust save refuses a page with a line that uses a category from the vault's own list. Python hands the Rust side its vocabulary.
 
 ## Goals / Non-Goals
 
 **Goals**
-- Learn, before any code, whether ties add more right lines than wrong ones.
-- If they do: a search can include tied categories on request, in one search, with exact hits first and a reason on every other hit.
+- A search can include tied categories on request, in one search, with exact hits first and a reason on every other hit.
+- A tie counts only after an agent has proposed it with the lines it would add, a review, and test 1. It stays only while it adds more right lines than wrong ones.
 
 **Non-goals**
-- The near categories of a short search (`name-near-categories-and-list-signals`) and the category limit (`raise-the-category-limit`). Each is its own change.
+- Shipped ties. The shipped tie pack is always empty.
+- The near categories and the list of categories in use (`name-near-categories-and-list-signals`), the category limit (`raise-the-category-limit`), and the next page of a text search with no unit filter. Each is its own change.
 - Tie kinds defined by a vault, and tie shapes that no shipped tie kind uses.
 - Any change to aliases, exact matching or `kind`.
 
 ## Decisions
 
-### D1. The proof comes first and gates the build
+### D1. Test 1 decides each tie, never whether widening is built
 
-The proof runs before any registry, option or reply code exists. It uses only what ships today.
+Widened search is built whatever test 1 finds. Test 1 runs in the day before the merge and decides, for each proposed tie, whether it is accepted. If test 1 is late, the change merges with no accepted tie, and widened search returns exact hits only until a tie is accepted.
 
-- **Questions.** About 50 questions of the form "all goals and vision for project X". The right lines of each are marked by hand. The questions and marks are kept privately, outside the repository.
-- **Runs.** The vault is opened read-only (`vault-read-only-mode`). For each question, three searches run with the same limit, paged to the end through `more`, with no paid model:
-  - exact: `options.categories` set to the asked categories;
-  - widened: `options.categories` set to the asked categories plus the expansion that the harness computes from the candidate ties by the rules of D4, as one union search;
-  - plain: the question as text, with no category option.
-  The harness puts each widened hit in the exact or related tier from the categories the hit carries.
-- **No new code.** The harness is a private script over the existing tool surface. Candidate ties are data inside the harness. Nothing is written to the vault, and no code path in Evermatter reads a candidate tie.
-- **Judging.**
-  - Shipped candidates join two shipped core keys only, and they are judged on those keys.
-  - Ties for the owner's overlay join that vault's own words, and they are judged on that vault's lines.
-  - For each candidate, count the right and wrong lines it adds over exact search across all questions. A candidate passes only if it adds more right lines than wrong ones.
-  - If the passing ties together add more wrong lines than right ones, none passes.
-- **The gate.** Groups 2 and 3 of `tasks.md` are built only when at least one tie passes.
-  - If none passes, the commit that records the decision removes those groups, and the change closes with the proof alone.
-  - If only overlay ties pass, the shipped list stays empty and the owner decides whether to save them.
-- **Recording.** The decision is recorded in the pull request with no vault names or counts.
+- **The frozen copy.** Test 1 runs on a read-only copy of the vault taken once (`vault-read-only-mode`), so the marks stay valid for every arm and every rerun.
+- **Questions.** The set holds hard cases and ten real tasks of the owner's work.
+  - Hard cases include: a line filed under a word other than the asked one; a line with several categories; a question with more than 100 matching lines; a question scoped to one project.
+  - An agent marks the right lines of about 20 questions, and the owner checks 10 of them. Where the owner's mark differs, the owner's mark wins.
+  - Questions and marks are kept privately, outside the repository.
+- **Arms.** Each question runs in four arms, with no other help:
+  - exact search: `options.categories` with the asked categories, one page;
+  - the complete list: the same search paged to the end;
+  - the complete list plus ties: today's union search over the asked categories plus the expansion that the harness computes from the accepted and proposed ties by D4. The harness puts each hit in a tier from the categories the hit carries;
+  - file search: an agent searches the copy's files, with five searches allowed.
+- **Pass rules.**
+  - The complete list, with or without ties, finds at least 90% of the right lines.
+  - At least 80% of the lines it returns are right.
+  - Exact search misses no line that carries the asked category and returns no line that does not.
+  - Every `total` equals the true count.
+  - The complete list finds at least 15 percentage points more of the right lines than file search.
+  - A tie is accepted only if it adds more right lines than wrong ones over the complete list without it. If the ties that pass together add more wrong lines than right ones, none is accepted.
+  - A failed pass rule other than a tie's is a defect in the complete list or in exact search, and it is fixed before the merge.
+- **No new code for the test.** The harness is a private script over the existing tool surface. It reads proposed ties through `schema.inspect` and writes nothing to the vault.
+- **Models and cost.** The file-search arm and the real tasks use a model, and so does the marking. Before any metered run, the test plan names its cost and who pays it.
+  - Agent runs and agent marking on the subscription are not metered.
+  - Metered would be: a run through a paid API, such as repeating the arms on another provider's model or a paid judge.
+  - Embeddings are local.
+- **Recording.** Each tie's result is recorded in its acceptance reason (D12). The pull request records the decision with no vault names or counts.
 
 Rejected:
-- **A scratch tie overlay read by Evermatter.** It would add a seam to production code for a one-off measurement.
-- **Building first and measuring after.** The two wide lists tried so far did not pass. Building the registries and tiers before the proof could waste the whole build.
+- **Gating the whole build on test 1.** A useful widened search needs only one good tie later, and the owner's ties will change after the merge.
+- **A scratch tie overlay read by Evermatter.** It would add a seam to production code for a measurement.
 
 ### D2. Ties live in two registries of their own
 
 - `category-tie-kinds`: the shipped pack declares `kind_of` and `related`. A vault does not add tie kinds, so a save of one into the overlay is refused.
-- `category-ties`: the shipped pack is empty. A vault declares ties in `_Schema/category-ties.yaml`, one entry per tie, with `attributes: {tie_kind, from, to}`. For `kind_of`, `from` is the narrower category: `menu_direction` is a kind of `direction`.
+- `category-ties`: the shipped pack is empty and always stays empty; Evermatter ships no tie. Ties come only from the vault overlay `_Schema/category-ties.yaml`, one entry per tie, with `attributes: {tie_kind, from, to, review}`. For `kind_of`, `from` is the narrower category: `menu_direction` is a kind of `direction`.
 
 Both follow `vocabulary-topics`:
 - inspect, save, history, restore and a promotion record through `schema.save`;
 - `page_input=False`;
-- `tie_kind`, `from` and `to` are immutable.
+- `tie_kind`, `from` and `to` are immutable; `review` (`proposed` or `accepted`) changes only as D12 says.
 
 A tie save checks the tie's shape: a known tie kind, and two well-formed, different category keys. A tie endpoint that neither the category registry nor any current unit holds is a finding, never a refusal. A cycle of `kind_of` ties is a finding.
 
@@ -88,7 +98,7 @@ A category added through a tie never brings further categories through a tie of 
 
 ### D5. Ties are read at search time and register no category
 
-A widened search reads the ties from the in-memory registry snapshot. No row, hash or parse state stores them, so a tie save re-reads no page and reaches old notes at once. A tie names categories without registering them. Its words do not enter the vault's category list or its usage counts, and the vocabulary that Python hands the Rust side includes neither tie registry. A page that uses a category named only in a tie saves exactly as it would with no tie.
+A widened search reads the active ties whose `review` is `accepted` from the in-memory registry snapshot. A proposed tie is never followed. No row, hash or parse state stores them, so a tie save re-reads no page and reaches old notes at once. A tie names categories without registering them. Its words do not enter the vault's category list or its usage counts, and the vocabulary that Python hands the Rust side includes neither tie registry. A page that uses a category named only in a tie saves exactly as it would with no tie.
 
 ### D6. `widen_categories` is opt-in and needs `options.categories`
 
@@ -121,22 +131,40 @@ Where the complete list does not run, the search runs exactly. Its first line sa
 
 ### D11. A tie is the first source of near categories
 
-Once ties exist and `name-near-categories-and-list-signals` has shipped, a category that a tie would add comes first among near categories. Its `why` is the tie's reason, and the first line says to search again with `widen_categories`.
+Once `name-near-categories-and-list-signals` has shipped, a category that an accepted tie would add comes first among near categories. Its `why` is the tie's reason, and the first line says to search again with `widen_categories`.
 
-### D12. Rust parity and merge
+### D12. An agent proposes a tie; review and test 1 accept it
 
-The change merges after 1 January, in the programme's one pull request. Every reply it changes carries `widen_categories: true`, or is a short search with a tie entry. Python serves all of them today (unverified, from the brief). The Rust side later redoes the expansion, tiers, reasons and tie entries, with one parity case per changed reply. The registry inventory that `schema.inspect` serves without a subject gains the two registries. That is the one change to a request that exists today, with its own parity case.
+1. **Propose.** An agent saves a tie with `review: proposed` through `schema.save`.
+   - The preview and the committed reply carry `would_add`: how many units, within the caller's view, the tie would add to an exact search, and the first 10 of them in list order, each with its page, unit and text.
+   - For `kind_of`, these are the units in `from` (and its accepted narrower kinds) that do not carry `to`. For `related`, they are the units of either end that do not carry the other, for each direction.
+   - The count comes from the complete-list reader, so it is exact.
+   - A save with `review: accepted` is refused when no proposed entry with the same identity exists, so every tie starts proposed.
+2. **Inspect.** `schema.inspect` of `category-ties` lists proposed ties with their `would_add` count, so a reviewer sees what each would bring.
+3. **Accept.** A proposed tie becomes `accepted` through a save by a caller with owner write authority. The save carries a `reason` that states the tie's test-1 result: right and wrong lines added. The promotion record keeps the reason.
+4. **Retire.** A tie that fails test 1, or a later rerun, is deprecated with its reason. It is never deleted, so history shows why it went.
 
-The next page for ordinary search, a text search with no unit filter, is a separate step that changes page 1. Python and Rust change it in the same release. This change does not depend on it.
+Only accepted, active ties are followed by a widened search or offered as near categories. A proposed tie changes no reply except its own save and `schema.inspect`.
+
+Rejected:
+- **Accepting on save.** A wide tie can add more wrong lines than right ones, and an untested tie would widen every search that asks.
+- **A status value `proposed`.** Entry `status` is shared by every registry, and readers treat every non-deprecated entry as live. A closed attribute of this registry keeps the meaning local (C4).
+
+### D13. Rust parity and merge
+
+The change merges after 1 January, in the programme's one pull request. Every reply it changes carries `widen_categories: true`, a tie save or inspect, or a short search with a tie entry. Python serves all of them today (unverified, from the brief). The Rust side later redoes the expansion, tiers, reasons and tie entries, with one parity case per changed reply. The registry inventory that `schema.inspect` serves without a subject gains the two registries. That is the one change to a request that exists today, with its own parity case.
 
 ### Size
 
-The proof takes about one agent day, most of it writing and marking the questions. If the gate passes, groups 2 and 3 take about three agent days. The registries, the expansion, and the tier order with its `more` values carry most of that.
+- Registries, the proposal flow and the expansion: about two agent days.
+- Tier order, `more` values and replies: about one and a half agent days.
+- Test 1, in the day before the merge: about one agent day, most of it running the arms and marking. The owner's ten checks are not counted.
 
 ## Risks / Trade-offs
 
 - A widened search reads the whole eligible list of more categories, bounded by 64 categories.
-- Fifty questions on one vault may not represent other vaults. That is why shipped ties are judged only on core keys.
+- Test 1 on one vault judges that vault's ties only. That is all it needs to judge, because ties come only from that vault's overlay.
+- `would_add` reads a complete list on each tie preview. Previews are rare and owner-driven.
 
 ## Migration
 

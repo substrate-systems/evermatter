@@ -12,7 +12,7 @@ A category search SHALL stay exact, as "Exact Category And Kind Filtering" state
 - **THEN** its reply and its continuation are byte for byte those of the same search without the option
 
 ### Requirement: A Widened Category Search Runs Once Over The Expanded Categories
-`search_memory` SHALL accept `widen_categories: true` in `options`. With it, the categories of `options.categories` SHALL be expanded through the category ties before the search plan is built, and the search SHALL run once over the expanded set. `widen_categories` without `options.categories` SHALL be refused with `INVALID_ARGUMENT`, naming both fixes: put the categories in `options.categories`, or leave out `widen_categories`. A `unit.category` clause in `filters` SHALL NOT be expanded.
+`search_memory` SHALL accept `widen_categories: true` in `options`. With it, the categories of `options.categories` SHALL be expanded through the accepted category ties before the search plan is built, and the search SHALL run once over the expanded set. `widen_categories` without `options.categories` SHALL be refused with `INVALID_ARGUMENT`, naming both fixes. A `unit.category` clause in `filters` SHALL NOT be expanded.
 
 #### Scenario: One search covers the expanded set
 - **WHEN** `menu_direction` is a kind of `direction` and a search asks `categories=["direction"]` with `widen_categories`

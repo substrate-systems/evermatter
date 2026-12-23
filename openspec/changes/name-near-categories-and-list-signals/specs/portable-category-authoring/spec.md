@@ -10,3 +10,10 @@ The `category` description of `add_observation` and `edit_note` SHALL say that o
 #### Scenario: A vault category stays out of the tool description
 - **WHEN** a vault registers its own category `oven_rule`
 - **THEN** the tool description does not name `oven_rule` and points to `schema.inspect` for the vault's categories
+
+### Requirement: The Save Tools Tell Close Categories Apart
+The `category` description SHALL add, for each shipped core category whose registry entry carries a `contrast` attribute, that one line, such as that a goal has an end. The contrast lines SHALL come from the shipped category pack and SHALL NOT be written in code. A vault's `contrast` SHALL NOT enter the tool description.
+
+#### Scenario: A contrast comes from the pack
+- **WHEN** the shipped `goal` entry carries the contrast "has an end; a lasting direction is not a goal"
+- **THEN** the `category` description carries that line after `goal`, and changing the pack text changes the description with no code change

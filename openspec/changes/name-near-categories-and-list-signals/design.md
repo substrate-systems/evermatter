@@ -12,7 +12,8 @@
 **Goals**
 - An agent whose category word finds little learns which words the vault uses, with counts it can trust for this request.
 - The reply is the same in both engines and on warm and cold processes, whenever both finish within the request's time budget; a request that runs out of budget leaves the field out and says so in diagnostics.
-- The save tools tell the agent the shipped categories and when to list two.
+- An agent can ask which categories the vault uses, with counts for its own scope, before it guesses a word.
+- The save tools tell the agent the shipped categories, when to list two, and how close categories differ.
 
 **Non-goals**
 - Widening a search through ties: that is `relate-signals-and-widen-search`.
@@ -69,19 +70,47 @@ Closeness in meaning through the embedding model is left for later. A source tha
 - one key per role;
 - then the shipped core categories from the registry, and `schema.inspect` for the vault's own.
 
-Only that text moves. The rest of that commit stays with its branch.
+Only that text moves. The rest of that commit stays with its branch. D8 adds the contrasts to it.
 
 ### D5. The frozen-reply check
 
 Two replies to requests that exist today change. Both merge after 1 January.
 - **The short category search.** It gains `near_categories` and a first-line clause. Putting the field behind an option would defeat it, because the agent that guessed the wrong word does not know to ask. Every such request carries `options.categories`, so Python serves it today (from the brief, unverified). The Rust port gets a parity case. Before merge, the Rust owner confirms the hand-back. Without that confirmation, this part waits.
-- **The tool surface.** The save tool descriptions change the published tool surface and its digest once.
+- **The tool surface.** The save tool descriptions, with their contrasts, and the `list_categories` option change the published tool surface and its digest once. A `list_categories` reply is new and changes no existing request.
 
 ### D6. Real-model proof
 
 Both runs are small and failure-first. They stay within the metered-spend rule and are recorded in the pull request without vault content.
 - **The capture rerun.** Run the two-category capture cases of task 5.3 of `type-units-with-several-categories` on the base commit, then with the text of D4. Pass: the case that needs two categories gets two keys, primary first, and the single-category controls get no second key.
 - **The search-again probe.** In a test vault with `aim` and `shop_goal` statements and no `goal` statement, an agent is asked for the owner's goals. On the base commit, record what the agent does. Pass: with `near_categories`, the agent searches again with a named category and reports its lines.
+
+### D7. A list of the categories in use
+
+`search_memory` gains `list_categories: true` in `options`. The reply carries `categories_in_use` instead of hits: each category that the units matching the request carry, with its count.
+- **Counts.** Counts fall within the request's own filters, scope and caller, through the same complete-list read as the near counts of D2: ids and categories only, a unit counted once under each category it carries.
+- **Order and size.** Entries sort by count descending, then key. At most 200 entries are returned. When more exist, the reply says how many were left out, and the agent narrows the scope.
+- **Where it runs.**
+  - The list runs only where the complete list runs, like near categories. A restricted caller gets no counts and a first line that says the list is not available to it.
+  - A request with query text is refused with `INVALID_ARGUMENT`, because a search by meaning has no true count. The fix is to leave out the text.
+- **Time and parity.** The list stays within the request's time budget as D2 does. It uses no model, and gives the same bytes in both engines.
+
+Near categories are then the list's entries chosen by D2's rules. Both read the same counts.
+
+Rejected:
+- **`schema.inspect` of `categories`.** It counts the whole vault and only registered keys. A project-scoped question would get counts it cannot return.
+- **Paging the list.** A vault with more than 200 categories in one scope is better served by a narrower scope than by pages of rare words.
+
+### D8. The save tools tell close categories apart
+
+The `category` description adds, after each shipped core category that carries one, a one-line `contrast` from the shipped `categories.yaml` pack, such as that a goal has an end and a lasting direction is not a goal.
+- The lines are pack data, so no wording sits in code (C4, C6). The scaffold no-leak test covers them.
+- Only shipped entries carry `contrast`. The vault overlay's loader is unchanged, so an older release still reads every overlay after a rollback.
+- A vault's own categories keep their `teach` line, served by `schema.inspect`, not by the tool text.
+- The pack fills `contrast` for `goal` and for the core pairs that the capture rerun of D6 shows agents confuse. The wording is reviewed with the pack, not in code review.
+
+Rejected:
+- **Contrasts in Python strings.** C6 forbids word lists in code, and the text would drift from the registry.
+- **Changing the `teach` lines.** Profile blocks serve `teach`, so their replies would change too.
 
 ## Risks / Trade-offs
 

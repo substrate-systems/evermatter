@@ -3,7 +3,7 @@
 ### Requirement: Category ties live in their own registries
 
 The registry `category-tie-kinds` SHALL hold the shipped tie kinds `kind_of` and `related`, and a vault SHALL NOT add a tie kind.
-The registry `category-ties` SHALL hold the ties: an empty shipped pack, and the vault overlay `_Schema/category-ties.yaml`.
+The registry `category-ties` SHALL hold the ties: a shipped pack that never holds a tie, and the vault overlay `_Schema/category-ties.yaml`.
 Each tie SHALL name a `tie_kind`, a `from` category key and a `to` category key.
 Both SHALL have inspect, save, history, restore and a promotion record.
 Ties SHALL NOT be written into the semantic-language registry.
@@ -33,6 +33,38 @@ A duplicate that a later alias creates SHALL be a finding, and a search SHALL us
 
 - **WHEN** the overlay holds `a` a kind of `b` and an agent saves `b` a kind of `a`
 - **THEN** the save commits with a cycle finding
+
+### Requirement: A tie starts proposed and shows the lines it would add
+
+Each tie SHALL carry `review`, `proposed` or `accepted`, and a save SHALL refuse an accepted tie that was not first saved as proposed.
+The preview and reply of a proposed tie SHALL carry `would_add`: the exact count of units, within the caller's view, that the tie would add to an exact search, and the first 10 of them with page, unit and text.
+`schema.inspect` of `category-ties` SHALL list each proposed tie with its count.
+
+#### Scenario: A proposal shows what it would bring
+
+- **WHEN** an agent proposes `aim` related to `goal` in a vault with 12 `aim` and 30 `goal` statements, none carrying both
+- **THEN** the reply carries `would_add` with count 42 and the first 10 of those units, and no search follows the tie
+
+#### Scenario: A tie cannot skip the proposal
+
+- **WHEN** an agent saves a new tie with `review: accepted`
+- **THEN** the save is refused, saying that a tie is first proposed
+
+### Requirement: A tie counts only after review and test 1
+
+A tie SHALL become `accepted` only through a save by a caller with owner write authority whose reason states the tie's test-1 result, and the promotion record SHALL keep that reason.
+Only active ties whose `review` is `accepted` SHALL be followed by a search or offered as near categories.
+A tie that fails test 1 SHALL be deprecated with its reason, not deleted.
+
+#### Scenario: A proposed tie is not followed
+
+- **WHEN** `aim` is proposed as related to `goal` and a widened search asks for `goal`
+- **THEN** no `aim` unit is added
+
+#### Scenario: Acceptance needs the owner and a result
+
+- **WHEN** a caller without owner write authority changes a proposed tie to accepted
+- **THEN** the save is refused and the tie stays proposed
 
 ### Requirement: A tie save checks the tie's shape only
 
@@ -71,7 +103,7 @@ A tie SHALL NOT register the categories it names: it SHALL NOT add them to the v
 
 #### Scenario: A tie reaches old notes at once
 
-- **WHEN** an agent ties `aim` as related to `goal` in a vault whose `aim` lines were saved a year ago
+- **WHEN** a tie of `aim` as related to `goal` is accepted in a vault whose `aim` lines were saved a year ago
 - **THEN** the next widened search for `goal` returns those lines, and no page is re-parsed
 
 #### Scenario: A tie does not register its words
