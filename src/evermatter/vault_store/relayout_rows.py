@@ -14,7 +14,7 @@ from contextlib import contextmanager
 from pathlib import PurePosixPath
 from sqlite3 import Connection
 
-from .. import epistemic_graph, memory_refs, vault
+from .. import context_refs, epistemic_graph, memory_refs, vault
 from ..kbdir import Managed
 from . import name_mention_pass, referrer_review, sensitivity_lineage
 
@@ -32,6 +32,7 @@ def rekey(
         rekey_catalogue(conn)
         rekey_admission(conn)
         rekey_reviews(conn, links)
+        rekey_unit_aliases(conn)
         _update_path(conn, "store_derivation_queue", "path")
         epistemic_graph.clear_derived_rows(conn)
         sensitivity_lineage.move_items(
@@ -113,6 +114,27 @@ def rekey_reviews(conn: Connection, links: Iterable[tuple[str, str, str]]) -> No
     )
     _update_path(conn, referrer_review.TABLE, "source_path")
     _update_path(conn, referrer_review.TABLE, "target_path")
+
+
+def rekey_unit_aliases(conn: Connection) -> None:
+    """Let each earlier reference to a unit answer under its page's new path too.
+
+    A page without an identity is referenced by its path, so a rewritten link asks for the new path. The old
+    reference stays for a link that still names it.
+    """
+    pages = {
+        context_refs.stored(context_refs.vault_ref(old)): context_refs.stored(context_refs.vault_ref(new))
+        for old, new in conn.execute("SELECT old_path, new_path FROM relayout_paths")
+    }
+    held = [(*reference.partition("#"), unit) for reference, unit in conn.execute(
+        "SELECT old_ref, unit_id FROM store_unit_aliases",
+    )]
+    conn.executemany(
+        # A reference that an earlier relayout left at the new path names what this page holds now.
+        "INSERT INTO store_unit_aliases(old_ref, unit_id) VALUES (?, ?) "
+        "ON CONFLICT(old_ref) DO UPDATE SET unit_id = excluded.unit_id",
+        ((pages[page] + mark + anchor, unit) for page, mark, anchor, unit in held if page in pages),
+    )
 
 
 def rekey_admission(conn: Connection) -> None:
