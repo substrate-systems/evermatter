@@ -13,6 +13,8 @@ or a replaced Source.
 from __future__ import annotations
 
 import json
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +22,7 @@ import pytest
 import test_pending_recall_delta as delta
 from test_derived_identifier_egress import _govern, _principal
 from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F401
+from test_recall_integration import _PageReadSentinel
 
 from evermatter import (
     commands,
@@ -33,6 +36,7 @@ from evermatter import (
     find as find_module,
 )
 from evermatter.governance.principal import library_scope, request_scope
+from evermatter.published_admission import Admission
 
 pytestmark = [
     pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5"),
@@ -432,10 +436,10 @@ def test_a_file_edited_after_its_save_is_not_served_from_the_index(tmp_path: Pat
     assert _search(tmp_path, "lambdasaved") == []
 
 
-def _reply(vault: Path, query: str) -> str:
+def _reply(vault: Path, query: str, mode: str = "keyword") -> str:
     """The whole reply of the search command, which is where a caller's release rule applies."""
     find_module.reset_page_and_result_caches()
-    return json.dumps(commands.op_find(vault, query=query, mode="keyword", scope="kb-only", graph=False))
+    return json.dumps(commands.op_find(vault, query=query, mode=mode, scope="kb-only", graph=False))
 
 
 def test_a_restricted_caller_does_not_get_a_private_waiting_page(tmp_path: Path, low_limit: None) -> None:
@@ -460,6 +464,123 @@ def test_a_restricted_caller_does_not_get_a_private_waiting_page(tmp_path: Path,
         reply = _reply(tmp_path, "muprivate")
         assert "Withheld" not in reply and "berth" not in reply
         assert "Knowledge Base/Notes/" in _reply(tmp_path, "ordinary operations")
+
+
+def test_a_private_waiting_page_changes_no_part_of_a_restricted_callers_reply(
+    tmp_path: Path, low_limit: None
+) -> None:
+    """Hits, scores, counts and diagnostics stay the same, whatever state the private page is in."""
+    private = "Knowledge Base/Notes/Withheld/harbour.md"
+    shared = _text("The mushared berth has a public ladder.")
+    hidden = _text("The muprivate mushared berth has its own mushared key.", title="Berth key")
+    newer = _text("The muprivate mushared berth has a new lock.", title="Berth key", day=2)
+    _govern(tmp_path, "external")
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-shared", (REL, None, shared))
+    _index(tmp_path, REL, shared)
+    _overflow(tmp_path)
+
+    def replies() -> dict[tuple[str, str], str]:
+        pending_recall.reset()
+        with request_scope(_principal("external")):
+            return {
+                (query, mode): _reply(tmp_path, query, mode)
+                for query in ("mushared berth", "muprivate", "ordinary operations", "")
+                for mode in ("keyword", "hybrid")
+            }
+
+    before = replies()
+    assert all(REL in before["mushared berth", mode] for mode in ("keyword", "hybrid"))
+    _publish(tmp_path, "batch-private", (private, None, hidden))
+    assert _indexed_hash(tmp_path, private) is None and replies() == before
+    _index(tmp_path, private, hidden)
+    with library_scope():
+        assert private in _reply(tmp_path, "muprivate"), "the owner's search has released it"
+    assert replies() == before
+    _publish(tmp_path, "batch-private-newer", (private, hidden, newer))
+    with library_scope():
+        assert private not in _reply(tmp_path, "muprivate"), "the index holds an older text"
+    assert replies() == before
+
+
+def test_a_released_page_is_decided_once_for_a_restricted_caller(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Its row is exact, so the caller's published verdict for it holds in the next search."""
+    text, old = _text("The xireleased buoy is new."), _text("The xiolder pier is closed.", title="Pier")
+    _govern(tmp_path, "external")
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, PIER, old)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-current", (REL, None, text))
+    _publish(tmp_path, "batch-newer", (PIER, old, _text("The xinewer pier is open.", title="Pier", day=2)))
+    _index(tmp_path, REL, text)
+    _overflow(tmp_path)
+    decided: list[set[str]] = []
+    decide_many = Admission.decide_many
+
+    def recorded(self: Admission, paths: Iterable[str], *args: object) -> dict:
+        paths = tuple(paths)
+        decided[-1].update(paths)
+        return decide_many(self, paths, *args)
+
+    monkeypatch.setattr(Admission, "decide_many", recorded)
+    for _search_number in range(2):
+        decided.append(set())
+        pending_recall.reset()
+        with request_scope(_principal("external")):
+            assert REL in _reply(tmp_path, "xireleased")
+    first, second = decided
+    assert REL in first
+    assert REL not in second and not {path for path in second if "filler" in path}
+
+
+def test_the_proof_over_a_large_import_opens_no_file_and_asks_for_each_page_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    text = _text("The dredger logged xiproof at dawn.")
+    waiting = [f"Knowledge Base/Notes/import-{index:05d}.md" for index in range(21_000)]
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-current", (REL, None, text))
+    _index(tmp_path, REL, text)
+    for start in range(0, len(waiting), 500):
+        delta._prepare(
+            tmp_path, batch_id=f"batch-import-{start:05d}", generation=GENERATION,
+            paths=tuple(delta._batch_path(rel, before=None, after=rel) for rel in waiting[start : start + 500]),
+        )
+    asked: Counter[str] = Counter()
+    lookup = lexstore.LexicalStore.page_content_hashes
+
+    def recorded(self: lexstore.LexicalStore, paths: list[str]) -> dict[str, str | None]:
+        asked.update(paths)
+        return lookup(self, paths)
+
+    monkeypatch.setattr(lexstore.LexicalStore, "page_content_hashes", recorded)
+    reads = _PageReadSentinel(tmp_path)
+    reads.install(monkeypatch)
+    assert _search(tmp_path, "xiproof") == [REL]
+    assert asked.keys() >= {REL, *waiting}
+    assert set(asked.values()) == {1}
+    assert {Path(path) for path, _stage in reads.read} == {(tmp_path / REL).resolve()}
+
+
+def test_a_private_page_that_waits_alone_gives_a_restricted_caller_no_notice(tmp_path: Path) -> None:
+    def replies() -> tuple[str, str]:
+        with library_scope():
+            owner = _reply(tmp_path, "ordinary operations")
+        with request_scope(_principal("external")):
+            return owner, _reply(tmp_path, "ordinary operations")
+
+    _govern(tmp_path, "external")
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    owner, restricted = replies()
+    _publish(tmp_path, "batch-private", ("Knowledge Base/Notes/Withheld/harbour.md", None, _text("The muprivate berth.")))
+    owner_later, restricted_later = replies()
+    assert find_module._PENDING_VISIBILITY_COMPONENT in owner_later and owner_later != owner
+    assert restricted_later == restricted
 
 
 def test_a_page_in_an_excluded_folder_gets_no_word_index_row(tmp_path: Path, low_limit: None) -> None:

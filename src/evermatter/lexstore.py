@@ -14867,13 +14867,28 @@ class LexicalStore:
     def page_content_hashes(self, rel_paths: list[str]) -> dict[str, str | None]:
         """Stored `pages.content_hash` per path; None when there is no row.
 
-        Read-only and non-walking: one indexed lookup per path, never a parse.
+        Read-only and non-walking: one query per batch of paths, never a parse. It reads no other
+        column, because a search asks for every page that waits during a large import.
         """
-        rows = self.page_eligibility_rows(rel_paths)
-        return {
-            rel: (None if row is None else row[-1])
-            for rel, row in rows.items()
-        }
+        answers: dict[str, str | None] = dict.fromkeys(rel_paths, None)
+        if self._sidecar_unreadable():
+            return answers
+        wanted = list(answers)
+        try:
+            with self._query_connection() as conn:
+                if not self._schema_is_current(conn):
+                    return answers
+                for start in range(0, len(wanted), _PATH_BATCH):
+                    batch = wanted[start : start + _PATH_BATCH]
+                    marks = ", ".join("?" for _path in batch)
+                    answers.update(conn.execute(
+                        f"SELECT path, content_hash FROM {lexical_source(conn, 'pages')} WHERE path IN ({marks})",  # noqa: S608 - placeholders only
+                        batch,
+                    ))
+                return answers
+        except sqlite3.Error as error:
+            self._note_query_failure(error, "lexical page-row probe declined (%s)")
+            return dict.fromkeys(rel_paths, None)
 
     def page_file_types(self, rel_paths: list[str]) -> dict[str, str]:
         """Stored `pages.file_type` per path that has a row and a file type: one query per batch of paths."""

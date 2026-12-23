@@ -91,7 +91,7 @@ In hybrid search a released page gets its rank from the word lanes alone. It can
 
 For a restricted caller, the catalogue keeps a verdict for each exact row, and a page that waits is decided again at every search because its row can be old. A released page has an exact row, so its verdict is kept like that of any other page. Without this, each search of a restricted caller would open every released page.
 
-**Cost.** `snapshot_pending_visibility` already reads `after_hash` of every active row and drops it on overflow; it now returns it. The stored hashes come from `CatalogView.capture_page_hashes`, which exists: primary-key lookups in batches, on the view's connection, kept for the request. No file is read or parsed. By estimate, 21,000 waiting pages cost 21,000 lookups in each search, about as much as the existing read of the footprint. Task 5.5 measures it. If the wide rows make it slow, one statement reads only the path and the hash.
+**Cost.** `snapshot_pending_visibility` already reads `after_hash` of every active row and drops it on overflow; it now returns it. The stored hashes come from `CatalogView.capture_page_hashes`, which exists: primary-key lookups in batches, on the view's connection, kept for the request. No file is read or parsed. One statement for each batch reads only the path and the hash, because the other columns are wide and the proof does not need them. The cost grows with the number of waiting pages, as the read of the footprint does.
 
 Nothing keeps the result between requests. A row can change while the stored checkpoint stands still, so only `_snapshot_generation` would be a safe key, and that key changes with almost every write of an import.
 
