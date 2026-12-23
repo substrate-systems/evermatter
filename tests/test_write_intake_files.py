@@ -405,7 +405,7 @@ class _Cards:
         return reply
 
     def copies(self) -> list[Path]:
-        return sorted(self.vault.rglob("card-*.png"))
+        return sorted(path for path, data in _vault_files(self.vault).items() if data.startswith(_PHOTO))
 
 
 @pytest.fixture
@@ -560,6 +560,22 @@ def test_a_kept_save_that_stores_one_file_and_leaves_out_the_text_of_another_sta
         return
     error = write_intake.read(vault, ref)["queued_write"]["error"]
     assert error["code"] == "SAVE_INCOMPLETE" and "transcription" in error["message"], error
+
+
+@_BOTH_LANES
+@_EITHER_WAY
+def test_a_kept_hand_over_that_selects_one_of_two_files_closes_when_the_vault_holds_that_one(
+    vault: Path, cards: _Cards, again: bool,
+) -> None:
+    """Defect: the file that the hand-over did not select counted as not found, so the save stayed listed for good."""
+    cards.land(1)
+    ref = cards.keep(1, 2, adopt="card-1")
+    assert _open(vault, ref)
+
+    reply = _mcp_call(cards.mcp, cards.tool, cards.call) if again else cards.redeem(ref)
+
+    assert [row["outcome"] for row in reply["files"]] == ["stored", "unselected"], reply
+    assert (_kept_row(vault, ref)["state"], _pinned_files(vault)) == ("applied", []) and len(cards.copies()) == 1
 
 
 @pytest.mark.parametrize("cards", ["save_source"], indirect=True)

@@ -1752,7 +1752,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     # A kept file save is found by its files' bytes, which a retry sends again under new handles.
     declared = write_intake_pins.parameters(captured.command, captured.form, captured.tool)
     wrote = already_stored is None
-    if not wrote and already_stored != len(write_intake_pins.files_sent(captured.arguments, declared)):
+    if not wrote and already_stored != len(write_intake_pins.files_sent(
+            leaf, write_intake_pins.parameters(command.name, "leaf", None))):
         return None  # the reply does not account for every file that the call sent
     argument_digest = digest(write_intake_pins.identity(captured.arguments, declared) or captured.arguments)
     # The open kept rows of the same call: a definite refusal, or a save whose outcome is unknown (decision 6).

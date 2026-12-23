@@ -744,7 +744,8 @@ def files_already_stored(result: Any) -> int | None:
     leaf = result["leaf_result"] if is_canonical_terminal(result) else result
     if not matched_earlier_capture(leaf) or input_not_recorded(leaf):
         return None
-    rows = leaf.get("files") or ()
+    # A hand-over does not store the files that it did not select.
+    rows = [row for row in leaf.get("files") or () if row.get("outcome") != "unselected"]
     # A replayed hand-over says with `fields_not_applied` that its page was compared with this call.
     found = all(reused_copy(row) or row.get("outcome") == "replayed" and "fields_not_applied" in row for row in rows)
     return len(rows) if found else None

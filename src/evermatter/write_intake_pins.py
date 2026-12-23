@@ -213,8 +213,12 @@ def _file_lists(arguments: Mapping[str, Any], declared: FileParameters) -> Itera
 
 
 def files_sent(arguments: Mapping[str, Any], declared: FileParameters) -> list[Any]:
-    """The handle of every file that `arguments` send."""
-    return [item for _, items in _file_lists(arguments, declared) for item in items]
+    """The handle of every file that the leaf call `arguments` stores: an adoption stores only the one that it selects."""
+    files = [item for _, items in _file_lists(arguments, declared) for item in items]
+    if not isinstance(adoption := arguments.get("adoption"), Mapping):
+        return files
+    selected = str(adoption.get(_SELECTED)).strip()
+    return [item for item in files if isinstance(item, Mapping) and str(item.get(_FILE_ID)).strip() == selected]
 
 
 def names_every_pin(arguments: Mapping[str, Any], ids: Iterable[str], declared: FileParameters) -> bool:
