@@ -113,6 +113,16 @@ class Proof:
         """Records collections by exact title from the declarations that this proof already parsed."""
         return () if self.titles is None else self.titles.records.get(vault.title_key(title), ())
 
+    def unadmitted_titled(self, title) -> tuple[dict, ...]:
+        """The entries that carry ``title`` but are not admitted, as while a create or an import has not finished."""
+        if self.titles is None or len(self.admitted) == len(self.entries):
+            return ()
+        key = vault.title_key(title)
+        carried = {row[0] for row, name in zip(self.titles.revisions, self.titles.names, strict=True)
+                   if vault.title_key(name) == key}
+        return tuple(entry for entry in self.entries
+                     if entry["collection_id"] in carried - self.admitted)
+
     def titles_at(self, conn, *, check) -> TitleIndex | None:
         """The title index of this reader's declarations, including after a row-only commit."""
         if self.titles is None:

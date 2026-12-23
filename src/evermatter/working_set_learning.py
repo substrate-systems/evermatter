@@ -270,6 +270,27 @@ def mark_advised(vault_root: Path, row: MissRow, *, now_ns: int | None = None) -
         conn.close()
 
 
+def undelivered(vault_root: Path, packet: Mapping[str, Any]) -> None:
+    """The reply cut the advisory of `packet`, so its wait ends and the page's next miss may carry it. Never raises."""
+    klass = ((packet.get("learning") or {}).get("observed") or {}).get("class")
+    # The pick that `observe_pick` counted: the packet's first resolved anchor.
+    path = next((item.get("path") for item in packet.get("anchors") or ()
+                 if isinstance(item, Mapping) and item.get("status") == "resolved"), None)
+    conn = _connection(vault_root) if klass and path else None
+    if conn is None:
+        return
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE learning_misses SET advised_ns = 0, advised_bucket = -1 WHERE path = ? AND class = ?",
+                (path, klass),
+            )
+    except sqlite3.Error:
+        log.debug("learning advisory stamp not cleared", exc_info=True)
+    finally:
+        conn.close()
+
+
 def misses(vault_root: Path) -> tuple[MissRow, ...]:
     """Every counted miss, for the dreamer (step 6) and for tests."""
     conn = _connection(vault_root)

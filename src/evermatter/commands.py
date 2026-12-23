@@ -164,6 +164,7 @@ from . import promotions as promotions_module
 from . import provenance as provenance_module
 from . import public_tools as public_tools_module
 from . import query_data as query_data_module
+from . import read_door as read_door_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
 from . import recall_request as recall_request_module
@@ -2030,9 +2031,9 @@ def op_bootstrap(
                 "identify supporting Sources/ or Evidence/ pages for `sources:`; each receives an `ingested_into:` back-reference",
                 f"run {call_text('connect_memory', {'operation': 'suggest-links'})} and, when directional meaning matters, suggest-relations on the draft",
                 (
-                    "write accepted note-level edges under `## Relations`, for example "
+                    "write accepted edges under `## Relations`, e.g. "
                     f"`- supports [[{layout_module.example_note_path('Research', 'example-target')}]]`; "
-                    "Dataview-style `supports:: [[...]]` fields are not relation syntax"
+                    "Dataview `supports:: [[...]]` is not relation syntax"
                 ),
                 f"write with create_note, {tools_text('observe_memory', 'write')}, edit_note, supersede_note, capture_source, preserve_evidence, or {tools_text('connect_memory', 'write')}",
                 (
@@ -2647,15 +2648,17 @@ def op_bootstrap(
             core_payload["due_state"] = _filter_bootstrap_payload(
                 core_payload["due_state"], active_descriptor
             )
-    # Compact sections and session carry the calling client's retained-ring advisory;
-    # the core carries only a pointer. The bootstrap contract fixes the full-detail
-    # profiles below; session already normalizes to compact.
+    # Compact sections and session carry the open core-command items and the calling client's
+    # retained-ring advisory; the core carries the items in words, else only a pointer. The
+    # bootstrap contract fixes the full-detail profiles below; session already normalizes to compact.
     latency_block = _bootstrap_latency_block(full=profile in ("full", "diagnostics"))
     if latency_block is not None and core_payload is not None:
         compact_payload = {**compact_payload, "latency": latency_block}
-        # The core carries the fact, not the figures: a client that has gone slow
-        # learns it and where the detail is, at no cost while the service is healthy.
-        core_payload["latency"] = bootstrap_core_module.LATENCY_POINTER
+        # An item says itself; a breach carries the fact and where the figures are. A healthy
+        # service pays nothing.
+        from .latency_watch import core_line
+
+        core_payload["latency"] = core_line(latency_block, bootstrap_core_module.LATENCY_POINTER)
     if section is not None:
         result = bootstrap_core_module.section_payload(compact_payload, section)
     elif session_unavailable is not None:
@@ -2723,7 +2726,7 @@ def _attach_owner_page(vault_root: Path, packet: dict) -> None:
 
 
 def _bootstrap_latency_block(*, full: bool = False) -> list[dict] | None:
-    """The calling client's recall-latency breaches, from the in-process watch only."""
+    """The open core-command items and the calling client's recall breaches, from memory only."""
     try:
         from . import latency_watch
         from .command_surface import mcp_caller_identity
@@ -3573,19 +3576,10 @@ def op_find(
                 refs = ref_index.refs_for_paths(
                     [str(hit.get("path") or "") for hit in hit_dicts]
                 )
-            basis = note_types.Basis(vault_root)
-            source_refs: dict[str, str] = {}
             for hit in hit_dicts:
                 ref = refs.get(str(hit.get("path") or ""))
                 if ref:
                     hit["ref"] = ref
-                    if basis.selects(hit.get("type"), note_types.captured_source):
-                        source_refs[str(hit["path"])] = ref
-            # One receipt lookup per Source hit, so a reader of a stale Source learns its successor.
-            successors = source_corrections.corrected_by(vault_root, source_refs) if source_refs else {}
-            for hit in hit_dicts:
-                if successor := successors.get(str(hit.get("path") or "")):
-                    hit["corrected_by"] = successor
         if retrieval_trace is not None:
             retrieval_explain_module.attach_hit_explanations(retrieval_trace, hit_dicts)
         # Notices occupy only the slots the over-fetch pool could not backfill.
@@ -3729,6 +3723,8 @@ def _withheld_page_refusal(vault_root: Path, path: str, page_path: str) -> Excep
     """
     from .collection_store import preview as collection_preview
 
+    read_door_module.left_to_record(read_door_module.WITHHELD, path=page_path)
+
     finishing = collection_preview.import_finishing(vault_root, page_path)
     if finishing is not None:
         return finishing
@@ -3820,7 +3816,6 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         capture_date_source=hit.get("capture_date_source"),
         label=hit.get("label"),
         ref=hit.get("ref"),
-        corrected_by=hit.get("corrected_by"),
     )
     return {"id": path, "title": title, "url": _citation_url(path), "metadata": metadata}
 
@@ -4212,6 +4207,9 @@ def op_graph_context(
         # A memory ref is resolved over the pages this caller may see for the purpose it declares.
         with principal_module.declared_purpose_scope(purpose):
             path = _resolve_memory_identifier(vault_root, path)
+            # A corrected Source is answered by its replacement; one that nobody may read stays a page without seeds.
+            with suppress(source_corrections.SourceCorrectionUnavailable):
+                path = source_corrections.speaking_path(vault_root, path)
     with governed_reads(vault_root, purpose=purpose) as restricted_store:
         context = epistemic_graph_module.graph_context(
             vault_root,
@@ -7375,6 +7373,9 @@ def op_list_inbound_links(
                 vault_root, target_norm, visible=visible, governed=restricted,
             )
             payload = result.as_dict()
+            if replaced := source_corrections.silence(vault_root):
+                payload["inbound"] = [row for row in payload["inbound"] if not replaced.covers(row["path"])]
+                payload["count"] = len(payload["inbound"])
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
@@ -10104,23 +10105,25 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     visible = egress_module.visible_page_filter(vault_root)
     resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
     if resolver is None:
+        read_door_module.left_to_record(read_door_module.COLD_TITLES)
         return result
 
     def shown(text: str) -> str:
         return vault.render_title_links(text, vault_root, resolver=resolver, visible=visible).text
 
     shown_result = dict(result)
-    if isinstance(body, str):
-        shown_result["body"] = shown(body)
-        # `include_raw` also returns the whole file; its body ends the file, so it reads like `body`.
-        content = result.get("content")
-        if isinstance(content, str) and content.endswith(body):
-            shown_result["content"] = content[: len(content) - len(body)] + shown_result["body"]
-    if isinstance(units, list):
-        shown_result["units"] = [
-            {**unit, "text": shown(unit["text"])} if isinstance(unit, dict) and isinstance(unit.get("text"), str) else unit
-            for unit in units
-        ]
+    with source_corrections.one_request():
+        if isinstance(body, str):
+            shown_result["body"] = shown(body)
+            # `include_raw` also returns the whole file; its body ends the file, so it reads like `body`.
+            content = result.get("content")
+            if isinstance(content, str) and content.endswith(body):
+                shown_result["content"] = content[: len(content) - len(body)] + shown_result["body"]
+        if isinstance(units, list):
+            shown_result["units"] = [
+                {**unit, "text": shown(unit["text"])} if isinstance(unit, dict) and isinstance(unit.get("text"), str) else unit
+                for unit in units
+            ]
     return shown_result
 
 
@@ -18656,7 +18659,7 @@ def _new_note_refusal(
             return note_module.type_field_refusal(
                 note_type, definition, project=leaf["project"], domain=leaf["domain"], medium=leaf["medium"],
                 started=leaf["started"], duration=leaf["duration"], severity=leaf["severity"],
-                pattern_type=leaf["pattern_type"],
+                pattern_type=leaf["pattern_type"], projects=leaf.get("projects"),
             )
 
         def profile() -> Any:
@@ -19110,6 +19113,13 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
 })
 
 
+#: The commands whose leaf resolves each argument of a page role through `page_names.resolve_page`, which refuses
+#: a reference that names no page before it reads anything. So a busy save of one is refused the same way at the call.
+_PAGE_ARGUMENT_COMMANDS = frozenset({"edit_memory", "replace_memory", "connect_memory"})  # nosemgrep: ep-word-dict -- registered command names.
+#: The `PathRole.value_kind` values that hold one page name; a list or a unit reference is checked by its own leaf.
+_ONE_PAGE_VALUE_KINDS = frozenset({"path", "path-or-ref"})
+
+
 def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     """The refusal that a busy save's arguments alone are certain to get, or None.
 
@@ -19148,6 +19158,12 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
             rules.validate(arguments.get(operations.selector), fields)
         except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
             return error
+    if command.name in _PAGE_ARGUMENT_COMMANDS:
+        for role in command.path_roles:
+            if role.value_kind in _ONE_PAGE_VALUE_KINDS and (
+                refusal := page_names_module.non_page_reference_refusal(arguments.get(role.argument))
+            ) is not None:
+                return refusal
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
         try:
             return check(vault_root, arguments)

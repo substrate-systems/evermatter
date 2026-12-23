@@ -1260,8 +1260,9 @@ def bind_vault(
                 invocation_writes_outside_writer,
             )
             from .governance.egress import SelectorCoverageError
-            from .writer_lease import invoke_command
+            from .read_door import command_dispatcher, in_door
 
+            invoke_command = command_dispatcher()
             try:
                 invocation_read_only = invocation_is_read_only(command, kwargs)
             except SelectorCoverageError:
@@ -1308,6 +1309,7 @@ def bind_vault(
                     try:
                         owed.clear()
                         call_spans.mark("command.leaf_start")
+                        leaf_cpu_ns = time.thread_time_ns()
                         result = invoke_command(
                             command,
                             *injected,
@@ -1328,8 +1330,11 @@ def bind_vault(
                         break
                     finally:
                         # A refusal can spend the whole request in the dispatcher too.
-                        call_spans.record_span_since("command.leaf", "command.leaf_start", outside_body=True)
+                        call_spans.record_span_since(
+                            "command.leaf", "command.leaf_start", outside_body=True, thread_cpu_from_ns=leaf_cpu_ns
+                        )
                         call_spans.mark("command.leaf_done")
+                        done_cpu_ns = time.thread_time_ns()
                 from .governance import scrubber as governance_scrubber
 
                 if governance_scrubber._issuance_projection_context(result) is not None:
@@ -1359,7 +1364,9 @@ def bind_vault(
                             observation.capture(result)
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
-                if isinstance(result, dict):
+                # The read door's reply is the engine's, which already speaks this surface's names.
+                rendered_here = isinstance(result, dict) and not in_door()
+                if rendered_here:
                     if (
                         serves_no_rendered()
                         and kwargs.get("output_format") is None
@@ -1371,7 +1378,7 @@ def bind_vault(
                     if not (serves_no_rendered() and "projection" in result):
                         # A flat Records page holds exact values. A stored object can look like an authored route.
                         result = capabilities.project_call_routes(result, strict=False)
-                if getattr(command, "names_pages", False) and isinstance(result, dict):
+                if getattr(command, "names_pages", False) and rendered_here:
                     from . import page_names
 
                     # After the dispatcher's release, so the filter judged the paths it names.
@@ -1399,7 +1406,9 @@ def bind_vault(
                         released, result, [key for key in result if key not in projected], kwargs, injected[0], owed)
                 else:
                     result = with_update_notice(result, injected[0])
-                call_spans.record_span_since("command.postfilter", "command.leaf_done")
+                call_spans.record_span_since(
+                    "command.postfilter", "command.leaf_done", thread_cpu_from_ns=done_cpu_ns
+                )
                 _log_tool_success(
                     tool=tool_name,
                     duration_ms=round((time.perf_counter() - t0) * 1000, 2),
@@ -2063,7 +2072,16 @@ def fitted_recall(
     engine compiled it, and `appended` names the fields that this seam put beside its projection. `owed` holds the
     vocabulary notice's own record of its delivery (`vocabulary_delta.held`).
     """
-    from . import cli_ops, episode_nudge, recall_fit, release_notes, served_context, working_set
+    from . import (
+        capture_carrier,
+        cli_ops,
+        episode_nudge,
+        recall_fit,
+        release_notes,
+        served_context,
+        working_set,
+        working_set_learning,
+    )
 
     added = {key: reply[key] for key in appended}
     pending = None
@@ -2075,17 +2093,24 @@ def fitted_recall(
     if pending is not None:
         added["update_notice"] = pending[0]
     size = working_set.clamp_budget(arguments.get("max_chars"))
+    # A packet too small for the policy has none in full detail either: `with_owed` adds it for the fit alone.
+    policy_in_full = "capture_policy" in released
+    released = capture_carrier.with_owed(
+        released, vault_root, arguments.get("continuity"), purpose=arguments.get("purpose"))
     fitted = recall_fit.fit(
         released, added, size - _transport_room(vault_root), turn=str(arguments.get("turn") or ""),
         own_chars=recall_fit.own_skills_chars(vault_root), grows=size < working_set.MAX_BUDGET_CHARS,
+        policy_in_full=policy_in_full,
     )
     row = released.get("served_context_id")
     if "episode_due" in released and (fitted is None or "episode_due" in fitted.cut):
         episode_nudge.undelivered(vault_root)
+    if "learning" in released and (fitted is None or "learning" in fitted.cut):
+        working_set_learning.undelivered(vault_root, released)
     if fitted is None:
         served_context.restate(vault_root, row, None)
         wider = ({"max_chars": working_set.DEFAULT_BUDGET_CHARS} if size < working_set.DEFAULT_BUDGET_CHARS
-                 else {"response_detail": "full"})
+                 else {"max_chars": working_set.MAX_BUDGET_CHARS, "response_detail": "full"})
         raise cli_ops.OpError(
             cli_ops.RECALL_NEEDS_ROOM, "This recall needs more room than max_chars allows.",
             details={"retry_with": wider},

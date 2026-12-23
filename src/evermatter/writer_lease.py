@@ -51,6 +51,8 @@ from . import (
     identity_change_log,
     mutation_journal,
     mutation_lock,
+    read_door,
+    read_gate,
     request_budget,
     save_answer,
     sidecar_store,
@@ -262,6 +264,7 @@ _ACTIVE_MUTATION_COMMITTED: ContextVar[bool] = ContextVar(
 )
 _ACTIVE_REQUESTED_COMMIT: ContextVar[bool] = ContextVar("exomem_active_requested_commit", default=False)
 _ACTIVE_MUTATION_STEP: ContextVar[bool] = ContextVar("exomem_active_mutation_step", default=False)
+_ACTIVE_PREPARATORY_STEP: ContextVar[bool] = ContextVar("exomem_active_preparatory_step", default=False)
 _ACTIVE_MUTATION_PROTOCOL: ContextVar[tuple[str | None, str | None, str | None, bool] | None] = ContextVar(
     "exomem_active_mutation_protocol", default=None
 )
@@ -684,19 +687,37 @@ def _moved_planned_write(error: BaseException) -> bool:
     Tool layers wrap the raw signal (`AuxiliaryGuardMoved`,
     `RawEnumerationMoved`) in their own error types (`NoteError`,
     `SemanticWriteError`) before it reaches the lease; the chain still carries
-    it, and only these two markers ever name the absorbable pre-commit race —
-    never a guard on the write's own basis."""
+    it, and only these markers ever name the absorbable pre-commit race —
+    never a guard on the page the write changes."""
     from .relation_review import AuxiliaryGuardMoved
+    from .semantic_writes import SharedFileMoved
     from .source_capture import RawEnumerationMoved
 
+    return _in_cause_chain(error, (AuxiliaryGuardMoved, RawEnumerationMoved, SharedFileMoved))
+
+
+def _in_cause_chain(error: BaseException, kinds: tuple[type[BaseException], ...]) -> bool:
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, (AuxiliaryGuardMoved, RawEnumerationMoved)):
+        if isinstance(current, kinds):
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+def _corpus_trails(error: BaseException) -> bool:
+    """Whether the store thread refused a write because its corpus trails a change too wide to derive there."""
+    from .semantic_contract import CorpusBehind
+
+    return _in_cause_chain(error, (CorpusBehind,))
+
+
+#: How many times one request runs a write again after a shared file moved during its commit.
+#: The race is a single collision, so a third one means another writer keeps winning; the
+#: write is then refused as busy and its save is kept.
+_SHARED_FILE_RERUNS = 2
 
 
 def _with_post_terminal_fanout_acknowledgement(
@@ -1744,8 +1765,11 @@ def mark_active_mutation_committed(*, requested: bool = False) -> None:
     """Mark that the current canonical writer crossed its durable commit boundary.
 
     A commit inside a `mutation_step` is the command's own only when ``requested`` says so, as when a new
-    collection's create commits the call's first row in its transaction.
+    collection's create commits the call's first row in its transaction. A commit inside a preparatory step marks
+    nothing (`mutation_step`).
     """
+    if _ACTIVE_PREPARATORY_STEP.get() and not requested:
+        return
     if _ACTIVE_MUTATION_TRACE.get() is not None:
         _ACTIVE_MUTATION_COMMITTED.set(True)
         if requested or not _ACTIVE_MUTATION_STEP.get():
@@ -3440,6 +3464,9 @@ class LeaseCoordinatorClient:
             connection.close()
 
     def _json_request(self, method: str, route: str, body: dict | None) -> urllib.request.Request:
+        """The only place that adds the credential to a request. In the read door it builds the status read alone."""
+        if read_door.in_door() and (method, route) != ("GET", self._lease_route()):
+            raise RuntimeError("the read door asks the lease coordinator for its status only")
         url = f"{self.config.url}{route}"
         headers = {"Accept": "application/json", "User-Agent": _COORDINATOR_USER_AGENT}
         data = None
@@ -7213,6 +7240,30 @@ class LeaseManager:
         """With the lock held: a renewal that failed leaves no fresh grant until the next one arrives."""
         self._granted_monotonic = None
 
+    def _publish_door(self) -> None:
+        """With the lock held, after the token was dropped: the read door's gate must not keep naming it."""
+        runtime = self._collection_store
+        if runtime is not None:
+            read_gate.publish(runtime.root, runtime.door_state())
+
+    def door_lease(self, slots: int):
+        """A read door's lease on the served store (``read_gate``): ``slots`` windows that expire no later than
+        this grant stays fresh. None while no admitted store is served or no grant is fresh. The control socket's
+        handler reports the door's oldest window on it and ends it when that socket ends."""
+        from .collection_store import reader_gate
+
+        runtime = self._collection_store
+        if runtime is None:
+            return None
+        with self._lock:
+            served = runtime.door_state()
+            if served is None or self.config.enabled and not self._grant_fresh():
+                return None
+            granted = self._granted_monotonic if self.config.enabled else time.monotonic()
+            expires = granted + self.config.ttl_seconds - self._renew_interval_seconds()
+        return reader_gate.gate_for(runtime.path).lease(
+            read_gate.Lease(slots, expires, served[2]), runtime.path)
+
     def _grant_fresh(self) -> bool:
         """With the lock held: whether the held grant will outlast the next renewal.
 
@@ -8162,6 +8213,7 @@ class LeaseManager:
             commit_token = _ACTIVE_MUTATION_COMMITTED.set(False)
             requested_token = _ACTIVE_REQUESTED_COMMIT.set(False)
             step_token = _ACTIVE_MUTATION_STEP.set(False)
+            preparatory_token = _ACTIVE_PREPARATORY_STEP.set(False)
             manager_token = _ACTIVE_LEASE_MANAGER.set(self)
             from .governance.principal import effective_principal
             from .source_result_custody import carry_result
@@ -8279,6 +8331,7 @@ class LeaseManager:
                 _ACTIVE_POST_TERMINAL_FANOUT.reset(post_terminal_token)
                 _ACTIVE_POST_TERMINAL_HOUSEKEEPING.reset(housekeeping_token)
                 _ACTIVE_LEASE_MANAGER.reset(manager_token)
+                _ACTIVE_PREPARATORY_STEP.reset(preparatory_token)
                 _ACTIVE_MUTATION_STEP.reset(step_token)
                 _ACTIVE_REQUESTED_COMMIT.reset(requested_token)
                 _ACTIVE_MUTATION_COMMITTED.reset(commit_token)
@@ -9551,6 +9604,7 @@ class LeaseManager:
         # The last refusal this write absorbed: a wait that runs out in line
         # still names the holder that kept it waiting.
         last_busy: OpError | None = None
+        shared_file_reruns = 0
 
         def holderless_busy() -> OpError:
             return _mutation_busy(None, wait_ms=wait.waited_ms())
@@ -9613,8 +9667,16 @@ class LeaseManager:
                     with mutation_lock.on_boundary_acquired(wait.release_turn):
                         result = attempt()
                 except OpError as error:
+                    # Before `absorbable`, which can spend time that the next attempt does not.
+                    wait.last_attempt_seconds = time.monotonic() - attempt_started
                     if not absorbable(error):
                         raise
+                    from .semantic_writes import SharedFileMoved
+
+                    if _in_cause_chain(error, (SharedFileMoved,)):
+                        shared_file_reruns += 1
+                        if shared_file_reruns > _SHARED_FILE_RERUNS:
+                            raise refuse(error, "auxiliary_changed", error.remediation) from None
                     holder = error.details.get("holder")
                     if isinstance(holder, Mapping) and holder.get("overdue") is True:
                         raise refuse(
@@ -9626,7 +9688,6 @@ class LeaseManager:
                             error, "hold_exceeds_answer_budget", _CAPTURE_WAIT_EXHAUSTED_REMEDIATION
                         ) from None
                     remaining = wait.deadline - time.monotonic()
-                    wait.last_attempt_seconds = time.monotonic() - attempt_started
                     if remaining <= 0 or not wait.fits_another_attempt():
                         raise refuse(
                             error,
@@ -9716,6 +9777,8 @@ class LeaseManager:
             elif error.code == "REFERENCE_PREPARATION_UNAVAILABLE":
                 if before_commit and attempt.preparation_retry_wanted:
                     attempt.handed_off = error
+            elif before_commit and eligible and _corpus_trails(error):
+                attempt.handed_off = error
             raise
         finally:
             _ACTIVE_CAPTURE_PREPARATION_RETRY.reset(retry_token)
@@ -9812,7 +9875,32 @@ class LeaseManager:
                 return False
             # The journal row, if any, of the refusal the caller would see now.
             refusal_journal[:] = [] if current.deferred_refusal is None else [current.deferred_refusal]
+            if _corpus_trails(error) and not advance_corpus():
+                journal_refusal(error)
+                mutation_journal.claim_refusal(error)
+                return False
             return True
+
+        def advance_corpus() -> bool:
+            """Derive a change too wide for the store thread here, within this write's wait. The corpus lock
+            lets one waiting write derive it for all."""
+            from . import semantic_contract
+
+            # The derivation can take seconds, and the writes in line do not need it.
+            wait.release_turn()
+            seconds = wait.deadline - time.monotonic()
+            if seconds <= 0 or not wait.take_slot():
+                return False
+            checkpoint = request_budget.ReadCheckpoint(
+                request_budget.RequestBudget(seconds=seconds), bound_store_reads=True,
+                waits_for_store_locks=True, parent=request_budget.current_checkpoint(),
+            )
+            try:
+                with request_budget.checking(checkpoint):
+                    return semantic_contract.advance_corpus_to_audit_point(routed.root, for_reader=True)
+            except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the refusal stands.
+                logger.info("corpus advance for a waiting write ended early", exc_info=True)
+                return False
 
         def journal_refusal(_error: OpError) -> None:
             for journal in refusal_journal:
@@ -9874,6 +9962,7 @@ class LeaseManager:
             if self._fencing_token == fencing_token:
                 self._fencing_token = None
                 self._expires_at = None
+                self._publish_door()
         self._raise_fenced(fencing_token)
 
     @staticmethod
@@ -10110,6 +10199,7 @@ class LeaseManager:
                             or record.fencing_token != token):
                         self._fencing_token = None
                         self._expires_at = None
+                        self._publish_door()
                         self._raise_fenced(token)
                     self._note_grant(record.expires_at)
                     self._last_renew_monotonic = time.monotonic()
@@ -10218,9 +10308,12 @@ class LeaseManager:
             if self._store_handoff:
                 return False
             self._store_handoff = True
+        # A step that keeps the lease moves nothing that a read door serves under.
+        door = runtime.door_transition() if release else read_gate.NO_DOOR
         try:
             # No boundary or manager lock is held while borrowers unwind.
             self._renew_collection_store(token)
+            door.begin(deadline)
             # The store thread's checkout is a borrow that a derivation turn parked at a yield still holds,
             # so this wait runs inside `awaiting_bulk()`, which releases the store thread's passes.
             with foreground_priority.awaiting_bulk(owner=foreground_priority.store_thread_owner(runtime.root)):
@@ -10230,13 +10323,15 @@ class LeaseManager:
                     with self._store_condition:
                         # A step that keeps the lease does not wait for the release pins of snapshot reads.
                         if (not self._store_borrowers and not (release and self._store_release_pins)
-                                and not self._active_mutations and not self._active_authority_guards):
+                                and not self._active_mutations and not self._active_authority_guards
+                                and door.ready()):
                             # The same critical section as the pin count, so a read pins before the move or
                             # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
                             self._store_lease_moving = release
                             break
                         self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
                     self._renew_collection_store(token, due_only=True)
+            door.bump()
             mutation = self._mutation_coordinator_for(runtime.root)
             boundary_deadline = min(deadline, time.monotonic() + self._mutation_timeout_seconds)
             with ExitStack() as boundary:
@@ -10294,6 +10389,7 @@ class LeaseManager:
                 self._store_handoff = False
                 self._store_lease_moving = False
                 self._store_condition.notify_all()
+            door.end()
 
     def _publish_collection_store(self, token, *, deadline, stage_new=True):
         """A9 coalesced replica publication outside the write path, keeping the lease.
@@ -10590,6 +10686,7 @@ class LeaseManager:
                     else:
                         self._fencing_token = None
                         self._expires_at = None
+                        self._publish_door()
                         self._record_lease_op("renew", "rejected")
                         self._log_lease_event("lease_renew_rejected")
             except OpError as error:
@@ -10929,12 +11026,16 @@ def step_request_id(request_id: str, step: str) -> str:
 
 
 @contextmanager
-def mutation_step(step: str) -> Iterator[None]:
+def mutation_step(step: str, *, preparatory: bool = False) -> Iterator[None]:
     """Run an earlier store transaction of a command that commits more than one, under `<request id>:<step>`.
 
     The store keeps one transaction per request identity, so a command's extra transactions each take a
     derived one. The command's own identity stays on its last transaction, which a retry replays.
     Outside a mutation it changes nothing.
+
+    A `preparatory` step only readies the command's own write, and running it again adds nothing, as the fields
+    that a save declares before its row. Its commit is not the command's: until the command's own write commits,
+    an error is that write's refusal, with nothing committed that a retry could repeat, and a reply is no saved one.
     """
     trace = _ACTIVE_MUTATION_TRACE.get()
     if trace is None:
@@ -10942,9 +11043,11 @@ def mutation_step(step: str) -> Iterator[None]:
         return
     token = _ACTIVE_MUTATION_TRACE.set((step_request_id(trace[0], step), trace[1], trace[2]))
     step_token = _ACTIVE_MUTATION_STEP.set(True)
+    preparatory_token = _ACTIVE_PREPARATORY_STEP.set(preparatory)
     try:
         yield
     finally:
+        _ACTIVE_PREPARATORY_STEP.reset(preparatory_token)
         _ACTIVE_MUTATION_STEP.reset(step_token)
         _ACTIVE_MUTATION_TRACE.reset(token)
 
@@ -12727,6 +12830,11 @@ def start_server_lifecycle(*, serve_collection_store: bool = True) -> LeaseManag
     atexit.register(manager.close)
     if serve_collection_store:
         serve_vault_collection_store(manager)
+    from . import read_door_control
+    from .vault import resolve_vault
+
+    # A door gets no lease before the store is served, so the promotion path may serve it later.
+    read_door_control.listen(manager, resolve_vault)
     return manager
 
 

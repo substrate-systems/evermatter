@@ -524,6 +524,52 @@ writes nothing, as a dry run does, so code that no review has passed uploads no 
 nothing and runs that write use separate concurrency groups. `released_on` is the date of the release tag; a consumer places a release in a month by
 its GitHub publish time.
 
+The read engine is a package of its own, `evermatter-core`, with the version of the main package and one wheel for
+Linux on x86_64 and one on aarch64. The `build-engine`, `keep-engine` and `publish-engine` jobs start after the main
+package is on PyPI, and no other job needs them. When one fails, the run stays green, the other platform keeps its
+wheel, and a service without the engine uses Python as before. `keep-engine` puts each new wheel on the GitHub release,
+and `publish-engine` sends PyPI the release's copies. A retry therefore publishes the wheels of the first build, and it
+builds only a platform that has no wheel on the release. The plan summary has a `read engine` row. A push never starts
+a publish run for the engine alone, so after a failure run
+`gh workflow run release-please.yml --ref main -f tag=vX.Y.Z`.
+
+The plan compares each file on PyPI with the release's copy. When one differs, the `engine-differs` job fails the run
+and names the file, the engine is not published, and the other jobs go on.
+
+#### Add the read engine to a service by hand
+
+The installers do not ask for the engine yet. A Linux service that runs the shadow needs these steps after every
+install and every upgrade, because each release looks in a folder of its own.
+
+1. Set `python` to the interpreter of the running release: `active.python` in the answer of
+   `evermatter.service_upgrade --status` ([service upgrades](managed-service-upgrades.md)). When `active` is empty, use
+   the `--worker-python` argument of the service's unit.
+2. Take the wheel for this machine from the GitHub release, and read the folder that the release looks in:
+
+   ```bash
+   repo=substrate-systems/evermatter
+   tag=v$("$python" -I -c 'import evermatter; print(evermatter.__version__)')
+   folder=$("$python" -I -c 'from evermatter import read_engine_client as c; print(c.engine_binary().parents[1])')
+   wheels=$(mktemp -d)
+   gh release download "$tag" --repo "$repo" --pattern "evermatter_core-*_$(uname -m).whl" --dir "$wheels"
+   ```
+
+3. Compare the wheel's sha256 with the one that the release shows. Stop when they differ.
+
+   ```bash
+   sha256sum "$wheels"/*.whl
+   gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | select(.name | startswith("evermatter_core-")) | .digest + "  " + .name'
+   ```
+
+4. Put it into that folder, and restart the service:
+
+   ```bash
+   uv pip install --python "$python" --target "$folder" --no-deps --no-index "$wheels"/*.whl
+   ```
+
+The service runs only the binary in that folder and imports nothing from it. The status of the service then names the
+engine's state. To remove the engine, delete the folder and restart.
+
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.
 The build job records its original attempt as an output. Qualification keeps
@@ -635,3 +681,9 @@ PyPI publishing is wired but off by default. To enable it:
 
 No long-lived PyPI token is required; the publish job uses GitHub OIDC (`id-token:
 write`) and `pypa/gh-action-pypi-publish`.
+
+`evermatter-core` needs a trusted publisher of its own. Before its first release, add it to the PyPI account as a
+pending publisher with these five values: project `evermatter-core`, owner `substrate-systems`, repository `evermatter`,
+workflow `release-please.yml` and environment `pypi-core`. PyPI creates the project when the `publish-engine` job first
+asks for a token. The environment differs from the main package's, so a refused token never reaches `publish-pypi`.
+Limit the environment to the tags `v*`: only a run on a release tag publishes.

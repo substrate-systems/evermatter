@@ -159,6 +159,7 @@ _TEXT_SUFFIXES = frozenset(
         ".gitkeep",
         ".go",
         ".hcl",
+        ".hbs",
         ".html",
         ".htm",
         ".ini",
@@ -181,6 +182,7 @@ _TEXT_SUFFIXES = frozenset(
         # host path, so they are scanned as the text they are rather than
         # waved through as an opaque binary format.
         ".raw",
+        ".rs",
         ".rst",
         ".rego",
         ".service",
@@ -246,9 +248,8 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
         )
         for prefix in (
             "plugins/cloud/assets",
-            "plugins/cloud/generated/claude/assets",
-            "plugins/cloud/generated/claude-hooks/assets",
-            "plugins/cloud/generated/claude-connector-hooks/assets",
+            "plugins/cloud/generated/codex-hooks/assets",
+            "plugins/cloud/generated/antigravity/assets",
             "plugins/cloud/generated/openai/assets",
             "assets",
         )
@@ -265,6 +266,7 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "plugins/cloud/generated/claude/",
             "plugins/cloud/generated/claude-hooks/",
             "plugins/cloud/generated/claude-connector-hooks/",
+            "plugins/cloud/generated/grok/",
             "",
         )
     ),

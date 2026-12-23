@@ -30,6 +30,9 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
+from .. import read_gate
+from . import connection
+
 _GATES_GUARD = threading.Lock()
 _GATES: dict[Path, ReaderGate] = {}
 _HELD: ContextVar[ReadSlot | None] = ContextVar("collection_store_read_slot", default=None)
@@ -45,6 +48,8 @@ def default_lifetime() -> float:
 #: Seconds past the drain bound that a closed gate is expected to stay closed for the copy itself. A reader that
 #: waits for the gate stops waiting here at the latest, so a copy that overruns refuses it as busy, not holds it.
 COPY_WAIT_SECONDS = 1.0
+#: How often a closure looks again for the door's windows, which end without notifying the gate.
+DOOR_POLL_SECONDS = 0.05
 
 
 def request_client() -> tuple:
@@ -92,6 +97,9 @@ class ReaderGate:
         # the gate, and its bound, the instant past which a waiting internal reader gives up. The gate reopens
         # when the last one ends, and the oldest one still open answers for it.
         self._closures: list[tuple[object, float]] = []
+        # The read door's leases. Its windows run in its own process, under its own slot accounting, so they take
+        # no slot here; a closure waits for them through the gate's lock file (``read_gate``).
+        self._leases: set[DoorLease] = set()
 
     @property
     def _closed(self) -> bool:
@@ -189,7 +197,7 @@ class ReaderGate:
                 self._copies -= 1
 
     @contextmanager
-    def checkpoint(self, *, due: bool, refusal) -> Iterator[bool]:
+    def checkpoint(self, *, due: bool, refusal, door: read_gate.Transition = read_gate.NO_DOOR) -> Iterator[bool]:
         """Decide whether to truncate atomically with copy entry. A passive checkpoint leaves the gate open."""
         with self._condition:
             truncate = due and not self._copies and not self._truncating
@@ -199,7 +207,7 @@ class ReaderGate:
             yield False
             return
         try:
-            with self.closed_for_copy(default_lifetime(), refusal=refusal):
+            with self.closed_for_copy(default_lifetime(), refusal=refusal, door=door):
                 yield True
         finally:
             with self._condition:
@@ -207,7 +215,9 @@ class ReaderGate:
                 self._condition.notify_all()
 
     @contextmanager
-    def closed_for_copy(self, max_wait: float, *, refusal=None) -> Iterator[bool]:
+    def closed_for_copy(
+        self, max_wait: float, *, refusal=None, door: read_gate.Transition = read_gate.NO_DOOR
+    ) -> Iterator[bool]:
         """Close the gate to new snapshots and wait for the open ones, for one truncating copy of
         the WAL or one installation of the vault replica.
 
@@ -218,24 +228,61 @@ class ReaderGate:
         Closures can overlap: an adoption can settle on a request thread while the store thread copies the
         WAL. The gate keeps each one's refusal and bound, and reopens when the last one ends. The oldest
         closure still open answers for the gate, so a reader at it never hears of a closure that has ended.
+
+        ``door`` is the closure's transition on the read door's gate, which waits for the door's windows within
+        this same bound and never changes the result: whether this process's own snapshots ended.
         """
         until = time.monotonic() + max_wait
         closure = (refusal, until + COPY_WAIT_SECONDS)
-        with self._condition:
-            self._closures.append(closure)
-            while self._held and (left := until - time.monotonic()) > 0:
-                self._condition.wait(left)
-            drained = not self._held
         try:
-            yield drained
-        finally:
+            door.begin(until)
             with self._condition:
-                self._closures.remove(closure)
-                self._condition.notify_all()
+                self._closures.append(closure)
+                while (self._held or not door.ready()) and (left := until - time.monotonic()) > 0:
+                    self._condition.wait(min(DOOR_POLL_SECONDS, left))
+                drained = not self._held
+            try:
+                door.bump()
+                yield drained
+            finally:
+                with self._condition:
+                    self._closures.remove(closure)
+                    self._condition.notify_all()
+        finally:
+            door.end()
+
+    def lease(self, lease: read_gate.Lease, store_path: Path) -> DoorLease:
+        """Record the read door's lease of ``lease.slots`` readers of this store, until its holder ends it."""
+        granted = DoorLease(self, lease, store_path)
+        with self._condition:
+            self._leases.add(granted)
+        return granted
+
+    def leased_slots(self) -> int:
+        """The slots that the read door's live leases hold; they take none of this gate's own."""
+        with self._condition:
+            return sum(granted.lease.slots for granted in self._leases if granted.lease.live())
 
     def open_slots(self) -> int:
         with self._condition:
             return len(self._held)
+
+
+class DoorLease:
+    """The worker's side of a door's lease. The socket handler reports the door's oldest window and ends it."""
+
+    def __init__(self, gate: ReaderGate, lease: read_gate.Lease, store_path: Path) -> None:
+        self.gate, self.lease, self._path = gate, lease, Path(store_path)
+
+    def report(self, oldest_window: float | None) -> None:
+        """Show the door's oldest open window, a ``time.monotonic`` start, among the store's read pins."""
+        connection.report_pin(self, self._path, oldest_window, "read door")
+
+    def end(self) -> None:
+        """The door's socket ended: its lease and its pin go with it."""
+        with self.gate._condition:
+            self.gate._leases.discard(self)
+        self.report(None)
 
 
 def gate_for(store_path: Path | str) -> ReaderGate:

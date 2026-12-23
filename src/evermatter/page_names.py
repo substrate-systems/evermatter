@@ -37,6 +37,7 @@ from . import (
     request_budget,
     reserved_paths,
     semantic_contract,
+    source_corrections,
     vault,
     vault_skills,
     writer_lease,
@@ -519,10 +520,10 @@ def resolve_page(
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
     Order: a memory ref; an existing file path, answered as the caller's path under the root where it matched,
-    never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left, as a link to it resolves; a
-    title. A write keeps its value literal, so it never lands on the page that left it. A value that
-    names nothing is returned as the path it always was, so today's NOT_FOUND and create-missing
-    paths still apply.
+    never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left,
+    as a link to it resolves; a title; a page's stored id without its scheme, or the head of a short id without its
+    version. A write keeps its value literal, so it never lands on the page that left it. A value that names nothing
+    is returned as the path it always was, so today's NOT_FOUND and create-missing paths still apply.
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
@@ -559,7 +560,7 @@ def resolve_page(
         # No page holds that id: the value may still be a title of the same shape.
     resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
     if resolver is None:
-        return resolve_reference(root, raw)
+        return _page_of_stored_id(root, raw, field, serve_stale=serve_stale) or resolve_reference(root, raw)
     moved: list[str] = []
     # The resolver's own lineage steps. A short id has already won; a live stem or title wins
     # over a prior stem inside `prior_stem_pages`.
@@ -598,11 +599,41 @@ def resolve_page(
         named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
+    if len(paths) > 1:
+        # A corrected Source shares its title with its replacement as a rule: the name means the page that speaks.
+        replaced = source_corrections.silence(root)
+        paths = [path for path in paths if not replaced.covers(path)] or paths
     if 1 < len(paths) <= _MAX_CANDIDATES_READ:
         paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=named)
+    if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)) is not None:
+        return held
     return resolve_reference(root, paths[0] if paths else raw)
+
+
+def _page_of_stored_id(root: Path, raw: str, field: str, *, serve_stale: bool) -> str | None:
+    """The page this caller may see whose stored id `raw` is, without its scheme, or whose stored id has the head
+    `raw`, a short id without its version; None when no such page holds it.
+
+    Only a stored id counts for a head: it survives edits and moves, while a page without one takes a hash of its
+    path. It runs after the title step, so a title spelled like an id keeps naming its page. Several visible pages
+    refuse as ambiguous.
+    """
+    if page_ids.is_part_head(raw):
+        paths = sorted(_owners_for_head(root, raw, serve_stale=serve_stale).values())
+        if len(paths) > 1:
+            raise _ambiguous(root, paths, field, named=f"have an id that starts with {raw}")
+        return resolve_reference(root, paths[0], serve_stale=serve_stale) if paths else None
+    if (memory_id := memory_refs.normalize_id(raw)) is None:
+        return None
+    try:
+        owner = egress.resolve_visible_identifier(root, memory_refs.memory_ref(memory_id), serve_stale=serve_stale)
+    except memory_refs.ReferenceError as exc:
+        if exc.code != "REFERENCE_NOT_FOUND":
+            raise ValueError(f"{exc.code}: {exc.reason}") from exc
+        return None
+    return resolve_reference(root, owner, serve_stale=serve_stale)
 
 
 #: Titles that a value contains, or resembles, are looked for by one scan of the held titles. A resemblance costs a
@@ -960,7 +991,8 @@ def name_released_reply(
             and any(isinstance(hit, Mapping) and "[[" in str(hit.get("excerpt", "")) for hit in hits)
         ):
             render = _title_link_renderer(root)
-        named = [_name_hit(root, hit, keep_paths=keep_paths, render=render) for hit in hits]
+        with source_corrections.one_request():
+            named = [_name_hit(root, hit, keep_paths=keep_paths, render=render) for hit in hits]
         return {**reply, "hits": named}
     candidates = reply.get("candidates")
     if isinstance(candidates, list):

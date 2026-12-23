@@ -22,6 +22,7 @@ import re
 import secrets
 import unicodedata
 from collections.abc import Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -160,12 +161,37 @@ def order_token(when: dt.datetime, *, after: str | None = None) -> str:
     return (newest + dt.timedelta(microseconds=1)).strftime(_ORDER_FORMAT)
 
 
+def _subject_slug(title: str) -> str:
+    slug = slugify_title(title, max_length=_SUBJECT_SLUG_CHARS)
+    return _FALLBACK_SLUG if slug == "untitled" and "untitled" not in title.casefold() else slug
+
+
 def filename_parts(name: str) -> tuple[str, str, str] | None:
     """`(group, order, digest8)` from a recap filename, or `None`."""
     match = FILENAME_RE.search(name)
     if match is None:
         return None
     return match.group("group"), match.group("order"), match.group("digest")
+
+
+def replacement(
+    path: str, metadata: Mapping[str, Any], *, title: str, content: str, when: dt.datetime
+) -> tuple[str, dict[str, Any]] | None:
+    """The slug and the frontmatter that file a correction of the recap at `path` as a recap of the same episode.
+
+    None when the page is not one that the recorder filed. The new title is also the summary: the old summary may
+    hold what the correction takes out.
+    """
+    parts, key = filename_parts(path), metadata.get("episode")
+    if parts is None or not isinstance(key, str) or EPISODE_KEY_RE.fullmatch(key) is None:
+        return None
+    group, order, _digest = parts
+    material = json.dumps([_DIGEST_LABEL, title, content], ensure_ascii=False, separators=(",", ":"))
+    digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
+    fields = {"summary": fold_line_breaks(title), "episode": key, "episode_digest": digest}
+    if isinstance(client := metadata.get("client"), str):
+        fields["client"] = client
+    return f"{_subject_slug(title)}-ep{group}-{order_token(when, after=order)}-{digest[:8]}", fields
 
 
 def is_retired_revision(path: str, frontmatter: dict[str, Any], *, audience: str) -> bool:
@@ -288,9 +314,35 @@ def _line(value: Any, name: str, *, position: int | None = None, maximum: int | 
     return text
 
 
+def recap_items(value: Any) -> Any:
+    """The items that a recap section sent as text plainly holds; any other value is returned as it came.
+
+    The JSON text of a list is that list, a Markdown list is one item per line, and one line is one item. Text that
+    opens as a list of quoted strings but is no JSON, and any other text of several lines, can be one item or several,
+    so it stays text and the list check refuses it.
+    """
+    if not isinstance(value, str):
+        return value
+    from . import markdown_relations
+
+    if (text := value.strip()).startswith("["):
+        with suppress(ValueError, RecursionError):
+            if isinstance(items := json.loads(text), list):
+                return items
+        if text[1:].lstrip().startswith(("'", '"')):
+            return value
+    lines = [line for line in value.splitlines() if line.strip()]
+    if len(lines) > 1 and not all(markdown_relations.opens_list_item(line) for line in lines):
+        return value
+    # A number that opens a line can be part of its text, so only a bullet is taken off.
+    return [line[markdown_relations.bullet_marker_length(line):] if line.lstrip().startswith(("-", "*", "+")) else line
+            for line in lines] or [value]
+
+
 def _lines(value: Any, name: str, *, count: int | None = None, maximum: int | None = None) -> tuple[str, ...]:
     if value is None:
         return ()
+    value = recap_items(value)  # The tool's own schema accepts the same text.
     if not isinstance(value, (list, tuple)):
         raise _error("EPISODE_INVALID", f"{name} must be a list of strings")
     if count is not None and len(value) > count:
@@ -470,9 +522,7 @@ def prepare(
             separators=(",", ":"),
         ).encode("utf-8")
     ).hexdigest()
-    subject_slug = slugify_title(title, max_length=_SUBJECT_SLUG_CHARS)
-    if subject_slug == "untitled" and "untitled" not in title.casefold():
-        subject_slug = _FALLBACK_SLUG
+    subject_slug = _subject_slug(title)
     group = key_group(key, audience)
     slug = f"{subject_slug}-ep{group}-{order_token(when)}-{digest[:8]}"
 

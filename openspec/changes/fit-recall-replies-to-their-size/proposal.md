@@ -6,12 +6,13 @@ A caller that asks for a short recall does not get one. `max_chars` bounds the p
 
 ## What Changes
 
-- **The default connector reply fits `max_chars`**, notices, store block and escapes included. A reply that already fits stays byte for byte as it is.
-- **What rides on every call yields first.** The general skills list, the map, the standing preferences and the saving policy go before the leads, rows, positions and rules that this turn reached.
-- **The turn's own skills stay.** A skill or collection that fits this turn survives the general list, which becomes a count with the calls that list or find the rest.
-- **A cut is visible.** `omitted` names each cut block, and `user_summary` and `limits` say in words that something missing may still be in memory.
+- **The default connector reply fits `max_chars`**, notices, store block and escapes included. A reply that already fits stays byte for byte as it is, unless it owes the saving policy.
+- **What rides on every call yields first.** The general skills list, the map, the standing preferences and the long text of the saving policy go before the leads, rows, positions and rules that this turn reached.
+- **The turn's own skills outlive the general list.** A skill or collection that fits this turn stays when the list becomes a count with the calls that list or find the rest. It stays only while it fits after everything that the turn reached, so a short reply often holds none.
+- **Every reply says what may be saved unasked.** The saving policy shortens to its disposition and lead sentence and never goes, also when the engine had no room for it. A later reply with room brings the whole.
+- **A cut is visible.** `omitted` names each cut block, and `user_summary` and `limits` say in words that something missing may still be in memory. For cut rows they name `query_records`, because a page search does not find rows. When a rule in force was cut, `limits` says that rules may exist that the reply does not show.
 - **What was cut was not delivered.** The continuity token, the served-context row and the once-only notices record only what the reply holds, so a later reply sends the rest.
-- **A status that cannot fit is a refusal**, `RECALL_NEEDS_ROOM`, with a retry that has room.
+- **A reply that would hold nothing of what the recall found is a refusal**, `RECALL_NEEDS_ROOM`, with a retry that has room.
 
 REST, the CLI and `response_detail="full"` are unchanged.
 
@@ -19,12 +20,13 @@ REST, the CLI and `response_detail="full"` are unchanged.
 
 ### Modified Capabilities
 
-- `context-activation`: the default connector reply fits its size, names what it cut and records only what it delivered.
-- `vault-skills`: a reply without room for the catalogue keeps the turn's own items and counts the rest.
+- `context-activation`: the default connector reply fits its size, names what it cut and records only what it delivered; the live saving policy may take a shorter form there.
+- `vault-skills`: a reply without room for the catalogue keeps the turn's own items while they fit and counts the rest.
 
 ## Impact
 
 - `src/evermatter/recall_fit.py` (new) cuts the released packet; `command_surface.bind_vault` calls it for `activate_context`.
-- `served_context`, `working_set_runtime`, `vocabulary_delta`, `episode_nudge` and `release_notes` each gain the small step that takes back, or holds, a record of delivery.
+- `served_context`, `working_set_runtime`, `vocabulary_delta`, `episode_nudge`, `working_set_learning` and `release_notes` each gain the small step that takes back, or holds, a record of delivery.
+- `capture_carrier` adds a policy that is owed and that the engine left out; `prominence` gives its lead sentence a name. The policy's wording does not change.
 - No tool argument, output schema, packet field from an engine or stored format changes. The reply gains one optional field, `omitted`.
 - Out of scope: shorter wording of any block, a smaller default size, and the hook's rendered text, which has its own bound.

@@ -67,9 +67,7 @@ requests the same native activation. Explicit `--client`, `--hook-home` and
 Hybrid, not keyword: keyword mode is an all-tokens-present gate over the raw
 whitespace-split query, so a real prompt — a pasted ticket, a sentence with a
 colon or a comma, a harness notification — never passes it, and the stub block
-was silently empty on every substantive prompt (measured 2026-09-11: 0 hits for
-a 3 KB ticket prompt and for "deploy notes: rollback"; 3 relevant hits in
-hybrid mode for the same prompt, ~1.5 s over REST, ~2.4 s via the CLI). The log
+was silently empty on every substantive prompt, where hybrid mode finds pages. The log
 line names the lane that answered and the hit count so that fall-through is
 visible instead of indistinguishable from success.
 
@@ -181,9 +179,20 @@ _SESSION_TIMEOUT = "timeout"
 _SESSION_NONE = "none"
 _SESSION_SKIPPED = "skipped"
 _SESSION_CADENCE = "cadence"
-_MCP_ACTIVATION_HEAD = (
-    "[Evermatter activation] Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers. If you lack Evermatter's current rules, call read_instructions. When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not. If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
+# The activation text is built from these sentences, so the per-level texts below and the level-neutral rule
+# (`MCP_ACTIVATION_RULE`) each state a sentence once.
+_MCP_REUSE = (
+    "Use the Evermatter context you already hold or that was injected; do not recall again for a subject it covers."
 )
+_MCP_RULES = "If you lack Evermatter's current rules, call read_instructions."
+_MCP_RECALL = (
+    "When this turn raises a subject from the user's life or work that your context does not cover, call recall_context through Evermatter's own tools in this app before answering, with turn set to the user's request on the first call, then use what it returns. Advice on the user's own case needs that recall; a general question does not."
+)
+_MCP_DISCONNECTED = (
+    "If no Evermatter tools are offered, only an authenticate tool is, or a call fails authorization, Evermatter is disconnected: tell the user nothing is saved and to reconnect it in the app's connector settings."
+)
+_MCP_ACTIVATION_BODY = " ".join((_MCP_REUSE, _MCP_RULES, _MCP_RECALL, _MCP_DISCONNECTED))
+_MCP_ACTIVATION_HEAD = "[Evermatter activation] " + _MCP_ACTIVATION_BODY
 # light: clear relevance or advice on the user's own case (as in the server
 # instructions), so `light` omits this sentence.
 _MCP_REPO_TASK = (
@@ -202,6 +211,27 @@ _MCP_CAPTURE = (
 )
 # The balanced/maximal text; `light` uses `_mcp_activation_text()`.
 _MCP_ACTIVATION = " ".join((_MCP_ACTIVATION_HEAD, _MCP_REPO_TASK, _MCP_CAPTURE, _MCP_ACTIVATION_TAIL))
+# The level-neutral text, for a turn where no hook knows the person's level: it takes the level from
+# `read_instructions` and never instructs more than that level allows. A plugin edition of a remote account
+# serves it until a tool result has brought the level, and the Antigravity edition's always-on rule is it,
+# fixed when the plugin is built. Public because the plugin build generates that rule from it, so the rule
+# and the hook texts cannot drift.
+MCP_ACTIVATION_RULE = " ".join(
+    (
+        "[Evermatter activation] The user's saved level, in the `engagement` block that read_instructions "
+        "returns, sets how far you recall and save without being asked.",
+        "Before your first Evermatter recall or save in a conversation, call read_instructions and follow that level.",
+        "Until a call has returned a level (on a first turn, after a compaction, or when the call fails), "
+        "recall and save nothing unasked.",
+        "At `off`, recall only when the user asks and save nothing unasked; ignore the rest of this text.",
+        "From `light` up:",
+        _MCP_ACTIVATION_BODY,
+        _MCP_ACTIVATION_TAIL,
+        "At `light`, recall only for a subject that is the user's own case, and save only when asked.",
+        "At `balanced` and `maximal`, also:",
+        _MCP_REPO_TASK + _MCP_CAPTURE,
+    )
+)
 _STUB_MODE = "stub"
 _OFF_MODE = "off"
 #: Session context is standing material for the whole conversation. Its header must not claim this turn was
@@ -330,8 +360,7 @@ _ACTIVATION_TEMP_STALE_SECONDS = 60.0
 # Recall mode for the inject lane. See the module docstring for why this is not
 # "keyword".
 INJECT_MODE = "hybrid"
-# Hybrid recall embeds the prompt server-side; the old 2 s keyword budget was
-# measured too tight for it (1.5 s warm on a laptop CPU lane).
+# Hybrid recall embeds the prompt server-side, so it needs more than a keyword budget.
 REST_TIMEOUT_SECONDS = 4.0
 CLI_TIMEOUT_SECONDS = 5.0
 # One wall-clock budget shared by both rungs, under the 10 s hook timeout that
@@ -667,16 +696,20 @@ def _canonical_level(value):
 
 
 def _stored_cadence() -> dict | None:
-    """The saved level this hook home's session fetch last carried, or None. Never raises."""
+    """The level that the service last gave this hook home, or None. Never raises."""
     try:
-        stored = _state_core().stored_hook_cadence(_hook_home())
+        stored = _state_core().stored_hook_cadence(_hook_home(), account=_account_level)
     except Exception:  # noqa: BLE001 - a partial hook update must keep the hook usable
         return None
     level = _canonical_level(stored.get("level")) if stored else None
     return {"level": level, "source": stored["source"]} if level else None
 
 
-def _prominence() -> str:
+#: Whether this process runs for a plugin edition of a remote account (`--account-level`), set by each `main`.
+_account_level = False
+
+
+def _prominence() -> str | None:
     """Active level: `EVERMATTER_PROMINENCE` env -> stored saved level -> config file -> balanced.
 
     The stored level is the person's saved involvement, which the retrieve hook's session fetch
@@ -686,6 +719,11 @@ def _prominence() -> str:
     Defaults to `balanced` rather than auto-detecting a surface: if this hook is
     running at all, the client supports hooks, which is exactly the case that wants
     the hook-backed default.
+
+    With `--account-level` the level is the account's alone: this machine's config file describes a local
+    vault, and a guess could push someone who saved `off` or `light`. A level that the account's server reported
+    counts although nobody saved it (its default, its own configuration). With no stored level the answer is then
+    None, "not known", and the prompt gets the text that takes the level from `read_instructions`.
     """
     from_env = _canonical_level(os.environ.get("EVERMATTER_PROMINENCE"))
     if from_env:
@@ -693,6 +731,8 @@ def _prominence() -> str:
     stored = _stored_cadence()
     if stored:
         return stored["level"]
+    if _account_level:
+        return None
     try:
         data = json.loads(_config_path().read_text("utf-8"))
         from_config = _canonical_level(data.get("prominence")) if isinstance(data, dict) else None
@@ -715,22 +755,25 @@ def _record_hook_cadence(block) -> None:
         core = _state_core()
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return
-    if block.get("source") == core.HOOK_CADENCE_NONE:
-        # The service says no saved level is in force: the stored one stops outranking the config file.
-        document = {"source": core.HOOK_CADENCE_NONE, "received_at": int(time.time())}
-    elif block.get("source") in core.HOOK_CADENCE_SOURCES and _canonical_level(block.get("level")):
-        document = {"level": _canonical_level(block.get("level")), "source": block["source"], "received_at": int(time.time())}
-    else:
-        return
     try:
-        core.write_nudge_file(core.hook_cadence_path(_hook_home()), json.dumps(document).encode("utf-8"))
+        if block.get("source") == core.HOOK_CADENCE_NONE:
+            # The service says no saved level is in force: the stored one stops outranking the config file.
+            document = {"source": core.HOOK_CADENCE_NONE, "received_at": int(time.time())}
+            core.write_nudge_file(core.hook_cadence_path(_hook_home()), json.dumps(document).encode("utf-8"))
+        elif block.get("source") in core.HOOK_CADENCE_SOURCES and _canonical_level(block.get("level")):
+            core.save_hook_cadence(_hook_home(), _canonical_level(block.get("level")), block["source"])
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         pass
 
 
+#: The clients whose hook scripts run these hooks. Each mirror of `resolve_home` in
+#: `evermatter_continuation_checkpoint.py` reads the same four.
+_CLIENTS = ("claude", "codex", "antigravity", "grok")  # nosemgrep: ep-word-set -- the clients that run these hooks, a closed set that each edition's command names.
+
+
 def _hook_client() -> str:
     explicit = os.environ.get("EVERMATTER_HOOK_CLIENT", "").strip().lower()
-    if explicit in {"claude", "codex"}:
+    if explicit in _CLIENTS:
         return explicit
     try:
         parts = {p.lower() for p in Path(__file__).resolve().parts}
@@ -752,8 +795,13 @@ def _hook_home() -> Path:
     shared = env.get("EVERMATTER_HOOK_HOME")
     if shared:
         return Path(shared).expanduser()
-    if _hook_client() == "codex":
+    client = _hook_client()
+    if client == "codex":
         return Path(env.get("CODEX_HOME") or (Path.home() / ".codex")).expanduser()
+    if client == "antigravity":
+        return Path.home() / ".gemini" / "evermatter-hooks"
+    if client == "grok":
+        return Path.home() / ".grok" / "evermatter-hooks"
     return Path(env.get("CLAUDE_CONFIG_DIR") or (Path.home() / ".claude")).expanduser()
 
 
@@ -1113,7 +1161,10 @@ def _stale_hooks_line(data: object, deadline: float) -> str:
 
 
 def _mcp_activation_text() -> str:
-    if _prominence() == "light":
+    level = _prominence()
+    if level is None:
+        return MCP_ACTIVATION_RULE
+    if level == "light":
         return " ".join((_MCP_ACTIVATION_HEAD, _MCP_ACTIVATION_TAIL))
     return _MCP_ACTIVATION
 
@@ -1313,8 +1364,8 @@ def _gather_with_lane(rest_call, cli_call):
     Both rungs draw on one wall-clock budget (`INJECT_BUDGET_SECONDS`). The
     CLI rung's `subprocess.run(timeout=)` is a wall-clock bound already; the
     REST rung's opener timeout (`Lane.post`) is only a per-socket-operation timeout, so a
-    server that dribbles a byte every few seconds would never trip it (measured
-    52 s against an 8 s budget). The REST rung therefore runs on a daemon thread
+    server that dribbles a byte every few seconds would never trip it
+    and could hold the hook far past its budget. The REST rung therefore runs on a daemon thread
     joined against the remaining budget: past the deadline the rung counts as
     failed and the ladder moves on, while the abandoned request dies with the
     hook process."""
@@ -5516,12 +5567,12 @@ def _repository_switch_context(data: dict) -> str:
             os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE")
             or data.get("agent_id") is not None
             or _inject_mode() != _MCP_MODE
-            or _PROMINENCE_PRESETS[_prominence()] is None
+            or _PROMINENCE_PRESETS.get(_prominence()) is None
             or not _entered_another_repository(data)
         ):
             return ""
         fetched = _fetch_context(str(data.get("session_id") or ""), data, "", session_only=True)
-        if _PROMINENCE_PRESETS[_prominence()] is None:  # the fetch can store the person's saved `off`
+        if _PROMINENCE_PRESETS.get(_prominence()) is None:  # the fetch can store the person's saved `off`
             return ""
         return "\n".join(text for text in (fetched.policy_text, fetched.block) if text)
     except Exception:  # noqa: BLE001 - hook must never break a tool call
@@ -5627,7 +5678,7 @@ def _refresh_main(args, data: object, deadline: float) -> bool:
     if (
         result["status"] in {"evidence_observed", "association_cleared"}
         and guidance
-        and _prominence() != "off"
+        and _PROMINENCE_PRESETS.get(_prominence()) is not None
     ):
         context += "\n" + _REFRESH_GAP_GUIDANCE
     if event == "UserPromptSubmit":
@@ -5810,7 +5861,7 @@ def _fetch_context(
             _record_hook_cadence(packet.get("hook_cadence"))
             # A packet that carried only the level, or carried off, reaches the agent in no form: the caller prints
             # nothing under off. Leave every delivery marker and token alone, or the next request is served "unchanged".
-            if packet.get("hook_cadence_only") is True or _PROMINENCE_PRESETS[_prominence()] is None:
+            if packet.get("hook_cadence_only") is True or _PROMINENCE_PRESETS.get(_prominence()) is None:
                 return _ContextFetch(False, lane, 0, "", "", False, _SESSION_CADENCE)
         hit_count = len(packet.get("anchors") or ())
         delta, delta_delivered = _owed_vocabulary_delta(packet, session_id) if packet_available else (None, False)
@@ -5901,13 +5952,15 @@ def _fetch_context(
 
 
 def main(argv: list[str] | None = None) -> int:
+    global _account_level
     deadline = time.monotonic() + INJECT_BUDGET_SECONDS  # the hook's own budget, under its registered timeout
     parser = argparse.ArgumentParser(add_help=False)
-    parser.add_argument("--client", choices=("claude", "codex"))
+    parser.add_argument("--client", choices=_CLIENTS)
     home = parser.add_mutually_exclusive_group()
     home.add_argument("--hook-home")
     home.add_argument("--hook-home-env")
     parser.add_argument("--activation-mode", choices=("mcp", "working-set"))
+    parser.add_argument("--account-level", action="store_true")
     parser.add_argument("--refresh", choices=("declare", "end", "status"))
     parser.add_argument("--session-id")
     parser.add_argument("--actor-id")
@@ -5927,6 +5980,7 @@ def main(argv: list[str] | None = None) -> int:
         args = parser.parse_args(argv or [])
     except SystemExit:
         return 0
+    _account_level = args.account_level
     # Inherited names are renamed first, so a flag below wins over every name for its setting.
     conflicts = _normalize_env_aliases()
     if args.hook_home_env is not None:
@@ -5992,6 +6046,11 @@ def main(argv: list[str] | None = None) -> int:
             )
         return 0
 
+    if args.client == "grok":
+        if isinstance(data, dict):
+            _note_grok_prompt(data)
+        return 0
+
     if args.session_start:
         # Its own entry with one job, ahead of the refresh accounting that also reads SessionStart events.
         context = _session_start_context(data) if isinstance(data, dict) else ""
@@ -6039,14 +6098,14 @@ def _session_start_context(data: dict) -> str:
     """
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _inject_mode() != _MCP_MODE:
         return ""
-    if _PROMINENCE_PRESETS[_prominence()] is None:  # prominence=off: explicit invocation only
+    if _PROMINENCE_PRESETS.get(_prominence()) is None:  # prominence=off: explicit invocation only
         return ""
     session_id = str(data.get("session_id") or data.get("sessionId") or "")
     if not session_id:
         return ""
     fetched = _fetch_context(session_id, data, "", start_budget=SESSION_START_BUDGET_SECONDS)
     _log("", "mcp", 0, fetched.session, event="session start")  # as the prompt path logs native activation
-    if _PROMINENCE_PRESETS[_prominence()] is None:
+    if _PROMINENCE_PRESETS.get(_prominence()) is None:
         # The fetch just stored a saved `off`; it binds this session start, as it binds a prompt.
         return ""
     context = fetched.block
@@ -6056,12 +6115,53 @@ def _session_start_context(data: dict) -> str:
     return context
 
 
+def _is_typed_prompt(data: dict) -> bool:
+    """Whether a person can have typed this prompt event's text, rather than the client or the harness."""
+    return not _is_task_control_event(data) and _is_typed_text(_prompt(data))
+
+
+#: The `promptId` that Grok Build gives a prompt from the person's client. The prompts it starts itself carry
+#: a named prefix instead (`task-completed-`, `notifications-`, `scheduler-fired-` and others).
+_BARE_UUID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+
+
+def _note_grok_prompt(data: dict) -> None:
+    """Grok Build's `UserPromptSubmit`: leave the typed-turn mark and nothing else.
+
+    Grok drops the text a prompt hook prints, so this hook recalls nothing there. The event also fires for
+    a subagent's prompt and for the prompts that Grok starts itself, and some of those are plain text, so
+    `promptId` decides beside the text test. An id of another shape is not taken for a person's.
+    """
+    if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE") or _prominence() == "off" or data.get("subagentType"):
+        return
+    prompt_id = data.get("promptId")
+    if prompt_id is not None and not (isinstance(prompt_id, str) and _BARE_UUID.fullmatch(prompt_id)):
+        return
+    if _is_typed_prompt(data):
+        _mark_typed_turn(data, _prompt(data))
+
+
+def _mark_typed_turn(data: dict, prompt: str) -> None:
+    """Leave this session's next Stop a mark that a person typed the turn, for the `maximal` episode ask.
+
+    The Stop hook sees no prompt, so it cannot tell a typed turn from a harness message; this hook can
+    (`_is_typed_text`). Recorded at every level above `off`, because the saved level may be learned during
+    the turn itself. Never raises.
+    """
+    try:
+        session_id = str(data.get("session_id") or data.get("sessionId") or "")
+        if session_id and _is_typed_text(prompt):
+            _state_core().add_nudge_mark(_hook_home(), _hook_client(), session_id, "typed")
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        pass
+
+
 def _prompt_context(data: dict) -> str:
     """The `additionalContext` this prompt's retrieval nudge adds; `""` when the hook stays silent."""
     if os.environ.get("EVERMATTER_RETRIEVE_NUDGE_DISABLE"):
         return ""
-    preset = _PROMINENCE_PRESETS[_prominence()]
-    if preset is None:  # prominence=off — the user asked for explicit invocation only
+    level = _prominence()
+    if level == "off":  # the user asked for explicit invocation only
         _refresh_saved_cadence(str(data.get("session_id") or data.get("sessionId") or ""), data)
         return ""
 
@@ -6072,8 +6172,14 @@ def _prompt_context(data: dict) -> str:
     if _is_task_control_event(data):
         return ""
 
+    # Before the length and control gates below: a short typed turn still counts for the episode ask.
+    _mark_typed_turn(data, prompt)
+
     # Explicit env still wins; the prominence level only moves the default.
     mode = _inject_mode()
+    if level is None and mode != _MCP_MODE:
+        return ""  # only native activation has a text for a level that is not known
+    preset = _PROMINENCE_PRESETS.get(level) or (0, 0, 0, 0)  # native activation reads no thresholds
     min_chars = _env_int(
         "EVERMATTER_RETRIEVE_NUDGE_MIN_CHARS", 0 if mode == _MCP_MODE else preset[0]
     )
@@ -6145,7 +6251,7 @@ def _prompt_context(data: dict) -> str:
         # The agent still decides what to recall for the turn. What the hook adds is the turn-independent
         # session context that changed, which costs one cheap empty-turn call and no user text.
         fetched = _fetch_context(session_id, data, "", session_only=True)
-        if _PROMINENCE_PRESETS[_prominence()] is None:
+        if _prominence() == "off":
             # The fetch just stored `off` after the level was chosen from an expired record or the
             # config file; the person's saved `off` binds this prompt, not only the next one.
             return ""
