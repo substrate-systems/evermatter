@@ -13,7 +13,7 @@ from tempfile import TemporaryDirectory
 from .. import epistemic_graph, held_fs, layout, memory_refs, relayout_record
 from ..cli_ops import OpError
 from ..collection_store import chain, connection
-from ..vault_store import projector, read, relationship_files, sensitivity_lineage
+from ..vault_store import canonicity, projector, read, referrer_review, relationship_files, relayout_rows, sensitivity_lineage
 from ..vault_store import verify as store_verify
 from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links, store_change
 from .inventory import BATCH_BYTES, BATCH_PAGES
@@ -92,6 +92,62 @@ def _graph_edges(conn: Connection, paths: Mapping[str, tuple[str, str]], gone: C
         )
         if not {source, target, page} & skipped
     )
+
+
+def _rows(conn: Connection, table: str, columns: str) -> list[tuple]:
+    """The rows of a table that a store from an earlier release may lack."""
+    if not conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (table,)).fetchone():
+        return []
+    return conn.execute(f"SELECT {columns} FROM {epistemic_graph.trusted_source(conn, table)}").fetchall()
+
+
+def _require_kept_rows(
+    saved: Connection, current: Connection, moved: Mapping[str, str], gone: set[str],
+    links: Mapping[str, list[LinkEdit]],
+) -> int:
+    """Compare the rows that no derivation can make again with the backup, each under its new path: what a file derives
+    from, the links that an earlier edit detached, and the earlier references to units.
+
+    `gone` holds the pages that this move removed and the records that it writes itself. A row that only the store
+    holds is allowed, because the commit adds rows for the pages that it writes.
+    """
+    checked = 0
+
+    def require(held: bool, what: str) -> None:
+        nonlocal checked
+        checked += 1
+        if not held:
+            raise OpError(
+                "RELAYOUT_ROW_CHANGED", f"The relayout lost or changed {what}. {store_change.RESTORE_IT}",
+            )
+
+    derivations = {path: facts for path, *facts in canonicity.derivations(current)}
+    for path, parent, *facts in canonicity.derivations(saved):
+        if path not in gone:
+            require(
+                derivations.get(moved.get(path, path)) == [moved.get(parent, parent), *facts],
+                f"the record of what {path} derives from",
+            )
+
+    reviews = set(_rows(current, referrer_review.TABLE, "source_path, raw_target, kind, target_path, fragment"))
+    for page, raw, kind, target, fragment in _rows(
+        saved, referrer_review.TABLE, "source_path, raw_target, kind, target_path, fragment",
+    ):
+        edits = [edit for edit in links.get(page, ()) if edit.old.strip() == raw]
+        # A link that became plain text needs no review, and neither does a link into a removed page.
+        if gone.isdisjoint((page, target)) and not any(edit.unlinks for edit in edits):
+            texts = {edit.new.strip() for edit in edits} or {raw}
+            place = (moved.get(page, page), kind, moved.get(target, target), fragment)
+            require(
+                any((place[0], text, *place[1:]) in reviews for text in texts), f"the review of the link {raw} in {page}",
+            )
+
+    aliases = dict(_rows(current, "store_unit_aliases", "old_ref, unit_id"))
+    before = dict(_rows(saved, "store_unit_aliases", "old_ref, unit_id"))
+    before |= relayout_rows.moved_aliases(before.items(), ((old, new) for old, new in moved.items() if old != new))
+    for reference, unit in before.items():
+        require(aliases.get(reference) == unit, f"the earlier reference {reference} to a unit")
+    return checked
 
 
 def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str, int]:
@@ -211,6 +267,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         before_edges = _graph_edges(saved, old_ids, retired)
         if before_edges != _graph_edges(view.connection, new_ids, restored):
             raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
+        kept_rows = _require_kept_rows(saved, view.connection, moved, retired.keys() | previous_records, links)
         # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
         # rewritten link lost.
         store_change.require_classes(view.connection, audit, go_on=store_change.RESTORE_IT)
@@ -223,6 +280,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         "collection_revisions_checked": collection_revisions,
         "part_pages_checked": parts,
         "graph_edges_checked": before_edges.total(),
+        "kept_rows_checked": kept_rows,
     }
 
 

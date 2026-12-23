@@ -122,19 +122,26 @@ def rekey_unit_aliases(conn: Connection) -> None:
     A page without an identity is referenced by its path, so a rewritten link asks for the new path. The old
     reference stays for a link that still names it.
     """
-    pages = {
-        context_refs.stored(context_refs.vault_ref(old)): context_refs.stored(context_refs.vault_ref(new))
-        for old, new in conn.execute("SELECT old_path, new_path FROM relayout_paths")
-    }
-    held = [(*reference.partition("#"), unit) for reference, unit in conn.execute(
-        "SELECT old_ref, unit_id FROM store_unit_aliases",
-    )]
+    moved = moved_aliases(
+        conn.execute("SELECT old_ref, unit_id FROM store_unit_aliases"),
+        conn.execute("SELECT old_path, new_path FROM relayout_paths"),
+    )
     conn.executemany(
         # A reference that an earlier relayout left at the new path names what this page holds now.
         "INSERT INTO store_unit_aliases(old_ref, unit_id) VALUES (?, ?) "
         "ON CONFLICT(old_ref) DO UPDATE SET unit_id = excluded.unit_id",
-        ((pages[page] + mark + anchor, unit) for page, mark, anchor, unit in held if page in pages),
+        moved.items(),
     )
+
+
+def moved_aliases(aliases: Iterable[tuple[str, str]], moves: Iterable[tuple[str, str]]) -> dict[str, str]:
+    """The reference under the new path of its page, with the unit, for each of `aliases` that names a page by path."""
+    pages = {
+        context_refs.stored(context_refs.vault_ref(old)): context_refs.stored(context_refs.vault_ref(new))
+        for old, new in moves
+    }
+    held = ((*reference.partition("#"), unit) for reference, unit in aliases)
+    return {pages[page] + mark + anchor: unit for page, mark, anchor, unit in held if page in pages}
 
 
 def rekey_admission(conn: Connection) -> None:
