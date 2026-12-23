@@ -480,6 +480,30 @@ def test_a_readonly_tier_refuses_a_write_into_its_area_however_it_is_authored(ro
     assert (root_vault / RESTRICTED).read_bytes() == before
 
 
+def test_a_tier_reaches_a_page_that_a_device_brings_back_at_its_old_place(root_vault: Path) -> None:
+    """The tier covered the new place only, so the owner's own AI clients read and changed a page that the owner kept
+    from them. The index was built before the move was known. In a vault that never moved, the folder is an ordinary one."""
+    excluded, readonly = f"{KB}/Personal/Journal/returned.md", f"{KB}/Notes/Insights/returned.md"
+    _write(root_vault, excluded, _page("Returned entry"))
+    _write(root_vault, readonly, _page("Returned pump"))
+    _write(root_vault, "_access.yaml", "excluded:\n  - Personal/Journal\nreadonly:\n  - Notes/Insights\n")
+
+    def searched() -> set[str]:
+        _forget()
+        with library_scope():
+            found = {item["id"] for item in commands.op_search(root_vault, query=TOKEN, limit=50)["results"]}
+        return found & {excluded, readonly}
+
+    assert searched() == {excluded, readonly}
+
+    _write(root_vault, "_Schema/relayout-record.yaml", "schema_version: 1\nrelayouts: {}\n")
+    layout.bind(root_vault)
+
+    assert searched() == {readonly}
+    with library_scope(), pytest.raises(ValueError, match="WRITE_REFUSED"):
+        commands.op_append_to_file(root_vault, path=readonly, content="tail\n")
+
+
 # --------------------------------------------------------------------------- #
 # Instance bindings and folder topic carriers
 # --------------------------------------------------------------------------- #

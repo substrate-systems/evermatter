@@ -759,8 +759,8 @@ def at_former_place(rel: str) -> bool:
 def former_folder() -> str:
     """The folder, as a comparison key, that a relayout moved the served vault out of; empty when old places are unknown.
 
-    `--apply` refuses a folder whose name the product uses at the root. An earlier release moved such a vault. Its old
-    and new places are the same, so nothing tells them apart and the answer is empty.
+    When the product uses that name at the root too, one path is an old place and a new one, so the answer is empty.
+    `--apply` refuses such a name now, but an earlier release did not, and a registry can add the name after a move.
     """
     former = kbdir.bound().former
     if not former or former in _shipped_names():
@@ -770,6 +770,15 @@ def former_folder() -> str:
     except LayoutError:
         return former  # the registries cannot be read: the doubt withholds
     return "" if areas is not None and former in {vault_name_key(name) for name in areas.names} else former
+
+
+def tier_places(rel: str) -> tuple[str, ...]:
+    """The paths whose `_access.yaml` tiers all hold for `rel`: its own and, at a former place, the same path as a
+    selector reads it now, without the wrapper. The strictest tier wins, so the second path can only restrict."""
+    if not at_former_place(rel):
+        return (rel,)
+    old = kbdir.managed_join(rel.partition("/")[2], layout=Layout.NESTED)
+    return rel, translate_path(old, Layout.ROOT, selector_areas() or Areas())
 
 
 def _read_areas(root: Path, previous: Areas | None) -> Areas:
@@ -842,9 +851,10 @@ def read_selector(value: str) -> str:
 
 
 @lru_cache(maxsize=256)
-def _bound_to(fingerprint: str, areas: Areas) -> str:
+def _bound_to(fingerprint: str, areas: Areas, former: str) -> str:
     names = "\0".join(sorted(areas.names))
-    return hashlib.sha256(f"{fingerprint}\0{names}".encode()).hexdigest()
+    bound = f"{fingerprint}\0{names}" + (f"\0{former}/" if former else "")
+    return hashlib.sha256(bound.encode()).hexdigest()
 
 
 def fold_selector_identity(fingerprint: str) -> str:
@@ -852,7 +862,8 @@ def fold_selector_identity(fingerprint: str) -> str:
 
     In `root` a `Notes/<Area>/` selector selects the area's folder only while `<Area>` is registered,
     so the same file bytes name other pages once a registry save adds an area. Every index, cache and
-    recall checkpoint that follows such a fingerprint must therefore follow the area set too. In
+    recall checkpoint that follows such a fingerprint must therefore follow the area set too, and
+    the folder that a relayout moved the vault out of (`tier_places`). In
     `nested` a selector is read as written, so the fingerprint comes back as it is and no stored
     state of a `nested` vault is invalidated.
 
@@ -862,7 +873,7 @@ def fold_selector_identity(fingerprint: str) -> str:
     matching its own generation at the first registry save.
     """
     areas = selector_areas()
-    return fingerprint if areas is None else _bound_to(fingerprint, areas)
+    return fingerprint if areas is None else _bound_to(fingerprint, areas, former_folder())
 
 
 # --------------------------------------------------------------------------- #
@@ -1124,6 +1135,18 @@ class Allocations:
 
 def _join(new_dir: str, filename: str) -> str:
     return f"{new_dir}/{filename}" if new_dir else filename
+
+
+def new_place(path: str, recorded: Mapping[str, str], registry: Registry) -> tuple[str, str]:
+    """The old place of a file at the former place `path`, as the relayout spelled it, and its place at the root.
+
+    That is the `recorded` one, else the folder that `place` gives it, where the file keeps its name.
+    """
+    old = kbdir.managed_join(path.partition("/")[2], layout=Layout.NESTED)
+    if (new := recorded.get(old)) is None:
+        placed = place(old, type_value=None, title=None, registry=registry, files=frozenset())
+        new = _join(placed.new_dir, old.rpartition("/")[2])
+    return old, new
 
 
 def allocate(placements: Iterable[Placement]) -> Allocations:

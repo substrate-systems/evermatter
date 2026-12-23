@@ -774,9 +774,7 @@ def _tiers(
     members = {}
     for current, new in sorted(_disclosure_paths(plan).items()):
         after_tier = access.tier_in(translated, new, translated_for=plan.target)
-        # A path at a former place proves no tier and no scope, so a move back takes nothing from the item.
-        before_tier = (after_tier if layout.at_former_place(current)
-                       else access.tier_in(original, current, translated_for=plan.current))
+        before_tier = access.tier_in(original, current, translated_for=plan.current)
         result.before[before_tier] += 1
         result.after[after_tier] += 1
         if _governed_path(current):
