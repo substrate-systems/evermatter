@@ -3223,6 +3223,9 @@ class Admission:
         except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
             log.warning("write intake could not read its queue", exc_info=True)
             backlog = False
+        if backlog and self._key_is_claimed():
+            note_resend()
+            return self._with_open_receipt(call, started)
         if backlog and self.certain_refusal() is not None:
             # Refused whether it runs after the queue or never: waiting would only delay the answer.
             raise self.refusal
@@ -3257,6 +3260,20 @@ class Admission:
         finally:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
+
+    def _key_is_claimed(self) -> bool:
+        """Whether a save of this call's own key exists or still runs. The queue runs a call under its receipt's key, so
+        it would save this one again; the call's own route answers from the claim. That route also decides where the claim
+        cannot be read."""
+        from .writer_lease import get_manager
+
+        if self.identity is None:
+            return False
+        try:
+            return get_manager().idempotency.has_retained_claim(self.identity)
+        except (OSError, sqlite3.Error, OpError, RuntimeError):
+            log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)
+            return True
 
     def _with_open_receipt(self, call: Callable[[], Any], started: float) -> Any:
         """Run the save; an uncertain outcome answers "Not confirmed yet" with an open receipt that settles it.
