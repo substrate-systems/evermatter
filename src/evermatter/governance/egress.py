@@ -7786,7 +7786,7 @@ def _gate_whole_answer(
     sent = _caller_supplied_references(command_name, request_kwargs)
     if command_name == "transfer_artifact":  # Its download pages are no path role, so no other rule reads them.
         sent |= _reference_keys(frozenset(_strings((request_kwargs or {}).get("artifacts"))))
-    result = _without_unanswered_entries(result, gate)
+    result = _without_unanswered_entries(result, gate, own_rows=command_name in _ROW_COMMANDS)
     gated = gate_artifact_references(vault_root, result, purpose=purpose, scan_all=True, gate=gate)
     gated = _with_own_paths(result, gated, gate, sent, frozenset(_strings(request_kwargs or {})))
     gated = _without_changed_raw(result, gated, lambda text: any(gate.unavailable_references(page_reference_text(text))))
@@ -7830,12 +7830,26 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
     return gated
 
 
+#: The commands that answer with the rows of a collection or a dataset.
+_ROW_COMMANDS = ("record_memory", "plan_memory", "query_data")
+#: The parts of a collection's or a dataset's answer that hold the values of its rows.
+# nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
+_ROW_PARTS = ("rows", "aggregate", "groups", "revisions", "spans")
+
+
+def _read_by_view(key: Any, *, own_rows: bool) -> bool:
+    """Whether the part `key` of an answer holds the values of a page or, with `own_rows`, of rows. Their reader decides
+    them by the caller's view and puts the marker over an entry, so no later pass may leave one out: a caller that
+    writes back what it read would erase it unseen."""
+    return key == "frontmatter" or own_rows and key in _ROW_PARTS
+
+
 def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, directory: str | None = None,
-                                *, frontmatter: bool = False) -> Any:
+                                *, own_rows: bool = False) -> Any:
     """`value` without each list entry that is itself a vault path that no page the caller may see answers.
 
-    The cross-check before this drops the entry only when a withheld page answers it. In a page's own `frontmatter` the
-    marker takes the entry's place, so that a write of what was read erases nothing unseen.
+    The cross-check before this drops the entry only when a withheld page answers it. Neither judges what
+    `_read_by_view` names.
     """
     def unanswered(entry: Any) -> bool:
         return (isinstance(entry, str) and not ("[[" in entry and gate.gate_text(entry) == entry)
@@ -7843,13 +7857,10 @@ def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, direct
 
     if type(value) is dict:
         here = _listed_directory(value, directory)
-        return {key: _without_unanswered_entries(item, gate, None if key == "frontmatter" else here,
-                                                 frontmatter=frontmatter or key == "frontmatter")
+        return {key: item if _read_by_view(key, own_rows=own_rows) else _without_unanswered_entries(item, gate, here)
                 for key, item in value.items()}
     if type(value) is list:
-        return [UNAVAILABLE_REFERENCE if unanswered(entry)
-                else _without_unanswered_entries(entry, gate, directory, frontmatter=frontmatter)
-                for entry in value if frontmatter or not unanswered(entry)]
+        return [_without_unanswered_entries(entry, gate, directory) for entry in value if not unanswered(entry)]
     return value
 
 
@@ -8094,7 +8105,7 @@ def _withheld_cross_check(
                                    _current_parent_binding=_current_parent_binding,
                                    _item_receipt=_item_receipt, _page_version_id=page_version_id,
                                    _collection_notices=command_name in {"record_memory", "plan_memory"},
-                                   _own_rows=command_name in {"record_memory", "plan_memory", "query_data"})
+                                   _own_rows=command_name in _ROW_COMMANDS)
 
 
 def _scrub_tool_result(result: Any, vault_root: Path) -> tuple[Any, bool]:
@@ -14551,9 +14562,9 @@ def filter_withheld_entries(
             kept_pairs: dict[Any, Any] = {}
             for key, value in node.items():
                 child_location = (*location, key)
-                if key == "frontmatter" and isinstance(value, Mapping) and _view_judged():
-                    # The reference gate judges a page's own words, and alike for a withheld and an absent page. This
-                    # check refuses a name only when a withheld page has it, so a writer could test its guesses here.
+                if _read_by_view(key, own_rows=_own_rows and not location) and _view_judged():
+                    # The reader of a page or a row has judged its values, and alike for a withheld and an absent page.
+                    # This check refuses a name only when a withheld page has it, so a writer could test guesses here.
                     if _artifact_scan_demand is not None:
                         _artifact_scan_demand.required = True
                     kept_pairs[key] = value
@@ -14625,6 +14636,8 @@ def filter_withheld_entries(
             here = directory if here is None else here
             for key, value in node.items():
                 child_location = (*location, key)
+                if _read_by_view(key, own_rows=_own_rows and not location) and _view_judged():
+                    continue
                 if _path_like(key) is not None:
                     yield from _candidate_paths({"path": key}, here, ())
                 if _is_identifier_key(key) or isinstance(value, Mapping):

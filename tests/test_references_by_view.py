@@ -387,7 +387,7 @@ def test_a_guess_in_the_frontmatter_reads_the_same_for_a_page_outside_the_manage
               "path": "Private/closed/plan.md", "source_path": "Journal/closed/secret",
               "nested": {"path": "Private/closed/plan", "rows": [{"path": "Journal/closed/secret.md"}]},
               "seen": {"path": "Journal/open.md", "source_path": "Journal/open.png", "code": "src/app.py", "rate": "3.5/4.5",
-                       "steps": ["Compare the A/B results in report.pdf.", "Read and/or update the plan in docs/setup.md"]}}
+                       "steps": ["Compare the A/B results in report.pdf.", "Read and/or update the plan in docs/setup.md", "Journal/Alpha"]}}
     body = "Weigh this and/or that.\n\nSee setup.md"
     page = _page("Probe", body, type="insight", title="Probe", **{name: json.dumps(value) for name, value in fields.items()})
     hidden = {"Private/closed/plan.md": _SECRET, "Journal/closed/secret.md": _page("Secret", "Text.", type="insight"),

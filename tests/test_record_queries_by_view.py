@@ -203,10 +203,13 @@ def test_a_guess_in_a_row_reads_the_same_for_a_withheld_and_an_absent_page(store
     names = ("path", "source_path", "note")
     guesses = {f"{name}{ending}": {name: f"Private/closed/plan{ending}"} for name in names for ending in ("", ".md")}
     with request_scope(OWNER):
-        fields = {name: "{type: string}" for name in ("id", *names)}
+        fields = {name: "{type: string}" for name in ("id", *names)} | {"files": "{type: array, items: {type: string}}"}
         store.create_collection(manifest_path(), manifest(fields=fields, summary=False), why="create", scaffold=False)
         for number, (name, item) in enumerate(guesses.items()):
             store.append_record(CID, item={"id": name, **item}, item_key=f"00000000-0000-4000-8000-0000000000e{number}", why="record")
+        # No later pass takes an entry from a list that the row's reader left whole.
+        lists = {"path": "Private/closed", "files": ["plan.md", "README.md", "Notes/Alpha", "Notes/lonely", "and/or", "plain"]}
+        store.append_record(CID, item={"id": "lists", **lists}, item_key="00000000-0000-4000-8000-0000000000f0", why="record")
     sheet = "Knowledge Base/Notes/sheet.csv"
     _page(store.root, "lonely.md")
     (store.root / sheet).write_text("\n".join(["id,path", *(f"{name},{next(iter(item.values()))}" for name, item in guesses.items())]))
@@ -219,13 +222,18 @@ def test_a_guess_in_a_row_reads_the_same_for_a_withheld_and_an_absent_page(store
         with request_scope(_external()):
             table = invoke_command(data, store.root, path=sheet)
         return [_shown(reply) for reply in (
-            _rows(store, _external()), _typed(store, _external()), _typed(store, _external(), equal), table)]
+            _rows(store, _external()), _typed(store, _external()), _typed(store, _external(), equal), table,
+            _rows(store, _external(), aggregate="distinct:path"))]
 
     absent = replies()
     page = store.root / "Private/closed/plan.md"
     page.parent.mkdir(parents=True)
     page.write_text("---\ntype: insight\n---\n# A page\n\nText.\n", encoding="utf-8")
     assert replies() == absent
+    for reply in absent[:2]:
+        [row] = [row for row in reply["rows"] if row["id"] == "lists"]
+        assert {name: row[name] for name in lists} == lists
+        reply["rows"].remove(row)
     for reply in (absent[1], absent[3]):
         assert {row["id"]: next(row[name] for name in names if row.get(name)) for row in reply["rows"]} == {
             name: "[unavailable]" if name.endswith(".md") else "Private/closed/plan" for name in guesses}
