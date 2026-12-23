@@ -881,9 +881,10 @@ Steps 3 to 10 hold an approval that no command ends for you. Every stop in steps
    ```
 
 5. Check that no cell upgrades, stop cellctl, check again, then roll back.
-   1. List the cells that hold an upgrade. The command must succeed and print nothing:
+   1. List the cells that hold an upgrade. The command must succeed and print nothing, not even an error:
 
       ```bash
+      set -o pipefail
       kubectl get statefulsets --all-namespaces -o json | jq -r '.items[] | .metadata
         | select(.annotations["exomem.io/hold"] == "upgrade" and .annotations["exomem.io/upgrade-phase"] != "forward-only-held")
         | .namespace'

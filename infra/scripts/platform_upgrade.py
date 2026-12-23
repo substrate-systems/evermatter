@@ -1483,7 +1483,8 @@ def plan_undo(review: Review, timeout: str) -> str:
                 "again. " + UNDO_NEVER_DOWNGRADES)
     command = shlex.join(rollback_argv(review.live_revision, timeout))
     return (f"Follow \"Undo an upgrade\" in the runbook, under a new approval of `{scope_for(review.tag)}`. Read the "
-            f"rollout view first, and decide on the cells. Run `{command}`. Write the platform Deployment record for "
+            f"rollout view first, and decide on the cells. Check for a cell that upgrades and stop cellctl, as step 5 of "
+            f"that section says. Then run `{command}`. Write the platform Deployment record for "
             f"{review.live_tag} with the barriers {json.dumps(review.previous['barriers_crossed'])}, as \"Record the "
             f"platform Deployment\" in the runbook says, only when `helm status` reads `deployed` with the description "
             f"`Rollback to {review.live_revision}`. Otherwise repair the release by hand first, as step 6 of \"Undo "
