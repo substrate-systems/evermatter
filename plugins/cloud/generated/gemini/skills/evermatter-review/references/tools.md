@@ -240,7 +240,7 @@ downloads only what the provider rows allow, and you download nothing here.
    SHA-256 with the reply before you say it is back.
 4. Evermatter Cloud, when you need the files yourself, your shell has network and `uvx`, and there is a browser on
    the same computer as that shell that the person can sign in to: tell the person that a sign-in page may open, then
-   run this once, with one `--link 'LINK'` for each file.
+   run this once, with one `--link 'LINK'` for each file, eight at most in one run.
 
    ```sh
    uvx evermatter@0.258.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'

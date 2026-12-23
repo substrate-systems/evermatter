@@ -455,7 +455,12 @@ A `link` that is absent or no web address counts as none. The skill SHALL never 
 
 ### Requirement: The download command takes the reply's links
 
-`evermatter cloud download` SHALL accept `--link` once for each file and sign in once for all of them. It SHALL take only the `path` query value from a link, and send the request and the OAuth bearer to its configured gateway, whatever host the link names. It SHALL send nothing for a link that is not `https`, names another route or does not hold exactly one non-empty `path`. Its positional argument SHALL stay a vault path.
+`cloud download` SHALL accept `--link` once for each file, up to what one `download_files` reply holds, refuse more before it signs in, and sign in once for all. It SHALL take only the `path` query value from a link and send the request and the OAuth bearer to its configured gateway, whatever host the link names. It SHALL send nothing for a link that is not `https`, names another route or holds other than one non-empty `path`. Its positional argument SHALL stay a vault path.
+
+#### Scenario: More links than one reply holds
+
+- **WHEN** the command gets one more link than a `download_files` reply holds
+- **THEN** it says how many a run takes, and it neither signs in nor requests a file
 
 #### Scenario: A link that names another host
 
@@ -475,6 +480,11 @@ A `link` that is absent or no web address counts as none. The skill SHALL never 
 ### Requirement: A download by link reports each file and overwrites none
 
 The command SHALL print one JSON result for each link and exit 0 only when every file was kept. A failed file SHALL NOT stop the next, unless its sign-in failed. A file that arrives by link SHALL be kept only when its size and SHA-256 match, in a folder of the output folder named by the first 12 characters of its SHA-256. The same bytes there SHALL count as kept, and other bytes SHALL NOT be overwritten.
+
+#### Scenario: A transfer breaks off
+
+- **WHEN** the transfer of one file breaks off after the sign-in
+- **THEN** that file fails under its own error, and the next files are still fetched
 
 #### Scenario: Two originals with one name
 

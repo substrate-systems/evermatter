@@ -31,18 +31,18 @@ REFUSAL_BYTES = 64 * 1024
 _DISPOSITION_PREFIX = "attachment; filename*=utf-8''"
 # The route of the signed-in download link that a Cloud reply carries.
 _LINK_ROUTE = "/api/evermatter/cloud/download"
-# What a browser sign-in raises when it does not finish: nobody answered in time, the person or the server
-# refused, or the client was not accepted.
-_SIGN_IN_FAILURES = (TimeoutError, RuntimeError, OAuthFlowError, ClientNotFoundError)
+# What a sign-in that did not finish raises. The library's browser steps raise broad types, a timeout or a plain
+# RuntimeError, so `_OneSignIn` names them where they run: a broken transfer raises a RuntimeError too.
+_SIGN_IN_FAILURES = (OAuthFlowError, ClientNotFoundError)
 _SIGN_IN_UNFINISHED = "the sign-in did not finish, so this file was not fetched"
 _SIGN_IN_REFUSED = "the Cloud service did not accept the sign-in, so this file was not fetched"
 
 
 class _OneSignIn(OAuth):
-    """One run asks the person once.
+    """The sign-in of `cloud download`: one run asks the person once, and a failed browser step says so.
 
-    The sign-in library starts another browser sign-in on its own when a later request gets a 401, or when the
-    one before it broke off; here that is a failed sign-in instead.
+    The library starts another browser sign-in on its own when a later request gets a 401, or when the one before
+    it broke off; here that is a failed sign-in instead.
     """
 
     _asked = False
@@ -50,8 +50,23 @@ class _OneSignIn(OAuth):
     async def redirect_handler(self, authorization_url: str) -> None:
         if self._asked:
             raise OAuthFlowError("this run already asked for a sign-in")
-        await super().redirect_handler(authorization_url)
+        try:
+            await super().redirect_handler(authorization_url)
+        except ClientNotFoundError:
+            raise  # the library's own handling of a stale registration reads this one
+        except Exception as error:
+            raise OAuthFlowError("the browser sign-in could not be opened") from error
         self._asked = True
+
+    async def callback_handler(self):
+        try:
+            return await super().callback_handler()
+        except Exception as error:  # a timeout or a refusal, which the library raises inside a group
+            raise OAuthFlowError("the browser sign-in did not finish") from error
+
+
+def _signed_in_client(config: CloudImportClientConfig) -> httpx2.AsyncClient:
+    return authorized_api_client(config, cloud_oauth(config, _OneSignIn))
 
 
 class CloudDownloadError(Exception):
@@ -85,9 +100,6 @@ def _failure(error: Exception) -> dict:
     """What a result says of a failure: a stable code and message, and never a transport's own message."""
     if isinstance(error, CloudDownloadError):
         return {"error": error.code, "message": error.message}
-    # The sign-in waits inside a task group, which wraps what it raises.
-    while isinstance(error, BaseExceptionGroup):
-        error = error.exceptions[0]
     if isinstance(error, _SIGN_IN_FAILURES):
         return {"error": "SIGN_IN_FAILED", "message": _SIGN_IN_UNFINISHED}
     return {"error": type(error).__name__}
@@ -181,7 +193,7 @@ async def download_original(
     pending = Path(pending_name)
     own_api = api is None
     if api is None:
-        api = authorized_api_client(config)
+        api = _signed_in_client(config)
     try:
         digest, written = hashlib.sha256(), 0
         with os.fdopen(descriptor, "wb") as output:
@@ -244,7 +256,7 @@ async def _download_links(config: CloudImportClientConfig, links: list[str], out
     """
     own_api = api is None
     if api is None:
-        api = authorized_api_client(config, cloud_oauth(config, _OneSignIn))
+        api = _signed_in_client(config)
     kept_all, sign_in_failure = True, None
     try:
         for number, link in enumerate(links, 1):
@@ -286,6 +298,12 @@ def main(argv=None, *, api=None) -> int:
         parser.error("give one vault path, or one --link for each download link")
     if args.links and args.overwrite:
         parser.error("--overwrite applies to a vault path; a download by link never overwrites")
+    if args.links:
+        from .public_tools import DOWNLOAD_BATCH_MAX
+
+        if len(args.links) > DOWNLOAD_BATCH_MAX:
+            parser.error(f"--link takes at most {DOWNLOAD_BATCH_MAX} links in one run, as many files as one "
+                         "download_files reply holds; run the command again for the rest")
     try:
         config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
         if args.links:

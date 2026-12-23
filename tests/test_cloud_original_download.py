@@ -33,6 +33,7 @@ from evermatter import cloud_download_client, cloud_origin, media_store, package
 from evermatter.cloud_download_client import CloudDownloadError
 from evermatter.cloud_import_client import CloudImportClientConfig, add_endpoint_arguments
 from evermatter.governance import scrubber
+from evermatter.public_tools import DOWNLOAD_BATCH_MAX
 
 CONTENT = "Speaker A: an exact original, long enough to slice. " * 40
 
@@ -480,22 +481,15 @@ def test_a_link_whose_bytes_do_not_match_the_digest_keeps_nothing(tmp_path, caps
     assert list((tmp_path / "out").iterdir()) == []
 
 
-def test_a_sign_in_that_does_not_finish_is_asked_for_once(tmp_path, capsys, monkeypatch):
-    """The real browser wait of the sign-in library, cut short: it raises inside a group, and no next file asks again."""
+def _breaks_off(error):
+    """A body that stops after its first bytes."""
 
-    async def nobody_signs_in(request):
-        await OAuth(mcp_url=CONFIG.mcp_url, client_id="exomem-cloud-cli", callback_host="127.0.0.1",
-                    callback_port=None, callback_timeout=0.2).callback_handler()
+    class Broken(httpx2.AsyncByteStream):
+        async def __aiter__(self):
+            yield DATA[:4]
+            raise error
 
-    seen, _ = _serve_cli(monkeypatch, nobody_signs_in)
-
-    assert _cli(tmp_path / "out", *_links(_link("a"), _link("b"), _link("c"))) == 1
-
-    # The callback server logs to the same stream, so read the result lines only.
-    reports = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{"ok"')]
-    assert [(report["file"], report["error"]) for report in reports] == [
-        (1, "SIGN_IN_FAILED"), (2, "SIGN_IN_FAILED"), (3, "SIGN_IN_FAILED")]
-    assert len(seen) == 1
+    return Broken()
 
 
 def _signing_in(monkeypatch, download, token=None):
@@ -574,17 +568,63 @@ def test_a_token_request_that_fails_on_the_network_stops_the_run(tmp_path, capsy
     assert len(prompts) == 1 and seen.count("/token") == 1 and seen.count("/download") == 1
 
 
-def test_a_download_that_fails_on_the_network_stops_no_other(tmp_path, capsys, monkeypatch):
+@pytest.mark.parametrize("arguments", [_links(_link("a"), _link("b")), ["--", "a"]], ids=["links", "vault-path"])
+@pytest.mark.parametrize("step", ["nobody-signs-in", "the-server-refuses"])
+def test_a_sign_in_that_does_not_finish_is_asked_for_once(tmp_path, capsys, monkeypatch, step, arguments):
+    """The library raises a timeout inside a group, or a plain RuntimeError; both are the sign-in's."""
+    wait = OAuth.callback_handler
+    seen, prompts = _signing_in(monkeypatch, lambda request: _served())
+
+    async def refused(self, url):
+        raise RuntimeError("Unexpected authorization response: 500")
+
+    if step == "nobody-signs-in":
+        # The real wait for the browser, cut short.
+        monkeypatch.setattr(OAuth, "callback_handler", wait)
+        monkeypatch.setattr(cloud_download_client, "cloud_oauth", lambda config, provider: provider(
+            mcp_url=config.mcp_url, client_id=config.oauth_client_id, callback_host="127.0.0.1",
+            callback_port=None, callback_timeout=0.2))
+    else:
+        monkeypatch.setattr(OAuth, "redirect_handler", refused)
+
+    assert _cli(tmp_path, *arguments) == 1
+
+    reports = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{"ok"')]
+    assert [report["error"] for report in reports] == ["SIGN_IN_FAILED"] * (2 if arguments[0] == "--link" else 1)
+    # The unsigned request only, and a browser that was opened at most once.
+    assert len(prompts) == (step == "nobody-signs-in") and seen.count("/download") == 1
+
+
+@pytest.mark.parametrize("error", [httpx2.ReadError("example outage"), httpx2.StreamClosed()],
+                         ids=["network", "stream"])
+def test_a_transfer_that_breaks_off_fails_only_its_own_file(tmp_path, capsys, monkeypatch, error):
+    """Defect this prevents: a broken transfer is read as a failed sign-in and costs the files after it."""
+
     def serve(request):
-        if request.url.params["path"] == "b":
-            raise httpx2.ReadError("example outage", request=request)
-        return _served()
+        name = request.url.params["path"]
+        # Different bytes for each file: bytes already kept count as success before the body is read.
+        served = _original(name.encode() * 20, f"{name}.txt")
+        if name != "b":
+            return served
+        return httpx2.Response(200, headers=served.headers, stream=_breaks_off(error))
 
     seen, _ = _serve_cli(monkeypatch, serve)
 
     assert _cli(tmp_path, *_links(_link("a"), _link("b"), _link("c"))) == 1
 
-    assert _results(capsys) == [None, "ReadError", None] and len(seen) == 3
+    assert _results(capsys) == [None, type(error).__name__, None] and len(seen) == 3
+    assert not list(tmp_path.rglob("*.part"))
+
+
+def test_more_links_than_one_reply_holds_are_refused_before_the_sign_in(tmp_path, capsys, monkeypatch):
+    seen, sign_ins = _serve_cli(monkeypatch)
+    links = [_link(f"Archive/{number}.txt") for number in range(DOWNLOAD_BATCH_MAX + 1)]
+
+    with pytest.raises(SystemExit):
+        _cli(tmp_path, *_links(*links))
+
+    assert f"at most {DOWNLOAD_BATCH_MAX} links" in capsys.readouterr().err
+    assert not seen and not sign_ins
 
 
 @pytest.mark.parametrize(("link", "path"), [
