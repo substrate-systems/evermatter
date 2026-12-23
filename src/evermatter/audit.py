@@ -762,7 +762,7 @@ def audit(
             )
     @lru_cache(maxsize=1)
     def backlog_resolver() -> vault_module.WikilinkResolver:
-        # One snapshot, built on first use, for both backlog checks.
+        # One snapshot, built on first use, for every check that reads a frontmatter link.
         return find_module.writer_resolver_snapshot(vault_root)
 
     # A custody-only parse admitted no derivative or predecessor: the pages a
@@ -871,7 +871,9 @@ def audit(
             )
     with stage('supersession_integrity') as run:
         if run:
-            findings.extend(_check_supersession_integrity(vault_root, pages))
+            findings.extend(
+                _check_supersession_integrity(vault_root, pages, resolver=backlog_resolver)
+            )
     with stage('corpus_contradictions') as run:
         if run:
             findings.extend(
@@ -928,7 +930,9 @@ def audit(
     with stage('derivation_double_counting') as run:
         if run:
             findings.extend(
-                _check_derivation_double_counting(vault_root, pages, status_basis=status_basis)
+                _check_derivation_double_counting(
+                    vault_root, pages, status_basis=status_basis, resolver=backlog_resolver
+                )
             )
     with stage('governance_receipts') as run:
         if run:
@@ -5224,7 +5228,9 @@ class _DerivationWalk:
 
 
 def _derivation_direct_sources(
+    vault_root: Path,
     pages: list[find_module.ParsedPage],
+    resolver: Callable[[], vault_module.WikilinkResolver],
 ) -> tuple[dict[str, list[str]], dict[str, str]]:
     """(direct_sources, raw_by_key).
 
@@ -5233,19 +5239,29 @@ def _derivation_direct_sources(
     self-reference is caught by cycle detection rather than silently dropped
     from the graph.
 
+    A link that writes a page's path is that page; any other link goes by the
+    vault's link rule, so `resolver` is asked only for those.
+
     `raw_by_key`: canon key -> the first raw `sources:` wikilink text observed
     for it, so an UNRESOLVED target (no matching page) can still be rendered
     as a plausible vault-relative path in a finding rather than an internal
     lowercase canon key an agent cannot open.
     """
+    from .epistemic_graph import linked_page
+
     direct: dict[str, list[str]] = {}
     raw_by_key: dict[str, str] = {}
+    known = {_relevance_canon(page.rel_path) for page in pages}
+    visible = vault_module.writer_link_visibility(vault_root)
     for page in pages:
         key = _relevance_canon(page.rel_path)
         seen: set[str] = set()
         targets: list[str] = []
         for link in _extract_wikilinks_from_value(page.frontmatter.get("sources")):
             target_key = _relevance_canon(link)
+            if target_key and target_key not in known:
+                named = linked_page(link, vault_root, resolver=resolver(), visible=visible)
+                target_key = _relevance_canon(named) if named else target_key
             if not target_key or target_key in seen:
                 continue
             seen.add(target_key)
@@ -5369,6 +5385,7 @@ def _check_derivation_double_counting(
     pages: list[find_module.ParsedPage],
     *,
     status_basis: lifecycle_statuses.Basis | None = None,
+    resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
 ) -> list[AuditFinding]:
     """Walk `sources:` chains for support-collapse and circular derivation.
 
@@ -5380,7 +5397,9 @@ def _check_derivation_double_counting(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     type_basis = note_types.Basis(vault_root)
-    direct_sources, raw_by_key = _derivation_direct_sources(pages)
+    direct_sources, raw_by_key = _derivation_direct_sources(
+        vault_root, pages, resolver or (lambda: find_module.shared_resolver(vault_root))
+    )
     pages_by_canon = {_relevance_canon(page.rel_path): page for page in pages}
     max_depth, max_edges = _derivation_traversal_limits()
     budget = _DerivationBudget(max_edges)
@@ -7816,6 +7835,8 @@ def _supersession_link_target(raw: str) -> str:
 def _check_supersession_integrity(
     vault_root: Path,
     pages: list[find_module.ParsedPage],
+    *,
+    resolver: Callable[[], vault_module.WikilinkResolver] | None = None,
 ) -> list[AuditFinding]:
     """Surface supersession pointers that do not describe a real, single-headed chain.
 
@@ -7845,14 +7866,16 @@ def _check_supersession_integrity(
 
     Measurement-only: nothing is repaired, relinked, or re-pointed.
     """
+    from .epistemic_graph import linked_page
+
     known: set[str] = set()
-    by_stem: dict[str, list[str]] = {}
     for page in pages:
         request_budget.checkpoint()
         rel = page.rel_path
         known.add(rel)
         known.add(rel[:-3] if rel.endswith(".md") else rel)
-        by_stem.setdefault(page.path.stem, []).append(rel)
+    visible = vault_module.writer_link_visibility(vault_root)
+    resolver = resolver or (lambda: find_module.shared_resolver(vault_root))
 
     def _resolve(raw: str) -> str | None:
         target = _supersession_link_target(raw)
@@ -7869,14 +7892,12 @@ def _check_supersession_integrity(
             request_budget.checkpoint()
             if candidate in known:
                 return candidate if candidate.endswith(".md") else f"{candidate}.md"
-        # A bare name is a legitimate Obsidian spelling; resolve it only when it
-        # is UNAMBIGUOUS, because guessing between two stems would invent a chain.
-        if "/" not in target:
-            matches = by_stem.get(target) or by_stem.get(
-                target[:-3] if target.endswith(".md") else target
-            )
-            if matches and len(matches) == 1:
-                return matches[0]
+        # A name or the end of a path is a legitimate spelling, and the one a writer
+        # uses in a `root` vault. The vault's link rule resolves it only when it is
+        # UNAMBIGUOUS, because guessing between two pages would invent a chain.
+        named = linked_page(target, vault_root, resolver=resolver(), visible=visible)
+        if named is not None:
+            return named
         # Last resort: the page may live outside the walked set (a curated tree),
         # so believe the filesystem before calling a pointer broken.
         for candidate in (target, f"{target}.md", prefixed, f"{prefixed}.md"):

@@ -57,14 +57,18 @@ def _load_link(vault_root: Path, raw_wikilink: str, keep: Keep = None) -> Parsed
     `keep` is the caller's release decision (`None` for the owner): a page it
     refuses reads as a link to nothing, so a chain never crosses it.
     """
-    target = context_pack._wikilink_target(raw_wikilink)
-    if not target:
-        return None
-    rel = target if target.endswith(".md") else target + ".md"
-    page = find_module._CACHE.get(vault_root / rel, vault_root)
-    if page is not None and keep is not None and not keep(page.rel_path):
-        return None
-    return page
+    def load(resolver) -> ParsedPage | None:
+        written = find_module.successor_link_paths(
+            vault_root, raw_wikilink, resolver=resolver, visible=keep
+        )
+        return next((
+            page for rel in written
+            if (page := find_module._CACHE.get(vault_root / rel, vault_root)) is not None
+            and (keep is None or keep(page.rel_path))
+        ), None)
+
+    # A link that writes its page's path needs no resolver; any other goes by the vault's link rule.
+    return load(None) or load(find_module.shared_resolver(vault_root))
 
 
 def _resolve_chain(

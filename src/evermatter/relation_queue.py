@@ -932,7 +932,7 @@ def _page_candidates(
             vault_root, page.rel_path, connection=snapshot
         )[:method_cap],
         *_body_wikilink_candidates(vault_root, page, limit=method_cap, snapshot=snapshot),
-        *epistemic_graph_module._frontmatter_source_candidates(page)[:method_cap],
+        *epistemic_graph_module._frontmatter_source_candidates(vault_root, page)[:method_cap],
         *_shared_source_candidates(
             vault_root, page.rel_path, limit=method_cap, snapshot=snapshot
         ),

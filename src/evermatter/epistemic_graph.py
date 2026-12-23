@@ -119,8 +119,8 @@ def _sqlite_connect_owned(
 ) -> sqlite3.Connection:
     return sqlite3.connect(database, *args, **kwargs)
 
-# File graphs must rebuild before a category search can rely on the secondary rows.
-SCHEMA_VERSION = 19
+# File graphs must rebuild before a frontmatter link's edge ends at the page that it names.
+SCHEMA_VERSION = 20
 _ENTITY_MENTION_NAMES = "entity_mention_names"
 #: What an Entity's inbound read says while name walks for its names still run.
 NAME_MENTIONS_PENDING_OUTCOME = (
@@ -2613,15 +2613,27 @@ def is_name_mention_dependency(key: str, raw_target: str) -> bool:
     return key == name_mention_dependency_key(raw_target)
 
 
+def outside_frontmatter_sql(conn: sqlite3.Connection, row: str) -> str:
+    """The condition that keeps the `graph_dependencies` row `row` for a target that the page's text
+    names, and drops one that only its frontmatter names. A relation line names its target too, and
+    its edge has another origin."""
+    named = (
+        f"EXISTS(SELECT 1 FROM {trusted_source(conn, 'graph_edges')} e "
+        f"WHERE e.source_path = {row}.source_path AND e.raw_target = {row}.raw_target "
+        "AND e.origin {} 'frontmatter')"
+    )
+    return f"({row}.body_link = 1 OR NOT {named.format('=')} OR {named.format('!=')})"
+
+
 def dependency_key_matches(key: str, raw_target: str) -> bool:
     """Whether an authored target or derived name can produce this dependency key."""
     return is_name_mention_dependency(key, raw_target) or key in _dependency_lookup_keys(raw_target)
 
 
 def _dependency_records(
-    body: str, candidates: semantic_units.SemanticUnitCandidates
+    body: str, candidates: semantic_units.SemanticUnitCandidates, frontmatter: Mapping[str, Any],
 ) -> list[tuple[str, str, bool]]:
-    """Deduplicated authored body targets and their conservative lookup keys."""
+    """Deduplicated authored link targets and their conservative lookup keys."""
     notes = markdown_relations.interpret_markdown_relations(
         candidates.note_relations,
         relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
@@ -2638,6 +2650,11 @@ def _dependency_records(
     for raw in (
         *(relation.target for item in candidates.rich for relation in item.heading.relations),
         *(relation.target for relation in candidates.note_relations.candidates),
+        *(
+            link.target
+            for field in relation_registry.core_registry().frontmatter_fields()
+            for link in _frontmatter_field_links(frontmatter.get(field)) if link.wikilink
+        ),
     ):
         targets.setdefault(raw, False)
     records: list[tuple[str, str, bool]] = []
@@ -2727,14 +2744,17 @@ def create_row_schema(conn: sqlite3.Connection, *, publication: bool) -> None:
 def _dependency_changed_keys(
     rels: set[str], *resolvers: vault_module.WikilinkResolver
 ) -> set[str]:
-    """Every path, stem, KB-relative, and title key a topology change can move."""
+    """Every path, trailing-path, stem, KB-relative, and title key a topology change can move."""
     keys: set[str] = set()
     for rel in rels:
         no_ext = rel.removesuffix(".md").strip("/")
         if not no_ext:
             continue
         keys.update(_dependency_lookup_keys(no_ext))
-        keys.add(no_ext.rsplit("/", 1)[-1].casefold())
+        # The resolver's last step reads a link as the end of a path, down to the bare stem.
+        folders = no_ext.casefold().split("/")
+        keys.update("/".join(folders[at:]) for at in range(1, len(folders)))
+        keys.add(folders[-1])
         for resolver in resolvers:
             title = resolver.title_key_for_path(rel)
             if title:
@@ -3149,7 +3169,7 @@ def page_graph_rows(
         landing=landing,
     )
     dependencies = (
-        tuple(_dependency_records(state.body, state.candidates))
+        tuple(_dependency_records(state.body, state.candidates, page.frontmatter))
         if prepared_dependencies is None else prepared_dependencies
     )
     if entity_names is not None:
@@ -3213,10 +3233,14 @@ def _name_mention_rows(
         edge.dst_page_key or edge.dst_key for edge in authored_edges
         if edge.origin in relation_registry.AUTHORED_ORIGINS
     )
-    frontmatter_targets = {
-        (edge.dst_key if edge.src_key == own_key else edge.src_key).removeprefix("file:")
-        for edge in authored_edges if edge.origin == "frontmatter"
-    }
+    frontmatter_targets: set[str] = set()
+    for edge in authored_edges:
+        if edge.origin == "frontmatter":
+            other = edge.dst_key if edge.src_key == own_key else edge.src_key
+            linked.add(other)
+            frontmatter_targets.add(
+                (edge.metadata or {}).get("raw_target") or other.removeprefix("file:")
+            )
     # A link links every page that it names for some reader, so a withheld page that shares the
     # Entity's name changes no row (stored rows never depend on what a reader may see).
     for target in frontmatter_targets.union(regions.wikilinks):
@@ -13601,13 +13625,22 @@ def stored_family_edges(
             selected = resolutions[tokens[str(row["source_path"]), str(raw)]]
             if selected.status != "resolved":
                 continue
-            _target, fragment = _split_target_fragment(str(raw))
-            dst, dst_page, target_kind, metadata = _land_relation_target(
-                vault_root, selected.canonical, fragment, landing=view._snapshot_landing,
-                target_exists=existing.__contains__,
-            )
-            row = {**row, "dst_key": dst, "dst_page_key": dst_page,
-                   "metadata": {**row["metadata"], **metadata, "target_kind": target_kind}}
+            if row["origin"] == "frontmatter":
+                # A field's binding can point from the page it names to the page that writes it.
+                named_key = _file_key(selected.canonical)
+                row = (
+                    {**row, "src_key": named_key}
+                    if row["dst_key"] == _file_key(str(row["source_path"]))
+                    else {**row, "dst_key": named_key, "dst_page_key": named_key}
+                )
+            else:
+                _target, fragment = _split_target_fragment(str(raw))
+                dst, dst_page, target_kind, metadata = _land_relation_target(
+                    vault_root, selected.canonical, fragment, landing=view._snapshot_landing,
+                    target_exists=existing.__contains__,
+                )
+                row = {**row, "dst_key": dst, "dst_page_key": dst_page,
+                       "metadata": {**row["metadata"], **metadata, "target_kind": target_kind}}
         yield from _stored_family_edge(view, row, pages, lookups.by_family, behaviours)
     for author, raw in body_targets:
         view._check()
@@ -14580,7 +14613,7 @@ def suggest_relations(
             # suggestion-order test.
             candidates.extend(_structural_candidates(vault_root, rel))
             candidates.extend(_wikilink_candidates(vault_root, page.body, rel))
-            candidates.extend(_frontmatter_source_candidates(page))
+            candidates.extend(_frontmatter_source_candidates(vault_root, page))
             candidates.extend(_shared_source_candidates(vault_root, rel))
             candidates.extend(_embedding_proximity_candidates(vault_root, page))
     elif draft_body:
@@ -16466,10 +16499,12 @@ def _page_level_edges(
     file_key = _file_key(rel)
     edges: list[GraphEdge] = []
     for field, binding in relation_registry.core_registry().frontmatter_fields().items():
-        for occurrence, target in enumerate(_frontmatter_links(page.frontmatter.get(field))):
+        for occurrence, link in enumerate(_frontmatter_field_links(page.frontmatter.get(field))):
             if check is not None:
                 check()
-            other_key = _file_key(_with_md(target))
+            other_key = _file_key(
+                frontmatter_link_path(link, vault_root, resolver=resolver, visible=visible)
+            )
             reverse = binding.direction == "reverse"
             edges.append(
                 page_edge(
@@ -16479,6 +16514,7 @@ def _page_level_edges(
                     "frontmatter",
                     source_path=rel,
                     source_anchor=field,
+                    metadata={"raw_target": link.target} if link.wikilink else None,
                     review_evidence={"internal": {"occurrence": occurrence}},
                 )
             )
@@ -16646,6 +16682,30 @@ def _body_wikilink_paths(
     ]
 
 
+def linked_page(
+    target: str,
+    vault_root: Path,
+    *,
+    resolver: vault_module.WikilinkResolver,
+    visible: Callable[[str], bool] | None = None,
+) -> str | None:
+    """The managed page that a wikilink target reaches, in a body or in frontmatter.
+
+    None when it reaches no page, several, or a folder. `visible` limits the match to the pages
+    a reader may see, so a withheld page counts as an absent one.
+    """
+    if not target or target.endswith("/"):
+        return None
+    try:
+        canonical, warning = vault_module.normalize_wikilink(
+            _page_target(target), vault_root, resolver=resolver, strict=False, visible=visible,
+        )
+    except Exception:  # noqa: BLE001 - malformed links are ignored
+        return None
+    path = _page_rel(canonical)
+    return None if warning or managed_split(path) is None else path
+
+
 def _body_wikilink_observations(
     vault_root: Path,
     body: str,
@@ -16669,15 +16729,8 @@ def _body_wikilink_observations(
         target = match.group(1).strip()
         if not target or target.endswith("/"):
             continue
-        try:
-            canonical, warning = vault_module.normalize_wikilink(
-                _page_target(target), vault_root, resolver=resolver, strict=False,
-                visible=visible,
-            )
-        except Exception:  # noqa: BLE001 - malformed links are ignored
-            continue
-        target_path = _page_rel(canonical)
-        if warning or managed_split(target_path) is None or target_path in seen:
+        target_path = linked_page(target, vault_root, resolver=resolver, visible=visible)
+        if target_path is None or target_path in seen:
             continue
         seen.add(target_path)
         out.append(
@@ -16693,32 +16746,75 @@ def _body_wikilink_observations(
     return out
 
 
+class FrontmatterLink(NamedTuple):
+    """One entry of a bound frontmatter field: a wikilink's page part, or a plain value."""
+
+    target: str
+    wikilink: bool
+
+
+def frontmatter_link_path(
+    link: FrontmatterLink,
+    vault_root: Path,
+    *,
+    resolver: vault_module.WikilinkResolver | None,
+    visible: Callable[[str], bool] | None = None,
+) -> str:
+    """The page path that a frontmatter entry names.
+
+    A wikilink reaches the page that the same link in a body reaches (`linked_page`). A plain
+    value, and a wikilink that reaches no single page, name the path that they write. So does
+    every link for a caller that borrowed no resolver.
+    """
+    page = (
+        linked_page(link.target, vault_root, resolver=resolver, visible=visible)
+        if link.wikilink and resolver is not None else None
+    )
+    return page or _with_md(link.target)
+
+
+def frontmatter_link_paths(
+    value: Any,
+    vault_root: Path,
+    *,
+    resolver: vault_module.WikilinkResolver | None,
+    visible: Callable[[str], bool] | None = None,
+) -> list[str]:
+    """`frontmatter_link_path` of every entry of a frontmatter value, in order."""
+    return [
+        frontmatter_link_path(link, vault_root, resolver=resolver, visible=visible)
+        for link in _frontmatter_field_links(value)
+    ]
+
+
 def frontmatter_links(value: Any) -> list[str]:
-    """The link targets that a frontmatter value names, as the graph reads a bound field."""
-    return _frontmatter_links(value)
+    """The link targets that a frontmatter value names, as written."""
+    return [link.target for link in _frontmatter_field_links(value)]
 
 
-def _frontmatter_links(value: Any) -> list[str]:
-    out: list[str] = []
+def _frontmatter_field_links(value: Any) -> list[FrontmatterLink]:
+    out: list[FrontmatterLink] = []
     if value is None:
         return out
     if isinstance(value, str):
         out.extend(_links_from_string(value))
     elif isinstance(value, list):
         for item in value:
-            out.extend(_frontmatter_links(item))
+            out.extend(_frontmatter_field_links(item))
     elif isinstance(value, dict):
         for item in value.values():
-            out.extend(_frontmatter_links(item))
+            out.extend(_frontmatter_field_links(item))
     return out
 
 
-def _links_from_string(value: str) -> list[str]:
+def _links_from_string(value: str) -> list[FrontmatterLink]:
     matches = re.findall(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]", value)
     if matches:
-        return [m.split("#", 1)[0].strip() for m in matches if m.strip()]
+        return [
+            FrontmatterLink(m.split("#", 1)[0].strip(), True) for m in matches if m.strip()
+        ]
     stripped = value.strip()
-    return [stripped] if stripped else []
+    return [FrontmatterLink(stripped, False)] if stripped else []
 
 
 def _split_target_fragment(raw: str) -> tuple[str, str]:
@@ -16757,7 +16853,7 @@ def landing_from_bytes(
 def graph_dependencies(
     state: semantic_index.SemanticParentIndexState,
 ) -> tuple[tuple[str, str, bool], ...]:
-    return tuple(_dependency_records(state.body, state.candidates))
+    return tuple(_dependency_records(state.body, state.candidates, state.frontmatter))
 
 
 def neutral_summary_landing(
@@ -17650,21 +17746,25 @@ def _rows_within(
     return len(found) <= limit
 
 
-#: Edge origins whose target a wikilink resolution chose. Frontmatter and
-#: unit/block structure edges name their target outright.
-_RESOLVED_LINK_ORIGINS = frozenset({"wikilink", "markdown_relation", "semantic_relation"})
+#: Edge origins whose target a wikilink resolution chose. Unit/block structure edges name
+#: their target outright.
+_RESOLVED_LINK_ORIGINS = frozenset(
+    {"wikilink", "markdown_relation", "semantic_relation", "frontmatter"}
+)
 
 
 def _link_candidates(resolver: vault_module.WikilinkResolver, raw_target: str) -> set[str]:
     """Every page (`.md`) a wikilink target could resolve to over the whole vault.
 
     The same keys `normalize_wikilink` consults: a full or KB-relative path,
-    then, for a bare name, the pages sharing its stem or its title.
+    then, for a bare name, the pages sharing its stem or its title, and last the
+    pages whose path ends with the target.
     """
     cleaned = vault_module._strip_wikilink_brackets(raw_target)
     cleaned = cleaned.split("|", 1)[0].split("#", 1)[0].strip()
     cleaned = cleaned.removesuffix(".md").strip().strip("/")
-    return _link_candidates_for_key(resolver, cleaned)
+    found = _link_candidates_for_key(resolver, cleaned)
+    return found.union(resolver.link_names().rule.resolve(cleaned).paths) if cleaned else found
 
 
 @dataclass(slots=True)
@@ -19682,17 +19782,23 @@ def declared_sources_binding() -> tuple[str, str]:
     return _SOURCES_FIELD, binding.relation
 
 
-def _frontmatter_source_candidates(page) -> list[dict[str, Any]]:
+def _frontmatter_source_candidates(vault_root: Path, page) -> list[dict[str, Any]]:
     field, relation = declared_sources_binding()
+    declared = page.frontmatter.get(field)
+    if not declared:
+        return []
     return [
         {
             "from": page.rel_path,
-            "to": _with_md(target),
+            "to": target,
             "relation_type": relation,
             "method": "frontmatter_sources",
             "evidence": {"source_path": page.rel_path, "field": field},
         }
-        for target in _frontmatter_links(page.frontmatter.get(field))
+        for target in frontmatter_link_paths(
+            declared, vault_root, resolver=find_module.writer_resolver_snapshot(vault_root),
+            visible=vault_module.writer_link_visibility(vault_root),
+        )
     ]
 
 
@@ -19727,8 +19833,24 @@ def source_fields() -> tuple[str, ...]:
 def source_links(frontmatter: Mapping[str, Any]) -> list[str]:
     """The links that a page's frontmatter lists in its source fields, as written."""
     return [
-        link for field in source_fields() for link in _frontmatter_links(frontmatter.get(field))
+        link for field in source_fields() for link in frontmatter_links(frontmatter.get(field))
     ]
+
+
+def source_link_paths(vault_root: Path, frontmatter: Mapping[str, Any]) -> list[str]:
+    """The page paths that a page's source fields name, for this caller, in order.
+
+    A read asks this for each of its hits, so it borrows the resident resolver and never builds
+    one. Without one, a link is read as the path that it writes.
+    """
+    values = [value for field in source_fields() if (value := frontmatter.get(field))]
+    if not values:
+        return []
+    visible = vault_module.writer_link_visibility(vault_root)
+    return frontmatter_link_paths(
+        values, vault_root, visible=visible,
+        resolver=find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False),
+    )
 
 
 def naming_in_fields(

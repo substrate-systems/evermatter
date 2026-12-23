@@ -1172,8 +1172,8 @@ def _page_refs(ctx: Context, rel_path: str) -> list[tuple[str, str, str]]:
 
     out: list[tuple[str, str, str]] = []
     for key, raw in ctx.graph().execute(
-        f"SELECT lookup_key, raw_target FROM {ctx.tables().dependencies} WHERE source_path = ? "
-        "ORDER BY raw_target",
+        f"SELECT lookup_key, raw_target FROM {ctx.tables().dependencies} d WHERE source_path = ? "
+        f"AND {epistemic_graph.outside_frontmatter_sql(ctx.graph(), 'd')} ORDER BY raw_target",
         (rel_path,),
     ):
         if epistemic_graph.is_name_mention_dependency(str(key), str(raw)):

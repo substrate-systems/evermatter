@@ -7561,13 +7561,21 @@ def _structural_relation_reasons(
     definition = registry.definition(fact.canonical_relation or "")
     target_page = corpus.pages.get(fact.logical_target_path)
     expected_successor = _dependency_fold(fact.logical_source_path.removesuffix(".md"))
+
+    def names_successor(raw: str) -> bool:
+        if _dependency_key(raw) == expected_successor:
+            return True
+        return _resolve_reference_wikilink_from_context(
+            corpus, raw, writer_visible(corpus), retired=(),
+        ).path == fact.logical_source_path
+
     mutual_supersession = bool(
         definition is not None
         and registry.has(definition.key, "replaces")
         and target_page is not None
         and target_page.status_class == "superseded"
         and any(
-            _dependency_key(raw) == expected_successor
+            names_successor(raw)
             # Debt (K21): naming the field is sound; "a successor pointer means not current" repeats here.
             for raw in _frontmatter_targets(target_page.frontmatter.get("superseded_by"))
         )
