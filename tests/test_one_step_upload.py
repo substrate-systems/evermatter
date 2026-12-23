@@ -28,6 +28,7 @@ from pathlib import Path
 import httpx
 import pytest
 from _earlier_line import cloud_line, sender_line
+from held_boundary import held_boundary
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
@@ -523,6 +524,60 @@ def test_identical_upload_calls_under_one_scope_issue_two_tickets(upload_env, so
     first = _invoke_upload_save(upload_env, which, source_schema, upload={"path": "/data/x.bin"})
     second = _invoke_upload_save(upload_env, which, source_schema, upload={"path": "/data/x.bin"})
     assert _ticket(first) != _ticket(second)
+
+
+def _tree(vault: Path) -> dict[Path, bytes | None]:
+    return {path: path.read_bytes() if path.is_file() else None for path in vault.rglob("*")}
+
+
+def _busy_store(monkeypatch) -> list[str]:
+    """Route every write to a store thread that refuses it as busy; the list names the commands it refused."""
+    from evermatter.collection_store import connection
+    from evermatter.collection_store import runtime as store_runtime
+
+    refused: list[str] = []
+    routed = store_runtime.route_with_proof
+
+    def route(command, vault_root, arguments, *, write=False):
+        if write:
+            return store_runtime.Routed(object(), store_mode_write=True)
+        return routed(command, vault_root, arguments, write=write)
+
+    def busy(_manager, _func, command, *_arguments, **_keywords):
+        refused.append(command.name)
+        raise connection.busy("the store thread is still serving earlier writes")
+
+    monkeypatch.setattr(store_runtime, "route_with_proof", route)
+    monkeypatch.setattr(writer_lease.LeaseManager, "_attempt_store_write", busy)
+    return refused
+
+
+@pytest.mark.parametrize("which", ["source", "evidence"])
+def test_a_busy_store_still_issues_the_ticket_of_a_save(upload_env, source_schema, monkeypatch, which):  # noqa: F811
+    """Defect: a save that named a local file waited for the store only to get its ticket, was refused as busy,
+    and nothing was kept, because the file had not been sent yet."""
+    vault = upload_env[0]
+    before = _tree(vault)
+    refused = _busy_store(monkeypatch)
+    reply = _invoke_upload_save(upload_env, which, source_schema, upload={"path": "/data/x.bin"})
+    assert _ticket(reply)
+    assert refused == []
+    assert _tree(vault) == before
+
+
+@pytest.mark.parametrize("which", ["source", "evidence"])
+def test_a_save_gets_its_ticket_while_another_writer_holds_the_vault(  # noqa: F811
+        upload_env, source_schema, monkeypatch, which):  # noqa: F811
+    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.1")
+    with held_boundary(upload_env[0], monkeypatch, release_when_refused=False, expect_refusal=False):
+        assert _ticket(_invoke_upload_save(upload_env, which, source_schema, upload={"path": "/data/x.bin"}))
+
+
+def test_a_save_that_sends_its_content_still_waits_for_the_store(upload_env, source_schema, monkeypatch):  # noqa: F811
+    refused = _busy_store(monkeypatch)
+    with pytest.raises(Exception, match="COLLECTION_STORE_BUSY"):
+        _invoke_upload_save(upload_env, "source", source_schema, content="The text itself.")
+    assert set(refused) == {"capture_source"}
 
 
 def test_an_upload_call_keeps_no_ticket_in_the_idempotency_store(upload_env, source_schema):  # noqa: F811

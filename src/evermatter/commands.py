@@ -18114,9 +18114,13 @@ def invocation_issues_ticket(command: Command, kwargs: dict[str, Any]) -> bool:
     """Whether the call only issues an upload ticket, whose row lives in session-private state.
 
     It stays a write for the tool's effect and the read-only cell, but it commits no page: the file it
-    announces reaches the store on its own send. So it never waits for the store thread.
+    announces reaches the store on its own send. So it never waits for the store thread. A save that
+    carries `upload` issues the same ticket for its file. A correction first plans against the page it
+    corrects, so it keeps its place in the queue.
     """
-    return command.name == "transfer_artifact" and kwargs.get("operation", "upload") == "upload"
+    if command.name == "transfer_artifact":
+        return kwargs.get("operation", "upload") == "upload"
+    return command.takes_upload and kwargs.get("upload") is not None and kwargs.get("correction") is None
 
 
 def invocation_resolves_held_item(command: Command, kwargs: dict[str, Any]) -> bool:
