@@ -5199,20 +5199,27 @@ def _episode_invocation(vault_root: Path, plan: Mapping, binding: Mapping, run: 
             _ACTIVE_EPISODE_INVOCATION.reset(token)
 
 
-def _require_readable_names(root: Path, steps: Sequence[Mapping[str, Any]]) -> None:
-    """Refuse steps that name a page after a title that this caller does not read in full.
+def names_refused(root: Path, steps: Sequence[Mapping[str, Any]], *, episode: bool = False) -> bool:
+    """Whether steps name a page after a title that this caller does not read in full.
 
-    An episode belongs to one audience, so its steps are a direct write in the caller's own words. The
+    An ``episode`` belongs to one audience, so its steps are a direct write in the caller's own words. The
     owner's audience is no exception from the question: it has clients with a full view and restricted
     ones, and one can go on with the episode of another.
     """
     from . import relocate
-    from .governance import egress
     from .governance.principal import OWNER_AUDIENCE, effective_principal
 
-    if _ACTIVE_EPISODE_INVOCATION.get() is not None and effective_principal().audience_id != OWNER_AUDIENCE:
-        return
-    if relocate.names_a_hidden_title(root, steps):
+    if episode and effective_principal().audience_id != OWNER_AUDIENCE:
+        return False
+    return relocate.names_a_hidden_title(root, steps)
+
+
+def _require_readable_names(root: Path, steps: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse such steps. An episode asks before it marks its attempt too, so a refusal here leaves none open."""
+    from . import relocate
+    from .governance import egress
+
+    if names_refused(root, steps, episode=_ACTIVE_EPISODE_INVOCATION.get() is not None):
         raise _error(relocate.NO_DESTINATION, egress.TITLE_NOT_READABLE)
 
 

@@ -19,7 +19,15 @@ import pytest
 from starlette.testclient import TestClient
 from test_managed_collections_migration import coordinator_url as coordinator_url
 
-from evermatter import commands, curation, episode_store, episode_workflow, memory_refs, server
+from evermatter import (
+    commands,
+    curation,
+    episode_store,
+    episode_workflow,
+    memory_refs,
+    relocate,
+    server,
+)
 from evermatter import episode_model as model
 from evermatter import schema as schema_module
 from evermatter.__main__ import main as cli_main
@@ -1122,6 +1130,33 @@ def test_a_stale_binding_is_reported_without_an_attempt(vault: Path, owner, enab
     assert again["status"] == "ok", again
     assert [item["leaf_id"] for item in again["executed"]] == [leaf["leaf_id"]]
     assert (vault / INSIGHTS / "alpha-dye-note-moved.md").exists()
+
+
+def test_a_name_that_one_client_does_not_read_whole_leaves_the_leaf_open_for_another(
+    vault: Path, owner, enabled, monkeypatch
+) -> None:
+    """A refusal after the attempt was marked left the leaf uncertain for every client of the owner."""
+    _record(vault)
+    disposed = _routed(vault, "alpha", "alpha-dye-note")["disposed"]
+    asked: list[str] = []
+
+    def hides(_root: Path, steps) -> bool:
+        asked.extend(step["args"]["title"] for step in steps)
+        return True
+
+    with monkeypatch.context() as restricted:
+        restricted.setattr(relocate, "names_a_hidden_title", hides)
+        refused = _workflow(vault, action="resume", input_revision=1, journal_digest=disposed["journal_digest"])
+
+    leaf = _candidate(refused, "alpha")["leaves"][0]
+    assert asked == ["Alpha Dye Note"]
+    assert refused["stale"] == [{"leaf_id": leaf["leaf_id"], "code": relocate.NO_DESTINATION}]
+    assert (leaf["outcome"], leaf["attempts"]) == ("pending", 0)
+    assert not (vault / INSIGHTS / "alpha-dye-note.md").exists()
+
+    done = _workflow(vault, action="resume", input_revision=1, journal_digest=refused["journal_digest"])
+    assert done["status"] == "ok", done
+    assert (vault / INSIGHTS / "alpha-dye-note.md").exists()
 
 
 def test_a_stale_unattempted_binding_is_resealed_by_the_same_proposal(

@@ -113,7 +113,7 @@ These are the operations that make a file name:
 | Finishing a row that a refused add held | The held values that the caller leaves as they are | When it is finished |
 | An import of table rows from a stored file | The values in the file, in the fields of the filename recipe | In each batch, as the caller that started the job: a new row that would get such a page is rejected |
 | A direct write that creates a page or a row | The caller's own argument | No rule: the caller wrote it |
-| An episode | The words of the audience that the episode belongs to | No rule, because callers who share an audience count as one. The owner's audience is asked as for a stored plan: it has clients with a full view and restricted ones. |
+| An episode | The words of the audience that the episode belongs to | No rule, because callers who share an audience count as one. The owner's audience is asked as for a stored plan: it has clients with a full view and restricted ones. The question comes before the attempt is marked, so the step stays open for the owner's other clients. |
 | Recovery from the trash, and the undo of a relocation or of a replaced page | None: the page gets a name that it had, or a fixed one | No rule |
 
 A test holds the list of the functions that call one of the shared helpers which turn a text into a file name, each with the reason why it is safe. A new caller of such a helper fails that test until it is listed.
@@ -124,6 +124,7 @@ Costs:
 
 - A restricted caller cannot rename or import a page with such a title, also when the title only links a page that nobody has written yet. A caller who reads the whole title can. A stored plan is refused whole, not page by page, because a plan is approved whole. One such row blocks the filename maintenance of its whole collection for that caller.
 - A restricted caller cannot finish a run of the owner that still has such a step or item.
+- The preview of a row import does not ask about names. A job that stops at a rejected row can therefore fail midway and keep its earlier batches.
 - For a restricted caller, an apply reads each page that it renames twice more, the list of stale names decides every title, and each call of an import decides the title of every item that is left.
 - A restricted caller that wrote a hidden reference into a title of its own stored plan, or a name of its own choice for a page with such a title, cannot apply that plan. An exception would tell a right guess from a wrong one.
 
