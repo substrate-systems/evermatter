@@ -49,6 +49,7 @@ from . import (
     capture_dates,
     capture_metadata,
     document_identity,
+    evidence_title,
     indexes,
     media_capacity,
     memory_refs,
@@ -694,6 +695,36 @@ def redact_capture_text(
     return kept[0], kept[1], kept[2], warnings
 
 
+def redacted_title(title: str) -> tuple[str, list[str]]:
+    """A capture's title with card numbers and credentials removed, and one warning when it removed any."""
+    from .governance import capture_redaction
+
+    redaction = capture_redaction.redact(title)
+    return redaction.text, ([capture_redaction.warning("title", redaction.removed)] if redaction.removed else [])
+
+
+def resolve_domain(
+    vault_root: Path, domain: str | None,
+) -> tuple[list[str], source_taxonomy.TaxonomyPlan | None, list[str]]:
+    """The page topics for a capture's `domain`, the registration that introduces it, and its warnings.
+
+    The same open-vocabulary rules as a Source's domain: a new key registers in the capture's own batch, and a
+    near miss warns naming the registered key and still saves. No home is passed, so a near miss never asks
+    for a vocabulary decision, which only a note filed by topic needs.
+    """
+    if domain is None:
+        return [], None, []
+    from . import vocabulary_resolution
+
+    try:
+        return vocabulary_resolution.plan_topic_registrations(vault_root, [domain])
+    except vocabulary_resolution.VocabularyResolutionError as error:
+        raise PreserveError(
+            code=error.code, missing=["domain"],
+            reason=vocabulary_resolution.capture_refusal_reason(vault_root, error),
+        ) from error
+
+
 def preserve(
     vault_root: Path,
     *,
@@ -718,6 +749,8 @@ def preserve(
     tracks: Sequence[Track] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
     _allocation: Mapping[str, str | None] | None = None,
     _prepare: Callable[[dict], None] | None = None,
     _validate_inputs: Callable[[], None] | None = None,
@@ -738,6 +771,11 @@ def preserve(
     `sensitivity` is the caller's list of sensitivity classes for the page (`sensitivity_classes`). A caller that
     gives none gets the default of the sidecar's source kind. The bytes are kept in full either way.
 
+    `title` is the page title that capture sets for a one-file save (`evidence_title.capture_title` chooses it
+    and the caller passes the result); None keeps `Evidence: <file name>`. `domain` is the page's subject
+    domain, resolved as `save_source` resolves one: a new key registers in this write and a near miss warns.
+    The page's `topics` hold the registered key.
+
     `staged` is a binary that an upload door already copied, hashed and fsynced into a private stage
     (`upload_stage.StagedUpload`) before it took the mutation boundary. It stands in for
     `content_stream`: nothing is copied here, and the batch renames the stage into place.
@@ -754,6 +792,10 @@ def preserve(
     content, description, text, redaction_warnings = redact_capture_text(
         content=content, description=description, text=text,
     )
+    title_warnings: list[str] = []
+    if title is not None:
+        title, title_warnings = redacted_title(title)
+    topics, topic_plan, topic_warnings = resolve_domain(vault_root, domain)
     missing: list[str] = []
     reasons: list[str] = []
 
@@ -856,7 +898,7 @@ def preserve(
         artifact_bytes = None
         artifact_text = content
 
-    warnings: list[str] = [*redaction_warnings, *folder_split_warnings(
+    warnings: list[str] = [*redaction_warnings, *title_warnings, *topic_warnings, *folder_split_warnings(
         vault_root, evidence_folder(vault_root, scope_safe, category_safe)
     )]
     written_artifact = False
@@ -1041,6 +1083,8 @@ def preserve(
                     else None
                 ),
                 sensitivity=classification.classes,
+                title=title,
+                topics=topics,
             )
             if raw_protection:
                 sidecar_md = raw_guard.protect(
@@ -1088,6 +1132,9 @@ def preserve(
 
         core_paths = {write.path for write in writes}
         allocation = {"captured": stamp_iso, "artifact": rel_artifact, "destination": sidecar_rel}
+        if topic_plan is not None and not raw_protection:
+            # The registration lands with the page or not at all; a protected capture enrols no shared vocabulary.
+            writes.extend(topic_plan.writes)
 
         def prepare_final(planned: list[PlannedWrite]) -> None:
             _prepare({"allocation": allocation, "ref": sidecar_ref,
@@ -1224,6 +1271,8 @@ def preserve(
                                    _validate_prepared_bindings=_validate_inputs,
                                    _publish_originals=publish_original)
         written_artifact = True
+        if topic_plan is not None and not raw_protection:
+            topic_plan.record_promotions(vault_root)
         from . import lexstore
 
         # The next acquisition of the mutation boundary finds these bytes, whatever other indexes have caught up.
@@ -1299,6 +1348,8 @@ def preserve_stream(
     tracks: Sequence[Track] | None = None,
     defer_fanout_to_terminal: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> PreserveResult:
     """Capture a binary STREAM to Evidence/ — the entrypoint for HTTP /upload.
 
@@ -1334,6 +1385,8 @@ def preserve_stream(
         tracks=tracks,
         defer_fanout_to_terminal=defer_fanout_to_terminal,
         sensitivity=sensitivity,
+        title=title,
+        domain=domain,
     )
 
 
@@ -1583,6 +1636,8 @@ def _render_sidecar(
     transcription_of: Mapping[str, object] | None = None,
     parts: Layout | None = None,
     sensitivity: Sequence[str] = (),
+    title: str | None = None,
+    topics: Sequence[str] = (),
 ) -> str:
     """Sidecar .md describing a preserved binary artifact.
 
@@ -1605,6 +1660,10 @@ def _render_sidecar(
     `text` is the first part of the extraction; `parts` is the layout of the part pages
     that hold the rest (`extraction_parts`).
 
+    `title` is a title that capture set for this page (the caller's, or its caption's first sentence). It
+    replaces `Evidence: <file name>` and is marked as capture's, so a re-render keeps it. `topics` are the
+    page's resolved subject domain keys.
+
     `parent_media` + `frame_ts` mark a derived artifact — a scene frame extracted
     from a video at `frame_ts` seconds. `find` groups such children under the
     parent's hit, and CLIP-enqueue points skip them (the parent's per-scene
@@ -1617,10 +1676,14 @@ def _render_sidecar(
     lines.append("type: source")
     lines.append(": ".join(memory_refs.identity_entry(memory_refs.new_id())))
     label = _ARTIFACT_TREE_LABELS.get(tree, "Evidence")
-    display_title = f"{label}: {artifact_name}"
+    display_title = title or f"{label}: {artifact_name}"
     lines.append(f"title: {yaml_scalar(display_title)}")
+    if title:
+        lines.append(f"{evidence_title.MARKER_FIELD}: {evidence_title.MARKER_VALUE}")
     lines.append(f"source_type: {_sidecar_kind(inspection)}")
     lines.append(f"captured: {date_iso}")
+    if topics:
+        lines.append("topics: " + yaml_flow_list(list(topics)))
     if sensitivity:
         lines.append(f"{sensitivity_classes.FIELD}: " + yaml_flow_list(sensitivity))
     if inspection is not None:

@@ -100,7 +100,7 @@ impl Part for Due {
         };
         let revision = recall.revision(&row.path)?;
         let (path, unit) = (row.path.clone(), row.reference.clone());
-        draft.records.push(Record { path, unit, revision, fragment: String::new() });
+        draft.records.push(Record { path, unit, revision, fragment: String::new(), whole: false });
         let item = J::obj([
             ("ref", J::str(row.reference.as_str())),
             ("fingerprint", row.fingerprint.clone()),

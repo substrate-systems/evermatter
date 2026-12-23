@@ -278,7 +278,7 @@ impl Grammar {
 }
 
 /// Python's `str.splitlines` with the ends kept, over characters.
-fn lines(text: &[char]) -> Vec<(usize, usize)> {
+pub fn lines(text: &[char]) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut start = 0;
     let mut at = 0;

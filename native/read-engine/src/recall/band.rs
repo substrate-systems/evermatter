@@ -34,6 +34,35 @@ pub struct Scores<'s> {
     pub exact: &'s mut dyn FnMut(usize) -> Result<f32, Reason>,
 }
 
+/// `chance_band.chance_level`: the middle and the spread of scores of which a query is about few.
+pub struct Chance {
+    centre: f64,
+    spread: f64,
+    alpha: f64,
+}
+
+impl Chance {
+    /// None for scores that say nothing about chance.
+    pub fn of(scores: &[f32], alpha: f64, least: usize) -> Option<Chance> {
+        if !(alpha > 0.0 && alpha < 1.0) || scores.len() < least.max(1) {
+            return None;
+        }
+        let median = |values: &[f64]| { let (lower, upper) = middle(values); (lower + upper) / 2.0 };
+        let mut values: Vec<f64> = scores.iter().map(|score| f64::from(*score)).collect();
+        let centre = median(&values);
+        values.iter_mut().for_each(|value| *value = (*value - centre).abs());
+        let spread = DEVIATIONS * median(&values);
+        (spread >= LEAST_SPREAD).then_some(Chance { centre, spread, alpha })
+    }
+
+    /// The score that the best of `choices` rows passes by chance in `alpha` of all cases, and how far it moves at
+    /// most when every score moves by one.
+    pub fn floor(&self, choices: usize) -> (f64, f64) {
+        let level = normal((1.0 - self.alpha).powf(1.0 / choices as f64));
+        (self.centre + level * self.spread, slope(level))
+    }
+}
+
 struct Level {
     threshold: f64,
     spread: f64,
@@ -81,7 +110,7 @@ impl Rules {
             return Err(Reason::VectorLane);
         }
         let level = normal((1.0 - self.alpha).powf(1.0 / count as f64));
-        let slope = 1.0 + 2.0 * DEVIATIONS * level.abs();
+        let slope = slope(level);
         let rough: Vec<f64> = scores.rough.iter().map(|score| f64::from(*score)).collect();
         let near = f64::from(NEAR);
         let mut known: HashMap<usize, f32> = HashMap::new();
@@ -148,14 +177,24 @@ impl Rules {
     }
 }
 
+fn slope(level: f64) -> f64 {
+    1.0 + 2.0 * DEVIATIONS * level.abs()
+}
+
+/// The two values in the middle, or one of them twice.
+fn middle(values: &[f64]) -> (f64, f64) {
+    let (low, high) = ((values.len() - 1) / 2, values.len() / 2);
+    let mut order = values.to_vec();
+    let (below, middle, _) = order.select_nth_unstable_by(high, f64::total_cmp);
+    let upper = *middle;
+    (if low == high { upper } else { below.iter().copied().fold(f64::NEG_INFINITY, f64::max) }, upper)
+}
+
 /// The median of values that are each within `loose` of `rough`: a row further than twice that from the rough
 /// median keeps its side of it.
 fn median(rough: &[f64], loose: f64, exact: &impl Fn(usize) -> Result<f64, Reason>) -> Result<f64, Reason> {
     let (low, high) = ((rough.len() - 1) / 2, rough.len() / 2);
-    let mut order = rough.to_vec();
-    let (below, middle, _) = order.select_nth_unstable_by(high, f64::total_cmp);
-    let upper = *middle;
-    let lower = if low == high { upper } else { below.iter().copied().fold(f64::NEG_INFINITY, f64::max) };
+    let (lower, upper) = middle(rough);
     if loose == 0.0 {
         return Ok((lower + upper) / 2.0);
     }
@@ -242,6 +281,17 @@ mod tests {
         for (p, expected) in [(0.5, 0.0), (0.975, 1.9599639845400536), (0.95_f64.powf(1.0 / 100.0), 3.2834075352738945), (0.999999, 4.753424308817089)] {
             assert!((normal(p) - expected).abs() < 1e-12, "{p}: {}", normal(p));
         }
+    }
+
+    /// A level a hair too high hides a picture or a recording that Python shows. The expected value is Python's own.
+    #[test]
+    fn a_population_sets_the_level_that_python_computes() {
+        let scores: Vec<f32> = (0..60).map(|at| (at * 37 % 61) as f32 / 100.0).collect();
+        let (level, _) = Chance::of(&scores, 0.01, 50).unwrap().floor(60);
+        assert!((level - 1.1292176248004206).abs() < 1e-9, "{level}");
+        assert!(Chance::of(&scores, 0.01, 61).is_none());
+        assert!(Chance::of(&[0.25; 60], 0.01, 50).is_none());
+        assert!(Chance::of(&scores, 0.0, 50).is_none());
     }
 
     #[test]

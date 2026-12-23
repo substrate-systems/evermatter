@@ -30,6 +30,7 @@ from .vault import (
 )
 
 if TYPE_CHECKING:
+    from . import source_corrections
     from .note_types import Basis
     from .reserved_paths import GenericFileSnapshot
     from .vault_store.read import PageMeta, StoredPage
@@ -683,8 +684,17 @@ def corpus_pages(
     file_page: Callable[[Path], ParsedPage | None],
     *,
     keep: Callable[[str, bytes | None], bool],
+    replaced: source_corrections.Silence | None = None,
 ) -> Iterable[ParsedPage]:
-    """Parse admitted corpus sources without a query or a file probe per stored page."""
+    """Parse admitted corpus sources without a query or a file probe per stored page.
+
+    A replaced Source is not among them: the walk asks for them itself. A caller that must read those
+    pages too passes `source_corrections.READS_REPLACED_PAGES` and says why.
+    """
+    if replaced is None:
+        from . import source_corrections
+
+        replaced = source_corrections.silence(vault_root)
     for source in corpus_sources(vault_root, scope, disk_walk):
         content = source.stored.body if source.stored is not None else None
         if not keep(source.path.relative_to(vault_root).as_posix(), content):
@@ -693,7 +703,7 @@ def corpus_pages(
             page = source.parse(file_page)
         except OSError:
             continue
-        if page is not None:
+        if page is not None and not replaced.covers_page(page):
             yield page
 
 

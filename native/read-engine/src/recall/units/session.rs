@@ -548,14 +548,17 @@ impl<'a> Session<'a> {
             }
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT DISTINCT relation_type FROM graph_edges \
+                    "SELECT DISTINCT source_path, relation_type FROM graph_edges \
                      WHERE dst_page_key = ? AND origin = 'semantic_relation' AND source_path <> ? \
                      AND json_extract(metadata, '$.target_fragment') IS NOT NULL",
                 )
                 .map_err(lost)?;
-            let kinds = statement.query_map((&page, path), |row| row.get::<_, String>(0)).map_err(lost)?;
-            for kind in kinds {
-                if self.rules.replaces.get(&kind.map_err(lost)?) != Some(&false) {
+            let edges = statement
+                .query_map((&page, path), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .map_err(lost)?;
+            for edge in edges {
+                let (from, kind) = edge.map_err(lost)?;
+                if self.rules.replaces.get(&kind) != Some(&false) && self.pages.speaks(&from)? {
                     return Err(Reason::PageUnported);
                 }
             }

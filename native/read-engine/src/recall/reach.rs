@@ -499,7 +499,7 @@ impl<'a> Reach<'a> {
     }
 
     /// Whether the page's status lets a turn carry it.
-    fn in_use(&self, path: &str) -> Result<bool, Reason> {
+    pub fn in_use(&self, path: &str) -> Result<bool, Reason> {
         let facts = self.pages.facts(path)?;
         Ok(match facts.status.as_deref() {
             Some(status) => !self.rules.not_carried.contains(&registry_token(status)?),
@@ -509,7 +509,7 @@ impl<'a> Reach<'a> {
 
     /// `_is_current_page`.
     pub fn current(&self, path: &str) -> Result<bool, Reason> {
-        let speaks = path.ends_with(".md") && self.pages.speaks(path)? && !self.pages.page(path)?.superseded;
+        let speaks = path.ends_with(".md") && self.pages.speaks(path)? && self.pages.page(path)?.superseded_by.is_empty();
         Ok(speaks && self.in_use(path)?)
     }
 

@@ -144,6 +144,51 @@ def test_item_update_requires_both_guards_and_preserves_bom_and_body(tmp_path: P
     assert before != after
 
 
+def test_the_records_tool_removes_an_optional_field_from_a_file_item_and_refuses_an_undeclared_one(tmp_path: Path) -> None:
+    """Defect: the Records tool takes no deletion list for a file collection, so an item keeps a field for good."""
+    from evermatter import record_memory
+    from evermatter.cli_ops import OpError
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    _activity_log(tmp_path)
+    manifest = _manifest(tmp_path, fixture)
+    parsed = record_formats.load_adapter(tmp_path, manifest).read()
+    record = next(item for item in parsed.records if item.identity.key.startswith("14d2bdca"))
+    path = tmp_path / record.source.path
+    call = dict(collection=manifest.path, item_key=record.identity.key, expected_container_hash=parsed.snapshot,
+                expected_item_version=record.source.hash, why="drop the services")
+
+    with pytest.raises(OpError, match="does not declare: nonesuch"):
+        record_memory.record_memory(tmp_path, "update", delete_fields=["nonesuch"], **call)
+    assert b"services:" in path.read_bytes()
+
+    record_memory.record_memory(tmp_path, "update", delete_fields=["services"], **call)
+
+    after = path.read_bytes()
+    assert b"services:" not in after and b"status: scheduled" in after
+
+
+def test_a_resumed_file_update_deletes_a_field_that_the_held_candidate_sets(tmp_path: Path) -> None:
+    from evermatter import records
+
+    fixture = copy_vehicle_maintenance_fixture(tmp_path)
+    _activity_log(tmp_path)
+    manifest = _manifest(tmp_path, fixture)
+    parsed = record_formats.load_adapter(tmp_path, manifest).read()
+    record = next(item for item in parsed.records if item.identity.key.startswith("14d2bdca"))
+    path = tmp_path / record.source.path
+    call = dict(item_key=record.identity.key, expected_container_hash=parsed.snapshot,
+                expected_item_version=record.source.hash, why="correct the item")
+    with pytest.raises(collections.CollectionError) as refused:
+        records.update_record(tmp_path, manifest.path, changes={"status": 7, "services": record.values["services"]}, **call)
+
+    records.update_record(tmp_path, manifest.path, changes={"status": "completed"}, delete_fields=("services",),
+                          held=refused.value.details["held"]["held_id"], **call)
+
+    after = path.read_bytes()
+    assert b"services:" not in after and b"status: completed" in after
+
+
 def test_dataset_mutation_refuses_without_writing(tmp_path: Path) -> None:
     from evermatter import records
 

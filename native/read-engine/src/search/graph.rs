@@ -16,6 +16,7 @@ use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::units;
 
+use super::filters::Eligible;
 use super::query::space;
 use super::words;
 
@@ -257,6 +258,17 @@ struct Step {
     edge: Edge,
 }
 
+/// Which seeds the lanes can give, by their places in `Reach`.
+#[derive(Default)]
+pub struct Seats {
+    /// How many pages of the first lane are seeds.
+    pub seats: usize,
+    /// The groups of that lane's pages that share their places. The last one can hold more pages than seats.
+    pub shared: Vec<Range<usize>>,
+    /// The seeds of the second lane, which follow those of the first.
+    pub words: Vec<usize>,
+}
+
 /// The edges at the seeds, by seed, then by the page that wrote the edge and the edge's place in it
 /// (`neighbors_for`).
 pub struct Reach {
@@ -282,9 +294,11 @@ impl Reach {
         for (key, path) in nodes(reader, &seeds)? {
             keys.insert(key, path);
         }
-        // A seed without its page node is one that the graph has not read yet, and Python's lane then differs.
-        if !seeds.iter().all(|path| keys.values().any(|held| held == path)) {
-            return Err(Reason::DerivationBehind);
+        // A seed without its page node is one that the graph has not read yet, or a note outside the managed folder,
+        // which it never reads. Python follows the links of both in another way.
+        if let Some(seed) = seeds.iter().find(|path| !keys.values().any(|held| held == *path)) {
+            let managed = seed.starts_with(&reader.state.vault.managed_prefix);
+            return Err(if managed { Reason::DerivationBehind } else { Reason::PageUnported });
         }
         let mut proposed = Proposed { reader, config, units, today, pages: HashMap::new() };
         for (direction, near, far) in [("outbound", "src_key", "dst_key"), ("inbound", "dst_key", "src_key")] {
@@ -328,46 +342,67 @@ impl Reach {
         })
     }
 
-    /// Whether an edge reaches `path`.
-    pub fn reaches(&self, path: &str) -> bool {
-        self.steps.iter().any(|step| step.edge.other == path)
+    /// The pages that the edges reach.
+    pub fn others(&self) -> impl Iterator<Item = &String> {
+        self.steps.iter().map(|step| &step.edge.other)
     }
 
-    /// The seeds in each order that `shared` leaves open: the groups of seeds that share their places. The order of
-    /// seeds that bring no page of their own changes nothing. None when there are too many orders.
-    pub fn orders(&self, shared: &[Range<usize>], primary: &HashSet<&str>) -> Option<Vec<Vec<usize>>> {
+    /// Whether an edge reaches `path`.
+    pub fn reaches(&self, path: &str) -> bool {
+        self.others().any(|other| other == path)
+    }
+
+    /// The seeds in each order that `lanes` leave open. The order of seeds that bring no page of their own changes
+    /// nothing. None when there are too many orders.
+    pub fn orders(&self, lanes: &Seats, primary: &HashSet<&str>) -> Option<Vec<Vec<usize>>> {
         let brings: HashSet<usize> = self
             .steps
             .iter()
             .filter(|step| !primary.contains(step.edge.other.as_str()))
             .map(|step| step.seed)
             .collect();
-        let mut orders = vec![(0..self.seeds.len()).collect::<Vec<usize>>()];
-        for group in shared {
-            let places: Vec<usize> = group.clone().filter(|seed| brings.contains(seed)).collect();
-            if places.len() > ORDERS {
-                return None;
+        let mut orders = vec![(0..lanes.seats).collect::<Vec<usize>>()];
+        for group in &lanes.shared {
+            let seats = group.start..group.end.min(lanes.seats);
+            let (bringing, silent): (Vec<usize>, Vec<usize>) = group.clone().partition(|seed| brings.contains(seed));
+            let mut filled = Vec::new();
+            for taken in seats.len().saturating_sub(silent.len())..=seats.len().min(bringing.len()) {
+                let ways = (0..taken).try_fold(1, |ways, at| Some(ways * (bringing.len() - at)).filter(|ways| *ways <= ORDERS));
+                ways.filter(|ways| (filled.len() + ways) * orders.len() <= ORDERS)?;
+                filled.extend(arrangements(&bringing, taken));
             }
             orders = orders
                 .iter()
                 .flat_map(|known| {
-                    permutations(&places).into_iter().map(|seeds| {
+                    let silent = &silent;
+                    let seats = &seats;
+                    filled.iter().map(move |seeds| {
                         let mut order = known.clone();
-                        places.iter().zip(seeds).for_each(|(at, seed)| order[*at] = seed);
+                        seats.clone().zip(seeds.iter().chain(silent)).for_each(|(at, seed)| order[at] = *seed);
                         order
                     })
                 })
                 .collect();
-            if orders.len() > ORDERS {
-                return None;
+        }
+        for order in &mut orders {
+            for seed in &lanes.words {
+                if !order.contains(seed) {
+                    order.push(*seed);
+                }
             }
         }
         Some(orders)
     }
 
     /// The pages that the edges bring in, with the seeds in `order`. `primary` holds the pages that the text lanes
-    /// ranked already.
-    pub fn expand(&self, config: &Config, order: &[usize], primary: &HashSet<&str>) -> Expansion {
+    /// ranked already, and `eligible` those that pass the caller's filters.
+    pub fn expand(
+        &self,
+        config: &Config,
+        order: &[usize],
+        primary: &HashSet<&str>,
+        eligible: Option<&Eligible>,
+    ) -> Expansion {
         let mut expansion = Expansion::default();
         let mut targets: Vec<Target> = Vec::new();
         let mut at: HashMap<String, usize> = HashMap::new();
@@ -376,7 +411,7 @@ impl Reach {
             if !edge.history {
                 *expansion.in_degree.entry(edge.other.clone()).or_insert(0) += 1;
             }
-            if primary.contains(edge.other.as_str()) {
+            if primary.contains(edge.other.as_str()) || eligible.is_some_and(|held| !held.holds(&edge.other)) {
                 continue;
             }
             let known = config.relations.get(&edge.relation);
@@ -417,16 +452,16 @@ impl Reach {
 /// More orders of the seeds than this cost more than Python's own answer.
 const ORDERS: usize = 24;
 
-/// Every order of these seeds, their own first.
-fn permutations(seeds: &[usize]) -> Vec<Vec<usize>> {
-    if seeds.is_empty() {
+/// Every way to take `count` of these seeds in turn, their own order first.
+fn arrangements(seeds: &[usize], count: usize) -> Vec<Vec<usize>> {
+    if count == 0 {
         return vec![Vec::new()];
     }
     let mut found = Vec::new();
     for at in 0..seeds.len() {
         let mut rest = seeds.to_vec();
         let first = rest.remove(at);
-        for mut order in permutations(&rest) {
+        for mut order in arrangements(&rest, count - 1) {
             order.insert(0, first);
             found.push(order);
         }
@@ -549,14 +584,18 @@ mod tests {
             steps: vec![step(0, "x"), step(1, "y"), step(2, "a"), step(3, "z")],
         };
         let primary = HashSet::from(["a", "b", "c", "d"]);
-        let orders = |shared: &[Range<usize>]| -> Vec<Vec<String>> {
-            let orders = reach.orders(shared, &primary).unwrap();
-            orders.iter().map(|order| reach.expand(&config(), order, &primary).ranking).collect()
+        let lanes = |seats, shared: &[Range<usize>], words: &[usize]| Seats { seats, shared: shared.to_vec(), words: words.to_vec() };
+        let orders = |lanes: Seats| -> Vec<Vec<String>> {
+            let orders = reach.orders(&lanes, &primary).unwrap();
+            orders.iter().map(|order| reach.expand(&config(), order, &primary, None).ranking).collect()
         };
-        assert_eq!(orders(&[]), [["x", "y", "z"]]);
-        assert_eq!(orders(&[0..2]), [["x", "y", "z"], ["y", "x", "z"]]);
+        assert_eq!(orders(lanes(4, &[], &[])), [["x", "y", "z"]]);
+        assert_eq!(orders(lanes(4, &[0..2], &[])), [["x", "y", "z"], ["y", "x", "z"]]);
         // The third seed brings a page that the text lanes hold, so its place among the seeds changes nothing.
-        assert_eq!(orders(&[1..3]).len(), 1);
-        assert!(reach.orders(&[0..2, 2..4], &HashSet::new()).is_some_and(|orders| orders.len() == 4));
+        assert_eq!(orders(lanes(4, &[1..3], &[])).len(), 1);
+        assert!(reach.orders(&lanes(4, &[0..2, 2..4], &[]), &HashSet::new()).is_some_and(|orders| orders.len() == 4));
+        // Of three pages alike, any two are seeds, and one that the words give is a seed in every case.
+        assert_eq!(orders(lanes(2, &[0..3], &[3])), [vec!["x", "z"], vec!["y", "z"], vec!["x", "y", "z"], vec!["y", "x", "z"]]);
+        assert_eq!(orders(lanes(1, &[0..2], &[0])), [vec!["x"], vec!["y", "x"]]);
     }
 }

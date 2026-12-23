@@ -59,6 +59,7 @@ from . import (
     published_admission,
     request_budget,
     skills_context,
+    source_corrections,
     source_taxonomy,
     stance,
     state_paths,
@@ -570,6 +571,8 @@ class _World:
     rows: tuple[Row, ...]
     #: Newest activity among the rows of each topic the caller can see. A topic with no visible row is absent.
     topic_activity: dict[str, str]
+    #: The replaced Sources that `rows` was built without.
+    replaced: source_corrections.Silence = source_corrections.NOTHING_REPLACED
 
 
 def _world(
@@ -588,6 +591,8 @@ def _world(
             among = catalogue.entries(yielding=yielding)
             # Every entry is decided here, and each read of the view decides them all again.
             egress.reserve_decision_memo(len(among))
+        if replaced := source_corrections.silence(catalogue.vault_root):
+            among = [entry for entry in among if not replaced.covers(entry.path)]
         visible = caller.visible
         cut = None if visible is None else egress.request_caller_cut(catalogue.vault_root, visible, caller.purpose)
         # The caller's cut decides an entry path or plan ref on a page that the store holds by set membership (D9);
@@ -620,7 +625,7 @@ def _world(
             else {}
         )
     with find_types.timing_span(timings, "working_set.map_world"):
-        return _world_rows(entries, joined, yielding=yielding)
+        return replace(_world_rows(entries, joined, yielding=yielding), replaced=replaced)
 
 
 #: Entries one pass of `_world_rows` handles between two yields: pure Python over the whole catalogue.
@@ -1102,6 +1107,15 @@ class _OwnerMap:
     index_generation: Any
     freshness_key: str
 
+    def speaking(self, replaced: source_corrections.Silence) -> _OwnerMap:
+        """This build without the Sources replaced since: a stale serve may lack a page, and never names an old one."""
+        if replaced == self.world.replaced:
+            return self
+        rows, world = (
+            tuple(row for row in held if not replaced.covers(row.path)) for held in (self.rows, self.world.rows)
+        )
+        return replace(self, rows=rows, world=replace(self.world, rows=world, replaced=replaced))
+
 
 def _owner_map(
     prepared: _Prepared, world: _World, timings: find_types.FindTimings | None, *, index_generation: Any,
@@ -1219,6 +1233,7 @@ def _exact_key(prepared: _Prepared, freshness_key: str, index_generation: Any, c
     return (
         catalogue.token(), prepared.registries.digest if prepared.registries is not None else "",
         freshness_key, index_generation, conventions_hash, prepared.unlisted, tuple(catalogue.pending()),
+        source_corrections.silence(prepared.root),
     )
 
 
@@ -1262,7 +1277,7 @@ def _served_map(
     stale = held is not None and not hit and deferring
     with find_types.timing_span(timings, "working_set.map", source="cache" if held and (hit or stale) else "computed"):
         if held is not None and (hit or stale):
-            owner = held[1]
+            owner = held[1].speaking(source_corrections.silence(prepared.root))
         else:
             try:
                 world = _world(catalogue, caller, timings=timings, bounded=True)
@@ -1275,7 +1290,7 @@ def _served_map(
                 if held is None:
                     raise
                 stale = True
-                owner = held[1]
+                owner = held[1].speaking(source_corrections.silence(prepared.root))
             else:
                 owner = _owner_map(
                     prepared, world, timings, index_generation=index_generation, freshness_key=freshness_key
@@ -1769,9 +1784,10 @@ def _activation_packet(
         with find_types.timing_span(timings, "working_set.catalogue_caller"):
             caller = CallerView.current(root, purpose=purpose)
         # Only an owner's map is cached: the key reads every registry.
-        family = None if caller.restricted else _family_key(root, caller)
-        with _OWNER_MAPS_LOCK:
-            held = None if family is None else _OWNER_MAPS.get(family)
+        with find_types.timing_span(timings, "working_set.catalogue_family"):
+            family = None if caller.restricted else _family_key(root, caller)
+            with _OWNER_MAPS_LOCK:
+                held = None if family is None else _OWNER_MAPS.get(family)
         # An owner who holds a map serves it as it stands when the vault moves, and one background pass catches it
         # up: nothing folds the catalogue on this thread.
         deferring = held is not None and context_catalogue._managed()  # noqa: SLF001 - the runtime's own test

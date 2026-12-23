@@ -39,7 +39,7 @@ from .. import (
     writer_lease,
 )
 from .. import structured_collections as collections
-from ..governance import connector_boundary
+from ..governance import connector_boundary, raw_protection
 from ..governance.principal import effective_principal
 from ..planning_values import PlanningValues
 from ..query_engine import reference_report
@@ -66,6 +66,7 @@ from . import (
     reference_declarations,
     reference_index,
     references,
+    removed_fields,
     rollups,
     schema,
     source_dependencies,
@@ -606,6 +607,40 @@ class CollectionWriter:
             manifests = self._released_manifests([entry for entry in entries if entry[0] in titled], authorize_path,
                                                  min(max_candidates, max_raw_candidates))
             return manifests, len(entries)
+
+    def discover_unfinished_titled(self, title, proof, *, semantic_profile) -> tuple:
+        """The manifests of the collections that carry ``title`` while their create or import has not finished.
+
+        Discovery leaves them out, since they are not admitted yet, but the title still names them, so a caller who
+        reads one hears what the same request by its manifest path hears (`preview.selected_writer`). Where every
+        collection is admitted, or none that is not carries ``title``, it reads nothing.
+        """
+        entries = [entry for entry in proof.unadmitted_titled(title)
+                   if entry.get("semantic_profile") in (None, semantic_profile)]
+        if not entries:
+            return ()
+        from . import served_import
+
+        # A store that is not admitted for another reason keeps the answer its title had.
+        intent = authority.pending_create(self.connection)
+        if intent is None or not (intent["kind"] == authority.CREATE or served_import.is_served(intent)):
+            return ()
+        participants = authority.intent_collection_ids(intent)
+        found = (self.released_unfinished(entry) for entry in entries if entry["collection_id"] in participants)
+        return tuple(manifest for manifest in found if manifest is not None)
+
+    def released_unfinished(self, entry):
+        """The released manifest of a collection that is not admitted yet, or None where the caller may not see it.
+
+        Path authorization refuses such a collection's files for every caller, so this decides as the read by its
+        path does, behind the raw-protection floor of that authorization.
+        """
+        try:
+            with self.read_collection(entry["collection_id"]) as manifest:
+                seen = raw_protection.permits(self.root, entry["manifest_path"], self._operation.who)
+                return manifest if seen else None
+        except collections.CollectionError:
+            return None
 
     def released_manifest(self, selector):
         """The manifest that `discover_collections` releases for the one admitted collection ``selector`` names, or None.
@@ -3769,6 +3804,7 @@ class CollectionWriter:
                     outcome="committed",
                     audit_correlation=txn["transition_id"],
                     timeline=candidate.timeline.receipt(txn),
+                    named_item_hash=candidate.named_version,
                 )
                 self._precommit(manifest)
                 for guard in source_guards:
@@ -3985,11 +4021,13 @@ class CollectionWriter:
         if declared.kind == "intended":
             planning.require_planning_profile(proposed)
         newly_required = records._newly_required(current, proposed)
+        removal = removed_fields.Removal(current, proposed, planning=declared.kind == "intended")
         plans = {
-            key: self._validate(proposed, declared, key, values, operation="revise", validate_graph=False,
-                                written=newly_required)
+            key: self._validate(proposed, declared, key, removal.admit(key, values), operation="revise",
+                                validate_graph=False, written=newly_required)
             for key, values in typed_storage.collection_values(self.connection, current.collection_id)
         }
+        removal.refuse()
         for name in declared.validators:
             types.named_validator(name).validate(proposed, plans, write=None)
         metadata = governance.manifest_metadata(

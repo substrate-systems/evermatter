@@ -8,8 +8,10 @@
 //! The door computes the frame's `state.search` with the worker's own registries and settings
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
-mod citations;
+mod dataset;
 mod excerpt;
+mod filters;
+mod frames;
 pub mod graph;
 mod images;
 mod lexical;
@@ -24,6 +26,7 @@ mod referents;
 pub mod semantic;
 mod stem;
 pub mod ties;
+mod timed;
 mod values;
 pub mod words;
 
@@ -31,12 +34,14 @@ pub use rank::calendar_day;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::citations::Citations;
 use crate::encoder::Settings;
 use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
@@ -46,17 +51,23 @@ use crate::resident::{matrix, Resident};
 use crate::store::{Control, Window, STORE_FILE};
 use crate::units;
 
+use filters::{Eligible, Filters};
+use frames::Scene;
 use pages::{Page, Pages, Stored};
-use parents::Parents;
+use parents::{Joined, Parents};
 use passage::Passage;
 use query::Query;
-use rank::Scored;
+use semantic::Meaning;
 use ties::{beats, Bounds, Contest, Held, Lane};
+use values::Found;
 
 /// The query length from which the worker may rerank (`find_policy.should_rerank`).
 const RERANK_WORDS: usize = 5;
 /// `CandidateBundle.neutral_prefix`: the first places of the ranking without the type factors.
 const NEUTRAL: usize = 3;
+/// `page_citations.RECALL_CITATIONS` and `_HIT_ITEM`: how many citations a hit names, and what it says of each.
+const CITATIONS: usize = 3;
+const CITATION: [&str; 4] = ["ref", "label", "collection_title", "field"];
 
 /// The `search` part of a request's `state`, as `read_engine_search_state.search_frame_state` builds it.
 #[derive(Debug, Deserialize)]
@@ -71,6 +82,7 @@ pub struct State {
     pictures: pointers::Pictures,
     passages: passage::Passages,
     parts: parents::Parts,
+    frames: frames::Frames,
     values: values::Values,
     /// Stems that carry a question's grammar (`find_policy._function_word_stems`).
     function_stems: HashSet<String>,
@@ -81,7 +93,8 @@ pub struct State {
     units: units::Vocabulary,
     /// The worker's day, `YYYY-MM-DD`.
     pub today: String,
-    corrections: Corrections,
+    /// The types of a captured Source (`note_types.captured_source`).
+    captured: HashSet<String>,
     /// `commands.op_ask_memory`'s own limit.
     default_limit: i64,
     /// While the release gate acts: how many more hits a search looks for, so that the gate can drop some.
@@ -97,6 +110,12 @@ pub struct State {
     /// The pictures' vectors, when the worker ranks pictures by what they show.
     images: Option<images::Images>,
     recordings: semantic::Recordings,
+    /// The types of the pages whose transcripts a hit quotes (`note_types.raw`).
+    quoted: HashSet<String>,
+    /// How much of a recording its step shows on each side of the moment that matched, in seconds.
+    moment_half: i64,
+    /// `media_types.VISUAL_KINDS`: the kinds of file that the pictures' lane ranks.
+    visual_kinds: HashSet<String>,
     /// Whether the vocabularies are bound to instances (`vocabulary.instances.configuration`).
     instances: bool,
 }
@@ -112,7 +131,7 @@ impl State {
     }
 
     pub fn pages<'a>(&'a self, reader: &'a Reader<'a>) -> Pages<'a> {
-        Pages::new(reader, &self.pages, &self.passages, Path::new(&self.corrections.receipts))
+        Pages::new(reader, &self.pages, &self.passages)
     }
 }
 
@@ -137,14 +156,6 @@ struct Derived {
     catalogue_schema: String,
 }
 
-/// `source_corrections`: where a correction of a Source is recorded, and the types of such a page.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Corrections {
-    receipts: String,
-    types: HashSet<String>,
-}
-
 /// The next steps that a search names (`read_next_action.move`), each as the JSON text of the step.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -153,25 +164,45 @@ struct Moves {
     miss: String,
     /// The step that shows a file of each kind that the caller's surface reads.
     views: HashMap<String, String>,
-    /// What stands for the file in those steps.
+    /// The same for a hit that names a moment, of each kind whose step shows that moment alone.
+    moments: HashMap<String, String>,
+    /// What stands for the file in those steps, and for the start and the end of what a step shows.
     place: String,
+    window: [i64; 2],
+    rows: Rows,
+}
+
+/// The lines that name the call for a dataset's rows, each cut where the path of the dataset stands.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Rows {
+    /// The line of a dataset whose last records are not searched.
+    cut: Vec<String>,
+    next: Vec<String>,
 }
 
 impl Moves {
-    /// The step that shows this file, when the surface reads its kind.
-    fn view(&self, kind: Option<&str>, file: Option<&str>) -> Result<Option<J>, Reason> {
+    /// The step that shows this file, when the surface reads its kind. `shown` is what to show of a recording: its
+    /// start and its end.
+    fn view(&self, kind: Option<&str>, file: Option<&str>, shown: Option<[i64; 2]>) -> Result<Option<J>, Reason> {
         let file = file.filter(|file| !file.is_empty());
-        let (Some(text), Some(file)) = (kind.and_then(|kind| self.views.get(kind)), file) else { return Ok(None) };
-        fn place(value: &mut J, held: &str, file: &str) {
+        let timed = shown.and(kind).and_then(|kind| self.moments.get(kind));
+        let (Some(text), Some(file)) = (timed.or(kind.and_then(|kind| self.views.get(kind))), file) else {
+            return Ok(None);
+        };
+        fn place(value: &mut J, put: &impl Fn(&J) -> Option<J>) {
             match value {
-                J::Str(text) if text == held => *text = file.to_owned(),
-                J::Arr(items) => items.iter_mut().for_each(|item| place(item, held, file)),
-                J::Obj(entries) => entries.iter_mut().for_each(|(_, value)| place(value, held, file)),
-                _ => {}
+                J::Arr(items) => items.iter_mut().for_each(|item| place(item, put)),
+                J::Obj(entries) => entries.iter_mut().for_each(|(_, value)| place(value, put)),
+                value => *value = put(value).unwrap_or(std::mem::replace(value, J::Null)),
             }
         }
         let mut step = Self::step(text)?;
-        place(&mut step, &self.place, file);
+        place(&mut step, &|value| match value {
+            J::Str(text) if *text == self.place => Some(J::str(file)),
+            J::Int(at) => self.window.iter().position(|held| held == at).zip(shown).map(|(end, shown)| J::Int(shown[end])),
+            _ => None,
+        });
         Ok(Some(step))
     }
 
@@ -241,6 +272,9 @@ pub fn admit(request: &Request, resident: &Arc<Resident>) -> Result<Admitted, Re
     let asked = arguments(&request.args, search.default_limit)?;
     let mut query = Query::parse(&asked.query, asked.limit, search.release_gate.unwrap_or(0))?;
     query.never_rerank = asked.never_rerank;
+    query.full = asked.full;
+    query.vault = asked.vault;
+    query.filters = asked.filters;
     // A shorter question is reranked when its word and vector ranks disagree, so vectors make each one a case.
     if search.auto_rerank && !query.never_rerank && (search.embeddings || query.word_count() >= RERANK_WORDS) {
         return Err(Reason::Reranker);
@@ -264,10 +298,14 @@ struct Asked {
     limit: i64,
     /// The caller ruled out a rerank (`options.rerank` false) instead of leaving it to the worker's own rule.
     never_rerank: bool,
+    full: bool,
+    vault: bool,
+    filters: Filters,
 }
 
 fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
-    let mut asked = Asked { query: String::new(), limit: default_limit, never_rerank: false };
+    let (query, filters) = (String::new(), Filters::default());
+    let mut asked = Asked { query, limit: default_limit, never_rerank: false, full: false, vault: false, filters };
     let mut query = None;
     for (key, value) in args.as_object().ok_or(Reason::ArgsUnported)? {
         match key.as_str() {
@@ -275,12 +313,23 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
             "query" => query = value.as_str(),
             // Zero asks for nothing and a negative limit for one hit: both are rare, and Python answers them.
             "limit" => asked.limit = value.as_i64().filter(|limit| *limit > 0).ok_or(Reason::ArgsUnported)?,
+            "detail" => match value.as_str() {
+                Some("full") => asked.full = true,
+                Some("compact") => {}
+                _ => return Err(Reason::ArgsUnported),
+            },
+            "types" | "projects" | "tags" | "file_types" => asked.filters.set(key, value)?,
+            "filters" if value.as_object().is_some_and(|filters| filters.is_empty()) => {}
             "options" => {
                 for (option, value) in value.as_object().ok_or(Reason::ArgsUnported)? {
                     match (option.as_str(), value) {
                         (_, Value::Null) => {}
                         ("rerank", Value::Bool(false)) => asked.never_rerank = true,
                         ("rerank", Value::Bool(true)) => return Err(Reason::Reranker),
+                        ("scope", Value::String(scope)) if scope == "vault" => asked.vault = true,
+                        ("scope", Value::String(scope)) if scope == "kb" => {}
+                        // A client with an older list of the arguments still sends `file_types` here.
+                        ("file_types" | "exclude_file_types", _) => asked.filters.set(option, value)?,
                         _ => return Err(Reason::ArgsUnported),
                     }
                 }
@@ -295,10 +344,35 @@ fn arguments(args: &Value, default_limit: i64) -> Result<Asked, Reason> {
 /// One selected page and the text that shows why.
 struct Selected {
     path: String,
-    page: std::rc::Rc<Page>,
+    page: Rc<Page>,
     stored: Stored,
+    shown: Shown,
+    /// The moment of a video that a picture of it brought, in seconds.
+    seen: Option<f64>,
+    scene: Option<Scene>,
+    /// The page of its own that ranked for a Source and lent it what the hit shows, with its revision in the store.
+    lender: Option<(String, i64)>,
+}
+
+/// What a hit shows of the text that matched.
+#[derive(PartialEq)]
+struct Shown {
     excerpt: String,
     passage: Option<Passage>,
+    /// The time of the matched line, of a recording or a transcript.
+    said: Option<i64>,
+    /// Whether the passage quotes a captured transcript, which can lift the hit.
+    quoted: bool,
+}
+
+/// A page of a Source that ranked for it: a picture of the video, or a further part of the extraction.
+struct Lent {
+    path: String,
+    page: Rc<Page>,
+    stored: Stored,
+    /// The part of the Source's extraction that the page holds, and where that starts in the whole.
+    number: i64,
+    start: usize,
 }
 
 /// The lanes that ranked, each page by its place from 1.
@@ -348,10 +422,12 @@ pub fn serve(
         window.read(sidecar)?;
     }
     let values = Path::new(&search.values.file);
-    let kept = window.granted(values);
+    // Python looks for the values of small datasets only when nothing filters the pages.
+    let valued = !query.filters.any();
+    let kept = valued && window.granted(values);
     if kept {
         window.read(values)?;
-    } else if read::present(&request.store.root.join(values))? {
+    } else if valued && read::present(&request.store.root.join(values))? {
         return Err(Reason::DatasetValues);
     }
     read::recall_settled(window, state, &control)?;
@@ -362,8 +438,14 @@ pub fn serve(
     let reader = Reader { conn, control: &control, state };
     current(&reader, search)?;
     let pages = search.pages(&reader);
-    let depth = search.ranking.depth(query.pool);
-    let (sidecar, lane) = match &search.vectors {
+    let eligible = query.filters.pages(&reader, &pages, query.scope())?;
+    let only_visual = query.filters.only(&search.visual_kinds)?;
+    let held = |path: &str| -> Result<bool, Reason> {
+        Ok(eligible.as_ref().is_none_or(|eligible| eligible.holds(path)) && pages.recalled(path)?)
+    };
+    // Every lane is read deep enough for all the pages that pass the filters.
+    let depth = search.ranking.depth(query.pool).max(eligible.as_ref().map_or(0, Eligible::len));
+    let (meaning, lane) = match &search.vectors {
         None if cold => return Err(Reason::Warming),
         None => (None, Lane::default()),
         Some(vectors) => {
@@ -374,37 +456,63 @@ pub fn serve(
             let vector = vector.as_ref().filter(|_| !cold).ok_or(Reason::Warming)?;
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
-            let near =
-                matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && pages.recalled(path)?))?;
-            let rows = matrix::exact(sidecar, vector, near, &control)?;
+            let near = matrix.nearest(vector, most, |path| Ok(!withheld.contains(path) && held(path)?))?;
+            let rows = matrix::exact(sidecar, vector, matrix::decisive(near, most), &control)?;
             // Python reports a lane without rows as partial when some of them wait for their page.
-            if rows.is_empty() && !withheld.is_empty() {
-                return Err(Reason::DerivationBehind);
+            if rows.is_empty() {
+                for path in &withheld {
+                    if held(path)? {
+                        return Err(Reason::DerivationBehind);
+                    }
+                }
             }
-            (Some(sidecar), Lane::new(&rows, most, depth))
+            (Some(Meaning { sidecar, matrix, query: vector, withheld }), Lane::new(&rows, most, depth))
         }
     };
     let index = if kept { Some(window.opened(values)?) } else { None };
-    values::quiet(&reader, index, search, query, &pages, revision)?;
+    let found = if valued {
+        values::search(&reader, index, search, query, &pages, revision)?
+    } else {
+        Vec::new()
+    };
     let clip = match (&pictures, pictured) {
-        (Some(pictures), Some(vector)) => images::lane(pictures, vector, &search.ranking, depth, |path| {
-            // Python looks for the page's file, and drops the picture of a page that has none yet.
-            let held = pages.recalled(path)?;
-            if held && !read::present(&Path::new(&state.vault.root).join(path))? {
+        (Some(pictures), Some(vector)) => images::lane(pictures, vector, &search.ranking, only_visual, depth, |path| {
+            // Python looks for the page's file, and drops the picture of a page that has none yet. A search for
+            // pictures only does not look.
+            let held = held(path)?;
+            if held && !only_visual && !read::present(&Path::new(&state.vault.root).join(path))? {
                 return Err(Reason::ProjectionBehind);
             }
             Ok(held)
         })?,
         _ => Lane::default(),
     };
+    // The indexes count and rank the replaced Sources, which give their places away here.
+    let silence = pages.silence()?;
     let mut parents = Parents::new(&reader, &pages, &search.parts);
-    let bm25 = parents.collapse(&lexical::bm25(&reader, query, depth)?)?;
-    let keyword = parents.collapse(&lexical::keyword(&reader, query, depth)?)?;
+    // Python joins the lanes in this order, and the first page of a Source is the one that its hit names.
     let (lane, clip) = (lane.collapse(&mut parents)?, clip.collapse(&mut parents)?);
-    let run = Run { reader: &reader, search, query, cue: cue.as_ref(), pages: &pages, sidecar, pictures: pictures.as_deref() };
+    let bm25 = silence.refill(depth, |rows| lexical::bm25(&reader, query, rows, eligible.as_ref()))?;
+    let bm25 = parents.collapse(&bm25)?;
+    let keyword = silence
+        .refill(depth * lexical::ROWS_PER_PAGE, |rows| lexical::keyword(&reader, query, rows, eligible.as_ref()))?;
+    let keyword = parents.collapse(&keyword)?;
+    let run = Run {
+        reader: &reader,
+        search,
+        query,
+        cue: cue.as_ref(),
+        pages: &pages,
+        eligible: eligible.as_ref(),
+        only_visual,
+        depth,
+        meaning: meaning.as_ref(),
+        pictures: pictures.as_deref(),
+        found: &found,
+    };
     let field = run.field(lane, clip, bm25, keyword, parents.joined)?;
     let mut served: Option<Reply> = None;
-    for expansion in field.expansions(&search.graph)? {
+    for expansion in field.expansions(&search.graph, eligible.as_ref())? {
         let (selected, ranks) = run.select(&field, expansion)?;
         control.stop_reason().map_or(Ok(()), Err)?;
         let reply = run.render(request, selected, &ranks, revision)?;
@@ -502,23 +610,21 @@ struct Field {
     bm25: Vec<String>,
     keyword: Vec<String>,
     /// The Sources that a page of theirs brought into a lane.
-    joined: HashSet<String>,
+    joined: HashMap<String, Joined>,
     reach: graph::Reach,
-    /// The groups of seeds that share their places.
-    shared: Vec<std::ops::Range<usize>>,
+    seats: graph::Seats,
     /// The recency lane.
     recent: Vec<String>,
     weights: [f64; rank::LANES.len()],
-    depth: usize,
 }
 
 impl Field {
     /// What the graph adds in each order that the seeds can have.
-    fn expansions(&self, config: &graph::Config) -> Result<Vec<graph::Expansion>, Reason> {
+    fn expansions(&self, config: &graph::Config, eligible: Option<&Eligible>) -> Result<Vec<graph::Expansion>, Reason> {
         let primary: HashSet<&str> = self.lane.ranking.iter().chain(&self.bm25).map(String::as_str).collect();
         let mut found: Vec<graph::Expansion> = Vec::new();
-        for order in self.reach.orders(&self.shared, &primary).ok_or(Reason::VectorLane)? {
-            let expansion = self.reach.expand(config, &order, &primary);
+        for order in self.reach.orders(&self.seats, &primary).ok_or(Reason::VectorLane)? {
+            let expansion = self.reach.expand(config, &order, &primary, eligible);
             if !found.contains(&expansion) {
                 found.push(expansion);
             }
@@ -535,8 +641,38 @@ struct Run<'a> {
     query: &'a Query,
     cue: Option<&'a referents::Cue>,
     pages: &'a Pages<'a>,
-    sidecar: Option<&'a Connection>,
+    /// The pages that pass the caller's filters; none without one.
+    eligible: Option<&'a Eligible>,
+    /// Whether the filters let only pictures and videos pass.
+    only_visual: bool,
+    /// How many pages each lane is read to.
+    depth: usize,
+    meaning: Option<&'a Meaning<'a>>,
     pictures: Option<&'a Pictures>,
+    /// The datasets that a value in them brought.
+    found: &'a [Found],
+}
+
+/// One hit, by its place among the pages or among the datasets.
+#[derive(Debug, PartialEq)]
+enum Place {
+    Page(usize),
+    Dataset(usize),
+}
+
+/// The first `most` hits. A dataset follows the page of its own rank (`dataset_values.fuse`).
+fn fused(pages: usize, datasets: usize, most: usize) -> Vec<Place> {
+    let page = |at: usize| (at < pages).then_some(Place::Page(at));
+    let dataset = |at: usize| (at < datasets).then_some(Place::Dataset(at));
+    (0..pages.max(datasets)).flat_map(|at| [page(at), dataset(at)]).flatten().take(most).collect()
+}
+
+/// `repr` of a path, or none for one that Python writes with an escape.
+fn quoted(path: &str) -> Option<String> {
+    use unicode_properties::{GeneralCategoryGroup::{Other, Separator}, UnicodeGeneralCategory};
+    let mark = if path.contains('\'') { '"' } else { '\'' };
+    let plain = |c: char| c == ' ' || (c != mark && c != '\\' && !matches!(c.general_category_group(), Other | Separator));
+    path.chars().all(plain).then(|| format!("{mark}{path}{mark}"))
 }
 
 impl Run<'_> {
@@ -547,12 +683,11 @@ impl Run<'_> {
         clip: Lane,
         bm25: Vec<String>,
         keyword: Vec<String>,
-        joined: HashSet<String>,
+        joined: HashMap<String, Joined>,
     ) -> Result<Field, Reason> {
-        let Run { reader, search, query, pages, .. } = *self;
+        let Run { reader, search, query, pages, only_visual, depth, .. } = *self;
         let config = &search.ranking;
-        let depth = config.depth(query.pool);
-        let weights = *config.weights(&search.policy, &query.text)?;
+        let weights = config.weights(&search.policy, &query.text, only_visual)?;
         let withheld =
             semantic::withheld(query, &lane, [&bm25, &keyword], &weights, config, depth, &search.function_stems, pages)?;
         let voting = |lane: Vec<String>| -> Vec<String> {
@@ -560,11 +695,11 @@ impl Run<'_> {
         };
         let (bm25, keyword) = (voting(bm25), voting(keyword));
 
-        let mut seeds: Vec<String> = Vec::new();
-        for path in [&lane.ranking, &bm25].into_iter().flat_map(|lane| lane.iter().take(config.graph_seed_cap)) {
-            if seeds.contains(path) {
-                continue;
-            }
+        let shared = lane.shared(config.graph_seed_cap).ok_or(Reason::VectorLane)?;
+        let seats = lane.ranking.len().min(config.graph_seed_cap);
+        let mut seeds = lane.ranking[..shared.last().map_or(seats, |group| group.end.max(seats))].to_vec();
+        let mut words = Vec::new();
+        for path in bm25.iter().take(config.graph_seed_cap) {
             let ranked = lane.best.contains_key(path);
             // Python has such a page in the lane or not, and then only its words make it a seed.
             if (!ranked || lane.unsure(path)) && !self.holds_words(path)? {
@@ -573,9 +708,12 @@ impl Run<'_> {
                 }
                 continue;
             }
-            seeds.push(path.clone());
+            words.push(seeds.iter().position(|seed| seed == path).unwrap_or_else(|| {
+                seeds.push(path.clone());
+                seeds.len() - 1
+            }));
         }
-        let shared = lane.shared(config.graph_seed_cap).ok_or(Reason::VectorLane)?;
+        let seats = graph::Seats { seats, shared, words };
         if !search.graph.enabled {
             return Err(Reason::RegistrySkew);
         }
@@ -594,11 +732,11 @@ impl Run<'_> {
             if lane.edge().chain(clip.edge()).any(|path| !sure(path)) {
                 return Err(Reason::VectorLane);
             }
-            rank::recency(&lanes, depth, |path| pages.facts(path))?
+            rank::recency(&lanes, depth, |path| pages.updated(path))?
         } else {
             Vec::new()
         };
-        Ok(Field { lane, clip, bm25, keyword, joined, reach, shared, recent, weights, depth })
+        Ok(Field { lane, clip, bm25, keyword, joined, reach, seats, recent, weights })
     }
 
     /// Whether the query's own words support a page that no lane ranks by meaning.
@@ -610,14 +748,16 @@ impl Run<'_> {
     /// The pages that become hits, in order (`find._find_semantic`), when they are the same in every order of the
     /// rows that score alike.
     fn select(&self, field: &Field, expansion: graph::Expansion) -> Result<(Vec<Selected>, Ranks), Reason> {
-        let Run { search, query, pages, .. } = *self;
-        let Field { lane, clip, bm25, keyword, recent, weights, depth, .. } = field;
+        let Run { search, query, pages, depth, .. } = *self;
+        let Field { lane, clip, bm25, keyword, recent, weights, .. } = field;
         let config = &search.ranking;
         // `rank::LANES`.
         let lanes = [&lane.ranking[..], bm25, keyword, &clip.ranking, &expansion.ranking, recent];
         let fused = rank::fuse(&lanes, weights, config);
         let facts = |path: &str| pages.facts(path);
-        let ranked = rank::adjust(&fused, config, &search.policy, true, *depth, facts)?;
+        // A filter makes the lanes deep, and few pages of them are read, so the order is settled as far as it is read.
+        let mut settled = config.depth(query.pool).max(1);
+        let mut ranked = rank::adjust(&fused, config, &search.policy, true, settled, facts)?;
         let neutral = rank::adjust(&fused, config, &search.policy, false, NEUTRAL, facts)?;
 
         let graphed: HashSet<&str> = expansion.ranking.iter().map(String::as_str).collect();
@@ -627,15 +767,12 @@ impl Run<'_> {
                 || clip.best.contains_key(path)
                 || graphed.contains(path)
                 || literal.contains(path)
+                || field.joined.contains_key(path)
         };
         // Whether the page can be a hit, wherever it ranks.
         let eligible = |path: &str| -> Result<bool, Reason> {
             if !pages.admissible(path)? {
                 return Ok(false);
-            }
-            // A frame or a part that ranked for its Source vouches for it and adds its own fields.
-            if field.joined.contains(path) {
-                return Err(Reason::PageUnported);
             }
             if vouched(path) {
                 return Ok(true);
@@ -644,17 +781,26 @@ impl Run<'_> {
             Ok(query.literal_in(&page.title_norm, &page.body_norm)
                 || query.supported(&page.stems, &search.function_stems))
         };
+        let hit = |path: &str, rows: Option<&[i64]>| {
+            let bare = clip.best.contains_key(path) || graphed.contains(path) || field.joined.contains_key(path);
+            self.hit(path, field, rows, vouched(path), bare)
+        };
         let mut selected: Vec<Selected> = Vec::new();
-        for (path, _) in &ranked {
+        for at in 0..ranked.len() {
             if selected.len() >= query.shown {
                 break;
             }
+            if at >= settled && settled < depth {
+                settled = (settled * 2).min(depth);
+                ranked = rank::adjust(&fused, config, &search.policy, true, settled, facts)?;
+            }
+            let path = &ranked[at].0;
             if eligible(path)? {
-                let bare = clip.best.contains_key(path) || graphed.contains(path.as_str());
-                selected.push(self.hit(path, field, vouched(path), bare)?);
+                selected.push(hit(path, None)?);
             }
         }
         let mut leading: Vec<String> = neutral.into_iter().take(NEUTRAL).map(|(path, _)| path).collect();
+        let mut sure = true;
         let contest = Contest {
             lanes: [
                 Held::Open(lane),
@@ -668,15 +814,18 @@ impl Run<'_> {
             config,
         };
         if contest.open() {
-            self.settled(&contest, &fused, &selected, *depth, eligible)?;
-            leading = self.leading(&contest, &fused)?;
+            let places: Vec<_> =
+                contest.pages(&fused).into_iter().map(|path| { let held = contest.bounds(&path); (path, held) }).collect();
+            self.settled(&contest, &places, &selected, depth, eligible)?;
+            leading = self.leading(&places)?;
+            sure = false;
         }
-        // A captured Source that leads without the type factors can join the hits for its transcript alone, and
-        // `stored` refuses a page that holds one.
-        for path in &leading {
-            if pages.is_source(path) && !selected.iter().any(|held| held.path == *path) && pages.admissible(path)? {
-                pages.stored(path, &*pages.page(path)?)?;
-            }
+        self.lift(&mut selected, &leading, sure, eligible, |path| hit(path, None))?;
+        self.cite(field, &mut selected, eligible, hit)?;
+        selected.truncate(query.shown);
+        // Such a hit states the places and the scores that it ranked by.
+        if query.full && !selected.iter().all(|held| lane.states(&held.path) && clip.states(&held.path)) {
+            return Err(Reason::VectorLane);
         }
         let scored =
             |lane: &Lane| lane.ranking.iter().zip(1..).map(|(path, at)| (path.clone(), (at, lane.best[path].1))).collect();
@@ -690,20 +839,25 @@ impl Run<'_> {
         Ok((selected, ranks))
     }
 
-    /// Each page that lanes rank, with the least and the most that it can score.
-    fn bounds(&self, contest: &Contest, fused: &Scored, prefer_compiled: bool) -> Result<Vec<(String, Bounds)>, Reason> {
+    /// The least and the most that each of these pages can score, from what its places give. Leaves out the pages that
+    /// cannot reach `floor`: a filter makes the lanes thousands long, and a page's facts take a read of its own.
+    fn bounds<'p>(
+        &self,
+        places: &'p [(String, Bounds)],
+        prefer_compiled: bool,
+        floor: f64,
+    ) -> Result<Vec<(&'p str, Bounds)>, Reason> {
         let search = self.search;
+        let (_, most) = rank::factors(&search.ranking, prefer_compiled);
         let weigh = |raw, path: &str| {
             let facts = self.pages.facts(path)?;
             rank::weigh(raw, &facts, &search.ranking, &search.policy, prefer_compiled)
         };
-        contest
-            .pages(fused)
-            .into_iter()
-            .map(|path| {
-                let Bounds { low, high } = contest.bounds(&path);
-                let bounds = Bounds { low: weigh(low, &path)?, high: weigh(high, &path)? };
-                Ok((path, bounds))
+        places
+            .iter()
+            .filter(|(_, held)| held.high * most >= floor)
+            .map(|(path, held)| {
+                Ok((path.as_str(), Bounds { low: weigh(held.low, path)?, high: weigh(held.high, path)? }))
             })
             .collect()
     }
@@ -712,28 +866,27 @@ impl Run<'_> {
     fn settled(
         &self,
         contest: &Contest,
-        fused: &Scored,
+        places: &[(String, Bounds)],
         selected: &[Selected],
         depth: usize,
         eligible: impl Fn(&str) -> Result<bool, Reason>,
     ) -> Result<(), Reason> {
-        let pages = self.bounds(contest, fused, true)?;
-        let find = |path: &str| pages.iter().find(|(held, _)| held == path).map(|(path, bounds)| (path.as_str(), *bounds));
-        let picks: Vec<(&str, Bounds)> = selected.iter().filter_map(|held| find(&held.path)).collect();
-        let sure = picks.len() == selected.len()
-            && picks.iter().all(|(path, _)| !contest.unsure(path))
+        let picks: Vec<_> = selected.iter().map(|held| (held.path.clone(), contest.bounds(&held.path))).collect();
+        let picks = self.bounds(&picks, true, 0.0)?;
+        let sure = picks.iter().all(|(path, _)| !contest.unsure(path))
             && picks.windows(2).all(|pair| beats(pair[0], pair[1]));
         if !sure {
             return Err(Reason::VectorLane);
         }
+        let last = picks.last().filter(|_| picks.len() >= self.query.shown);
         let mut ahead = 0;
-        for (path, bounds) in &pages {
-            if picks.iter().any(|(held, _)| held == path) {
+        for (path, bounds) in self.bounds(places, true, last.map_or(0.0, |(_, held)| held.low))? {
+            if picks.iter().any(|(held, _)| *held == path) {
                 continue;
             }
-            let beaten = picks.last().is_some_and(|last| beats(*last, (path, *bounds)));
+            let beaten = picks.last().is_some_and(|last| beats(*last, (path, bounds)));
             ahead += usize::from(!beaten);
-            let joins = selected.len() < self.query.shown || !beaten;
+            let joins = last.is_none() || !beaten;
             // A page that a lane may lack counts as one that it holds.
             if joins && if contest.unsure(path) { self.pages.admissible(path)? } else { eligible(path)? } {
                 return Err(Reason::VectorLane);
@@ -744,35 +897,168 @@ impl Run<'_> {
     }
 
     /// Every page that can be among the first without the type factors.
-    fn leading(&self, contest: &Contest, fused: &Scored) -> Result<Vec<String>, Reason> {
-        let pages = self.bounds(contest, fused, false)?;
+    fn leading(&self, places: &[(String, Bounds)]) -> Result<Vec<String>, Reason> {
+        let (least, _) = rank::factors(&self.search.ranking, false);
+        let mut lows: Vec<f64> = places.iter().map(|(_, held)| held.low * least).collect();
+        lows.sort_unstable_by(|one, other| other.total_cmp(one));
+        let pages = self.bounds(places, false, lows.get(NEUTRAL - 1).copied().unwrap_or(0.0))?;
         let behind = |path: &str, bounds: Bounds| {
-            pages.iter().filter(|(other, held)| beats((other, *held), (path, bounds))).take(NEUTRAL).count() >= NEUTRAL
+            pages.iter().filter(|held| beats(**held, (path, bounds))).take(NEUTRAL).count() >= NEUTRAL
         };
-        Ok(pages.iter().filter(|(path, bounds)| !behind(path, *bounds)).map(|(path, _)| path.clone()).collect())
+        Ok(pages.iter().filter(|(path, bounds)| !behind(path, *bounds)).map(|(path, _)| (*path).to_owned()).collect())
+    }
+
+    /// Moves the first of the `leading` pages that quotes a captured transcript to one of the first places, above the
+    /// notes that cite it. It joins the hits when it is none (`bundle.neutral_prefix` in `find._find_semantic`).
+    /// `sure` when `leading` are the first pages without the type factors, in their order; else each can be one.
+    fn lift(
+        &self,
+        selected: &mut Vec<Selected>,
+        leading: &[String],
+        sure: bool,
+        eligible: impl Fn(&str) -> Result<bool, Reason>,
+        hit: impl Fn(&str) -> Result<Selected, Reason>,
+    ) -> Result<(), Reason> {
+        let quoted = |path: &str| -> Result<bool, Reason> {
+            let page = self.pages.page(path)?;
+            Ok(self.transcript(path, &page, &self.pages.stored(path, &page)?)?.is_some())
+        };
+        let mut lifted: Option<(&String, Option<Selected>)> = None;
+        for path in leading.iter().filter(|path| self.pages.is_source(path)) {
+            let held = match selected.iter().find(|held| held.path == *path) {
+                Some(held) if held.shown.quoted => None,
+                Some(_) => continue,
+                None if eligible(path)? && quoted(path)? => match hit(path)? {
+                    held if held.shown.quoted => Some(held),
+                    _ => continue,
+                },
+                None => continue,
+            };
+            if lifted.is_some() || (!sure && leading.len() > NEUTRAL) {
+                return Err(Reason::VectorLane);
+            }
+            lifted = Some((path, held));
+            if sure {
+                break;
+            }
+        }
+        let Some((source, held)) = lifted else { return Ok(()) };
+        // `transcript_passages.preferred_position`
+        let at = selected.iter().position(|held| held.path == *source);
+        let mut to = at.unwrap_or(selected.len()).min(NEUTRAL - 1);
+        for (above, note) in selected[..to].iter().enumerate() {
+            let cites = self.search.recordings.note(note.page.page_type.as_deref())?
+                && semantic::cites(self.reader, &self.search.recordings, &note.path, &note.page.links, source)?;
+            if cites {
+                to = above;
+                break;
+            }
+        }
+        if let Some(moved) = at.map(|at| selected.remove(at)).or(held) {
+            selected.insert(to, moved);
+        }
+        Ok(())
+    }
+
+    /// Moves the recording that a hit lists to the place after it, when the recording is nearer to the query than chance
+    /// brings it and shows the time of its words (`find._place_cited_recording`). It joins the hits when it is none.
+    fn cite(
+        &self,
+        field: &Field,
+        selected: &mut Vec<Selected>,
+        eligible: impl Fn(&str) -> Result<bool, Reason>,
+        hit: impl Fn(&str, Option<&[i64]>) -> Result<Selected, Reason>,
+    ) -> Result<(), Reason> {
+        let Run { reader, search, pages, meaning, .. } = *self;
+        let Some(meaning) = meaning else { return Ok(()) };
+        let returned = selected.len().min(self.query.shown);
+        let mut notes = Vec::new();
+        let mut shown = Vec::new();
+        for (at, held) in selected.iter().enumerate() {
+            if !search.recordings.note(held.page.page_type.as_deref())? {
+                continue;
+            }
+            if at + 1 < returned && notes.len() < semantic::NOTES {
+                shown.push((at, notes.len()));
+            }
+            notes.push(semantic::listed_recordings(reader, pages, &search.recordings, &held.path, self.eligible)?);
+        }
+        let listed: HashSet<&String> = shown.iter().flat_map(|(_, note)| &notes[*note]).collect();
+        if listed.is_empty() {
+            return Ok(());
+        }
+        pages.survey()?;
+        let held = |path: &str| Ok(self.eligible.is_none_or(|pages| pages.holds(path)) && pages.recalled(path)?);
+        let picks = meaning.picks(reader, &search.recordings, &notes, &listed, held)?;
+        let count = selected.len();
+        for (at, note) in shown {
+            for pick in picks.iter().filter(|pick| notes[note].contains(&pick.path)) {
+                let place = match selected.iter().position(|held| held.path == pick.path) {
+                    Some(place) => place,
+                    None if !eligible(&pick.path)? => continue,
+                    // The ranks that its hit reports are open.
+                    None if field.lane.unsure(&pick.path) || field.clip.unsure(&pick.path) => {
+                        return Err(Reason::VectorLane);
+                    }
+                    None => {
+                        selected.push(hit(&pick.path, Some(pick.chunks.as_slice()))?);
+                        count
+                    }
+                };
+                let shown = &selected[place].shown;
+                let timed = !shown.quoted && shown.passage.as_ref().is_some_and(|passage| passage.time.is_some());
+                if timed && place > at + 1 {
+                    let recording = selected.remove(place);
+                    selected.insert(at + 1, recording);
+                    return Ok(());
+                }
+                selected.truncate(count);
+            }
+        }
+        Ok(())
     }
 
     /// The hit at `path` and the text that shows why. `vouched` when a lane other than BM25 ranks it, and `bare` when
-    /// that lane reads no text.
-    fn hit(&self, path: &str, field: &Field, vouched: bool, bare: bool) -> Result<Selected, Reason> {
-        let Run { reader, search, query, pages, sidecar, pictures, .. } = *self;
-        let moment = |row: &i64| pictures.is_some_and(|pictures| pictures.row(*row as usize).1.is_some());
-        // A hit that a moment of a video brought names that moment.
-        if field.clip.rows(path).iter().any(moment) {
-            return Err(Reason::PageUnported);
-        }
+    /// that lane reads no text. `rows` are rows of the page that can show it, in place of those that ranked it.
+    fn hit(
+        &self,
+        path: &str,
+        field: &Field,
+        rows: Option<&[i64]>,
+        vouched: bool,
+        bare: bool,
+    ) -> Result<Selected, Reason> {
+        let Run { reader, search, query, pages, meaning, pictures, .. } = *self;
         let page = pages.page(path)?;
         let stored = pages.stored(path, &page)?;
+        let lent = match field.joined.get(path) {
+            // Which of its pages comes first depends on the order of their rows.
+            Some(joined) if !joined.sure => return Err(Reason::VectorLane),
+            Some(joined) => Some(self.lent(path, &stored, &joined.page)?),
+            None => None,
+        };
+        let transcript = self.transcript(path, &page, &stored)?;
+        let recording = page.media_type.as_ref().is_some_and(|kind| search.recordings.kinds.contains(kind));
         let by_stem = || excerpt::by_stem(&stored.text, query).map_err(|_| Reason::PageUnported);
         let literal = excerpt::literal(&stored.text, query);
         let matched = match &literal {
             Some(excerpt) => Some(excerpt.clone()),
             None if !vouched => Some(by_stem()?),
-            None if bare => Some(excerpt::leading(&stored.text.body)),
+            None if bare => {
+                let lent = lent.as_ref().and_then(|lent| excerpt::literal(&lent.stored.text, query));
+                Some(lent.unwrap_or_else(|| excerpt::leading(&stored.text.body)))
+            }
             None => None,
         };
-        let shown = |chunk: Option<String>| -> Result<(String, Option<Passage>), Reason> {
-            let excerpt = match (&literal, &chunk) {
+        // `chunk` is the text of the row that ranked, and `own` says that the page itself holds it.
+        let shown = |chunk: Option<&str>, own: bool| -> Result<Shown, Reason> {
+            if let Some(text) = &transcript {
+                if let Some(passage) = search.passages.quote(text, &page.title, chunk, &query.text)? {
+                    let excerpt = excerpt::collapse(passage.text.chars()).chars().take(excerpt::MAX).collect();
+                    return Ok(Shown { excerpt, said: passage.time, passage: Some(passage), quoted: true });
+                }
+            }
+            let excerpt = match (&literal, chunk) {
                 // A chunk can hold words that the extraction withheld, so its text is not shown.
                 (literal, _) if stored.cut => {
                     literal.clone().filter(|literal| !literal.is_empty()).map_or_else(by_stem, Ok)?
@@ -780,47 +1066,128 @@ impl Run<'_> {
                 (_, Some(chunk)) => semantic::excerpt(chunk, &page.title, matched.as_deref()),
                 _ => matched.clone().unwrap_or_default(),
             };
-            let passage = match &stored.extracted {
+            let (matched, text, number, start) = match lent.as_ref().filter(|_| !own) {
+                Some(lent) => (lent.path.as_str(), &lent.stored.extracted, lent.number, lent.start),
+                None => (path, &stored.extracted, 1, 0),
+            };
+            let passage = match text {
                 None => None,
                 Some(text) => {
-                    let title = if chunk.is_some() { pages.written_title(path)? } else { None };
-                    search.passages.around(text, title.as_deref(), chunk.as_deref(), query)?
+                    let title = if chunk.is_some() { pages.written_title(matched)? } else { None };
+                    let found = search.passages.around(text, title.as_deref(), chunk, query)?;
+                    found.map(|found| Passage { part: number, offset: start + found.offset, ..found })
                 }
             };
-            Ok((excerpt, passage))
+            let said = match passage.as_ref().and_then(|passage| passage.time) {
+                _ if !recording => None,
+                Some(time) => Some(time),
+                None => timed::before(chunk, &stored.body, &query.needles)?,
+            };
+            Ok(Shown { excerpt, passage, said, quoted: false })
         };
+        let (holder, rows) = match rows {
+            Some(rows) => (path, rows.to_vec()),
+            None => (field.lane.holder(path), field.lane.rows(path)),
+        };
+        if lent.as_ref().is_some_and(|lent| holder != path && holder != lent.path) {
+            return Err(Reason::VectorLane);
+        }
         let mut chunks = Vec::new();
-        if let Some(sidecar) = sidecar {
-            for row in field.lane.rows(path) {
-                chunks.push(semantic::chunk_text(reader, sidecar, path, row)?);
+        if let Some(meaning) = meaning {
+            for row in rows {
+                chunks.push(semantic::chunk_text(reader, meaning.sidecar, holder, row)?);
             }
         }
         chunks.dedup();
-        let mut chunks = chunks.into_iter();
-        let (excerpt, passage) = shown(chunks.next())?;
+        let first = shown(chunks.first().map(String::as_str), if chunks.is_empty() { lent.is_none() } else { holder == path })?;
         // Any of the chunks that score alike can be the one that Python shows.
-        for chunk in chunks {
-            if shown(Some(chunk))? != (excerpt.clone(), passage.clone()) {
+        for chunk in chunks.iter().skip(1) {
+            if shown(Some(chunk), holder == path)? != first {
                 return Err(Reason::VectorLane);
             }
         }
-        // Python scores the lines of a recording that a hit lists, which needs the vector lane.
-        if sidecar.is_some() && semantic::lists_recording(reader, &search.recordings, path)? {
+        let mut seen: Vec<Option<f64>> = Vec::new();
+        if let Some(pictures) = pictures {
+            seen.extend(field.clip.rows(path).into_iter().map(|row| pictures.row(row as usize).1));
+        }
+        seen.dedup();
+        if seen.len() > 1 {
+            return Err(Reason::VectorLane);
+        }
+        let seen = seen.pop().flatten();
+        let scene = match lent.as_ref().filter(|lent| !lent.page.part) {
+            Some(Lent { path, page, .. }) => {
+                let file = page.media_file.clone().filter(|file| !file.is_empty()).unwrap_or_else(|| path.clone());
+                Some(Scene { file, time: page.frame_ts, page: path.clone() })
+            }
+            None => self.scene(&page, seen.or(first.said.map(|time| time as f64)))?,
+        };
+        let lender = lent.map(|lent| (lent.path, lent.stored.revision));
+        Ok(Selected { path: path.to_owned(), page, stored, shown: first, seen, scene, lender })
+    }
+
+    /// The picture that a video keeps of the moment `at`.
+    fn scene(&self, page: &Page, at: Option<f64>) -> Result<Option<Scene>, Reason> {
+        let Run { reader, search, pages, .. } = *self;
+        let file = page.media_file.as_deref().filter(|file| !file.is_empty());
+        let (Some(at), Some(file)) = (at, file.filter(|_| page.media_type.as_ref() == Some(&search.frames.kind))) else {
+            return Ok(None);
+        };
+        let scene = search.frames.nearest(Path::new(&reader.state.vault.root), file, at)?;
+        // Python leaves the hit out when the picture has no page.
+        scene.as_ref().map_or(Ok(()), |scene| pages.page(&scene.page).map(|_| ()))?;
+        Ok(scene)
+    }
+
+    /// What the page at `path` lends to the hit of its Source, at `source`.
+    fn lent(&self, source: &str, stored: &Stored, path: &str) -> Result<Lent, Reason> {
+        let Run { search, pages, .. } = *self;
+        let page = pages.page(path)?;
+        let (number, start) = if page.part {
+            let first = stored.extracted.as_ref().map_or(0, |text| text.chars().count());
+            parents::standing(pages, &search.parts, path, source, first)?
+        } else {
+            (1, 0)
+        };
+        Ok(Lent { path: path.to_owned(), stored: pages.lending(path, &page)?, page, number, start })
+    }
+
+    /// The text of a captured Source of several timed lines, which a hit quotes by its turns
+    /// (`find._transcript_match`).
+    fn transcript(&self, path: &str, page: &Page, stored: &Stored) -> Result<Option<Vec<char>>, Reason> {
+        let Run { reader, search, pages, .. } = *self;
+        let timed = |text: &[char]| timed::lines(text).map(|lines| lines.len() > 1);
+        if !pages.is_source(path) || !stored.body.contains('[') || !timed(&stored.body.chars().collect::<Vec<char>>())? {
+            return Ok(None);
+        }
+        let raw = page.page_type.as_deref().is_some_and(|kind| search.quoted.contains(&kind.to_lowercase()));
+        if !raw || parents::count(reader, path)? > 1 {
+            return Ok(None);
+        }
+        let Some(text) = &stored.extracted else {
+            // The text that an import fenced is not ported.
+            return if page.media_type.is_some() { Ok(None) } else { Err(Reason::PageUnported) };
+        };
+        if search.passages.attributed(text) {
             return Err(Reason::PageUnported);
         }
-        Ok(Selected { path: path.to_owned(), page, stored, excerpt, passage })
+        Ok(if search.passages.quotable(&stored.body)? { Some(text.chars().collect()) } else { None })
     }
 
     fn render(
         &self,
         request: &Request,
-        selected: Vec<Selected>,
+        mut selected: Vec<Selected>,
         ranks: &Ranks,
         revision: Option<i64>,
     ) -> Result<Reply, Reason> {
         let Run { reader, search, query, pages, .. } = *self;
-        let cited = !selected.is_empty() && citations::kept(reader)?;
-        let mut links = links::Links::new(reader);
+        let order = fused(selected.len(), self.found.len(), query.shown);
+        selected.truncate(order.iter().filter(|place| matches!(place, Place::Page(_))).count());
+        // A vault without collections says nothing of citations.
+        let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
+        let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
+        let mut links = links::Links::new(reader, pages.silence()?);
         let linking: Vec<_> =
             selected.iter().map(|held| (held.path.as_str(), &*held.page, held.stored.attributed)).collect();
         let pointed = search.pictures.attach(reader, pages, &links, &linking)?;
@@ -829,22 +1196,34 @@ impl Run<'_> {
         let mut logged = Vec::new();
         // The first file that the caller can look at: a hit's own, else a linked picture.
         let (mut own, mut linked) = (None, None);
-        for (at, (held, pointed)) in selected.iter().zip(pointed).enumerate() {
-            let Selected { path, page, stored, excerpt, passage } = held;
+        let mut pointed = pointed.into_iter();
+        for (at, place) in order.iter().enumerate() {
+            let held = match place {
+                Place::Page(page) => &selected[*page],
+                Place::Dataset(found) => {
+                    let (hit, record, row) = self.dataset(&self.found[*found], &mut links)?;
+                    hits.push(hit);
+                    records.push(record);
+                    logged.push(row);
+                    continue;
+                }
+            };
+            let pointed = pointed.next().ok_or(Reason::StoreError)?;
+            let Selected { path, page, stored, shown: Shown { excerpt, passage, said, .. }, seen, scene, lender } = held;
             let file = stored.file.clone().map_or_else(|| projected(reader, path), Ok)?;
             let id = identity(reader, path)?;
             let memory_ref = id.as_ref().map(|id| format!("{}{id}", reader.state.names.ref_prefix));
-            let page_type = page.page_type.as_ref().map_or(J::Null, J::str);
+            let page_type = pages.listed_type(path, page)?.map_or(J::Null, J::str);
             let facts = pages.facts(path)?;
+            let named = J::Str(read::page_id(id.as_deref(), path, &file));
+            let signals = J::Obj(signals(path, ranks, *seen));
             let mut hit = vec![
-                ("id".to_owned(), J::Str(read::page_id(id.as_deref(), path, &file))),
+                if query.full { ("path".to_owned(), J::str(path)) } else { ("id".to_owned(), named.clone()) },
                 ("type".to_owned(), page_type.clone()),
                 ("title".to_owned(), J::str(&page.title)),
                 ("updated".to_owned(), J::str(&page.updated)),
             ];
-            let shown = excerpt::compact(excerpt);
-            if !shown.is_empty() {
-                let shown = if reader.state.surface.links_by_title { links.render(&shown)? } else { shown };
+            if let Some(shown) = self.excerpt(excerpt, &mut links)? {
                 hit.push(("excerpt".to_owned(), J::Str(shown)));
             }
             if let Some(provenance) = ranks.expansion.provenance.get(path) {
@@ -856,18 +1235,21 @@ impl Run<'_> {
                         unit: provenance.seed.clone(),
                         revision: pages.revision(&provenance.seed)?,
                         fragment: serde_json::to_string(&shown).map_err(|_| Reason::StoreError)?,
+                        whole: false,
                     });
                 }
                 hit.push(("graph".to_owned(), shown));
             }
             hit.extend(self.media(path, page)?);
             if own.is_none() {
-                own = search.moves.view(page.media_type.as_deref(), page.media_file.as_deref())?;
+                let half = search.moment_half;
+                let shown = said.map(|at| [0.max(at - half), at + half]);
+                own = search.moves.view(page.media_type.as_deref(), page.media_file.as_deref(), shown)?;
             }
             if !pointed.pictures.is_empty() {
                 for pointer in &pointed.pictures {
                     if linked.is_none() {
-                        linked = search.moves.view(Some(&search.pictures.kind), Some(&pointer.file))?;
+                        linked = search.moves.view(Some(&search.pictures.kind), Some(&pointer.file), None)?;
                     }
                     // Each names another page, whose release the door decides too.
                     records.push(Record {
@@ -875,6 +1257,7 @@ impl Run<'_> {
                         unit: pointer.path.clone(),
                         revision: pages.revision(&pointer.path)?,
                         fragment: serde_json::to_string(&pointer.shown).map_err(|_| Reason::StoreError)?,
+                        whole: false,
                     });
                 }
                 let shown = pointed.pictures.into_iter().map(|pointer| pointer.shown).collect();
@@ -883,43 +1266,96 @@ impl Run<'_> {
             if pointed.more {
                 hit.push(("pictures_truncated".to_owned(), J::Bool(true)));
             }
-            if let Some(Passage { text, offset, length }) = passage {
-                hit.push(("matched_part".to_owned(), J::Int(1)));
+            if let Some(at) = seen {
+                hit.push(("clip_match_at".to_owned(), J::Str(timed::shown(*at))));
+            }
+            if let Some(Scene { file, time, page }) = scene {
+                hit.push(("scene_frame".to_owned(), J::str(file)));
+                hit.extend(time.map(|time| ("scene_match_at".to_owned(), J::Str(timed::shown(time)))));
+                if lender.as_ref().is_none_or(|(lender, _)| lender != page) {
+                    records.push(Record {
+                        path: page.clone(),
+                        unit: page.clone(),
+                        revision: pages.revision(page)?,
+                        fragment: serde_json::to_string(file).map_err(|_| Reason::StoreError)?,
+                        whole: false,
+                    });
+                }
+            }
+            if let Some(Passage { text, part, offset, length, .. }) = passage {
+                hit.push(("matched_part".to_owned(), J::Int(*part)));
                 let passage = [
                     ("text", J::str(text)),
-                    ("part", J::Int(1)),
+                    ("part", J::Int(*part)),
                     ("offset", J::Int(*offset as i64)),
                     ("length", J::Int(*length as i64)),
                 ];
                 hit.push(("passage".to_owned(), J::obj(passage)));
             }
+            if let Some(at) = said {
+                hit.push(("transcript_match_at".to_owned(), J::Str(timed::shown(*at as f64))));
+            }
             if let Some(status) = facts.status.as_deref().filter(|status| *status != "active") {
                 hit.push(("status".to_owned(), J::str(status)));
             }
-            if let (Some(memory_ref), Some(id)) = (&memory_ref, &id) {
-                if facts.page_type.as_ref().is_some_and(|held| search.corrections.types.contains(held))
-                    && read::present(&Path::new(&search.corrections.receipts).join(format!("{id}.json")))?
-                {
-                    return Err(Reason::PageUnported);
+            if !page.superseded_by.is_empty() {
+                for link in &page.superseded_by {
+                    // The replacement is named here and need not be a hit, so the door decides its release too.
+                    let Some(replacement) = links.target(links::page_part(link), |_| Ok(true))? else { continue };
+                    records.push(Record {
+                        revision: pages.revision(&replacement)?,
+                        fragment: serde_json::to_string(link).map_err(|_| Reason::StoreError)?,
+                        unit: replacement.clone(),
+                        path: replacement,
+                        whole: false,
+                    });
                 }
+                hit.push(("superseded_by".to_owned(), J::Arr(page.superseded_by.iter().map(J::str).collect())));
+            }
+            if query.full && !matches!(&signals, J::Obj(held) if held.is_empty()) {
+                hit.push(("signals".to_owned(), signals.clone()));
+            }
+            if let (Some(memory_ref), Some(id)) = (&memory_ref, &id) {
                 hit.push(("ref".to_owned(), J::str(memory_ref)));
-                if cited && at < search.cited_hits {
-                    citations::uncited(reader, id)?;
-                    hit.push(("cited_by_count".to_owned(), J::Int(0)));
+                if let Some(citations) = citations.as_ref().filter(|_| at < search.cited_hits) {
+                    let cited = citations.of(id, CITATIONS)?;
+                    hit.push(("cited_by_count".to_owned(), J::Int(cited.count)));
+                    if !cited.items.is_empty() {
+                        let named = |item: &Vec<(String, J)>| {
+                            J::Obj(CITATION.iter().filter_map(|name| item.iter().find(|(held, _)| held == name)).cloned().collect())
+                        };
+                        hit.push(("cited_by".to_owned(), J::Arr(cited.items.iter().map(named).collect())));
+                    }
+                    records.extend(cited.records);
                 }
             }
+            if query.full {
+                hit.push(("id".to_owned(), named));
+            }
             let hit = J::Obj(hit);
+            let fragment = serde_json::to_string(&hit).map_err(|_| Reason::StoreError)?;
+            // What a page of the Source lent can stand anywhere in the hit, so the hit is released with both.
+            if let Some((lender, revision)) = lender {
+                records.push(Record {
+                    path: lender.clone(),
+                    unit: lender.clone(),
+                    revision: *revision,
+                    fragment: fragment.clone(),
+                    whole: false,
+                });
+            }
             records.push(Record {
                 path: path.clone(),
                 unit: memory_ref.unwrap_or_else(|| path.clone()),
                 revision: stored.revision,
-                fragment: serde_json::to_string(&hit).map_err(|_| Reason::StoreError)?,
+                fragment,
+                whole: false,
             });
             hits.push(hit);
             logged.push(J::obj([
                 ("path", J::str(path)),
                 ("type", page_type),
-                ("signals", J::Obj(signals(path, ranks))),
+                ("signals", signals),
             ]));
         }
         let count = hits.len();
@@ -929,7 +1365,7 @@ impl Run<'_> {
             _ => format!("Found {count} matches."),
         };
         let mut reply = vec![("user_summary".to_owned(), J::Str(summary)), ("hits".to_owned(), J::Arr(hits))];
-        if let Some((block, named)) = self.referents(&selected, ranks)? {
+        if let Some((block, named)) = self.referents(&order, &selected, ranks)? {
             reply.push(("referents".to_owned(), block));
             for entity in named {
                 records.push(Record {
@@ -937,6 +1373,7 @@ impl Run<'_> {
                     fragment: serde_json::to_string(&entity.shown).map_err(|_| Reason::StoreError)?,
                     unit: entity.reference.unwrap_or_else(|| entity.path.clone()),
                     path: entity.path,
+                    whole: false,
                 });
             }
         }
@@ -956,11 +1393,75 @@ impl Run<'_> {
         })
     }
 
+    /// The excerpt as a hit shows it: whole and with its stored links in a detailed one. A compact hit has none that is
+    /// empty.
+    fn excerpt(&self, excerpt: &str, links: &mut links::Links) -> Result<Option<String>, Reason> {
+        if self.query.full {
+            return Ok(Some(excerpt.to_owned()));
+        }
+        let shown = excerpt::compact(excerpt);
+        let shown = if self.reader.state.surface.links_by_title { links.render(&shown)? } else { shown };
+        Ok(Some(shown).filter(|shown| !shown.is_empty()))
+    }
+
+    /// The hit of a dataset that a value in it brought, the record that the door releases it by, and its row in the log.
+    /// It names the file, which has no id, and its passage has no offset, because no page holds the text.
+    fn dataset(&self, found: &Found, links: &mut links::Links) -> Result<(J, Record, J), Reason> {
+        let Run { search, pages, .. } = *self;
+        let (page, facts) = (pages.page(&found.card)?, pages.facts(&found.card)?);
+        let path = quoted(&found.original).ok_or(Reason::DatasetValues)?;
+        let mut passage = vec![found.passage.clone()];
+        if found.cut {
+            passage.push(search.moves.rows.cut.join(&path));
+        }
+        passage.push(search.moves.rows.next.join(&path));
+        let page_type = page.page_type.as_ref().map_or(J::Null, J::str);
+        let mut hit = vec![
+            ("path".to_owned(), J::str(&found.original)),
+            ("type".to_owned(), page_type.clone()),
+            ("title".to_owned(), J::str(&page.title)),
+            ("updated".to_owned(), J::str(&page.updated)),
+        ];
+        let excerpt = self.excerpt(&found.excerpt, links)?.unwrap_or_default();
+        hit.push(("excerpt".to_owned(), J::Str(excerpt)));
+        hit.push(("passage".to_owned(), J::obj([("text", J::Str(passage.join("\n\n")))])));
+        if let Some(status) = facts.status.as_deref().filter(|status| *status != "active") {
+            hit.push(("status".to_owned(), J::str(status)));
+        }
+        let hit = J::Obj(hit);
+        let record = Record {
+            path: found.original.clone(),
+            unit: found.original.clone(),
+            revision: pages.revision(&found.card)?,
+            fragment: serde_json::to_string(&hit).map_err(|_| Reason::StoreError)?,
+            whole: true,
+        };
+        let row = J::obj([("path", J::str(&found.original)), ("type", page_type), ("signals", J::Obj(Vec::new()))]);
+        Ok((hit, record, row))
+    }
+
     /// The people and things that the query asks for, resolved over the hits.
-    fn referents(&self, selected: &[Selected], ranks: &Ranks) -> Result<Option<(J, Vec<referents::Match>)>, Reason> {
+    fn referents(
+        &self,
+        order: &[Place],
+        selected: &[Selected],
+        ranks: &Ranks,
+    ) -> Result<Option<(J, Vec<referents::Match>)>, Reason> {
         let Run { reader, search, pages, .. } = *self;
         let Some(cue) = self.cue else { return Ok(None) };
-        let hits = selected.iter().map(|held| {
+        let mut titles = Vec::new();
+        for found in self.found {
+            titles.push(pages.page(&found.card)?);
+        }
+        let hits = order.iter().map(|place| {
+            let held = match place {
+                Place::Page(page) => &selected[*page],
+                Place::Dataset(at) => {
+                    let Found { card, original, .. } = &self.found[*at];
+                    let (path, title) = (original.as_str(), titles[*at].title.as_str());
+                    return Ok(referents::Hit { path, facts: pages.facts(card)?, title, body: None, lanes: Vec::new() });
+                }
+            };
             let path = held.path.as_str();
             let lanes = [
                 ("bm25", ranks.bm25.contains_key(path)),
@@ -978,7 +1479,9 @@ impl Run<'_> {
         let hits = hits.collect::<Result<Vec<referents::Hit>, Reason>>()?;
         let day = calendar_day(&search.today).ok_or(Reason::BadFrame)?;
         let reach = if search.graph.enabled {
-            let seeds: Vec<String> = search.referents.anchors(&hits).map(str::to_owned).collect();
+            // A dataset has no edges.
+            let page = |path: &&str| !self.found.iter().any(|found| found.original == *path);
+            let seeds: Vec<String> = search.referents.anchors(&hits).filter(page).map(str::to_owned).collect();
             // Only an entity's page and another seed can meet a seed in the block.
             let entities = search.referents.root(reader);
             let known = seeds.clone();
@@ -1003,14 +1506,8 @@ impl Run<'_> {
         show("media_type", page.media_type.as_ref());
         show("media_file", page.media_file.as_ref());
         show("capture_date_source", pages.capture_date_source(path)?.as_ref());
-        if let Some(kind) = page.media_type.as_ref().map(|kind| kind.to_lowercase()) {
-            // The lines of a recording and the moments of a video are shown by rules that are not ported.
-            if search.recordings.kinds.contains(&kind) {
-                return Err(Reason::PageUnported);
-            }
-            if search.pictures.kind == kind {
-                show("label", search.pictures.label(reader, path)?.as_ref());
-            }
+        if page.media_type.as_ref().is_some_and(|kind| kind.to_lowercase() == search.pictures.kind) {
+            show("label", search.pictures.label(reader, path)?.as_ref());
         }
         Ok(shown)
     }
@@ -1055,22 +1552,23 @@ fn projected(reader: &Reader, path: &str) -> Result<String, Reason> {
 }
 
 /// `Hit.as_dict()["signals"]` for the lanes that this port has.
-fn signals(path: &str, ranks: &Ranks) -> Vec<(String, J)> {
+fn signals(path: &str, ranks: &Ranks, seen: Option<f64>) -> Vec<(String, J)> {
     let mut signals = Vec::new();
     let bm25 = ranks.bm25.get(path);
     if let Some(rank) = bm25 {
         signals.push(("bm25_rank".to_owned(), J::Int(*rank)));
     }
-    // Python's `round`: from the exact value, half to even.
-    let round = |value: f64, digits: usize| J::Float(format!("{value:.digits$}").parse().unwrap_or(0.0));
     let vector = ranks.vector.get(path);
     if let Some((rank, score)) = vector {
         signals.push(("vector_rank".to_owned(), J::Int(*rank)));
-        signals.push(("vector_score".to_owned(), round(f64::from(*score), 4)));
+        signals.push(("vector_score".to_owned(), J::Float(ties::rounded(*score))));
     }
     if let Some((rank, score)) = ranks.clip.get(path) {
         signals.push(("clip_rank".to_owned(), J::Int(*rank)));
-        signals.push(("clip_score".to_owned(), round(f64::from(*score), 4)));
+        signals.push(("clip_score".to_owned(), J::Float(ties::rounded(*score))));
+    }
+    if let Some(at) = seen {
+        signals.push(("clip_frame_ts".to_owned(), J::Float(format!("{at:.2}").parse().unwrap_or(0.0))));
     }
     if bm25.is_none() && vector.is_none() && ranks.expansion.provenance.contains_key(path) {
         signals.push(("graph_hop".to_owned(), J::Bool(true)));
@@ -1090,8 +1588,8 @@ fn logged_search(query: &Query, count: usize, top: Vec<J>) -> J {
         ("kind", J::str("query_log")),
         ("query", J::str(&query.text)),
         ("mode", J::str("hybrid")),
-        ("scope", J::str("kb")),
-        ("filters", J::obj([("types", J::Null), ("projects", J::Null), ("tags", J::Null)])),
+        ("scope", J::str(if query.vault { "vault" } else { "kb" })),
+        ("filters", query.filters.logged()),
         ("limit", J::Int(query.asked)),
         ("rerank", if query.never_rerank { J::Bool(false) } else { J::Null }),
         ("prefer_compiled", J::Bool(true)),
@@ -1107,19 +1605,53 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A dataset must not take the place of the page that ranks with it, nor push the hits past the limit.
+    #[test]
+    fn a_dataset_follows_the_page_of_its_rank() {
+        use Place::{Dataset, Page};
+        assert_eq!(fused(3, 1, 9), [Page(0), Dataset(0), Page(1), Page(2)]);
+        assert_eq!(fused(1, 2, 9), [Page(0), Dataset(0), Dataset(1)]);
+        assert_eq!(fused(3, 3, 3), [Page(0), Dataset(0), Page(1)]);
+    }
+
+    /// The call that a hit names must open the dataset, whatever its name holds.
+    #[test]
+    fn a_path_is_quoted_as_python_quotes_it() {
+        assert_eq!(quoted("a b/\u{e9}\u{2013}.json").unwrap(), "'a b/\u{e9}\u{2013}.json'");
+        assert_eq!(quoted("keeper's.json").unwrap(), "\"keeper's.json\"");
+        assert!(["a'b\"c", "a\\b", "a\u{a0}b", "a\u{200b}b"].iter().all(|path| quoted(path).is_none()));
+    }
+
     /// A filter or an option that the port ignored would return pages that the caller excluded.
     #[test]
     fn an_argument_the_port_does_not_apply_refuses() {
-        let tide = |limit, never_rerank| Ok(Asked { query: "tide".to_owned(), limit, never_rerank });
+        let asked = |limit, never_rerank, filters| {
+            Ok(Asked { query: "tide".to_owned(), limit, never_rerank, full: false, vault: false, filters })
+        };
+        let tide = |limit, never_rerank| asked(limit, never_rerank, Filters::default());
         assert_eq!(arguments(&json!({"query": "tide", "limit": 500, "deep": null}), 15), tide(500, false));
         assert_eq!(arguments(&json!({"query": "tide"}), 15), tide(15, false));
         assert_eq!(arguments(&json!({"query": "tide", "options": {"rerank": false}}), 15), tide(15, true));
+        assert_eq!(arguments(&json!({"query": "tide", "filters": {}, "detail": "compact"}), 15), tide(15, false));
         for args in [
-            json!({"query": "tide", "types": ["alpha"]}),
+            json!({"query": "tide", "file_types": ["image"]}),
+            json!({"query": "tide", "options": {"file_types": ["image"]}}),
+        ] {
+            let mut same = Filters::default();
+            same.set("file_types", &json!(["image"])).unwrap();
+            assert_eq!(arguments(&args, 15), asked(15, false, same), "{args}");
+        }
+        for args in [
+            json!({"query": "tide", "types": "alpha"}),
+            json!({"query": "tide", "people": ["alpha"]}),
+            json!({"query": "tide", "filters": {"page.type": "alpha"}}),
+            json!({"query": "tide", "file_types": ["image"], "options": {"file_types": ["video"]}}),
+            json!({"query": "tide", "detail": "whole"}),
             json!({"query": "tide", "limit": 0}),
             json!({"query": "tide", "limit": true}),
             json!({"query": "tide", "deep": false}),
             json!({"query": "tide", "options": {"rerank": false, "mode": "keyword"}}),
+            json!({"query": "tide", "options": {"scope": "kb-only"}}),
             json!({"limit": 3}),
         ] {
             assert_eq!(arguments(&args, 15), Err(Reason::ArgsUnported), "{args}");

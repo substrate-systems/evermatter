@@ -295,8 +295,20 @@ impl Matrix {
     }
 }
 
+/// The rows of `nearest` that can decide the place of their page. Only its best one does when all of them fit, and a
+/// filter that lets most pages through leaves more rows to read than any other step of a search.
+pub fn decisive(mut near: Vec<Row>, most: usize) -> Vec<Row> {
+    if near.len() <= most {
+        let mut best: HashMap<Arc<str>, f32> = HashMap::new();
+        near.retain(|row| row.score >= *best.entry(row.path.clone()).or_insert(row.score) - 2.0 * ROUNDING);
+    }
+    near
+}
+
 /// The scores of these rows from the sidecar's own bytes, best first; equal ones by page and chunk.
-pub fn exact(conn: &Connection, query: &[f32], rows: Vec<Row>, control: &Control) -> Result<Vec<Row>, Reason> {
+pub fn exact(conn: &Connection, query: &[f32], mut rows: Vec<Row>, control: &Control) -> Result<Vec<Row>, Reason> {
+    // In the order of the file's index, which a disk reads far faster than the order of the scores.
+    rows.sort_unstable_by(|one, other| (&one.path, one.chunk).cmp(&(&other.path, other.chunk)));
     let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
     let mut statement =
         conn.prepare_cached("SELECT vector FROM chunks WHERE file_path = ? AND chunk_idx = ?").map_err(fail)?;
@@ -428,6 +440,7 @@ mod half {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::time::{Duration, Instant};
 
     use super::*;
@@ -509,6 +522,30 @@ mod tests {
             assert_eq!(found(&matrix, &conn, &query, most, "page 4.md"), best(&conn, &query, most, "page 4.md"));
         }
         assert_eq!(Matrix::load(&conn, WIDTH, matrix.bytes() - 1, &control()).err(), Some(Reason::MemoryGrant));
+    }
+
+    /// Rounded scores can put another row of a page first, so to read that one alone would show the wrong text and rank
+    /// the page too low. A lane that is cut short counts every row.
+    #[test]
+    fn a_page_keeps_every_row_that_can_be_its_best_one() {
+        if !halves() {
+            return;
+        }
+        let conn = sidecar();
+        // A row in quite another direction can never be the best one.
+        let far: Vec<u8> = (0..WIDTH).flat_map(|at| f32::from(u8::from(at == 0)).to_le_bytes()).collect();
+        conn.execute("INSERT INTO chunks VALUES ('page 1.md', 600, ?)", [far]).unwrap();
+        let matrix = Matrix::load(&conn, WIDTH, usize::MAX, &control()).unwrap();
+        let query = vector(1004);
+        let near = |most| matrix.nearest(&query, most, |_| Ok(true)).unwrap();
+        let first = |rows: Vec<Row>| -> Vec<Row> {
+            let mut seen = HashSet::new();
+            let rows = exact(&conn, &query, rows, &control()).unwrap();
+            rows.into_iter().filter(|row| seen.insert(row.path.clone())).collect()
+        };
+        assert_eq!(first(decisive(near(601), 601)), first(near(601)));
+        assert_eq!((near(601).len(), decisive(near(601), 601).len()), (601, 600));
+        assert_eq!(decisive(near(60), 60), near(60));
     }
 
     /// A page that was saved again would keep its old rows, and a deleted one would still be found.

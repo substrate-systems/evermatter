@@ -863,8 +863,18 @@ def bind_row(
     It enters as a query of the collection would, so an absent or withheld collection or row
     refuses alike. None where the generic scan of the leaf's own query must answer: no served
     store, a collection the store does not own, or one the binder cannot read by key. `stale_ok`
-    binds an id whose version has moved on, for a reader that guards no write.
+    binds an id whose version has moved on, for a reader that guards no write. A request that runs
+    beside the store thread binds in a unit of that thread, as its `dispatch` does.
     """
+    from . import source_dependencies
+
+    binding = _BOUND.get()
+    server = source_dependencies.request_server()
+    if (binding is None or not _bound_to(binding, vault_root)) and (
+            server is not None and server.root == Path(vault_root).resolve()):
+        return source_dependencies.store_unit(
+            server, lambda: bind_row(vault_root, collection, item_id, stale_ok=stale_ok, profile=profile),
+            wake_maintenance=False)
     writer = _row_reader(vault_root, collection)
     if writer is None:
         return None
@@ -1329,14 +1339,22 @@ def _prepare_row_save(vault_root, binding, profile, action, values, *, released_
 
 
 def row_save_refusal(vault_root, profile, action, values, *, released_manifest) -> collections.CollectionError | None:
-    """Read the first refusal of a row save after resolving its manifest in the same snapshot."""
+    """Read the first refusal of a row save after resolving its manifest in the same snapshot.
+
+    A request that runs beside the store thread, such as one that resumes a held candidate, reads it in a unit of that
+    thread, as its `dispatch` does.
+    """
     from inspect import signature
 
-    from . import record_inputs
+    from . import record_inputs, source_dependencies
 
     binding = _BOUND.get()
     if binding is None or not _bound_to(binding, vault_root):
-        return None
+        server = source_dependencies.request_server()
+        if server is None or server.root != Path(vault_root).resolve():
+            return None
+        return source_dependencies.store_unit(server, lambda: row_save_refusal(
+            vault_root, profile, action, values, released_manifest=released_manifest), wake_maintenance=False)
     save = _prepare_row_save(vault_root, binding, profile, action, values, released_manifest=released_manifest)
     if save is None or isinstance(save, _Replayed):
         return None

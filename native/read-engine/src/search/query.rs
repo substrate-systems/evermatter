@@ -5,6 +5,7 @@ use std::collections::HashSet;
 
 use crate::protocol::Reason;
 
+use super::filters::Filters;
 use super::words::{self, Unit};
 
 /// `commands._validated_find_limit`.
@@ -47,6 +48,12 @@ pub struct Query {
     pub asked: i64,
     /// The caller ruled out a rerank, which the search log keeps.
     pub never_rerank: bool,
+    /// Whether each hit says all that it holds (`detail` "full").
+    pub full: bool,
+    /// Whether the text lanes also read the notes outside the managed folder (`scope` "vault").
+    pub vault: bool,
+    /// What the caller asks of the pages besides the words.
+    pub filters: Filters,
     /// How many hits the reply may hold.
     pub shown: usize,
     /// How many hits the search looks for, which sets how deep each lane is read.
@@ -59,6 +66,11 @@ enum Token {
 }
 
 impl Query {
+    /// The catalogue's flag on each page that the text lanes and the filters read (`lexstore._browse_scope_column`).
+    pub fn scope(&self) -> &'static str {
+        if self.vault { "in_vault" } else { "in_kb" }
+    }
+
     /// A query the port reads. Characters whose class or case the worker may read differently refuse.
     /// `spare` is how many more hits the worker looks for, at most as many again (`egress.pool_limit`).
     pub fn parse(text: &str, asked: i64, spare: i64) -> Result<Query, Reason> {
@@ -85,7 +97,7 @@ impl Query {
         }
         let most = |hits: i64| usize::try_from(hits).map_or(1, |hits| hits.min(MOST_HITS));
         let (shown, pool) = (most(asked), most(asked.saturating_add(spare.min(asked))));
-        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, shown, pool })
+        Ok(Query { needles: needles(&norm), text: text.to_owned(), norm, stems, tokens, words: grouped, asked, never_rerank: false, full: false, vault: false, filters: Filters::default(), shown, pool })
     }
 
     pub fn words(&self) -> impl Iterator<Item = &str> {

@@ -30,6 +30,7 @@ mod rows;
 mod search;
 mod sha256;
 mod shown;
+mod silence;
 mod store;
 mod units;
 mod yaml;

@@ -81,7 +81,7 @@ impl Part for Agenda {
         let (block, from) = (block.clone(), from.clone());
         // The door decides the release of a reply by the paths that it names.
         draft.records.extend(from.into_iter().map(|(path, unit, revision)| {
-            Record { path, unit, revision, fragment: String::new() }
+            Record { path, unit, revision, fragment: String::new(), whole: false }
         }));
         draft.hold(AgendaLine(counts_line(&block, self.rules.horizon)));
         draft.used += size(&block);

@@ -73,9 +73,17 @@ def _statuses(root: Path) -> dict[str, Any]:
 
 def _referents(root: Path, statuses: dict[str, Any]) -> dict[str, Any]:
     """What asks for a person or a thing, and what makes a page one (`referent_resolution`, `entity_registry`)."""
-    from . import entity_types, note_types, referent_resolution, referent_runtime
+    from . import (
+        entity_types,
+        lifecycle_statuses,
+        note_types,
+        referent_resolution,
+        referent_runtime,
+    )
 
     registry = entity_types.load_entity_types(root)
+    # All the spellings in one are a label that no registry has.
+    unregistered = lifecycle_statuses.Basis(root).classify("-".join(statuses))
     return {
         "enabled": referent_runtime.enabled(),
         "nouns": referent_resolution.cue_nouns_for(registry),
@@ -97,6 +105,7 @@ def _referents(root: Path, statuses: dict[str, Any]) -> dict[str, Any]:
         },
         "aliases": {alias: definition.id for alias, definition in registry.by_alias.items()},
         "statuses": {token: status.carryable for token, status in statuses.items()},
+        "unregistered": unregistered.carryable if unregistered.lifecycle_class else None,
         "anchors": referent_runtime._REFERENT_ANCHOR_CAP,  # noqa: SLF001
         "most": referent_resolution.REFERENT_CANDIDATE_CAP,
     }
@@ -135,10 +144,10 @@ def _vocabulary(root: Path) -> dict[str, Any]:
         epistemic_graph,
         find,
         find_policy,
+        media_engines,
         note_types,
         ranking_config,
         relation_registry,
-        source_corrections,
     )
 
     ranking = find._active_ranking()  # noqa: SLF001
@@ -162,7 +171,7 @@ def _vocabulary(root: Path) -> dict[str, Any]:
             for name in (  # nosemgrep: ep-word-set -- the knobs the engine's ranking reads, by field name
                 "rrf_k", "compiled_boost", "source_penalty", "superseded_penalty", "candidate_multiplier",
                 "candidate_floor", "graph_seed_cap", "temporal_boost", "clip_semantic_alpha",
-                "clip_semantic_min_population",
+                "clip_semantic_min_population", "clip_media_restricted_weight",
             )
         } | {
             "lanes": list(ranking_config.LANE_ORDER),
@@ -186,10 +195,15 @@ def _vocabulary(root: Path) -> dict[str, Any]:
             "core_prefix": relation_registry.CORE_PREFIX,
         },
         "units": _units(root),
-        "corrections": {
-            "receipts": str(source_corrections.receipt_root(root)),
-            "types": sorted(basis.keys(note_types.captured_source)),
+        "recordings": {
+            "fields": list(epistemic_graph.source_fields()),
+            "kinds": sorted(media_engines.SPEECH_KINDS),
+            "notes": sorted(basis.keys(note_types.ranks_as_compiled)),
+            "alpha": float(fields["working_set_semantic_alpha"]),
+            "least_rows": int(fields["working_set_semantic_min_population"]),
         },
+        "quoted": sorted(basis.keys(note_types.raw)),
+        "captured": sorted(basis.keys(note_types.captured_source)),
     }
 
 
@@ -346,23 +360,27 @@ def _vectors(root: Path) -> dict[str, Any] | None:
 #: Frontmatter keys whose presence makes a hit's text, title, passage or label come from a rule that the engine's
 #: search does not have. The engine's port boundary, not vocabulary: a hit whose page names one is refused.
 UNPORTED_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed refusal set, see above
-    "artifact_path", "data_file", "declared_passages", "also_imported_from", "imported_from", "parent_media",
-    "part_of", "reading_units", "superseded_by",
+    "artifact_path", "declared_passages",
 )
 
 
 #: Stands for the file in the step that shows a hit's file.
 _FILE_PLACE = "\x00"
+#: Stands for the moment that matched in a recording. No other number of a step is as large as its seconds.
+_MOMENT_PLACE = "999:59:59"
 
 
 @functools.lru_cache(maxsize=8)
 def _moves(_surface: Any) -> dict[str, Any]:
-    """The next step of a search without a hit, and the one that shows a file, by each kind that the surface reads.
+    """The next step of a search without a hit, the one that shows a file, by each kind that the surface reads, and
+    the lines that name the call for a dataset's rows.
 
     A step is a JSON text, because the order of its fields is part of the reply. The bound surface spells its tools.
     """
-    from . import commands, read_next_action
+    from . import capabilities, commands, dataset_values, read_next_action, source_inspection
 
+    reads_rows = capabilities.active_call_text("query_dataset", {"path": _FILE_PLACE})
+    lines = {"cut": source_inspection.value_truncation_line(reads_rows), "next": dataset_values.next_action_line(reads_rows)}
     kinds = {
         variant.action
         for command in commands.PRODUCT_COMMANDS
@@ -370,14 +388,23 @@ def _moves(_surface: Any) -> dict[str, Any]:
         for rendering in command.renderings
         for variant in rendering.variants
     }
-    views = {
-        kind: read_next_action.move({"hits": [{"media_type": kind, "media_file": _FILE_PLACE}]}, search=True)
-        for kind in sorted(kinds)
-    }
+
+    def views(**moment: str) -> dict[str, str]:
+        shown = {
+            kind: read_next_action.move({"hits": [{"media_type": kind, "media_file": _FILE_PLACE, **moment}]}, search=True)
+            for kind in sorted(kinds)
+        }
+        return {kind: json.dumps(view) for kind, view in shown.items() if view is not None}
+
+    whole, timed = views(), views(transcript_match_at=_MOMENT_PLACE)
     return {
         "miss": json.dumps(read_next_action.move({"hits": []}, search=True)),
-        "views": {kind: json.dumps(view) for kind, view in views.items() if view is not None},
+        "views": whole,
+        "moments": {kind: view for kind, view in timed.items() if view != whole.get(kind)},
         "place": _FILE_PLACE,
+        "window": list((read_next_action.moment_window({"transcript_match_at": _MOMENT_PLACE}) or {}).values()),
+        # Around the path of the dataset, which each line quotes.
+        "rows": {name: line.split(repr(_FILE_PLACE)) for name, line in lines.items()},
     }
 
 
@@ -399,10 +426,11 @@ def _pictures() -> dict[str, Any]:
 
 def _passages() -> dict[str, Any]:
     """How a page of an extraction is cut, for what the search reads of it and for the passage that a hit shows."""
-    from . import embeddings, find_parts, media_processing, preserve, provenance
+    from . import embeddings, find_parts, media_processing, media_readings, preserve, provenance
 
     return {
         "heading": preserve._EXTRACTED_HEADING,  # noqa: SLF001
+        "readings": [media_readings._OPEN, media_readings._CLOSE],  # noqa: SLF001
         "low_confidence": preserve.SIDECAR_LOW_CONFIDENCE_SENTINEL,
         "boundaries": [preserve.SIDECAR_PRESERVED_NOTES_SENTINEL, preserve.SIDECAR_ARTIFACT_SENTINEL],
         "legacy_artifact": preserve._LEGACY_ARTIFACT_HEADING,  # noqa: SLF001
@@ -423,9 +451,17 @@ def _parts() -> dict[str, str]:
     return {"folder": extraction_parts.FOLDER_SUFFIX, "file": extraction_parts._PART_PREFIX}  # noqa: SLF001
 
 
+def _frames() -> dict[str, str]:
+    """Which kind of file keeps a picture of each of its scenes, and how their folder is named."""
+    from . import media_engines, media_types, scene_frames
+
+    [kind] = media_types.VISUAL_KINDS & media_engines.SPEECH_KINDS
+    return {"kind": kind, "folder": scene_frames.FRAMES_DIR_SUFFIX}
+
+
 def _values() -> dict[str, Any]:
     """The index of the small datasets' values, and what makes a record of it match (`dataset_values`)."""
-    from . import dataset_values, source_inspection
+    from . import dataset_values, query_data, source_inspection
 
     return {
         "file": dataset_values.STORE_NAME,
@@ -440,6 +476,15 @@ def _values() -> dict[str, Any]:
             dataset_values.NOISE_GATE_FRACTION,
             dataset_values.NOISE_GATE_MIN_COUNT,
         ],
+        "most_records": dataset_values.MAX_CANDIDATE_RECORDS,
+        "most_rows": dataset_values.MAX_ROWS_PER_QUERY,
+        "most_hits": dataset_values.MAX_VALUE_HITS,
+        "shape": {
+            "rows": query_data._COMMON_RECORD_KEYS,  # noqa: SLF001
+            "most_bytes": source_inspection.VALUE_RENDERING_BYTES,
+            "value_chars": source_inspection.VALUE_MAX_CHARS,
+            "window_chars": dataset_values.MAX_VALUE_PASSAGE_CHARS,
+        },
     }
 
 
@@ -450,10 +495,10 @@ def _constants() -> dict[str, Any]:
         collection_profiles,
         commands,
         dataset_values,
-        epistemic_graph,
         find_corpus,
         lexstore,
-        media_engines,
+        media_types,
+        note_types,
         page_citations,
         structured_collections,
         vault,
@@ -477,7 +522,9 @@ def _constants() -> dict[str, Any]:
         "pages": {
             "navigation": sorted(find_corpus.NAVIGATION_BASENAMES),
             "sources": vault.APPEND_ONLY_KB_SUBPATHS[0].lower(),
-            "skill_file": vault_skills.SKILL_FILE.lower(),
+            "append_only": [name.lower() for name in vault.APPEND_ONLY_KB_SUBPATHS],
+            "skill_file": vault_skills.SKILL_FILE,
+            "skill_type": next(iter(note_types.shipped(note_types.agent_skill))).key,
             "card_suffixes": [suffix.lower() for suffix in dataset_values._CARD_SUFFIXES],  # noqa: SLF001
             "manifest": structured_collections.MANIFEST_FILENAME,
             "profiles": sorted(collection_profiles.PROFILES),
@@ -486,24 +533,25 @@ def _constants() -> dict[str, Any]:
         "pictures": _pictures(),
         "passages": _passages(),
         "parts": _parts(),
+        "frames": _frames(),
         "values": _values(),
         "cited_hits": page_citations.RECALL_HITS,
-        "recordings": {
-            "fields": list(epistemic_graph.source_fields()),
-            "kinds": sorted(media_engines.SPEECH_KINDS),
-        },
+        "visual_kinds": sorted(media_types.VISUAL_KINDS),
     }
 
 
 def _settings(root: Path) -> dict[str, Any]:
     """What may change between two requests besides the vocabularies: settings, a rebuild of the vectors, the surface."""
-    from . import capabilities, embeddings, find
+    from . import capabilities, embeddings, find, mode, read_next_action
     from .governance import egress
     from .vocabulary import instances
 
     ranked_by_vectors = not os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS")
     return {
         "moves": _moves(capabilities.current_active_surface()),
+        "moment_half": mode.int_setting(
+            read_next_action.WINDOW_HALF_SETTING, read_next_action.DEFAULT_WINDOW_HALF_SECONDS,
+        ),
         "auto_rerank": bool(find.auto_rerank_allowed_by_policy() and embeddings.ranking_enabled()),
         "embeddings": ranked_by_vectors,
         "vectors": _vectors(root) if ranked_by_vectors else None,

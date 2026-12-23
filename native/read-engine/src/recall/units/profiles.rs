@@ -159,6 +159,7 @@ impl Part for Profiles {
                 unit: page.reference.clone(),
                 revision: recall.pages.revision(&page.path)?,
                 fragment: format!("[{}]", page.reference),
+                whole: false,
             });
             let named = [("domain", J::str(domain)), ("label", J::str(label)), ("ref", J::str(&page.reference))];
             self.entry(named, domain, &reading)
@@ -201,6 +202,7 @@ impl Part for Profiles {
                     unit: line.reference.clone(),
                     revision: line.revision,
                     fragment,
+                    whole: false,
                 });
             }
             held.push((domain.to_owned(), profile.generation.clone()));
@@ -374,13 +376,16 @@ impl Profiles {
             };
             return Ok(J::obj([("route", J::str(route)), ("score", J::Float(score)), ("floor", floor)]));
         }
-        if reading.subjects.contains(&domain) || reading.cut_subjects.contains(&domain) {
+        if reading.subjects.contains(&domain) {
             return Ok(J::obj([("route", J::str("subject"))]));
         }
         for touched in &reading.touched {
             if self.domain(touched)?.above.iter().any(|above| above == domain) {
                 return Ok(J::obj([("route", J::str("ancestor")), ("of", J::str(*touched))]));
             }
+        }
+        if reading.cut_subjects.contains(&domain) {
+            return Ok(J::obj([("route", J::str("subject"))]));
         }
         Ok(J::Null)
     }

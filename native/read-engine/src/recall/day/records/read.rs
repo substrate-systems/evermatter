@@ -157,6 +157,7 @@ pub fn read(
             unit: source.id.clone(),
             revision: source.stamp.generation,
             fragment: String::new(),
+            whole: false,
         });
         reads.push(Some(Read { title: manifest.title.clone(), found }));
     }

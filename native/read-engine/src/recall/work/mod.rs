@@ -41,6 +41,6 @@ pub const PARTS: &[Entry] = &[
 /// Record a served line, so that the door decides the release of its page.
 fn record(recall: &Recall, draft: &mut Draft, path: &str, unit: &str, fragment: String) -> Result<(), Reason> {
     let revision = recall.revision(path)?;
-    draft.records.push(Record { path: path.to_owned(), unit: unit.to_owned(), revision, fragment });
+    draft.records.push(Record { path: path.to_owned(), unit: unit.to_owned(), revision, fragment, whole: false });
     Ok(())
 }

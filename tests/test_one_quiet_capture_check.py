@@ -17,7 +17,15 @@ CAPTURE = "evermatter_capture_nudge.py"
 @pytest.fixture(params=["claude-hooks", "claude-connector-hooks"])
 def client(tmp_path, request):
     """One shipped plugin package with its own copy of the hooks."""
-    shutil.copytree(PACKAGES / request.param / "hooks", tmp_path / "plugin" / "hooks")
+    hooks = tmp_path / "plugin" / "hooks"
+    shutil.copytree(PACKAGES / request.param / "hooks", hooks)
+    # These editions ask for nothing until the account's server has reported the person's level.
+    learn = (
+        "import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+        "from evermatter_continuation_checkpoint import save_hook_cadence; "
+        "save_hook_cadence(Path(sys.argv[2]), 'balanced', 'default', account=True)"
+    )
+    subprocess.run([sys.executable, "-B", "-c", learn, str(hooks), str(tmp_path / "data")], check=True, timeout=30)
     return tmp_path
 
 

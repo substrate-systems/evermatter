@@ -47,6 +47,8 @@ class PublicationResult:
     reason: str | None = None
     #: A ``retry_pending`` attempt that stopped at its time limit or was cancelled, which a later copy can finish.
     stopped: bool = False
+    #: Nothing was tried, because this process already runs another publication of the replica.
+    running: bool = False
 
 
 #: Each publication's private workspace beside the replica is this prefix and its intent token.
@@ -1732,7 +1734,7 @@ def publish_replica_concurrently(
     root = Path(vault_root).resolve()
     serial = _serial(root)
     if not serial.lock.acquire(blocking=False):
-        return PublicationResult("retry_pending", reason="another replica publication is running")
+        return PublicationResult("retry_pending", reason="another replica publication is running", running=True)
     publisher = None
     unwatched = ExitStack()
     try:

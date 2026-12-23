@@ -306,14 +306,14 @@ enum Named {
 }
 
 impl<'a> Reasons<'a> {
-    pub fn new(basis: &'a Basis<'a>, leads: &[String]) -> Reasons<'a> {
-        Reasons {
+    pub fn new(basis: &'a Basis<'a>, leads: &[String]) -> Result<Reasons<'a>, Reason> {
+        Ok(Reasons {
             basis,
             leads: leads.iter().cloned().collect(),
-            links: Links::new(basis.reader),
+            links: Links::new(basis.reader, basis.pages.silence()?),
             named: HashMap::new(),
             bodies: HashMap::new(),
-        }
+        })
     }
 
     /// `relation (direction): words`: the line of the page that holds the link, or else the first paragraph of the page

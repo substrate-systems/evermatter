@@ -470,6 +470,14 @@ def capture_refuses(scope_ids, capture: frozenset[str] | None, *, compiled: poli
     return capture is not None and frozenset(scope_ids) - compiled.class_scope_ids != capture
 
 
+def write_follows_read(root: Path, who: RequestPrincipal, path: str, compiled: policy.Policy) -> bool:
+    """Whether `decide_scopes` decides ``who``'s write to a subject at ``path`` as it decides the read, whatever its scopes."""
+    try:
+        return write_ceiling(root, who) is None and capture_membership(root, path, compiled) is None
+    except UNDECIDED:
+        return False
+
+
 def capture_membership(root: Path, path: str, compiled: policy.Policy) -> frozenset[str] | None:
     """The membership a write to a subject at ``path`` must keep, or None outside every capture folder.
 

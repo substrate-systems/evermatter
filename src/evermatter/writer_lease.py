@@ -263,6 +263,7 @@ _ACTIVE_MUTATION_COMMITTED: ContextVar[bool] = ContextVar(
 )
 _ACTIVE_REQUESTED_COMMIT: ContextVar[bool] = ContextVar("exomem_active_requested_commit", default=False)
 _ACTIVE_MUTATION_STEP: ContextVar[bool] = ContextVar("exomem_active_mutation_step", default=False)
+_ACTIVE_PREPARATORY_STEP: ContextVar[bool] = ContextVar("exomem_active_preparatory_step", default=False)
 _ACTIVE_MUTATION_PROTOCOL: ContextVar[tuple[str | None, str | None, str | None, bool] | None] = ContextVar(
     "exomem_active_mutation_protocol", default=None
 )
@@ -685,19 +686,30 @@ def _moved_planned_write(error: BaseException) -> bool:
     Tool layers wrap the raw signal (`AuxiliaryGuardMoved`,
     `RawEnumerationMoved`) in their own error types (`NoteError`,
     `SemanticWriteError`) before it reaches the lease; the chain still carries
-    it, and only these two markers ever name the absorbable pre-commit race —
-    never a guard on the write's own basis."""
+    it, and only these markers ever name the absorbable pre-commit race —
+    never a guard on the page the write changes."""
     from .relation_review import AuxiliaryGuardMoved
+    from .semantic_writes import SharedFileMoved
     from .source_capture import RawEnumerationMoved
 
+    return _in_cause_chain(error, (AuxiliaryGuardMoved, RawEnumerationMoved, SharedFileMoved))
+
+
+def _in_cause_chain(error: BaseException, kinds: tuple[type[BaseException], ...]) -> bool:
     seen: set[int] = set()
     current: BaseException | None = error
     while current is not None and id(current) not in seen:
         seen.add(id(current))
-        if isinstance(current, (AuxiliaryGuardMoved, RawEnumerationMoved)):
+        if isinstance(current, kinds):
             return True
         current = current.__cause__ or current.__context__
     return False
+
+
+#: How many times one request runs a write again after a shared file moved during its commit.
+#: The race is a single collision, so a third one means another writer keeps winning; the
+#: write is then refused as busy and its save is kept.
+_SHARED_FILE_RERUNS = 2
 
 
 def _with_post_terminal_fanout_acknowledgement(
@@ -1745,8 +1757,11 @@ def mark_active_mutation_committed(*, requested: bool = False) -> None:
     """Mark that the current canonical writer crossed its durable commit boundary.
 
     A commit inside a `mutation_step` is the command's own only when ``requested`` says so, as when a new
-    collection's create commits the call's first row in its transaction.
+    collection's create commits the call's first row in its transaction. A commit inside a preparatory step marks
+    nothing (`mutation_step`).
     """
+    if _ACTIVE_PREPARATORY_STEP.get() and not requested:
+        return
     if _ACTIVE_MUTATION_TRACE.get() is not None:
         _ACTIVE_MUTATION_COMMITTED.set(True)
         if requested or not _ACTIVE_MUTATION_STEP.get():
@@ -4576,6 +4591,9 @@ class IdempotencyStore:
                 if held is not None:
                     return held
                 # One replacement: a terminal that a replacement meets again answers as unknown below.
+                from . import write_intake
+
+                write_intake.note_resend()  # the first send may have landed, so its rule may be in the reading
                 replace_unknown = True
                 continue
             if disposition == "pending":
@@ -5567,6 +5585,9 @@ class IdempotencyStore:
                 return disposition, stored
             remaining = deadline - self.monotonic()
             if remaining <= 0:
+                from . import write_intake
+
+                write_intake.note_resend()
                 raise OpError(
                     "MUTATION_ACKNOWLEDGEMENT_PENDING",
                     "an identical mutation is still executing; its commit outcome is not yet known",
@@ -8181,6 +8202,7 @@ class LeaseManager:
             commit_token = _ACTIVE_MUTATION_COMMITTED.set(False)
             requested_token = _ACTIVE_REQUESTED_COMMIT.set(False)
             step_token = _ACTIVE_MUTATION_STEP.set(False)
+            preparatory_token = _ACTIVE_PREPARATORY_STEP.set(False)
             manager_token = _ACTIVE_LEASE_MANAGER.set(self)
             from .governance.principal import effective_principal
             from .source_result_custody import carry_result
@@ -8298,6 +8320,7 @@ class LeaseManager:
                 _ACTIVE_POST_TERMINAL_FANOUT.reset(post_terminal_token)
                 _ACTIVE_POST_TERMINAL_HOUSEKEEPING.reset(housekeeping_token)
                 _ACTIVE_LEASE_MANAGER.reset(manager_token)
+                _ACTIVE_PREPARATORY_STEP.reset(preparatory_token)
                 _ACTIVE_MUTATION_STEP.reset(step_token)
                 _ACTIVE_REQUESTED_COMMIT.reset(requested_token)
                 _ACTIVE_MUTATION_COMMITTED.reset(commit_token)
@@ -9570,6 +9593,7 @@ class LeaseManager:
         # The last refusal this write absorbed: a wait that runs out in line
         # still names the holder that kept it waiting.
         last_busy: OpError | None = None
+        shared_file_reruns = 0
 
         def holderless_busy() -> OpError:
             return _mutation_busy(None, wait_ms=wait.waited_ms())
@@ -9634,6 +9658,12 @@ class LeaseManager:
                 except OpError as error:
                     if not absorbable(error):
                         raise
+                    from .semantic_writes import SharedFileMoved
+
+                    if _in_cause_chain(error, (SharedFileMoved,)):
+                        shared_file_reruns += 1
+                        if shared_file_reruns > _SHARED_FILE_RERUNS:
+                            raise refuse(error, "auxiliary_changed", error.remediation) from None
                     holder = error.details.get("holder")
                     if isinstance(holder, Mapping) and holder.get("overdue") is True:
                         raise refuse(
@@ -10957,12 +10987,16 @@ def step_request_id(request_id: str, step: str) -> str:
 
 
 @contextmanager
-def mutation_step(step: str) -> Iterator[None]:
+def mutation_step(step: str, *, preparatory: bool = False) -> Iterator[None]:
     """Run an earlier store transaction of a command that commits more than one, under `<request id>:<step>`.
 
     The store keeps one transaction per request identity, so a command's extra transactions each take a
     derived one. The command's own identity stays on its last transaction, which a retry replays.
     Outside a mutation it changes nothing.
+
+    A `preparatory` step only readies the command's own write, and running it again adds nothing, as the fields
+    that a save declares before its row. Its commit is not the command's: until the command's own write commits,
+    an error is that write's refusal, with nothing committed that a retry could repeat, and a reply is no saved one.
     """
     trace = _ACTIVE_MUTATION_TRACE.get()
     if trace is None:
@@ -10970,9 +11004,11 @@ def mutation_step(step: str) -> Iterator[None]:
         return
     token = _ACTIVE_MUTATION_TRACE.set((step_request_id(trace[0], step), trace[1], trace[2]))
     step_token = _ACTIVE_MUTATION_STEP.set(True)
+    preparatory_token = _ACTIVE_PREPARATORY_STEP.set(preparatory)
     try:
         yield
     finally:
+        _ACTIVE_PREPARATORY_STEP.reset(preparatory_token)
         _ACTIVE_MUTATION_STEP.reset(step_token)
         _ACTIVE_MUTATION_TRACE.reset(token)
 
@@ -11104,15 +11140,23 @@ def _busy_write_intake(
         The budget ends in the busy answer, built here while it is still current so the keeper above it keeps the
         input once (`save_answer.busy_answer`). A committed covered save closes a kept row of the same call.
         """
-        from . import save_answer
+        from . import save_answer, supersession_candidates
 
         admission = _answer_admission(command, injected, kwargs)
         scope = _answering_scope(command, injected, kwargs, admission) if save_answer.enabled() else None
+        # A save's list is read before the save runs or is queued, so it never holds the save itself and a busy-intake
+        # receipt carries it, and inside the answer budget, so the read spends its window. It is decided, filtered and
+        # receipted when taken. A preview's list is the dispatcher's, read in the preview's own request snapshot.
         if scope is None:
-            with _in_flight_listing(command, injected, kwargs):
+            with _in_flight_listing(command, injected, kwargs), supersession_candidates.serving(
+                command, injected, kwargs, _leaf_arguments(kwargs),
+            ) as extra:
                 result = _admitted(command, injected, kwargs, admission)
+                additions = extra(result)
         else:
-            with scope as budget:
+            with scope as budget, supersession_candidates.serving(
+                command, injected, kwargs, _leaf_arguments(kwargs),
+            ) as extra:
                 try:
                     result = _admitted(command, injected, kwargs, admission, budget=budget)
                 except OpError as error:
@@ -11120,10 +11164,11 @@ def _busy_write_intake(
                     if answer is None:
                         raise
                     raise answer from error
+                additions = extra(result)
         if admission is None or admission.claim_only:
             # An admitted save settles in `_admitted`, before its reply's `unsettled_writes` block is read.
             result = _settle_committed(command, injected, kwargs, admission, result, proof)
-        return result
+        return supersession_candidates.merge(result, additions)
 
     def _settle_committed(command: Any, injected: tuple[Any, ...], kwargs: dict[str, Any], admission: Any,
                           result: Any, proof: _ResendCommit) -> Any:
@@ -12308,7 +12353,7 @@ def invoke_command(
         with ownership.mutation_fence_scope():
             if worker_route is not None:
                 def run_leaf():
-                    with body_meter as measured, call_spans.span("command.body", measured):
+                    with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                         return _invoke()
 
                 # The store thread runs the leaf in a copy of this context, so its commits find
@@ -12326,7 +12371,7 @@ def invoke_command(
                     )
             try:
                 # The same fixed phase labels as the read-only path below.
-                with body_meter as measured, call_spans.span("command.body", measured):
+                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 call_spans.mark("command.write_leaf_returned")
                 with call_spans.span("command.terminal_filter"):
@@ -12372,6 +12417,7 @@ def invoke_command(
     with ExitStack() as snapshot_scope, title_scope, ownership.read_scope(injected[0], check=title_check) as ownership_scope, \
             disclosure_boundary(injected[0], command.name) as collector, \
             published_admission.deciding(), companions.request_byte_proofs():
+        from . import supersession_candidates
         from .cli_ops import _AuditBudgetExhausted
         from .query_engine.runtime import current_deadline, current_queued_checkpoint
 
@@ -12495,9 +12541,11 @@ def invoke_command(
                         snapshot_scope.enter_context(vault_store_read.request_snapshot(
                             injected[0], catch_up=True, holder=command.name))
                 # Fixed phase labels carry timing only, never caller or vault data.
-                with body_meter as measured, call_spans.span("command.body", measured):
+                with body_meter as measured, call_spans.span("command.body", measured, uncovered=True):
                     result = _invoke()
                 body_returned = True
+                # A save's preview reads its earlier standing choices in this request's snapshot.
+                candidates = supersession_candidates.read_preview(command.name, injected[0])
                 if detached:
                     records_proof = store_governance.records_query_release_proof(result)
                     if records_proof is None:
@@ -12526,6 +12574,9 @@ def invoke_command(
                     if retained_report is not None else nullcontext(),
                 ):
                     try:
+                        if candidates is not None:
+                            # Decided live inside the disclosure boundary, as a recall's block is in the filter below.
+                            result = candidates(result)
                         result = postfilter(command.name, result, injected[0], request_kwargs=kwargs,
                                             checkpoint=record_release_check or snapshot_check or checkpoint,
                                             reprove_aggregate=audit_checkpoint is not None)

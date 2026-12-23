@@ -24,7 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
-from . import context_refs, memory_refs, semantic_units
+from . import context_refs, memory_refs, semantic_units, source_corrections
 from . import find as find_module
 from . import get_page as get_page_module
 from .vault import FrontmatterError, kb_root, parse_frontmatter
@@ -792,13 +792,18 @@ def scan_provenance(
     """Scan note bodies for provenance tags. Read-only; no index/sidecar.
 
     Filter by `tag` ("key" or "key:value" shorthand), or explicit `key`/`value`.
-    Restrict to one file with `path` (else the whole managed root is walked).
+    Restrict to one file with `path` (else the whole managed root is walked). A replaced
+    Source gives no finding; a scan of it reads the page that speaks for it.
     Line numbers are body-relative (provenance never lives in frontmatter).
     """
     key_f, value_f = _resolve_filter(tag, key, value)
 
+    replaced = source_corrections.silence(vault_root)
     if path is not None:
         res = get_page_module.get_page(vault_root, path=path)
+        if replaced.covers(res.path):
+            speaking = source_corrections.speaking_path(vault_root, res.path)
+            res = get_page_module.get_page(vault_root, path=speaking)
         return _scan_body(res.path, res.body, key_f, value_f)
 
     findings: list[ProvenanceFinding] = []
@@ -808,7 +813,7 @@ def scan_provenance(
         except OSError:
             continue
         page = find_module._parse_page(p, mtime, vault_root)
-        if page is None:
+        if page is None or replaced.covers_page(page):
             continue
         findings.extend(_scan_body(page.rel_path, page.body, key_f, value_f))
     findings.sort(key=lambda f: (f.path, f.line_number))

@@ -52,6 +52,7 @@ from . import (
     request_budget,
     runtime_resources,
     semantic_units,
+    source_corrections,
     source_custody,
     structured_filters,
     unit_rows,
@@ -749,7 +750,8 @@ class FreshnessSnapshot:
         """Stable request-local ordinary-recall path projection.
 
         Vector and visual KNN must receive this set before scoring: filtering a
-        ranked raw Records window afterwards can starve admitted pages.  A live
+        ranked raw Records window afterwards can starve admitted pages.  So must a
+        replaced Source, which no lane may rank, whoever asks. A live
         freshness registry supplies it without a walk; CLI/cold callers rebuild
         the same projection from the human-owned Markdown files.
         """
@@ -761,7 +763,9 @@ class FreshnessSnapshot:
                 cached = self._recall_paths[scope]
             # One request has one pending custody, so the shadowed set is
             # built once per scope rather than once per consumer.
-            visible = self._visible_recall_paths[scope] = self._with_pending(cached)
+            visible = self._visible_recall_paths[scope] = self._with_pending(
+                _speaking_paths(self._root, scope, cached)
+            )
         return visible
 
     def proven_recall_paths(self, scope: str) -> frozenset[str]:
@@ -924,10 +928,12 @@ class FreshnessSnapshot:
         admitted = self._pending_recall_paths
         if admitted is None:
             # All scopes share admission membership; selected hydration checks later drift.
+            replaced = source_corrections.silence(self._root)
             admitted = self._pending_recall_paths = frozenset(
                 rel_path
                 for rel_path in pending.current_paths()
-                if recall_policy.is_recall_candidate(self._root, self._root / rel_path)
+                if not replaced.covers(rel_path)
+                and recall_policy.is_recall_candidate(self._root, self._root / rel_path)
             )
         shadowed = pending.shadow_set(projected)
         return shadowed | admitted if admitted else shadowed
@@ -1204,6 +1210,27 @@ def _corpus_walk(vault_root: Path, scope: str) -> Iterable[Path]:
     return find_corpus.corpus_paths(vault_root, scope, disk)
 
 
+#: The last recall projection of each vault and scope without its replaced Sources, with what it came from.
+_SPEAKING_PATHS: dict[tuple[Path, str], tuple[frozenset[str], source_corrections.Silence, frozenset[str]]] = {}
+
+
+def _speaking_paths(vault_root: Path, scope: str, projected: frozenset[str]) -> frozenset[str]:
+    """`projected` without the replaced Sources, built once per projection and set of receipts.
+
+    `projected` itself keeps them: it is what the indexes hold and count, which a receipt never changes.
+    """
+    replaced = source_corrections.silence(vault_root)
+    if not replaced:
+        return projected
+    key = vault_root, scope
+    known = _SPEAKING_PATHS.get(key)
+    if known is not None and known[0] is projected and known[1] is replaced:
+        return known[2]
+    speaking = replaced.without(projected)
+    _SPEAKING_PATHS[key] = projected, replaced, speaking
+    return speaking
+
+
 def _kb_missing(vault_root: Path) -> bool:
     """Whether the managed root folder is missing: a store-mode vault holds its pages in the
     store, so it needs no folder.
@@ -1224,14 +1251,20 @@ def _resolve_page(
     receipt proved, never from an unproven re-read: the overlay's page is the
     only one whose after hash was checked against the receipt. Recall admission
     runs here, at request time, so a pending page inherits no earlier disclosure
-    decision and a pending tombstone hydrates as absence.
+    decision and a pending tombstone hydrates as absence. A replaced Source
+    hydrates as absence too, and loses the answer no evidence: its own id decides
+    here, also while the path that the receipt's id names is behind.
     """
     target = vault_root / rel
-    if not recall_policy.is_recall_candidate(vault_root, target):
+    replaced = source_corrections.silence(vault_root)
+    if replaced.covers(rel) or not recall_policy.is_recall_candidate(vault_root, target):
         return None
     if pending is not None and pending.covers(rel):
-        return pending.page(rel)
+        page = pending.page(rel)
+        return None if page is None or replaced.covers_page(page) else page
     page = _CACHE.get(target, vault_root)
+    if page is not None and replaced.covers_page(page):
+        return None
     from . import lexstore
 
     view = catalog_view or lexstore._admitted_catalog_view(vault_root)
@@ -1578,6 +1611,7 @@ def _with_catalog_scope(function):
         # A store-mode request reads one store revision: the parse cache, the corpus and the
         # admission checks all join this snapshot instead of opening one per page.
         with (
+            source_corrections.one_request(),
             lexstore.admitted_catalog_scope(vault_root),
             store_read.request_snapshot(vault_root),
             lexstore.store_catalogue_scope(vault_root),
@@ -2395,6 +2429,7 @@ def find(
                 prefer_active,
                 resolved_config,
                 _origin_view(vault_root),
+                source_corrections.silence(vault_root),
             )
             unit_cache_key = (unit_request_key, unit_fresh)
             with _span(timings, "cache_lookup", source=find_types.SOURCE_CACHE):
@@ -2607,6 +2642,7 @@ def find(
             snapshot.projection_is_lagging("vault") if widen_outside_kb else False,
             resolved_config,
             _origin_view(vault_root),
+            source_corrections.silence(vault_root),
         )
         with _span(timings, "freshness"):
             fresh = _freshness_key(
@@ -3400,6 +3436,7 @@ def _eligible_unit_records(
 
     from . import semantic_index
 
+    replaced = source_corrections.silence(vault_root)
     eligible: dict[str, tuple[ParsedPage, Any, int]] = {}
     for path in walk:
         if path.name.lower() in _NAVIGATION_BASENAMES:
@@ -3407,7 +3444,7 @@ def _eligible_unit_records(
         if not recall_policy.is_recall_candidate(vault_root, path):
             continue
         page = _CACHE.get(path, vault_root)
-        if page is None or not _passes_filters(
+        if page is None or replaced.covers_page(page) or not _passes_filters(
             page,
             vault_root=vault_root,
             types=None,
@@ -3883,6 +3920,8 @@ def _read_unit_parent_unmeasured(vault_root: Path, parent_path: str) -> _UnitPar
     page = _CACHE.get(vault_root / parent_path, vault_root)
     if page is None:
         return _UnitParent(page=None)
+    if source_corrections.silence(vault_root).covers_page(page):
+        return None
     if not _passes_filters(
         page,
         vault_root=vault_root,
@@ -6999,6 +7038,7 @@ def _window_order(
         else _window_chunks(vault_root, window, scope=scope, size=size, freshness_key=freshness_key)
     )
     plan = window.plan
+    replaced = source_corrections.silence(vault_root)
     for emitted_rows, children in chunks:
         groups: dict[str, list[Any]] = {}
         for emitted in emitted_rows:
@@ -7008,6 +7048,7 @@ def _window_order(
                 row
                 for row in candidates
                 if (members is None or row.path in members) and (row.own or row.via_parent)
+                and not replaced.covers(row.path)
             ]
             if candidates:
                 groups[emitted.path] = candidates
@@ -7140,6 +7181,8 @@ def _find_managed_browse(
         if eligible_paths - candidates - parents:
             raise RetrievalIndexWarming(site="browse_ordering_incomplete")
         candidates &= eligible_paths
+    if replaced := source_corrections.silence(vault_root):
+        candidates = set(replaced.without(candidates))
     metadata = _managed_page_metadata(
         vault_root,
         candidates,
@@ -7662,33 +7705,41 @@ def _beyond_literal(
     return list(ordered.values())[:limit], ranked
 
 
+def successor_link_paths(
+    vault_root: Path, link: str, *, resolver: Any | None, visible: Callable[[str], bool] | None,
+) -> tuple[str, ...]:
+    """The vault paths that one `superseded_by` link may name, best first.
+
+    With a resident `resolver`, the vault's own link rule reads the link, so every spelling that a writer or
+    `audit_fix` puts there names its page: a path from the vault's root or the managed folder, or the shortest
+    unique name. Without one, the link is read as the path it writes, from the vault's root or the managed folder.
+    """
+    from . import context_pack, vault
+
+    if resolver is not None:
+        # A successor is a page, so a collection path that a link once named is not one: no retired lookup.
+        canonical, unresolved = vault.normalize_wikilink(
+            link, vault_root, resolver=resolver, visible=visible, retired=lambda _path: None,
+        )
+        return () if unresolved is not None else (f"{canonical.partition('#')[0]}.md",)
+    target = context_pack._wikilink_target(link)
+    path = target if target.endswith(".md") else f"{target}.md"
+    return tuple(dict.fromkeys((path, managed_form(path)))) if target and stays_in_vault(target) else ()
+
+
 def _current_successor(
     reader: _KeywordReader, links: Sequence[str], *, status_basis: lifecycle_statuses.Basis,
     visible: Callable[[str], bool], resolver: Any | None,
 ) -> ParsedPage | None:
     """The current page at the end of a superseded page's links, or None.
 
-    It follows the first link of each page, as `evolution` does. With a resident `resolver`, the vault's own
-    link rule reads the link, so every spelling that a writer or `audit_fix` puts there names its page: a path
-    from the vault's root or the managed folder, or the shortest unique name. Without one, the link is read as
-    the path it writes, from the vault's root or the managed folder. A page that `visible` refuses reads as a
-    link to nothing, so the chain never crosses it or shows that it exists.
+    It follows the first link of each page, as `evolution` does, read by `successor_link_paths`. A page that
+    `visible` refuses reads as a link to nothing, so the chain never crosses it or shows that it exists.
     """
-    from . import context_pack, vault
-
     page: ParsedPage | None = None
     seen: set[str] = set()
     while links:
-        if resolver is not None:
-            # A successor is a page, so a collection path that a link once named is not one: no retired lookup.
-            canonical, unresolved = vault.normalize_wikilink(
-                links[0], reader.vault_root, resolver=resolver, visible=visible, retired=lambda _path: None,
-            )
-            written = () if unresolved is not None else (f"{canonical.partition('#')[0]}.md",)
-        else:
-            target = context_pack._wikilink_target(links[0])
-            path = target if target.endswith(".md") else f"{target}.md"
-            written = tuple(dict.fromkeys((path, managed_form(path)))) if target and stays_in_vault(target) else ()
+        written = successor_link_paths(reader.vault_root, links[0], resolver=resolver, visible=visible)
         page = next(
             (found for path in written if visible(path) and (found := reader.linked_page(path)) is not None), None,
         )
@@ -7800,16 +7851,22 @@ def _find_managed_keyword(
                     and _make_excerpt(page, query_norm) is not None
                 ),
             })
-    result = lexstore.search_keyword_groups_result(
-        vault_root, query_norm, scope=scope, freshness=freshness_key, limit=limit,
-        allowed_paths=allowed_paths, pending_rows=pending_rows,
-    )
-    if not result.readiness.complete:
-        _raise_catalog_outcome(result.readiness, "keyword")
+
+    def ranked_groups(depth: int) -> list[KeywordGroup]:
+        result = lexstore.search_keyword_groups_result(
+            vault_root, query_norm, scope=scope, freshness=freshness_key, limit=depth,
+            allowed_paths=allowed_paths, pending_rows=pending_rows,
+        )
+        if not result.readiness.complete:
+            _raise_catalog_outcome(result.readiness, "keyword")
+        return list(result.value or ())
+
     groups = [
         replace(group, superseded_by=tuple(page.superseded_by))
         if pending is not None and (page := pending.page(group.path)) is not None else group
-        for group in result.value or ()
+        for group in source_corrections.silence(vault_root).refill(
+            ranked_groups, limit, lambda group: (group.path, group.source_path)
+        )
     ]
     groups, ranked = _beyond_literal(
         reader, groups, recall, scope=scope, limit=limit, eligible_paths=eligible_paths,
@@ -9671,7 +9728,32 @@ def _keyword_match_paths(
     that displaced settled ones would shorten the catalogue half of a
     bounded lane, so each side keeps its own budget instead of competing
     for one. Callers apply their own `limit` after re-sorting.
+
+    A replaced Source is in no answer, and a bounded one is filled up past it.
     """
+    ranked = partial(
+        _ranked_keyword_paths, vault_root, query_norm, scope, freshness=freshness, failed_out=failed_out,
+        repair=repair, pending=pending, allowed_paths=allowed_paths,
+    )
+    replaced = source_corrections.silence(vault_root)
+    return ranked(k=None) if k is None and not replaced else replaced.refill(
+        lambda depth: ranked(k=depth), k, lambda path: (path,)
+    )
+
+
+def _ranked_keyword_paths(
+    vault_root: Path,
+    query_norm: str,
+    scope: str,
+    *,
+    freshness: tuple | None,
+    failed_out: list[str] | None,
+    repair: bool,
+    k: int | None,
+    pending: Any | None,
+    allowed_paths: set[str] | None,
+) -> list[str]:
+    """`_keyword_match_paths` with the replaced Sources still in it."""
     merge_pending = pending is not None and not pending.empty
     admitted_pending: list[str] = []
     if merge_pending and query_norm:

@@ -56,6 +56,7 @@ pub fn shown(recall: &Recall, most: &Most, named: &str) -> Result<Option<(J, Rec
         revision: recall.pages.revision(&path)?,
         fragment: title.clone(),
         path,
+        whole: false,
     };
     let title = match title.char_indices().nth(most.title_chars) {
         None => title,

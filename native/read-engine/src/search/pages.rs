@@ -5,23 +5,24 @@
 
 use std::borrow::Cow;
 use std::cell::{OnceCell, RefCell};
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::{fs, io};
+use std::fs;
 use std::rc::Rc;
 
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::protocol::Reason;
 use crate::read::{self, Reader};
 use crate::records::header_value;
 use crate::sha256;
-use crate::yaml::Y;
+use crate::silence::Silence;
+use crate::yaml::{self, Mode, Y};
 
 use super::excerpt::Text;
-use super::passage::{timed_lines, Passages};
+use super::passage::Passages;
 use super::query::space;
 use super::rank::{self, Facts};
 
@@ -33,8 +34,11 @@ pub struct Config {
     navigation: HashSet<String>,
     /// The folder of the captured Sources (`vault.in_append_only_tree`), lower-case.
     sources: String,
-    /// `vault_skills`: the file name of a skill page, lower-case. Its type can come from the skill format.
+    /// `vault.APPEND_ONLY_KB_SUBPATHS`, lower-case: captured text in them is no skill.
+    append_only: Vec<String>,
+    /// `vault_skills.SKILL_FILE`, and the type that a skill page without one shows (`vault_skills.implied_type`).
     skill_file: String,
+    skill_type: String,
     /// `dataset_values._CARD_SUFFIXES`: pages that stand for a data file.
     card_suffixes: Vec<String>,
     /// The name of the file that describes a collection.
@@ -50,8 +54,8 @@ pub struct Config {
 struct Row {
     page_type: Option<String>,
     media_type: Option<String>,
-    parent_media: Option<String>,
     media_file: Option<String>,
+    frame_ts: Option<f64>,
     part_of: Option<String>,
     superseded_by: Vec<String>,
     title: String,
@@ -76,9 +80,10 @@ pub struct Page {
     pub part: bool,
     /// What the body links, as written.
     pub links: Vec<String>,
-    /// The page names the page that replaces it.
-    pub superseded: bool,
-    plain: bool,
+    /// The pages that replace this one, as its front matter links them.
+    pub superseded_by: Vec<String>,
+    /// Where the picture stands in its video, in seconds.
+    pub frame_ts: Option<f64>,
 }
 
 /// A page's own bytes, read for a hit.
@@ -93,11 +98,15 @@ pub struct Stored {
     pub attributed: bool,
     /// The text that an extraction put on the page.
     pub extracted: Option<String>,
+    /// The page below its front matter.
+    pub body: String,
 }
 
-/// The manifest of a collection, which is a page too: what its file holds.
-struct Manifest {
+/// A page that the store does not own, as its file holds it: the manifest of a collection, and a further part of an
+/// extraction.
+struct Filed {
     text: String,
+    /// The manifest's version. A part has none.
     version: i64,
     hash: String,
 }
@@ -106,32 +115,27 @@ pub struct Pages<'a> {
     reader: &'a Reader<'a>,
     config: &'a Config,
     passages: &'a Passages,
-    /// The folder of the receipts of replaced Sources (`source_corrections.receipt_root`).
-    receipts: &'a Path,
-    replaced: OnceCell<Rc<BTreeSet<String>>>,
+    silence: OnceCell<Silence>,
     facts: RefCell<HashMap<String, Rc<Facts>>>,
     pages: RefCell<HashMap<String, Rc<Page>>>,
     recalled: RefCell<HashMap<String, bool>>,
-    manifests: RefCell<HashMap<String, Rc<Manifest>>>,
+    /// Every page that `recalled` takes for one of the vault, once a caller needed them all.
+    scope: OnceCell<HashSet<String>>,
+    filed: RefCell<HashMap<String, Rc<Filed>>>,
 }
 
 impl<'a> Pages<'a> {
-    pub fn new(
-        reader: &'a Reader<'a>,
-        config: &'a Config,
-        passages: &'a Passages,
-        receipts: &'a Path,
-    ) -> Pages<'a> {
+    pub fn new(reader: &'a Reader<'a>, config: &'a Config, passages: &'a Passages) -> Pages<'a> {
         Pages {
             reader,
             config,
             passages,
-            receipts,
-            replaced: OnceCell::new(),
+            silence: OnceCell::new(),
             facts: RefCell::default(),
             pages: RefCell::default(),
             recalled: RefCell::default(),
-            manifests: RefCell::default(),
+            scope: OnceCell::new(),
+            filed: RefCell::default(),
         }
     }
 
@@ -141,14 +145,13 @@ impl<'a> Pages<'a> {
         if let Some(known) = self.facts.borrow().get(path) {
             return Ok(known.clone());
         }
-        type Columns = (Option<String>, bool, Option<String>, Option<String>, Option<String>, Option<String>);
-        let (page_type, media, updated, script, status_kind, status): Columns = self
+        type Columns = (Option<String>, bool, Option<String>, Option<String>, Option<String>);
+        let (page_type, media, script, status_kind, status): Columns = self
             .reader
             .conn
             .prepare_cached(
                 "SELECT json_extract(ranking_json, '$.page_type'), \
                  json_extract(ranking_json, '$.media_type') IS NOT NULL, \
-                 json_extract(ranking_json, '$.updated'), \
                  json_extract(ranking_json, '$.letter_script'), \
                  json_type(eligibility_view_json, '$.view.status[1]'), \
                  CASE json_type(eligibility_view_json, '$.view.status[1]') \
@@ -157,7 +160,7 @@ impl<'a> Pages<'a> {
             )
             .and_then(|mut statement| {
                 statement
-                    .query_row([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)))
+                    .query_row([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
                     .optional()
             })
             .map_err(self.reader.fail(Reason::PageUnported))?
@@ -170,11 +173,23 @@ impl<'a> Pages<'a> {
             page_type,
             media,
             status: status.filter(|status| !status.is_empty()),
-            updated: updated.unwrap_or_default(),
             script,
         });
         self.facts.borrow_mut().insert(path.to_owned(), facts.clone());
         Ok(facts)
+    }
+
+    /// The page's time alone, from its own column: a question about time asks it of every page in the lanes.
+    pub fn updated(&self, path: &str) -> Result<String, Reason> {
+        self.reader
+            .conn
+            .prepare_cached(
+                "SELECT updated FROM pages \
+                 WHERE path = ? AND ranking_json IS NOT NULL AND eligibility_view_json IS NOT NULL",
+            )
+            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
+            .map_err(self.reader.fail(Reason::PageUnported))?
+            .ok_or(Reason::PageUnported)
     }
 
     pub fn page(&self, path: &str) -> Result<Rc<Page>, Reason> {
@@ -189,7 +204,6 @@ impl<'a> Pages<'a> {
             .map_err(self.reader.fail(Reason::StoreError))?
             .flatten();
         let row: Row = serde_json::from_str(&row.ok_or(Reason::PageUnported)?).map_err(|_| Reason::PageUnported)?;
-        let plain = row.parent_media.is_none() && row.part_of.is_none() && row.superseded_by.is_empty();
         let page = Rc::new(Page {
             title: row.title,
             page_type: row.page_type,
@@ -201,30 +215,58 @@ impl<'a> Pages<'a> {
             media_file: row.media_file,
             part: row.part_of.is_some(),
             links: row.outbound_targets,
-            superseded: !row.superseded_by.is_empty(),
-            plain,
+            superseded_by: row.superseded_by,
+            frame_ts: row.frame_ts,
         });
         self.pages.borrow_mut().insert(path.to_owned(), page.clone());
         Ok(page)
     }
 
-    /// Whether recall may return this page: it is in the catalogue's knowledge scope. Of a collection's folder it
-    /// returns the manifest alone (`recall_policy.is_recall_candidate`).
+    /// Reads which pages of the catalogue are the vault's, for a caller that asks about every page. Both questions
+    /// are answered from indexes, which is far cheaper than a look at each page's row.
+    pub fn survey(&self) -> Result<(), Reason> {
+        let read = |sql: &str| -> Result<HashSet<String>, Reason> {
+            let mut statement = self.reader.conn.prepare_cached(sql).map_err(self.reader.fail(Reason::StoreError))?;
+            let rows = statement.query_map([], |row| row.get(0)).and_then(|rows| rows.collect());
+            rows.map_err(self.reader.fail(Reason::StoreError))
+        };
+        if self.scope.get().is_none() {
+            let mut held = read("SELECT path FROM pages")?;
+            for path in read("SELECT path FROM pages WHERE in_vault < 1 OR in_vault > 1")? {
+                held.remove(&path);
+            }
+            let _ = self.scope.set(held);
+        }
+        Ok(())
+    }
+
+    /// Whether recall may return this page: it speaks, and it is a page of the vault. In every search the lane by
+    /// meaning and the graph also reach the notes outside the managed folder; `Query::scope` bounds the other lanes.
+    /// Of a collection's folder it returns the manifest alone (`recall_policy.is_recall_candidate`).
     pub fn recalled(&self, path: &str) -> Result<bool, Reason> {
         if let Some(known) = self.recalled.borrow().get(path) {
             return Ok(*known);
         }
-        let mut held: bool = self
+        if let Some(scope) = self.scope.get() {
+            return self.recalled_in(path, scope.contains(path));
+        }
+        let held = self
             .reader
             .conn
-            .prepare_cached("SELECT EXISTS(SELECT 1 FROM pages WHERE path = ? AND in_kb = 1)")
+            .prepare_cached("SELECT EXISTS(SELECT 1 FROM pages WHERE path = ? AND in_vault = 1)")
             .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
             .map_err(self.reader.fail(Reason::StoreError))?;
+        self.recalled_in(path, held)
+    }
+
+    /// The same for a page of which the caller knows whether it is one of the vault.
+    pub fn recalled_in(&self, path: &str, mut held: bool) -> Result<bool, Reason> {
+        held &= !self.silence()?.covers(path);
         let layered = held && self.in_layer(path);
         held &= !layered || path.rsplit('/').next() == Some(self.config.manifest.as_str());
         if held && layered {
             let manifest = self.manifest(path)?;
-            self.manifests.borrow_mut().insert(path.to_owned(), Rc::new(manifest));
+            self.filed.borrow_mut().insert(path.to_owned(), Rc::new(manifest));
         }
         self.recalled.borrow_mut().insert(path.to_owned(), held);
         Ok(held)
@@ -232,7 +274,7 @@ impl<'a> Pages<'a> {
 
     /// The manifest at `path`, when the store itself wrote its file and it names a profile that recall admits.
     /// Python reads the file, and it parses any other to decide, which the port does not.
-    fn manifest(&self, path: &str) -> Result<Manifest, Reason> {
+    fn manifest(&self, path: &str) -> Result<Filed, Reason> {
         if !self.reader.has_table("collection_manifests")? || !self.reader.has_table("projection_state")? {
             return Err(Reason::PageUnported);
         }
@@ -251,17 +293,9 @@ impl<'a> Pages<'a> {
             })
             .map_err(self.reader.fail(Reason::PageUnported))?
             .ok_or(Reason::PageUnported)?;
-        let file = Path::new(&self.reader.state.vault.root).join(path);
-        let whole = std::fs::symlink_metadata(&file).is_ok_and(|held| held.is_file());
-        let bytes = std::fs::read(&file).map_err(|_| Reason::ProjectionBehind)?;
-        let hash = sha256::hex_digest(&bytes);
         // The view that the store published orders the front matter in its own way. Before that the file is the
         // text that the store took in.
-        if !whole || (hash != held && published.as_ref() != Some(&hash)) {
-            return Err(Reason::ProjectionBehind);
-        }
-        let text = String::from_utf8(bytes).map_err(|_| Reason::PageUnported)?;
-        let manifest = Manifest { text, version, hash };
+        let manifest = self.file(path, version, |hash| hash == held || published.as_deref() == Some(hash))?;
         let (front, _) = read::split_frontmatter(&manifest.text).ok_or(Reason::PageUnported)?;
         let profile = front.lines().find_map(|line| line.strip_prefix("semantic_profile:")).unwrap_or_default();
         if !self.config.profiles.contains(profile.trim()) {
@@ -270,38 +304,45 @@ impl<'a> Pages<'a> {
         Ok(manifest)
     }
 
-    /// Whether the page still speaks for itself: a recall names the replacement of a Source and never the Source that it
-    /// replaced (`source_corrections.unreplaced`).
-    pub fn speaks(&self, path: &str) -> Result<bool, Reason> {
-        Ok(!self.replaced()?.contains(path))
+    /// The file at `path`, when its digest is one that `known` takes.
+    fn file(&self, path: &str, version: i64, known: impl Fn(&str) -> bool) -> Result<Filed, Reason> {
+        let file = Path::new(&self.reader.state.vault.root).join(path);
+        let whole = fs::symlink_metadata(&file).is_ok_and(|held| held.is_file());
+        let bytes = fs::read(&file).map_err(|_| Reason::ProjectionBehind)?;
+        let hash = sha256::hex_digest(&bytes);
+        if !whole || !known(&hash) {
+            return Err(Reason::ProjectionBehind);
+        }
+        Ok(Filed { text: String::from_utf8(bytes).map_err(|_| Reason::PageUnported)?, version, hash })
     }
 
-    /// The pages that a receipt replaces. A receipt is named after the identity of the replaced page.
-    pub fn replaced(&self) -> Result<Rc<BTreeSet<String>>, Reason> {
-        if let Some(known) = self.replaced.get() {
-            return Ok(known.clone());
+    /// The page as its file holds it, or None when the store owns it. The store owns nothing in a folder whose name
+    /// starts with a dot, where the further parts of an extraction are: the catalogue names the bytes that it read.
+    fn filed(&self, path: &str) -> Result<Option<Rc<Filed>>, Reason> {
+        if let Some(known) = self.filed.borrow().get(path) {
+            return Ok(Some(Rc::clone(known)));
         }
-        let mut replaced = BTreeSet::new();
-        let receipts = match fs::read_dir(self.receipts) {
-            Ok(receipts) => Some(receipts),
-            Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-            Err(_) => return Err(Reason::VaultLayout),
-        };
-        for receipt in receipts.into_iter().flatten() {
-            let name = receipt.map_err(|_| Reason::VaultLayout)?.file_name();
-            let Some(id) = name.to_str().and_then(|name| name.strip_suffix(".json")) else { continue };
-            let lost = self.reader.fail(Reason::StoreError);
-            let mut statement = self
-                .reader
-                .conn
-                .prepare_cached("SELECT path FROM identities WHERE status = 'valid' AND exomem_id = ?")
-                .map_err(&lost)?;
-            let paths = statement.query_map([id], |row| row.get::<_, String>(0)).map_err(&lost)?;
-            for path in paths {
-                replaced.insert(path.map_err(&lost)?);
-            }
+        if !self.page(path)?.part || self.reader.stored(path)? {
+            return Ok(None);
         }
-        Ok(self.replaced.get_or_init(|| Rc::new(replaced)).clone())
+        let read: String = self.column(path, "SELECT content_hash FROM pages WHERE path = ?")?;
+        let filed = Rc::new(self.file(path, 0, |hash| hash == read)?);
+        self.filed.borrow_mut().insert(path.to_owned(), Rc::clone(&filed));
+        Ok(Some(filed))
+    }
+
+    /// The Sources that another page replaced.
+    pub fn silence(&self) -> Result<&Silence, Reason> {
+        if let Some(known) = self.silence.get() {
+            return Ok(known);
+        }
+        let read = Silence::read(self.reader)?;
+        Ok(self.silence.get_or_init(|| read))
+    }
+
+    /// Whether the page still speaks for itself: a recall names the replacement of a Source and never that Source.
+    pub fn speaks(&self, path: &str) -> Result<bool, Reason> {
+        Ok(!self.silence()?.covers(path))
     }
 
     pub fn in_layer(&self, path: &str) -> bool {
@@ -320,26 +361,55 @@ impl<'a> Pages<'a> {
         Ok(!self.config.navigation.contains(&name) && self.recalled(path)?)
     }
 
-    /// `transcript_passages.is_source`: the page lies in the captured Sources.
-    pub fn is_source(&self, path: &str) -> bool {
+    /// The first folder of a page below the managed root, lower-case (`vault.in_append_only_tree`).
+    fn area(&self, path: &str) -> String {
         let prefix = &self.reader.state.vault.managed_prefix;
         let below = path
             .get(..prefix.len())
             .filter(|head| head.eq_ignore_ascii_case(prefix))
             .map_or(path, |_| &path[prefix.len()..]);
-        below.split('/').next().unwrap_or(below).to_lowercase() == self.config.sources
+        below.split('/').next().unwrap_or(below).to_lowercase()
+    }
+
+    /// `transcript_passages.is_source`: the page lies in the captured Sources.
+    pub fn is_source(&self, path: &str) -> bool {
+        self.area(path) == self.config.sources
+    }
+
+    /// The type that a hit shows (`ParsedPage.listed_type`). Ranking reads the written type alone.
+    pub fn listed_type<'p>(&'p self, path: &str, page: &'p Page) -> Result<Option<&'p str>, Reason> {
+        if page.page_type.is_some()
+            || path.rsplit('/').next() != Some(self.config.skill_file.as_str())
+            || self.config.append_only.contains(&self.area(path))
+        {
+            return Ok(page.page_type.as_deref());
+        }
+        let front = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
+        let front: Map<String, Value> = serde_json::from_str(&front).map_err(|_| Reason::PageUnported)?;
+        for key in ["name", "description"] {
+            match front.get(key) {
+                // The store keeps an unquoted day as text, and Python reads it as no text at all.
+                Some(Value::String(text)) if dated(text) => return Err(Reason::PageUnported),
+                // `vault_skills.recognise` reads a name without its links.
+                Some(Value::String(text)) if key == "name" && text.contains("[[") => return Err(Reason::PageUnported),
+                Some(Value::String(text)) if !text.trim_matches(space).is_empty() => {}
+                _ => return Ok(None),
+            }
+        }
+        Ok(Some(&self.config.skill_type))
     }
 
     /// The stored bytes of a page that becomes a hit, when nothing in them adds a field or a passage that the
     /// port does not render.
     pub fn stored(&self, path: &str, page: &Page) -> Result<Stored, Reason> {
-        let name = path.rsplit('/').next().unwrap_or(path).to_lowercase();
-        if !page.plain || (page.page_type.is_none() && name == self.config.skill_file) || self.card(path) {
-            return Err(Reason::PageUnported);
-        }
-        let manifest = self.manifests.borrow().get(path).cloned();
-        let (source, revision, file) = match manifest {
-            Some(manifest) => (manifest.text.clone(), manifest.version, Some(manifest.hash.clone())),
+        // A part ranks for its Source. Where the graph brings one, it stands alone, which is not ported.
+        if page.part { Err(Reason::PageUnported) } else { self.lending(path, page) }
+    }
+
+    /// The same, of a page that lends its text to the hit of its Source.
+    pub fn lending(&self, path: &str, page: &Page) -> Result<Stored, Reason> {
+        let (source, revision, file) = match self.filed(path)? {
+            Some(filed) => (filed.text.clone(), filed.version, Some(filed.hash.clone())),
             None => {
                 let (source, revision) = self.owned(path)?;
                 (source, revision, None)
@@ -351,6 +421,7 @@ impl<'a> Pages<'a> {
         // `vault.markdown_lf`
         let source = if source.contains('\r') { source.replace("\r\n", "\n").replace('\r', "\n") } else { source };
         let (front, body) = read::split_frontmatter(&source).unwrap_or(("", source.as_str()));
+        self.silence()?.admit(front, &self.reader.state.names.identity_keys)?;
         let names = |key: &str| {
             front.lines().any(|line| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')))
         };
@@ -363,9 +434,10 @@ impl<'a> Pages<'a> {
         let shown = searched.trim_matches(space);
         // The catalogue's text is the worker's own reading of this page: any difference is a page that the
         // worker reads in another way.
-        if shown.to_lowercase() != page.body_norm || (self.is_source(path) && timed_lines(body) > 1) {
+        if shown.to_lowercase() != page.body_norm {
             return Err(Reason::PageUnported);
         }
+        let extracted = if page.part { self.passages.part(&source) } else { self.passages.extracted(body)? };
         Ok(Stored {
             text: Text {
                 title_norm: page.title_norm.clone(),
@@ -376,7 +448,8 @@ impl<'a> Pages<'a> {
             file,
             cut: searched != body,
             attributed: self.passages.attributed(body),
-            extracted: self.passages.extracted(body)?.map(str::to_owned),
+            extracted: extracted.map(str::to_owned),
+            body: body.to_owned(),
         })
     }
 
@@ -384,9 +457,8 @@ impl<'a> Pages<'a> {
     /// text a reader may see less of refuses.
     pub fn body(&self, path: &str) -> Result<(String, i64), Reason> {
         self.recalled(path)?;
-        let manifest = self.manifests.borrow().get(path).cloned();
-        let (source, revision) = match manifest {
-            Some(manifest) => (manifest.text.clone(), manifest.version),
+        let (source, revision) = match self.filed(path)? {
+            Some(filed) => (filed.text.clone(), filed.version),
             None => self.owned(path)?,
         };
         let source = if source.contains('\r') { source.replace("\r\n", "\n").replace('\r', "\n") } else { source };
@@ -427,22 +499,24 @@ impl<'a> Pages<'a> {
 
     /// The page's `title` as its front matter writes it, which its chunks start with.
     pub fn written_title(&self, path: &str) -> Result<Option<String>, Reason> {
+        let parsed = |text: &str| {
+            let (front, _) = read::split_frontmatter(text).ok_or(Reason::PageUnported)?;
+            let front = yaml::parse(front, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+            Ok(match front.get("title") {
+                Some(Y::Str(title)) => Some(title.clone()),
+                _ => None,
+            })
+        };
+        if let Some(filed) = self.filed(path)? {
+            return parsed(&filed.text);
+        }
         let title: Option<String> = self.column(
             path,
             "SELECT CASE json_type(frontmatter_json, '$.title') \
              WHEN 'text' THEN json_extract(frontmatter_json, '$.title') END FROM store_pages WHERE path = ?",
         )?;
-        // The store keeps an unquoted day or instant as text, and Python reads it as no title. Other words behind the day
-        // make it a text for both.
-        let instant = |title: &str| {
-            let Some((day, rest)) = title.split_at_checked(10) else { return false };
-            let rest = rest.strip_prefix(['T', 't']).unwrap_or(rest.trim_start_matches([' ', '\t']));
-            rank::calendar_day(day).is_some() && (rest.is_empty() || rest.starts_with(|first: char| first.is_ascii_digit()))
-        };
-        match title {
-            Some(title) if instant(&title) => Err(Reason::PageUnported),
-            title => Ok(title),
-        }
+        // The store keeps an unquoted day as text, and Python reads it as no title.
+        if title.as_ref().is_some_and(|title| dated(title)) { parsed(&self.owned(path)?.0) } else { Ok(title) }
     }
 
     /// The other names in the page's front matter.
@@ -474,8 +548,8 @@ impl<'a> Pages<'a> {
     /// The digest of what a page's file holds.
     pub fn version(&self, path: &str) -> Result<String, Reason> {
         self.recalled(path)?;
-        match self.manifests.borrow().get(path) {
-            Some(manifest) => Ok(manifest.hash.clone()),
+        match self.filed(path)? {
+            Some(filed) => Ok(filed.hash.clone()),
             None => self.column(path, "SELECT sha256 FROM store_pages WHERE path = ?"),
         }
     }
@@ -495,11 +569,11 @@ impl<'a> Pages<'a> {
 
     /// What a collection's manifest says. Its file holds it, whether or not the catalogue has a row for the page yet.
     pub fn manifest_text(&self, path: &str) -> Result<String, Reason> {
-        if let Some(known) = self.manifests.borrow().get(path) {
+        if let Some(known) = self.filed.borrow().get(path) {
             return Ok(known.text.clone());
         }
         let manifest = Rc::new(self.manifest(path)?);
-        self.manifests.borrow_mut().insert(path.to_owned(), manifest.clone());
+        self.filed.borrow_mut().insert(path.to_owned(), manifest.clone());
         Ok(manifest.text.clone())
     }
 
@@ -508,4 +582,9 @@ impl<'a> Pages<'a> {
         let path = path.to_lowercase();
         self.config.card_suffixes.iter().any(|suffix| path.ends_with(suffix.as_str()))
     }
+}
+
+/// Whether text of the store may be an unquoted day of the front matter.
+fn dated(text: &str) -> bool {
+    text.get(..10).is_some_and(|day| rank::calendar_day(day).is_some())
 }

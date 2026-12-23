@@ -1532,6 +1532,81 @@ def test_write_reply_and_replay_withhold_records_advice_after_revocation(stored,
     assert f"not filed in {title}" not in released["user_summary"]
 
 
+def test_each_saves_route_follows_what_its_caller_may_read_at_that_moment(stored, tmp_path, monkeypatch):
+    """Defect: a route computed for an earlier save names a collection, or counts the value of a row, that the
+    release plane has withheld since, or that it withholds from the caller of the next save."""
+    from granted_writer import grant_writer
+    from test_save_advice_scale import append, reconcile
+
+    from evermatter.governance import lifecycle
+    from evermatter.vocabulary import instances
+
+    worker_writes(monkeypatch)
+    govern(stored, "Knowledge Base/Records/Elsewhere/**")
+    folder = stored / "Knowledge Base/_Governance"
+    scope, rule = folder / "scopes/lifecycle.yaml", folder / "rules/lifecycle.yaml"
+    unscoped, shown = scope.read_text(), rule.read_text()
+    access = stored / "Knowledge Base/_access.yaml"
+    external = grant_writer(
+        stored, tmp_path, monkeypatch, writable_paths=["Notes/**"],
+        capture_paths=["Knowledge Base/Notes"], config_dir=tmp_path.parent,
+    )("external")
+    owner = owner_principal(surface="mcp")
+    monkeypatch.setattr(instances, "configuration", lambda _root: None)
+    command = next(c for c in commands.product_commands_for("mcp") if c.name == "remember")
+
+    def withhold(path):
+        scope.write_text(unscoped.replace("Records/Elsewhere/**", path))
+        rule.write_text(shown.replace("ceiling: 4", "ceiling: 0"))
+
+    def release():
+        scope.write_text(unscoped)
+        rule.write_text(shown)
+        access.write_text("excluded: []\n")
+
+    def save(slug, principal=external):
+        with request_scope(principal):
+            reply = writer_lease.invoke_command(
+                command, stored, **{**QUOKKA, "status": "active", "title": f"Quokka census meadow {slug}",
+                                    "content": "## Observations\n\n- [finding] The quokka population grew.\n",
+                                    "relation_disposition": "reviewed_none",
+                                    "relation_review_reason": "The census stands on its own."},
+                idempotency_key=slug, idempotency_principal_scope=principal.audience_id)
+        assert "sync" not in reply, (slug, reply["sync"])
+        assert "records_routing" in reply or work not in json.dumps(reply), slug
+        return reply.get("records_routing", {}).get("matched_terms")
+
+    with store_thread(stored):
+        work = claimed_work(stored)
+        # "meadow" is a claim of the collection only while two of its rows have the same words.
+        (_, _), (_, row) = rows = append(stored, work, [{"title": "Meadow walk"}, {"title": "Walk, meadow"}]).items()
+        reconcile(stored, work, [key for key, _path in rows])
+        everything = ["census", "meadow", "quokka"]
+        assert save("first") == everything
+
+        withhold(row.removeprefix("Knowledge Base/"))
+        assert save("row-withheld") == ["census", "quokka"]
+        assert save("row-withheld-owner", owner) == everything
+        release()
+        assert save("row-released") == everything
+
+        withhold(work.removeprefix("Knowledge Base/"))
+        assert save("manifest-withheld-owner", owner) == everything
+        assert save("manifest-withheld") is None
+        release()
+        assert save("manifest-released") == everything
+
+        access.write_text(f"excluded: [{work.removeprefix('Knowledge Base/')}]\n")
+        assert save("manifest-excluded") is None
+        release()
+        assert save("manifest-readmitted") == everything
+
+        with monkeypatch.context() as forgotten:
+            tombstones = lifecycle.tombstoned_paths
+            forgotten.setattr(lifecycle, "tombstoned_paths", lambda root: tombstones(root) | {work})
+            assert save("manifest-tombstoned") is None
+
+
 def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatch):
     """Defect: a routing fault discarded every advice block of the save, such as the names it
     links that no page declares, and marked the whole advice failed."""
@@ -1565,43 +1640,79 @@ def test_a_routing_fault_costs_a_save_only_its_routing_advice(stored, monkeypatc
     assert replay["undeclared_referents"] == reply["undeclared_referents"]
 
 
-def test_a_save_whose_advice_outruns_its_allowance_replies_with_its_outcome_and_marks_the_rest(stored, monkeypatch):
+@pytest.mark.parametrize("slow", ["structure", "routing", "sweep"])
+def test_a_save_whose_advice_outruns_its_allowance_replies_with_what_it_finished_and_marks_the_rest(
+    stored, monkeypatch, slow,
+):
     """Defect: a save ran every advice step whatever it cost, so one slow read held the reply, and on the
-    fallback the store thread, for as long as the read ran. Past the allowance the rest is left out, and the reply
-    and its replay say that the advice is unavailable."""
-    from evermatter import semantic_writes, topic_carrier_considerations, write_advice
+    fallback the store thread, for as long as the read ran. The routing step read every collection before it
+    looked at the time, and a stop after it lost the route that it had found. Past the allowance the rest is
+    left out, the finished blocks stay, and the reply and its replay say that the advice is unavailable."""
+    from evermatter import (
+        capture_sweep,
+        due_state,
+        semantic_writes,
+        structured_collections,
+        topic_carrier_considerations,
+        write_advice,
+    )
 
     worker_writes(monkeypatch)
     arguments = {**QUOKKA, "status": "active", "idempotency_key": "advice-allowance"}
-    structure, routing = semantic_writes._structure_suggestion, semantic_writes._records_routing
-    later: list[str] = []
+    routing, targets = semantic_writes._records_routing, due_state.routing_targets
+    ran: list[str] = []
+    advising = threading.local()
 
-    def slow_structure(*args, **keywords):
-        # A read that works, as an aggregate walk on a large memory does: the allowance counts CPU time.
-        spent = time.thread_time() + 0.2
-        while time.thread_time() < spent:
-            pass
-        return structure(*args, **keywords)
+    def outrun(real, name):
+        def slowly(*args, **keywords):
+            # A read that works, as an aggregate walk on a large memory does: the allowance counts CPU time.
+            if name != "manifest" or getattr(advising, "routes", False):
+                ran.append(name)
+                spent = time.thread_time() + write_advice.ADVICE_SECONDS + 0.1
+                while time.thread_time() < spent:
+                    pass
+            return real(*args, **keywords)
+
+        return slowly
 
     def advice_routing(*args, require_visible_claims=False, **keywords):
         # The leaf routes the stored observation too; only the reply's advice asks for visible claims.
         if require_visible_claims:
-            later.append("routing")
+            ran.append("routing")
         return routing(*args, require_visible_claims=require_visible_claims, **keywords)
 
+    def advice_targets(*args, require_visible_claims=False, **keywords):
+        advising.routes = require_visible_claims
+        try:
+            return targets(*args, require_visible_claims=require_visible_claims, **keywords)
+        finally:
+            advising.routes = False
+
     with store_thread(stored):
-        claimed_work(stored)
-        monkeypatch.setattr(write_advice, "ADVICE_SECONDS", 0.1, raising=False)
-        monkeypatch.setattr(semantic_writes, "_structure_suggestion", slow_structure)
+        work = claimed_work(stored)
+        assert len(due_state._load_shared(stored)["claims"]) > 1
         monkeypatch.setattr(semantic_writes, "_records_routing", advice_routing)
-        monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *_a, **_k: later.append("carrier"))
+        monkeypatch.setattr(due_state, "routing_targets", advice_targets)
+        monkeypatch.setattr(topic_carrier_considerations, "after_write", lambda *_a, **_k: ran.append("carrier"))
+        module, name, label = {
+            "structure": (semantic_writes, "_structure_suggestion", "structure"),
+            "routing": (structured_collections, "load_manifest", "manifest"),
+            "sweep": (capture_sweep, "advisory", "sweep"),
+        }[slow]
+        monkeypatch.setattr(module, name, outrun(getattr(module, name), label))
         reply = call(stored, "remember", **arguments)
         replay = call(stored, "remember", **arguments)
 
     unavailable = {"state": "unavailable", "reason": "advice_skipped"}
     assert reply["path"] and reply["sync"] == unavailable
-    assert later == []
+    # Routing stops after the first of several manifests, and no step starts after the one that ran out.
+    assert ran == {"structure": ["structure"], "routing": ["routing", "manifest"], "sweep": ["routing", "sweep"]}[slow]
+    if slow == "sweep":
+        assert reply["records_routing"]["collection"] == work
+    else:
+        assert "records_routing" not in reply
     assert replay["replayed"] is True and replay["sync"] == unavailable
+    assert replay.get("records_routing") == reply.get("records_routing")
 
 
 INLINE_SAVES = {
@@ -5551,12 +5662,8 @@ def test_an_arrival_save_whose_reply_is_withheld_after_its_commit_reports_it_sto
 
 
 def _bound_ticket(reply: dict) -> str:
-    """The save-bound ticket in a one-step reply's served line, the only place the reply carries it."""
-    import re
-
-    from evermatter import upload_handoff
-
-    return re.search(r"T='(" + re.escape(upload_handoff.TOKEN_PREFIX) + "[0-9a-f]{64})", reply["send"]["shell"])[1]
+    """The save-bound ticket of a one-step reply: its `send` values carry it."""
+    return reply["send"]["ticket"]
 
 
 def test_a_source_bound_arrival_save_with_a_withheld_reply_answers_saved_and_reads_its_receipt(

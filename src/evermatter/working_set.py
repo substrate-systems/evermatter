@@ -52,6 +52,7 @@ from . import (
     recap_folder,
     request_budget,
     semantic_units,
+    source_corrections,
     working_set_conversation,
     working_set_currency,
     working_set_heat,
@@ -1587,6 +1588,7 @@ def task_candidates(
     from . import (
         bm25,
         collection_claims,
+        context_catalogue,
         context_task,
         find,
         find_types,
@@ -1643,6 +1645,24 @@ def task_candidates(
             statistics = bm25.CorpusStatistics.of(token_corpus)
             context_task._deadline_check()
             allowed = set(token_corpus)
+    # A thread is one lead, its newest revision, as the map serves it (`context_views._world`). The heads are read
+    # among the pages this caller may be served, so a head it may not see never silences its thread. Every revision
+    # stays searchable, so an older revision's words still reach the thread, at the best rank any revision reached.
+    heads: dict[str, Any] = {}
+    for entry in entries:
+        if entry.kind == context_catalogue.KIND_THREAD and entry.thread_key and entry.path in allowed:
+            head = heads.get(entry.thread_key)
+            if head is None or (entry.thread_order, entry.entry_id) > (head.thread_order, head.entry_id):
+                heads[entry.thread_key] = entry
+
+    def newest(paths: Iterable[str]) -> list[str]:
+        """Each page, a thread revision as its thread's head, once, in the order the lane ranked them."""
+        return list(dict.fromkeys(
+            heads[entry.thread_key].path
+            if path in allowed and (entry := by_path.get(path)) is not None and entry.thread_key in heads
+            else path
+            for path in paths
+        ))
 
     def add(path: str, origin: str) -> None:
         if path not in by_path or path not in allowed:
@@ -1694,7 +1714,7 @@ def task_candidates(
             context_task._deadline_check()
             if len(hits) > limit:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:limit]:
+            for path in newest(path for path, _score in hits[:limit]):
                 add(path, origin)
             continue
         kept_units: list = []
@@ -1723,9 +1743,10 @@ def task_candidates(
             hits = result.value or []
             if len(hits) > depth:
                 missing.append({"role": "task_context", "reason": "lane_truncated"})
-            for path, _score in hits[:depth]:
+            ranked = newest(path for path, _score in hits[:depth])
+            for path in ranked:
                 add(path, origin)
-            rankings.append([path for path, _score in hits[:depth]])
+            rankings.append(ranked)
         if budget_exhausted("working_set.task_context_vector"):
             missing.append({"role": "task_context", "reason": "budget"})
             break
@@ -1741,9 +1762,10 @@ def task_candidates(
             dense = origin, reading
         if vector_state == "lane_failed":
             missing.append({"role": "task_context", "reason": "lane_failed"})
-        for path in vector_paths:
+        ranked = newest(vector_paths)
+        for path in ranked:
             add(path, origin)
-        rankings.append(list(vector_paths))
+        rankings.append(ranked)
         if categories:
             method_queries.append((origin, query_text))
     if restricted:
@@ -1780,9 +1802,10 @@ def task_candidates(
         if not methods.readiness.complete:
             missing.append({"role": "task_context", "reason": "lane_failed"})
         else:
-            for hit in (methods.value or [])[:limit]:
-                add(hit.parent_path, origin)
-            rankings.append([hit.parent_path for hit in (methods.value or [])[:limit]])
+            ranked = newest(hit.parent_path for hit in (methods.value or [])[:limit])
+            for path in ranked:
+                add(path, origin)
+            rankings.append(ranked)
     if len(found) > limit:
         missing.append({"role": "task_context", "reason": "lane_truncated"})
     with find_types.timing_span(timings, "working_set.task_context_order"):
@@ -2006,12 +2029,14 @@ def released_link_targets(
     `resolver` must be borrowed, never None (see `_connection_context`); with none, nothing is released.
     With `sees_all` (a caller with no release filter) a link to no page releases its own text: no page is withheld
     from that caller, so the name cannot be one. For any other caller a missing page may be one it may not see, and
-    showing the name only when no such page exists would tell it the page exists.
+    showing the name only when no such page exists would tell it the page exists. A Source that a correction
+    replaced has no name to show to anyone.
     """
     if resolver is None:
         return None
     from . import vault as vault_module
 
+    replaced = source_corrections.silence(vault_root)
     targets: set[str] = set()
     for match in vault_module.iter_body_wikilinks(text):
         _norm, _warning, candidate = vault_module._normalize_wikilink(
@@ -2019,7 +2044,7 @@ def released_link_targets(
         )
         if candidate is None and sees_all:
             continue
-        if candidate is None or not seen(candidate.path):
+        if candidate is None or replaced.covers(candidate.path) or not seen(candidate.path):
             return None
         targets.add(candidate.path)
     return frozenset(targets)
@@ -2476,6 +2501,13 @@ def _released(legs: _AdmissionLegs, paths: Sequence[str], *, stage: str = "worki
     return released
 
 
+def _speaking_entries(vault_root: Path, catalogue: Any) -> Sequence[Any]:
+    """The catalogue's task entries without the Sources that a correction replaced."""
+    entries = catalogue.task_entries()
+    replaced = source_corrections.silence(vault_root)
+    return [entry for entry in entries if not replaced.covers(entry.path)] if replaced else entries
+
+
 def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _AdmissionLegs | None = None) -> list[Any]:
     """The catalogue entries the caller may be offered as task context, in catalogue order.
 
@@ -2486,7 +2518,7 @@ def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _Admis
 
     legs = legs if legs is not None else _admission_legs(vault_root, caller)
     admitted = []
-    for position, entry in enumerate(catalogue.task_entries()):
+    for position, entry in enumerate(_speaking_entries(vault_root, catalogue)):
         if position and not position % request_budget.CHECKPOINT_EVERY:
             budget_checkpoint("working_set.task_context_entries")
         if entry.path and context_views._admits(entry, legs.sees):
@@ -3317,7 +3349,7 @@ def _graph_lane(
     catalogue = context_catalogue.ContextCatalogue(Path(vault_root))
     by_path = {
         entry.path: entry
-        for entry in catalogue.task_entries()
+        for entry in _speaking_entries(vault_root, catalogue)
         if entry.path
         and context_views._admits(entry, visible)
         and (indexable is None or indexable(entry.path))
@@ -3543,26 +3575,30 @@ def signature_evidence(
 
         if readiness.should_defer("embeddings"):
             return {}, "warming", None
-        if index.vector_fingerprint() is None:
+        with call_spans.span("working_set.semantic.vectors"):
+            stored = index.vector_fingerprint() is not None
+            fingerprint = embeddings.activation_fingerprint() if stored else None
+            ids, matrix = index.vector_matrix(fingerprint) if fingerprint is not None else ((), None)
+        if not stored:
             return {}, "absent", None
-        fingerprint = embeddings.activation_fingerprint()
         if fingerprint is None:
             return {}, "unavailable", None
-        ids, matrix = index.vector_matrix(fingerprint)
         if matrix is None:
             return {}, "absent", None
         config = ranking_config.DEFAULT_RANKING
         if len(ids) < int(config.working_set_semantic_min_population):
             return {}, "uncalibrated", None
         try:
-            query_vector = embeddings.embed_activation_query_if_loaded(turn)
+            with call_spans.span("working_set.semantic.encode"):
+                query_vector = embeddings.embed_activation_query_if_loaded(turn)
         except runtime_resources.ModelBusyError:
             return {}, "busy", None
         if query_vector is None:
             return {}, "unavailable", None
         # The domain profile selection reads this vector in the same request instead of encoding the turn again.
         working_set_runtime.remember_turn_vector(turn, query_vector)
-        bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
+        with call_spans.span("working_set.semantic.bands"):
+            bands, state = working_set_resolve.matrix_bands(ids, matrix, query_vector, config)
         return bands, state, query_vector
     except Exception:  # noqa: BLE001 - optional scorer failure is explicit
         log.debug("activation signature evidence unavailable", exc_info=True)
@@ -3599,7 +3635,7 @@ def _is_current_page(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     text = str(rel_path or "")
-    if not text.endswith(".md"):
+    if not text.endswith(".md") or source_corrections.silence(vault_root).covers(text):
         return False
     try:
         from . import find_corpus
@@ -7078,6 +7114,7 @@ def _recent_context(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
+    replaced = source_corrections.silence(root)
     by_path: dict[str, Any] = {}
     for row in rows:
         path = str(getattr(row, "path", "") or "")
@@ -7102,7 +7139,7 @@ def _recent_context(
     for contact in contacts:
         if contact.reason == "episode":
             # A recap page's only contact is its own `episode_page` event.
-            if _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
+            if not replaced.covers(contact.path) and _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
                 episode_times[contact.path] = contact.ts_ns
             continue
         if min(taken.values()) >= limit:
@@ -7131,11 +7168,12 @@ def _recent_context(
     # retired status or a `superseded_by` pointer, read from the request's
     # own page cache for the offered pages only (at most three sources of
     # `limit` each, and the episodes), which the statement below reads next
-    # anyway. A captured session is raw material and has no lifecycle to read.
+    # anyway. A captured session is raw material and has no lifecycle to read,
+    # but a correction can replace one.
     offered = {
         rel: why
         for rel, why in offered.items()
-        if why == "captured" or _is_current_page(root, rel, status_basis=status_basis)
+        if not replaced.covers(rel) and (why == "captured" or _is_current_page(root, rel, status_basis=status_basis))
     }
     unranked = len(contacts)
 

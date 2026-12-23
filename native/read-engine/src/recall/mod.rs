@@ -8,10 +8,10 @@
 //! The packet is made of parts (`parts.rs`). While one is missing, `admit` refuses every recall before any work, and
 //! `report` names it in the engine's status.
 
-mod anaphora;
+pub mod anaphora;
 mod anchors;
 mod asked;
-mod band;
+pub mod band;
 mod catalogue;
 mod conversation;
 mod day;
@@ -246,10 +246,11 @@ impl Recall<'_> {
                 unit: path.clone(),
                 revision: self.revision(path)?,
                 fragment: line.clone(),
+                whole: false,
             });
         }
-        let revision = self.revision(&row.path)?;
-        draft.records.push(Record { path: row.path.clone(), unit: row.reference.clone(), revision, fragment: line });
+        let (unit, revision) = (row.reference.clone(), self.revision(&row.path)?);
+        draft.records.push(Record { path: row.path.clone(), unit, revision, fragment: line, whole: false });
         Ok(())
     }
 }
@@ -334,7 +335,6 @@ pub fn serve(
         .query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))
         .map_err(reader.fail(Reason::StoreError))?;
     let stamp = frame.stamp.written(&reader, revision)?;
-    let replaced = pages.replaced()?;
     let current = catalogue::Current { freshness_key: &stamp, activation_token: &anchors.written_token() };
     let recall = Recall {
         client,
@@ -346,7 +346,7 @@ pub fn serve(
         activation,
         catalogue,
         language: turn::language(&frame.language)?,
-        world: catalogue::world(catalogue, &frame.placement, &current, &replaced)?,
+        world: catalogue::world(catalogue, &frame.placement, &current, pages.silence()?)?,
         stamp,
         graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
         anchors,

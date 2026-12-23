@@ -306,6 +306,7 @@ impl Rules {
                         unit: ledger.id.clone(),
                         revision: ledger.revision,
                         fragment: String::new(),
+                        whole: false,
                     });
                 }
             }

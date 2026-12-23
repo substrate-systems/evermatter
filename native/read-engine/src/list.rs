@@ -134,6 +134,7 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
             unit: row.id.clone(),
             revision: row.revision,
             fragment: String::new(),
+            whole: false,
         });
         listed.push(J::obj([
             ("collection_id", J::str(row.id.as_str())),

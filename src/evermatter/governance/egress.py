@@ -215,6 +215,20 @@ class DisclosureCollector:
         self.outcomes[:] = [outcome for outcome in self.outcomes if outcome.value.get("decision") not in released]
         self.path_outcomes = {outcome for outcome in self.path_outcomes if outcome[1] not in released}
 
+    def adopt(self, earlier: DisclosureCollector) -> None:
+        """Take the decisions of an earlier boundary of this command that nothing emitted, before this one decides any.
+
+        For a command that decides in two steps with other work between them, which must stay out of its receipt: a
+        save's reading before the save runs, and its reply after.
+        """
+        if earlier.vault_root != self.vault_root or earlier.command_name != self.command_name or earlier.sink:
+            raise RuntimeError("a disclosure boundary can adopt only an unemitted boundary of its own vault and command")
+        self.outcomes[:0] = earlier.outcomes
+        self.path_outcomes |= earlier.path_outcomes
+        self.credential_redactions += earlier.credential_redactions
+        self.credential_principal = self.credential_principal or earlier.credential_principal
+        self.credential_purpose = self.credential_purpose or earlier.credential_purpose
+
 
 def _published_paths(entries: Any, field_name: str) -> set[str] | None:
     if not isinstance(entries, list):
@@ -4114,23 +4128,25 @@ def annotate_hits(
     shared `_FIND_CACHE`.
     """
     vault_root = Path(vault_root)
-    policy = policy_module.load(vault_root)
-    who = principal if principal is not None else effective_principal()
-    declared_purpose = _declared_purpose(vault_root, who, purpose)
+    with call_spans.span("release.policy"):
+        policy = policy_module.load(vault_root)
+        who = principal if principal is not None else effective_principal()
+        declared_purpose = _declared_purpose(vault_root, who, purpose)
     effective_limit = len(hits) if limit is None else limit
     # Read once for every hit, as `policy` is: proving the set current stats
     # every tombstone and event file, and the plane does not move during one pass.
-    tombstones = lifecycle.tombstoned_paths(vault_root)
+    with call_spans.span("release.floor"):
+        tombstones = lifecycle.tombstoned_paths(vault_root)
 
-    def floored(path: str) -> bool:
-        return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
+        def floored(path: str) -> bool:
+            return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
 
-    tombstoned = frozenset(path for hit in hits if (path := _hit_path(hit)) and floored(path))
-    if tombstoned:
-        hits = [hit for hit in hits if _hit_path(hit) not in tombstoned]
-    # The pool is decided below and again by the terminal filter: the store decides its pages together.
-    # The pages that hits borrowed from are named with them, so one store request decides both.
-    announce(path for hit in hits for path in (_hit_path(hit), *_borrowed_of(hit)) if path)
+        tombstoned = frozenset(path for hit in hits if (path := _hit_path(hit)) and floored(path))
+        if tombstoned:
+            hits = [hit for hit in hits if _hit_path(hit) not in tombstoned]
+        # The pool is decided below and again by the terminal filter: the store decides its pages together.
+        # The pages that hits borrowed from are named with them, so one store request decides both.
+        announce(path for hit in hits for path in (_hit_path(hit), *_borrowed_of(hit)) if path)
 
     # (1) Open fast path — no governance configured. The pool can still hold
     #     more than `limit` (a restricted caller, a tombstone): cut it here.
@@ -10298,7 +10314,7 @@ def gate_artifact_references(
                     pass
             try:
                 call_spans.record_span(
-                    "egress.artifact_gate", (time.perf_counter() - started) * 1000.0, fields
+                    "egress.artifact_gate", (time.perf_counter() - started) * 1000.0, fields, covers=True
                 )
             except Exception:  # noqa: BLE001 - observation must preserve the original outcome
                 pass

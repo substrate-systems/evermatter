@@ -33,7 +33,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from . import context_refs, dreamer_families, dreamer_store, review_state
+from . import context_refs, dreamer_families, dreamer_store, review_state, source_corrections
 
 log = logging.getLogger(__name__)
 
@@ -121,7 +121,15 @@ def _keep(vault_root: Path):
     """This audience's release predicate; None on an ungoverned vault."""
     from .governance import egress
 
-    return egress.release_walk_filter(Path(vault_root))
+    return _speaking(vault_root, egress.release_walk_filter(Path(vault_root)))
+
+
+def _speaking(vault_root: Path, keep):
+    """`keep` without the Sources that a correction replaced; `keep` itself where none is."""
+    replaced = source_corrections.silence(Path(vault_root))
+    if not replaced:
+        return keep
+    return lambda path: not replaced.covers(path) and _visible(keep, path)
 
 
 def _filters(vault_root: Path) -> tuple[Any, bool]:
@@ -139,7 +147,8 @@ def _filters(vault_root: Path) -> tuple[Any, bool]:
 
     who = effective_principal()
     keep = egress.release_walk_filter(Path(vault_root), principal=who)
-    return keep, keep is not None and egress.caller_restricted(Path(vault_root), principal=who)
+    withheld = keep is not None and egress.caller_restricted(Path(vault_root), principal=who)
+    return _speaking(vault_root, keep), withheld
 
 
 def _visible(keep, path: str) -> bool:

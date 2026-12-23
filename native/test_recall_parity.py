@@ -66,6 +66,7 @@ from evermatter import (  # noqa: E402
     read_engine_search_state,
     readiness,
     recall_migration,
+    records_rows,
     semantic_contract,
     state_migration,
     state_paths,
@@ -363,7 +364,8 @@ def unread(packet: dict) -> set[str]:
     """The reasons in a packet that say that a lane of the recall did not run to its end."""
     blocks = [packet, *(block for block in packet.values() if isinstance(block, dict))]
     gaps = {gap.get("reason") for block in blocks for gap in block.get("missing") or ()}
-    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"}
+    rows = {records_rows.TIMED_OUT} if records_rows.TIMED_OUT in json.dumps(packet.get("records", {})) else set()
+    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"} | rows
 
 
 def loaded(root: Path) -> None:
@@ -395,7 +397,7 @@ def readings_by_meaning(root: Path) -> Iterator[list[dict]]:
 def same_parts(
     vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False, steps=(),  # noqa: F811
 ) -> list[dict]:
-    """The engine's recalls of these turns equal Python's, and it refuses the carried turns.
+    """The engine's recalls of these turns equal Python's, and it refuses the carried turns, each for the reason given.
 
     A turn may be a recall's whole arguments. A ``hook`` asks at the REST door. The ``steps`` are tool calls that write to
     the vault before the pages do. Returns Python's packets.
@@ -488,7 +490,8 @@ def same_parts(
                 if found := difference(packet, at_one_time(packet, served.reply)):
                     wrong.append(f"{turn!r} {read or ''}\n{found}")
             assert not wrong, "\n".join(wrong)[:9000]
-            assert refused == dict.fromkeys(carried, "not_ported"), [(turn[:40], why) for turn, why in refused.items()]
+            expected = carried if isinstance(carried, dict) else dict.fromkeys(carried, "not_ported")
+            assert refused == expected, [(turn[:40], why) for turn, why in refused.items()]
             assert reached, [packet.get("turn_slice") for packet in compared]
 
     readiness.reset()

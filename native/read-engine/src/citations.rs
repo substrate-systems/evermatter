@@ -16,7 +16,7 @@ use crate::rows::Stored;
 use crate::store::Control;
 
 /// `commands._CITED_BY_LIMIT`.
-const LISTED: usize = 10;
+pub(crate) const LISTED: usize = 10;
 /// `query_engine.runtime._MAX_DECODE_BYTES`.
 const MAX_LABEL_BYTES: usize = 256 * 1024;
 
@@ -75,24 +75,31 @@ pub(crate) struct Citations<'a> {
     declared: Vec<Citing>,
 }
 
-/// The `cited_by` of the page with `id`, the number of citations, and the stored units that it shows.
-pub(crate) fn cited_by(conn: &Connection, control: &Control, id: &str) -> Result<(J, i64, Vec<Record>), Reason> {
-    let citations = Citations::open(conn, control)?;
-    let (count, mut entries) = citations.entries(id, LISTED + 1, |_, _| true)?;
-    let more = match entries.len() > LISTED {
-        true => J::Str(cursor(&entries[LISTED - 1])),
-        false => J::Null,
-    };
-    entries.truncate(LISTED);
-    let (items, records) = citations.items(&entries)?;
-    let reply = J::obj([
-        ("state", J::str("ready")),
-        ("items", J::Arr(items)),
-        ("count", J::Int(count)),
-        ("count_complete", J::Bool(true)),
-        ("more", more),
-    ]);
-    Ok((reply, count, records))
+/// The members of a citation, by name.
+pub(crate) type Members = Vec<(String, J)>;
+
+/// The citations of one page.
+pub(crate) struct Cited {
+    pub count: i64,
+    /// The members of each one that is listed.
+    pub items: Vec<Members>,
+    /// Where the list goes on, when it is longer than was asked for.
+    more: Option<String>,
+    /// The stored units that `items` shows.
+    pub records: Vec<Record>,
+}
+
+impl Cited {
+    /// The `cited_by` of a page read.
+    pub fn reply(&mut self) -> J {
+        J::obj([
+            ("state", J::str("ready")),
+            ("items", J::Arr(std::mem::take(&mut self.items).into_iter().map(J::Obj).collect())),
+            ("count", J::Int(self.count)),
+            ("count_complete", J::Bool(true)),
+            ("more", self.more.take().map_or(J::Null, J::Str)),
+        ])
+    }
 }
 
 impl<'a> Citations<'a> {
@@ -101,11 +108,20 @@ impl<'a> Citations<'a> {
         Ok(Citations { declared: reader.declared()?, reader })
     }
 
+    /// The citations of the page with `id`, the first `listed` of them with what they show.
+    pub fn of(&self, id: &str, listed: usize) -> Result<Cited, Reason> {
+        let (count, mut entries) = self.entries(id, listed + 1, |_, _| true)?;
+        let more = (entries.len() > listed).then(|| cursor(&entries[listed - 1]));
+        entries.truncate(listed);
+        let (items, records) = self.items(&entries)?;
+        Ok(Cited { count, items, more, records })
+    }
+
     /// How many rows cite the page with `id`, and the first `most` of them that are of a `listed` link field of
     /// their collection, with the stored units that they show.
     pub(crate) fn first(
         &self, id: &str, most: usize, listed: impl Fn(&str, &str) -> bool,
-    ) -> Result<(i64, Vec<J>, Vec<Record>), Reason> {
+    ) -> Result<(i64, Vec<Members>, Vec<Record>), Reason> {
         let (count, entries) = self.entries(id, most, listed)?;
         let (items, records) = self.items(&entries)?;
         Ok((count, items, records))
@@ -132,7 +148,7 @@ impl<'a> Citations<'a> {
         Ok((count, entries))
     }
 
-    fn items(&self, entries: &[Entry]) -> Result<(Vec<J>, Vec<Record>), Reason> {
+    fn items(&self, entries: &[Entry]) -> Result<(Vec<Members>, Vec<Record>), Reason> {
         let (mut items, mut records) = (Vec::new(), Vec::new());
         for of_one in entries.chunk_by(|left, right| std::ptr::eq(left.citing, right.citing)) {
             let (shown, source) = self.reader.shown(of_one[0].citing)?;
@@ -222,11 +238,8 @@ impl Reader<'_> {
 
     fn entered(&self, collection: &str, field: &str, cited: &str) -> Result<i64, Reason> {
         self.conn
-            .query_row(
-                "SELECT count(*) FROM item_references WHERE collection_id=? AND field_path=? AND match=?",
-                [collection, field, cited],
-                |row| row.get(0),
-            )
+            .prepare_cached("SELECT count(*) FROM item_references WHERE collection_id=? AND field_path=? AND match=?")
+            .and_then(|mut statement| statement.query_row([collection, field, cited], |row| row.get(0)))
             .map_err(|error| self.failed(error))
     }
 
@@ -264,12 +277,12 @@ impl Reader<'_> {
                 stored: stored?,
             })
         };
-        let source = Record { path, unit: citing.id.clone(), revision, fragment: String::new() };
+        let source = Record { path, unit: citing.id.clone(), revision, fragment: String::new(), whole: false };
         Ok((shown().ok_or(Reason::Citations)?, source))
     }
 
     /// `page_citations._citation`.
-    fn citation(&self, entry: &Entry, shown: &Shown) -> Result<J, Reason> {
+    fn citation(&self, entry: &Entry, shown: &Shown) -> Result<Vec<(String, J)>, Reason> {
         let collection = &entry.citing.id;
         let row = links::row_ref(&shown.profile, collection, &entry.key).ok_or(Reason::Citations)?;
         let mut members = vec![
@@ -281,7 +294,7 @@ impl Reader<'_> {
             ("field", J::str(entry.field)),
         ];
         members.extend(entry.relation.map(|relation| ("relation", J::str(relation))));
-        Ok(J::obj(members))
+        Ok(members.into_iter().map(|(name, value)| (name.to_owned(), value)).collect())
     }
 
     /// `reference_resolution.row_label`: the values of the row's natural key, or its key where it has none.

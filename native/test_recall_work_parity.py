@@ -9,7 +9,7 @@ import json
 import re
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -28,6 +28,7 @@ from test_read_page_parity import (  # noqa: E402
 )
 from test_recall_parity import (  # noqa: E402, F401
     LEDGER,
+    compact,
     coordinator_url,
     engine_recall,
     ledger,
@@ -39,14 +40,15 @@ from test_working_set_carry import _ORDINARY_NOTES, _ORDINARY_PROSE  # noqa: E40
 
 from evermatter import (  # noqa: E402
     bm25,
-    capabilities,
     collection_claims,
     due_state,
+    extraction_parts,
     page_citations,
-    read_engine_client,
     read_engine_recall_work,
+    recall_recording,
     record_governance,
     semantic_contract,
+    source_corrections,
     working_set,
     working_set_index,
 )
@@ -188,8 +190,19 @@ COPIES = {
     ) for at in range(400, 408)
 }
 COPY_TURN = "Was the chandler asked for oil, a wick and a square lens before the winter?"
+#: Things that a turn can name, enough of them to say how near to a turn chance alone brings one.
+STORES = {
+    f"Knowledge Base/Systems/{name}.md": page(name, f"## Summary\n\n{lede}\n", type="note")
+    for name, lede in {
+        "Mixing bench": "How to mix lantern oil so that the paraffin does not leave soot.",
+        **{f"{of} {kind}": f"{how} {kind} for {of.lower()}."
+           for of in ("Tar", "Rope", "Sail", "Chain", "Barrel", "Cork", "Pitch")
+           for how, kind in (("Dry", "shed"), ("High", "loft"), ("Open", "yard"), ("Cool", "cellar"),
+                             ("Long", "bench"), ("Iron", "rack"), ("Narrow", "locker"), ("Wooden", "crate"))},
+    }.items()
+}
 #: The encoder's size for the turns above. With fewer, chance alone brings a page near a turn.
-WIDTH = 256
+WIDTH = 320
 
 
 def words_of(pages, turns):
@@ -198,6 +211,20 @@ def words_of(pages, turns):
              for turn in turns]
     known = {word for text in (*pages.values(), *asked, _ORDINARY_PROSE) for word in re.findall("[A-Za-z]+", text)}
     return [*sorted(known - {*test_vector_search_parity.WORDS}), *(f"{at:05}" for at in range(_ORDINARY_NOTES))]
+
+
+def install_knowing(tmp_path, monkeypatch, pages, turns):
+    """Serve an encoder that knows the words of these texts, so that a page is near a turn that shares its words."""
+    plain = test_vector_search_parity.tokenizer_json
+
+    def fuller():
+        spec = plain()
+        spec["model"]["vocab"] += [(f"\u2581{word}", -2.0) for word in words_of(pages, turns)]
+        return spec
+
+    monkeypatch.setattr(test_vector_search_parity, "WIDTH", WIDTH)
+    monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", fuller)
+    test_vector_search_parity.install_encoder(tmp_path / "model", monkeypatch)
 
 
 @pytest.fixture
@@ -220,29 +247,33 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     vault_root, engine, tmp_path, monkeypatch, packets, meaning,  # noqa: F811
 ):
     """A lead that is missing, out of place or without its reason sends an agent to the wrong page, or to none."""
-    pages, turns, near = LAMP | COPIES, (*LAMP_TURNS, COPY_TURN), []
+    pages, turns, near, named = LAMP | COPIES, (*LAMP_TURNS, COPY_TURN), [], []
     if meaning:
-        plain, resident = test_vector_search_parity.tokenizer_json, working_set._resident_vector_paths
-
-        def fuller():
-            spec = plain()
-            spec["model"]["vocab"] += [(f"\u2581{word}", -2.0) for word in words_of(pages, turns)]
-            return spec
+        pages |= STORES
+        resident, signatures = working_set._resident_vector_paths, working_set.signature_evidence
 
         def watched(*args, **kwargs):
             paths, state = resident(*args, **kwargs)
             near.append(paths)
             return paths, state
 
-        monkeypatch.setattr(test_vector_search_parity, "WIDTH", WIDTH)
-        monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", fuller)
+        def banded(*args, **kwargs):
+            found = signatures(*args, **kwargs)
+            named.append(found[:2])
+            return found
+
         monkeypatch.setattr(working_set, "_resident_vector_paths", watched)
-        test_vector_search_parity.install_encoder(tmp_path / "model", monkeypatch)
+        monkeypatch.setattr(working_set, "signature_evidence", banded)
+        install_knowing(tmp_path, monkeypatch, pages, turns)
     served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, meaning=meaning)
     if meaning:
         # Pages lead by their vectors, and more copies of one text than the engine could try in every order.
         assert {path for paths in near for path in paths} & {*LAMP}, near
         assert max(len({*paths} & {*COPIES}) for paths in near) > 4, near
+        # A thing leads by its vector too, and where no thing does, the copies that share the turn's words.
+        assert {state for _, state in named} == {"ready"} and any(any(bands.values()) for bands, _ in named), named
+        related = [[lead["title"] for lead in packet["turn_slice"]["items"] if lead["match"] == "related"] for packet in served]
+        assert max(map(len, related)) > 1, related
     leads = [lead for packet in served for lead in packet["task_context"]["candidates"]]
     gaps = {gap["reason"] for packet in served for gap in packet["task_context"]["missing"]}
     # The turns reach what this test is about.
@@ -250,6 +281,152 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     assert {link["tier"] for lead in leads for link in lead.get("links", ())} >= {0, 1, 3}
     assert "budget" in gaps
     assert {tuple(lead["origins"]) for lead in leads} == {("turn",), ("focus",), ("turn", "focus")}
+
+
+TALKS = "Evidence/Talks/audio"
+
+
+def talk(name, line, kind="audio", status="active"):
+    """The page of a recording, with one timed line of its transcript."""
+    return (
+        f'---\ntype: source\ntitle: "Evidence: {name}"\nstatus: {status}\nsource_type: unclassified\nmedia_type: {kind}\n'
+        f"evidence_file: Knowledge Base/{TALKS}/{name}\nextracted_by: faster-whisper:large-v3+timed+diarized\n---\n\n"
+        f"# Evidence: {name}\n\n## Extracted text\n\n[0:05] [Speaker A]: {line}\n"
+    )
+
+
+#: What was said in recordings that no page cites, of which one is out of date, and in two that one page cites each.
+SAID = {
+    "gulls": "Gulls nested under the northern gutter and nobody chased them away.",
+    "ferry": "Ferry tickets went up twice before anyone complained loudly.",
+    "anchor": "Anchor chains rusted because salted puddles stayed on deck.",
+    "divers": "Divers found copper nails beneath the sunken jetty.",
+}
+SPOKEN = {
+    f"Knowledge Base/{TALKS}/gulls.wav.md": talk("gulls.wav", SAID["gulls"]),
+    f"Knowledge Base/{TALKS}/ferry.wav.md": talk("ferry.wav", SAID["ferry"], status="superseded"),
+    f"Knowledge Base/{TALKS}/anchor.wav.md": talk("anchor.wav", SAID["anchor"]),
+    f"Knowledge Base/{TALKS}/divers.mp4.md": talk("divers.mp4", SAID["divers"], kind="video"),
+    f"{NOTES}/anchor-chains.md": page(
+        "Anchor chains", "Double seams hold in a gale.\n", sources=f'["[[{TALKS}/anchor.wav]]"]',
+    ),
+    f"{NOTES}/varnish-drying.md": page(
+        "Varnish drying", "Thin coats harden overnight.\n", sources=f'["[[{TALKS}/divers.mp4]]"]',
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_recording_is_reported_as_the_worker_reports_it(
+    vault_root, engine, tmp_path, monkeypatch, packets,  # noqa: F811
+):
+    """The engine has no passages. Unless it refuses, a line that only a recording holds is lost and nobody is told."""
+    outcomes = {
+        SAID["gulls"]: "not_cited",
+        # A page's status hides no recording.
+        SAID["ferry"]: "not_cited",
+        # The turn names the page that cites the recording, so another block of the reply serves that page.
+        SAID["anchor"]: "left_out",
+        "lantern oil mix": "none_qualified",
+        SAID["divers"]: "brought_in",
+    }
+    pages, choose, near = LAMP | STORES | SPOKEN, recall_recording.choose, set()
+
+    def watched(*args, reading, **kwargs):
+        near.update(path for path, *_ in (reading.outside if reading else ()))
+        return choose(*args, reading=reading, **kwargs)
+
+    monkeypatch.setattr(recall_recording, "choose", watched)
+    install_knowing(tmp_path, monkeypatch, pages, outcomes)
+    served = same_parts(
+        vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=(SAID["divers"],), meaning=True,
+    )
+    told = [packet["task_context"].get("cited_recording", {}).get("outcome") for packet in served]
+    assert dict(zip(outcomes, told, strict=True)) == outcomes
+    # Each recording is near its turn, so none of them is passed over for its score alone.
+    assert near >= {path for path in SPOKEN if TALKS in path}, near
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_replaced_source_appears_nowhere_in_a_recall(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """A person replaces a Source to take words back. A recall that names the old one, its part, or a link to it gives
+    them back."""
+    old, new = f"{RESEARCH}/paraffin-soot-trial.md", f"{RESEARCH}/paraffin-soot-trial-of-may.md"
+    part = f"{extraction_parts.folder_for(PurePosixPath(old))}/part-002.md"
+    identity = "0b7c1c0e-6a55-4c1e-9d35-5f0b7a2f4d11"
+    receipt = source_corrections.receipt_root(vault_root) / f"{identity}.json"
+    receipt.parent.mkdir(parents=True)
+    receipt.write_text("{}", encoding="utf-8")
+    source = {"type": "source", "source_type": "research"}
+    served = same_parts(vault_root, engine, tmp_path, packets, LAMP | {
+        old: LAMP[old].replace("---\n", f"---\nevermatter_id: {identity}\n", 1),
+        part: page("Paraffin soot trial, second hour", "Lantern oil with paraffin gave soot again.", **source),
+        new: page("Paraffin soot trial of May", "Lantern oil mixes with paraffin gave no soot, even when cold.", **source),
+    }, (*LAMP_TURNS, "Paraffin soot trial"))
+    told = compact(served)
+    assert "Paraffin soot trial of May" in told
+    assert not [name for name in (identity, old.removesuffix(".md") + ".", part, "second hour") if name in told]
+
+
+EPISODES = "Knowledge Base/Sources/Episodes"
+
+
+def revision(hour, title, body, **fields):
+    """One revision of a session's recap: its path and its text."""
+    name = f"2026-03-02-lantern-lens-order-ep0123456789ab-20260302t{hour:02d}0000000000-{hour:08x}"
+    return f"{EPISODES}/{name}.md", page(
+        title, body, type="source", source_type="episode", captured=f"2026-03-02T{hour:02d}:00:00Z",
+        episode="ep-0123456789ab0123456789ab01234567", client="codex", **fields,
+    )
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+@pytest.mark.parametrize("meaning", [False, True], ids=["words", "vectors"])
+def test_a_lead_is_the_newest_state_or_names_it(
+    vault_root, engine, tmp_path, monkeypatch, packets, meaning,  # noqa: F811
+):
+    """An agent that is led to an old revision, or to a replaced note without a word about it, reports a state that no
+    longer holds."""
+    first, second, last = (
+        revision(1, "Lantern lens order", "The lantern lens order is pending. Two glass quotes are open.\n"),
+        revision(2, "Lantern lens order", "The lantern lens order is pending. One glass quote is open.\n",
+                 status="superseded"),
+        revision(3, "Lens fitted", "It was fitted, and nothing remains.\n"),
+    )
+    replaced = {"status": "superseded"}
+    pages = LAMP | dict((first, second, last)) | {
+        # Replaced twice, so the page at the end of the chain speaks.
+        f"{NOTES}/tallow-rule.md": page(
+            "Tallow rule", "Only tallow for the lantern.\n", superseded_by='"[[Whale oil rule]]"', **replaced,
+        ),
+        f"{NOTES}/tar-rule.md": page("Tar rule", "Only tar for the beacon.\n", **replaced),
+        f"{NOTES}/peat-rule.md": page("Peat rule", "Only peat for the stove.\n", superseded_by='"[[Lost page]]"', **replaced),
+        # A chain that comes back to its start has no current page, and so has one that ends at a replaced page.
+        f"{NOTES}/coal-rule.md": page("Coal rule", "Only coal for the forge.\n", superseded_by='"[[Coke rule]]"', **replaced),
+        f"{NOTES}/coke-rule.md": page("Coke rule", "Only coke for the kiln.\n", superseded_by='"[[Coal rule]]"', **replaced),
+        f"{NOTES}/wax-rule.md": page("Wax rule", "Only wax for the candle.\n", superseded_by='"[[Tar rule]]"', **replaced),
+    }
+    turns = (
+        "What is the state of the lantern lens order?",
+        "Which glass quotes are open for the lens order?",
+        "whale oil rule for the lantern",
+        "tallow rule for the lantern",
+        "tar rule for the beacon",
+        "peat rule for the stove",
+        "coal rule for the forge",
+        "wax rule for the candle",
+        {"turn": "tallow rule for the lantern", "max_chars": 1200},
+        {"turn": "What should be bought this week?", "conversation": {"focus": "The pending lantern lens order"}},
+    )
+    if meaning:
+        install_knowing(tmp_path, monkeypatch, pages, turns)
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, meaning=meaning)
+    leads = [lead for packet in served for lead in packet["task_context"]["candidates"]]
+    led = {lead["source_ref"] for lead in leads}
+    assert last[0] in led and not led & {first[0], second[0]}
+    marked = {lead["title"]: lead.get("successor_ref") for lead in leads if lead.get("current") is False and "title" in lead}
+    assert marked["Tallow rule"] == marked["Whale oil rule"] is not None, marked
+    assert {marked[f"{name} rule"] for name in ("Tar", "Peat", "Coal", "Wax")} == {None}
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -317,15 +494,17 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
     assert all(any(key in listing for listing in listings) for key in ("names", "turn_items"))
 
 
+#: Pages that a turn finds alone, so that its packet has room for their rows.
+ALONE = {
+    f"{NOTES}/sextant-repair.md": page("Sextant repair", "The mirror was silvered again.\n"),
+    f"{NOTES}/barometer-glass.md": page("Barometer glass", "The tube was filled anew.\n"),
+}
 #: The pages that the rows cite, with their ids.
 CITED = {
-    f"{NOTES}/{name}.md": f"5d3c1f0a-7b1e-4c57-9f3b-0000000000b{at}"
-    for at, name in enumerate(("lantern-oil-mix", "wick-trimming", "harbour-beacon-log", "lantern-count"))
+    path: f"5d3c1f0a-7b1e-4c57-9f3b-0000000000b{at}" for at, path in enumerate((
+        *ALONE, *(f"{NOTES}/{name}.md" for name in ("lantern-oil-mix", "wick-trimming", "harbour-beacon-log")),
+    ))
 }
-
-
-def identified(path, identity):
-    return {path: LAMP[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1)}
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -339,7 +518,7 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         and says until then that it could not look. The engine finds the page in the store, and counts at once."""
         def cited():
             with request_scope(owner_principal(surface="mcp")), library_scope():
-                return page_citations.for_hits([oil], root)[oil]
+                return page_citations.for_hits([most], root)[most]
 
         while (before := cited()) == {"cited_by_state": "warming"}:  # the store still indexes the rows' links
             time.sleep(0.1)
@@ -353,29 +532,35 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         "    fuel: {type: number}\n",
         "    fuel: {type: number}\n    burned: {type: link, relation: cites}\n    read: {type: array, items: {type: link}}\n",
     )
-    oil, *others = (f"evermatter://memory/{identity}" for identity in CITED.values())
+    most, *others = (f"evermatter://memory/{identity}" for identity in CITED.values())
     register(f"{LEDGER}/_collection.md", manifest, [
-        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": oil, "read": [*others, oil] if day % 2 else []}
+        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": most, "read": [*others, most] if day % 2 else []}
         for day in range(1, 5)
     ])
-    pages = LAMP | {path: page for one in CITED.items() for path, page in identified(*one).items()}
+    pages = LAMP | ALONE
+    pages |= {path: pages[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1) for path, identity in CITED.items()}
     asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
+    # Without a published corpus Python says for each lead that it could not look, so that recall is Python's.
+    alone = "How is lantern oil mixed without a corpus?"
+
+    def recall(client, root, args):
+        if args["turn"] == alone:
+            semantic_contract.evict_corpus_context(root)
+        return engine_recall(client, root, args)
+
+    monkeypatch.setattr(test_recall_parity, "engine_recall", recall)
     served = same_parts(vault_root, engine, tmp_path, packets, pages, (
         # A whole recall has little room left for the rows that cite a lead.
-        *({"turn": turn, "max_chars": 12_000} for turn in ("lantern oil mix", "harbour beacon log")), asked[0],
-        *({"turn": turn, "max_chars": most} for turn in asked for most in range(800, 2400, 80)),
-    ))
+        *({"turn": turn, "max_chars": 12_000}
+          for turn in ("sextant repair", "barometer glass", "lantern oil mix", "harbour beacon log")), asked[0],
+        *({"turn": turn, "max_chars": room} for turn in asked for room in range(800, 2400, 80)), alone,
+    ), carried={alone: "citations"})
     cited = [lead for packet in served for lead in packet["turn_slice"]["items"]]
     told = {(lead.get("cited_by_count"), len(lead.get("cited_by", ()))) for lead in cited}
     assert {(0, 0), (2, 2), (6, 3)} <= told, told
     # Where little room is left, a lead has its count alone, and where less is left, not even that.
-    assert (None, 0) in told and told & {(2, 0), (6, 0)}, (told, [packet.get("budget") for packet in served])
+    assert {(2, 0), (None, 0)} <= told, (told, [packet.get("budget") for packet in served])
     assert not any("cited_by_state" in lead for lead in cited)
-    # Without a published corpus Python says for each lead that it could not look, so the recall is Python's.
-    semantic_contract.evict_corpus_context(vault_root)
-    with capabilities.active_surface(packets[-1]["surface"]), request_scope(packets[-1]["principal"]):
-        alone = engine_recall(read_engine_client.ReadEngineClient(engine[1]), vault_root, {"turn": "lantern oil mix"})
-    assert (alone.status, alone.reason) == ("not_served", "citations")
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

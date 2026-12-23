@@ -14,6 +14,7 @@ use serde::Deserialize;
 use crate::fold;
 use crate::loose::{self, key_of, stem_of, Files, Title};
 use crate::protocol::{Reason, Record};
+use crate::silence::Silence;
 use crate::store::Control;
 
 /// The `links` part of the frame's `state.read`.
@@ -79,6 +80,7 @@ pub struct Links<'a> {
     rules: &'a Rules,
     managed_prefix: &'a str,
     files: &'a Files,
+    silence: &'a Silence,
     waiting: Vec<Waiting>,
     loose_paths: HashSet<&'a str>,
     loose_stems: HashSet<&'a str>,
@@ -96,6 +98,7 @@ impl<'a> Links<'a> {
         rules: &'a Rules,
         managed_prefix: &'a str,
         files: &'a Files,
+        silence: &'a Silence,
     ) -> Result<Links<'a>, Reason> {
         let mut links = Links {
             conn,
@@ -103,6 +106,7 @@ impl<'a> Links<'a> {
             rules,
             managed_prefix,
             files,
+            silence,
             waiting: Vec::new(),
             loose_paths: files.paths().map(key_of).collect(),
             loose_stems: files.paths().map(stem_of).collect(),
@@ -167,7 +171,8 @@ impl<'a> Links<'a> {
                 }
             }
             let Found::One(path) = found else { continue };
-            if !titled {
+            // The title of a replaced Source can hold what its successor leaves out.
+            if !titled || self.silence.covers(&path) {
                 continue;
             }
             let Some(title) = self.title(&path)? else { continue };
@@ -195,7 +200,7 @@ impl<'a> Links<'a> {
             .conn
             .query_row("SELECT revision FROM store_pages WHERE path = ?", [&path], |row| row.get(0))
             .map_err(self.fail(Reason::DerivationBehind))?;
-        Ok(Record { unit: path.clone(), path, revision, fragment: String::new() })
+        Ok(Record { unit: path.clone(), path, revision, fragment: String::new(), whole: false })
     }
 
     fn picture(&self, path: &str) -> Result<bool, Reason> {

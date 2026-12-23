@@ -12,6 +12,7 @@ use serde::Deserialize;
 
 use crate::protocol::Reason;
 use crate::search::query::space;
+use crate::silence::Silence;
 
 use super::moment::Moment;
 
@@ -77,6 +78,8 @@ pub struct World {
     pub empty: bool,
     /// What the catalogue says of each page, by its path. Of two entries with one page, the last speaks for it.
     pub carriers: HashMap<String, Carrier>,
+    /// The newest revision of the thread that each older revision belongs to, by their paths.
+    pub newest: HashMap<String, String>,
     /// The skills and the collections, as a listing of them reads their entries.
     pub offers: Vec<Offer>,
 }
@@ -161,29 +164,29 @@ impl Entry {
 }
 
 /// The world of a settled catalogue. Python serves a lagging one from the map it held before, which no other
-/// process has, so a lag refuses. A page of `replaced` is left out.
+/// process has, so a lag refuses. A replaced Source is left out.
 pub fn world(
     conn: &Connection,
     placement: &Placement,
     current: &Current,
-    replaced: &BTreeSet<String>,
+    silence: &Silence,
 ) -> Result<Arc<World>, Reason> {
-    type Known = Option<((i64, i64, i64), Placement, BTreeSet<String>, Arc<World>)>;
+    type Known = Option<((i64, i64, i64), Placement, Silence, Arc<World>)>;
     static KNOWN: Mutex<Known> = Mutex::new(None);
     let lost = |_: rusqlite::Error| Reason::StoreError;
     settled(conn, placement, current)?;
     let token = token(conn).map_err(lost)?;
     let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     if let Some((at, by, without, world)) = known().as_ref() {
-        if *at == token && by == placement && without == replaced {
+        if *at == token && by == placement && without == silence {
             return Ok(world.clone());
         }
     }
     let edges = pairs(conn, "SELECT entry_id, target_path FROM membership_edges").map_err(lost)?;
     let mut entries = entries(conn)?;
-    entries.retain(|(entry, _)| !replaced.contains(&entry.row.path));
+    entries.retain(|(entry, _)| !silence.covers(&entry.row.path));
     let world = Arc::new(build(entries, &edges, placement)?);
-    *known() = Some((token, placement.clone(), replaced.clone(), world.clone()));
+    *known() = Some((token, placement.clone(), silence.clone(), world.clone()));
     Ok(world)
 }
 
@@ -301,6 +304,7 @@ fn build(
         .filter(|(entry, _)| !entry.row.path.is_empty())
         .map(|(entry, _)| (entry.row.path.clone(), entry.carrier()))
         .collect();
+    let newest_revisions = revisions(entries.iter().map(|(entry, _)| entry));
     let mut offers = Vec::new();
     for (entry, declared) in &entries {
         if !entry.row.path.is_empty() && (!entry.skill.is_empty() || entry.row.kind == COLLECTION) {
@@ -382,7 +386,27 @@ fn build(
     order(&mut map);
     order(&mut rows);
     map.append(&mut rows);
-    Ok(World { map, named, empty, carriers, offers })
+    Ok(World { map, named, empty, carriers, newest: newest_revisions, offers })
+}
+
+/// `working_set.task_candidates`: a thread leads as its newest revision.
+fn revisions<'e>(entries: impl Iterator<Item = &'e Entry>) -> HashMap<String, String> {
+    let mut heads: HashMap<&str, &Entry> = HashMap::new();
+    let mut threads: HashMap<&str, &str> = HashMap::new();
+    for entry in entries.filter(|entry| !entry.row.path.is_empty()) {
+        // Of two entries with one page, the last speaks for it.
+        threads.insert(&entry.row.path, &entry.thread_key);
+        if entry.row.kind != THREAD || entry.thread_key.is_empty() {
+            continue;
+        }
+        let head = heads.entry(&entry.thread_key).or_insert(entry);
+        if (&entry.thread_order, &entry.row.id) > (&head.thread_order, &head.row.id) {
+            *head = entry;
+        }
+    }
+    let head = |thread: &str| heads.get(thread).map(|head| head.row.path.as_str());
+    let older = threads.into_iter().filter_map(|(path, thread)| Some((path, head(thread).filter(|head| *head != path)?)));
+    older.map(|(path, head)| (path.to_owned(), head.to_owned())).collect()
 }
 
 /// `_newest`: the later of the two, and the one already held when neither is.

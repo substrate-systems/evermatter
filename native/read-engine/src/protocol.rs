@@ -317,6 +317,9 @@ pub struct Record {
     pub unit: String,
     pub revision: i64,
     pub fragment: String,
+    /// The unit is raw content, such as a dataset's values: the door releases it at the full level or not at all.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
 }
 
 #[derive(Debug, Default, Serialize)]

@@ -16,6 +16,7 @@ use crate::protocol::Reason;
 
 /// `ranking_config.LANE_ORDER`: the weights and the fused sums follow it.
 pub const LANES: [&str; 6] = ["vector", "bm25", "keyword", "clip", "graph", "temporal"];
+const CLIP: usize = 3;
 
 /// `RankingConfig`, as `find._active_ranking()` returns it.
 #[derive(Debug, Deserialize)]
@@ -32,6 +33,7 @@ pub struct Config {
     /// How a picture must score to count (`chance_band`).
     pub clip_semantic_alpha: f64,
     pub clip_semantic_min_population: usize,
+    pub clip_media_restricted_weight: f64,
     lanes: Vec<String>,
     weights_conceptual: Weights,
     weights_exact: Weights,
@@ -60,7 +62,6 @@ pub struct Facts {
     pub page_type: Option<String>,
     pub media: bool,
     pub status: Option<String>,
-    pub updated: String,
     /// The script that most of the page's letters are in.
     pub script: Option<String>,
 }
@@ -131,9 +132,9 @@ impl Config {
         limit.saturating_mul(self.candidate_multiplier).max(self.candidate_floor)
     }
 
-    /// `intent_weights(classify_intent(query))`.
-    pub fn weights(&self, policy: &Policy, query: &str) -> Result<&Weights, Reason> {
-        Ok(if query.contains('"') || query.contains("[[") {
+    /// `intent_weights(classify_intent(query))`, and the weight that pictures have when the caller asks for nothing else.
+    pub fn weights(&self, policy: &Policy, query: &str, only_visual: bool) -> Result<Weights, Reason> {
+        let mut weights = *(if query.contains('"') || query.contains("[[") {
             &self.weights_exact
         } else if policy.temporal(query)? {
             &self.weights_temporal
@@ -141,7 +142,11 @@ impl Config {
             &self.weights_relationship
         } else {
             &self.weights_conceptual
-        })
+        });
+        if only_visual {
+            weights[CLIP] = self.clip_media_restricted_weight;
+        }
+        Ok(weights)
     }
 
     /// Recency as a factor needs today's date and a curve: only the shipped value, off, is ported.
@@ -183,6 +188,16 @@ pub fn weigh(raw: f64, facts: &Facts, config: &Config, policy: &Policy, prefer_c
     Ok(typed * if policy.superseded(facts)? { config.superseded_penalty } else { 1.0 })
 }
 
+/// The least and the most that `weigh` can make of a score, as factors.
+pub fn factors(config: &Config, prefer_compiled: bool) -> (f64, f64) {
+    let (mut low, mut high) = (config.superseded_penalty.min(1.0), config.superseded_penalty.max(1.0));
+    if prefer_compiled {
+        low *= config.compiled_boost.min(config.source_penalty).min(1.0);
+        high *= config.compiled_boost.max(config.source_penalty).max(1.0);
+    }
+    (low, high)
+}
+
 /// `apply_post_rrf_multipliers`: the first `top` entries are the final order, the rest keep their raw order.
 pub fn adjust(
     fused: &Scored,
@@ -192,13 +207,7 @@ pub fn adjust(
     top: usize,
     mut facts_of: impl FnMut(&str) -> Result<Rc<Facts>, Reason>,
 ) -> Result<Scored, Reason> {
-    let (mut low, mut high) = (1.0f64, 1.0f64);
-    if prefer_compiled {
-        low *= config.compiled_boost.min(config.source_penalty).min(1.0);
-        high *= config.compiled_boost.max(config.source_penalty).max(1.0);
-    }
-    low *= config.superseded_penalty.min(1.0);
-    high *= config.superseded_penalty.max(1.0);
+    let (low, high) = factors(config, prefer_compiled);
     let mut best: BinaryHeap<Reverse<Total>> = BinaryHeap::new();
     let mut adjusted: Scored = Vec::new();
     for (at, (path, raw)) in fused.iter().enumerate() {
@@ -245,13 +254,13 @@ impl Ord for Total {
 pub fn recency(
     pool: &[&[String]],
     cap: usize,
-    mut facts_of: impl FnMut(&str) -> Result<Rc<Facts>, Reason>,
+    mut updated_of: impl FnMut(&str) -> Result<String, Reason>,
 ) -> Result<Vec<String>, Reason> {
     let mut seen = HashSet::new();
     let mut dated = Vec::new();
     for path in pool.iter().flat_map(|lane| lane.iter()) {
         if seen.insert(path.as_str()) {
-            if let Some(day) = day(&facts_of(path)?.updated)? {
+            if let Some(day) = day(&updated_of(path)?)? {
                 dated.push((Reverse(day), path.clone()));
             }
         }
@@ -313,6 +322,7 @@ pub mod tests {
             temporal_boost: 1.0,
             clip_semantic_alpha: 0.01,
             clip_semantic_min_population: 50,
+            clip_media_restricted_weight: 3.0,
             lanes: LANES.map(str::to_owned).to_vec(),
             weights_conceptual: even,
             weights_exact: even,
@@ -346,7 +356,6 @@ pub mod tests {
                 page_type: Some(["alpha", "beta", "gamma"][at * 7 % 3].to_owned()),
                 media: at % 11 == 0,
                 status: (at % 5 == 0).then(|| "Set  aside!".to_owned()),
-                updated: String::new(),
                 script: None,
             }))
         };
@@ -372,8 +381,7 @@ pub mod tests {
         assert!(policy().temporal("what is RECENT").unwrap());
         assert!(!policy().temporal("recently").unwrap());
         let recent = recency(&[&lane(&["b", "a", "c", "a"])], 9, |path| {
-            let updated = if path == "c" { "0000-00-00" } else { "2026-01-31T10:00:00Z" }.to_owned();
-            Ok(Rc::new(Facts { page_type: None, media: false, status: None, updated, script: None }))
+            Ok(if path == "c" { "0000-00-00" } else { "2026-01-31T10:00:00Z" }.to_owned())
         });
         assert_eq!(recent.unwrap(), ["a", "b"]);
         assert!(day("2026-02-29").is_err());

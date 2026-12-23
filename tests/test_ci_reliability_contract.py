@@ -135,7 +135,7 @@ def test_pr_tier_lanes_have_time_bounds_and_versioned_timing_evidence(
 
 
 @pytest.mark.parametrize("job_id,shards,tier", PR_TIER_JOBS)
-def test_pr_tier_lanes_use_duration_balanced_isolated_shards(
+def test_pr_tier_lanes_use_isolated_shards(
     job_id: str, shards: str, tier: str
 ) -> None:
     workflow = _workflow()
@@ -182,7 +182,6 @@ def test_pr_tier_lanes_use_duration_balanced_isolated_shards(
     )
     assert any(step.get("name") == "Verify lockfile is current" for step in job["steps"])
 
-    assert (ROOT / ".test_durations.json").is_file()
     assert HARNESS_MODULES_FILE.is_file()
 
     smoke_steps = [
@@ -199,14 +198,12 @@ def test_pr_tier_lanes_use_duration_balanced_isolated_shards(
 def test_nightly_full_runs_store_and_upload_refreshed_durations(
     job_id: str, shards: str, tier: str
 ) -> None:
-    """The durations file must be refreshable from evidence, never hand-edited.
+    """The recorded test times come from Full runs, never from a commit.
 
-    The file froze for two weeks once (#425): 42% of cases were unrecorded and
-    pytest-split predicted 388 s for a shard that ran 970 s. Nightly/dispatch
-    full runs now measure durations (`--store-durations`) and upload the
-    per-shard result as an artifact; `scripts/refresh_test_durations.py`
-    applies downloaded artifacts locally as a reviewed change. CI itself never
-    commits durations.
+    A committed file went stale once (#425). Nightly/dispatch full runs measure
+    durations (`--store-durations`) and upload the per-shard result as an
+    artifact; the `test-times` job merges them with
+    `scripts/refresh_test_durations.py`.
     """
     job = _workflow()["jobs"][job_id]
     command = _run_step(job)["run"]
@@ -218,12 +215,6 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
         step for step in job["steps"] if step.get("name") == "Upload refreshed test durations"
     )
     assert durations_step["uses"] == "actions/upload-artifact@v4"
-    assert durations_step["if"] == "${{ !cancelled() && needs.scope.outputs.full == 'true' }}"
-    # A shard that never finished its session still holds the baseline copy; uploading it would
-    # put cached values back as measured ones.
-    drop_step = job["steps"][job["steps"].index(durations_step) - 1]
-    assert drop_step["if"] == durations_step["if"]
-    assert 'cmp -s .test_durations.json "$EXOMEM_DURATIONS_PATH"' in drop_step["run"]
     assert durations_step["with"]["name"] == (
         f"test-durations-{tier}-py${{{{ matrix.python-version }}}}"
         "-shard-${{ matrix.shard }}"
@@ -231,6 +222,60 @@ def test_nightly_full_runs_store_and_upload_refreshed_durations(
     assert durations_step["with"]["path"] == _run_step(job)["env"]["EXOMEM_DURATIONS_PATH"]
 
     assert (ROOT / "scripts/refresh_test_durations.py").is_file()
+
+
+def test_no_shard_splits_by_recorded_times() -> None:
+    """Shards that read different times would each skip tests that the other one skips too."""
+    for path in sorted((ROOT / ".github/workflows").glob("*.yml")):
+        if path.name == "cloud-cellctl.yml":
+            continue  # The live cluster suite has its own file, which no job writes.
+        text = path.read_text(encoding="utf-8")
+        assert ".test_durations.json" not in text, path.name
+        paths = set(re.findall(r"--durations-path=(\S+)", text))
+        assert paths <= {'"$EXOMEM_DURATIONS_PATH"'}, path.name
+        writers = re.findall(r"^.*(?:cp|curl|download|>).*\$EXOMEM_DURATIONS_PATH.*$", text, re.MULTILINE)
+        assert not writers, path.name
+    assert not (ROOT / ".test_durations.json").exists(), "no commit holds a measured time of these tests"
+
+
+def test_a_full_main_run_publishes_the_merged_times_of_every_test_job() -> None:
+    jobs = _workflow()["jobs"]
+    publish = jobs["test-times"]
+    measuring = {name for name, job in jobs.items() for step in job.get("steps", [])
+                 if step.get("name") == "Upload refreshed test durations"}
+    assert measuring and set(publish["needs"]) == {"scope", *measuring}
+    download = next(step for step in publish["steps"] if "download-artifact" in step.get("uses", ""))
+    uploads = [step["with"]["name"] for name in measuring for step in jobs[name]["steps"]
+               if step.get("name") == "Upload refreshed test durations"]
+    assert all(name.startswith(download["with"]["pattern"].removesuffix("*")) for name in uploads)
+    for name in measuring:
+        steps = jobs[name]["steps"]
+        at, step = next((at, step) for at, step in enumerate(steps) if step.get("name") == "Upload refreshed test durations")
+        # pytest-split adds up a failed attempt and its rerun, so a job with a failed test uploads no times:
+        # without a status function, a condition holds only after every earlier step passed.
+        assert step["if"] == "${{ needs.scope.outputs.full == 'true' }}", name
+        assert [other for other in steps[:at] if other.get("name", "").startswith("Run tests")], name
+    # A failed shard must not stop the others' times, and only a run on main may publish.
+    assert publish["if"] == (
+        "${{ !cancelled() && needs.scope.outputs.full == 'true' && github.ref == 'refs/heads/main' }}")
+    # The readers look for this name, and for a file of the same name inside.
+    upload = next(step["with"] for step in publish["steps"] if "upload-artifact" in step.get("uses", ""))
+    assert (upload["name"], upload["path"]) == ("test-times", "test-times.json")
+    # Without any passing test job there is no file, which is no fault of this job.
+    assert upload["if-no-files-found"] == "warn"
+
+
+def test_each_job_that_fetches_the_test_times_may_read_artifacts_and_write_nothing() -> None:
+    jobs = _workflow()["jobs"]
+    fetching = {
+        name: step for name, job in jobs.items() for step in job.get("steps", [])
+        if "scripts/refresh_test_durations.py" in step.get("run", "") or "scripts/test_change.py" in step.get("run", "")
+        or "FULL_PYTHON_VERSIONS" in step.get("env", {})
+    }
+    assert set(fetching) == {"scope", "core-tests", "test-times"}
+    for name, step in fetching.items():
+        assert jobs[name]["permissions"] == {"actions": "read", "contents": "read"}, name
+        assert step["env"]["GH_TOKEN"] == "${{ github.token }}", name
 
 
 def test_harness_module_list_is_pinned_to_the_import_derivation() -> None:
@@ -706,8 +751,12 @@ SCOPED_JOBS = ("scope", "product-e2e")
 
 
 def _change_scope(
-    repository: Path, event: str, matrices: dict[str, str] | None = None
+    repository: Path, event: str, matrices: dict[str, str] | None = None, times: dict[str, float] | None = None
 ) -> tuple[dict[str, str], str]:
+    # A new copy of the test times, so the script asks GitHub for none.
+    copy = repository / "cache" / "evermatter-tests" / "test-times.json"
+    copy.parent.mkdir(parents=True)
+    copy.write_text(json.dumps(times or {}))
     output = repository / "scope-output"
     summary = repository / "scope-summary"
     subprocess.run(
@@ -716,6 +765,7 @@ def _change_scope(
         env={
             **os.environ,
             "EVENT_NAME": event,
+            "XDG_CACHE_HOME": str(repository / "cache"),
             **(matrices or {}),
             "GITHUB_OUTPUT": str(output),
             "GITHUB_STEP_SUMMARY": str(summary),
@@ -808,7 +858,6 @@ def test_change_scope_runs_the_pull_requests_own_test_modules_in_measured_groups
         "tests/test_changed.py::test_second": 700.0,
         "tests/test_unchanged.py::test_slow": 5000.0,
     }
-    (repository / ".test_durations.json").write_text(json.dumps(durations))
     (repository / "tests/harness_modules.txt").write_text("# no harness modules\n")
     (repository / "tests/pr_guard_modules.txt").write_text("# no guard modules\n")
     _scope_fixture_git(repository, "add", ".")
@@ -829,6 +878,7 @@ def test_change_scope_runs_the_pull_requests_own_test_modules_in_measured_groups
         repository,
         "pull_request",
         {"FULL": "false", "FULL_PYTHON_VERSIONS": '["3.11"]', "CORE_SHARDS": "24", "HARNESS_SHARDS": "6"},
+        durations,
     )
 
     assert decision["docs_only"] == "false"
@@ -876,7 +926,6 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         "# guards\ntests/test_guard_b.py\n\ntests/test_guard_a.py\ntests/test_guard_c.py\ntests/test_removed_guard.py\n"
     )
     (repository / "tests/harness_modules.txt").write_text("# no harness modules\n")
-    (repository / ".test_durations.json").write_text(json.dumps({"tests/test_guard_a.py::test_slow": 30.0}))
     _scope_fixture_git(repository, "add", ".")
     _scope_fixture_git(repository, "commit", "-m", "initial")
     _scope_fixture_git(repository, "checkout", "-b", "topic")
@@ -888,6 +937,7 @@ def _guard_scope_decision(tmp_path: Path, changed: str) -> dict[str, str]:
         repository,
         "pull_request",
         {"FULL": "false", "FULL_PYTHON_VERSIONS": '["3.11", "3.13"]', "CORE_SHARDS": "24", "HARNESS_SHARDS": "6"},
+        {"tests/test_guard_a.py::test_slow": 30.0},
     )
     return decision
 
@@ -909,7 +959,11 @@ def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_pa
     matrix = json.loads(decision["core_matrix"])
     assert {entry["python-version"] for entry in matrix} == {"3.11", "3.13"}
     # A missing guard measurement must not launch another whole group.
-    assert len(matrix) == 2
+    assert len([entry for entry in matrix if entry["shard"]]) == 2
+    # A source change also gets one job for the unchanged tests that it is likely to break.
+    assert [entry for entry in matrix if not entry["shard"]] == [
+        {"python-version": "3.11", "shard": 0, "splits": 1, "selection": "likely tests"}
+    ]
     assert json.loads(decision["harness_matrix"]) == []
 
 
@@ -977,7 +1031,7 @@ def test_change_scope_builds_each_events_test_matrices(
     scope = _load_change_scope()
 
     built = scope.job_matrices(
-        paths, full=full, runtimes=["3.11", "3.13"], core_shards=24, harness_shards=6, root=ROOT
+        paths, full=full, runtimes=["3.11", "3.13"], core_shards=24, harness_shards=6, durations={}, root=ROOT
     )
 
     for entries, shard_count in zip(built, (24, 6)):
@@ -1036,6 +1090,20 @@ def test_changed_tests_selection_keeps_the_tier_and_ignore_rules() -> None:
     )
 
     assert {item.split("::", 1)[0] for item in items} == {core_module}
+
+
+def test_the_likely_tests_job_loads_its_choice_and_no_other_job_does() -> None:
+    """Catches the likely-tests job running the pull request's own modules again, or a whole tier."""
+    job = _workflow()["jobs"]["core-tests"]
+    steps = {step.get("name", ""): step for step in job["steps"]}
+
+    assert steps["Select the pull request's own test modules"]["if"] == "matrix.selection && matrix.shard != 0"
+    choose = steps["Choose the other tests that the change is likely to break"]
+    assert choose["if"] == "matrix.shard == 0"
+    assert "scripts/test_change.py --base HEAD^1 --ci" in choose["run"] and '>> "$GITHUB_ENV"' in choose["run"]
+    run = _run_step(job)["run"]
+    # pytest takes the last --group, and entry 0 has no group of its own.
+    assert run.index("--group=${{ matrix.shard }}") < run.index("matrix.shard == 0 && '--group=1 -p test_change'")
 
 
 @pytest.mark.parametrize(
@@ -1144,13 +1212,15 @@ def test_superseded_feedback_runs_cancel_and_one_stable_gate_covers_both_tiers()
     # quality is the shared engineering-practices check, kept out of the required gate so the
     # required checks stay unchanged; the merge guard reads it. The push-run
     # cancel is a best-effort saving that must not decide evidence, and the tracking
-    # issue and the merge queue verdict only report the gate's result.
+    # issue and the merge queue verdict only report the gate's result. Without new test times, the
+    # last published ones stay in use.
     assert set(gate["needs"]) == set(workflow["jobs"]) - {
         "gate",
         "release-evidence-landed",
         "cancel-superseded-push-run",
         "main-failing-issue",
         "merge-queue-verdict",
+        "test-times",
         "quality",
     }
     assert {"core-tests", "harness-tests"} <= set(gate["needs"])
@@ -1432,12 +1502,12 @@ def test_a_real_run_on_a_release_tag_publishes_the_notes_of_its_own_tag_and_neve
 #: floor taken from a shard the old cap had truncated, which is exactly the kind
 #: of number that reads as a measurement while being a bound.
 #:
-#: Measured rather than predicted, and the measurement is why. `.test_durations.json`
-#: is Linux-recorded and this lane does not run on Linux, so a prediction from it
+#: Measured rather than predicted, and the measurement is why. CI records its test
+#: times on Linux and this lane does not run on Linux, so a prediction from them
 #: needs a platform factor -- and the factor is not a constant. Four-way sessions
 #: ran 2482s, 2449s and 2595s; six-way ran 2184s, 2250s and 2644s. Fifty percent
 #: more shards bought six percent of runtime, so most of a shard here is not test
-#: execution that splits, and no linear model over the durations file describes it.
+#: execution that splits, and no linear model over the recorded times describes it.
 #: Finding that fixed cost is its own change; until then the cap clears the
 #: measurement.
 MEASURED_WORST_CROSS_PLATFORM_SESSION = 2896
@@ -1454,12 +1524,12 @@ def test_the_cross_platform_cap_clears_the_runtime_actually_measured() -> None:
     At 2700s it sat below: shards reported clean summaries -- `2929 passed, 0
     failed in 45:02` -- and then exit 1, so a green suite read as a red lane.
 
-    Deliberately not derived from `.test_durations.json` the way the pull-request
-    tiers are. Applying that rule here passed while the lane was failing, because
-    the file records Linux times and this lane runs on Windows and macOS. The
+    Deliberately not derived from the recorded test times. Applying that rule here
+    passed while the lane was failing, because CI records Linux times and this
+    lane runs on Windows and macOS. The
     correction is not a constant either: six shards ran only six percent faster
     than four, so the runtime does not scale with the split and a linear model
-    over the durations would keep being wrong in a new way.
+    over those times would keep being wrong in a new way.
     """
     workflow = _cross_platform_workflow()
     job = workflow["jobs"]["suite"]

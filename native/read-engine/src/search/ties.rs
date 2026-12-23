@@ -5,6 +5,7 @@
 //! hold, and `Contest` compares two pages at their worst and best places: the reply is served only when no order
 //! of these rows changes it.
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::protocol::Reason;
@@ -15,6 +16,11 @@ use super::rank::{self, Scored};
 
 /// Rows this close can stand in either order: the worker's own bound for a vector is 1e-6 (design D6).
 pub const NEAR: f32 = 1.0e-6;
+
+/// The score of a page as a hit states it: with Python's `round`, from the exact value and half to even.
+pub fn rounded(score: f32) -> f64 {
+    format!("{score:.4}").parse().unwrap_or(0.0)
+}
 
 /// A lane: its pages in one of the possible orders, best first, each with its best row.
 #[derive(Clone, Debug, Default)]
@@ -27,6 +33,10 @@ pub struct Lane {
     alike: HashMap<String, Vec<i64>>,
     /// The pages that share the lane's end, of which not all fit.
     edge: HashSet<String>,
+    /// The page whose row a Source shows, when it has none of its own.
+    lenders: HashMap<String, String>,
+    /// The place of each page in `ranking`, read once the lane is whole: a filter can make it thousands long.
+    held: OnceCell<HashMap<String, usize>>,
 }
 
 impl Lane {
@@ -72,9 +82,23 @@ impl Lane {
 
     /// The lane with each part and frame of a Source as that Source.
     pub fn collapse(&self, parents: &mut Parents) -> Result<Lane, Reason> {
-        let mut best = self.best.clone();
-        let standing = parents.standings(&self.ranking, |page, parent| parents::give(&mut best, page, parent))?;
-        let mut lane = Lane { best, alike: self.alike.clone(), ..Lane::default() };
+        let mut lane = Lane { best: self.best.clone(), alike: self.alike.clone(), ..Lane::default() };
+        let known: HashSet<String> = parents.joined.keys().cloned().collect();
+        // The first page of each Source, and the Sources for which another one can come first.
+        let mut firsts: HashMap<String, String> = HashMap::new();
+        let mut doubted: Vec<String> = Vec::new();
+        let alike = |one: &str, other: &str| self.spans.get(one).is_some_and(|span| self.spans.get(other) == Some(span));
+        let standing = parents.standings(&self.ranking, |page, parent| {
+            let first = firsts.entry(parent.to_owned()).or_insert_with(|| page.to_owned());
+            let sure = if first == page { !self.edge.contains(page) } else { !alike(first, page) };
+            if !sure || self.edge.contains(parent) {
+                doubted.push(parent.to_owned());
+            }
+            if parents::give(&mut lane.best, page, parent) {
+                lane.lenders.insert(parent.to_owned(), page.to_owned());
+                parents::give(&mut lane.alike, page, parent);
+            }
+        })?;
         // Pages that shared their places still do, among those that are left.
         let places = |at: usize| {
             let path = &self.ranking[at];
@@ -92,9 +116,19 @@ impl Lane {
             }
         }
         let edge: Vec<String> = self.edge.iter().cloned().collect();
-        for (_, path) in parents.standings(&edge, |_, _| {})? {
+        let standing = parents.standings(&edge, |_, parent| {
+            if !firsts.contains_key(parent) {
+                doubted.push(parent.to_owned());
+            }
+        })?;
+        for (_, path) in standing {
             if !lane.ranking.contains(&path) {
                 lane.edge.insert(path);
+            }
+        }
+        for parent in doubted.iter().filter(|parent| !known.contains(*parent)) {
+            if let Some(joined) = parents.joined.get_mut(parent) {
+                joined.sure = false;
             }
         }
         Ok(lane)
@@ -108,7 +142,8 @@ impl Lane {
         if let Some((first, last)) = self.spans.get(path) {
             return (Some(*first), Some(*last));
         }
-        let at = self.ranking.iter().position(|held| held == path);
+        let held = self.held.get_or_init(|| self.ranking.iter().cloned().zip(0..).collect());
+        let at = held.get(path).copied();
         (at, at)
     }
 
@@ -122,6 +157,13 @@ impl Lane {
         self.edge.contains(path)
     }
 
+    /// Whether a reply can state the place of `path` and its score: neither changes in another order
+    /// of the lane or with the rounding of another machine.
+    pub fn states(&self, path: &str) -> bool {
+        let same = |(_, score): &(i64, f32)| rounded(score - NEAR) == rounded(score + NEAR);
+        !self.edge.contains(path) && !self.spans.contains_key(path) && self.best.get(path).is_none_or(same)
+    }
+
     /// The pages that can be missing from the lane, held or not.
     pub fn edge(&self) -> impl Iterator<Item = &String> {
         self.edge.iter()
@@ -133,18 +175,23 @@ impl Lane {
         self.ranking.iter().chain(absent).filter(|path| self.places(path).0 == Some(0))
     }
 
-    /// The groups of places that the lane's first `count` pages share, or None when the cut falls inside one.
+    /// The groups of places that the lane's first `count` pages share, or None when one of these pages can be missing.
+    /// The last group reaches past `count` when the cut falls inside it.
     pub fn shared(&self, count: usize) -> Option<Vec<std::ops::Range<usize>>> {
         let mut groups = Vec::new();
         for (at, path) in self.ranking.iter().take(count).enumerate() {
             match self.places(path) {
-                (_, Some(last)) if last >= count => return None,
                 (_, None) => return None,
                 (Some(first), Some(last)) if first == at && last > first => groups.push(first..last + 1),
                 _ => {}
             }
         }
         Some(groups)
+    }
+
+    /// The page that holds the rows of `path`: itself, or a page of its own that ranked for it.
+    pub fn holder<'p>(&'p self, path: &'p str) -> &'p str {
+        self.lenders.get(path).map_or(path, String::as_str)
     }
 
     /// The rows that can be the best one of `path`.
@@ -264,10 +311,11 @@ mod tests {
         let whole = Lane::new(&rows, 9, 9);
         assert_eq!(places(&whole), [first[0], first[1], ("c", Some(2), Some(3)), ("d", Some(2), Some(3))]);
         assert_eq!(whole.leads().collect::<Vec<_>>(), ["a", "b"]);
-        assert_eq!((whole.shared(1), whole.shared(2), whole.shared(9)), (None, Some(vec![0..2]), Some(vec![0..2, 2..4])));
+        assert_eq!((whole.shared(1), whole.shared(2), whole.shared(9)), (Some(vec![0..2]), Some(vec![0..2]), Some(vec![0..2, 2..4])));
         for cut in [Lane::new(&rows, 4, 9), Lane::new(&rows, 9, 3)] {
             assert_eq!(places(&cut), [first[0], first[1], ("c", Some(2), None), ("d", Some(2), None)]);
             assert_eq!(cut.ranking, ["a", "b", "c"]);
+            assert_eq!(cut.shared(3), None);
         }
         // A second row of a page that the lane holds changes nothing.
         assert!(!Lane::new(&[row("a", 0, 0.9), row("a", 1, 0.5), row("b", 0, 0.5)], 9, 9).open());
@@ -279,6 +327,14 @@ mod tests {
     fn a_page_with_two_best_chunks_names_both() {
         let lane = Lane::new(&[row("a", 3, 0.5), row("a", 7, 0.5), row("a", 9, 0.4)], 9, 9);
         assert_eq!((lane.open(), lane.rows("a")), (false, vec![3, 7]));
+    }
+
+    /// A detailed hit states the place and the score of its page. One that depends on the order of two rows, or on how
+    /// a machine rounds, can differ from the worker's.
+    #[test]
+    fn a_place_or_a_score_that_can_differ_is_not_stated() {
+        let lane = Lane::new(&[row("a", 0, 0.9), row("b", 0, 0.8), row("c", 0, 0.8), row("d", 0, 0.12345)], 9, 9);
+        assert_eq!(["a", "b", "d", "absent"].map(|path| lane.states(path)), [true, false, false, true]);
     }
 
     /// A page wins only when its worst place still beats the other's best one.

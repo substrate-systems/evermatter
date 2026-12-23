@@ -65,6 +65,7 @@ impl Part for Stance {
                 unit: line.reference.clone(),
                 revision: line.revision,
                 fragment: written(line, due.as_deref()),
+                whole: false,
             });
         }
         draft.put("stance", block(state, &generation, &items))

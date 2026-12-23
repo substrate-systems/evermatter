@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import dataclasses
 import json
 import random
 import sys
@@ -36,6 +37,7 @@ from test_read_page_parity import (  # noqa: E402
 from test_search_parity import (  # noqa: E402
     PAGES,
     engine_search,
+    extracted,
     file_page,
     logged_searches,
     public_call,
@@ -51,6 +53,7 @@ from evermatter import (  # noqa: E402
     embedding_backend,
     embeddings,
     media_models,
+    ranking_config,
     read_engine_client,
     readiness,
     recall_space,
@@ -240,8 +243,10 @@ def pages() -> dict[str, str]:
     texts = {}
     for at in range(24):
         passages = [" ".join(rng.choices(WORDS, k=90)) + "." for _ in range(rng.choice([1, 1, 2, 6]))]
+        # A passage of a page starts with its title, and a day without quotes is none.
+        title = {3: "2025-01-04 rope log 3", 4: "2025-01-05"}.get(at, f"Log {at}")
         texts[f"{INSIGHTS}/Log {at}.md"] = (
-            f"---\ntype: insight\ntitle: Log {at}\nupdated: 2025-01-{at + 1:02}\n---\n\n# Log {at}\n\n"
+            f"---\ntype: insight\ntitle: {title}\nupdated: 2025-01-{at + 1:02}\n---\n\n# Log {at}\n\n"
             + "\n\n".join(passages) + "\n"
         )
     # An old copy has the vector of the text that replaced it. The worker ranks the two in either order, and their
@@ -265,7 +270,7 @@ def scores(hits: list[dict], name: str) -> list[float | None]:
 
 async def embedded(root: Path) -> None:
     """Wait for the vectors of every page. The server embeds them on a thread of its own as well."""
-    for _ in range(200):
+    for _ in range(1200):
         drained = await asyncio.to_thread(vectors.drain, root)
         assert drained.blocked is None, drained
         if not (drained.more or drained.owed):
@@ -278,7 +283,7 @@ async def warmed(client, engine_client, root: Path) -> None:
     """Both load what they keep in memory with the first search after a change of the pictures' vectors or after a
     start. A vault as small as this one loads while that search waits, unless the machine is busy."""
     await python_search(client, {"query": "kelp"})
-    for _ in range(300):
+    for _ in range(1200):
         first = await asyncio.to_thread(engine_search, engine_client, root, {"query": "kelp"})
         if first.reason != "warming":
             return
@@ -327,7 +332,7 @@ def owners_searches(vault_root, engine, tmp_path, monkeypatch):  # noqa: F811
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
-def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches):  # noqa: F811
+def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches, monkeypatch):  # noqa: F811
     async def scenario(client, engine_client, log):
         texts = pages()
         for path, text in texts.items():
@@ -340,9 +345,25 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches)
             row = await compared(client, engine_client, vault_root, log, {"query": query})
             signals |= {name for hit in row["top_k"] for name in hit["signals"]}
         assert {"vector_rank", "bm25_rank"} <= signals
+        # A detailed hit states its place and its score, so the engine refuses it when two pages can change places.
+        served = 0
+        for query in SEARCHES:
+            args = {"query": query, "detail": "full"}
+            reply = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            if reply.reason != "vector_lane":
+                await compared(client, engine_client, vault_root, log, args)
+                served += 1
+        assert served > len(SEARCHES) // 2
         row = await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": len(texts)})
         alike = {hit["path"] for hit in row["top_k"] if "vector_rank" not in hit["signals"]}
         assert {path for path in texts if " copy/" in path} <= alike, "the search shows both copies"
+        # The graph starts from one of the two copies, and the engine cannot know which one the worker takes. Neither
+        # leads to a page that the lanes lack, so the reply is the same.
+        with monkeypatch.context() as patch:
+            narrow = dataclasses.replace(ranking_config.DEFAULT_RANKING, graph_seed_cap=1)
+            patch.setattr(ranking_config, "_ACTIVE_RANKING", narrow)
+            patch.setattr(ranking_config, "_ACTIVE_RANKING_LOADED", True)
+            await compared(client, engine_client, vault_root, log, {"query": "lantern pilot", "limit": 3})
 
         # The engine follows an edited page: its old rows must not answer, and its new ones must.
         edited = next(iter(texts))
@@ -356,25 +377,78 @@ def test_the_engine_ranks_by_vectors_as_python_does(vault_root, owners_searches)
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_engine_places_a_cited_recording_after_its_note_as_python_does(vault_root, owners_searches):  # noqa: F811
+    """A recording follows the note that lists it when its words are near the query and carry their time."""
+    folder = "Evidence/harbor/talks"
+    #: The words of each note, its file, and what its recording says: one that chance explains, and one without times.
+    talks = {
+        "near": ("kelp harbor", "wav", "[00:01] kelp harbor tide.\n[00:02] harbor census kelp.\n[00:03] tide kelp."),
+        "far": ("winter anchor", "wav", "[00:01] stone wall.\n[00:02] wall stone."),
+        "plain": ("lantern pilot", "wav", "lantern pilot rope lantern pilot."),
+        "film": ("survey rope", "mp4", "[00:04] survey rope.\n[00:09] rope survey tide."),
+    }
+    file = {name: f"Knowledge Base/{folder}/{name}.{ending}" for name, (_, ending, _) in talks.items()}
+
+    async def scenario(client, engine_client, log):
+        texts = pages()
+        for at, (name, (written, ending, spoken)) in enumerate(talks.items(), 1):
+            kind = "video" if ending == "mp4" else "audio"
+            texts[f"{file[name]}.md"] = file_page(
+                at, f"Talk {name}", extracted(spoken), media_type=kind, evidence_file=file[name])
+            texts[f"{INSIGHTS}/Note {name}.md"] = (
+                f'---\ntype: insight\ntitle: Note {name}\nsources:\n  - "[[{folder}/{name}.{ending}]]"\n'
+                f"updated: 2025-03-01\n---\n\n# Note {name}\n\n" + f"{written} " * 40 + "\n"
+            )
+        for path, text in texts.items():
+            await asyncio.to_thread(save, vault_root, path, text)
+        await settled(vault_root, list(texts))
+        await embedded(vault_root)
+        await warmed(client, engine_client, vault_root)
+
+        placed = {}
+        for name, (query, _, _) in talks.items():
+            # The last hit of a short list gives its place to the recording, and a list of one has no place for it.
+            for limit in (1, 2, 4, 12):
+                row = await compared(client, engine_client, vault_root, log, {"query": query, "limit": limit})
+                shown = [hit["path"] for hit in row["top_k"]]
+                at = shown.index(f"{INSIGHTS}/Note {name}.md")
+                placed[name, limit] = shown[at + 1:at + 2] == [f"{file[name]}.md"]
+        assert [limit for limit in (1, 2, 4, 12) if placed["near", limit]] == [2, 4, 12], placed
+        assert placed["film", 2] and not placed["far", 2] and not placed["plain", 2], placed
+
+    owners_searches(scenario)
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_the_engine_ranks_pictures_by_what_they_show_as_python_does(vault_root, owners_searches, monkeypatch):  # noqa: F811
     install_picture_encoder(monkeypatch)
     folder = "Knowledge Base/Evidence/harbor/scans"
     #: Enough pictures for a chance level, of which the first few show a word that a search asks for.
     shown = ["kelp", "kelp", "winter rope", "lantern", "stone wall"]
     names = [f"scan-{at}.png" for at in range(70)]
+    clip = f"{folder}/clip.mp4"
 
     async def scenario(client, engine_client, log):
         texts = pages()
         for at, name in enumerate(names):
             texts[f"{folder}/{name}.md"] = file_page(
                 at + 1, f"Scan {at}", "A picture without words.", media_type="image", evidence_file=f"{folder}/{name}")
+        texts[f"{clip}.md"] = file_page(90, "Clip", "A film without words.", media_type="video", evidence_file=clip)
+        for at, second in enumerate((10, 35), 91):
+            image = f"{clip}.frames/scene-0{at}-t{second}000ms.jpg"
+            texts[f"{image}.md"] = file_page(at, f"Scene {at}", "A scene.", media_type="image", parent_media=clip,
+                                             evidence_file=image, frame_ts=float(second))
         for path, text in texts.items():
             await asyncio.to_thread(save, vault_root, path, text)
         await settled(vault_root, list(texts))
         await embedded(vault_root)
 
+        for image in [path.removesuffix(".md") for path in texts if ".frames/" in path]:
+            (vault_root / image).write_bytes(b"")
+
         encoder, rng = clip_query.OnnxClipQueryEncoder(), np.random.default_rng(3)
         index = clip_index.ClipIndex(vault_root)
+        frames = [(12.0, encoder.encode(["rope"])[0]), (40.0, encoder.encode(["survey"])[0])]
 
         def store(name: str, near: np.ndarray, noise: float) -> None:
             vector = near + noise * rng.standard_normal(clip_index.CLIP_DIM).astype(np.float32) / clip_index.CLIP_DIM**0.5
@@ -388,6 +462,23 @@ def test_the_engine_ranks_pictures_by_what_they_show_as_python_does(vault_root, 
         for query in ("kelp", "winter rope", "lantern pilot", "a stone, a wall", "absent topic"):
             row = await compared(client, engine_client, vault_root, log, {"query": query, "limit": 40})
             found |= {hit["path"] for hit in row["top_k"] if "clip_rank" in hit["signals"]}
+        # A moment of a video ranks the video, which then names the moment and shows the nearest of its scenes.
+        index.upsert_frames(clip, frames, 1.0)
+        await warmed(client, engine_client, vault_root)
+        await compared(client, engine_client, vault_root, log, {"query": "survey", "limit": 40})
+        [hit] = [hit for hit in (await python_search(client, {"query": "survey", "limit": 40}))["hits"] if "clip_match_at" in hit]
+        assert (hit["clip_match_at"], hit["scene_match_at"]) == ("0:40", "0:35"), hit
+
+        # A search for pictures alone ranks every picture and by another weight; beside another kind it does neither.
+        ranked = {}
+        for name, asked in {
+            "pictures": {"file_types": ["image"]}, "files": {"file_types": ["image", "document"]},
+            "notes": {"types": ["insight"]}, "no pictures": {"options": {"exclude_file_types": ["image"]}},
+        }.items():
+            row = await compared(client, engine_client, vault_root, log, {"query": "kelp lantern", "limit": 40, **asked})
+            ranked[name] = sum("clip_rank" in hit["signals"] for hit in row["top_k"])
+        assert ranked["pictures"] > 30 > ranked["files"] > 0 and ranked["notes"] == 0, ranked
+        assert ranked["no pictures"] == 1, "the video, by a moment of it"
         assert {f"{folder}/{names[at]}.md" for at in (0, 1, 2)} <= found, "the pictures' vectors rank hits"
 
         # A picture that shows something else from now on must leave the engine's memory with its old vector.

@@ -22,7 +22,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::citations;
+use crate::citations::{self, Citations};
 use crate::evidence;
 use crate::fold;
 use crate::json::J;
@@ -30,6 +30,7 @@ use crate::loose::{self, Files, Title, Wanted};
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
+use crate::silence::{self, Silence};
 use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
@@ -63,7 +64,7 @@ pub struct State {
     store: StoreNames,
     pub(crate) names: Names,
     links: shown::Rules,
-    sources: Sources,
+    pub(crate) sources: Sources,
     registry: Registry,
     /// Frontmatter keys that make a read add fields or windows this port does not render.
     refuse_keys: Vec<String>,
@@ -208,12 +209,14 @@ pub struct Admitted {
     deadline: Instant,
 }
 
-/// What a read of a raw page looks at beside the page.
+/// What a read looks at of the captured Sources.
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Sources {
+pub(crate) struct Sources {
     /// `source_corrections.receipt_root`: a replaced Source has a receipt here, named by its id.
-    corrections: String,
+    pub(crate) corrections: String,
+    /// The ends of the names of the folders that hold further pages of one original: its parts and its frames.
+    pub(crate) beside: Vec<String>,
     /// `preserve._EXTRACTED_HEADING`, the start of the text that a read cuts into windows.
     extracted: String,
     /// `extraction_parts.WINDOW_CHARS`.
@@ -229,17 +232,6 @@ impl Sources {
 }
 
 impl State {
-    /// No receipt says that another page stands for the page with `id` (`source_corrections.has_correction`). The page's
-    /// bytes and rows never say it, so each read looks here. Python asks this of raw pages only and follows the receipt.
-    /// This refuses whatever the page's type and the receipt's content are, so that no fault shows a replaced page.
-    fn current(&self, id: &str) -> Result<(), Reason> {
-        match fs::symlink_metadata(Path::new(&self.sources.corrections).join(format!("{id}.json"))) {
-            // A vault folder that is not there, such as a lost mount, hides each receipt.
-            Err(error) if error.kind() == io::ErrorKind::NotFound && Path::new(&self.vault.managed).is_dir() => Ok(()),
-            _ => Err(Reason::Replaced),
-        }
-    }
-
     fn loose_rule(&self) -> loose::Rule<'_> {
         loose::Rule {
             root: Path::new(&self.vault.root),
@@ -609,13 +601,13 @@ fn frontmatter_role(entry: &[(String, Y)]) -> Option<&str> {
 
 /// A page's identity as its bytes hold it (`memory_refs.read_identity`, memory_refs.py:209).
 #[derive(Debug, PartialEq, Eq)]
-enum Identity {
+pub(crate) enum Identity {
     Missing,
     Valid(String),
 }
 
 /// Only canonical spellings are read: a value Python would normalise, or two that disagree, refuse.
-fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Reason> {
+pub(crate) fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Reason> {
     let mut held: Option<&str> = None;
     for key in keys {
         match frontmatter.get(key) {
@@ -977,6 +969,30 @@ impl Reader<'_> {
         Ok((owners, !named.is_empty()))
     }
 
+    /// The pages that hold one of `ids`, each settled one by its row and each waiting one by its bytes.
+    pub(crate) fn holding(&self, ids: &BTreeSet<String>) -> Result<BTreeSet<String>, Reason> {
+        let listed = serde_json::to_string(ids).map_err(|_| Reason::StoreError)?;
+        let mut rows = self
+            .conn
+            .prepare_cached(
+                "WITH ids AS (SELECT value FROM json_each(?)) \
+                 SELECT path FROM identities WHERE status = 'valid' AND exomem_id IN ids \
+                 UNION SELECT path FROM store_derivation_queue WHERE operation = 'derive' AND claim IN ids",
+            )
+            .map_err(self.fail(Reason::StoreError))?;
+        let named: Vec<String> = rows
+            .query_map([listed], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(self.fail(Reason::StoreError))?;
+        let mut pages = BTreeSet::new();
+        for path in named {
+            if !self.pending(&path)? || self.claimed(&path)?.is_some_and(|id| ids.contains(&id)) {
+                pages.insert(path);
+            }
+        }
+        Ok(pages)
+    }
+
     /// No stored page is at a path that `page` spells: Python would read that page.
     fn unspelled(&self, page: &str) -> Result<(), Reason> {
         for spelling in spellings(page, self.state) {
@@ -1033,7 +1049,12 @@ impl Reader<'_> {
         }
         let shadowed = loose.titled(&wanted.title);
         let by_title = shadowed || !titled.is_empty();
-        let (found, shadowed) = if by_title { (titled, shadowed) } else { (filed, loose.filed(&wanted.stem)) };
+        let (mut found, shadowed) = if by_title { (titled, shadowed) } else { (filed, loose.filed(&wanted.stem)) };
+        if found.len() > 1 {
+            // A replaced Source often shares its title with its successor, which the name then means.
+            let silence = Silence::read(self)?;
+            found.retain(|path| !silence.covers(path));
+        }
         // A title that ends in `.md` also names the file without it, and Python asks for that one's history first.
         let settled = !by_title || !page.ends_with(".md");
         match found.into_iter().collect::<Vec<_>>().as_slice() {
@@ -1278,7 +1299,10 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     no_symlinks(state, &page.path)?;
     let held = identity(&page.frontmatter, &state.names.identity_keys)?;
     if let Identity::Valid(id) = &held {
-        state.current(id)?;
+        // Python follows the receipt to the page that speaks now.
+        if silence::identities(&state.sources.corrections, &state.vault.managed)?.contains(id) {
+            return Err(Reason::Replaced);
+        }
     }
     let raw = raw_type(&page.frontmatter)?;
     if raw && !state.sources.whole(&page.body) {
@@ -1316,12 +1340,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let cited = match &reference {
         None => None,
         Some(id) => {
-            let (reply, count, records) = citations::cited_by(conn, &control, id)?;
+            let mut cited = Citations::open(conn, &control)?.of(id, citations::LISTED)?;
             // Python finds a cited page in its index of the derived pages, which has a page that was just saved only later.
-            if count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
+            if cited.count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
                 return Err(Reason::DerivationBehind);
             }
-            Some((reply, records))
+            Some((cited.reply(), cited.records))
         }
     };
     // A raw page keeps the links that it was captured with.
@@ -1344,7 +1368,8 @@ fn shown_body(reader: &Reader, admitted: &Admitted, page: &Page, titled: bool) -
             &listed
         }
     };
-    Links::new(reader.conn, reader.control, &state.links, &state.vault.managed_prefix, files)?
+    let silence = Silence::read(reader)?;
+    Links::new(reader.conn, reader.control, &state.links, &state.vault.managed_prefix, files, &silence)?
         .show(&page.body, titled)
 }
 
@@ -1395,6 +1420,7 @@ fn render(
         unit: memory_ref.unwrap_or_else(|| page.path.clone()),
         revision: page.revision,
         fragment: String::new(),
+        whole: false,
     }];
     records.extend(shown.records);
     if let Some((reply, citing)) = cited {
@@ -1527,7 +1553,7 @@ mod tests {
                 "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
-            "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5},
+            "sources": {"corrections": "/none", "beside": [".parts"], "extracted": "## Extracted text", "window": 5},
             "registry": {"note_types": "", "note_types_overlay": "Knowledge Base/_Schema/note-types.yaml"},
             "refuse_keys": ["media_type"],
             "reserved": {"exact": ["collections.sqlite"], "trees": ["face-deletion"]},
@@ -1659,26 +1685,6 @@ mod tests {
                 "{refused}"
             );
         }
-    }
-
-    #[test]
-    fn a_page_is_current_only_when_its_receipt_is_known_to_be_absent() {
-        let root = std::env::temp_dir().join(format!("evermatter-receipts-{}", std::process::id()));
-        let _ = fs::remove_dir_all(&root);
-        let receipts = root.join("receipts");
-        let mut state = state();
-        state.vault.managed = root.to_str().unwrap().into();
-        state.sources.corrections = receipts.to_str().unwrap().into();
-        assert_eq!(state.current("a"), Err(Reason::Replaced), "no vault folder");
-        fs::create_dir(&root).unwrap();
-        assert_eq!(state.current("a"), Ok(()), "a vault without receipts");
-        fs::write(&receipts, "").unwrap();
-        assert_eq!(state.current("a"), Err(Reason::Replaced), "receipts that cannot be read");
-        fs::remove_file(&receipts).unwrap();
-        fs::create_dir(&receipts).unwrap();
-        fs::write(receipts.join("a.json"), "not a receipt").unwrap();
-        assert_eq!((state.current("a"), state.current("b")), (Err(Reason::Replaced), Ok(())));
-        fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

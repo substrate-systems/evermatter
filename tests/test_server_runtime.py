@@ -1479,7 +1479,7 @@ def test_media_startup_hashing_yields_foreground_guard_then_commits_guarded(
             pass
     finally:
         continue_hash.set()
-        startup.join(timeout=3.0)
+        startup.join(timeout=60.0)  # a hang detector: the start writes and indexes a sidecar on the runner's disk
 
     assert not startup.is_alive()
     assert errors == []

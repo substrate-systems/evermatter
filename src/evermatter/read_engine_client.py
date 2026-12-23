@@ -692,6 +692,7 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
         preserve,
         procedure_approval,
         reserved_paths,
+        scene_frames,
         semantic_index,
         sensing,
         session_emission,
@@ -757,6 +758,7 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
+            "beside": [extraction_parts.FOLDER_SUFFIX, scene_frames.FRAMES_DIR_SUFFIX],
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
         },

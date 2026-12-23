@@ -1,27 +1,24 @@
-//! Whether a search meets a value inside a small dataset (`dataset_values.search`). Python then adds the record it
-//! found to the hits. This port decides only that the lane finds nothing: where it finds a record, or cannot tell,
-//! the search refuses.
+//! The records of small datasets that a search finds by a value inside them (`dataset_values.search`).
 //!
 //! A record matches when one part of it, the fields below one path, holds enough of the query's rare words and at
-//! least one of them stands in a value. Python reads the best 500 records; every record is read here, so a record
-//! past those can only refuse a search that Python answers without it.
+//! least one of them stands in a value, or when the query is an identifier that stands inside a value. The index names
+//! the record, and the dataset's own file says what a hit shows of it.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use rusqlite::Connection;
 use serde::Deserialize;
-use unicode_normalization::UnicodeNormalization;
 
 use crate::protocol::Reason;
 use crate::read::Reader;
+use crate::sha256;
 
+use super::dataset::{self, Shape};
 use super::pages::Pages;
 use super::query::Query;
-use super::State;
-
-/// Rounding must never turn a match into none.
-const LEAN: f64 = 1.0e-9;
+use super::{words, State};
 
 /// `read_engine_search_state._values`.
 #[derive(Debug, Deserialize)]
@@ -39,55 +36,130 @@ pub struct Values {
     coverage: f64,
     /// From how many datasets on a set of words is too common, and the share and the number that is.
     gate: (usize, f64, f64),
+    /// How many records are looked at for the words and for an identifier, and how many datasets become hits.
+    most_records: usize,
+    most_rows: usize,
+    most_hits: usize,
+    shape: Shape,
 }
 
 /// A page that describes a dataset, and the dataset's own path.
 struct Card {
+    path: String,
     original: String,
     hash: String,
+    /// The digest of the dataset's own bytes.
+    bytes: String,
 }
 
-/// Refuses when the lane finds a record for this query, or when only Python can bring its index up to date.
-pub fn quiet(
+/// A dataset that a value in it brought (`_hit`). What a hit says about it is on its card.
+pub struct Found {
+    pub card: String,
+    pub original: String,
+    pub excerpt: String,
+    pub passage: String,
+    /// Whether the last records of the dataset are not searched.
+    pub cut: bool,
+}
+
+/// The datasets with a value that the query finds, the best first. Refuses when only Python can bring the index up to
+/// date or read the file.
+pub fn search(
     reader: &Reader,
     index: Option<&Connection>,
     search: &State,
     query: &Query,
     pages: &Pages,
     revision: Option<i64>,
-) -> Result<(), Reason> {
+) -> Result<Vec<Found>, Reason> {
     let config = &search.values;
     let groups = query.value_groups(&search.function_stems);
     let identifier = identifier(&query.text, config.compact);
     if groups.is_empty() && identifier.is_none() {
-        return Ok(());
+        return Ok(Vec::new());
     }
-    let cards = cards(reader, config, &search.corrections.types, pages, revision)?;
+    if query.vault {
+        // Python reads the page of a data file wherever it is, and `cards` only those that the store holds.
+        let outside = "SELECT path FROM pages WHERE in_kb < 1 AND in_vault = 1";
+        let mut outside = reader.conn.prepare_cached(outside).map_err(reader.fail(Reason::StoreError))?;
+        let paths = outside.query_map([], |row| row.get(0)).and_then(|rows| rows.collect::<Result<Vec<String>, _>>());
+        if paths.map_err(reader.fail(Reason::StoreError))?.iter().any(|path| pages.card(path)) {
+            return Err(Reason::DatasetValues);
+        }
+    }
+    let held = cards(reader, config, &search.captured, pages, revision)?;
+    // The kept cards know the store's revision, and a receipt is no page of the store.
+    let silence = pages.silence()?;
+    let cards: Vec<&Card> = held.iter().filter(|card| !silence.covers(&card.path)).collect();
     if cards.is_empty() {
-        return Ok(());
+        return Ok(Vec::new());
     }
     let index = index.ok_or(Reason::DatasetValues)?;
     let fail = reader.fail(Reason::DatasetValues);
     let records = records(index, config, &cards).map_err(&fail)?.ok_or(Reason::DatasetValues)?;
-    if let Some(identifier) = identifier {
-        let mut statement = index
-            .prepare_cached("SELECT rowid FROM value_compact WHERE value_compact MATCH ?")
-            .map_err(&fail)?;
-        let mut rows = statement.query([phrase(&identifier)]).map_err(&fail)?;
-        while let Some(row) = rows.next().map_err(&fail)? {
-            if records.contains_key(&row.get(0).map_err(&fail)?) {
-                return Err(Reason::DatasetValues);
-            }
+    let mut best = if groups.is_empty() {
+        HashMap::new()
+    } else {
+        Lane::read(index, &records, &groups, cards.len()).and_then(|lane| lane.best(index, config)).map_err(&fail)?
+    };
+    if let Some(identifier) = &identifier {
+        for record in holding(index, identifier, &records, config.most_rows).map_err(&fail)? {
+            let whole = Best { record, coverage: 1.0, size: 1, fields: None };
+            best.entry(records[&record]).or_insert(whole);
         }
     }
-    if groups.is_empty() {
-        return Ok(());
+    let mut ranked = Vec::new();
+    for (at, best) in best {
+        ranked.push((cards[at], pages.page(&cards[at].path)?, best));
     }
-    let lane = Lane::read(index, &records, &groups, cards.len()).map_err(&fail)?;
-    if lane.matches(index, config).map_err(&fail)? {
+    // The words come before an identifier, and of two datasets that match alike the newer one leads.
+    ranked.sort_by(|(card, page, one), (other, beside, next)| {
+        (one.fields.is_none().cmp(&next.fields.is_none()))
+            .then(next.coverage.total_cmp(&one.coverage))
+            .then(one.size.cmp(&next.size))
+            .then_with(|| beside.updated.cmp(&page.updated))
+            .then_with(|| card.original.cmp(&other.original))
+    });
+    ranked.truncate(config.most_hits.min(query.pool));
+    let needle = identifier.as_deref().unwrap_or_default();
+    ranked.iter().map(|(card, _, best)| found(reader, index, &config.shape, card, best, needle)).collect()
+}
+
+/// What a hit shows of the record.
+fn found(
+    reader: &Reader,
+    index: &Connection,
+    shape: &Shape,
+    card: &Card,
+    best: &Best,
+    needle: &str,
+) -> Result<Found, Reason> {
+    let fail = reader.fail(Reason::DatasetValues);
+    let root = Path::new(&reader.state.vault.root);
+    let file = root.join(&card.original);
+    // Python reads no file that stands behind a link.
+    let direct = std::fs::canonicalize(root).is_ok_and(|root| std::fs::canonicalize(&file).ok() == Some(root.join(&card.original)));
+    let bytes = std::fs::read(&file).map_err(|_| Reason::DatasetValues)?;
+    if !direct || !card.original.to_ascii_lowercase().ends_with(".json") || sha256::hex_digest(&bytes) != card.bytes {
         return Err(Reason::DatasetValues);
     }
-    Ok(())
+    let (records, cut) = dataset::records(&bytes, shape).ok_or(Reason::DatasetValues)?;
+    let number: i64 = index
+        .prepare_cached("SELECT record_no FROM records WHERE id = ?")
+        .and_then(|mut statement| statement.query_row([best.record], |row| row.get(0)))
+        .map_err(&fail)?;
+    let record = usize::try_from(number).ok().and_then(|number| records.get(number)).ok_or(Reason::DatasetValues)?;
+    // The index names the matching fields by their place, so both must read the same record.
+    let fields = fields(index, best.record).map_err(&fail)?;
+    if !fields.iter().map(|(_, path)| path).eq(record.iter().map(|(path, _)| path)) {
+        return Err(Reason::DatasetValues);
+    }
+    let matching: Vec<usize> = match &best.fields {
+        Some(held) => (0..fields.len()).filter(|at| held.contains(&fields[*at].0)).collect(),
+        None => record.iter().position(|(_, text)| run(text).contains(needle)).into_iter().collect(),
+    };
+    let (excerpt, passage) = dataset::shown(record, &matching, shape).ok_or(Reason::DatasetValues)?;
+    Ok(Found { card: card.path.clone(), original: card.original.clone(), excerpt, passage, cut })
 }
 
 /// The cards that qualify (`_card_of`), kept for the store revision they were read at.
@@ -130,7 +202,8 @@ fn cards(
              AND json_type(p.frontmatter_json, '$.inspection_status') = 'text', \
              json_extract(p.frontmatter_json, '$.data_file'), \
              json_extract(p.frontmatter_json, '$.binary_size'), \
-             json_extract(p.frontmatter_json, '$.inspection_status') \
+             json_extract(p.frontmatter_json, '$.inspection_status'), \
+             json_extract(p.frontmatter_json, '$.binary_sha256') \
              FROM store_pages p JOIN pages g ON g.path = p.path \
              WHERE p.path = ? AND g.in_kb = 1 AND p.frontmatter_json IS NOT NULL",
         )
@@ -157,7 +230,8 @@ fn cards(
         if !pages.recalled(&path)? {
             continue;
         }
-        cards.push(Card { original, hash: row.get(0).map_err(&fail)? });
+        let (hash, bytes) = (row.get(0).map_err(&fail)?, row.get(7).map_err(&fail)?);
+        cards.push(Card { path, original, hash, bytes });
     }
     let cards = Arc::new(cards);
     if let Some(at) = revision {
@@ -168,7 +242,7 @@ fn cards(
 
 /// The records of these datasets, each with its dataset. None when the index was written in another way, or when it
 /// lacks the current bytes of one of them (`_reconcile`).
-fn records(index: &Connection, config: &Values, cards: &[Card]) -> rusqlite::Result<Option<HashMap<i64, usize>>> {
+fn records(index: &Connection, config: &Values, cards: &[&Card]) -> rusqlite::Result<Option<HashMap<i64, usize>>> {
     let meta: BTreeMap<String, String> = index
         .prepare_cached("SELECT key, value FROM meta")?
         .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -191,6 +265,16 @@ fn records(index: &Connection, config: &Values, cards: &[Card]) -> rusqlite::Res
         }
     }
     Ok(Some(records))
+}
+
+/// The record of a dataset that matches best (`_Match`).
+struct Best {
+    record: i64,
+    /// The share of the query's weight that the part holds, and how many fields it has.
+    coverage: f64,
+    size: usize,
+    /// The fields of the part that hold a word of it. None when an identifier found the record.
+    fields: Option<HashSet<i64>>,
 }
 
 /// The query's words over the index, each a group of stems.
@@ -222,52 +306,37 @@ impl<'a> Lane<'a> {
         Ok(Lane { groups, records, held, weights, datasets })
     }
 
-    fn matches(&self, index: &Connection, config: &Values) -> rusqlite::Result<bool> {
-        let floor = config.coverage * self.weights.iter().sum::<f64>() - LEAN;
+    /// By dataset, the record that explains most of the query by its smallest part. Of two alike, the one that the
+    /// index ranks first wins.
+    fn best(&self, index: &Connection, config: &Values) -> rusqlite::Result<HashMap<usize, Best>> {
+        let total = sum(self.weights.iter().copied());
         // A number is exact, so the part must hold each word with a digit, and all of them in one value.
         let exact: Vec<usize> = (0..self.groups.len())
             .filter(|at| self.groups[*at].iter().any(|stem| stem.chars().any(char::is_numeric)))
             .collect();
-        let mut by_record: HashMap<i64, Vec<usize>> = HashMap::new();
-        for (at, rows) in self.held.iter().enumerate() {
-            for (record, _) in rows {
-                let groups = by_record.entry(*record).or_default();
-                if groups.last() != Some(&at) {
-                    groups.push(at);
-                }
-            }
-        }
-        by_record.retain(|_, groups| {
-            groups.iter().map(|at| self.weights[*at]).sum::<f64>() >= floor
-                && exact.iter().all(|at| groups.contains(at))
-        });
-        if by_record.is_empty() {
-            return Ok(false);
-        }
-        let kept = |record: i64| by_record.contains_key(&record);
-        let fields = |rows: &[(i64, i64)]| rows.iter().filter(|(record, _)| kept(*record)).map(|(_, field)| *field).collect();
-        let held: Vec<HashSet<i64>> = self.held.iter().map(|rows| fields(rows)).collect();
+        let candidates = self.candidates(index, config, total)?;
+        let kept: HashSet<i64> = candidates.iter().copied().collect();
+        let kept = |record: i64| kept.contains(&record);
+        let ids = |rows: &[(i64, i64)]| rows.iter().filter(|(record, _)| kept(*record)).map(|(_, field)| *field).collect();
+        let held: Vec<HashSet<i64>> = self.held.iter().map(|rows| ids(rows)).collect();
         // A word touches a value when the value holds one of its stems; a number needs all of them there.
         let mut whole: Vec<HashSet<i64>> = Vec::new();
         let mut touching: Vec<HashSet<i64>> = Vec::new();
         for group in self.groups {
-            let whole_rows = rows(index, &format!("words : ({})", every(group)), kept)?;
-            whole.push(fields(&whole_rows));
+            whole.push(ids(&rows(index, &format!("words : ({})", every(group)), kept)?));
             touching.push(if group.len() > 1 {
                 let any: Vec<String> = group.iter().map(|stem| phrase(stem)).collect();
-                fields(&rows(index, &format!("({}) AND words : ({})", every(group), any.join(" OR ")), kept)?)
+                ids(&rows(index, &format!("({}) AND words : ({})", every(group), any.join(" OR ")), kept)?)
             } else {
                 whole[whole.len() - 1].clone()
             });
         }
         let mut common: HashMap<Vec<usize>, bool> = HashMap::new();
-        let mut paths = index.prepare_cached("SELECT id, path FROM fields WHERE record_id = ?")?;
-        for record in by_record.keys() {
+        let mut datasets: HashMap<usize, Best> = HashMap::new();
+        for record in candidates {
             let mut parts: BTreeMap<String, HashSet<i64>> = BTreeMap::new();
-            let mut wanted: HashSet<String> = HashSet::new();
-            let mut rows = paths.query([record])?;
-            while let Some(row) = rows.next()? {
-                let (field, path): (i64, String) = (row.get(0)?, row.get(1)?);
+            let mut wanted: BTreeSet<String> = BTreeSet::new();
+            for (field, path) in fields(index, record)? {
                 let found = held.iter().any(|fields| fields.contains(&field));
                 for above in above(&path) {
                     if found {
@@ -281,19 +350,56 @@ impl<'a> Lane<'a> {
                 let found: Vec<usize> = (0..held.len()).filter(|at| holds(&held[*at])).collect();
                 let together = exact.is_empty()
                     || part.iter().any(|field| exact.iter().all(|at| whole[*at].contains(field)));
+                let coverage = sum(found.iter().map(|at| self.weights[*at])) / total;
                 if part.len() > config.part_fields
                     || !together
                     || !found.iter().any(|at| holds(&touching[*at]))
-                    || found.iter().map(|at| self.weights[*at]).sum::<f64>() < floor
+                    || coverage < config.coverage
+                    || *common.entry(found.clone()).or_insert_with(|| self.common(&found, config))
                 {
                     continue;
                 }
-                if !*common.entry(found.clone()).or_insert_with(|| self.common(&found, config)) {
-                    return Ok(true);
+                let better = |best: &Best| (coverage, best.size) > (best.coverage, part.len());
+                let dataset = self.records[&record];
+                if datasets.get(&dataset).is_none_or(better) {
+                    let holding = |field: &&i64| found.iter().any(|at| held[*at].contains(*field));
+                    let fields = Some(part.iter().filter(holding).copied().collect());
+                    datasets.insert(dataset, Best { record, coverage, size: part.len(), fields });
                 }
             }
         }
-        Ok(false)
+        Ok(datasets)
+    }
+
+    /// The records to look at, as the index ranks them. One without any of the words that weigh more than half of the
+    /// query together cannot explain enough of it.
+    fn candidates(&self, index: &Connection, config: &Values, total: f64) -> rusqlite::Result<Vec<i64>> {
+        let mut heaviest: Vec<usize> = (0..self.groups.len()).collect();
+        heaviest.sort_by(|one, next| self.weights[*next].total_cmp(&self.weights[*one]));
+        let mut picked = Vec::new();
+        let mut weight = 0.0;
+        for at in heaviest {
+            picked.push(format!("({})", every(&self.groups[at])));
+            weight += self.weights[at];
+            if weight > total / 2.0 {
+                break;
+            }
+        }
+        let mut statement = index.prepare_cached(
+            "SELECT f.record_id FROM value_fields JOIN fields f ON f.id = value_fields.rowid \
+             WHERE value_fields MATCH ? ORDER BY value_fields.rank",
+        )?;
+        let mut rows = statement.query([picked.join(" OR ")])?;
+        let mut candidates = Vec::new();
+        let mut seen = HashSet::new();
+        while candidates.len() < config.most_records {
+            let Some(row) = rows.next()? else { break };
+            let record = row.get(0)?;
+            if self.records.contains_key(&record) && seen.insert(record) {
+                candidates.push(record);
+            }
+        }
+        Ok(candidates)
     }
 
     /// Whether so many datasets hold these words in one record that they name none of them.
@@ -313,6 +419,40 @@ impl<'a> Lane<'a> {
         let holding: HashSet<usize> = both.unwrap_or_default().iter().map(|record| self.records[record]).collect();
         holding.len() as f64 > number.max(share * self.datasets as f64)
     }
+}
+
+/// Python's `sum` of floats, which carries what each addition rounds off.
+fn sum(weights: impl Iterator<Item = f64>) -> f64 {
+    let (mut total, mut lost) = (0.0_f64, 0.0);
+    for weight in weights {
+        let next = total + weight;
+        lost += if total.abs() >= weight.abs() { (total - next) + weight } else { (weight - next) + total };
+        total = next;
+    }
+    total + lost
+}
+
+/// The fields of a record, each by its row and its path, in the order of the file.
+fn fields(index: &Connection, record: i64) -> rusqlite::Result<Vec<(i64, String)>> {
+    index
+        .prepare_cached("SELECT id, path FROM fields WHERE record_id = ? ORDER BY field_no")?
+        .query_map([record], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect()
+}
+
+/// The first records with a value that holds this run of letters and digits, as the index ranks them.
+fn holding(
+    index: &Connection,
+    identifier: &str,
+    records: &HashMap<i64, usize>,
+    most: usize,
+) -> rusqlite::Result<Vec<i64>> {
+    index
+        .prepare_cached("SELECT rowid FROM value_compact WHERE value_compact MATCH ? ORDER BY value_compact.rank")?
+        .query_map([phrase(identifier)], |row| row.get(0))?
+        .filter(|record| record.as_ref().map_or(true, |record| records.contains_key(record)))
+        .take(most)
+        .collect()
 }
 
 /// The record and the field of each row that `expression` finds, for the records that `kept` names.
@@ -346,10 +486,14 @@ fn above(path: &str) -> impl Iterator<Item = &str> {
     std::iter::once("").chain(path.match_indices('.').map(|(at, _)| &path[..at]))
 }
 
-/// The query's letters and digits as one run, when they can be an identifier (`_needles`).
+/// The letters and digits of a text as one run (`_compact`).
+fn run(text: &str) -> String {
+    words::folded(text).chars().filter(|c| words::letter_or_number(*c)).collect()
+}
+
+/// The query as one run, when that can be an identifier (`_needles`).
 fn identifier(query: &str, (least, most): (usize, usize)) -> Option<String> {
-    let folded: String = query.nfkc().flat_map(char::to_lowercase).collect::<String>().replace('\u{df}', "ss");
-    let run: String = folded.chars().filter(|c| c.is_alphanumeric()).collect();
+    let run = run(query);
     ((least..=most).contains(&run.chars().count()) && run.chars().any(char::is_numeric)).then_some(run)
 }
 
@@ -367,21 +511,26 @@ mod tests {
             part_fields: 3,
             coverage: 0.5,
             gate: (3, 0.5, 1.0),
+            most_records: 2,
+            most_rows: 2,
+            most_hits: 3,
+            shape: Shape::default(),
         }
     }
 
-    /// Datasets of one record each, as `path=value` fields.
+    /// Records as `path=value` fields, each the one record of its dataset.
     fn index(datasets: &[&[&str]]) -> (Connection, HashMap<i64, usize>) {
         let conn = Connection::open_in_memory().unwrap();
         conn.execute_batch(
-            "CREATE TABLE fields(id INTEGER PRIMARY KEY, record_id INTEGER, path TEXT);
+            "CREATE TABLE fields(id INTEGER PRIMARY KEY, record_id INTEGER, field_no INTEGER, path TEXT);
              CREATE VIRTUAL TABLE value_fields USING fts5(paths, words);",
         )
         .unwrap();
         for (at, fields) in datasets.iter().enumerate() {
-            for field in *fields {
+            for (place, field) in fields.iter().enumerate() {
                 let (path, value) = field.split_once('=').unwrap();
-                conn.execute("INSERT INTO fields(record_id, path) VALUES (?, ?)", (at as i64, path)).unwrap();
+                let row = (at as i64, place as i64, path);
+                conn.execute("INSERT INTO fields(record_id, field_no, path) VALUES (?, ?, ?)", row).unwrap();
                 conn.execute(
                     "INSERT INTO value_fields(rowid, paths, words) VALUES (?, ?, ?)",
                     (conn.last_insert_rowid(), path, value),
@@ -392,10 +541,14 @@ mod tests {
         (conn, (0..datasets.len()).map(|at| (at as i64, at)).collect())
     }
 
+    fn groups(query: &[&str]) -> Vec<Vec<String>> {
+        query.iter().map(|word| word.split('+').map(str::to_owned).collect()).collect()
+    }
+
     fn finds(datasets: &[&[&str]], query: &[&str]) -> bool {
         let (conn, records) = index(datasets);
-        let groups: Vec<Vec<String>> = query.iter().map(|word| word.split('+').map(str::to_owned).collect()).collect();
-        Lane::read(&conn, &records, &groups, datasets.len()).unwrap().matches(&conn, &config()).unwrap()
+        let groups = groups(query);
+        !Lane::read(&conn, &records, &groups, datasets.len()).unwrap().best(&conn, &config()).unwrap().is_empty()
     }
 
     /// A match that is read as none loses the record that Python shows first.
@@ -429,6 +582,31 @@ mod tests {
         let common: &[&str] = &["state=ready"];
         assert!(!finds(&[common, common, common, common], &["ready"]));
         assert!(finds(&[common, &["a=x"], &["a=y"], &["a=z"]], &["ready"]));
+    }
+
+    /// The hit would show another record of the dataset than Python's, or lines that do not match.
+    #[test]
+    fn the_smallest_part_of_the_first_ranked_record_leads() {
+        let both: &[&str] = &["name=brigantine", "berth.quay=harbor", "berth.side=east", "berth.name=harbor brigantine"];
+        let near: &[&str] = &["name=brigantine", "berth=harbor"];
+        let (conn, records) = index(&[both, near, near, &["a=x"]]);
+        let records = records.into_iter().map(|(record, at)| (record, at / 3)).collect();
+        let groups = groups(&["harbor", "brigantine"]);
+        let best = |most_records| {
+            let lane = Lane::read(&conn, &records, &groups, 2).unwrap();
+            let best = lane.best(&conn, &Values { most_records, ..config() }).unwrap().remove(&0).unwrap();
+            (best.record, best.size, best.fields.unwrap().len())
+        };
+        assert_eq!(best(3), (1, 2, 2));
+        // Of all records Python reads only the best ranked ones.
+        assert_eq!(best(1), (0, 3, 2));
+    }
+
+    /// Python's sum of three equal weights and a fourth is exactly four of them, so half of them still count.
+    #[test]
+    fn a_sum_keeps_what_it_rounds_off() {
+        assert_eq!(sum([0.1; 10].into_iter()), 1.0);
+        assert_eq!(sum([1e16, 1.0, -1e16].into_iter()), 1.0);
     }
 
     #[test]

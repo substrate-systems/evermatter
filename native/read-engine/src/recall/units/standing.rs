@@ -130,6 +130,7 @@ impl Part for Rules {
                 unit: line.reference.clone(),
                 revision: line.revision,
                 fragment,
+                whole: false,
             });
         }
         let served = !filled.lines.is_empty() || !filled.references.is_empty() || filled.omitted > 0;

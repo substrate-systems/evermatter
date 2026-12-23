@@ -1324,7 +1324,7 @@ def bind_vault(
                     finally:
                         # A refusal can spend the whole request in the dispatcher too.
                         call_spans.record_span_since(
-                            "command.leaf", "command.leaf_start", thread_cpu_from_ns=leaf_cpu_ns
+                            "command.leaf", "command.leaf_start", outside_body=True, thread_cpu_from_ns=leaf_cpu_ns
                         )
                         call_spans.mark("command.leaf_done")
                         done_cpu_ns = time.thread_time_ns()

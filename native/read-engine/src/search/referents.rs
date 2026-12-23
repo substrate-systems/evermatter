@@ -36,6 +36,8 @@ pub struct Config {
     aliases: HashMap<String, String>,
     /// Whether a page with this status may still support an entity (`Classification.carryable`).
     statuses: HashMap<String, bool>,
+    /// The same for a status that no registry names, or None where Python refuses one.
+    unregistered: Option<bool>,
     anchors: usize,
     most: usize,
 }
@@ -436,7 +438,7 @@ pub fn resolve(
     let mut qualified: HashSet<&str> = HashSet::new();
     for hit in hits.iter().take(config.anchors) {
         let status = registry_token(hit.facts.status.as_deref().unwrap_or("active"))?;
-        if *config.statuses.get(&status).ok_or(Reason::PageUnported)? {
+        if config.statuses.get(&status).copied().or(config.unregistered).ok_or(Reason::PageUnported)? {
             anchors.insert(hit.path);
             if !cue.qualifiers.is_empty()
                 && cue.qualifies(hit.title, hit.body.as_deref().ok_or(Reason::PageUnported)?)?
@@ -582,7 +584,7 @@ mod tests {
         serde_json::from_value(json!({
             "enabled": true, "nouns": {"pilot": "person", "who": "person", "harbor": "place"}, "interrogative": ["who"],
             "counts": {"two": 2}, "stops": ["the", "with", "is", "was"], "folder": "Entities", "hubs": ["entity"],
-            "types": {}, "aliases": {}, "statuses": {}, "anchors": 10, "most": 25,
+            "types": {}, "aliases": {}, "statuses": {}, "unregistered": true, "anchors": 10, "most": 25,
         }))
         .unwrap()
     }

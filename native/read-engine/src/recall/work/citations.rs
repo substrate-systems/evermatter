@@ -87,7 +87,8 @@ impl Part for Cited {
             let count = ("cited_by_count".to_owned(), J::Int(count));
             let whole = (!items.is_empty()).then(|| {
                 let kept = items.iter().map(|item| {
-                    J::obj(KEPT.iter().filter_map(|key| Some((*key, item.get(key)?.clone()))).collect::<Vec<_>>())
+                    let of = |key: &str| item.iter().find(|(name, _)| name == key).map(|(name, value)| (name.clone(), value.clone()));
+                    J::Obj(KEPT.iter().filter_map(|key| of(key)).collect())
                 });
                 vec![count.clone(), ("cited_by".to_owned(), J::Arr(kept.collect()))]
             });

@@ -22,6 +22,7 @@ from . import (
     memory_refs,
     recall_policy,
     request_budget,
+    source_corrections,
     state_paths,
     traversal_profiles,
 )
@@ -233,12 +234,13 @@ def _viewer_map(
         edge_coverage = keep is None or resolver is not None
         if not edge_coverage:
             stop("inspection_edges", "resolver_unavailable", None)
+        replaced = source_corrections.silence(vault_root)
         admitted: dict[str, bool] = {}
         view = graph.GraphView(
             vault_root, conn, keep=keep, resolver=resolver, reads_placeholders=False,
             admitted=admitted,
             check=preparation_check, checkpoint=checkpoint, source_limit=_SOURCE_BYTES,
-            summary_limit=_SUMMARY_BYTES, preparation_limit=_PREPARATION_BYTES,
+            summary_limit=_SUMMARY_BYTES, preparation_limit=_PREPARATION_BYTES, replaced=replaced,
         )
         profiles: dict[str, traversal_profiles.TraversalProfile] = {}
         degrees: dict[str, int] = {}
@@ -270,7 +272,7 @@ def _viewer_map(
                     ).fetchall()
                 owned = [path for _key, path, released in rows if released]
                 recallable = recall_policy.admitted_among(vault_root, owned) if owned else frozenset()
-                admitted.update((path, path in recallable) for path in owned)
+                admitted.update((path, path in recallable and not replaced.covers(path)) for path in owned)
                 unowned_paths = [path for _key, path, released in rows if not released]
                 if unowned_paths:
                     owned_as_pages = store_read.owned_as_pages(vault_root, unowned_paths)

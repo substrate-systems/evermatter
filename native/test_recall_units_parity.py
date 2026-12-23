@@ -31,8 +31,8 @@ from test_recall_parity import (  # noqa: E402
     seed,
     vault_root,  # noqa: F401
 )
+from test_recall_work_parity import install_knowing  # noqa: E402
 from test_search_parity import underived  # noqa: E402
-from test_vector_search_parity import install_encoder  # noqa: E402
 
 from evermatter import prominence_preferences  # noqa: E402
 from evermatter.governance.principal import request_scope  # noqa: E402
@@ -170,7 +170,7 @@ def test_the_profiles_and_the_registers_are_python_s(
 ):
     """Catches a profile of a domain that the turn does not touch, and one that vanishes without a word when it is cut."""
     if meaning:
-        install_encoder(tmp_path / "model", monkeypatch)
+        install_knowing(tmp_path, monkeypatch, VOCABULARY | DOMAINS, TOPICS)
     served = same_parts(vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS, TOPICS, meaning=meaning)
     blocks = [packet["domain_profiles"] for packet in served]
     entries = [entry for block in blocks for entry in block["profiles"]]

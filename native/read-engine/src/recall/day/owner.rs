@@ -44,6 +44,7 @@ impl Part for Rules {
                 unit: page.reference.clone().unwrap_or_else(|| page.path.clone()),
                 revision: recall.pages.revision(&page.path)?,
                 fragment: page.title.clone(),
+                whole: false,
             });
         }
         let named = |page: &Claimant, path: bool| {

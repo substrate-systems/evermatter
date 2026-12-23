@@ -46,6 +46,7 @@ from evermatter import (
     memory_refs,
     move_file,
     original_pool,
+    originals,
     preserve,
     recover_from_trash,
     reserved_paths,
@@ -989,6 +990,40 @@ def test_a_media_store_that_cannot_be_inspected_keeps_the_record_of_a_missing_or
 
     assert report.removed == [] and rel in report.unjudged
     assert media_state(vault, rel) == before
+
+
+@pytest.mark.parametrize("selection", ["no store", "another store"])
+def test_a_vault_served_without_its_media_store_keeps_the_records_of_its_evicted_originals(
+    vault, stored_original, original_thread, monkeypatch, selection
+):
+    """A sweep that reads every evicted original as an outside delete, because a restored vault runs
+    before its media store is selected or with another one, and so drops their records."""
+    rel = stored_original
+    settling = importer.Importer(vault, run=original_thread.run)
+    settling.sweep()
+    before = media_state(vault, rel)
+    assert media_store.evict(vault, vault / rel)
+    other = None if selection == "no store" else originals.StoreBinding("another-store")
+    monkeypatch.setattr(originals, "binding_for", lambda _vault: other)
+
+    swept = importer.Importer(vault, run=original_thread.run).sweep()
+    named = settling.import_paths([rel])
+
+    assert swept.removed == [] and named.removed == []
+    assert media_state(vault, rel) == before
+
+
+def test_an_original_that_was_never_stored_is_still_an_outside_delete_without_a_media_store(
+    vault, stored, store_thread
+):
+    """An importer that keeps the record of every missing binary once no media store is selected."""
+    (vault / PICTURE).parent.mkdir(parents=True, exist_ok=True)
+    (vault / PICTURE).write_bytes(PICTURE_BYTES)
+    settling = importer.Importer(vault, run=store_thread.run)
+    settling.sweep()
+    (vault / PICTURE).unlink()
+
+    assert settling.sweep().removed == [PICTURE]
 
 
 def test_a_copy_that_took_an_evicted_originals_record_leaves_the_restored_original_its_own(

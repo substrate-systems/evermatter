@@ -23,6 +23,7 @@ use crate::recall::state::States;
 use crate::recall::text::bare;
 use crate::recall::{pyjson, tokens, Corpora, Recall};
 use crate::records::header_value;
+use crate::search::links::{page_part, Links};
 use crate::search::query::space;
 use crate::search::rank::{calendar_day, fuse};
 use crate::search::words;
@@ -46,6 +47,11 @@ struct Rules {
     /// What a lead tells the agent, and the line that a block with links ends with.
     advice: String,
     links_advice: String,
+    /// The same of a page that is no longer current, alone and with the page that stands for it now.
+    replaced_advice: String,
+    replaced_by_advice: String,
+    /// How many replacements such a page is followed through.
+    most_successors: usize,
     /// How much of a long turn the readings ask for (`working_set_runtime.material_term_budget`).
     most_units: usize,
     most_stems: usize,
@@ -129,9 +135,10 @@ struct Named {
     reference: String,
     version: String,
     title: String,
-    label: String,
     carrier: Option<String>,
     current: bool,
+    /// The line that the packet serves of it, without its links.
+    line: String,
     item: Item,
 }
 
@@ -199,7 +206,7 @@ impl Part for Task {
         let gap = connected.is_none().then(|| FAILED.to_owned());
         gaps.extend(connected.is_none().then_some(FAILED));
         let connected = connected.unwrap_or_default();
-        let reasons = RefCell::new(Reasons::new(&basis, &paths));
+        let reasons = RefCell::new(Reasons::new(&basis, &paths)?);
         let packed = pack(
             leads
                 .iter()
@@ -223,8 +230,7 @@ impl Part for Task {
                             }
                         }));
                     }
-                    let line = length(&format!("{}: {}", lead.label, rules.advice));
-                    Lead { item, covered: covered(&lead.path), line, links }
+                    Lead { item, covered: covered(&lead.path), line: length(&lead.line), links }
                 })
                 .collect(),
             allowance,
@@ -238,7 +244,7 @@ impl Part for Task {
             let listed = connected.get(&lead.path).map_or(&[][..], |connected| &connected.listed[..*links]);
             // A page of the slice comes back only to list its links.
             if *links > 0 || !covered(&lead.path) {
-                super::record(recall, draft, &lead.path, &lead.reference, format!("{}: {}", lead.label, rules.advice))?;
+                super::record(recall, draft, &lead.path, &lead.reference, lead.line.clone())?;
             }
             reached.pages.insert(lead.path.clone());
             for link in listed {
@@ -307,8 +313,18 @@ impl Task {
             worded.push(self.worded(recall, query.text, depth)?);
         }
         let deeper = worded.iter().any(|one| one.words.len() > depth);
-        let words = |one: &Worded| -> Vec<String> { one.words.iter().take(depth).cloned().collect() };
-        let methods = |one: &Worded| -> Vec<String> { one.methods.iter().take(rules.most).cloned().collect() };
+        // A thread leads as its newest revision, at the best rank that any of its revisions reached.
+        let newest = |paths: &mut dyn Iterator<Item = &str>| -> Vec<String> {
+            let mut listed: Vec<String> = Vec::new();
+            for path in paths.map(|path| world.newest.get(path).map_or(path, String::as_str)) {
+                if listed.iter().all(|one| one != path) {
+                    listed.push(path.to_owned());
+                }
+            }
+            listed
+        };
+        let words = |one: &Worded| newest(&mut one.words.iter().take(depth).map(String::as_str));
+        let methods = |one: &Worded| newest(&mut one.methods.iter().take(rules.most).map(String::as_str));
 
         let ordering =
             Ordering { reader, states: States { reader, pages, rules: &recall.frame.states }, rules: &rules.notes };
@@ -324,7 +340,7 @@ impl Task {
                 .flat_map(|before| {
                     these.iter().map(|near| {
                         let mut all = before.clone();
-                        all.push(near.iter().map(|path| (*path).to_owned()).collect());
+                        all.push(newest(&mut near.iter().copied()));
                         all
                     })
                 })
@@ -429,13 +445,23 @@ impl Task {
         let Recall { asked, reader, pages, language, .. } = recall;
         let rules = recall.frame.leads.reach();
         let reach = Reach::new(reader, pages, language, rules, &asked.turn, &[]);
+        let links = Links::new(reader, pages.silence()?);
         let mut leads: Vec<Named> = Vec::new();
         for path in &found.leads {
             let origins = found.origins.get(path).map(Vec::as_slice).unwrap_or_default();
-            let Some(lead) = self.lead(recall, &reach, path, origins)? else { continue };
-            // Two pages of one identity lead once.
-            if leads.iter().all(|one| (&one.reference, &one.version) != (&lead.reference, &lead.version)) {
+            let Some(lead) = self.lead(recall, &reach, &links, path, origins)? else { continue };
+            // Two pages of one identity lead once, for whatever found either.
+            let same = |one: &&mut Named| (&one.reference, &one.version) == (&lead.reference, &lead.version);
+            let Some(before) = leads.iter_mut().find(same) else {
                 leads.push(lead);
+                continue;
+            };
+            if let Some((_, J::Arr(held))) = before.item.iter_mut().find(|(key, _)| key == "origins") {
+                for origin in origins {
+                    if !held.iter().any(|one| matches!(one, J::Str(one) if one == origin)) {
+                        held.push(J::str(*origin));
+                    }
+                }
             }
         }
         if leads.len() < 2 {
@@ -461,7 +487,14 @@ impl Task {
     }
 
     /// `context_task.project_source`, as an item. None for a skill that is not offered on its own.
-    fn lead(&self, recall: &Recall, reach: &Reach, path: &str, origins: &[&str]) -> Result<Option<Named>, Reason> {
+    fn lead(
+        &self,
+        recall: &Recall,
+        reach: &Reach,
+        links: &Links,
+        path: &str,
+        origins: &[&str],
+    ) -> Result<Option<Named>, Reason> {
         let Recall { pages, world, .. } = recall;
         let Rules { advice, skills, .. } = &self.rules;
         let carrier = world.carriers.get(path).ok_or(Reason::DerivationBehind)?;
@@ -480,13 +513,22 @@ impl Task {
         if current {
             self.whole(recall, path, &version)?;
         }
+        let successor = if current { None } else { self.successor(recall, reach, links, path)? };
+        let advice = match &successor {
+            Some(successor) => {
+                let quoted = serde_json::to_string(successor).map_err(|_| Reason::NotPorted)?;
+                self.rules.replaced_by_advice.replace("{successor}", &quoted)
+            }
+            None if current => advice.clone(),
+            None => self.rules.replaced_advice.clone(),
+        };
         let title = bare(&page.title);
         let written = [
             ("ref", J::str(&carrier.reference)),
             ("source_ref", J::str(path)),
             ("origins", J::Arr(origins.iter().map(|origin| J::str(*origin)).collect())),
             ("source_version", J::str(&version)),
-            ("reason", J::str(advice)),
+            ("reason", J::str(&advice)),
             ("read_ref", J::str(path)),
         ];
         let mut item: Item = written.into_iter().map(|(key, value)| (key.to_owned(), value)).collect();
@@ -503,16 +545,50 @@ impl Task {
         if let Some(kind) = page.page_type.as_ref().filter(|kind| !kind.is_empty()) {
             item.push(("carrier".to_owned(), J::str(kind)));
         }
+        if !current {
+            item.push(("current".to_owned(), J::Bool(false)));
+        }
+        item.extend(successor.map(|successor| ("successor_ref".to_owned(), J::Str(successor))));
         Ok(Some(Named {
             path: path.to_owned(),
             reference: carrier.reference.clone(),
             version,
             title,
-            label,
             carrier: page.page_type.clone(),
             current,
+            line: format!("{label}: {advice}"),
             item,
         }))
+    }
+
+    /// The reference of the current page at the end of the chain of replacements (`context_task._current_successor`).
+    fn successor(
+        &self,
+        recall: &Recall,
+        reach: &Reach,
+        links: &Links,
+        path: &str,
+    ) -> Result<Option<String>, Reason> {
+        let Recall { pages, world, .. } = recall;
+        let mut seen = vec![path.to_owned()];
+        let mut last = path.to_owned();
+        while let Some(link) = pages.page(&last)?.superseded_by.first() {
+            if seen.len() > self.rules.most_successors {
+                return Ok(None);
+            }
+            match links.target(page_part(link), |_| Ok(true))? {
+                Some(next) if !seen.contains(&next) => {
+                    seen.push(next.clone());
+                    last = next;
+                }
+                _ => return Ok(None),
+            }
+        }
+        if last == path || !reach.in_use(&last)? {
+            return Ok(None);
+        }
+        // Python reads the reference of a page outside the catalogue, such as a Source, from the page itself.
+        world.carriers.get(&last).map(|carrier| Some(carrier.reference.clone())).ok_or(Reason::NotPorted)
     }
 
     /// Whether the page is the manifest of a collection that names a method for what it keeps

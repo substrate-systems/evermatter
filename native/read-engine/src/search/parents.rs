@@ -25,13 +25,21 @@ pub struct Parents<'a> {
     reader: &'a Reader<'a>,
     pages: &'a Pages<'a>,
     parts: &'a Parts,
-    /// The Sources that a page of theirs brought into a lane.
-    pub joined: HashSet<String>,
+    /// The Sources that a page of theirs brought into a lane, each with the first such page.
+    pub joined: HashMap<String, Joined>,
+}
+
+/// The page that ranked for its Source.
+#[derive(Clone, Debug)]
+pub struct Joined {
+    pub page: String,
+    /// Whether it is the first one wherever the rows that score alike stand.
+    pub sure: bool,
 }
 
 impl<'a> Parents<'a> {
     pub fn new(reader: &'a Reader<'a>, pages: &'a Pages<'a>, parts: &'a Parts) -> Parents<'a> {
-        Parents { reader, pages, parts, joined: HashSet::new() }
+        Parents { reader, pages, parts, joined: HashMap::new() }
     }
 
     /// The lane with each such page as its Source, at the place of the best of them.
@@ -73,7 +81,7 @@ impl<'a> Parents<'a> {
         // Without its ranking facts Python ranks a frame as itself, and a page that waits for them refuses.
         self.pages.facts(&parent)?;
         moved(path, &parent);
-        self.joined.insert(parent.clone());
+        self.joined.entry(parent.clone()).or_insert_with(|| Joined { page: path.to_owned(), sure: true });
         Ok(Some(parent))
     }
 
@@ -91,18 +99,42 @@ impl<'a> Parents<'a> {
         let Some(number) = part(self.parts, path, parent).ok_or(Reason::PageUnported)? else { return Ok(false) };
         // Python reads the number from the Source's file, so the file must be the stored page.
         super::projected(self.reader, parent)?;
-        let parts: Option<i64> = self
-            .reader
-            .conn
-            .prepare_cached(
-                "SELECT CASE json_type(frontmatter_json, '$.extraction_parts') \
-                 WHEN 'integer' THEN json_extract(frontmatter_json, '$.extraction_parts') END \
-                 FROM store_pages WHERE path = ?",
-            )
-            .and_then(|mut statement| statement.query_row([parent], |row| row.get(0)))
-            .map_err(self.reader.fail(Reason::PageUnported))?;
-        Ok(number >= 2 && number <= parts.unwrap_or(1).max(1))
+        Ok(number >= 2 && number <= count(self.reader, parent)?)
     }
+}
+
+/// `extraction_parts.count_of`: how many parts the extraction on a Source page has, that page's own included.
+pub fn count(reader: &Reader, source: &str) -> Result<i64, Reason> {
+    let parts: Option<i64> = reader
+        .conn
+        .prepare_cached(
+            "SELECT CASE json_type(frontmatter_json, '$.extraction_parts') \
+             WHEN 'integer' THEN json_extract(frontmatter_json, '$.extraction_parts') END \
+             FROM store_pages WHERE path = ?",
+        )
+        .and_then(|mut statement| statement.query_row([source], |row| row.get(0)))
+        .map_err(reader.fail(Reason::PageUnported))?;
+    Ok(parts.unwrap_or(1).max(1))
+}
+
+/// The number of the part at `path`, and where its text starts in the whole extraction, of which the Source page
+/// holds the first `first` characters (`extraction_parts.part_start`).
+pub fn standing(
+    pages: &Pages,
+    parts: &Parts,
+    path: &str,
+    source: &str,
+    first: usize,
+) -> Result<(i64, usize), Reason> {
+    let number = part(parts, path, source).flatten().ok_or(Reason::PageUnported)?;
+    let (folder, _) = path.rsplit_once('/').ok_or(Reason::PageUnported)?;
+    let mut start = first;
+    for earlier in 2..number {
+        let earlier = format!("{folder}/{}{earlier:02}.md", parts.file);
+        let text = pages.lending(&earlier, &*pages.page(&earlier)?)?.extracted;
+        start += text.ok_or(Reason::PageUnported)?.chars().count();
+    }
+    Ok((number, start))
 }
 
 /// The number of the part at `path`. None when the path is not the one that a part of `parent` has, and an inner
@@ -123,10 +155,12 @@ fn part(parts: &Parts, path: &str, parent: &str) -> Option<Option<i64>> {
     Some(number.bytes().all(|digit| digit.is_ascii_digit()).then(|| number.parse().ok()).flatten())
 }
 
-/// `HashMap::remove` under one key and `or_insert` under another.
-pub fn give<V>(known: &mut HashMap<String, V>, from: &str, to: &str) {
-    if let Some(value) = known.remove(from) {
-        known.entry(to.to_owned()).or_insert(value);
+/// `HashMap::remove` under one key and `or_insert` under another. Whether `to` has the value of `from` now.
+pub fn give<V>(known: &mut HashMap<String, V>, from: &str, to: &str) -> bool {
+    let given = !known.contains_key(to);
+    match known.remove(from) {
+        Some(value) if given => known.insert(to.to_owned(), value).is_none(),
+        _ => false,
     }
 }
 
@@ -151,8 +185,8 @@ mod tests {
     #[test]
     fn a_source_keeps_its_own_value() {
         let mut known = HashMap::from([("page".to_owned(), 1), ("frame".to_owned(), 2), ("other".to_owned(), 3)]);
-        give(&mut known, "frame", "page");
-        give(&mut known, "other", "bare");
+        assert!(!give(&mut known, "frame", "page") && !give(&mut known, "absent", "page"));
+        assert!(give(&mut known, "other", "bare"));
         assert_eq!(known, HashMap::from([("page".to_owned(), 1), ("bare".to_owned(), 3)]));
     }
 }

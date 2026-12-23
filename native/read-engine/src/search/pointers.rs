@@ -90,7 +90,7 @@ impl Pictures {
         }
         let mut found: Vec<String> = Vec::new();
         for target in targets.iter().take(self.links).filter(|target| !target.ends_with('/')) {
-            let picture = |path: &str| self.held(reader, path);
+            let picture = |path: &str| Ok(!links.silence.covers(path) && self.held(reader, path)?);
             if let Some(path) = links.target(target, picture)? {
                 if path != owner && !found.contains(&path) && picture(&path)? {
                     found.push(path);

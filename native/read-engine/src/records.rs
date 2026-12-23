@@ -1662,6 +1662,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         unit: collection.id.clone(),
         revision: collection.revision,
         fragment: String::new(),
+        whole: false,
     }];
     for (part, mut row) in parts.iter().zip(marked).take(fitting) {
         query.mark(&collection, part, &mut row)?;
@@ -1672,6 +1673,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
                 unit: key.clone(),
                 revision: part.row_version,
                 fragment: String::new(),
+                whole: false,
             });
         }
         rows.push(J::Obj(row));

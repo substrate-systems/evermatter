@@ -190,7 +190,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
         session.link_text = LinkText(writer.root)
         # The session's own authorization snapshot decides links, as it decides rows.
         operation = session._authorization
-        with session._manifest(collection_id) as (manifest, basis, _, uniform):
+        with session._manifest(collection_id) as (manifest, basis, uniform):
             links = frozenset(name for name, spec in manifest.schema.fields.items()
                               if _LinkProjector.carries_links(spec))
             # A reference field stays filterable and sortable: `_either_scheme` makes its filters match either scheme.

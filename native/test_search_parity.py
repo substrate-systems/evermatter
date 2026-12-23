@@ -48,10 +48,13 @@ from evermatter import (  # noqa: E402
     extraction_parts,
     find,
     kbdir,
+    media_readings,
+    note_types,
     preserve,
     ranking_config,
     read_engine_client,
     read_engine_search_state,
+    scene_frames,
     semantic_contract,
     server_transfer,
 )
@@ -68,9 +71,6 @@ VECTORS = REPOSITORY / "native" / "read-engine" / "src" / "search" / "word_vecto
 REFUSED = {
     "search-empty-query": "args_unported",
     "search-no-arguments": "args_unported",
-    "search-by-type": "args_unported",
-    "search-by-tag": "args_unported",
-    "search-by-project": "args_unported",
     "search-limit-zero": "args_unported",
     "search-deep": "args_unported",
     "search-junk-continuation": "args_unported",
@@ -88,7 +88,22 @@ PAGES = (
 SAVED = {
     "Paused kelp plan.md": "---\ntype: insight\ntitle: Paused kelp plan\nstatus: draft\nupdated: 2025-02-03\n---\n\n"
                            "# Paused kelp plan\n\nThe kelp plan waits.\n",
+    # Only a transcript of an import reads otherwise than any other page.
+    "Imported kelp page.md": "---\ntype: insight\ntitle: Imported kelp page\nimported_from: old/kelp.md\n"
+                             "updated: 2025-02-04\n---\n\n# Imported kelp page\n\nThe harbor kept its kelp.\n",
     "Loose kelp page.md": "# Loose kelp page\n\nA page that states no type. Kelp again, counted.\n",
+    # The older of these pages, the better its words match: a literal lane as short as the others lacks the best one.
+    **{f"Brine crate {at}.md": f"---\ntype: insight\ntitle: Crate {at}\nupdated: 2025-03-0{at + 1}\n---\n\n"
+                               f"# Crate {at}\n\nBrine.{' Salted boards.' * at * 9}\n" for at in range(7)},
+}
+#: A skill page states no type, and a hit shows the type of a skill for it. A page of that name is none where text is
+#: only captured, or without a description.
+SKILLS = {
+    "Insights/tide-tables/SKILL.md": "---\nname: tide-tables\ndescription: Read a tide table.\n---\n\n# Reading\n\n"
+                                     "Open the almanac.\n",
+    "Insights/tide-drafts/SKILL.md": "---\nname: tide-drafts\n---\n\n# Draft\n\nClose the almanac.\n",
+    "Sources/Articles/tide-kit/SKILL.md": "---\nname: tide-kit\ndescription: Someone else's kit.\n---\n\n# Kit\n\n"
+                                          "Buy the almanac.\n",
 }
 #: Searches beyond the scoreboard's: by a link, by a date word, by a relation word, by a phrase, by many words. The
 #: phrase and the relation word give the lanes other weights, and `counted grew` puts a page that only a link reaches
@@ -96,8 +111,11 @@ SAVED = {
 SEARCHES = (
     '"kelp" counted grew', "links kelp counted grew",
     "kelp census", "kelp", "latest kelp census", "links to the kelp census", '"kelp plan"', "KELPS counted twice",
-    "the kelp plan waits for the harbor tide to turn at noon", "stones", "what is a the of", "kelp-plan", "k",
+    "the kelp plan waits for the harbor tide to turn at noon", "stones", "what is a the of", "kelp-plan", "k", "brine",
+    "almanac",
 )
+#: A filter makes every lane as deep as the pages that pass it, so the newest crate also gets the vote of its words.
+FILTERED = {"query": "brine", "types": ["insight"]}
 
 
 @asynccontextmanager
@@ -137,6 +155,19 @@ def logged_searches(log: Path) -> list[dict]:
     return [{key: value for key, value in row.items() if key not in stamps} for row in rows]
 
 
+def lenders(path: str, hit: dict) -> set[str]:
+    """The units beside its own page, at `path`, that a hit shows something of: the collection of a row that cites it, the page
+    that replaces it, the picture of its video, and the part that holds the words that matched."""
+    paths = {SIGHTINGS for _ in hit.get("cited_by", ())}
+    names = [link.strip("[]").split("|")[0].rpartition("/")[2] for link in hit.get("superseded_by", ())]
+    paths |= {f"{FOLDER}/{name}.md" for name in names if name != LOST}
+    if "scene_frame" in hit:
+        paths.add(f"{hit['scene_frame']}.md")
+    if hit.get("matched_part", 1) > 1:
+        paths.add(extraction_parts.part_path(Path(path), hit["matched_part"]).as_posix())
+    return paths
+
+
 def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: dict, shape: str) -> None:
     assert (served.status, served.reason) == ("served", None), (shape, oracle)
     # The order of the fields and the type of each value are part of the reply, so the texts are compared.
@@ -151,7 +182,13 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
         released += [(picture["path"], picture) for picture in hit.get("pictures", [])] + [(path, hit)]
     named = oracle.get("referents", {})
     released += [(entity["path"], entity) for entity in [*named.get("resolved", []), *named.get("candidates", [])]]
-    assert [(record["path"], json.loads(record["fragment"])) for record in served.records] == released, shape
+    ours = [(record["path"], json.loads(record["fragment"] or "null")) for record in served.records]
+    beside = {path for path, unit in ours if (path, unit) not in released}
+    assert [unit for unit in ours if unit in released] == released, shape
+    assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit)}, shape
+    # A dataset's values leave at the full level or not at all, so the door must know them.
+    values = [hit for hit in oracle["hits"] if "id" not in hit]
+    assert [json.loads(record["fragment"]) for record in served.records if record.get("whole")] == values, shape
     # Later ranking reads this row, so a wrong one changes what the owner finds next.
     [intent] = served.intents
     expected = {"kind": "query_log", **logged}
@@ -162,6 +199,9 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
 #: Where the pages of files are kept in this vault, and an id for each.
 KEPT = "Knowledge Base/Evidence/harbor"
 FOLDER = "Knowledge Base/Notes/Insights"
+TALKS = "Knowledge Base/Sources/Talks"
+SIGHTINGS = "Knowledge Base/Records/Cargo/_collection.md"
+LOST = "Lost quay rule"
 
 
 def file_page(at: int, title: str, body: str, **front) -> str:
@@ -170,6 +210,18 @@ def file_page(at: int, title: str, body: str, **front) -> str:
               "updated": "2025-02-04", **front}
     return "".join(["---\n", *(f"{key}: {json.dumps(value)}\n" for key, value in fields.items()), "---\n\n",
                     f"# {title}\n\n{body}\n"])
+
+
+def with_readings(page: str, text: str, *units: media_readings.Unit) -> str:
+    """The page of a picture whose first word the server read in its upper left corner, and what a person made of it."""
+    pixels, digest = (100, 100), media_readings._digest(text)
+    batches = [media_readings.Batch("0" * 64, 9, "invented", media_readings.SERVER, None, pixels=pixels,
+                                    words=((88, 10, 10, 20, 10, 0, len(text.split()[0])),), text_sha256=digest)]
+    if units:
+        batches.insert(0, media_readings.Batch("0" * 64, 9, "a reader", media_readings.PERSON, None, units=units))
+    page = media_readings.with_block(page, batches)
+    assert media_readings.read(page, {"reading_units": len(units) + 1}).damaged is None
+    return page
 
 
 def extracted(text: str, withheld: str = "") -> str:
@@ -220,16 +272,26 @@ Calm.
 SHEDS = ("Grey", "Red", "Blue", "Green", "Yellow", "White", "Black")
 
 
+#: The pictures of a video's scenes, each with the words in it.
+SCENES = {"scene-001-t1000ms.jpg": "Signal flags.", "scene-002-t48000ms.jpg": "Spray.", "scene-003-t52500ms.JPG": "Hull."}
+
+
 def kept_pages() -> dict[str, str]:
     """Pictures and their labels, documents and their passages, a video's frame, and the parts of a long text."""
     picture = {"media_type": "image", "ocr_confidence": 41.5}
     long = " ".join(f"caf\u00e9 line {at} of the wall report." if at != 260 else "Mortar crumbles." for at in range(420))
     log = f"{KEPT}/papers/long-log.pdf"
+    table = "Kelp moves at low water.\nPier caf\u00e9."
     pages = {
-        f"{KEPT}/scans/tide-table.png.md": file_page(
-            1, "Tide table", extracted("Kelp moves at low water.\nPier caf\u00e9.", "ke1p rnoves garbled"),
+        f"{KEPT}/scans/tide-table.png.md": with_readings(file_page(
+            1, "Tide table", extracted(table, "ke1p rnoves garbled"),
             evidence_file=f"{KEPT}/scans/tide-table.png", capture_date="2024-07-14", capture_date_source="exif",
-            capture_time="2024-07-14T18:02:59+03:00", **picture),
+            capture_time="2024-07-14T18:02:59+03:00", **picture), table),
+        # A person read the first word in another way, and a search reads that.
+        f"{KEPT}/scans/slipway.png.md": with_readings(file_page(
+            210, "Slipway", extracted("Raiis of the slipway."), evidence_file=f"{KEPT}/scans/slipway.png",
+            binary_sha256="0" * 64, **picture), "Raiis of the slipway.",
+            media_readings.Unit("c1", (0.0, 0.0, 0.5, 0.5), "Rails", None)),
         f"{KEPT}/scans/pier.png.md": file_page(
             2, "Pier", extracted("Planks of the pier."), evidence_file=f"{KEPT}/scans/pier.png",
             capture_time="2023-01-02 06:05", **picture),
@@ -258,7 +320,42 @@ def kept_pages() -> dict[str, str]:
         # Words of a script that the engine does not read stand before the word that the query matches by its stem.
         f"{FOLDER}/Barges.md": "# Barges\n\n\u041f\u0430\u0440\u043e\u043c \u0436\u0434\u0451\u0442. The barges drifted.\n",
     }
+    # Recordings, whose lines a hit names by their time, and the pictures that one of them keeps of its scenes.
+    spoken = "[00:05] The pilot boards early.\n[01:40] The dredger\nblocks the channel.\n[1:02:10] Thanks.\n"
+    regatta = f"{KEPT}/video/regatta.mp4"
+    pages |= {
+        f"{KEPT}/talks/briefing.m4a.md": file_page(
+            10, "Briefing", extracted(spoken), media_type="audio", evidence_file=f"{KEPT}/talks/briefing.m4a"),
+        f"{KEPT}/talks/unread.m4a.md": file_page(
+            11, "Unread tape", "[00:07] Gulls.\n[02:30] The bosun whistles twice.\n[02:40] Gulls.", media_type="audio",
+            evidence_file=f"{KEPT}/talks/unread.m4a"),
+        f"{KEPT}/papers/minutes.txt.md": file_page(
+            12, "Minutes", extracted(spoken.replace("dredger", "surveyor")), media_type="text",
+            evidence_file=f"{KEPT}/papers/minutes.txt"),
+        f"{regatta}.md": file_page(
+            13, "Regatta", extracted("[00:02] Boats gather.\n[00:50] The yawl capsizes.\n[01:30] Applause."),
+            media_type="video", evidence_file=regatta),
+    }
+    for scene, (name, words) in enumerate(SCENES.items(), 1):
+        pages[f"{regatta}.frames/{name}.md"] = file_page(
+            13 + scene, f"Regatta scene {scene}", extracted(words), parent_media=regatta,
+            evidence_file=f"{regatta}.frames/{name}", frame_ts=scene_frames.parse_frame_ts(name),
+            **picture)
+    # A captured conversation, which leads the note that cites it where its own turns answer, and one that is quoted as
+    # it was sent.
+    call = "[00:00] Mira: The foreman wants a second hoist.\n[00:20] Tam: The hoist costs too much.\n[00:40] Mira: Agreed."
+    pages |= {
+        f"{TALKS}/Hoist call.md": file_page(20, "Hoist call", extracted(call)),
+        f"{TALKS}/Sent call.md": file_page(21, "Sent call", "```text\n[00:00] Mira: The gantry costs too much.\n[00:20] Tam: Agreed.\n```"),
+        f"{FOLDER}/Hoist decision.md": "---\ntype: insight\ntitle: Foreman hoist\nupdated: 2025-02-08\nsources:\n"
+                                       '  - "[[Sources/Talks/Hoist call]]"\n---\n\n# Foreman hoist\n\n'
+                                       "The foreman hoist waits. The hoist costs. The foreman wants a second hoist.\n",
+    }
     pages[f"{FOLDER}/Winch notes.md"] = WINCH
+    # Pages that another page replaces, one of them by a page that is gone.
+    for name, front in (("Quay rule", ""), ("Quay rule of 2023", 'status: superseded\nsuperseded_by: "[[Quay rule]]"\n'),
+                        ("Quay rule of 2022", f'superseded_by: ["[[{FOLDER}/Quay rule of 2023|later]]", "[[{LOST}]]"]\n')):
+        pages[f"{FOLDER}/{name}.md"] = f"---\ntype: insight\ntitle: {name}\n{front}---\n\n# {name}\n\nMoor at the quay.\n"
     # Another editor's line ends, among them one in the words that the excerpt shows.
     pages[f"{FOLDER}/Rope list.md"] = (
         "---\r\ntype: insight\r\ntitle: Rope list\r\n---\r\n\r\n# Rope list\r\n\r\n- A hawser\r\n- A bowline\rand a hitch\r\n")
@@ -297,6 +394,35 @@ item_schema:
 Crates that crossed the harbor.
 """
 
+#: Small datasets, each with values that a search finds: an account, voyages whose records are nested, long and alike,
+#: a list whose last records are past what the index reads, and a table that is no JSON.
+DATASETS = {
+    "supplier.json": {"supplier": {"name": "Brightwater", "account": "EE81 7700 1234 5678 9012"}},
+    "supplier-2024.json": [{"name": "Brightwater", "accounts": ["EE81 7700 1234 5678 9012", None, 7, 0.1, 1e3, True]}],
+    "voyages.json": {"season": "spring", "results": [
+        {"vessel": "Brigantine Merrow", "master": {"name": "Quill", "years": 12}, "cargo": ["ballast", "slate\n  tiles"]},
+        {"vessel": "Cutter Plover", "log": [f"Day {day}: " + "calm sea " * 35 for day in range(4)], "berth": "Fathom quay"},
+        {"vessel": "Cutter Dunlin", "berth": "north"},
+        {"vessel": "Cutter Curlew", "berth": "south"},
+        {"vessel": "Oiled winch", "berth": "east"},
+    ]},
+    "manifest.json": [{"held_in_the_northern_warehouse_" * 3: {"goods": f"Tallow {at}", "tonnes": at}} for at in range(400)],
+    "levels.csv": "station,level\nHeron gauge,4.2\n",
+}
+
+
+async def filed(root: Path, name: str, held) -> str:
+    """Keep a dataset as the service files an upload, and return the page that describes it."""
+    text = held if isinstance(held, str) else json.dumps(held)
+    card = await asyncio.to_thread(
+        server_transfer._preserve_under_guard, root, preserve.preserve_stream, scope="harbor", category="exports",
+        filename=name, max_bytes=1 << 20, stream=io.BytesIO(text.encode()))
+    return card["sidecar_path"]
+
+
+#: What a hit says of the moment, the picture or the part that matched.
+MOMENTS = ("transcript_match_at", "scene_frame", "scene_match_at", "matched_part")
+
 #: Searches over those pages, each with the engine's reason when Python answers it.
 KEPT_SEARCHES = (
     ({"query": "tide table"}, None),
@@ -312,17 +438,65 @@ KEPT_SEARCHES = (
     ({"query": "caf\u00e9 260"}, None),
     ({"query": "earlier gauge"}, None),
     ({"query": "ferry", "limit": 1}, None),
-    ({"query": "ferry"}, "page_unported"),
+    ({"query": "ferry"}, None),
     ({"query": "leftover driftwood"}, None),
-    ({"query": "lighthouse keeper"}, "page_unported"),
+    ({"query": "moor quay"}, None),
+    # The second part of a document matches, and its Source is the hit.
+    ({"query": "lighthouse keeper"}, None),
+    ({"query": "keeper slept"}, None),
     # A frame matches, and its video, which holds no word of the query, is the hit.
-    ({"query": "harbor deliveries"}, "page_unported"),
+    ({"query": "harbor deliveries"}, None),
+    ({"query": "signal flags"}, None),
+    # A line of a recording matches, and its video shows the nearest of its scenes.
+    ({"query": "dredger blocks channel"}, None),
+    ({"query": "bosun whistles"}, None),
+    ({"query": "surveyor channel"}, None),
+    ({"query": "yawl capsizes"}, None),
+    ({"query": "foreman wants a second hoist"}, None),
+    ({"query": "foreman wants a second hoist", "limit": 1}, None),
+    ({"query": "gantry costs"}, "page_unported"),
+    ({"query": "rails slipway"}, "page_unported"),
+    # A page leads the dataset that ranks with it, and takes the only place.
     ({"query": "winch oiled spring"}, None),
+    ({"query": "winch oiled spring", "limit": 1}, None),
     ({"query": "barge drifting"}, None),
     ({"query": "boards red shed"}, None),
     ({"query": "cargo crates"}, None),
-    ({"query": "breakwater survey"}, "citations"),
-    ({"query": "EE81 7700 1234"}, "dataset_values"),
+    # More rows cite the page than a hit names.
+    ({"query": "breakwater survey"}, None),
+    # Two datasets hold the account.
+    ({"query": "EE81 7700 1234"}, None),
+    ({"query": "EE81 7700 1234", "limit": 1}, None),
+    ({"query": "ee8177001234"}, None),
+    ({"query": "EE81 7700 1235"}, None),
+    ({"query": "merrow ballast"}, None),
+    ({"query": "master quill"}, None),
+    ({"query": "plover fathom"}, None),
+    ({"query": "cutter"}, None),
+    # The page of a data file is a hit by its own words, beside the values in the file.
+    ({"query": "voyages"}, None),
+    ({"query": "supplier account"}, None),
+    # A note outside the managed folder is a hit only for a search over the whole vault, and Python reads its file.
+    ({"query": "barnacles scraped"}, None),
+    ({"query": "barnacles scraped", "options": {"scope": "vault"}}, "page_unported"),
+    ({"query": "tide table", "options": {"scope": "vault"}}, None),
+    ({"query": "tide", "options": {"scope": "vault"}, "types": ["source"]}, None),
+    ({"query": "tallow 17"}, None),
+    ({"query": "heron gauge"}, "dataset_values"),
+    # Python looks for the values of a dataset only when nothing filters the pages.
+    ({"query": "EE81 7700 1234", "types": ["source"]}, None),
+    ({"query": "ferry", "types": [" Insight "]}, None),
+    ({"query": "kelp", "types": ["no such type"]}, None),
+    ({"query": "tide table", "types": [], "filters": {}}, None),
+    ({"query": "crane kelp", "tags": ["KELP"]}, None),
+    ({"query": "kelp", "tags": [" kelp"]}, None),
+    ({"query": "pier planks", "file_types": ["image"]}, None),
+    ({"query": "wall report", "options": {"file_types": ["Document"]}}, None),
+    ({"query": "tide table", "options": {"exclude_file_types": ["image"]}}, None),
+    # A part passes with its document, and ranks for it.
+    ({"query": "leftover driftwood", "file_types": ["document"]}, None),
+    ({"query": "leftover driftwood", "types": ["insight"]}, None),
+    ({"query": "breakwater survey", "types": ["source"]}, None),
 )
 
 
@@ -333,7 +507,7 @@ def unprojected(root: Path) -> bool:
 
 async def settled(root: Path, paths, files: bool = True) -> None:
     """Wait for the rows and the files of these pages, and for the pass that a new category starts over every page."""
-    for _ in range(300):
+    for _ in range(1200):
         if (not any(underived(root, path) for path in paths) and not (files and unprojected(root))
                 and mode.status(root)["registry"] == rederive.CURRENT):
             return
@@ -361,9 +535,10 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
             for tool, args in PAGES:
                 reply = (await client.call_tool(*public_call(tool, args), raise_on_error=False)).structured_content
                 assert "path" in reply, reply
-            folder = kbdir.managed_root(vault_root).relative_to(vault_root) / "Insights"
-            saved = [(folder / name).as_posix() for name in SAVED]
-            for path, text in zip(saved, SAVED.values(), strict=True):
+            managed = kbdir.managed_root(vault_root).relative_to(vault_root)
+            folder = managed / "Insights"
+            saved = [*((folder / name).as_posix() for name in SAVED), *((managed / name).as_posix() for name in SKILLS)]
+            for path, text in zip(saved, (*SAVED.values(), *SKILLS.values()), strict=True):
                 await asyncio.to_thread(save, vault_root, path, text)
             await settled(vault_root, saved)
             await asyncio.to_thread(find.await_query_resolver_build, vault_root, 60)
@@ -371,7 +546,10 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
             asked = [(case.id, case.args) for case in cases.load(BENCHMARK / "public_cases.jsonl")
                      if case.op == "search" and case.fixture == "open"]
             asked += [(query, {"query": query}) for query in SEARCHES]
+            [skill] = [kind.key for kind in note_types.shipped(note_types.agent_skill)]
+            asked.append(("skills alone", {"query": "almanac", "types": [skill]}))
             graphed = plain = 0
+            kinds = []
             for shape, args in asked:
                 served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
                 if shape in REFUSED:
@@ -384,7 +562,9 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
                 same_search(oracle, served, rows[0], shape)
                 graphed += sum("graph" in hit for hit in oracle["hits"])
                 plain += sum(hit["type"] is None or "status" in hit for hit in oracle["hits"])
+                kinds += [sorted(str(hit["type"]) for hit in oracle["hits"])] if args.get("query") == "almanac" else []
             assert graphed and plain, "the searches reach a page by a link, and one without a type or with a status"
+            assert kinds == [["None", "None", skill], [skill]], "one of three pages with the name of a skill is one"
 
             # The release gate of a vault with collections looks for more hits than it shows, so each lane is read
             # deeper. Lanes no longer than that show it on these few pages.
@@ -392,17 +572,20 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
                 short.setattr(ranking_config, "_ACTIVE_RANKING_LOADED", True)
                 short.setattr(ranking_config, "_ACTIVE_RANKING", dataclasses.replace(
                     ranking_config.DEFAULT_RANKING, candidate_multiplier=1, candidate_floor=1))
-                deeper = 0
-                for query in SEARCHES:
-                    args = {"query": query, "limit": 2}
+                deeper, literal = 0, 0
+                for args in (*({"query": query} for query in SEARCHES), FILTERED):
+                    args = {**args, "limit": 2}
                     served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
                     before = len(logged_searches(log))
                     oracle = await python_search(client, args)
                     [row] = logged_searches(log)[before:]
-                    same_search(oracle, served, row, f"{query}, over short lanes")
-                    shallow = await asyncio.to_thread(engine_search, engine_client, vault_root, args, spare_hits=0)
+                    same_search(oracle, served, row, f"{args}, over short lanes")
+                    shallow = await asyncio.to_thread(engine_search, engine_client, vault_root, args, release_gate=None)
+                    assert shallow.status == "served", (args, shallow)
                     deeper += (shallow.reply, shallow.intents) != (served.reply, served.intents)
+                    literal = max(literal, *(hit["signals"].get("keyword_rank", 0) for hit in row["top_k"]), 0)
                 assert deeper, "no search shows how deep its lanes are read"
+                assert literal > 4, "no search shows that the literal lane is read deeper than the others"
 
             query = {"query": "kelp"}
             changed = {
@@ -420,7 +603,7 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
 
             # The worker keeps what the overlays say between requests. A status that a new overlay declares must count
             # at once: one read from the older bytes would rank the superseded page as a current one.
-            overlay = (kbdir.managed_root(vault_root).relative_to(vault_root) / "_Schema/statuses.yaml").as_posix()
+            overlay = (managed / "_Schema/statuses.yaml").as_posix()
             await asyncio.to_thread(
                 save, vault_root, overlay, "schema_version: 1\nentries:\n  ebbed:\n    attributes: {class: superseded}\n")
             ebbed = (folder / "Ebbed kelp plan.md").as_posix()
@@ -459,7 +642,7 @@ async def linked(root: Path) -> None:
     a hit shows, and wait for the index of the links."""
     await asyncio.to_thread(semantic_contract.build_corpus_context, root)
     assert await asyncio.to_thread(find.await_query_resolver_build, root, 60) is not None
-    for _ in range(300):
+    for _ in range(1200):
         with closing(sqlite3.connect(f"file:{connection.store_path(root)}?mode=ro", uri=True)) as store:
             if store.execute("SELECT 1 FROM item_reference_state WHERE target_id = '' AND ready = 1").fetchone():
                 return
@@ -483,31 +666,39 @@ def test_searches_over_files_links_and_collections_match_python(vault_root, engi
             pages = kept_pages()
             for path, text in pages.items():
                 await asyncio.to_thread(save, vault_root, path, text)
-            card = await asyncio.to_thread(  # as the service files an upload
-                server_transfer._preserve_under_guard, vault_root, preserve.preserve_stream,
-                scope="harbor", category="exports", filename="supplier.json", max_bytes=1 << 20,
-                stream=io.BytesIO(b'{"supplier": {"name": "Brightwater", "account": "EE81 7700 1234 5678 9012"}}'))
-            await settled(vault_root, [*pages, card["sidecar_path"]])
+            await asyncio.to_thread(save, vault_root, "Outside/hull-log.md", "# Hull log\n\nBarnacles scraped off.\n")
+            await asyncio.to_thread(save, vault_root, f"{FOLDER}/Careen berth.md", file_page(
+                302, "Careen berth", "See [[Outside/hull-log]].\n\n## Relations\n\n- supports: [[Outside/hull-log]]"))
+            cards = [await filed(vault_root, name, held) for name, held in DATASETS.items()]
+            await settled(vault_root, [*pages, *cards])
+            for name in SCENES:
+                (vault_root / KEPT / "video/regatta.mp4.frames" / name).write_bytes(b"")
             survey = await python_search(client, {"query": "breakwater survey", "limit": 1})
-            sightings = "Knowledge Base/Records/Cargo/_collection.md"
             await call(client, "manage_memory", {"operation": "records.create", "arguments": {
-                "manifest_path": sightings, "manifest_text": CARGO, "why": "Invented sightings.", "scaffold": True}})
-            await call(client, "add_record", {"collection": sightings, "why": "An invented sighting.",
-                                              "item": {"label": "crate", "page": survey["hits"][0]["ref"]}})
+                "manifest_path": SIGHTINGS, "manifest_text": CARGO, "why": "Invented sightings.", "scaffold": True}})
+            for label in ("crate", "barrel", "spar", "oar"):
+                await call(client, "add_record", {"collection": SIGHTINGS, "why": "An invented sighting.",
+                                                  "item": {"label": label, "page": survey["hits"][0]["ref"]}})
             await settled(vault_root, list(pages))
             monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # the citations read what it holds
             await linked(vault_root)
             await python_search(client, {"query": "supplier"})  # brings the index of dataset values up to date
 
-            wrong = {}
-            fields, linked_by = set(), {}
-            for args, reason in KEPT_SEARCHES:
+            wrong, leads = {}, {}
+            fields, linked_by, orders, passages, steps, moments = set(), {}, {}, [], [], {}
+            detailed = [({**args, "detail": "full"}, None) for args, reason in KEPT_SEARCHES if reason is None]
+            for args, reason in (*KEPT_SEARCHES, *detailed):
                 shape = json.dumps(args)
                 served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
                 before = len(logged_searches(log))
                 oracle = await python_search(client, args)
                 [row] = logged_searches(log)[before:]
+                leads[args["query"]] = next((hit["path"] for hit in row["top_k"]), "")
                 fields |= {field for hit in oracle["hits"] for field in hit}
+                orders[shape] = ["id" not in hit for hit in oracle["hits"]]
+                steps.append(json.dumps(oracle.get("next_action")))
+                moments |= {(args["query"], name): hit[name] for hit in oracle["hits"] for name in MOMENTS if name in hit}
+                passages += [hit["passage"]["text"] for hit in oracle["hits"] if "id" not in hit]
                 linked_by |= {hit["title"]: hit["graph"].get("history") for hit in oracle["hits"] if "graph" in hit}
                 try:
                     if reason is None:
@@ -517,10 +708,90 @@ def test_searches_over_files_links_and_collections_match_python(vault_root, engi
                 except AssertionError as error:
                     wrong[shape] = str(error)[:1500]
             assert not wrong, "\n\n".join(f"{shape}: {error}" for shape, error in wrong.items())
-            wanted = {"media_type", "label", "capture_date_source", "pictures", "pictures_truncated", "passage"}
+            wanted = {"media_type", "cited_by", "superseded_by", "label", "capture_date_source", "pictures",
+                      "pictures_truncated", "passage", "signals", *MOMENTS}
             assert wanted <= fields, "the searches reach every field that a file or a link adds"
+            assert orders['{"query": "winch oiled spring"}'][:2] == [False, True], "a page, then a dataset"
+            for shown in ("\n\u2026\n", "rendering truncated", "accounts.4: 1000.0", "cargo.1: slate tiles", "vessel: Cutter Dunlin"):
+                assert any(shown in passage for passage in passages), shown
+            assert any('"start_sec": 85' in step for step in steps), "the step that plays a recording starts at its line"
+            assert moments["yawl capsizes", "scene_match_at"] == "0:48", moments
+            assert moments["harbor deliveries", "scene_frame"].endswith("frame-1.png"), moments
+            assert moments["keeper slept", "matched_part"] == 2, moments
+            assert TALKS in leads["foreman wants a second hoist"], "a transcript leads the note that cites it"
             sheds = {shed: linked_by.get(f"{shed} shed", "unlinked") for shed in SHEDS}
             assert (sheds["Grey"], sheds["Red"]) == (True, None), sheds
+
+            # The graph can lead from a page to a note outside the managed folder.
+            args, before = {"query": "careen berth"}, len(logged_searches(log))
+            served = await asyncio.to_thread(engine_search, engine_client, vault_root, args)
+            oracle = await python_search(client, args)
+            [row] = logged_searches(log)[before:]
+            if any(hit["path"].startswith("Outside/") for hit in row["top_k"]):
+                assert (served.status, served.reason) == ("not_served", "page_unported"), oracle
+            else:
+                same_search(oracle, served, row, "a link to a note outside")
+
+            # The index still holds the old words of a part whose file changed, so a hit would quote neither text.
+            part = vault_root / KEPT / "papers/.long-log.pdf.parts/part-02.md"
+            part.write_text(part.read_text(encoding="utf-8").replace("slept", "rowed"), encoding="utf-8")
+            reply = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": "keeper slept"})
+            assert (reply.status, reply.reason) == ("not_served", "projection_behind")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.timeout(400)
+def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_root, engine):  # noqa: F811
+    """A person replaces a Source to take words back. The engine must not show the old page as a hit, as a neighbour of
+    one, or by its title in a link of another page. The page that replaced it must take its place, also in a search for
+    one page."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client.reopen_store(1)
+    told, bell = "Lantern fee as first told", f"{FOLDER}/Quay bell.md"
+
+    async def scenario():
+        async with serving() as client:
+            async def tool(name: str, args: dict) -> dict:
+                reply = (await client.call_tool(name, args, raise_on_error=False)).structured_content
+                assert "error" not in reply, reply
+                return reply
+
+            async def asked(query: str, **args) -> tuple[list[str], str]:
+                served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": query, **args})
+                assert served.reason is None, (query, args, served)
+                return [hit["title"] for hit in served.reply["hits"]], json.dumps(served.reply)
+
+            for name, args in PAGES:
+                await tool(*public_call(name, args))
+            source = {"source_kind": "session", "content": "The lantern fee is twelve marks. Paid to the pilot."}
+            first = await tool("save_source", {"title": told, **source})
+            old = await tool("read_page", {"page": first["path"]})
+            link = f"[[{first['path'].removesuffix('.md')}]]"
+            await asyncio.to_thread(save, vault_root, bell, file_page(
+                301, "Quay bell", f"The bell rang at dawn, see {link}.\n\n## Relations\n\n- supports: {link}\n"))
+            await settled(vault_root, [first["path"], bell])
+            assert (await asked("lantern fee", limit=1))[0] == [told]
+            titles, reply = await asked("bell rang dawn")
+            assert told in titles and f"[[{told}]]" in reply, "control: a neighbour, and the title of a link"
+
+            second = await tool("save_source", {
+                "title": "Lantern fee", "source_kind": "session", "content": "The lantern fee is ten marks.",
+                "options": {"correction": {"supersedes": old["ref"], "expected_hash": old["content_hash"], "reason": "It was ten."}}})
+            await settled(vault_root, [first["path"], second["path"]])
+            assert (await asked("lantern fee", limit=1))[0] == ["Lantern fee"]
+            for query, args in (("lantern fee", {}), ("twelve marks to the pilot", {}), ("bell rang dawn", {}),
+                                ("bell rang dawn", {"types": ["insight"]})):
+                titles, reply = await asked(query, **args)
+                assert told not in reply, (query, args)
+                assert link in reply or "Quay bell" not in titles, "the link stays as it was stored"
+
+            # The row that names the page by its id can be wrong, and the page itself still says which one it is.
+            with closing(sqlite3.connect(connection.store_path(vault_root))) as store, store:
+                store.execute("UPDATE identities SET status = 'missing', exomem_id = NULL WHERE path = ?", (first["path"],))
+            served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": "lantern fee"})
+            assert (served.reason, served.reply) == ("replaced", None)
 
     asyncio.run(scenario())
 
@@ -546,7 +817,9 @@ PEOPLE = {
     f"{ENTITIES}/People/Old/Piet Moor.md": entity_page(206, "Piet Moor", relationship="colleague"),
     f"{ENTITIES}/Organizations/Brightwater.md": entity_page(
         207, "Brightwater", "organization", tags=["supplier"], aliases=["Bright Water Ltd"]),
-    f"{FOLDER}/Crane report.md": file_page(208, "Crane report", "The tall rigger moved the crane. See [[Marta Vane]].", type="insight"),
+    # No registry names this status, so the page is live, and its link still supports a person.
+    f"{FOLDER}/Crane report.md": file_page(
+        208, "Crane report", "The tall rigger moved the crane. See [[Marta Vane]].", type="insight", status="waiting for paint"),
     f"{FOLDER}/Dive log.md": file_page(
         209, "Dive log", "The crane went under.\n\n## Relations\n\n- supports: [[Ingrid Holm]]", type="insight"),
 }
@@ -584,8 +857,10 @@ def test_a_search_for_someone_names_the_entities_that_python_names(vault_root, e
                 assert "error" not in made.structured_content, made
             for path, text in PEOPLE.items():
                 await asyncio.to_thread(save, vault_root, path, text)
-            await settled(vault_root, list(PEOPLE))
-            for _ in range(100):  # a running service reads the hub pages beside the first search
+            # A dataset is a hit too: it moves the places that the answer gives as its evidence.
+            card = await filed(vault_root, "contacts.json", [{"name": "Marta Vane", "post": "harbor"}])
+            await settled(vault_root, [*PEOPLE, card])
+            for _ in range(600):  # a running service reads the hub pages beside the first search
                 if "referents" in await python_search(client, {"query": ASKED[0][0]}):
                     break
                 await asyncio.sleep(0.1)

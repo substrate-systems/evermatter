@@ -103,6 +103,7 @@ from . import (
     page_ids,
     published_admission,
     session_emission,
+    source_corrections,
 )
 from . import promotions as promotions_module
 from . import review_state as review_state_module
@@ -1566,7 +1567,7 @@ def _recompute_claims(
 def _observed_claim_counts(
     manifest: Any, items: list[dict[str, Any]]
 ) -> dict[str, dict[str, int]]:
-    from . import collection_claims
+    from . import collection_claims, record_governance
 
     counts: dict[str, dict[str, int]] = {}
     for item in items:
@@ -1589,6 +1590,8 @@ def _observed_claim_counts(
             else:
                 continue
             field_counts = counts.setdefault(name, {})
+            if spec.type == "string" and len(field_counts) > record_governance.MAX_DERIVED_VALUES:
+                continue  # `effective_claims` derives nothing from such a field, and free text is dear to normalise.
             seen: set[tuple[str, ...]] = set()
             for value in candidates:
                 if type(value) not in {str, int, float, bool}:
@@ -1643,6 +1646,7 @@ def routing_targets(
     projected: bool = False,
     require_visible_claims: bool = False,
     manifests: Mapping[str, Any] | None = None,
+    page_facets: Mapping[str, Iterable[object]] | None = None,
 ) -> list[Any]:
     """Recompose routing targets after filtering every supporting item.
 
@@ -1651,9 +1655,13 @@ def routing_targets(
     of a save: its deltas keep each collection's row, where a rebuild rereads every collection on every
     save. A store vault with no claims projection yet still gets the rebuild, so it never gets no route.
     `require_visible_claims` raises where a fault would otherwise skip a collection this caller may
-    read, so a save's reply can mark its route unknown instead of reporting no route.
+    read, so a save's reply can mark its route unknown instead of reporting no route. For the same
+    caller it stops between collections once the advice's allowance is spent (`AdviceSkipped`).
     `manifests` are manifests by path that this caller's read already released; the others load here.
+    `page_facets` keeps only the collections that `route_page` can name for a page with these facets.
+    Deciding and normalising the items of every other collection made a save's cost grow with the vault.
     """
+    from . import collection_claims, write_advice
     from . import structured_collections as collections_module
     from .collection_store import ownership
 
@@ -1671,9 +1679,11 @@ def routing_targets(
         if require_visible_claims:
             raise
         return []
+    checkpoint = write_advice.stop_at_deadline if require_visible_claims else (lambda: None)
     released = manifests or {}
     manifests = {}
     for manifest_path, row in rows.items():
+        checkpoint()
         if type(manifest_path) is not str or not isinstance(row, Mapping):
             continue
         if manifest_path in released:
@@ -1685,6 +1695,12 @@ def routing_targets(
             if require_visible_claims and keep(manifest_path) and (root / manifest_path).exists():
                 raise
             continue
+    if page_facets is not None:
+        observed = collection_claims.normalize_match(page_facets)
+        manifests = {
+            path: manifest for path, manifest in manifests.items()
+            if collection_claims.held_predicates(collection_claims.normalize_match(manifest.claim_match), observed)
+        }
     # Naming the pages lets the store decide every store-owned one in one request, not one per page.
     # Only a page under a collection placement can be store-owned, and routing each other page costs time.
     named: list[str] = []
@@ -1700,21 +1716,20 @@ def routing_targets(
                 if ownership.relevant(path)
             )
     with published_admission.deciding(named):
-        return _routing_targets(root, rows, manifests, keep)
+        return _routing_targets(root, rows, manifests, keep, checkpoint)
 
 
 def _routing_targets(
-    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any
+    root: Path, rows: Mapping[str, Any], manifests: Mapping[str, Any], keep: Any, checkpoint: Callable[[], None]
 ) -> list[Any]:
     from . import collection_claims, record_governance
 
     targets: list[collection_claims.RoutingTarget] = []
-    for manifest_path, row in sorted(rows.items()):
-        if type(manifest_path) is not str or not isinstance(row, Mapping) or not keep(manifest_path):
+    for manifest_path in sorted(manifests):
+        checkpoint()
+        if not keep(manifest_path):
             continue
-        manifest = manifests.get(manifest_path)
-        if manifest is None:
-            continue
+        manifest, row = manifests[manifest_path], rows[manifest_path]
         writer = selected_writer(root, manifest)
         if (
             manifest.semantic_profile != "records"
@@ -1868,11 +1883,14 @@ def _collection_observation_coverages(
     authorize_path: Any,
     now: dt.datetime | None = None,
     manifests: Mapping[str, CollectionManifest] | None = None,
+    out_of_time: Callable[[], bool] | None = None,
 ) -> dict[str, dict[str, Any]]:
     """Share immutable projection data and lazy routing within one canonical read operation.
 
     ``manifests`` are the caller's already loaded manifests by path, read under this same
     scope; the version hash of each is compared with its claim instead of loading it again.
+    ``out_of_time`` is asked before each collection and each observation. Once it answers True,
+    every collection not yet compared answers `_unmeasured`, with `measured` False.
     """
     paths = tuple(manifest_paths)
     if not paths:
@@ -1894,13 +1912,28 @@ def _collection_observation_coverages(
     routing = _routing_snapshot(vault_root, payload, keep, manifests=manifests)
     entries = _observation_entries_by_collection(payload, frozenset(paths))
     page_exists = _page_exists_memo(Path(vault_root))
-    return {
-        path: _observation_coverage(
-            vault_root, path, payload, keep, routing, effective_now, manifests,
-            page_exists=page_exists, entries=entries.get(path, ()),
-        )
-        for path in paths
-    }
+    coverages: dict[str, dict[str, Any]] = {}
+    for path in paths:
+        if out_of_time is not None and out_of_time():
+            coverages[path] = _unmeasured()
+            continue
+        try:
+            coverages[path] = _observation_coverage(
+                vault_root, path, payload, keep, routing, effective_now, manifests,
+                page_exists=page_exists, entries=entries.get(path, ()), out_of_time=out_of_time,
+            )
+        except _OutOfTime:
+            coverages[path] = _unmeasured()
+    return coverages
+
+
+def _unmeasured() -> dict[str, Any]:
+    """The coverage of a collection that a read ran out of time to compare: its lists prove nothing."""
+    return {"complete": False, "unreflected": [], "pending": [], "measured": False}
+
+
+class _OutOfTime(Exception):
+    """A collection's comparison stopped part-way, so none of it is reported."""
 
 
 @canonical_read
@@ -1965,11 +1998,12 @@ def _observation_entries_by_collection(
 
 def _observation_coverage(
     vault_root, manifest_path, payload, authorize_path, routing, effective_now, manifests,
-    *, page_exists, entries,
+    *, page_exists, entries, out_of_time=None,
 ):
     """Compose one collection using the batch's current operation and decoded projection.
 
-    `entries` are this collection's stored observation entries.
+    `entries` are this collection's stored observation entries. `out_of_time` raises `_OutOfTime`
+    between entries once it answers True.
     """
     categories = payload.get("categories")
     claims = payload.get("claims")
@@ -2004,6 +2038,8 @@ def _observation_coverage(
         return _reflection_keys(Path(vault_root), manifest_path, entries)
 
     for entry in entries:
+        if out_of_time is not None and out_of_time():
+            raise _OutOfTime
         finding = _visible_observation(vault_root, entry, authorize_path, routing, page_exists, reflection_keys)
         if finding is None or (due := _due_since(finding)) is None:
             continue
@@ -4498,6 +4534,9 @@ def served_entries(
         vault_root, today=today, now=now, principal=principal, purpose=purpose,
         paths=paths, recover=recover, payload=payload,
     )
+    # The projection may still hold an item on a Source that a correction replaced since it was written.
+    if replaced := source_corrections.silence(vault_root):
+        rows = [row for row in rows if not replaced.covers(str(row.get("path") or ""))]
     return rows if include_triaged else [row for row in rows if not row.get(TRIAGED)]
 
 

@@ -466,14 +466,18 @@ impl Basis<'_> {
         if stored.as_deref() != Some(meaning.named.fingerprint()) {
             return Ok((none(), "absent"));
         }
-        // Python does not encode the turn for fewer anchors than tell chance.
-        let least = self.rules.band.least_rows as i64;
-        let mut statement =
-            self.activation.prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM anchor_vectors LIMIT ?1)").map_err(&fail)?;
-        match statement.query_row([least], |row| row.get::<_, i64>(0)).map_err(&fail)? {
-            0 => return Ok((none(), "absent")),
-            count if count < least => return Ok((none(), "uncalibrated")),
-            _ => {}
+        // Too few anchors say nothing about chance, and the worker does not encode the turn for them.
+        let least = self.rules.band.least_rows.max(1) as i64;
+        let held: i64 = self
+            .activation
+            .prepare_cached("SELECT count(*) FROM (SELECT 1 FROM anchor_vectors LIMIT ?)")
+            .and_then(|mut statement| statement.query_row([least], |row| row.get(0)))
+            .map_err(&fail)?;
+        if held == 0 {
+            return Ok((none(), "absent"));
+        }
+        if held < least {
+            return Ok((none(), "uncalibrated"));
         }
         let mut statement = self
             .activation
@@ -499,11 +503,11 @@ impl Basis<'_> {
 
     /// `related_pages`: the pages of the window whose text lies nearer to the turn than chance brings a row.
     fn related(&self, window: &[(String, f64)], reach: &Reach) -> Result<Vec<String>, Reason> {
-        let Some(meaning) = self.meaning else {
+        // The worker reads the pages with the vector that the anchors' reading made, and makes none for them.
+        let Some(meaning) = self.meaning.filter(|meaning| meaning.encoded()) else {
             return Ok(Vec::new());
         };
-        // Python reads the vector that the anchors made it encode, and encodes none here.
-        if window.is_empty() || !meaning.encoded() {
+        if window.is_empty() {
             return Ok(Vec::new());
         }
         let control = self.reader.control;

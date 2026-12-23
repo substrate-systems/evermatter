@@ -10,6 +10,7 @@ use rusqlite::OptionalExtension;
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
+use crate::silence::Silence;
 
 use super::query::space;
 use super::words;
@@ -19,6 +20,7 @@ const TITLE_REFUSED: [char; 8] = ['#', '|', '[', ']', '`', '\r', '\n', '/'];
 
 pub struct Links<'a> {
     reader: &'a Reader<'a>,
+    pub silence: &'a Silence,
     shown: HashMap<String, Option<String>>,
 }
 
@@ -36,8 +38,8 @@ pub enum Found {
 }
 
 impl<'a> Links<'a> {
-    pub fn new(reader: &'a Reader<'a>) -> Links<'a> {
-        Links { reader, shown: HashMap::new() }
+    pub fn new(reader: &'a Reader<'a>, silence: &'a Silence) -> Links<'a> {
+        Links { reader, silence, shown: HashMap::new() }
     }
 
     pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
@@ -83,7 +85,8 @@ impl<'a> Links<'a> {
             if title.contains("<!--") {
                 return Err(Reason::PageUnported);
             }
-            if !title.is_empty() && !title.contains(TITLE_REFUSED) {
+            // The title of a replaced Source can hold what its successor leaves out.
+            if !title.is_empty() && !title.contains(TITLE_REFUSED) && !self.silence.covers(&path) {
                 let back = self.page(&title)?;
                 shown = back.filter(|back| back.path == path).map(|_| format!("{title}{anchor}"));
             }
@@ -287,6 +290,12 @@ pub fn link(text: &str) -> Option<(&str, &str, usize)> {
     after[alias..].starts_with("]]").then(|| (&inner[..end], &after[..alias], 2 + end + alias + 2))
 }
 
+/// The page part of a front matter value that names a page, as a link or as the bare name.
+pub fn page_part(value: &str) -> &str {
+    let target = link(value.trim_matches(space)).map_or(value, |(target, ..)| target);
+    target.split('#').next().unwrap_or(target)
+}
+
 /// `page_names._without_cut_link`: no link that the excerpt ended inside.
 fn without_cut_link(text: &str) -> String {
     match text.rfind("[[") {
@@ -324,6 +333,7 @@ mod tests {
         assert_eq!(link("[[]]"), None);
         assert_eq!(link("[[A]"), None);
         assert_eq!(link("[[A\nb]]"), None);
+        assert_eq!([" [[A b#c|d]]", "[[A]]", "A b"].map(page_part), ["A b", "A", "A b"]);
         assert_eq!(without_cut_link("see [[Insights/Har"), "see\u{2026}");
         assert_eq!(without_cut_link("see [[A]]"), "see [[A]]");
     }

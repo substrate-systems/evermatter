@@ -248,9 +248,8 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
         )
         for prefix in (
             "plugins/cloud/assets",
-            "plugins/cloud/generated/claude/assets",
-            "plugins/cloud/generated/claude-hooks/assets",
-            "plugins/cloud/generated/claude-connector-hooks/assets",
+            "plugins/cloud/generated/codex-hooks/assets",
+            "plugins/cloud/generated/antigravity/assets",
             "plugins/cloud/generated/openai/assets",
             "assets",
         )
@@ -267,6 +266,7 @@ DEFAULT_BINARY_PROVENANCE: tuple[BinaryProvenance, ...] = (
             "plugins/cloud/generated/claude/",
             "plugins/cloud/generated/claude-hooks/",
             "plugins/cloud/generated/claude-connector-hooks/",
+            "plugins/cloud/generated/grok/",
             "",
         )
     ),
