@@ -9,6 +9,7 @@ create, the rebuild and the store thread are the real ones, and events decide th
 from __future__ import annotations
 
 import threading
+from contextlib import nullcontext
 
 import pytest
 from test_collection_store_s1_gate import _until
@@ -121,13 +122,13 @@ def test_a_create_finishes_beside_a_due_state_rebuild(served, monkeypatch, audit
         passes = _rebuild_in_the_background(monkeypatch, served)
         try:
             assert building.wait(120)
-            if publisher:
-                monkeypatch.setattr(admission, "time", late_clock(late))  # the request's own attempt ends at once
             # All three land after the pass read its pages, so only the queue's kept items hold them.
-            with foreground_priority.foreground() if audit == "parked" else background_scope(served):
+            with foreground_priority.foreground() if audit == "parked" else nullcontext():
                 row = call(served, "record_memory", action="append", collection=work, item={"title": "A finding"},
                            why="record a finding")
                 page = call(served, "remember", **{**QUOKKA, "status": "active"})
+                if publisher:
+                    monkeypatch.setattr(admission, "time", late_clock(late))  # the request's own attempt ends at once
                 created = create_daily(served)
             left = runtime._SERVERS[served.resolve()].pending_create is not None
             late[0] = False
@@ -254,10 +255,12 @@ def test_a_rebuild_that_did_not_read_the_whole_store_starts_again(served, monkey
     to it, or because the collection moved from its files into the store during the rebuild."""
     read_beside, stored_collections = runtime.StoreServer.read_beside, due_state_queue._stored_collections
     publish_build, builds = due_state_queue._Projection._publish_build, []
-    passes, imports = [], [("an-import", "a/collection.md", "a/items", 1)]
+    passes, refusals, imports = [], [True], [("an-import", "a/collection.md", "a/items", 1)]
 
     def refusing(self, work, **kwargs):
-        if cause == "a refused slice" and len(passes) == 1 and threading.current_thread().name == REBUILD:
+        if (cause == "a refused slice" and len(passes) == 1 and refusals
+                and threading.current_thread().name == REBUILD):
+            refusals.pop()
             raise connection.busy("the store is taken over")
         return read_beside(self, work, **kwargs)
 
