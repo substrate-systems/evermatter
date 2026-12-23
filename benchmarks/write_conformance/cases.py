@@ -22,7 +22,8 @@ TIDE = _TIDE = "Harbor tide log"
 _ROSTER, _UNICODE, _LONG, _CHECKLIST = (
     "Lighthouse keeper roster", "Naïve café — 港口 notes", "Long fog watch journal", "Dockside mooring checklist",
 )
-_DELIVERIES = "Harbor deliveries"
+_DELIVERIES, _BOATS, _REPAIRS = "Harbor deliveries", "Boote im Hafen", "Reparaturen am Boot"
+_WORK = "Harbor work plan"
 KEPT_ORIGINAL = "bell-count.csv"
 
 Replies = list[Any]
@@ -126,11 +127,25 @@ def _deliver(item: str, date: str, quantity: int, expect: str = SAVED, **more: A
     }, expect)
 
 
-def _amend(record: Any, changes: dict[str, Any], expect: str = SAVED) -> Step:
+def _amend(record: Any, changes: dict[str, Any], expect: str = SAVED, **more: Any) -> Step:
     return Step("edit_record", lambda replies: {
         "collection": _DELIVERIES, "record": record(replies) if callable(record) else record, "changes": changes,
-        "why": "An invented miscount.",
+        "why": "An invented miscount.", **more,
     }, expect)
+
+
+def _row(collection: str, item: dict[str, Any], expect: str = SAVED, **more: Any) -> Step:
+    return Step("add_record", {"collection": collection, "item": item, "why": "An invented row.", **more}, expect)
+
+
+def _plan(replies: Replies) -> dict[str, Any]:
+    """The call that makes a plan collection from the example that `records.describe` gave, with a column of its own."""
+    example = replies[-1]["examples"]["planning_work"]
+    text = example["manifest_text"].replace("title: Intended work", f"title: {_WORK}")
+    return {"operation": "plans.create", "arguments": {
+        "why": "An invented plan.", "manifest_path": example["manifest_path"],
+        "manifest_text": text.replace("    parent:", "    größe: {type: string}\n    parent:"),
+    }}
 
 
 def _unit(position: int, step: int = -1) -> Callable[[Replies], str]:
@@ -328,6 +343,9 @@ CASES: tuple[Case, ...] = (
         _read(_TIDE), _read(_TIDE, external=True), _read(_TIDE, "units", external=True),
         _observe(_TIDE, "A plain line in a vault with rules"), _read(_TIDE, external=True),
     ), GOVERNED),
+    # A caller writes the keys of an object in an order of its own, and Python keeps it: a new collection has its columns in
+    # it. A core that reads its input into a sorted map does not see it. So each command with an object argument has a case
+    # whose keys are out of the alphabet's order (`key_order`), with keys outside ASCII where the command takes them.
     # edit_note
     Case("edit_note/replace_text", (
         _edit(_TIDE, "replace_text", old_text="Tides were logged", new_text="Tides were measured"),
@@ -371,6 +389,23 @@ CASES: tuple[Case, ...] = (
     )),
     Case("edit_note/text_not_found", (
         _edit(_TIDE, "replace_text", old_text="No such words stand here", new_text="Other words", expect="STRING_NOT_FOUND"),
+    )),
+    Case("edit_note/key_order", (
+        _edit(_UNICODE, "replace_text", edits=[
+            {"replace_all": True, "old_text": "Unicode title", "new_text": "Ein Überblick"},
+            {"old_text": "Ünïcödé", "new_text": "港口 und Ölzeug"}]),
+        _read(_UNICODE), _read(_UNICODE, "history"),
+        _observe(_ROSTER, "The night rota has two keepers"),
+        _edit(_ROSTER, "link_observation", span="The night rota has two keepers", unlinked_reason=None,
+              links=[{"relation": "supports", "page": _TIDE}, {"page": _UNICODE, "relation": "relates_to"}]),
+        _read(_ROSTER, "units"),
+        _edit(_ROSTER, "set_fields", fields={"größe": "klein"}), _read(_ROSTER),
+        _edit(_ROSTER, "set_fields", fields={"severity": "low", "größe": "groß"}, expect="INVALID_ARGUMENT"),
+    )),
+    # Another writer changes the page between the core's plan and its commit. The page is not alone in its folder: Python
+    # makes a save on such a page. This stands before the cases that leave a page in no index page.
+    Case("edit_note/meanwhile_same_page", (
+        _edit(_LONG, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_LONG),)), _read(_LONG),
     )),
     Case("edit_note/withheld", (
         _edit("Dockside mooring checklist", "replace_text", old_text="Check each", new_text="Skip each", expect="WRITE_REFUSED", external=True),
@@ -480,6 +515,14 @@ CASES: tuple[Case, ...] = (
                 sources=["[[Ice letters/Fog bell letter]]"]),
         _read("Fog bell summary"), _read("Fog bell letter"),
     )),
+    Case("create_note/key_order", (
+        _create("Lamp oil trial", "Two oils burned side by side.\n\n## Observations\n- [finding] Thin oil burns longer #harbor",
+                type="experiment",
+                fields={"started": "2026-02-01", "hypothesis": "Dünnes Öl brennt länger", "duration": "two weeks", "n": 2}),
+        _read("Lamp oil trial"),
+        _create("Lamp wick trial", "Two wicks.\n\n## Observations\n- [finding] The broad wick smokes #harbor",
+                type="experiment", fields={"started": "2026-02-01", "größe": "klein", "farbe": "rot"}, expect="INVALID_ARGUMENT"),
+    )),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
     Case("add_record/unicode", (_deliver("Ölzeug 港口", "2026-03-05", 7), _rows())),
@@ -495,6 +538,28 @@ CASES: tuple[Case, ...] = (
         Step("add_record", {"collection": _DELIVERIES, "item": {"item": "sail", "date": "2026-03-07", "colour": "white"},
                             "why": "An invented delivery."}, "SCHEMA_UNKNOWN_FIELD"),
     )),
+    Case("add_record/key_order", (
+        _row(_BOATS, {"zustand": "gut", "name": "Alte Möwe", "gewicht": {"value": 900, "unit": "kg"}, "farbe": "blau",
+                      "Ölstand": 3, "港": "north pier"}, new_collection={"natural_key": ["name"]}),
+        Step("query_records", {"collection": _BOATS}, READ),
+        _row(_BOATS, {"港": "south pier", "farbe": "rot", "Ölstand": 5, "name": "Graue Krähe", "zustand": "alt",
+                      "gewicht": {"unit": "kg", "value": 700}}),
+        Step("query_records", {"collection": _BOATS}, READ),
+        _row(_REPAIRS, {"teil": "Segel", "boot": "Alte Möwe", "kosten": 40},
+             new_collection={"references": {"boot": _BOATS}, "natural_key": ["teil", "boot"]}),
+        Step("query_records", {"collection": _REPAIRS}, READ),
+        _row(_REPAIRS, {"teil": "Ruder", "ersatz": "Alte Möwe", "boot": "Graue Krähe", "anbei": "Alte Möwe", "größe": "klein"},
+             options={"references": {"ersatz": _BOATS, "anbei": _BOATS}, "new_fields": ["größe", "ersatz", "anbei"]}),
+        Step("query_records", {"collection": _REPAIRS}, READ),
+    )),
+    Case("edit_record/key_order", (
+        _deliver("canvas", "2026-03-10", 1),
+        _amend(_reply(0, "id"), {"quantity": 4, "größe": "klein", "anmerkung": "nass"},
+               options={"new_fields": ["größe", "anmerkung"]}),
+        _amend(_reply(1, "id"), {"zustand": "gut", "quantity": 5, "anmerkung": "trocken"},
+               options={"new_fields": ["zustand"], "delete_fields": ["größe"]}),
+        _rows(),
+    )),
     Case("edit_record/plain", (
         _deliver("pitch", "2026-03-08", 1), _amend(_reply(0, "id"), {"quantity": 3}), _rows(),
         _amend(_reply(1, "id"), {"quantity": 4}),
@@ -504,11 +569,31 @@ CASES: tuple[Case, ...] = (
         _amend(_reply(0, "id"), {"quantity": 5}, expect="STALE_ITEM"), _rows(),
     )),
     Case("edit_record/absent_row", (_amend("aaaaaaa.bbbb", {"quantity": 5}, expect="ITEM_NOT_FOUND"),)),
+    # add_plan_item and edit_plan_item
+    Case("add_plan_item/key_order", (
+        Step("inspect_memory", {"operation": "records.describe"}, READ),
+        Step("manage_memory", _plan, SAVED),
+        Step("add_plan_item", {
+            "why": "An invented task.", "collection": _WORK,
+            "item": {"title": "Repair the north light", "kind": "outcome", "größe": "klein", "commitment": "committed",
+                     "area": "harbor"}}, SAVED),
+        Step("query_plan_items", {"collection": _WORK}, READ),
+        Step("edit_plan_item", lambda replies: {
+            "why": "An invented change.", "plan_item": replies[2]["id"], "collection": _WORK,
+            "changes": {"priority": "high", "größe": "groß", "area": "north pier"}}, SAVED),
+        Step("query_plan_items", {"collection": _WORK}, READ),
+    )),
     # The kept original: no command of the first slice stores one, and `lost` must be able to see one change.
     Case("save_source/original", (
         Step("save_source", {"title": "Keeper's letter", "source_kind": "letter",
                              "content": "Dear harbor,\r\n\tthe lamp is lit — 港口.\n\n\nYours  \n"}, SAVED),
         _read("Keeper's letter"),
+    )),
+    Case("save_source/key_order", (
+        Step("save_source", {"title": "Letter about the tar", "source_kind": "letter", "content": "The tar is late.\n", "options": {
+            "source_identity": {"system": "harbor mail", "revision": "1", "record_id": "letter-7"}, "raw_protection": False,
+        }}, SAVED),
+        _read("Letter about the tar"),
     )),
     Case("save_evidence/original", (
         Step("save_evidence", {"scope": "harbor", "category": "logs", "name": KEPT_ORIGINAL, "text": "watch,bells\r\n1,8\r\n"},
@@ -631,9 +716,6 @@ CASES: tuple[Case, ...] = (
         _create("Ice store method", "Cover it as [[Ice cover notes]] says.\n\n## Observations\n- [finding] Straw holds #harbor",
                 meanwhile=(_page("Ice cover notes", 0xE0),)),
         _read("Ice store method"), _read("Ice cover notes"),
-    )),
-    Case("edit_note/meanwhile_same_page", (  # not a page that is alone in its folder: Python makes that save
-        _edit(_TIDE, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_TIDE),)), _read(_TIDE),
     )),
     Case("edit_note/meanwhile_linked_page", (
         _edit(_ROSTER, "replace_section", heading="Ice watch", new_text="Told in [[Ice guard notes]].", create_missing=True,

@@ -1,7 +1,7 @@
 """Run the save cases on two twins of each fixture vault, compare what they stored, and write the report.
 
-The exit code is 0 only when no step differs and no case is broken, 1 when one does, and 2 when a run could not
-be made at all.
+The exit code is 0 only when no step differs, no case is broken and the daily audit finds each page of the engine's
+equal, 1 when one of these fails, and 2 when a run could not be made at all.
 """
 
 from __future__ import annotations
@@ -222,7 +222,7 @@ def main(argv: Sequence[str]) -> int:
         for fault, diff in verdicts:
             print(f"{fault.name}: " + (f"caught as {diff.cls}: {diff.example}" if diff else "NOT CAUGHT"))
         return 1 if board["broken"] or not all(diff for _, diff in verdicts) else 0
-    return 1 if board["different"] or board["broken"] else 0
+    return 1 if report.failed(board) else 0
 
 
 def _private(args: argparse.Namespace) -> int:
@@ -240,4 +240,4 @@ def _private(args: argparse.Namespace) -> int:
     for cls, entry in board["classes"].items():
         print(f"{cls}: {entry['diffs']}")
     print(f"report: {data}")
-    return 1 if board["different"] or board["broken"] else 0
+    return 1 if report.failed(board) else 0

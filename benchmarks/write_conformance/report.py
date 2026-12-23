@@ -9,6 +9,8 @@ from typing import Any
 
 from read_conformance.report import EXAMPLES_PER_ROW
 
+from evermatter import save_audit
+
 from .compare import BLOCKING
 from .declared import NOT_READ, entries
 from .score import DIFFERENT, MATCHED, OPENING, UNCOMPARED, Run, Scored
@@ -69,6 +71,15 @@ def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def failed(board: dict[str, Any]) -> bool:
+    """Whether a step differs, a case is broken, or the daily audit finds a page that the engine wrote to be different."""
+    return bool(board["different"] or board["broken"] or _audited_different(board))
+
+
+def _audited_different(board: dict[str, Any]) -> list[str]:
+    return [fixture for fixture, audit in board["audits"].items() if audit["state"] == save_audit.DIFFERENT]
+
+
 def _counts(steps: list[Scored]) -> dict[str, int]:
     """The steps of the candidate's own that match, those that differ, and those that Python made in both twins."""
     found = Counter(step.verdict for step in steps if step.at != OPENING or step.diffs)
@@ -85,6 +96,8 @@ def markdown(board: dict[str, Any]) -> str:
     blocking = [cls for cls in board["classes"] if cls in BLOCKING]
     if blocking:
         lines += [f"> **BLOCKING: {', '.join(blocking)}.** The switch waits for these whatever else matches.", ""]
+    if different := _audited_different(board):
+        lines += [f"> **The daily audit finds a difference in the engine's own saves: {', '.join(different)}.** See below.", ""]
     lines += [f"Steps: {board['steps']}; matched: {board['matched']}; different: {board['different']}; "
               f"uncompared: {board['uncompared']}.", "",
               *(f"- Layout {layout}: {row['steps']} steps, {row['matched']} matched, {row['different']} different, "

@@ -18,6 +18,8 @@ from write_conformance.score import READS, Run, idle, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
 
+from evermatter import save_audit
+
 PAGE, LOG, HISTORY = "Insights/Tide log.md", "log.md", "_Compiled/history/ab/1.json"
 COLUMNS = {
     (STORE, "store_pages"): ("path", "body", "sha256", "revision"),
@@ -383,6 +385,20 @@ def test_a_run_judges_both_layouts_and_a_core_that_leaves_one_to_python_fails(
     assert cli.main([*arguments, str(tmp_path / "one")]) == 1
     assert "nested: the core made no commit" in capsys.readouterr().out
     assert cli.main([*arguments, str(tmp_path / "picked"), "--layout", "root"]) == 0
+
+
+def test_a_run_whose_audit_finds_a_page_different_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The audit reads the rows that the engine left at the end. It said `different` in a run that ended as a good one.
+    def served(fixture: str, layout: str, cases: list[str], candidate: str, out: Path) -> Run:
+        run = score(fixture, *_twins({}, {}, made={"core": 1}), candidate, layout)
+        run.audit = {"state": state, "commands": {}, "examples": []}
+        return run
+
+    monkeypatch.setattr(cli, "run_fixture", served)
+    codes = []
+    for state in (save_audit.EQUAL, save_audit.DIFFERENT):
+        codes.append(cli.main(["--candidate", "served", "--case", "edit_note/replace_text", "--out", str(tmp_path / state)]))
+    assert codes == [0, 1]
 
 
 @pytest.mark.timeout(600)
