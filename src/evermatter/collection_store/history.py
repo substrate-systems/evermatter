@@ -318,13 +318,15 @@ def _verify_description(conn, txn, version):
         _fail(txn, "a collection description differs from its stored number")
 
 
-def _verify_removed(conn, cid, removed):
+def _verify_removed(conn, cid, removed, *, check=None):
     """Prove every event and description that a complete removal names against its newest number."""
     if removed.events:
         found = {txn["event_hash"]: txn for txn in _rows(conn.execute(
             "SELECT * FROM txns WHERE collection_id=? AND event_hash IN (SELECT value FROM json_each(?))",
             (cid, json.dumps(sorted(removed.events)))))}
         for old, named in removed.events.items():
+            if check is not None:
+                check()
             txn = found.get(old)
             if txn is None or txn["txn_id"] >= named.before:
                 raise chain.StoreChainError(named.commit_seq, "a removal names no earlier event of its collection")
@@ -445,7 +447,7 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
         through = txn["txn_id"]
         if removed.open_at is None or through < removed.open_at:
             proven = through, business, generation
-    _verify_removed(conn, cid, removed)
+    _verify_removed(conn, cid, removed, check=check)
     if pending is not None:
         verify_event(conn, pending)
         describe(pending)
