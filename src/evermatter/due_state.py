@@ -3123,6 +3123,11 @@ def apply_observation_write_delta(
         )
 
 
+def _is_row(entry: Mapping[str, Any], path: str, key: str) -> bool:
+    """Whether a stored entry is this Records row. An older bulk write stored a log's row under ``<log>#<key>``."""
+    return str(entry.get("key") or "") == str(key) and str(entry.get("path") or "") in (str(path), f"{path}#{key}")
+
+
 def _settle_observations_for_record(
     pages: dict[str, Any],
     manifest: Any,
@@ -3154,11 +3159,7 @@ def _settle_observations_for_record(
             reflectors = [
                 dict(record)
                 for record in component.get("reflecting_records") or ()
-                if isinstance(record, Mapping)
-                and not (
-                    str(record.get("path") or "") == str(path)
-                    and str(record.get("key") or "") == str(key)
-                )
+                if isinstance(record, Mapping) and not _is_row(record, path, key)
             ]
             support = None if values is None else audit_module._record_observation_support(
                 manifest,
@@ -3378,24 +3379,11 @@ def _apply_recurrence_delta(
     binding = recurrence_module.parse_binding(manifest)
     if not isinstance(binding, recurrence_module.Binding):
         return None
-    rows = [
-        dict(row)
-        for row in index_row.get("rows") or []
-        if isinstance(row, Mapping)
-        and not (
-            str(row.get("path") or "") == str(path) and str(row.get("key") or "") == str(key)
-        )
-    ]
-    old = next(
-        (
-            row
-            for row in index_row.get("rows") or []
-            if isinstance(row, Mapping)
-            and str(row.get("path") or "") == str(path)
-            and str(row.get("key") or "") == str(key)
-        ),
-        None,
-    )
+    stored = [row for row in index_row.get("rows") or [] if isinstance(row, Mapping)]
+    rows = [dict(row) for row in stored if not _is_row(row, path, key)]
+    old_groups = {
+        str(group) for row in stored if _is_row(row, path, key) for group in row.get("groups") or ()
+    }
     # The write path borrows the resident resolver and never builds one (the
     # projection's no-read rule). A link value only a resolver can decide is
     # therefore undecidable here: leave the family untouched -- stale until
@@ -3418,7 +3406,6 @@ def _apply_recurrence_delta(
         new_groups = set(new_facts.groups)
     index_row["rows"] = rows
     index_row.pop("unlinked", None)
-    old_groups = set(str(group) for group in (old or {}).get("groups") or ())
     group_info = dict(index_row.get("groups") or {})
     for group in sorted(new_groups - old_groups):
         if group not in group_info:
@@ -3668,11 +3655,7 @@ def apply_record_write_delta(
         items = [
             dict(item)
             for item in claim_row.get("items") or []
-            if isinstance(item, Mapping)
-            and not (
-                str(item.get("path") or "") == str(path)
-                and str(item.get("key") or "") == str(key)
-            )
+            if isinstance(item, Mapping) and not _is_row(item, path, key)
         ]
         if values is not None:
             items.append(
@@ -3772,11 +3755,10 @@ def apply_record_write_delta(
                 existing = _find_outcome_entry(
                     pages, item.source.path, item.identity.key, records_path
                 )
-                joined = set(_stored_joined(existing))
+                joined = {pair for pair in _stored_joined(existing)
+                          if not _is_row({"path": pair[0], "key": pair[1]}, path, key)}
                 if item_key == new_key:
                     joined.add((str(path), str(key)))
-                else:
-                    joined.discard((str(path), str(key)))
                 _put_outcome_entry(
                     pages,
                     item.source.path,

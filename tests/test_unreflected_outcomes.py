@@ -878,6 +878,31 @@ def test_a_retracted_record_takes_its_finding_with_it(tmp_path: Path) -> None:
         assert _projection(tmp_path) == left
 
 
+@pytest.mark.parametrize("then", ["an update", "a retraction"])
+def test_a_log_row_held_under_its_former_bulk_path_joins_once(tmp_path: Path, monkeypatch, then: str) -> None:
+    """Defect: an earlier bulk write joined a log's row under `Log.md#<key>`. A store holds that path as the row's own,
+    so the pair stayed beside the one of the row's next write."""
+    from evermatter import structured_collections as collections
+
+    seed_vault(tmp_path)
+    queue_item(tmp_path, "Batch 1")
+    due_state_module.reconcile(tmp_path)
+    manifest = collections.load_manifest(tmp_path, tmp_path / RECORDS_PATH)
+    monkeypatch.setattr(due_state_module, "_page_exists", lambda *_args: True)
+    log, key, values = "Knowledge Base/Records/Log.md", "22222222-2222-4222-8222-222222222229", {"title": "Batch 1"}
+
+    def joined():
+        return [pair for page in _projection(tmp_path).values() for entry in page["open"]
+                for pair in entry["component"]["joined"]]
+
+    due_state_module.apply_record_write_delta(tmp_path, manifest, path=f"{log}#{key}", key=key, values=values)
+    assert joined() == [[f"{log}#{key}", key]]
+    due_state_module.apply_record_write_delta(
+        tmp_path, manifest, path=log, key=key, values=values if then == "an update" else None, previous=values)
+
+    assert joined() == ([[log, key]] if then == "an update" else [])
+
+
 def test_a_triage_to_completed_reads_no_records_snapshot(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
