@@ -1,8 +1,8 @@
 """Answer the ported saves as the service does with each command's setting on: through `save_route`, by the engine.
 
-A twin has neither a lease nor a gate, so it gives the engine a grant of its own. It gives each save the clock of its
-step and the ids that Python drew for the same save in its twin. A save that the engine refuses is Python's, and is
-counted with the reason.
+A twin has a lease and no gate, so it gives the engine a grant of its own under the token of that lease. It gives each
+save the clock of its step and the ids that Python drew for the same save in its twin. A save that the engine refuses is
+Python's, and is counted with the reason.
 """
 
 from __future__ import annotations
@@ -23,7 +23,7 @@ from contextlib import closing
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import patch
 
 import time_machine
@@ -35,6 +35,9 @@ from . import between, planned
 from .candidate import At, Python
 from .cases import Edit, Step
 from .score import READS
+
+if TYPE_CHECKING:
+    from evermatter.writer_lease import LeaseManager
 
 BINARY = "EVERMATTER_READ_ENGINE_BINARY"
 _START_SECONDS = 20.0
@@ -61,17 +64,16 @@ def stored_ids(step: Mapping[str, Any]) -> list[str]:
 
 
 class Core:
-    """One engine process that holds a grant for one store. Its gate and boundary are files of this object's own."""
+    """One engine process that saves in one store. Its gate and boundary are files of this object's own."""
 
     def __init__(self, store: Path) -> None:
         from evermatter import read_engine_client, save_protocol
 
         self.private = Path(tempfile.mkdtemp(prefix="wc-core-"))
         self.store = store
-        boundary = {name: str(self.private / name) for name in ("lock", "waiters", "holder", "generation")}
-        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
-            self._frame = planned.frame(store, conn, {}, boundary, self.private, save={})
-        self._boundary = save_protocol.Boundary(**{name: Path(path) for name, path in boundary.items()})
+        self._boundary = save_protocol.Boundary(
+            **{name: self.private / name for name in ("lock", "waiters", "holder", "generation")})
+        self._frame: dict[str, Any] = {}
         socket = self.private / read_engine_client.SOCKET_NAME
         self._log = (self.private / "engine.log").open("wb")
         command = [os.environ[BINARY], "--socket", str(socket), "--memory-grant-bytes", "1", "--watch-stdin"]
@@ -84,21 +86,25 @@ class Core:
         self.client = save_protocol.SaveClient(socket)
         self.client.reopen_store(1)
 
-    def grant(self) -> dict[str, Any]:
-        """Give the engine a fresh grant, and return the store as a save names it."""
-        grant = {**self._frame["grant"], "boundary": self._boundary, "journal": Path(self._frame["grant"]["journal"]),
+    def grant(self, manager: LeaseManager) -> dict[str, Any]:
+        """Give the engine a fresh grant under the twin's lease, and return the store as a save names it.
+
+        The route asks this lease for its token again inside the engine's transaction.
+        """
+        from evermatter import save_route
+
+        if (held := manager.store_grant()) is None:
+            raise save_route._Passed("no_lease")
+        (_store_id, _instance_id, fencing_token), _expires = held
+        if not self._frame or self._frame["grant"]["fencing_token"] != fencing_token:
+            with closing(sqlite3.connect(f"{self.store.as_uri()}?mode=ro", uri=True)) as conn:
+                self._frame = planned.frame(self.store, conn, {}, {}, self.private, save={}, fencing_token=fencing_token)
+        grant = {**self._frame["grant"], "coordinated": manager.config.enabled,
+                 "boundary": self._boundary, "journal": Path(self._frame["grant"]["journal"]),
                  "expires_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 600_000_000_000}
         if refused := self.client.grant(**grant):
             raise RuntimeError(f"the engine takes no grant: {refused}")
         return self._frame["store"]
-
-    def save(self, command: str, arguments: Mapping[str, Any], given: Any, state: dict[str, Any], who: dict[str, Any]) -> Any:
-        """Ask for one save under a fresh grant."""
-        from evermatter import save_protocol
-
-        store = self.grant()
-        return self.client.save(command, dict(arguments), token=save_protocol.new_token(), principal=who, given=given,
-                                budget_ms=_BUDGET_MS, store=store, state=state)
 
     def between(self, ask: Callable[[], Any], work: Callable[[], None]) -> Any:
         """What ``ask`` brings back, with ``work`` done once the engine has its plan and waits for the boundary.
@@ -242,9 +248,9 @@ class Served(Python):
         core, vault, stated_now = self.core, self.vault, stated
 
         class Route(save_route.Route):
-            def grant(self, manager: Any) -> dict[str, Any]:
+            def grant(self, manager: LeaseManager) -> dict[str, Any]:
                 save_door.serve(vault, core)
-                return core.grant()
+                return core.grant(manager)
 
             def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
                 """What the route states. A part that it kept too long is a fault of this run."""

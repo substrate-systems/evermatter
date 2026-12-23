@@ -62,15 +62,17 @@ def _views_due(vault: Path, pending: int) -> bool:
     A file that is new to it, as each file of a copied vault is, waits two seconds, in which nothing moves. ``pending``
     views are done once two passes have tried them.
     """
-    from evermatter.collection_store import capability, runtime
+    from evermatter.collection_store import capability, edit_back, runtime
 
     thread = runtime._SERVERS[vault.resolve()]
     if not capability.views_published(vault):
         return False
     if thread._history_policy is None or thread._view_changes or thread._view_census_needed or thread._views_owed:
         return True
-    # A full pass is never due again, so a wait that ends is the wait for a file.
-    settles = thread._edit_back is not None and thread._edit_back.wait(time.monotonic()) < NEVER_SECONDS / 2
+    # The wait for a file is short beside the one for the next full pass, in a process that stopped its timers and in
+    # one that did not.
+    settles = (thread._edit_back is not None
+               and thread._edit_back.wait(time.monotonic()) < edit_back.FULL_PASS_SECONDS / 2)
     return settles or thread._views_after is not None or (pending > 0 and thread._views_passes < 2)
 
 

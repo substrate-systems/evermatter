@@ -113,7 +113,8 @@ impl Vault {
         require(request.principal.unrestricted, Governance)?;
         let inputs = request.inputs()?;
         require(inputs.hold(store)?, RegistrySkew)?;
-        let rules: Rules = request.stated("note")?;
+        let mut rules: Rules = request.stated("note")?;
+        rules.routing.words.unicode = Some(inputs.versions.unicode);
         require(rules.is_sound && !rules.has_contracts, RegistrySkew)?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
         Ok(Vault { inputs: Arc::new(inputs), rules: Arc::new(rules) })
@@ -164,7 +165,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
     let linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
-    require(args::is_plain(&linked, rules)?, ArgsUnported)?;
+    require(args::is_plain(&linked, rules), ArgsUnported)?;
     call.observation.content = linked;
 
     let held = Held::load(store, inputs, path)?;

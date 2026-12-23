@@ -169,7 +169,7 @@ fn turn(
     let turn = Turn { revision: revision + i64::from(moves), at_ns: now };
     let records = plan.records.take().map_or(Ok(J::Null), |stage| stage(&tx, &turn))?;
     if moves {
-        canonical::write(&tx, &plan, &images, &stamp(&tx, &turn)?)?;
+        canonical::write(&tx, &plan, &images, &stamp(&tx, &turn)?, known.as_ref().map(Known::unicode))?;
         reached("pages");
         tx.execute("UPDATE store_mode SET revision = ?1 WHERE id = 1", [turn.revision])?;
         if let Some(known) = known {

@@ -9,7 +9,7 @@ use super::slug;
 use super::{back, require};
 use crate::derive::carriers;
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
-use crate::derive::unicode::{casefold, require_assigned, split_space, strip};
+use crate::derive::unicode::{casefold, split_space, strip};
 use crate::json::J;
 use crate::protocol::Reason::ArgsUnported;
 use crate::save::secrets::Secrets;
@@ -80,7 +80,6 @@ pub fn read(args: &Value, secrets: &Secrets) -> Result<Recap, Refusal> {
     };
     let written = [&recap.title, &recap.summary].into_iter().chain(recap.lists.iter().flatten()).chain(&recap.client);
     for text in written {
-        require_assigned(text)?;
         // Python resolves a link in a page's text, and reads an origin comment as attribution.
         let is_plain = !text.contains("[[") && !carriers::may_carry(text);
         require(is_plain && !may_hold_a_secret(text, secrets), ArgsUnported)?;

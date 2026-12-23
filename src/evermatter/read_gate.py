@@ -15,8 +15,8 @@ Only the worker writes them.
   open ones can still commit), asks for the lock exclusively, and after at most half of the bound that transition
   already has goes on without it: the worker never blocks on a door. Either way it then writes the new epoch.
 
-The lock is a ``flock``, so a process that dies frees it at once. A worker without a read door beside it has
-no gate, and every call here then does nothing.
+The lock is a ``flock``, so a process that dies frees it at once. A worker with neither a read door nor an engine
+beside it has no gate, and every call here then does nothing.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ from pathlib import Path
 
 from . import runtime_state
 
-if os.name != "nt":  # Windows has no fcntl, and no gate either: `runtime_state.worker_directory` is None there.
+if os.name != "nt":  # Windows has no fcntl, and no gate either: `runtime_state.gate_directory` is None there.
     import fcntl
 
 logger = logging.getLogger(__name__)
@@ -110,7 +110,7 @@ def _write(folder: Path, state: State) -> None:
 
 
 def _worker_folder(vault_root: os.PathLike[str] | str) -> Path | None:
-    base = runtime_state.worker_directory()
+    base = runtime_state.gate_directory()
     return None if base is None else runtime_state.vault_folder(base, vault_root)
 
 
