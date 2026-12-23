@@ -346,7 +346,7 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 #### Scenario: An earlier release writes lineage after a finished pass
 
 - **GIVEN** a release that adds trailing paths ended its lineage pass
-- **AND** an earlier release then saved a labelled page that embeds `![[Scans/chart.png]]`, and removed another labelled page and an embedded file
+- **AND** an earlier release then saved a labelled page that embeds `![[Scans/chart.png]]`, and removed another labelled page and a file that a labelled page embeds by its full path
 - **WHEN** the newer release opens the store again
 - **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived again
 - **AND** after that a page that cites any of these pages or files by a trailing path holds the class
