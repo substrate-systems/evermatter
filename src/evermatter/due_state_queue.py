@@ -591,8 +591,10 @@ class _Projection:
             delay = 0.05
             while True:
                 with self.lock:
+                    self._let_go()
                     while not self.items and not self._replay_due() and not self.stopping:
                         self.lock.wait()
+                        self._let_go()
                     if self.stopping and not self.items and not self._replay_due():
                         return
                 try:
@@ -607,6 +609,11 @@ class _Projection:
                         self.lock.wait(delay)
                     # A refusal is cheap and the store hands off in about a second.
                     delay = min(delay * 2, RETRY_SECONDS)
+
+    def _let_go(self) -> None:
+        """Drop the kept items once no build needs them. On the drainer, under ``lock``."""
+        if not self.keep:
+            self.keeping = None
 
     def _replay_due(self) -> bool:
         return self.handed is not None or self.build is not None
@@ -785,6 +792,7 @@ class _Projection:
             from . import foreground_priority
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
+            from .request_budget import ReadBudgetExhausted
 
             delay = 1.0
             try:
@@ -798,10 +806,9 @@ class _Projection:
                     except _Refused:
                         # The store's own state, so no fault to report.
                         log.debug("due-state rebuild starts again", exc_info=True)
-                    except Exception:  # noqa: BLE001 -- the mark stays; the rebuild starts again
+                    except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; the rebuild starts again
                         log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
-                    # Nothing was handed on and the kept items stay. The next try can cost a whole pass, so the
-                    # wait before it grows.
+                    # Nothing was handed on. The next try can cost a whole pass, so the wait before it grows.
                     with self.lock:
                         self.lock.wait_for(lambda: self.stopping, delay)
                     delay = min(delay * 2, 60.0)
@@ -837,8 +844,7 @@ class _Projection:
         try:
             return self._rebuild(build, wait=60.0 if self._may_wait() else 0.0)
         except _Refused:
-            # The caller reports its repair without this one, and the drainer keeps every later item until a
-            # rebuild publishes, so the background one takes over.
+            # The caller reports its repair without this one, so the background one takes over.
             self.request_rebuild()
             raise
 
@@ -914,10 +920,12 @@ class _Projection:
         except BaseException:
             with self.lock:
                 self.building -= 1
+                # No replay uses the kept items now: each is applied or marked lost, and the next build reads them all.
+                self.keep = self.building > 0 or self._replay_due()
                 if answers_failed:
                     # Not answered: the retry rebuilds for these failures without a wait.
                     self.failed_apply, self.failed_rebuild_at = True, None
-                    self.lock.notify_all()
+                self.lock.notify_all()
             raise
         with self.lock:
             self.building -= 1

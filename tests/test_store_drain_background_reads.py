@@ -363,6 +363,82 @@ def test_a_repair_that_the_store_refused_is_left_to_a_background_rebuild(served,
     assert kept == (False, None)
 
 
+def test_a_repair_that_fails_leaves_no_later_item_kept(served, monkeypatch):
+    """Defect: a reconcile whose rebuild failed on a fault left no rebuild behind it, and the queue then kept every
+    later item in memory, because only a rebuild that publishes let them go."""
+    recompute, faults = due_state.recompute, [True]
+
+    def damaged(*args, **kwargs):
+        if faults:
+            faults.pop()
+            raise RuntimeError("a page of the vault is damaged")
+        return recompute(*args, **kwargs)
+
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        work = claimed_work(served)
+        projection = due_state_queue._held(served)
+        _until(lambda: not projection.lost and not projection.keep, seconds=60)
+        monkeypatch.setattr(due_state_queue, "_sync", lambda: False)
+        monkeypatch.setattr(due_state, "recompute", damaged)
+        counted, publishes = projection.lost_count, projection.publishes
+        with background_scope(served), library_scope(), pytest.raises(RuntimeError, match="damaged"):
+            due_state.reconcile(served)
+        row = call(served, "record_memory", action="append", collection=work, item={"title": "A later finding"},
+                   why="record a finding")
+        _until(lambda: row["item_key"] in _held(due_state.load(served))[0][work], seconds=60)
+        kept = projection.keep, projection.keeping
+        told = projection.lost, projection.lost_count, projection.publishes
+        with background_scope(served), library_scope():
+            repaired = due_state.reconcile(served)
+
+    assert kept == (False, None)
+    assert told == (False, counted, publishes), "no update was lost, and no rebuild hid that"
+    assert row["item_key"] in _held(repaired)[0][work]
+
+
+@pytest.mark.parametrize("other", ["builds", "is handed over", "is replayed", None])
+def test_a_failed_rebuild_lets_the_kept_items_go_only_when_no_other_build_needs_them(tmp_path, monkeypatch, other):
+    """Defect: a rebuild that failed beside another one dropped the items that the other one still had to replay."""
+    projection = due_state_queue._Projection(tmp_path)
+    projection.building = int(other == "builds")
+    build = ({}, None, 0, 0)
+    projection.handed = build if other == "is handed over" else None
+    projection.build = build if other == "is replayed" else None
+    projection.lost, projection.lost_count = True, 3
+
+    def fails(_build):
+        raise RuntimeError("a page of the vault is damaged")
+
+    monkeypatch.setattr(projection, "_build_served", fails)
+    with pytest.raises(RuntimeError):
+        projection._rebuild(dict, wait=0.0)
+
+    assert projection.keep is (other is not None)
+    assert (projection.lost, projection.lost_count) == (True, 3)
+
+
+def test_a_background_rebuild_that_a_read_bound_ends_starts_again(served, monkeypatch):
+    """Defect: a read that ran out of its bound ended the rebuild's thread, because it is no ordinary exception. The
+    lost update stayed marked, no later rebuild could start, and the queue kept every later item."""
+    recompute, ends = due_state.recompute, [True]
+
+    def ended(*args, **kwargs):
+        if threading.current_thread().name == REBUILD and ends:
+            ends.pop()
+            raise request_budget.ReadBudgetExhausted()
+        return recompute(*args, **kwargs)
+
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        claimed_work(served)
+        monkeypatch.setattr(due_state, "recompute", ended)
+        passes = _rebuild_in_the_background(monkeypatch, served)
+        _until(lambda: not due_state_queue.lost(served), seconds=60)
+        projection = due_state_queue._held(served)
+        kept = projection.keep, projection.keeping
+
+    assert len(passes) == 2 and kept == (False, None)
+
+
 @pytest.mark.parametrize("cause", ["the store refuses", "a fault"])
 def test_a_rebuild_that_fails_again_waits_longer_and_reports_a_fault(served, monkeypatch, caplog, cause):
     """Defect: a lasting fault at the start of a rebuild read as a store that was busy for a moment, so the rebuild
