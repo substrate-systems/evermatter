@@ -76,7 +76,42 @@ def test_a_later_record_with_the_same_natural_key_supersedes_the_kept_one(
     assert _kept_rows(vault) == [("kept", superseded, 1)]
 
 
-_PAGE_TEXT = "The ladder leans on the shed."
+_PAGE = """# Ladder
+
+The ladder is red.
+The ladder is old.
+The ferry leaves on Monday.
+The market opens on Sunday.
+
+## Risks
+
+Storm on the way.
+
+## Questions
+
+Who drives?
+"""
+#: Stands for an id of the page that names no version of it.
+_OUTDATED = "outdated id"
+#: An edit that the page takes.
+_LENT = {"action": "replace_text", "old_text": "Who drives?", "new_text": "Tamlin drives."}
+_FENCED = {"old_text": "Storm on the way.", "new_text": "The fence is down."}
+
+
+def _text(old: str, new: str, **more) -> dict:
+    return {"action": "replace_text", "old_text": old, "new_text": new, **more}
+
+
+def _section(heading: str, text: str) -> dict:
+    return {"action": "replace_section", "heading": heading, "new_text": text, "position": "replace"}
+
+
+def _edits(*edits: dict) -> dict:
+    return {"action": "replace_text", "edits": list(edits)}
+
+
+def _pair(edit: dict) -> dict:
+    return {name: edit[name] for name in ("old_text", "new_text")}
 
 
 def _refused(mcp, tool: str, call: dict) -> str:
@@ -89,22 +124,48 @@ def _open_kept(vault: Path) -> int:
     return sum(state == "kept" and not superseded for state, superseded, _input in _kept_rows(vault))
 
 
-@pytest.mark.parametrize(("landed", "still_open"), [
-    ({"old_text": _PAGE_TEXT, "new_text": "Tamlin borrowed the ladder.\nIt comes back on Friday."}, 0),
-    ({"old_text": _PAGE_TEXT, "new_text": "The ladder leans on the fence."}, 1),
-], ids=["with-its-text", "another-edit"])
-def test_a_landed_page_edit_replaces_a_refused_one_only_when_it_carries_its_text(
-    vault: Path, monkeypatch, landed: dict, still_open: int,
-) -> None:
-    """Defect: a refused edit of a page stayed in the save notice after its corrected retry landed, because an edit
-    has several routes and its row kept no target. An edit with other text must leave the refused one listed."""
-    mcp = _mcp(monkeypatch)
-    created = _mcp_call(mcp, "create_note", {
-        "title": "Ladder", "content": f"# Ladder\n\n## Observations\n\n- [finding] {_PAGE_TEXT} #shed\n",
-        "unlinked_reason": "a page of its own"})
+def _page(mcp) -> dict:
+    created = _mcp_call(mcp, "create_note", {"title": "Ladder", "content": _PAGE, "unlinked_reason": "a page of its own"})
     assert "error" not in created, created
-    edit = {"note": "Ladder", "action": "replace_text", "why": "it was lent", "unlinked_reason": "a page of its own"}
-    _refused(mcp, "edit_note", {**edit, "old_text": "No such line.", "new_text": "Tamlin borrowed the ladder."})
+    return created
+
+
+@pytest.mark.parametrize(("refused", "landed", "still_open"), [
+    # The same change, once what refused it is gone.
+    ({**_LENT, "note": _OUTDATED}, _LENT, 0),
+    ({**_LENT, "note": _OUTDATED}, _edits(_FENCED, _pair(_LENT)), 0),
+    ({"action": "set_fields", "fields": {"sources": ["No such captured page"]}},
+     {"action": "set_fields", "fields": {"sources": []}}, 0),
+    # Another text, the same text in another place, or a part of the change that never landed.
+    (_text("No such line.", "Tamlin borrowed it."), _text("Who drives?", "Who steers?"), 1),
+    (_text("Mnday", "Friday"), _text("Sunday", "Friday"), 1),
+    (_text("The ladder is red.\nThe ladder is very old.", "The ladder is red."),
+     _text("The ladder is red.", "The ladder is red.\nIt has nine steps."), 1),
+    (_section("Rissks", "None."), _section("Questions", "None."), 1),
+    (_text("No such line.", "- one egg\n- one egg\n- one egg"), _text("Who drives?", "Who drives?\n- one egg"), 1),
+    (_text("The laddder", "The tall ladder", replace_all=True), _text("The ladder is red.", "The tall ladder"), 1),
+    ({**_text("The ladder", "The tall ladder", replace_all=True), "note": _OUTDATED},
+     _text("The ladder is red.", "The tall ladder is red."), 1),
+    # A later part of the same save took the text out again.
+    ({**_LENT, "note": _OUTDATED},
+     _edits(_pair(_LENT), {"old_text": "Tamlin drives.", "new_text": "Nobody drives."}), 1),
+    ({"action": "set_fields", "fields": {"sources": ["No such captured page"]}},
+     {"action": "set_fields", "fields": {"sources": None}}, 1),
+], ids=[
+    "on-the-current-page", "among-other-edits", "corrected-field",
+    "another-text", "same-word-elsewhere", "removal-lost", "same-section-text-elsewhere", "fewer-repeats",
+    "one-of-all", "one-place-of-all", "undone-by-a-later-part", "field-removed-instead",
+])
+def test_a_landed_page_edit_replaces_a_refused_one_only_when_it_makes_the_same_change(
+    vault: Path, monkeypatch, refused: dict, landed: dict, still_open: int,
+) -> None:
+    """Defect: a refused edit of a page stayed in the save notice after the same edit landed, because an edit has
+    several routes and its row kept no target. A save that holds only the same words proves nothing: the refused
+    edit may name another place, remove a line or change every place, and the person was then told of no loss."""
+    mcp = _mcp(monkeypatch)
+    outdated = _page(mcp)["id"].partition(".")[0] + ".zzzz"
+    edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
+    _refused(mcp, "edit_note", {**edit, **refused} | ({"note": outdated} if "note" in refused else {}))
     assert _open_kept(vault) == 1
 
     saved = _mcp_call(mcp, "edit_note", {**edit, **landed})
@@ -113,21 +174,31 @@ def test_a_landed_page_edit_replaces_a_refused_one_only_when_it_carries_its_text
     assert _open_kept(vault) == still_open
 
 
-@pytest.mark.parametrize(("landed", "still_open"), [
-    ({"status": "cancelled"}, 0),
-    ({"changes": {"status": "cancelled", "title": "Return both ladders"}}, 0),
-    ({"changes": {"title": "Return both ladders"}}, 1),
-], ids=["corrected-status", "corrected-among-changes", "another-edit"])
+@pytest.mark.parametrize(("refused", "landed", "still_open"), [
+    ({"status": "dropped-off"}, {"status": "cancelled"}, 0),
+    ({"status": "dropped-off"}, {"changes": {"status": "cancelled", "title": "Return both ladders"}}, 0),
+    ({"status": "dropped-off"}, {"changes": {"title": "Return both ladders"}}, 1),
+    ({"changes": {"window_end": "not a date"}}, {"changes": {"window_end": None}}, 1),
+    ({"changes": {"window_end": None, "priority": "no-such"}},
+     {"changes": {"window_end": "2026-03-02", "priority": "high"}}, 1),
+    ({"changes": '{"title": "Return both ladders"}'}, {"changes": {"priority": "high"}}, 1),
+    ({"changes": ["title", "Return both ladders"]}, {"changes": {"priority": "high"}}, 1),
+    ({"body": "Tamlin has it.", "status": "dropped-off"}, {"status": "cancelled"}, 1),
+], ids=[
+    "corrected-status", "corrected-among-changes", "another-edit", "removed-instead-of-set", "set-instead-of-removed",
+    "changes-as-text", "changes-as-a-list", "without-its-body",
+])
 def test_a_landed_plan_edit_replaces_a_refused_one_only_when_it_sets_its_fields(
-    vault: Path, monkeypatch, landed: dict, still_open: int,
+    vault: Path, monkeypatch, refused: dict, landed: dict, still_open: int,
 ) -> None:
-    """Defect: a refused status move stayed in the save notice after the corrected move landed."""
+    """Defect: a refused status move stayed in the save notice after the corrected move landed. A field that the
+    landed edit removes is not set, and changes that name no field prove nothing."""
     mcp = _mcp(monkeypatch)
     seed_vault(vault)
     added = _mcp_call(mcp, "add_plan_item", {
-        "collection": PLANNING_PATH, "item": {"title": "Return the ladder"}, "why": "keep it"})
+        "collection": PLANNING_PATH, "item": {"title": "Return the ladder", "window_end": "2026-03-01"}, "why": "keep it"})
     move = {"collection": PLANNING_PATH, "plan_item": added["id"], "why": "it is not needed"}
-    _refused(mcp, "edit_plan_item", {**move, "status": "dropped-off"})
+    _refused(mcp, "edit_plan_item", {**move, **refused})
     assert _open_kept(vault) == 1
 
     saved = _mcp_call(mcp, "edit_plan_item", {**move, **landed})

@@ -1559,34 +1559,30 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: 
 
 
 def _replaced(conn: sqlite3.Connection, same_target: str, values: tuple[Any, ...], own_call: tuple[str, str],
-              custody: Any, leaf: Mapping[str, Any]) -> tuple[bool, list[str]]:
-    """Whether the landed save `leaf` replaces an open kept row of its target, and the ids of the rows it does not.
+              custody: Any, leaf: Mapping[str, Any]) -> list[str]:
+    """The ids of the open kept rows of its target that the landed save `leaf` replaces.
 
     A row of the same call is replaced. So is another call's row, as decision 15 says, unless its target proves
-    nothing about its content (`write_intake_carried`): then the landed save must carry that content.
+    nothing about its content (`write_intake_carried`): then the landed save must make its change.
     """
-    replaces, missing = False, []
     # The read before the write also opens a store that no kept write has given the late columns yet.
     present = {row[1] for row in conn.execute("PRAGMA table_info(intake)")}
     own_digest = "resend_digest" if "resend_digest" in present else "NULL AS resend_digest"
-    for row in conn.execute(
+    return [row["id"] for row in conn.execute(
         f"SELECT id, command, argument_digest, {own_digest}, argument_form, surface, target_collection "
         f"FROM intake INDEXED BY intake_kept_target WHERE {same_target}", values,
-    ).fetchall():
-        if row["command"] == own_call[0] and own_call[1] in (row["argument_digest"], row["resend_digest"]):
-            replaces = True
-        elif _target_proves_replacement(conn, row, custody, leaf):
-            replaces = True
-        else:
-            missing.append(row["id"])
-    return replaces, missing
+    ).fetchall() if (
+        row["command"] == own_call[0] and own_call[1] in (row["argument_digest"], row["resend_digest"])
+        or _makes_its_change(conn, row, custody, leaf)
+    )]
 
 
-def _target_proves_replacement(conn: sqlite3.Connection, row: sqlite3.Row, custody: Any, leaf: Mapping[str, Any]) -> bool:
-    """Whether a landed save of the row's target replaces the row, by its target alone or by its content too.
+def _makes_its_change(conn: sqlite3.Connection, row: sqlite3.Row, custody: Any, leaf: Mapping[str, Any]) -> bool:
+    """Whether a landed save of the row's target replaces the row: by the target alone, or only with the row's change.
 
-    The content decides for an add that starts its own collection, and for a tool whose stored calls name no route by
-    themselves (`_translated`): `edit_note`, `edit_plan_item`.
+    The change decides for an add that starts its own collection, and for a public call whose arguments fit no single
+    route of its tool (`_translated`), such as a text edit of a page or an edit of a plan item. The target alone
+    decides for every other public call and for each call of a grouped command.
     """
     from . import commands, write_intake_carried, write_intake_target
     from .command_surface import resolve_command
@@ -1656,8 +1652,9 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                     f"SELECT 1 FROM intake INDEXED BY {FAILED_TARGET_INDEX} WHERE {queued_unknown} LIMIT 1",
                     target).fetchone() is not None
             )
-            replacing = [values for values in (target_values, first_row_values)
-                         if values is not None and _replaced(conn, same_target, values, own_call, custody, leaf)[0]]
+            # Decided here, so the write transaction reads no stored call. A row that is kept after this read stays open.
+            replacing = [(values, ids) for values in (target_values, first_row_values) if values is not None
+                         and (ids := _replaced(conn, same_target, values, own_call, custody, leaf))]
             # A local owner has no registration: only its own scope.
             failed = _failed_by_call(conn, leaf, captured.command, captured.scope,
                                      write_intake_access.registration_range(captured.scope))
@@ -1696,7 +1693,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             if changed:
                 pins += write_intake_pins.drop(conn, row["id"])
                 closed_unknown = closed_unknown or bool(row["unresolved"])
-        for replaced_values in replacing:
+        for replaced_values, replaced_ids in replacing:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
             # its redeem and owner review read it as every superseded row. The row the resend's own
             # call belongs to is marked so `read` can say it was replaced rather than lost; a row
@@ -1710,11 +1707,10 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                 (now, KEPT, now, *replaced_values, captured.command, argument_digest, argument_digest),
             )
             # The own call's rows are superseded already, so `same_target` leaves them out here.
-            _any, missing = _replaced(conn, same_target, replaced_values, own_call, custody, leaf)
             conn.execute(
                 "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
-                f"updated_at = ? WHERE {same_target} AND id NOT IN ({', '.join('?' for _id in missing)})",
-                (now, KEPT, now, *replaced_values, *missing),
+                f"updated_at = ? WHERE {same_target} AND id IN ({', '.join('?' for _id in replaced_ids)})",
+                (now, KEPT, now, *replaced_values, *replaced_ids),
             )
         if failed:
             # The same call has landed, so its failure is closed. A row that another process dismissed or settled
