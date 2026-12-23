@@ -1921,6 +1921,12 @@ class _Walk:
         _as_owner(self.root, work)
         return results[0]
 
+    def receipt_head(self) -> str:
+        """The place that the head of the receipts records for the last durable receipt."""
+        with closing(governance_store.open_connection(self.root)) as sidecar:
+            [(path,)] = sidecar.execute("SELECT path FROM receipts_head").fetchall()
+        return path
+
     def reads(self, path: str) -> dict[str, str]:
         """The page that each caller gets for `path`, without the callers who are told that there is none."""
         read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
@@ -2146,6 +2152,7 @@ def test_a_deleted_page_never_comes_back_with_a_move_and_never_closes_the_way(wa
     # Two pages are deleted at their new places. One comes back at its old place, the other under another name.
     draft = b"---\nexomem_id: 00000000-0000-4000-8000-000000000933\n" + _page_text("Draft")[4:]
     walk.take_in({"Insights/Withdrawn.md": _page_text("Withdrawn"), "Insights/Draft.md": draft})
+    assert not (root / walk.receipt_head()).exists()  # the head still names the old place, and no reconcile runs
     copies = deleted("Insights/Withdrawn.md", "Insights/Draft.md")
     renamed, withdrawn = f"{folder}/First version.md", f"{folder}/Withdrawn.md"
     walk.take_in({renamed: draft, withdrawn: _page_text("Withdrawn")})
@@ -2158,50 +2165,43 @@ def test_a_deleted_page_never_comes_back_with_a_move_and_never_closes_the_way(wa
     walk.move_out(*copies)
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
     assert not any((root / path).exists() for path in (renamed, withdrawn, f"{folder}/Draft.md", f"{folder}/Gone.md"))
+    walk.take_in({f"{folder}/Last.md": _page_text("Last")})
+    assert not (root / walk.receipt_head()).exists()
+    deleted(f"{folder}/Last.md")
+    assert (root / walk.receipt_head()).is_file() and not (root / f"{folder}/Last.md").exists()
 
 
 @pytest.mark.timeout(230)
-def test_restricted_reads_deletions_and_recoveries_work_directly_after_a_move(walk):
+def test_restricted_reads_and_recoveries_work_directly_after_a_move(walk):
     """A move takes the receipts along and leaves their head at the old place, as each earlier release did. Defect: the
-    product refused that head, so after a move it answered no restricted caller, deleted no restricted page and
-    recovered none until somebody ran a reconcile."""
+    product refused that head, so after a move it answered no restricted caller and recovered no restricted page until
+    somebody ran a reconcile."""
     root = walk.root
     notes, moved = f"{KB}/Notes", "Notes/Harbour"  # a folder of no page type, so a recovery takes a plain note there
     folder = f"{KB}/{moved}"
     delete, recover = delete_file.delete_file, recover_from_trash.recover_from_trash
     restrict_external(root, f'paths: ["{folder}/**"]')
     _settle_in_store(root)
-    walk.take_in({f"{notes}/{name}.md": _page_text(name) for name in ("First", "Second")})
-    walk.take_in({f"{folder}/{name}.md": _page_text(name) for name in ("Third", "Fourth")})
+    walk.take_in({
+        f"{notes}/First.md": _page_text("First"), f"{notes}/Second.md": _page_text("Second"),
+        f"{folder}/Third.md": _page_text("Third"),
+    })
     # Everybody may read these two, so their copies in the trash stop no move.
     first, second = [walk.use(delete, path=f"{notes}/{name}.md", confirm=True).trash_path for name in ("First", "Second")]
     walk.use(recover, trash_path=walk.use(delete, path=f"{folder}/Third.md", confirm=True).trash_path)
 
-    def head() -> str:
-        with closing(governance_store.open_connection(root)) as sidecar:
-            [(path,)] = sidecar.execute("SELECT path FROM receipts_head").fetchall()
-        return path
-
-    def directly_after(action: str, page: str, tool, **arguments):
-        """Move the vault, then read `page` as each caller and use `tool`, which writes a new head."""
-        before = head()
-        assert (root / before).is_file()
+    for action, page, copy, restored in (
+        ("--apply", "Alpha.md", first.removeprefix(f"{KB}/"), f"{moved}/First.md"),
+        ("--revert", ALPHA, second, f"{folder}/Second.md"),
+    ):
+        head = walk.receipt_head()
+        assert (root / head).is_file()
         walk.run(walk.command(action))
-        assert head() == before and not (root / before).exists()
+        assert walk.receipt_head() == head and not (root / head).exists()
         assert walk.reads(page) == {"owner": page, "external": page}
-        assert head() == before
-        result = walk.use(tool, **arguments)
-        assert (root / head()).is_file()
-        return result
-
-    walk.move_out(directly_after("--apply", "Alpha.md", delete, path=f"{moved}/Third.md", confirm=True).trash_path)
-    directly_after("--revert", ALPHA, recover, trash_path=first, restore_path=f"{folder}/First.md")
-    second = second.removeprefix(f"{KB}/")
-    directly_after("--apply", "Alpha.md", recover, trash_path=second, restore_path=f"{moved}/Second.md")
-    directly_after("--revert", ALPHA, delete, path=f"{folder}/Fourth.md", confirm=True)
-    assert [(root / f"{folder}/{name}.md").is_file() for name in ("First", "Second", "Third", "Fourth")] == [
-        True, True, False, False,
-    ]
+        assert walk.receipt_head() == head
+        assert walk.use(recover, trash_path=copy, restore_path=restored).restored_path == restored
+        assert (root / walk.receipt_head()).is_file() and (root / restored).is_file()
 
 
 @pytest.mark.timeout(230)
