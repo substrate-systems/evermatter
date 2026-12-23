@@ -17,6 +17,7 @@ what the vault holds now, which `layout.of` (the cached answer that service star
 from __future__ import annotations
 
 import os
+import posixpath
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -283,7 +284,11 @@ def _repairs(vault_root: Path, files: list[str]) -> list[dict[str, str]]:
     found = []
     for path in files:
         old = kbdir.managed_join(path.partition("/")[2], layout=layout.Layout.NESTED)
-        new = recorded.get(old) or layout.translate_path(old, layout.Layout.ROOT, registry)
+        new = recorded.get(old)
+        if new is None:
+            # The relayout's own rule for the folder; the file keeps its name.
+            placed = layout.place(old, type_value=None, title=None, registry=registry, files=frozenset())
+            new = posixpath.join(placed.new_dir, posixpath.basename(old))
         if any(lifecycle.is_tombstoned_in(tombstones, place) for place in (path, old, new)):
             repair = f"{path} {deleted}. Decide whether you want this copy."
         elif os.path.lexists(vault_root / new):
