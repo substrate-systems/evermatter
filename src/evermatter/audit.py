@@ -1068,14 +1068,23 @@ def _without_replaced_sources(
 ) -> list[AuditFinding]:
     """The findings on pages that still speak: nobody is asked to work on a Source that a receipt replaced.
 
-    A group keeps its other members, and goes when fewer than two are left.
+    A group keeps its other members, and goes when fewer than two are left. A finding that rests on a replaced
+    page, such as a shared source or the head of a chain, goes too, because its words name that page.
     """
+    def rests_on_one(value: Any) -> bool:
+        if isinstance(value, str):
+            return value.endswith(".md") and replaced.covers(value)
+        if isinstance(value, Mapping):
+            return any(map(rests_on_one, value.values()))
+        return isinstance(value, (list, tuple)) and any(map(rests_on_one, value))
+
     if not replaced:
         return findings
     kept: list[AuditFinding] = []
     for finding in findings:
         members = None if finding.paths is None else [path for path in finding.paths if not replaced.covers(path)]
-        if replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2):
+        if (replaced.covers(finding.path) or (members != finding.paths and len(members or ()) < 2)
+                or rests_on_one(finding.meta)):
             continue
         kept.append(finding if members == finding.paths else replace(finding, paths=members))
     return kept

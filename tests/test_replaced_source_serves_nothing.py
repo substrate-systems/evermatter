@@ -215,6 +215,38 @@ def test_the_history_of_a_page_does_not_follow_a_link_to_a_replaced_source(vault
     assert note in after and old.path not in after and FORGOTTEN not in after
 
 
+@pytest.mark.parametrize("spelling", ["path", "short name"])
+def test_an_audit_finding_that_rests_on_a_replaced_source_goes(vault, source_schema, vault_backend, spelling):
+    """Catches a finding on a page that still speaks, whose words name the replaced page that two notes share or
+    that ends a chain."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    target = old.path.removesuffix(".md")
+    if spelling == "short name":
+        target = target.rpartition("/")[2]
+    folder = "Knowledge Base/Notes/Insights"
+    for name, field in {
+        "root-a": f'sources: ["[[{target}]]"]', "root-b": f'sources: ["[[{target}]]"]',
+        "root-n": 'sources: ["[[root-a]]", "[[root-b]]"]',
+        "head-x": f'superseded_by: "[[{target}]]"', "head-y": 'supersedes: ["[[head-x]]"]',
+    }.items():
+        (vault / folder).mkdir(parents=True, exist_ok=True)
+        (vault / folder / f"{name}.md").write_text(
+            f"---\ntitle: {name}\ntype: insight\n{field}\n---\n\n# {name}\n\nWords.\n", encoding="utf-8")
+    kinds = ["derivation_double_counting", "supersession_integrity"]
+
+    def report() -> str:
+        return json.dumps(commands.op_audit(vault, categories=kinds, detail="full"), default=str)
+
+    before = report()
+    assert old.path in before and all(kind in before for kind in kinds), "control: both findings name the page"
+    _replace(vault, source_schema, old)
+    _seed(vault)
+    prepare_vault(vault)
+    with backend_writer(vault):
+        after = report()
+    assert old.path not in after and "multi_headed_chain" not in after
+
+
 def test_a_title_that_both_pages_have_names_the_one_that_speaks(vault, source_schema):
     """Catches a refusal that lists the replaced page beside its successor, which as a rule keeps the title."""
     old = _save(vault, source_schema, title="Odile and dinner", content=BODY)
