@@ -30,7 +30,7 @@ import secrets
 import sqlite3
 import threading
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -366,6 +366,10 @@ class ContextCatalogue:
                     conn.execute("CREATE INDEX entries_skill ON entries(skill, lifecycle_class, path) WHERE skill != ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_profile ON entries(profile) WHERE profile = 1")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_self_mark ON entries(self_mark) WHERE self_mark = 1")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS entries_collection ON entries(path, source_signature) "
+            f"WHERE kind = '{KIND_COLLECTION}'"
+        )
         for table, column in (
             ("declared_topics_raw", "raw"),
             ("entry_projects", "project_key"),
@@ -625,8 +629,6 @@ class ContextCatalogue:
 
         A request that serves rows from before a write asks here for the text of the pages that the write changed. It
         stores nothing: the background fold brings the rows forward. A page in neither answer could not be read now.
-        The entry of a collection's manifest holds what the page itself says, its title and description: its status and
-        profile come from the collection set, which only the whole fold reads.
         """
         conn = self._connect()
         named = sorted(set(paths))
@@ -635,14 +637,11 @@ class ContextCatalogue:
         fold = _Fold(self.vault_root, conn, only=named)
         if fold.page_anchor_kinds is None:
             return {}, frozenset()  # what each page is cannot be read, so an anchor would come back as a note
-        pages = set(fold.only or ())
-        wanted = fold._eligible(pages, None)  # noqa: SLF001 - the fold of this module
+        manifests = set(named) - set(fold.only)
+        wanted = fold._eligible(set(fold.only), None) | manifests  # noqa: SLF001 - the fold of this module
         for rel in sorted(wanted):
-            fold._fold_path(rel)  # noqa: SLF001
-        for rel in named:
-            if rel not in pages and (page := _read_page(self.vault_root / rel, self.vault_root)) is not None:
-                fold.new[rel] = fold._page_entry(rel, page, (KIND_COLLECTION, ""), fold._signature(rel))  # noqa: SLF001
-        return fold.new, frozenset((pages - wanted) | fold.removed)
+            fold._fold_path(rel, manifest=rel in manifests)  # noqa: SLF001
+        return fold.new, frozenset((set(named) - wanted) | fold.removed)
 
     def profile_ids(self) -> list[str]:
         """Only the entries of a profile note type, without loading declarations."""
@@ -733,6 +732,13 @@ class ContextCatalogue:
         if conn is None:
             return {}
         return {str(path): str(reason) for path, reason in conn.execute("SELECT path, reason FROM pending")}
+
+    def collection_signatures(self) -> dict[str, str]:
+        """Each collection's entry signature, by its manifest's path."""
+        conn = self._connect()
+        return {} if conn is None else dict(conn.execute(
+            f"SELECT path, source_signature FROM entries WHERE kind = '{KIND_COLLECTION}'"
+        ).fetchall())
 
     # -- owner-only reads --------------------------------------------------- #
 
@@ -1104,7 +1110,7 @@ class _Fold:
     def __init__(
         self, vault_root: Path, conn: sqlite3.Connection, *, prove: bool | str = True, only: Iterable[str] | None = None
     ) -> None:
-        from . import activation_conventions, structured_collections
+        from . import activation_conventions, record_governance, structured_collections
 
         self.root = vault_root
         #: The paths a named fold judges, each alone; None for a fold of the vault. A collection's manifest,
@@ -1170,6 +1176,43 @@ class _Fold:
         #: The edge rows the commit deletes and inserts, decided in the read phase (`_diff_edges`).
         self.edge_changes: tuple[list[tuple[str, str]], list[tuple[str, str]]] = ([], [])
         self._kinds: dict[str, tuple[str, str] | None] = {}
+        #: The manifests that `hold_manifest` read from the store, parsed: their files are written later.
+        self.manifest_pages: dict[str, find_corpus.ParsedPage | None] = {}
+        # The set is the activation index's, which a new manifest in the store does not move by itself.
+        stored = record_governance.stored_manifest_hashes(vault_root) if self.collections else {}
+        for rel in [rel for rel, (_, held) in self.collections.items() if stored.get(rel, held) != held]:
+            self.hold_manifest(rel)
+
+    def hold_manifest(self, rel: str) -> bool:
+        """Read one collection's manifest as it is now, for the fold of its page; False when it cannot be read now.
+
+        The set that a whole fold judges by may be older than the manifest. A manifest that is gone or no longer parses
+        is no collection, as in that set.
+        """
+        from . import record_governance, structured_collections
+        from .cli_ops import OpError
+        from .collection_store.connection import CollectionStoreError
+        from .governance import principal
+
+        # Every audience shares what a whole fold stores, so the owner reads for it, as for the set (`collection_manifests`).
+        reader = principal.owner_local_producer(self.root, "context_catalogue") if self.only is None else nullcontext()
+        try:
+            with reader:
+                manifest, text = record_governance.manifest_now(self.root, rel)
+        except structured_collections.CollectionError as error:
+            if error.code == structured_collections.STORE_UNAVAILABLE:
+                return False
+            self.collections.pop(rel, None)
+        except (CollectionStoreError, OpError, OSError):
+            return False
+        else:
+            self.collections[rel] = manifest, manifest.manifest_version.hash
+            if text is not None:
+                self.manifest_pages[rel] = find_corpus.parse_page(
+                    self.root / rel, 0.0, self.root, content=text.encode("utf-8")
+                )
+        self._kinds.pop(rel, None)
+        return True
 
     # -- deciding ----------------------------------------------------------- #
 
@@ -1454,7 +1497,7 @@ class _Fold:
 
     # -- folding ------------------------------------------------------------ #
 
-    def _fold_path(self, rel: str) -> None:
+    def _fold_path(self, rel: str, *, manifest: bool = False) -> None:
         absolute = self.root / rel
         try:
             stored = self._stored_signature(rel)
@@ -1466,12 +1509,16 @@ class _Fold:
         if pinned is not None and tuple(pinned) != before:
             self.pending[rel] = PENDING_CHANGED
             return
+        # Read after `before`, so a manifest that changes from here on leaves the page pending like any other page.
+        if (manifest or rel in self.collections) and not self.hold_manifest(rel):
+            self.pending[rel] = PENDING_CHANGED
+            return
         kind = self._kind(rel)
         if kind is None:
             self.removed.add(rel)
             return
         signature = self._signature(rel)
-        page = _read_page(absolute, self.root)
+        page = self.manifest_pages[rel] if rel in self.manifest_pages else _read_page(absolute, self.root)
         if stored is not None:
             # The read takes its own store snapshot. A read that lands on a newer revision leaves
             # this fold's signature behind the next listing's, so the next fold folds the page again.
@@ -1652,9 +1699,25 @@ class _Fold:
 FOLD_BASIS = 1
 
 
-def page_part(signature: str) -> str:
-    """The page's own part of an entry's signature: a collection's joins its manifest's in front of it."""
-    return signature.rpartition("|")[2]
+def pages_behind(vault_root: Path, held: Mapping[str, str]) -> dict[str, bool]:
+    """The pages that the vault has moved past since they were read: True for a changed one, False for one that is gone.
+
+    `held` is each page's entry signature by path. A collection that the store holds is compared by its manifest alone,
+    as the store has a new manifest before its file does.
+    """
+    from . import record_governance
+
+    stored = record_governance.stored_manifest_hashes(vault_root)
+    now = working_set_index.page_signatures(vault_root, (path for path in held if path not in stored))
+    behind = {}
+    for path, signature in held.items():
+        manifest, _, page = signature.rpartition("|")  # a collection's signature joins its manifest's in front
+        if path in stored:
+            if stored[path] != manifest:
+                behind[path] = True
+        elif page != now[path]:
+            behind[path] = bool(now[path])
+    return behind
 
 
 def _built_basis() -> str:
@@ -1753,9 +1816,11 @@ def _describe(summary: object, body: str, rel: str, *, limit: int = working_set_
 
 
 def _collections(vault_root: Path, token: tuple[int, int, int]) -> dict[str, tuple[Any, str]]:
-    """Records and Planning collections by manifest path, each with its manifest signature."""
-    from .collection_store.preview import selected_writer
+    """Records and Planning collections by manifest path, each with the hash of the manifest as it was read.
 
+    An entry's signature carries the hash: the store holds a manifest before its file does, and the set published here
+    can be older than the file.
+    """
     try:
         manifests = working_set_index.collection_manifests(vault_root, token[1], token=token)
     except working_set_index.ManifestReadBudgetExhausted:
@@ -1765,13 +1830,10 @@ def _collections(vault_root: Path, token: tuple[int, int, int]) -> dict[str, tup
     except Exception:  # noqa: BLE001 - an unreadable manifest costs its collection entry, not the fold
         log.debug("context catalogue: collection discovery failed", exc_info=True)
         return {}
-    out: dict[str, tuple[Any, str]] = {}
-    for manifest in manifests:
-        rel = str(getattr(manifest, "path", "") or "")
-        if rel:
-            signature = manifest.manifest_version.hash if selected_writer(vault_root, manifest) is not None else ""
-            out[rel] = (manifest, signature)
-    return out
+    return {
+        rel: (manifest, manifest.manifest_version.hash)
+        for manifest in manifests if (rel := str(getattr(manifest, "path", "") or ""))
+    }
 
 
 def _graph_token(vault_root: Path, prove: bool | str = True) -> str:
@@ -2103,7 +2165,11 @@ def _advance_delta(
     """The freshness-delta half of `_advance`."""
     pending = catalogue.pending()
     mirrored = catalogue.mirrored_activation_token() == json.dumps(list(index.token()))
-    if freshness_stamp and catalogue.freshness_stamp() == freshness_stamp and mirrored and not pending:
+    if (
+        freshness_stamp and catalogue.freshness_stamp() == freshness_stamp and mirrored and not pending
+        # A store's key covers its pages. No collection's manifest is one, so each is compared by itself.
+        and not (find_corpus.store_serves(root) and pages_behind(root, catalogue.collection_signatures()))
+    ):
         return False  # the vault has not moved since the last fold
     if fold == FOLD_DEFER:
         return True  # the rows stored now are served as they are, and the scheduled pass folds the movement
@@ -2122,7 +2188,10 @@ def _advance_delta(
     delta = freshness.delta_since(root, "kb", checkpoint)
     if not delta.complete:
         return _catch_up(root, freshness_stamp, fold, "delta_incomplete", cold=cold)
-    if delta.changed or delta.deleted or pending or not mirrored:
+    # An earlier request's pass may have folded this delta already, under its own key. The pass then stores this one's:
+    # a reader that defers compares the keys alone, and would take the catalogue for behind until the next change.
+    unnamed = fold == FOLD_BACKGROUND and freshness_stamp and catalogue.freshness_stamp() != freshness_stamp
+    if delta.changed or delta.deleted or pending or not mirrored or unnamed:
         if _fold_delta(
             root, catalogue, delta.changed, delta.deleted, dict(delta.target_signatures), freshness_stamp, fold
         ):

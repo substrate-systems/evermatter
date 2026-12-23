@@ -457,7 +457,7 @@ def test_a_collection_that_left_or_changed_is_not_listed_as_it_was_before_the_in
 
     block = _activate(skills_vault)["skills"]
     now = {item["name"]: item["summary"] for item in block["items"]}
-    assert "Depot stock" not in now and now["Crane log"] == ""
+    assert "Depot stock" not in now and now["Crane log"] == "Repairs of the harbour crane."
 
 
 def test_a_planning_collection_is_not_listed_because_only_records_collections_are(skills_vault):

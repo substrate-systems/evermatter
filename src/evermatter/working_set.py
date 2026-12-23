@@ -2356,14 +2356,11 @@ def _titles_now(vault_root: Path, entries: Iterable[Any]) -> dict[str, str | Non
     """The title of each page that changed since the catalogue read it, or None for one that is gone, by path."""
     from . import context_catalogue
 
-    read = {
-        entry.path: context_catalogue.page_part(signature)
-        for entry in entries if (signature := getattr(entry, "source_signature", ""))
-    }
-    now = working_set_index.page_signatures(vault_root, read)
+    read = {entry.path: signature for entry in entries if (signature := getattr(entry, "source_signature", ""))}
     return {
-        path: (_page_title(vault_root, path) or Path(path).stem) if now[path] else None
-        for path, signature in read.items() if now[path] != signature
+        # Without its wikilinks, as the catalogue stores every title.
+        path: context_catalogue._title(_page_title(vault_root, path), Path(path).stem) if still else None  # noqa: SLF001
+        for path, still in context_catalogue.pages_behind(vault_root, read).items()
     }
 
 

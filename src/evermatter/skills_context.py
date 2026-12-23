@@ -13,7 +13,7 @@ import copy
 import hashlib
 import json
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -156,14 +156,17 @@ def _visible(caller: Any, entries: Collection[Any], pending: Collection[str]) ->
     return [entry for entry in entries if entry.path and entry.path not in pending and caller.sees(entry.path)]
 
 
-def _standing(root: Path, entries: Sequence[Any]) -> list[Any]:
-    """The collections whose manifest the vault still has. One that changed since the catalogue read it keeps its name
-    and loses its description, until the background fold reads the new one."""
-    now = working_set_index.page_signatures(root, (entry.path for entry in entries))
-    return [
-        entry if same else replace(entry, description="") for entry in entries
-        if (same := context_catalogue.page_part(entry.source_signature) == now[entry.path]) or now[entry.path]
-    ]
+def _standing(catalogue: Any, entries: Sequence[Any]) -> tuple[list[Any], int]:
+    """The collections as their manifests read now, and how many changed ones were not read again.
+
+    The stored entries trail the vault until the background fold. A collection whose manifest is gone is in neither.
+    """
+    held = {entry.path: entry.source_signature for entry in entries}
+    behind = context_catalogue.pages_behind(catalogue.vault_root, held)
+    changed = [path for path, still in behind.items() if still]
+    current, dropped = catalogue.read_again(changed[: working_set_index.READ_AGAIN_MAX]) if changed else ({}, frozenset())
+    standing = [current.get(entry.path, entry) for entry in entries if entry.path not in behind or entry.path in current]
+    return standing, len(set(changed) - current.keys() - dropped)
 
 
 def live_skills(
@@ -301,7 +304,9 @@ def compile_listing(
         # the rows: listing the rest as `ready` would say that skill does not exist.
         behind = behind or any(vault_skills.names_skill_file(path) for path in pending)
         skills = live_skills(caller, catalogue, pending)
-        collections = _standing(root, _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending))
+        collections, unread = _standing(
+            catalogue, _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
+        )
     finally:
         if own_catalogue:
             catalogue.close()
@@ -332,6 +337,7 @@ def compile_listing(
     verdicts = egress.classify_units(root, [candidate.unit() for candidate in candidates], purpose=caller.purpose, held=held)
     admitted = [candidate for candidate, verdict in zip(candidates, verdicts, strict=True) if verdict == egress.UNIT_KEPT]
     block = _empty()
+    block["omitted"] = unread
     served: list[dict[str, Any]] = []
     listed: list[_Candidate] = []
     unlisted: list[_Candidate] = []
