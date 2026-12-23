@@ -2950,7 +2950,7 @@ def _parse_all(
         # Checks read every stored page: a link to a replaced Source is not broken. Its own findings leave at the end.
         replaced=source_corrections.READS_REPLACED_PAGES,
     )
-    # One unit per page. A store-mode walk holds a pooled read snapshot here, which no request waits on.
+    # One unit per page. A bulk pass holds no snapshot of the store here (`find_corpus.corpus_sources`).
     for page in foreground_priority.yielding_in_bulk(corpus):
         # A hidden part page is its Source's own text, so no check counts or flags it as a memory.
         if page.part_of is None:
@@ -6716,16 +6716,10 @@ def _check_unreflected_observations(
         effective_now = effective_now.replace(tzinfo=dt.UTC)
     effective_now = effective_now.astimezone(dt.UTC)
     authorize = _release_filter(root)
-    claims_payload = {
-        "claims": due_state._recompute_claims(root, authorize_path=authorize)
-    }
-    targets = [
-        target
-        for target in due_state.routing_targets(
-            root, payload=claims_payload, authorize_path=authorize
-        )
-        if target.match
-    ]
+    released, manifests = due_state.released_targets(
+        root, due_state._recompute_claims(root, authorize_path=authorize), authorize_path=authorize
+    )
+    targets = [target for target in released if target.match]
     if not targets:
         return []
     corpus = collection_claims.RoutingCorpus.of(targets)
@@ -6749,15 +6743,13 @@ def _check_unreflected_observations(
     def collection_state(collection: str) -> tuple[Any, Any] | None:
         cached = collection_cache.get(collection)
         if cached is None:
-            manifest = due_state._load_manifest(root, collection)
+            manifest = manifests.get(collection) or due_state._load_manifest(root, collection)
             if manifest is None:
                 return None
             try:
-                snapshot = record_formats.load_adapter(
-                    root,
-                    manifest,
-                    authorize_path=None if retain_reflected else authorize,
-                ).read()
+                snapshot = record_formats.read_served_snapshot(
+                    root, manifest, authorize_path=None if retain_reflected else authorize
+                )
             except Exception:  # noqa: BLE001 -- incomplete collection cannot settle the signal
                 snapshot = None
             cached = collection_cache[collection] = (manifest, snapshot)
@@ -6788,7 +6780,7 @@ def _check_unreflected_observations(
     scans: dict[str, dict[str, Any]] = {}
     for target in targets:
         request_budget.checkpoint()
-        manifest = due_state._load_manifest(root, str(target.collection))
+        manifest = manifests.get(str(target.collection)) or due_state._load_manifest(root, str(target.collection))
         if manifest is None:
             continue
         signal = _claims_signal(manifest)
@@ -7115,16 +7107,10 @@ def _check_collection_candidate(
                     "text": unit.content,
                 }
             )
-    claims_payload = {
-        "claims": due_state._recompute_claims(root, authorize_path=authorize)
-    }
-    covered = {
-        term
-        for target in due_state.routing_targets(
-            root, payload=claims_payload, authorize_path=authorize
-        )
-        for term in target.claims
-    }
+    released, _manifests = due_state.released_targets(
+        root, due_state._recompute_claims(root, authorize_path=authorize), authorize_path=authorize
+    )
+    covered = {term for target in released for term in target.claims}
     projects = project_keys.load_project_registry(root).keys
     common = collection_candidate.common_terms(rows)
     candidates = collection_candidate.select(

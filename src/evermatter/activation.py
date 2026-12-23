@@ -82,8 +82,7 @@ def scan(vault_root: Path) -> ActivationScan:
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
         keep=lambda rel, content: egress.content_permits(vault_root, rel, who, snapshot=content),
     )
-    # One unit per page, as in the audit's page walk. A store-mode walk holds a pooled read snapshot here,
-    # which no request waits on.
+    # One unit per page, as in the audit's page walk. A bulk pass holds no snapshot of the store here.
     for page in foreground_priority.yielding_in_bulk(corpus):
         if not is_eligible_governed_page(
             vault_root, page, status_basis=status_basis, type_basis=type_basis

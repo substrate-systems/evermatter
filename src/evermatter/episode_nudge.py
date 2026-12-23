@@ -132,6 +132,17 @@ def on_activation(vault_root: Path | None) -> dict[str, Any] | None:
         return None
 
 
+def undelivered(vault_root: Path | None) -> None:
+    """The reply cut the advisory, so its cooldown ends and the next activation may carry it. Never raises."""
+    caller = _caller(vault_root)
+    if caller is None:
+        return
+    with _LOCK:
+        state = _STATE.get(caller[0])
+        if state is not None:
+            state[1] = None
+
+
 def note_record(vault_root: Path | None) -> None:
     """A recorded episode resets this caller's count and cooldown. Never raises."""
     caller = _caller(vault_root)
