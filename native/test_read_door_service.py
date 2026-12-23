@@ -551,6 +551,33 @@ def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
     assert receipt_count(service) == receipts + 2, "the worker's own for the stranger's second read, and none of a copy's"
 
 
+def test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply(service, query):
+    """Catches an engine that turns wrong once a command is on, and a comparison that counts as one more read of the
+    owner's or that leaves a receipt."""
+    service.running(**ON)
+    page = service.page["path"]
+    expected, way = in_time(service, lambda: page_of(service, page))
+    assert way == "served"
+    counts = lambda: service.door()["door"]["shadow"]["read_memory"]  # noqa: E731
+    receipts, reads = receipt_count(service), counts()["reads"]
+    pages = compared(service, "read_memory", lambda: page_of(service, page), "same")
+    records = compared(service, "record_memory", query(columns=["slug"]), "same")
+    assert pages["this_release"]["sampled"] >= 1 and records["this_release"]["sampled"] >= 1, (pages, records)
+
+    differing = pages["this_release"]["differs"]["count"]
+    service.fault({"body": "Text of the engine's own", "truncated": True})
+    try:
+        found = compared(service, "read_memory", lambda: page_of(service, page), "differs")["this_release"]
+    finally:
+        service.fault(None)
+    assert found["differs"]["count"] > differing and "$.reply.body:value" in found["blocks_a_switch"], found
+    assert counts()["reads"] == reads and receipt_count(service) == receipts
+    status = service.door()
+    assert "$.reply.body:value" in status["door"]["on_unproven"]["read_memory"], status
+    assert "read_memory is on, and its comparisons in this release forbid that" in status["summary"]
+    service.until(lambda: read(service, page) == (expected, "served"), 60)
+
+
 def test_a_shadow_that_the_machine_cannot_keep_up_with_rests(service):
     """Catches a shadow that goes on asking an engine that is out of time, and a caller who notices any of it."""
     service.running(**SHADOW)

@@ -137,7 +137,7 @@ def status(manager: Any) -> dict[str, Any]:
         found = manager.read_door.status()
         door = {**(found["door"] or {})}
         for command, reasons in (door.get("on_unproven") or {}).items():
-            found["summary"] += f"; {command} is on, and its shadow in this release forbids that: {'; '.join(reasons)}"
+            found["summary"] += f"; {command} is on, and its comparisons in this release forbid that: {'; '.join(reasons)}"
         ingress = manager.ingress.door.status()
         for command, rest in (ingress.get("resting") or {}).items():
             found["summary"] += (

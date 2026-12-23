@@ -76,7 +76,7 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, intents=()):
+              shadow=False, sampled=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
@@ -93,7 +93,7 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow)
+            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -213,6 +213,20 @@ def test_a_shadowed_read_runs_the_whole_flow_and_leaves_no_receipt(ask, door, va
     assert noted["event"] == kept["event_type"] and noted["payload"].items() <= kept.items()
     assert {"frame", "engine", "filter", "receipt"} <= attempt.timings.keys()
     assert door()[0] == "not_a_read"
+
+
+def test_a_served_read_that_is_compared_afterwards_leaves_its_receipt_and_notes_what_a_shadow_notes(ask, door, vault):
+    """Catches a sampled reply that leaves without a receipt, and one whose comparison never sees the receipt or what
+    the filter took out."""
+    way, reply, _ = door(sampled=True)
+    assert way == "served" and "abcdef0123456789" not in str(reply)
+    logs = (vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl")
+    (kept,) = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+    (noted,) = (intent for intent in ask.attempts[-1].intents if intent["kind"] == "receipt")
+    assert noted["event"] == kept["event_type"] and noted["payload"].items() <= kept.items()
+    assert list(ask.attempts[-1].kept_back.values()) == ["filtered $.body"]
+    assert door()[0] == "served"
+    assert not [intent for intent in ask.attempts[-1].intents if intent["kind"] == "receipt"], "nobody compares that one"
 
 
 def test_the_door_and_the_worker_mark_alike_what_each_kept_back(ask, door, vault, monkeypatch):

@@ -3,6 +3,9 @@
 A command in shadow is not offered. Its request goes to the worker as if no door existed, and the door gets a copy
 (``Copy``): the request at once, and the worker's reply once that is whole. The caller never waits for any of it. When
 the replies differ and something changed between the two reads, the ingress asks both once more, with a second copy.
+
+Of the replies that the door serves, a sample is compared in the same way (``compare_served``): once the caller has the
+reply, the worker answers the same request for nobody, and the door compares the two.
 """
 
 from __future__ import annotations
@@ -14,7 +17,7 @@ import secrets
 import time
 from collections import Counter, defaultdict
 from collections.abc import AsyncIterator, Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -28,6 +31,9 @@ COPIES = 8
 #: What a door does after so many deadlines in a row, or under memory pressure: it rests, and then it tries again.
 DEADLINES = 3
 REST_SECONDS = 600.0
+#: How many times longer than the last comparison of a served reply took the next one of its command waits. One runs at
+#: a time, so for each command they take at most a fiftieth of one worker thread.
+SAMPLE_PAUSE = 50
 #: The pass of a read that came during a rest. No door was asked.
 RESTING = "resting"
 _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
@@ -36,7 +42,7 @@ _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
 #: does not even ask an engine again right after it ran out of time.
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "engine_unavailable", "slots", "surface", "not_owner", "not_dispatched", "not_a_read", "saves_pending",
-    "door_unreachable", "caller_left")
+    "door_unreachable")
 
 
 async def held_body(
@@ -108,16 +114,21 @@ class DoorReply:
     status: int
     headers: list[tuple[bytes, bytes]]
     body: bytes
+    #: What the door says of the comparison that it was asked for (``read_door.SAMPLE_HEADER``).
+    kept: bytes = b""
+    #: The copy to compare this reply with, for ``DoorUpstream.compare_served`` once the caller has the reply.
+    sample: Copy | None = None
 
 
 class Copy:
     """One request that the worker answers beside the door or in its place: its body, then what the worker answered.
     ``unseen`` says why the door gets no copy, or why it passed; ``missed`` then takes the request once the worker's
-    answer is known. ``first`` is the id of the copy whose two reads this one repeats: the door has counted that read."""
+    answer is known. ``first`` is the id of the copy whose two reads this one repeats: the door has counted that read.
+    ``sampled`` marks a request that the door has served, so no caller waits for the worker's answer."""
 
     def __init__(self, body: bytes, command: str, unseen: str | None, missed: Callable[[Copy, str], None],
-                 first: str | None = None) -> None:
-        self.id, self.first = secrets.token_hex(8), first
+                 first: str | None = None, sampled: bool = False) -> None:
+        self.id, self.first, self.sampled = secrets.token_hex(8), first, sampled
         self.body, self.command, self.unseen, self._missed = body, command, unseen, missed
         self.canary = read_door.is_canary(body)
         self.ended = asyncio.Event()
@@ -132,8 +143,12 @@ class Copy:
     @property
     def headers(self) -> list[tuple[bytes, bytes]]:
         """Asks the worker to keep what its own read leaves to record, for the door to ask about."""
-        value = self.id if self.first is None else f"{self.id} again"
+        value = f"{self.id} again" if self.sampled or self.first is not None else self.id
         return [] if self.unseen is not None else [(read_door.SHADOW_HEADER, value.encode("ascii"))]
+
+    def begin(self) -> None:
+        """The worker is asked now."""
+        self._started = time.monotonic()
 
     def part(self, chunk: bytes) -> None:
         if self.unseen is not None:
@@ -197,6 +212,11 @@ class DoorUpstream:
         self._unasked: Counter[tuple[str, str]] = Counter()
         #: The shadow's own rest. Its copies go to no caller, so after it any number of them may try.
         self._rest = Rest()
+        #: Whether a comparison of a served reply runs or waits for that reply, when each command may have its next one,
+        #: and what became of them: ``kept`` by the door, or why not.
+        self._sampling = False
+        self._next_sample: defaultdict[str, float] = defaultdict(float)
+        self._samples: Counter[str] = Counter()
 
     def advertise(
         self, routes: read_door.Routes | None, shadowed: read_door.Routes | None = None, release: str | None = None,
@@ -229,15 +249,21 @@ class DoorUpstream:
         started, command = time.monotonic(), self.routes.command(scope, body)
         rest, reason = self._rests[command], RESTING
         if rest.lets_in():
-            reason = "caller_left"
+            reason, reply, sample = "door_unreachable", None, self._sample(command, body)
+            asked = [] if sample is None else [(read_door.SAMPLE_HEADER, sample.id.encode("ascii"))]
             try:
                 reason, reply = await self._ask(httpx.Request(
-                    scope["method"], self._client.base_url.copy_with(raw_path=target), headers=headers, content=body))
+                    scope["method"], self._client.base_url.copy_with(raw_path=target), headers=[*headers, *asked], content=body))
             finally:
                 rest.ended(reason)
+                if sample is not None and (reply is None or reply.kept != asked[0][1]):
+                    sample, self._sampling = None, False
             if reply is not None:
                 self._served += 1
-                return reply
+                if reply.kept == b"memory":
+                    self._samples["memory"] += 1
+                    self._rest.ended("memory")
+                return replace(reply, sample=sample)
         self._passes[reason] += 1
         header = read_door.pass_header(reason, (time.monotonic() - started) * 1000)
         return header, Copy(body, command, reason, self._count_handed_back)
@@ -260,8 +286,10 @@ class DoorUpstream:
         outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
         if outcome != read_door.SERVED:
             return read_door.pass_reason(outcome) or "door_protocol", None
-        kept = [pair for pair in response.headers.raw if pair[0].lower() != read_door.OUTCOME_HEADER]
-        return None, DoorReply(response.status_code, kept, content)
+        ours = (read_door.OUTCOME_HEADER, read_door.SAMPLE_HEADER)
+        return None, DoorReply(
+            response.status_code, [pair for pair in response.headers.raw if pair[0].lower() not in ours], content,
+            b"".join(value for name, value in response.headers.raw if name.lower() == read_door.SAMPLE_HEADER))
 
     def _count_handed_back(self, copy: Copy, reason: str) -> None:
         """Count a read that the door passed, with the worker's time for it, once the worker let its caller in."""
@@ -280,6 +308,31 @@ class DoorUpstream:
              "mean_worker_ms": round(ms / timed, 1) if timed else None}
             for (command, reason), (count, timed, ms) in self._handed_back.items()]
 
+    # -- a sample of what the door served ---------------------------------------------------------------------------
+
+    def _sample(self, command: str, body: bytes) -> Copy | None:
+        """The copy to compare this read with, if the door serves it. Decided before anybody knows the reply, and only
+        while no other comparison runs or has just run, and the shadow does not rest."""
+        if (self._sampling or self._rest.lasts() or time.monotonic() < self._next_sample[command]
+                or read_door.is_canary(body)):
+            return None
+        self._sampling = True
+        return Copy(body, command, None, self._missed, sampled=True)
+
+    def compare_served(
+        self, sample: Copy, scope: dict[str, Any], target: bytes, headers: list[tuple[bytes, bytes]],
+        ask_worker: Callable[[Copy], Awaitable[None]],
+    ) -> None:
+        """Have the worker answer a request whose served reply has left, and the door compare the two. Nobody waits."""
+        sample.begin()
+        began = time.monotonic()
+
+        def ended(_task: asyncio.Task[None]) -> None:
+            now = time.monotonic()
+            self._sampling, self._next_sample[sample.command] = False, now + SAMPLE_PAUSE * (now - began)
+
+        self._start(sample, scope, target, headers, ask_worker).add_done_callback(ended)
+
     # -- the shadow -------------------------------------------------------------------------------------------------
 
     def copy(
@@ -293,18 +346,29 @@ class DoorUpstream:
         if command is None:
             return None
         copy = Copy(body, command, self._unseen(), self._missed)
-        if copy.unseen is not None:
-            return copy
+        if copy.unseen is None:
+            self._start(copy, scope, target, headers, ask_worker)
+        return copy
+
+    def _start(
+        self, copy: Copy, scope: dict[str, Any], target: bytes, headers: list[tuple[bytes, bytes]],
+        ask_worker: Callable[[Copy], Awaitable[None]],
+    ) -> asyncio.Task[None]:
         kept = [pair for pair in headers if pair[0].lower() != b"content-length"]
         request = functools.partial(httpx.Request, scope["method"], self._client.base_url.copy_with(raw_path=target))
         task = asyncio.create_task(self._compare(copy, request, kept, ask_worker))
         self._copies.add(task)
         task.add_done_callback(self._copies.discard)
-        return copy
+        return task
 
     def _missed(self, copy: Copy, reason: str) -> None:
-        """Count a read that the door knows nothing of, once the worker let its caller in."""
-        if copy.first is None and _let_in(copy):
+        """Count a read that the door knows nothing of, once the worker let its caller in. A served one was no read of
+        the worker's, so its lost comparison counts apart."""
+        if copy.first is not None:
+            return
+        if copy.sampled:
+            self._samples[reason] += 1
+        elif _let_in(copy):
             self._unasked[copy.command, reason] += 1
 
     def _unseen(self) -> str | None:
@@ -319,23 +383,28 @@ class DoorUpstream:
         self, copy: Copy, request: Callable[..., httpx.Request], headers: list[tuple[bytes, bytes]],
         ask_worker: Callable[[Copy], Awaitable[None]],
     ) -> None:
-        if await self._carry(copy, request, headers) != read_door.AGAIN:
-            return
-        again = Copy(copy.body, copy.command, None, self._missed, first=copy.id)
+        async def with_the_worker(copy: Copy) -> str | None:
+            """Give the door a copy of what the worker now answers to nobody."""
+            async def worker() -> None:
+                try:
+                    async with asyncio.timeout(read_door.SETTLE_SECONDS if copy.sampled else None):
+                        await ask_worker(copy)
+                finally:
+                    copy.end()
 
-        async def worker() -> None:
-            try:
-                await ask_worker(again)
-            finally:
-                again.end()
+            said, _ = await asyncio.gather(self._carry(copy, request, headers), worker(), return_exceptions=True)
+            return said
 
-        await asyncio.gather(self._carry(again, request, headers), worker(), return_exceptions=True)
+        said = await (with_the_worker(copy) if copy.sampled else self._carry(copy, request, headers))
+        if said == read_door.AGAIN:
+            await with_the_worker(Copy(copy.body, copy.command, None, self._missed, first=copy.id, sampled=copy.sampled))
 
     async def _carry(
         self, copy: Copy, request: Callable[..., httpx.Request], headers: list[tuple[bytes, bytes]],
     ) -> str | None:
         """Give the door one copy. Why it did not answer, or None when it did."""
-        marked = " ".join([copy.id, str(len(copy.body)), *([] if copy.first is None else [copy.first])])
+        marked = " ".join([copy.id, str(len(copy.body)), *([read_door.SERVED.decode("ascii")] if copy.sampled else []),
+                           *([] if copy.first is None else [copy.first])])
         told: Counter[tuple[str, str]] = Counter()
 
         async def content() -> AsyncIterator[bytes]:
@@ -364,7 +433,12 @@ class DoorUpstream:
             # The door kept nothing of this read, nor of the ones it was told about.
             self._unasked.update(told)
             self._missed(copy, reason)
-        self._rest.ended(reason)
+        elif copy.sampled and copy.first is None:
+            self._samples["kept"] += 1
+        if copy.first is not None or not copy.sampled or reason in _DEADLINE_REASONS or not self._shadows:
+            # The door asks no engine to compare a reply that it has served. Beside a shadow, whose copies do ask one,
+            # only its silence then says something.
+            self._rest.ended(reason)
         return reason
 
     def status(self) -> dict[str, Any]:
@@ -374,6 +448,9 @@ class DoorUpstream:
             "passes": dict(sorted(self._passes.items())),
             # The worker answers these commands at once. The first read after ``until`` tries the door again.
             "resting": {command: rest.as_json() for command, rest in sorted(self._rests.items()) if rest.reason is not None},
+            # The served replies that were to be compared with the worker's, by what became of that. The results stand in
+            # the door's own counts. They rest with the shadow.
+            "samples": dict(sorted(self._samples.items())),
             "shadow": self._shadow_status(),
         }
 

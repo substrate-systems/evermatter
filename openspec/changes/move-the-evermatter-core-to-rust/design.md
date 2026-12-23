@@ -99,7 +99,7 @@ The engine reads the store, and Python keeps the release: sign-in, the terminal 
 Alternative rejected: a door in the worker. Its time would again be a wait for the worker's interpreter lock.
 
 **Serving (`on`)**
-- The ingress offers the door a matching request of at most 64 KiB. The door serves it whole or passes it. A pass has written nothing, and the worker then answers as if there were no door. A door that is late, or whose finished reply is too long or fails, can have written its receipt. While a command is `on`, a request that the worker has received is never sent again.
+- The ingress offers the door a matching request of at most 64 KiB. The door serves it whole or passes it. A pass has written nothing, and the worker then answers as if there were no door. A door that is late, or whose finished reply is too long or fails, can have written its receipt. While a command is `on`, a request that the worker has received for its caller is never sent again.
 - The door also passes a read that the time limit would cut, a records query that would lack a save which its caller has just sent, and a reply that is longer than the shadow compares (2 MiB). A page read sees the store's last commit, as Python's does.
 - The door serves only the vault owner's page reads and records queries.
 - The door serves only through an engine of its own release. With any other it never becomes ready (`engine_version`), so no older engine serves or counts under `this_release`.
@@ -136,7 +136,17 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 
 Alternative rejected: a door that forwards the request to the worker. Every live read would gain a hop, and a door that hangs would hold the caller.
 
-**What the shadow counts.** One row for each read of the owner's stays in a private store beside the vault's other state. It holds the verdict and the places that differ, and never a value from a reply nor a name that the owner gave a field. For two replies that differ it also holds the request, with the words and paths that the caller sent. A service that logs no private content keeps no request. Any other request adds only to a count, and one that the worker did not let in counts nowhere. The store keeps the newest 20,000 rows, and beside them the newest 5,000 that forbid a switch. An older read stays in every count, by its reason, its verdict and its classes. With both switches off nothing opens the store, so its owner can then delete `.read-door-shadow.sqlite`, with its `-wal` and `-shm` files, from the vault's state folder. The service status sums all of it up for each command:
+**Comparing what the door served (`on`)**
+- Once a served reply has left, the ingress asks the worker the same request for nobody. The door compares the worker's reply with the one that it served, and asks no engine for that. The shadow's judge decides, and the result counts in the same store and under the same classes.
+- Both replies must have seen the same store. When a commit came between them and they differ, both processes read once more, as in the shadow. If the store moved again, the pair counts as `store_moved`.
+- One comparison runs at a time, and each read of the worker for it gets ten seconds. The next one of its command waits fifty times as long as the last one took. So for each command they take at most a fiftieth of one worker thread.
+- It rests when the shadow rests, by the same rule: under memory pressure, and after three comparisons in a row without an answer of the door in time. The canary's reads are not compared.
+- A sampled reply counts as a comparison and in no share of the answered reads, because the door has counted it as served. `sampled` gives the number. `samples` in the ingress's status says how many replies the door kept for a comparison, and why others were lost.
+- A served reply that was wrong is with its caller already. The status names the command and the reasons, and the door logs a warning with the classes. Nothing switches the command off: that is for the service's owner to decide.
+
+Alternative rejected: a second read by the engine, as in the shadow. It would judge another reply than the caller got.
+
+**What the shadow counts.** One row for each read of the owner's that it compared or handed back stays in a private store beside the vault's other state, and one for each sampled reply. It holds the verdict and the places that differ, and never a value from a reply nor a name that the owner gave a field. For two replies that differ it also holds the request, with the words and paths that the caller sent. A service that logs no private content keeps no request. Any other request adds only to a count, and one that the worker did not let in counts nowhere. The store keeps the newest 20,000 rows, and beside them the newest 5,000 that forbid a switch. An older read stays in every count, by its reason, its verdict and its classes. With both switches off nothing opens the store, so its owner can then delete `.read-door-shadow.sqlite`, with its `-wal` and `-shm` files, from the vault's state folder. The service status sums all of it up for each command:
 - the share of the owner's reads that the engine answered, and the reason for each other read;
 - the replies that are the same, and those that differ, by the class of the conformance scoreboard;
 - what only the door kept back. The door's release check or filter can take out a part of the engine's reply that Python's reply still shows, or that Python would never have put there. The engine then sent too much, although the caller would not have seen it. This is a `governance` difference, also for a read that the door handed back. A read counts as merely handed back only when the worker's reply lost the same part;
@@ -158,7 +168,7 @@ The one sentence for each command also says how many answers were not compared, 
 - fewer than 1,000 comparisons, or fewer than 100 different requests among them, as `not known yet`;
 - `too_many_not_compared`: more than one in ten of the reads that the engine answered could not be compared. It gives the count by reason.
 
-`this_release` counts only what the running release did, so it is the part that decides. A command can be `on` while it still holds reasons, for example after an upgrade. Nothing stops that command: the door logs one warning when it starts, and the status names the command and the reasons.
+`this_release` counts only what the running release did, so it is the part that decides. A command can be `on` while it still holds reasons, for example after an upgrade. Nothing stops that command: the door logs one warning when it starts, and the status names the command and the reasons as they are now.
 
 **Not compared.** Some reads are neither equal nor different:
 - *A commit between the two reads* explains a difference as well as a fault does. The ingress then asks both once more, and that result takes the first one's place. If the store changed again, the read is not compared (`store_moved`).
@@ -175,7 +185,7 @@ A `governance` difference counts at once and is never excused. The worker's seco
 2. **The comparisons.** At least 1,000 of them, of at least 100 different requests, 99.9% equal, and none in a blocking class. They come from the shadow on the service, and from a replay of recorded requests on a copy of the service's store, which the same judge judges. The replay is not built yet (task 3.5).
 3. **The service.** The shadow ran on it over one night and one restart, and the command meets its latency row. `this_release.blocks_a_switch` is empty. Only `not known yet` may stand in it, where the replay brings the comparisons to 1,000 and the different requests to 100. The list counts live reads only, never the replay.
 
-**Whose evidence.** The setting belongs to one service, and every release ships it `off`. A service switches only on its own evidence. A default of `on` for everybody needs a separate decision, which this change then records. An upgrade keeps the setting and brings a new engine. So before the first switch the door also learns to compare a sample of the replies that it has served with the worker's. Each later release is then judged live as well.
+**Whose evidence.** The setting belongs to one service, and every release ships it `off`. A service switches only on its own evidence. A default of `on` for everybody needs a separate decision, which this change then records. An upgrade keeps the setting and brings a new engine. So the door also compares a sample of the replies that it has served, and each later release is judged live as well.
 
 **A busy worker.** The door ends when its worker takes more than five seconds to renew the lease, and the manager starts another. That costs the shadow reads, which are counted as handed back, and never the caller's time. The status counts the door's restarts by reason, and names this one `worker_slow`.
 

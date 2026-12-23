@@ -390,15 +390,20 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
 
-    assert door.routes is not None and door.shadow is None, "the warning stops nothing, and no shadow runs"
+    assert door.routes is not None and door.shadowed is None, "the warning stops nothing, and no shadow runs"
     assert door.status()["on_unproven"] == ({"read_memory": forbids} if forbids else {})
     warned = [record.getMessage() for record in caplog.records if "read_door_on_unproven" in record.getMessage()]
     assert len(warned) == bool(forbids) and all(reason in warned[0] for reason in forbids)
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
         ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
-    said = f"; read_memory is on, and its shadow in this release forbids that: {'; '.join(forbids)}" if forbids else ""
+    said = f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}" if forbids else ""
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
+
+    # The replies that it serves are compared too, so a fault that shows later is named without a restart.
+    door.shadow.keep([Read("read_memory", reason=read_door_shadow.SAMPLED, compared=Compared("differs", ("governance",)))], [])
+    assert door.status()["on_unproven"]["read_memory"][0] == "governance"
+    door.shadow.close()
 
 
 def _refused(tmp_path) -> None:
@@ -511,6 +516,31 @@ def test_the_rows_have_a_limit_and_the_counts_and_reasons_have_none(vault, monke
     assert counts[100, 100] == counts[3, 2]
     assert counts[3, 2]["blocks_a_switch"][:4] == ["governance", "truth", "$.reply.body:value", "$.reply.path:extra"]
     assert counts[3, 2]["classes"]["differs"]["governance"] == 1 and counts[3, 2]["reads"] == 14
+
+
+def test_a_sample_of_the_served_replies_counts_for_a_switch_and_in_no_share_of_the_answered_reads(vault, monkeypatch):
+    """Catches a served reply that makes the engine look as if it answered more reads than it did, one that is listed as
+    handed back, and a sample whose fault forbids nothing."""
+    served = lambda verdict, *classes: Read(  # noqa: E731
+        "read_memory", reason=read_door_shadow.SAMPLED, compared=Compared(verdict, classes), input=verdict, worker_ms=5)
+    kept = [Read("read_memory", compared=Compared("same"), input="a"), Read("read_memory", reason="deadline"),
+            *[served("same")] * 3, served("differs", "truth", "$.reply.body:value"), served("store_moved")]
+    for name, limit in (("rows", 100), ("counts", 1)):
+        monkeypatch.setattr(read_door_shadow, "KEPT_ROWS", limit)
+        monkeypatch.setattr(read_door_shadow, "SIDECAR_NAME", f"{name}.sqlite")
+        with closing(Shadow(vault)) as store:
+            for read in kept:
+                store.keep([read], [])
+            found, handed_back = store.summary()["read_memory"]["this_release"], store.handed_back()
+        assert (found["reads"], found["answered"]["count"], found["sampled"]) == (2, 1, 5)
+        assert found["handed_back"] == {"deadline": {"count": 1, "share": 0.5}}
+        assert [line["reason"] for line in handed_back] == ["deadline"]
+        assert (found["same"]["count"], found["compared"], found["not_compared"]) == (4, 5, {"store_moved": 1})
+        assert found["blocks_a_switch"][:2] == ["truth", "$.reply.body:value"]
+        assert "too_many_not_compared: 1 of the 6 reads that the engine answered (store_moved 1)" in found["blocks_a_switch"]
+        assert found["summary"].startswith(
+            "the engine would have answered 1 of 2 reads by the owner; the worker also answered 5 of the reads that the door "
+            "had served; 4 of 5 compared replies are the same")
 
 
 def test_a_commit_since_the_worker_was_asked_counts_as_one_between_the_two_reads():

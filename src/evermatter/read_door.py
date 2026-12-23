@@ -7,7 +7,8 @@ the request whole or *passes*: it writes nothing, and the ingress sends the same
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
 A command in ``shadow`` is answered by the worker alone, at once. The ingress sends the door a copy, which the door
-answers as if it served it, and compares its reply with the worker's (``read_door_shadow``).
+answers as if it served it, and compares its reply with the worker's (``read_door_shadow``). Of the replies that a door
+serves, the ingress has a sample compared in the same way, each one after it left.
 
 This module imports nothing heavy: the manager and the ingress load it too. The process is ``read_door_process``, the
 served flow ``read_door_serve`` and the link to the worker ``read_door_control``.
@@ -47,8 +48,12 @@ OUTCOME_HEADER = b"x-evermatter-internal-door"
 SERVED = b"served"
 #: Marks both ends of one shadowed read. To the worker it is the copy's id; to the door, the id and how many bytes of
 #: the body are the request's own. What follows them is the worker's reply (``read_door_shadow.received``). When both
-#: read once more, the worker also gets the word ``again``, and the door the id of the first copy.
+#: read once more, the worker also gets the word ``again``, and the door the id of the first copy. For a reply that the
+#: door has served (``SAMPLE_HEADER``) the worker gets ``again`` at once, and the door the word ``served``.
 SHADOW_HEADER = b"x-evermatter-internal-shadow"
+#: On a request, the id under which the door is to keep its reply for a comparison with the worker's. On the reply, the
+#: same id when the door keeps it, or ``memory`` when this machine is too short of that.
+SAMPLE_HEADER = b"x-evermatter-internal-sample"
 
 #: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting.
 BUDGET_MS = 1000
@@ -138,9 +143,11 @@ class Attempt:
     rehearsal: bool = False
     #: A copy of a request that the worker answers: the whole flow runs, and nothing it makes leaves this process.
     shadow: bool = False
+    #: The reply is compared with the worker's after it left, so the read also notes what a shadow notes.
+    sampled: bool = False
     #: True once the caller proved to be the owner and the request one of the reads that this door answers.
     owners: bool = False
-    #: In a shadow, what the release check and the filter kept back of the engine's reply: the place of each part by
+    #: For a comparison, what the release check and the filter kept back of the engine's reply: the place of each part by
     #: its mark, which the worker makes of the same part when it keeps it back too.
     kept_back: dict[str, str] = field(default_factory=dict)
     #: What the worker records for this request, handed over only after its reply left.
@@ -154,7 +161,7 @@ class Attempt:
         return BUDGET_MS - self.elapsed_ms()
 
     def note_receipt(self, _root: Any, *, event_type: str, payload: Mapping[str, Any], **_how: Any) -> None:
-        """Note what a receipt of a shadowed read would say, as ``left_to_record`` marks the worker's own."""
+        """Note what the receipt of a compared read says, as ``left_to_record`` marks the worker's own."""
         self.intents.append({"kind": "receipt", "event": event_type, "payload": payload})
 
 
