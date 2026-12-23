@@ -192,6 +192,11 @@ _UNWRITTEN: dict[str, Any] = {
     "UTF-16": lambda text: text.encode("utf-16-le"),
     "a byte order mark": lambda text: b"\xef\xbb\xbf" + text.encode(),
 }
+#: A tier in another number form, which only a widened list's cursor carries.
+_UNWRITTEN_TIER: dict[str, Any] = {
+    "a tier of 0.0": lambda text: text.replace('"t": 0', '"t": 0.0', 1).encode(),
+}
+_TIERED = next(vector for vector in UL_VECTORS if '"t": 0' in vector[1])
 #: The same for a payload with escaped characters, which only a list's key carries.
 _UNWRITTEN_ESCAPES: dict[str, Any] = {
     "an escape in upper-case hex": lambda text: text.replace("\\u00ef", "\\u00EF", 1).encode(),
@@ -202,6 +207,7 @@ _UNWRITTEN_ESCAPES: dict[str, Any] = {
 @pytest.mark.parametrize(("module", "vector", "digest", "form"), [
     *(pytest.param(ul, UL_VECTORS[0], LIST_DIGEST, form, id=f"ul1-{form}") for form in _UNWRITTEN),
     *(pytest.param(ul, UL_VECTORS[1], LIST_DIGEST, form, id=f"ul1-{form}") for form in _UNWRITTEN_ESCAPES),
+    *(pytest.param(ul, _TIERED, LIST_DIGEST, form, id=f"ul1-{form}") for form in _UNWRITTEN_TIER),
     *(pytest.param(rp, RP_VECTORS[0], RANKED_DIGEST, form, id=f"rp1-{form}") for form in _UNWRITTEN),
 ])
 def test_a_token_decodes_only_from_the_payload_bytes_that_encode_writes(
@@ -209,7 +215,7 @@ def test_a_token_decodes_only_from_the_payload_bytes_that_encode_writes(
 ) -> None:
     """Catches a decoder that takes any JSON once its base32 is right: each form here is one it took."""
     _, payload, token = vector
-    raw = {**_UNWRITTEN, **_UNWRITTEN_ESCAPES}[form](payload)
+    raw = {**_UNWRITTEN, **_UNWRITTEN_ESCAPES, **_UNWRITTEN_TIER}[form](payload)
     assert raw != payload.encode("ascii") and json.loads(raw)["r"] == digest
     with pytest.raises(ul.cli_ops.OpError) as refused:
         module.decode(_token_of(token[:4], raw), digest)

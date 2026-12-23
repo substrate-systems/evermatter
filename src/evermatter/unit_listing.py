@@ -348,7 +348,7 @@ def decode(token: object, request: str) -> Cursor:
                 or not isinstance(after, list) or len(after) != 4
                 or not all(isinstance(part, str) for part in after[1:3])
                 or not all(_count(n) for n in (after[0], after[3], payload["p"]))
-                or payload.get("t", 0) not in (0, 1) or isinstance(payload.get("t"), bool)):
+                or ("t" in payload and not (type(payload["t"]) is int and payload["t"] in (0, 1)))):
             raise ValueError
         cursor = Cursor(
             position=payload["p"], revision=payload["g"],
