@@ -299,7 +299,7 @@ A `kept` row SHALL record the claim that the same call takes when it is sent aga
 
 ### Requirement: A redeem writes nothing when its save landed or may have landed
 
-A redeem of a `kept` row without files, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen is written again.
+A redeem of a `kept` row without files, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again. For a superseded row, the time of the save that superseded it stands in for the refusal's, and the sweep leaves the row alone.
 
 #### Scenario: A redeem before the sweep writes nothing
 
@@ -1007,7 +1007,7 @@ A successful covered save SHALL look up its target key in its own scope with one
 
 ### Requirement: A shared target alone does not replace every kept row
 
-A kept `edit_plan_item`, `save_evidence`, `upload_files` or `edit_note`, except an `edit_note` that edits or removes an observation, SHALL be superseded only by a later save that also makes its whole change. So SHALL an add refused before its collection existed. In doubt the row SHALL stay open. Every other kept row, among them every grouped CLI or REST call, is superseded by its target alone.
+A kept `edit_plan_item`, `save_evidence`, `upload_files` or `edit_note`, except an `edit_note` that edits or removes an observation, SHALL be superseded only by a later save that also makes its whole change. So SHALL an add refused before its collection existed. In doubt the row SHALL stay open. Every other kept row without files, among them every other grouped CLI or REST call, is superseded by its target alone.
 
 #### Scenario: An unrelated edit of the same page or plan item leaves the row listed
 
