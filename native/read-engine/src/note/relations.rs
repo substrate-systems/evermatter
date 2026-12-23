@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
-use super::entity;
 use super::page::{self, reference, stored, with, Named, Side, SOURCES};
 use super::review::{CONNECTIVITY, TYPED};
 use super::rules::Rules;
@@ -30,7 +29,7 @@ use crate::sha256::hex_digest;
 /// The status of a relation that the shipped vocabulary defines.
 const CORE: &str = "core";
 /// `json.dumps(value, separators=(",", ":"))`.
-pub(super) const COMPACT: Style = Style { ascii: true, compact: true, sort_keys: false };
+const COMPACT: Style = Style { ascii: true, compact: true, sort_keys: false };
 
 /// One active relation, by the places that it joins.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,7 +243,7 @@ fn page(path: &str) -> Result<PageRef, Refusal> {
 }
 
 /// The identity that the note's unit with this name has, if a relation named it before.
-pub(super) fn known(store: &Connection, note: &Side, anchor: &str) -> Result<Option<UnitId>, Refusal> {
+fn known(store: &Connection, note: &Side, anchor: &str) -> Result<Option<UnitId>, Refusal> {
     let known = "SELECT id, parent_ref FROM store_unit_ids WHERE parent_path = ? AND anchor = ?";
     let row = |row: &Row| Ok((row.get(0)?, row.get(1)?));
     let Some((id, page_ref)) = store.query_row(known, params![note.path, anchor], row).optional()? else {
@@ -345,7 +344,7 @@ impl Relations {
 
 /// What a relation of the note says, for a relation that enters the note as for one that leaves it.
 fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> {
-    let (store, rules) = (others.store, others.rules);
+    let rules = others.rules;
     let meaning = others.inputs.relations.meaning(&edge.label, SEMANTIC_RELATION).ok_or_else(|| back(PageUnported))?;
     let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(PageUnported))?;
     let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
@@ -358,7 +357,8 @@ fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> 
     let is_replacement = rules.replacement.relations.contains(&meaning.canonical);
     require(target.is_eligible || !is_replacement, PageUnported)?;
     if let Some(ends) = &relation.endpoints {
-        entity::joins(store, rules, &meaning.canonical, (ends, relation.symmetric), source, target)?;
+        let fits = |from: &Side, to: &Side| ends.subject.contains(&from.role) && ends.object.contains(&to.role);
+        require(fits(source, target) || relation.symmetric && fits(target, source), PageUnported)?;
     }
     let target_unit = edge.target.1.as_deref().map(|anchor| target.unit(anchor)).transpose()?;
     let place = match target_unit {

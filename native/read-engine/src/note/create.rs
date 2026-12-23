@@ -145,14 +145,12 @@ fn activity(
     let status = made.shows_status.then_some(&made.status);
     let mut what = vec![call.key.to_owned()];
     what.extend((!call.projects.is_empty()).then(|| call.projects.join("+")));
-    what.extend(call.typed.listed.iter().cloned());
     what.extend(status.cloned());
     what.push("mobile via evermatter".to_owned());
     let line = format!("- {day} — `{name}` ({}) — \"{title}\"", what.join(", "));
     let scope = if call.projects.is_empty() { "cross-cutting".to_owned() } else { call.projects.join("+") };
-    let logged = &call.typed.logged;
     let mut text =
-        format!("> Mobile compile via evermatter. note_type={}. scope={scope}. \"{title}\".{logged}", call.key);
+        format!("> Mobile compile via evermatter. note_type={}. scope={scope}. \"{title}\".", call.key);
     if let Some(status) = status {
         text.push_str(&format!(" status={status}."));
     }

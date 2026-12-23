@@ -9,7 +9,6 @@ use serde_json::Value;
 
 use super::review::Previewed;
 use super::rules::{New, NewType, Projects, Rules};
-use super::typed::{self, Typed};
 use super::{back, require};
 use crate::derive::inputs::Inputs;
 use crate::derive::unicode::{casefold, is_space, lower, nfkc, strip};
@@ -141,6 +140,7 @@ pub fn words(text: &str, context: Option<String>, rules: &Rules) -> Result<(Stri
     for text in context.iter().chain([&content]) {
         require(is_plain(text, rules) && !text.is_empty(), ArgsUnported)?;
     }
+    require(!context.as_ref().is_some_and(|context| context.contains("[[")), ArgsUnported)?;
     Ok((content, context))
 }
 
@@ -159,9 +159,9 @@ struct WireNote {
     unlinked_reason: Option<String>,
     suggest_links: Option<bool>,
     preview: Option<bool>,
-    domain: Option<String>,
-    fields: Option<serde_json::Map<String, Value>>,
-    /// These ask for a class, a word of the vocabulary or an earlier preview.
+    /// These ask for a value of a type, a class, a word of the vocabulary or an earlier preview.
+    #[serde(rename = "fields")]
+    _fields: Option<Never>,
     #[serde(rename = "sensitivity")]
     _sensitivity: Option<Never>,
     #[serde(rename = "vocabulary_decision")]
@@ -196,8 +196,6 @@ pub struct NewCall<'a> {
     pub tags: Vec<String>,
     /// Why the note has no relation (`unlinked_reason`).
     pub reason: Option<String>,
-    /// What the call says in `fields` and `domain`.
-    pub typed: Typed,
 }
 
 pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<'a>, Refusal> {
@@ -228,9 +226,7 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
     }
     let reason = reason(wire.unlinked_reason)?;
     require(reason.as_ref().is_none_or(|reason| is_plain(reason, rules)), ArgsUnported)?;
-    let typed = typed::read(wire.fields, wire.domain, made.typed.as_ref(), |text| is_plain(text, rules))?;
-    let content = wire.content;
-    Ok(NewCall { key, made, folder, title, content, projects, warning, cited, sources, tags, reason, typed })
+    Ok(NewCall { key, made, folder, title, content: wire.content, projects, warning, cited, sources, tags, reason })
 }
 
 /// Whether each line ends as the lines of a page do.

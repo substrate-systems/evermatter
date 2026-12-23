@@ -68,6 +68,7 @@ enum Written {
 enum Edit {
     Log { heading: String, text: String },
     Recent { section: String, line: String },
+    Capture { section: String, line: String },
     Counted { row: String, value: String },
     Heading { heading: String },
 }
@@ -187,6 +188,7 @@ fn write(written: Written) -> Write {
                 // Python's text names the dropped lines already.
                 Edit::Log { heading, text } => SharedEdit::Log { heading, text, names_trim: false },
                 Edit::Recent { section, line } => SharedEdit::Recent { section, line },
+                Edit::Capture { section, line } => SharedEdit::Capture { section, asked: line.clone(), line },
                 Edit::Counted { row, value } => SharedEdit::Counted { row, value },
                 Edit::Heading { heading } => SharedEdit::Heading { heading, row: None },
             });
