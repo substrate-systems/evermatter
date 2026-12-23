@@ -71,7 +71,8 @@ def _nested_folder(
     root: Path, folder: str, fact: PageFact | None, registry: layout.Registry, projects: project_keys.ProjectRegistry,
 ) -> str:
     if kbdir.managed_split(f"{folder}/", layout=kbdir.Layout.NESTED) is not None:
-        # A device brought this page back at its place in `nested`. It keeps that place, so the plan names it as occupied.
+        # A device brought this page back at its place in `nested`. It keeps that place, and the plan refuses it when
+        # another page goes there.
         return folder
     definition = registry.note_type(fact.type_value) if fact is not None else None
     area = layout.area_folder(definition, kbdir.Layout.ROOT) if definition is not None else None

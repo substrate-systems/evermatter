@@ -259,7 +259,7 @@ The apply settles owed derivation only when no marker stands, so a stop during t
 | A file stands again where the move took it from | refuses as for every file that the store does not hold | refuses and names the file: move it out of the vault |
 | Another program adds or removes a file outside the managed folder | takes the vault as it is | does not stop the move, which reports the file |
 | Another program changes a file outside the managed folder, and the file joins or leaves a scope | takes the vault as it is | refuses and names the file: move it out of the vault until the service runs |
-| The service took in a page that an offline device brought back to its old place, and `--revert` runs | refuses and names the page: start the service and move the page to its new place | cannot happen, because no service runs |
+| The service took in a page that an offline device brought back to its old place, and `--revert` runs | keeps the page there, or refuses and names it when another page goes to that place: start the service and give one of the two another place | cannot happen, because no service runs |
 | The projector cannot write a file | refuses and names the file: start the service until it has written the file, stop, back up again, run again | refuses and names the file: free disk space, make the file and its folder writable, close each program that has the file open, run again |
 | A page does not derive | refuses: start the service, repair the page, stop, back up again, run again | in a move to `root`: `--revert` passes over it. In a move back: the full restore |
 | Scope, tier or binding members differ, and no single file explains it | refuses | the full restore |
