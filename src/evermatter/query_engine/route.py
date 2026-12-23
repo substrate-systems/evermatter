@@ -240,7 +240,7 @@ def run(writer, selector: str, raw, *, facade_profile: str,
             ref_fields = reference_fields(manifest)
             withheld = session._field_plans[collection_id].item_key_withheld
             declaration = typed_rows.declaration(manifest, basis, projected=links, item_key_withheld=withheld)
-        by_view = session.by_view = egress.stored_values_by_view(writer.root, policy=operation.policy)
+        by_view = session.by_view = egress.stored_values_by_view(writer.root, policy=operation.policy, rows=True)
         texts = frozenset() if by_view is None else _text_fields(manifest, by_view)
         project = None
         if links or ref_fields:

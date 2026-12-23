@@ -198,6 +198,39 @@ def test_an_exact_title_that_names_a_hidden_page_finds_no_row(store):  # noqa: F
     assert right == wrong
 
 
+def test_a_guess_in_a_row_reads_the_same_for_a_withheld_and_an_absent_page(store):  # noqa: F811
+    """A row's own field can hold the path of a page outside the managed root, which its writer only guesses."""
+    names = ("path", "source_path", "note")
+    guesses = {f"{name}{ending}": {name: f"Private/closed/plan{ending}"} for name in names for ending in ("", ".md")}
+    with request_scope(OWNER):
+        fields = {name: "{type: string}" for name in ("id", *names)}
+        store.create_collection(manifest_path(), manifest(fields=fields, summary=False), why="create", scaffold=False)
+        for number, (name, item) in enumerate(guesses.items()):
+            store.append_record(CID, item={"id": name, **item}, item_key=f"00000000-0000-4000-8000-0000000000e{number}", why="record")
+    sheet = "Knowledge Base/Notes/sheet.csv"
+    _page(store.root, "lonely.md")
+    (store.root / sheet).write_text("\n".join(["id,path", *(f"{name},{next(iter(item.values()))}" for name, item in guesses.items())]))
+    write_scope(store.root, paths="**/closed/**")
+    write_rule(store.root, ceiling=0)
+    data = next(command for command in commands.COMMANDS if command.name == "query_data")
+
+    def replies():
+        equal = {"field": "path", "op": "eq", "value": "Private/closed/plan.md"}
+        with request_scope(_external()):
+            table = invoke_command(data, store.root, path=sheet)
+        return [_shown(reply) for reply in (
+            _rows(store, _external()), _typed(store, _external()), _typed(store, _external(), equal), table)]
+
+    absent = replies()
+    page = store.root / "Private/closed/plan.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: insight\n---\n# A page\n\nText.\n", encoding="utf-8")
+    assert replies() == absent
+    for reply in (absent[1], absent[3]):
+        assert {row["id"]: next(row[name] for name in names if row.get(name)) for row in reply["rows"]} == {
+            name: "[unavailable]" if name.endswith(".md") else "Private/closed/plan" for name in guesses}
+
+
 def _total(reply) -> int:
     if reply.get("aggregate") is not None:
         return reply["aggregate"]["count"]

@@ -363,7 +363,7 @@ def _copy_rows(session, sandbox, need: Need, columns, text_columns, *, root) -> 
     from ..governance import egress
     from ..record_governance import _link_index_incomplete, _link_index_warming, _LinkProjector
 
-    gated = egress.stored_values_by_view(root)
+    gated = egress.stored_values_by_view(root, rows=True)
     relation = need.relation
     cid = relation.collection_id
     admitted = session.admit(cid)

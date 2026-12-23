@@ -467,7 +467,7 @@ def lookup(writer, values, *, private):
     if type(limit) is not int or not 1 <= limit <= _MAX_PAGE:
         raise QueryError("QUERY_VALUE_INVALID", f"Set limit between 1 and {_MAX_PAGE}.")
     # The index holds stored titles, and no title that a restricted caller reads spells an unanswered reference.
-    if (by_view := egress.stored_values_by_view(writer.root)) is not None:
+    if (by_view := egress.stored_values_by_view(writer.root, rows=True)) is not None:
         title = by_view([title])[0]
     request = _Release(title, selector, limit, dt.datetime.now(dt.UTC).isoformat(), private, {})
     named = selector is not None and collection_refs.names_a_manifest(selector.strip())

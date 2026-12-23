@@ -1129,7 +1129,8 @@ class HiddenReferenceRefused(ValueError):
 
 def page_overwrites_hidden_references(root: Path, stored: str, proposed: str) -> bool:
     """`overwrites_hidden_references` for the text of one page. A marker more than before in the frontmatter always
-    counts: the read put it there, whichever of its rules hid the entry, and no property has the marker as its value."""
+    counts: the read put it there, whichever of its rules hid the entry, and no property has the marker as its value.
+    A reference that goes from a frontmatter which holds a marker counts too, whoever wrote that marker."""
     from .. import vault
     from . import egress
 
@@ -1144,8 +1145,13 @@ def page_overwrites_hidden_references(root: Path, stored: str, proposed: str) ->
 
     if stored == proposed or not egress.caller_restricted(Path(root)):
         return False  # The owner's write parses nothing here.
-    if markers(vault.parse_frontmatter(proposed)[0]) > markers(vault.parse_frontmatter(stored)[0]):
+    old, new = (vault.parse_frontmatter(text)[0] for text in (stored, proposed))
+    if markers(new) > markers(old):
         return True
+    if markers([*new, *new.values()]):  # In a list, so that a property which is one marker without quotes counts.
+        before, after = egress.unavailable_references(root, [egress.reference_text(held, None, page=True) for held in (old, new)])
+        if Counter(before) - Counter(after):
+            return True
     texts = egress.page_reference_text(stored), egress.page_reference_text(proposed)
     return overwrites_hidden_references(root, [texts])[0]
 

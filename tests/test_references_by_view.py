@@ -378,6 +378,58 @@ def test_no_read_leaves_an_entry_out_and_no_write_back_loses_one(tmp_path: Path,
         assert vault_module.parse_frontmatter(stored_page)[0][field] == [*open_entries, "one more"]
 
 
+@pytest.mark.usefixtures("granted_writer")
+def test_a_guess_in_the_frontmatter_reads_the_same_for_a_page_outside_the_managed_root(tmp_path: Path) -> None:
+    """The writer puts paths that it guesses in its own page. `Journal` also holds a page that it may see."""
+    guesses = ["Private/closed/plan.md", "Private/closed/plan", "Journal/closed/secret.md", "Journal/closed/secret",
+               "[[Private/closed/plan]]", "Private/closed/scan.png", "Private/closed/plan.md#part", "Private/closed/plan.md|label"]
+    fields = {"steps": guesses, "sources": guesses, "evidence": {guess: "why" for guess in guesses},
+              "path": "Private/closed/plan.md", "source_path": "Journal/closed/secret",
+              "nested": {"path": "Private/closed/plan", "rows": [{"path": "Journal/closed/secret.md"}]},
+              "seen": {"path": "Journal/open.md", "source_path": "Journal/open.png", "code": "src/app.py", "rate": "3.5/4.5",
+                       "steps": ["Compare the A/B results in report.pdf.", "Read and/or update the plan in docs/setup.md"]}}
+    body = "Weigh this and/or that.\n\nSee setup.md"
+    page = _page("Probe", body, type="insight", title="Probe", **{name: json.dumps(value) for name, value in fields.items()})
+    hidden = {"Private/closed/plan.md": _SECRET, "Journal/closed/secret.md": _page("Secret", "Text.", type="insight"),
+              "Private/closed/scan.png": "picture"}
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page, "Journal/open.md": _page("Open", "Text.", type="insight"),
+                               "Journal/open.png": "picture"}, hidden,
+                    "external", "**/closed/**")
+    withheld = _call(vaults["A"], _writer("external"), "read_memory", path="Private/closed/plan.md")
+    assert "__error__" in withheld and "__error__" not in _call(vaults["A"], owner_principal(), "read_memory", path="Private/closed/plan.md")
+
+    for command in ("read_memory", "get"):
+        read = {variant: _call(vault, _writer("external"), command, path=PROBE) for variant, vault in vaults.items()}
+        shown = _same(read, command)["frontmatter"]
+        assert shown.keys() >= fields.keys(), command
+        # A whole path with a file ending reads as the marker wherever it starts. A text without one is a path only from a
+        # folder that the caller sees, as in a body.
+        texts = ["Private/closed/plan"]
+        for field in ("steps", "sources", "evidence"):
+            assert {text for text in guesses if text in shown[field]} == set(texts), (command, field)
+        assert len(shown["steps"]) == len(shown["sources"]) == len(guesses), command
+        assert shown["path"] == GONE and shown["nested"] == {"path": texts[0], "rows": [{"path": GONE}]}, command
+        assert shown["seen"] == fields["seen"], command
+        assert read["A"]["body"].rstrip().endswith(body), command
+
+
+@pytest.mark.usefixtures("granted_writer")
+def test_a_marker_that_the_page_holds_or_that_lost_its_quotes_pays_for_no_reference(tmp_path: Path) -> None:
+    page = _page("Probe", "Text.", type="insight", title="Probe", superseded_by='"[[quiet-otter]]"', note=json.dumps(GONE),
+                 origin='"Private/closed/plan[1].md"', sources=json.dumps(["[[Notes/lonely]] Old Work/plan.md"]))
+    vault = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, "external")["A"]
+    link, note = 'superseded_by: "[[quiet-otter]]"', f"note: {json.dumps(GONE)}"
+    assert link in page and note in page
+    for written in (page.replace(link, f"superseded_by: {GONE}"),
+                    page.replace(link, f"superseded_by: {json.dumps(GONE)}").replace(note, "note: calm"),
+                    page.replace("Private/closed/plan[1].md", GONE).replace(note, "note: calm"),
+                    page.replace("[[Notes/lonely]] Old Work/plan.md", GONE).replace(note, "note: calm")):
+        assert written != page
+        refused = _call(vault, _writer("external"), "manage_memory_file", path=PROBE, operation="create", overwrite=True, content=written)
+        assert "WRITE_REFUSED" in refused["message"], written
+    assert page_bytes(vault, PROBE).decode() == page
+
+
 @pytest.mark.parametrize("caller", [_principal, _writer])
 def test_a_withheld_page_with_the_name_of_a_visible_one_changes_no_answer(
     tmp_path: Path, caller: Callable[[str], Any], request: pytest.FixtureRequest,

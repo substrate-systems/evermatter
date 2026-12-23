@@ -53,7 +53,7 @@ No answer that the system writes to a restricted caller as text or data, and no 
 
 #### Scenario: What a text can still show
 
-- **WHEN** a path starts at a top folder that holds nothing the caller can see and is neither a whole `.md` entry of a reference field nor all that stands beside the links in one, or a path outside backticks has no file ending and holds a punctuation mark or a space before its second separator, or a name is encoded twice, or a name holds the mark that closes the bracket or quote around it
+- **WHEN** a path starts at a top folder that holds nothing the caller can see and is neither all that stands beside the links in an entry of a reference field nor the whole of a page property, a property name, a list entry or a field of a row that is read as a row, that names a page or an attachment and whose first folder name holds no space, or a path outside backticks has no file ending and holds a punctuation mark or a space before its second separator, or a name is encoded twice, or a name holds the mark that closes the bracket or quote around it
 - **THEN** the path, the words from the punctuation mark or the closing mark on, or the encoded name keep their text, whether or not such a page exists
 
 #### Scenario: A file that is not text
@@ -70,6 +70,13 @@ The reference gate SHALL treat a withheld page and an absent page the same, so t
 
 - **WHEN** a restricted writer puts a guessed name in its own page, in any form of reference, and reads or searches that page
 - **THEN** each answer is the same whether a withheld page answers the name or no page does
+
+#### Scenario: A guessed path as the whole of a property or a row field
+
+- **WHEN** a restricted writer puts a guessed path, from any top folder, as the whole of a page property, a property name, a list entry or a field of a collection or dataset row, and reads that page, that row or the row's history
+- **THEN** a path that ends in `.md` or in the ending of a picture, a sound, a video, a PDF, an office file, a book or a saved web page reads as `[unavailable]` unless a visible file answers it
+- **AND** a text whose first folder name holds a space, a text of several lines, a path of code or data and any other text follow the rules for text
+- **AND** the page keeps its other properties and the collection keeps the row, whether a withheld page answers the path or no page does
 
 #### Scenario: What may differ
 
@@ -123,7 +130,7 @@ A write by a caller whose reads the gate restricts SHALL be refused with `WRITE_
 - **WHEN** a restricted writer's text for a stored page holds more `[unavailable]` in its frontmatter than the stored page does
 - **THEN** the write is refused, whether or not the stored page holds a reference that the writer cannot open
 - **AND** a manifest revise takes this rule, and a record update or a bulk upsert does not
-- **AND** a list whose one entry is the word `unavailable` is written
+- **AND** a list whose one entry is the word `unavailable` is written, unless a reference that the writer cannot open goes from the frontmatter in the same write
 
 #### Scenario: A writer edits other text of that page
 
@@ -132,7 +139,7 @@ A write by a caller whose reads the gate restricts SHALL be refused with `WRITE_
 
 #### Scenario: A writer deletes a reference it cannot open
 
-- **WHEN** a restricted writer removes such a reference and writes no marker in its place
+- **WHEN** a restricted writer removes such a reference and writes no marker in its place, and the reference does not go from a frontmatter that still holds a marker
 - **THEN** the edit is written, whether a withheld page answers the reference or no page does
 
 #### Scenario: The stored page spells the link differently in YAML

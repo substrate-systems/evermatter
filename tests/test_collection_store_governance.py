@@ -1626,7 +1626,8 @@ def _hidden_link_ledger(store, tmp_path, monkeypatch):
     feed = store.root / FEED
     feed.parent.mkdir(parents=True)
     feed.write_text("---\ntype: source\nsource_type: other\n---\nFeed.\n", encoding="utf-8")
-    store.create_collection(manifest_path(), manifest_text() + "\nKept beside [[quiet-plan]].\n", why="declare",
+    text = manifest_text().replace("    count:", "    note: {type: string}\n    count:")
+    store.create_collection(manifest_path(), text + "\nKept beside [[quiet-plan]].\n", why="declare",
                             scaffold=False)
     store.append_record(CID, item={"title": "First"}, body="Row beside [[quiet-plan]].\n", why="record")
     store.reconcile_views()
@@ -1703,6 +1704,35 @@ def test_a_restricted_update_keeps_a_rows_hidden_link_and_changes_its_other_fiel
         send({"title": "Second beside [unavailable]"})
     send({"count": 2})
     assert json.loads(store._item(CID, OTHER)["values_json"]) == {"title": title, "count": 2}
+
+
+@pytest.mark.parametrize("path", ["Elsewhere/closed/plan.md", "Elsewhere/closed/scan(1)[a].png"])
+def test_a_field_that_is_wholly_a_hidden_path_reads_and_keeps_like_a_link(store, tmp_path, monkeypatch, path):
+    """The path starts at a folder that shows the caller nothing. Its row, and the row's history, show the marker, so
+    neither an update nor a bulk upsert may store it."""
+    call = _hidden_link_ledger(store, tmp_path, monkeypatch)
+    store.append_record(CID, item={"title": "Second", "note": path}, why="record")
+    [key] = [row[0] for row in store.connection.execute("SELECT item_key FROM items WHERE values_json LIKE '%Second%'")]
+
+    def container():
+        return {"expected_container_hash": store.inspect_collection(CID)["lifecycle_guards"]["expected_container_hash"]}
+
+    def update(changes):
+        return call("record_memory", action="update", collection=CID, item_key=key, changes=changes, why="update",
+                    expected_item_version=store._version(store._item(CID, key)), **container())
+
+    read = next(row for row in call("record_memory", action="query", collection=CID)["rows"] if row["title"] == "Second")
+    assert read["note"] == "[unavailable]"
+    with pytest.raises(OpError, match="this text puts"):
+        update({"note": read["note"]})
+    refused = call("record_memory", action="bulk_upsert", collection=CID, source=FEED, why="feed",
+                   rows=[{"item": {"title": "Second", "note": read["note"], "count": 2}}], **container())
+    assert refused["committed"] is False and refused["rows"][0]["code"] == "WRITE_REFUSED"
+
+    update({"count": 3})
+    assert json.loads(store._item(CID, key)["values_json"]) == {"title": "Second", "note": path, "count": 3}
+    [revision] = call("record_memory", action="history", collection=CID, item_key=key)["revisions"]
+    assert revision["prior"]["values"] == {"title": "Second", "note": "[unavailable]"}
 
 
 def test_a_restricted_file_mode_update_says_why_it_cannot_replace_a_hidden_link(tmp_path, monkeypatch):

@@ -2255,7 +2255,7 @@ def query_collection_and_links(
                                                                    stored=writer is not None),
                 )
             # A restricted caller's filter, sort and aggregate read marked text, so each row is marked before them.
-            by_view = egress.stored_values_by_view(root, policy=policy)
+            by_view = egress.stored_values_by_view(root, policy=policy, rows=True)
             try:
                 result = record_formats.query_collection(
                     root,

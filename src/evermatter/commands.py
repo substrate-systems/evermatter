@@ -6573,7 +6573,7 @@ def op_query_data(
             date_to=date_to,
             date_column=date_column,
             authorize_path=partial(_authorize_dataset_path, vault_root),
-            by_view=egress_module.stored_values_by_view(vault_root),
+            by_view=egress_module.stored_values_by_view(vault_root, rows=True),
         )
     except query_data_module.QueryDataError as e:
         # A folder may exist only to hold pages withheld from this caller, and a
