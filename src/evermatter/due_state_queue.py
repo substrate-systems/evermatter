@@ -161,7 +161,8 @@ def published(vault_root: Path | str) -> tuple[dict[str, Any], Points] | None:
     """The payload that in-process readers read, with the points that it covers.
 
     None when no queue holds one, or when it may miss a commit. It waits up to ``SETTLE_SECONDS`` for a commit
-    whose items are not in the payload yet.
+    whose items are not in the payload yet. A vault that has no payload yet, such as a new one, gets it from a
+    rebuild in the background that this starts: a read door serves no recall of a page before one exists.
     """
     projection = _held(vault_root)
     if projection is None:
@@ -170,9 +171,13 @@ def published(vault_root: Path | str) -> tuple[dict[str, Any], Points] | None:
     settled = projection.settled(time.monotonic() + SETTLE_SECONDS)
     with projection.lock:
         covered = settled or projection.reaches
-        if projection.lost or projection.published is None or covered is None:
-            return None
-        return projection.published, covered
+        if not projection.lost and projection.published is not None and covered is not None:
+            return projection.published, covered
+        # A lost one has its rebuild already. One that the drainer has not read from its file yet needs none.
+        missing = projection.loaded and projection.published is None and not projection.lost
+    if missing:
+        projection.request_rebuild()
+    return None
 
 
 def lost(vault_root: Path | str) -> bool:

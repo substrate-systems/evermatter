@@ -10,7 +10,6 @@ import asyncio
 import copy
 import json
 import os
-from types import SimpleNamespace
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
@@ -22,6 +21,7 @@ from evermatter import (
     find,
     read_door,
     read_door_control,
+    read_door_search,
     read_door_serve,
     read_door_shadow,
     read_engine_search_state,
@@ -33,7 +33,6 @@ from evermatter.collection_store import connection
 from evermatter.governance import egress, principal, receipts
 from evermatter.read_door_process import DOOR
 from evermatter.read_door_shadow import Read
-from evermatter.vault_store import read
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -207,10 +206,12 @@ def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, va
 
     way, reply, receipts = asked()
     assert (way, reply, len(receipts)) == ("served", own, 1)
-    assert "deep" not in str(ask.frames[-1]["state"]), "the engine is asked for the hits alone"
-    with monkeypatch.context() as patch:
-        patch.setattr(read, "pinned_view", lambda _root: SimpleNamespace(revision=2))
-        assert asked()[::2] == ("store_moved", [])
+    assert "deep" not in ask.frames[-1]["args"], "the engine is asked for the hits alone"
+    for saved in ((2, 1), (1, 2)):
+        with monkeypatch.context() as patch:
+            seen = iter(((1, 1), saved))
+            patch.setattr(read_door_search, "commits", lambda _root, seen=seen: next(seen))
+            assert asked()[::2] == ("store_moved", [])
     assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])
 
 

@@ -25,7 +25,7 @@ from read_conformance import (
     serve,
     volatile,
 )
-from read_conformance.child import _carried_out
+from read_conformance.child import _carried_out, _from_its_own_start
 
 from evermatter import read_door_serve, state_paths
 from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
@@ -95,6 +95,22 @@ def test_a_journal_stamp_and_a_governance_chain_hash_are_noise_but_a_chain_posit
         "governance:events/0123abcd/2026-12.jsonl": [{"seq": 3, "event_type": "disclosure"}],
         "log:queries.jsonl": [{"query": "tide"}],
     }
+
+
+def test_the_second_receipt_of_a_case_is_placed_as_if_it_were_the_first() -> None:
+    """Catches a scoreboard on which no recall can match, and one that hides an event at a wrong place of the chain."""
+    def wrote(place: int) -> dict[str, list]:
+        return {
+            "governance:events/0123abcd/2026-12.jsonl": [{"seq": place, "outcomes": [{"level": 4}]}],
+            "state:.governance.sqlite": [{"table": "chain", "delete": {"observed_seq": place - 1}},
+                                         {"table": "chain", "insert": {"observed_seq": place}}],
+            HEAT: [{"table": "heat_events", "insert": {"seq": place}}],
+        }
+
+    first, second = wrote(7), wrote(8)
+    assert _from_its_own_start(second, first) == {**first, HEAT: second[HEAT]}
+    assert _from_its_own_start(wrote(9), first) != {**first, HEAT: wrote(9)[HEAT]}
+    assert _from_its_own_start(second, {}) == second
 
 
 @pytest.mark.parametrize(

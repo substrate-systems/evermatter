@@ -20,6 +20,7 @@ from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is use
 from evermatter import (
     command_surface,
     commands,
+    context_task,
     due_state,
     episode_nudge,
     query_log,
@@ -87,7 +88,8 @@ def test_a_recall_that_is_answered_leaves_the_worker_what_its_own_would(ask, rec
     engine that is not told of the files, the state or the questions that a recall needs."""
     monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path / "logs"))
     monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
-    way, reply, receipts = recall(arguments={"session": "one"})
+    block = {**context_task.empty("ready"), "candidates": [{"title": "Deploy"}, {"title": "Backoff"}]}
+    way, reply, receipts = recall({**packet(), "task_context": block}, arguments={"session": "one"})
     assert way == "served" and len(receipts) == 1
     frame = ask.frames[-1]
     assert frame["state"]["recall"]["turn"] == TURN and "values" in frame["state"]["search"]
@@ -112,7 +114,8 @@ def test_a_recall_that_is_answered_leaves_the_worker_what_its_own_would(ask, rec
     log.unlink()
     with principal.request_scope(principal.owner_principal(surface="mcp")):
         query_log.log_activation_call(vault, packet=reply, session="one", duration_ms=1.0,
-                                      conversation=doors["conversation"], trigger="user_turn")
+                                      conversation=doors["conversation"], trigger="user_turn",
+                                      task_context_guard={"kept": 2, "found": 2, "ms": 0, "stop": None})
     [own] = map(json.loads, log.read_text(encoding="utf-8").splitlines())
     own_to_each = {"ts", "ts_utc", "request_id", "duration_ms"}
     assert {name: value for name, value in doors.items() if name not in own_to_each} == {

@@ -80,4 +80,14 @@ def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], pac
         row=query_log.activation_row(
             root, packet=packet, client=client, session=session, duration_ms=took,
             conversation=working_set_conversation.bound(arguments.get("conversation")).counts,
-            trigger=arguments.get("trigger") or "user_turn"))
+            trigger=arguments.get("trigger") or "user_turn", task_context_guard=_guard(packet)))
+
+
+def _guard(packet: dict[str, Any]) -> dict[str, Any] | None:
+    """What ``context_task.guarded`` counts for the log. The engine reads the block and its sources in one snapshot, so
+    it serves all that it found."""
+    block = packet.get("task_context")
+    if not isinstance(block, dict):
+        return None
+    found = len(block["candidates"]) + len(block["methods"]["items"])
+    return {"kept": found, "found": found, "ms": 0, "stop": None}

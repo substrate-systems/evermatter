@@ -178,6 +178,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
     held = _Held(window, lease, read_engine_client.boundary_digest(root),
                  read_engine_client.governance_digest(root) if records or recall else None)
     with ownership.read_scope(root) as owners:
+        before = read_door_search.commits(root) if search and arguments.get("deep") else None
         answer = _ask(attempt, held, command, root, arguments, started)
         if recall:
             read_door_recall.told_once(attempt, root, answer, arguments.get("session"))
@@ -201,7 +202,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
-                reply = read_door_search.packed(root, answer, shown, arguments) if search else answer.reply
+                reply = read_door_search.packed(root, answer, shown, arguments, before) if search else answer.reply
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
             owners.finish()

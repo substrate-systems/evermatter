@@ -56,6 +56,23 @@ def _carried_out(vault: Path, asked: list[Any], recorder: Any) -> dict[str, list
     return {**rows, "unclassified": unknown} if unknown else rows
 
 
+def _from_its_own_start(rows: dict[str, list[Any]], before: dict[str, list[Any]]) -> dict[str, list[Any]]:
+    """What a call wrote, with each place in the event chain counted as if the call ``before`` it had written no event.
+
+    The two calls of a case write their receipts to one chain, so the second one's stand further down it.
+    """
+    moved = sum(len(events) for sink, events in before.items() if sink.startswith("governance:events"))
+
+    def placed(value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        return {name: held - moved if name in ("seq", "observed_seq") and isinstance(held, int) else placed(held)
+                for name, held in value.items()}
+
+    return {sink: [placed(row) for row in found] if sink.startswith(("governance:events", "state:.governance.sqlite")) else found
+            for sink, found in rows.items()}
+
+
 async def _named(door: Any, case: Case) -> Case:
     """The case with a page that it names as ``{"ref": <title>}`` or ``{"id": <title>}`` by that value.
 
@@ -72,6 +89,8 @@ async def _named(door: Any, case: Case) -> Case:
 async def _serve_case(
     door: Any, engine: Any, recorder: Any, vault: Path, store: Path, case: Case,
 ) -> dict[str, Any]:
+    from evermatter import episode_nudge
+
     from . import engine as engine_module
     from . import translate
 
@@ -87,6 +106,8 @@ async def _serve_case(
         row["translated"] = {"refused": {"code": refusal.code, "message": str(refusal)}}
     before = engine_module.revision(store)
     recorder.delta()
+    # Each case is the first recall of its caller, whatever the cases before it asked.
+    episode_nudge.reset_state()
     # The engine goes first: it writes nothing, and Python's read moves heat that the next ask would see. A recall's
     # receipt is the door's own.
     if leaf is None or engine is None or not row["served"]:
@@ -94,12 +115,12 @@ async def _serve_case(
     elif not store.exists():
         row["engine"] = NO_STORE
     else:
-        row["engine"] = engine.ask(case.op, leaf).wire()
+        row["engine"] = (await engine.ask(case.op, leaf, lambda: door.call(tool, arguments))).wire()
     written = recorder.delta()
     started = time.perf_counter()
     try:
         outcome = await asyncio.wait_for(door.call(tool, arguments), PYTHON_CALL_SECONDS)
-        row["python"] = {**outcome.envelope(), "intents": recorder.delta()}
+        row["python"] = {**outcome.envelope(), "intents": _from_its_own_start(recorder.delta(), written)}
     except Exception as error:  # noqa: BLE001 - a case the oracle cannot serve is a visible outcome, not a crash
         row["python"] = {"crash": f"{type(error).__name__}: {str(error)[:300]}", "intents": recorder.delta()}
     row["python"]["seconds"] = round(time.perf_counter() - started, 4)

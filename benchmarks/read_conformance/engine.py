@@ -15,8 +15,8 @@ import subprocess
 import tempfile
 import threading
 import time
-from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from collections.abc import Awaitable, Callable, Iterator
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -33,7 +33,6 @@ from evermatter import (
     read_door_serve,
     read_engine_client,
     read_gate,
-    recall_summary,
     reply_judge,
     reporting_detail,
     runtime_state,
@@ -122,29 +121,61 @@ def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.Eng
             attempt, held, _COMMANDS[op], vault, leaf, time.monotonic())
 
 
-def _recalled(vault: Path, _op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
-    """A recall as it leaves the door, with what the door leaves its worker to record, or the door's own ``Pass``."""
-    ask, answers = read_door_serve._ask, []  # noqa: SLF001
+@contextmanager
+def _slot(_command: str, vault: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
+    """What the door reads under, as ``read_door_serve._slot`` gives it to the door's process."""
+    with _opened(vault) as (window, lease), mock.patch.object(DOOR, "link", SimpleNamespace(lease=lease)):
+        yield window, lease
+
+
+async def _called(
+    client: read_engine_client.ReadEngineClient, op: str, call: Callable[[], Awaitable[Any]],
+) -> tuple[read_engine_client.EngineReply, Any]:
+    """What the engine said to ``call``, a call of the server's own tool, and what its client got, or the door's ``Pass``.
+
+    For this call alone the server is a door's: the command goes through the door's dispatcher, so a recall and the pack
+    of a deep search get what the server adds to them, and what the door logs names the caller.
+    """
+    command, workers, ask = _COMMANDS[op].name, read_door.command_dispatcher(), read_door_serve._ask  # noqa: SLF001
+    budget_ms = read_door.budget_ms
+    attempt, answers, failed, asking = read_door.Attempt(command=command), [], [], []
+
+    def dispatch(asked: Any, *injected: Any, **arguments: Any) -> Any:
+        if asked.name != command:
+            return workers(asked, *injected, **arguments)
+        asking.append(threading.get_ident())
+        # It stays set after the reply: the server finishes a door's reply in another way than its own.
+        read_door.ATTEMPT.set(attempt)
+        try:
+            return read_door_serve.dispatch(asked, *injected, **arguments)
+        except Exception as error:
+            failed.append(error)
+            raise
 
     def kept(*given: Any) -> read_engine_client.EngineReply:
         answers.append(ask(*given))
         return answers[-1]
 
-    attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS, command=read_door.RECALL)
-    token = read_door.ATTEMPT.set(attempt)
-    try:
-        with (_opened(vault) as (window, lease), principal.invocation_scope(),
-              mock.patch.object(DOOR, "link", SimpleNamespace(lease=lease)),
-              mock.patch.object(read_door_serve, "RECEIPT_SECONDS", SPARE_SECONDS),
-              mock.patch.object(read_door_serve, "_ask", kept)):
-            reply = read_door_serve._serve(  # noqa: SLF001
-                attempt, window, lease, _COMMANDS["recall"], vault, leaf)
-    finally:
-        read_door.ATTEMPT.reset(token)
-        # What this reply told its caller once, Python's own reply to the same case tells again.
-        attempt.take_back()
-    reply = recall_summary.project(reply, str(leaf.get("response_detail") or "compact"))
-    return replace(answers[0], reply=reply, intents=attempt.intents)
+    replaced = {
+        read_door: {"command_dispatcher": lambda: dispatch, "in_door": lambda: read_door.ATTEMPT.get() is not None,
+                    "commands_in": lambda *_modes: (command,),
+                    "budget_ms": lambda *given, **more: budget_ms(*given, **more) + int(SPARE_SECONDS * 1000)},
+        read_door_serve: {"_slot": _slot, "_ask": kept, "RECEIPT_SECONDS": SPARE_SECONDS},
+        # The engine for the call's thread alone: the store's own thread would grant it the store under another epoch.
+        read_engine_client: {"client": lambda: client if threading.get_ident() in asking else None},
+    }
+    with ExitStack() as held:
+        for module, values in replaced.items():
+            held.enter_context(mock.patch.multiple(module, **values))
+        outcome = await call()
+    # What this reply told its caller once, Python's own reply to the same case tells again.
+    attempt.take_back()
+    if failed:
+        raise failed[0]
+    if not answers:
+        # The server refused the arguments before it asked anybody, as it does in each process.
+        raise read_door_serve.Pass("not_dispatched")
+    return replace(answers[0], intents=attempt.intents), outcome.reply
 
 
 def sent_on(vault: Path, reply: Any) -> Any:
@@ -170,6 +201,10 @@ class Answer:
     def wire(self) -> dict[str, Any]:
         return {"status": self.status, "reason": self.reason, "reply": self.reply, "records": self.records,
                 "intents": self.intents, "revision": self.revision, "timings": self.timings}
+
+
+def _answered(answer: read_engine_client.EngineReply, reply: Any) -> Answer:
+    return Answer(answer.status, answer.reason, reply, answer.records, answer.intents, answer.revision, answer.timings)
 
 
 class Engine:
@@ -199,8 +234,20 @@ class Engine:
         self._client.reopen_store(GRANT_EPOCH)
         return self
 
-    def ask(self, op: str, leaf: dict[str, Any]) -> Answer:
-        """The engine's answer to the owner, the only caller whose reads the door gives to an engine."""
+    async def ask(self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Answer:
+        """The engine's answer to the owner, the only caller whose reads the door gives to an engine.
+
+        A recall, and a search whose hits the door packs, are asked through ``call``, the server's own call of the tool.
+        """
+        if op != "recall" and not leaf.get("deep"):
+            return self._asked(op, leaf)
+        try:
+            answer, reply = await _called(self._client, op, call)
+        except read_door_serve.Pass as passed:
+            return Answer("fallback", passed.reason, None, [], [], None, {})
+        return _answered(answer, reply)
+
+    def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:
         asking = threading.get_ident()
 
         def client() -> read_engine_client.ReadEngineClient | None:
@@ -212,11 +259,10 @@ class Engine:
               command_surface.rendering_scope(read_door_serve._tool(_COMMANDS[op].name)),  # noqa: SLF001
               mock.patch.object(read_engine_client, "client", client)):
             try:
-                answer = (_recalled if op == "recall" else _asked)(self._vault, op, leaf)
+                answer = _asked(self._vault, op, leaf)
             except read_door_serve.Pass as passed:
                 return Answer("fallback", passed.reason, None, [], [], None, {})
-            return Answer(answer.status, answer.reason, sent_on(self._vault, answer.reply), answer.records,
-                          answer.intents, answer.revision, answer.timings)
+            return _answered(answer, sent_on(self._vault, answer.reply))
 
     def __exit__(self, *exc: object) -> None:
         # The engine ends with its stdin; one that ignores that is killed so no process outlives the run.

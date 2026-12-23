@@ -72,10 +72,12 @@ def service(tmp_path_factory, built_engine):  # noqa: F811
         yield found
 
 
-def recall(service, turn: str, *, stranger: bool = False, **more):
-    """A call that recalls as the owner does, or as nobody that the vault knows."""
+def recall(service, turn: str, *, stranger: bool = False, connection: str | None = None, **more):
+    """A call that recalls as the owner does, or as nobody that the vault knows. The calls of one ``connection`` are one
+    conversation to the server, and without it each is its own."""
     token = service.token(local=False) if stranger else service.owner
-    return lambda: service.post_mcp("recall_context", {"turn": turn, **more}, token, local=not stranger)
+    headers = {"mcp-session-id": connection} if connection else {}
+    return lambda: service.post_mcp("recall_context", {"turn": turn, **more}, token, local=not stranger, **headers)
 
 
 def packet(response) -> dict:
@@ -231,7 +233,7 @@ import dreamer_fixture
 from evermatter.governance.principal import library_scope
 with library_scope():
     dreamer_fixture.seed(Path({root!r}))
-    print(json.dumps(dreamer_fixture.plant_deliverable(Path({root!r}), {subject!r}, [{other!r}], now=time.time())))
+    print(json.dumps(dreamer_fixture.plant_deliverable(Path({root!r}), {subject!r}, {others!r}, now=time.time())))
 """
 HEARD = """
 import json
@@ -249,7 +251,7 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
     behind, since an advice that comes one recall later would be right too."""
     root, told = str(service.root / "vault"), {}
     steps = iter(STORY)
-    ask = recall(service, "What is our retry policy?", session="one", response_detail="full")
+    ask = recall(service, "What is our retry policy?", connection="story", session="one", response_detail="full")
 
     def ask_at_once(count: int = 1) -> None:
         time.sleep(BEHIND_SECONDS)
@@ -260,10 +262,12 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
 
     warm = recall(service, "What is our retry policy?", session="another")
     served(service, warm) if door else warm()
+    # An upkeep item is told when two pages of independent origin say something new of its subject.
+    others = [service.linked["path"], pages.created(service, "Jitter policy", "Spread what [[Retry policy]] repeats #reliability")["path"]]
     # A saved recap starts the count of a caller's recalls again.
     saved(service, "save_episode", {"summary": "An invented recap.", "subject": "Retry policy", "worked_on": ["The cap"]})
     service.run(PLANT.format(tests=str(Path(dreamer_fixture.__file__).parent), root=root,
-                             subject=service.page["path"], other=service.linked["path"]))
+                             subject=service.page["path"], others=others))
     ask_at_once(2)
     ask_at_once()
     held = service.mcp("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": "relations"}}, service.owner)

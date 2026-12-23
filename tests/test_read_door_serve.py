@@ -80,8 +80,8 @@ def ask(vault, tmp_path, monkeypatch):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
-            def request(*_args, **frame):
-                frames.append(frame)
+            def request(_operation, args, **frame):
+                frames.append({"args": args, **frame})
                 meanwhile()
                 return read_engine_client.EngineReply(
                     "served", None, answer, records=list(records), intents=list(intents))

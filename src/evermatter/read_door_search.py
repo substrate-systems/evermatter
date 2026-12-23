@@ -59,15 +59,32 @@ def hits(answer: read_engine_client.EngineReply) -> list[str]:
     return logged
 
 
-def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str], arguments: dict[str, Any]) -> dict[str, Any]:
+def commits(root: Path) -> tuple[int, int] | None:
+    """The last commit of a page and of a collection, which the store counts apart. None when the vault is in files."""
+    from .collection_store import connection, schema
+    from .vault_store import mode, read
+
+    try:
+        if not mode.store_mode_for_reads(root):
+            return None
+        with read.snapshot(root) as view:
+            [collections] = view.connection.execute(
+                "SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = ?", (schema.META_COMMIT_SEQ,)).fetchone()
+            return view.revision, collections
+    except connection.CollectionStoreError:
+        raise Pass("store_closed") from None
+
+
+def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str], arguments: dict[str, Any],
+           before: tuple[int, int] | None) -> dict[str, Any]:
     """The reply, with the pack of its released hits when the search is ``deep``. The pack reads the pages again, so it
-    is made only over the revision that the engine read."""
+    is made only when nothing was saved since ``before``, the ``commits`` that were the last ones when the engine was
+    asked."""
     if not arguments.get("deep"):
         return answer.reply
     from . import commands
-    from .vault_store import read
 
-    if (view := read.pinned_view(root)) is not None and view.revision != answer.revision:
+    if commits(root) != before:
         raise Pass("store_moved")
     return commands.deep_engine_reply(root, answer.reply, shown, purpose=arguments.get("purpose"))
 
