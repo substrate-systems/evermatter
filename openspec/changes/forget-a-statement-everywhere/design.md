@@ -156,7 +156,8 @@ A refusal that differs by whether the words exist would tell a restricted reader
 | Recap journals | Words cut, numbers computed again; a recap being written reads again | 3 |
 | Records of clean-up runs, and recap journals that carry a run's plan | Not cleaned: a run's name and approval come from its exact text. Named | 3 |
 | Permission receipts | Not changed; they are the legal trail. A path with the words is named as staying | 3 |
-| Reasons of review decisions | Become "removed on request"; the decision stays | 3 |
+| Reasons of review decisions | Become "removed on request"; the decision stays valid. `decision_hash` covers the reason (`relation_review.py:938`) and `prepared.json` holds the number of the file's bytes (`:2727`), so both are written again in one batch, or the next edit of the page is refused. A cut page has a new fingerprint: its decision is carried first, as `plan_anchor_lifecycle` does (`semantic_writes.py:5330`) | 3 |
+| Collections derived from originals | The rows and totals of a removed original go with it and its log entry says so; a cut of the rows alone would come back at the next rebuild. A kept original is named with its collection | 2 |
 | List of past searches | Lines with the words deleted | 3 |
 | Call list, program logs, assistant helper files | Hold no saved text by design; searched, and named if the words are there. Helper files on another computer are named as not searched | 2 |
 | Backups, exports, restore leftovers | Not touched; named with their date | 2 |
