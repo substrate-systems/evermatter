@@ -8253,7 +8253,7 @@ def op_activate_context(
                         # charged into its reserve before any carrier without one, so a full packet cannot either.
                         # The sums are decided under the purpose the request declared, as its citations are.
                         # The ledger and the rows read the store through one shared reader slot and wall-clock bound.
-                        with records_digest.open_reads(vault_root) as store_reads:
+                        with records_digest.open_reads(vault_root, purpose) as store_reads:
                             with principal_module.declared_purpose_scope(purpose), activation_span(
                                 "activation.subject_records"
                             ):

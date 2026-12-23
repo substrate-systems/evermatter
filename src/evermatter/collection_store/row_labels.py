@@ -98,5 +98,11 @@ class RowLabels:
                         "WHERE row_id IN (SELECT value FROM json_each(?))", (json.dumps(sorted(pending)),))]
             values = {row["row_id"]: json.loads(row["values_json"])
                       for row in typed_storage.hydrate(self.writer.connection, rows)}
+        from ..governance import egress
+
+        by_view = egress.stored_values_by_view(self.writer.root, policy=self.writer._operation.policy, rows=True)
         for row_id, ref in pending.items():
-            self.labels[ref] = reference_resolution.label_of(values.get(row_id, {}), fields, ref[2])
+            # Read as `reference_resolution.row_label` reads them.
+            held, key = values.get(row_id, {}), ref[2]
+            held, key = (held, key) if by_view is None else by_view([held, key])
+            self.labels[ref] = reference_resolution.label_of(held, fields, key)

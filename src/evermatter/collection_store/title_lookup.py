@@ -402,7 +402,7 @@ def _decode_batch(session, scopes, projections, physical_rows, row_budget):
             continue
         manifest = scope.manifest
         item_key = decode_item_key(scope.layout, key)
-        row = {"title": values.pop(manifest.title_lookup.field), "details": values,
+        row = {"title": values.pop(manifest.title_lookup.field), "details": session.read_by_view(values),
                "collection": {"title": manifest.title, "ref": memory_refs.memory_ref(manifest.collection_id)},
                "record_ref": collections.record_ref(manifest.collection_id, item_key)}
         yield physical[0], row

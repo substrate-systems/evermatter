@@ -7842,27 +7842,28 @@ def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sen
 
 
 #: The commands that answer with the rows of a collection or a dataset.
-_ROW_COMMANDS = ("record_memory", "plan_memory", "query_data")
-#: The parts of a collection's or a dataset's answer that hold the values of its rows.
+_ROW_COMMANDS = ("record_memory", "plan_memory", "query_data", "query_dataset")
+#: The parts of such an answer that hold the values of its rows.
 # nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
-_ROW_PARTS = ("rows", "aggregate", "groups", "revisions", "spans")
+_ROW_PARTS = ("rows", "aggregate", "groups", "revisions", "spans", "matches")
+#: Where row values sit in any answer: the row of a retired item page, and the rows in a context's two blocks. A new
+#: answer that prints a row needs its place here, and a case in `test_every_answer_prints_a_row_as_its_reader_left_it`.
+_ROW_PLACES = (("store_row",), ("newest",), ("records", "entries", "rows"))
 
 
-#: The parts that hold row values in any answer: the row of a retired item page, and a context's newest rows.
-_ROW_PARTS_ANYWHERE = ("store_row", "newest")
+def _holds_rows(location: tuple[Any, ...], *, own_rows: bool) -> bool:
+    """Whether the part at `location`, its names and list indexes from the top, holds the values of rows; `own_rows`
+    says that the answer is one of `_ROW_COMMANDS`."""
+    names = tuple(name for name in location if isinstance(name, str))
+    return (any(names[-len(place):] == place for place in _ROW_PLACES)
+            or own_rows and len(location) == 1 and location[0] in _ROW_PARTS)
 
 
-def _holds_rows(key: Any, *, own_rows: bool) -> bool:
-    """Whether the part `key` of an answer holds the values of rows; `own_rows` says that it is a part of the whole
-    answer of one of `_ROW_COMMANDS`."""
-    return key in _ROW_PARTS_ANYWHERE or own_rows and key in _ROW_PARTS
-
-
-def _read_by_view(key: Any, *, own_rows: bool) -> bool:
-    """Whether the part `key` of an answer holds the values of a page or of rows. Their reader decides them by the
-    caller's view and puts the marker over an entry, so no later pass may leave one out: a caller that writes back what
-    it read would erase it unseen."""
-    return key == "frontmatter" or _holds_rows(key, own_rows=own_rows)
+def _read_by_view(location: tuple[Any, ...], *, own_rows: bool) -> bool:
+    """Whether the part at `location` holds the values of a page or of rows. Their reader decides them by the caller's
+    view and puts the marker over an entry, so no later pass may leave one out: a caller that writes back what it read
+    would erase it unseen."""
+    return location[-1] == "frontmatter" or _holds_rows(location, own_rows=own_rows)
 
 
 class _HeldRows:
@@ -7873,19 +7874,19 @@ class _HeldRows:
         self.value = value
 
 
-def _with_rows_held(value: Any, *, own_rows: bool = False) -> Any:
-    if type(value) is dict:
-        return {key: _HeldRows(item) if _holds_rows(key, own_rows=own_rows) else _with_rows_held(item)
-                for key, item in value.items()}
-    return [_with_rows_held(item) for item in value] if type(value) is list else value
+def _with_rows_held(value: Any, location: tuple[Any, ...] = (), *, own_rows: bool) -> Any:
+    if isinstance(value, Mapping):  # A sealed answer too: its evidence is read before this and sealed on again after.
+        return {key: _HeldRows(item) if _holds_rows(place := (*location, key), own_rows=own_rows)
+                else _with_rows_held(item, place, own_rows=own_rows) for key, item in value.items()}
+    return [_with_rows_held(item, location, own_rows=own_rows) for item in value] if isinstance(value, list) else value
 
 
 def _with_rows_shown(value: Any, shown: Callable[[Any], Any]) -> Any:
     if isinstance(value, _HeldRows):
         return shown(value.value)
-    if type(value) is dict:
+    if isinstance(value, dict):
         return {key: _with_rows_shown(item, shown) for key, item in value.items()}
-    return [_with_rows_shown(item, shown) for item in value] if type(value) is list else value
+    return [_with_rows_shown(item, shown) for item in value] if isinstance(value, list) else value
 
 
 def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, directory: str | None = None) -> Any:
@@ -11946,6 +11947,10 @@ class StoredValuesByView:
         # As in a page's frontmatter, the marker takes the place of a key, so that a row written back loses none unseen.
         return self._gate._gate_payload(values, scan_strings=True, frontmatter=self._rows)
 
+    def ready(self) -> None:
+        """Index what the marking reads, for a caller whose own time starts after this."""
+        self._gate._ensure_index()
+
     def frontmatter(self, field: str, value: Any) -> Any:
         """The value at or below the frontmatter `field` as a read of its page shows it."""
         if field in _frontmatter_reference_fields():
@@ -14609,7 +14614,7 @@ def filter_withheld_entries(
             kept_pairs: dict[Any, Any] = {}
             for key, value in node.items():
                 child_location = (*location, key)
-                if _read_by_view(key, own_rows=_own_rows and not location) and _view_judged():
+                if _read_by_view(child_location, own_rows=_own_rows) and _view_judged():
                     # The reader of a page or a row has judged its values, and alike for a withheld and an absent page.
                     # This check refuses a name only when a withheld page has it, so a writer could test guesses here.
                     if _artifact_scan_demand is not None:
@@ -14683,7 +14688,7 @@ def filter_withheld_entries(
             here = directory if here is None else here
             for key, value in node.items():
                 child_location = (*location, key)
-                if _read_by_view(key, own_rows=_own_rows and not location) and _view_judged():
+                if _read_by_view(child_location, own_rows=_own_rows) and _view_judged():
                     continue
                 if _path_like(key) is not None:
                     yield from _candidate_paths({"path": key}, here, ())

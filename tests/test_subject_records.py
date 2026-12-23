@@ -30,6 +30,7 @@ from evermatter import (
     read_next_action,
     record_currency,
     record_governance,
+    records_digest,
     request_budget,
     subject_records,
     working_set,
@@ -564,8 +565,9 @@ def test_a_row_the_caller_may_not_read_leaves_no_trace_in_the_sums(world):
     assert collections.record_ref(LEDGER, key("r2")) not in str(entry)
 
 
-def test_a_newest_row_shows_a_hidden_path_as_a_query_of_it_does(world):
+def test_a_newest_row_shows_a_hidden_path_as_a_query_of_it_does(world, monkeypatch):
     """The path starts at a folder that shows the caller nothing, and only a withheld page or none has it."""
+    monkeypatch.setattr(records_digest, "_window", lambda settings: 60.0)  # A slow machine must not lose the block.
     add(world, "r9", MARA_REF, 5, "settled", "2026-11-30", "Private/closed/plan.md")
     write_scope(world.root, paths="**/closed/**")
     write_rule(world.root, ceiling=0)

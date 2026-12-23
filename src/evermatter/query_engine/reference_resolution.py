@@ -217,7 +217,7 @@ def row_label(session, row: ResolvedRow) -> str:
     """What names a resolved row to the caller: its natural-key values they may read, else its item key."""
     fields = label_fields(row.lookup)
     values = session.lookup_values(row.lookup.collection_id, row.row_id, fields) if fields else {}
-    return label_of(values, fields, row.item_key)
+    return label_of(session.read_by_view(values), fields, session.read_by_view(row.item_key))
 
 
 def row_labeller(session):
