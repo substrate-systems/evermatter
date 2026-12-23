@@ -256,14 +256,34 @@ Until Python's core paths retire, a setting SHALL bring back Python's implementa
 - **WHEN** the core is the listener, retirement has no approval, and the setting goes back to Python
 - **THEN** Python's listener takes the requests after a restart, and its filter checks every reply
 
+### Requirement: Each release fetches the core of its own version
+
+On a platform that has a build, every install and every upgrade SHALL put the core of exactly its own release into that release's folder, without a build. It SHALL take only a package that the index names as published by this repository's release workflow, with the hash that the index gives. The core SHALL name the same release before the service can find it. The step SHALL start nothing and SHALL change no setting.
+
+#### Scenario: The core cannot be fetched
+
+- **WHEN** the index does not answer, or has no core of this release for this processor
+- **THEN** the install or the upgrade ends as it would without this step
+- **AND** Python serves every command, and the status names the reason
+
+#### Scenario: Somebody else published the package
+
+- **WHEN** the index names another publisher for the core of this release, or none
+- **THEN** the release gets no core, and the status names that reason
+
+#### Scenario: The core names another release
+
+- **WHEN** the fetched program does not start, or names another release than the service
+- **THEN** the service never finds it, and the status names that reason
+
 ### Requirement: No release and no install depends on the core's package
 
 The core's program SHALL ship in a package of its own, at the version of the main package. A build or a publication of that package that fails SHALL NOT delay or fail the main package, the images or the registry entry. No install or upgrade SHALL need it. The service SHALL run only the program in the folder of its own release, and SHALL import nothing from that folder. A later publication for the same release SHALL use the wheels that the first one built.
 
 #### Scenario: A release has no core beside it
 
-- **WHEN** an install or an upgrade finishes, and nobody has put the core of that release into its folder
-- **THEN** Python serves every command, and the status says that the core is not installed
+- **WHEN** an install or an upgrade finishes without the core of its release
+- **THEN** Python serves every command, and the status says that the core is absent and why
 - **AND** the service does not use the core of an earlier release
 
 #### Scenario: The index refuses the first upload

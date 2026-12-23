@@ -64,6 +64,7 @@ class ReadEngineSupervisor:
         *,
         binary: Callable[[], Path | None],
         memory_bytes: int,
+        absence: Callable[[], str] = lambda: "not_installed",
         probe_seconds: float = PROBE_SECONDS,
         ready_seconds: float = READY_SECONDS,
         backoff_first: float = BACKOFF_FIRST_SECONDS,
@@ -72,6 +73,7 @@ class ReadEngineSupervisor:
     ):
         self.socket_path = socket_path
         self._binary = binary
+        self._absence = absence
         self.memory_bytes = memory_bytes
         self.probe_seconds = probe_seconds
         self.ready_seconds = ready_seconds
@@ -109,6 +111,7 @@ class ReadEngineSupervisor:
         return cls(
             runtime_dir / read_engine_client.SOCKET_NAME,
             binary=lambda: _installed(read_engine_client.engine_binary(*release())),
+            absence=lambda: read_engine_client.absence(read_engine_client.engine_binary(*release())),
             memory_bytes=policy.read_engine_memory_bytes,
             **options,
         )
@@ -194,7 +197,7 @@ class ReadEngineSupervisor:
             binary = self._binary()
             if binary is None:
                 # The serving release ships no engine; check again when the release may have changed.
-                self.state, self.reason = "absent", "not_installed"
+                self.state, self.reason = "absent", self._absence()
                 await asyncio.sleep(self.probe_seconds)
                 continue
             self.state, self.reason = ("starting" if self.restarts == 0 else "restarting"), None

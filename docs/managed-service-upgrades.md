@@ -106,9 +106,9 @@ group-writable config, is reported under `hook_refresh` in the upgrade result
 and surfaced by `evermatter doctor` (`upgrade.hook_refresh`), not raised. Set
 `EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH` to opt out.
 
-The installers do not ask for the optional read engine, `evermatter-core`, yet. Without it the service reads through
-Python. To run its shadow on a Linux service, add the engine by hand after each upgrade:
-[Add the read engine to a service by hand](release.md#add-the-read-engine-to-a-service-by-hand).
+On Linux, every upgrade also fetches the optional read engine, `evermatter-core`, of the same release. It stays off
+until you switch it on. When it cannot be fetched, the upgrade goes on, the service reads through Python, and the
+status names the reason: [The read engine of a service](release.md#the-read-engine-of-a-service).
 
 The engine reads pages only in a vault of the nested layout so far. A new vault has the root layout unless you chose
 the other one, and Python then answers its page reads. The service status counts each of them under `vault_layout`.

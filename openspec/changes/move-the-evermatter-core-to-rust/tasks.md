@@ -38,9 +38,10 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 3.13 Before the first switch: give a command back to the worker once a second read confirms that the door served a wrong reply, until the door starts again or its owner clears it.
   - Proof: `tests/test_read_door_on.py` has the confirmed difference, the ones that a second read does not confirm, the other command, the next door and the owner's way back. The native test of 3.7 does it with the real engine and socket.
 - [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has the three results of design D10.
-- [ ] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
-  - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_by_hand.py`. This stays open until a release has put the wheels on PyPI.
-- [ ] 3.11 The installers fetch the engine once its project exists on PyPI, with a check of who published it. Until then an operator adds it by hand (`docs/release.md`).
+- [x] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
+  - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_install.py`. Release 0.259.0 has its wheels on PyPI.
+- [x] 3.11 Every install and upgrade on Linux fetches the engine of its own release from PyPI, with a check of who published it, and goes on without it when that fails (design D11).
+  - Proof: `tests/test_read_engine_install.py` with invented wheels and the real uv, `test_a_staged_release_fetches_its_read_engine_and_goes_on_without_it`, and `test_every_release_path_fetches_the_read_engine_and_ends_well_without_it`.
 - [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
 
 ## 4. Closure

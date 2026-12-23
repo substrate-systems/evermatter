@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import inspect
 import os
 import socket
@@ -88,6 +89,25 @@ def test_a_release_without_the_engine_reports_it_absent(tmp_path, monkeypatch):
     pure = str(tmp_path / "pure" / "bin" / "python")
     assert read_engine_supervisor.ReadEngineSupervisor.for_service(tmp_path, release=lambda: (pure, None)) is None
     assert read_engine_supervisor.unsupervised_status(pure)["summary"] == "engine absent: not_installed"
+
+
+@pytest.mark.parametrize(("noted", "reason"), [("no_wheel\n", "no_wheel"), ("", "not_installed"), ("no wheel, see /tmp\n", "not_installed")])
+def test_the_status_names_why_the_installer_left_the_engine_out(tmp_path, release, monkeypatch, noted, reason):
+    """Both for a manager that starts without an engine and for one whose next release has none."""
+    monkeypatch.setenv(read_engine_client.SWITCH_ENV, "shadow")
+    monkeypatch.setenv(GRANT_ENV, "256")
+    upgraded = str(tmp_path / "upgraded" / "bin" / "python")
+    folder = read_engine_client.engine_binary(upgraded).parents[1]
+    folder.mkdir(parents=True)
+    (folder / read_engine_client.ABSENCE_NOTE).write_text(noted)
+    assert read_engine_supervisor.unsupervised_status(upgraded)["summary"] == f"engine absent: {reason}"
+
+    serving = [release]
+    supervisor = read_engine_supervisor.ReadEngineSupervisor.for_service(tmp_path, release=lambda: (serving[0], None))
+    serving[0] = upgraded
+    with pytest.raises(TimeoutError):
+        asyncio.run(asyncio.wait_for(supervisor.run(), 0.2))
+    assert supervisor.status()["summary"] == f"engine absent: {reason}" and not (tmp_path / "started").exists()
 
 
 def test_a_release_upgraded_in_place_does_not_find_the_engine_of_the_one_before(release):

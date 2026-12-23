@@ -118,7 +118,7 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 
 | What fails | The worker starts | What the status says |
 |---|---|---|
-| The engine is not installed, or has no build for the platform | at once: no door runs | `not_installed` or `platform` |
+| The engine is not installed, or has no build for the platform | at once: no door runs | `platform`, or why the installer left it out, such as `no_wheel` |
 | The engine is dead | at once | `engine_unavailable`, or `engine_exit` for a read that it had begun. The manager starts it again |
 | The engine hangs | after 0.75 seconds at most | `engine_timeout`. The manager ends it after three probes without an answer |
 | The engine has another release | at once: the door asks for no request | `engine_version` |
@@ -196,9 +196,13 @@ A `governance` difference counts at once and is never excused. The worker's seco
 
 ### D11. The engine is an optional package of its own
 
-The engine ships as `evermatter-core`, a separate distribution with wheels only, at the version of the main package. The installers do not ask for the engine yet. For a service that runs the shadow, an operator adds it by hand (`docs/release.md`). Neither the main package's metadata nor `uv.lock` names it, so every install succeeds without it, and reads stay on Python.
+The engine ships as `evermatter-core`, a separate distribution with wheels only, at the version of the main package. Neither the main package's metadata nor `uv.lock` names it, so every install succeeds without it, and reads stay on Python.
 
 The engine lives in a folder of its own in the directory of its release, and the folder's name holds the version. The service runs the binary there and imports nothing from the folder. An upgrade never finds the engine of another release there.
+
+**Every install and upgrade on Linux fetches the engine.** The release that was just installed does it itself (`evermatter.read_engine_install`), so the version, the folder and the platform are its own. It asks PyPI for its wheel and for the publisher of that wheel, and takes it only from this repository's release workflow. uv fetches the wheel by its hash. The program must then name the same release. The folder gets its name last, because the launcher starts an engine as soon as it finds one.
+
+Whatever fails leaves the install as it is: the folder then holds the reason, and the status shows it. A managed upgrade fetches while the old worker serves. An operator that predates this step hands the staging to the one of the checkout. The publisher is PyPI's statement, which the step does not verify against the signature log: whoever could forge it could also replace the main package.
 
 The release publishes the package in jobs that no other job needs. A wheel on the GitHub release is the original of its platform, and a retry publishes it and never builds it again. When PyPI holds a file that is not the release's copy, the run fails and the main package still goes out.
 

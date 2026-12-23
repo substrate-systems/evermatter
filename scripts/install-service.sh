@@ -729,6 +729,8 @@ if [[ "$MODE" == "release" ]]; then
     else
         uv pip install --upgrade --python "$VENV_PYTHON" "$PACKAGE_REQUIREMENT" --compile-bytecode
     fi
+    # The launcher looks for an engine once, when it starts.
+    evermatter_add_read_engine "$VENV_PYTHON"
 fi
 if [[ "$EXISTING_SERVICE" == 1 ]]; then
     evermatter_update_transition_receipt \

@@ -34,6 +34,8 @@ SWITCH_ENV = "EVERMATTER_READ_ENGINE"
 SOCKET_ENV = "EVERMATTER_READ_ENGINE_SOCKET"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 BINARY_NAME = "evermatter-read"
+#: The file in an engine's folder that says why the installer left the engine out (``read_engine_install``).
+ABSENCE_NOTE = "absent"
 SOCKET_NAME = "read-engine.sock"
 #: Must equal the engine's ``PROTOCOL_VERSION``; a mismatch is refused at the handshake.
 PROTOCOL_VERSION = 1
@@ -112,6 +114,15 @@ def engine_binary(python: str | os.PathLike[str] | None = None, version: str | N
     return directory / f"read-engine-{version or __version__}" / "bin" / BINARY_NAME
 
 
+def absence(binary: Path) -> str:
+    """Why a release has no engine: the installer's reason, or ``not_installed`` when it left none."""
+    try:
+        noted = (binary.parents[1] / ABSENCE_NOTE).read_text(encoding="ascii").strip()
+    except (OSError, ValueError):
+        noted = ""
+    return noted if noted.isidentifier() else "not_installed"
+
+
 def availability(*, environ: Any = None, python: str | os.PathLike[str] | None = None, version: str | None = None,
                  policy: Any = None) -> Availability:
     """Decide, without starting anything, whether an engine may run here and why not."""
@@ -119,7 +130,7 @@ def availability(*, environ: Any = None, python: str | os.PathLike[str] | None =
         return Availability("absent", "platform")
     binary = engine_binary(python, version)
     if not os.access(binary, os.X_OK):
-        return Availability("absent", "not_installed")
+        return Availability("absent", absence(binary))
     mode = switch(environ)
     if mode != "shadow" and mode != "on":
         return Availability("off", "switch" if mode == "off" else "switch_invalid")

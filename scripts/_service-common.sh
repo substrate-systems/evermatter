@@ -1296,6 +1296,13 @@ evermatter_move_service_venv() {
         || evermatter_explain_old_python "$EXOMEM_UV_LACKS_PYTHON"
 }
 
+# Let the release that interpreter $1 runs fetch its own read engine. Python answers every read without one, so
+# neither a failure nor an older release, which has no such step, ends an install.
+evermatter_add_read_engine() {
+    "$1" -I -m evermatter.read_engine_install >&2 \
+        || echo "The read engine was not added. The service answers every read in Python." >&2
+}
+
 evermatter_install_lock() {
     local python="$1" lock="$2"
     shift 2
