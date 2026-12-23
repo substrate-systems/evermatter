@@ -7841,6 +7841,12 @@ def _gate_whole_answer(
 _PLANNED_MOVE = ("summary", "moves", "shown", "to")  # nosemgrep: ep-word-set -- keys of the relocation preview
 
 
+def _answers_from_stored_plan(command_name: str, request_kwargs: Mapping[str, Any] | None) -> bool:
+    """Whether an answer tells of a stored plan. A plan that the caller sends holds the caller's own words."""
+    sent = request_kwargs or {}
+    return command_name == "maintain_memory" and sent.get("mode") == "curation" and sent.get("curation_action") != "propose"
+
+
 def _planned_name_tag(answer: Mapping[str, Any]) -> str | None:
     """The tail that a view gives the file name of the page that this draft would create."""
     from . import read_view
@@ -7938,7 +7944,7 @@ def _read_by_view(location: tuple[Any, ...], *, own_rows: bool) -> bool:
 
 
 def _with_unseen_paths_marked(
-    result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False, plans_moves: bool = False,
+    result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False, plans_moves: bool = False, stored_plan: bool = False,
 ) -> Any:
     """A restricted caller's answer with the marker over each text and key that is nothing but the path of a page or an
     attachment outside the managed root, where no file that the caller may see answers it.
@@ -7952,6 +7958,9 @@ def _with_unseen_paths_marked(
     no such field. A producer that fills one of these from stored text reads that text by the caller's view first. The
     place where a relocation would put a page is always the marker (`plans_moves`): a title can hold a link to a hidden
     page, a number says that a page holds the name, and another caller's plan can name a hidden folder.
+
+    In the answer about a stored plan (`stored_plan`) a `path` can name a page that the plan has not made yet, so there
+    the marker stands over each path that no file answers which the caller may see.
 
     The store proved the paths of a sealed answer that its evidence lists, and nothing else in it, so the rest is read
     here as in any other answer.
@@ -7983,6 +7992,8 @@ def _with_unseen_paths_marked(
                     item = gate.without_whole_paths(item)
                 elif not _holds_rows(here, own_rows=own_rows) and (not _names_own_item(here) or isinstance(item, Mapping)):
                     item = walked(item, here, proven)
+                elif stored_plan and here not in proven:
+                    item = gate.without_whole_paths(item)
                 shown[UNAVAILABLE_REFERENCE if hides(key) else key] = item
             same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
             return value if same else shown
@@ -8682,7 +8693,8 @@ def _postfilter(
     if caller_restricted(vault_root, purpose=(request_kwargs or {}).get("purpose")):
         result = _with_unseen_paths_marked(
             result, _view_gate(vault_root, principal=None, purpose=(request_kwargs or {}).get("purpose")),
-            own_rows=command_name in _ROW_COMMANDS, plans_moves=command_name == "maintain_memory")
+            own_rows=command_name in _ROW_COMMANDS, plans_moves=command_name == "maintain_memory",
+            stored_plan=_answers_from_stored_plan(command_name, request_kwargs))
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
     with call_spans.span("egress.cross_check"):

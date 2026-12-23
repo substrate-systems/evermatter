@@ -27,11 +27,13 @@ from test_root_unique_names import (
     LINKED_TITLE,
     MAINTAIN,
     RESTRICTED_WRITER,
+    UNIT,
     _apply,
     _apply_journal,
     _plan_journal,
     _relocation,
     _retitled,
+    _write,
 )
 from test_root_unique_names import journal_vault as journal_vault
 from test_root_unique_names import root_vault as root_vault
@@ -40,8 +42,11 @@ from test_structured_file_migration import FIRST_ID, _seed, _update_title
 from evermatter import (
     adoption_proposals,
     adoption_run,
+    commands,
     curation,
     find,
+    note,
+    note_types,
     records,
     relocate,
     structured_files,
@@ -335,3 +340,104 @@ def test_each_function_that_makes_a_file_name_is_in_the_list() -> None:
     listed = set().union(*CALLERS.values())
     found = _naming_callers()
     assert (found - listed, listed - found) == (set(), set())
+
+
+#: The pages that a stored plan can name before they exist, by note type.
+PLANNED_TYPES = ("insight", "failure", "pattern")
+
+
+@pytest.mark.parametrize("note_type", PLANNED_TYPES)
+@pytest.mark.parametrize("held", ["withheld", "absent"])
+def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans(
+    root_vault: Path, note_type: str, held: str
+) -> None:
+    """The preview and the status of the owner's plan printed the planned name in fields named `path`, which say what an
+    answer is about. The folder of the new page held nothing that the caller sees."""
+    step = {"step_id": "s1", "kind": "create-note", "args": {
+        "title": LINKED_TITLE, "note_type": note_type, "content": UNIT, "relation_disposition": "reviewed_none",
+        "relation_review_reason": "The fixture has no page to relate it to."}}
+
+    def ask(action: str) -> dict:
+        return writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action=action, run_id=plan["run_id"])
+
+    with library_scope():
+        if held == "withheld":
+            hidden = root_vault / HIDDEN
+            hidden.parent.mkdir(parents=True, exist_ok=True)
+            hidden.write_text("---\ntype: insight\ntitle: Harbour budget\n---\n\nText.\n", encoding="utf-8")
+        plan = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="propose",
+            plan={"version": 1, "title": "Add a page", "steps": [step]})
+        assert "Review of Insights Harbour budget" in str(ask("preview")["binding_manifest"])
+    _withhold_from_external(root_vault, HIDDEN)
+
+    with request_scope(RESTRICTED_WRITER):
+        answers = {action: str(ask(action)) for action in ("preview", "status")}
+    assert {action: "arbour" in answer for action, answer in answers.items()} == {"preview": False, "status": False}
+    assert egress.UNAVAILABLE_REFERENCE in answers["preview"]
+
+    # The plan is stale now: its blockers, and the refusal to apply it, tell about the same place.
+    with library_scope():
+        planned = ask("preview")["binding_manifest"][0]["path"]
+        (root_vault / planned).parent.mkdir(parents=True, exist_ok=True)
+        (root_vault / planned).write_text("---\ntype: insight\ntitle: Taken\n---\n\nText.\n", encoding="utf-8")
+        assert ask("preview")["binding_health"] == "stale"
+    _withhold_from_external(root_vault, HIDDEN, planned)
+    with request_scope(RESTRICTED_WRITER):
+        stale = ask("preview")
+        with pytest.raises((OpError, ValueError)) as refused:
+            _apply(root_vault, plan)
+    assert stale["binding_health"] == "stale"
+    assert "arbour" not in str(stale) and "arbour" not in str(refused.value)
+
+
+@pytest.mark.parametrize("held", ["withheld", "absent"])
+def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(root_vault: Path, held: str) -> None:
+    """The refusal repeated the replaced page's path, and only its last word became the marker."""
+    with library_scope():
+        old = _write(root_vault, "Zebra quorum lantern", note_type="insight")
+        plan = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="propose",
+            plan={"version": 1, "title": "Replace a page", "steps": [{"step_id": "s1", "kind": "supersede", "args": {
+                "old_path": old, "title": LINKED_TITLE, "note_type": "insight", "content": UNIT,
+                "reason": "The reviewed conclusion changed.", "relation_disposition": "reviewed_none",
+                "relation_review_reason": "The fixture has no page to relate it to."}}]})
+        if held == "absent":
+            (root_vault / old).unlink()
+    find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/**")
+
+    with request_scope(RESTRICTED_WRITER):
+        with pytest.raises((OpError, ValueError)) as applied:
+            _apply(root_vault, plan)
+        with pytest.raises(ValueError) as unavailable:
+            commands._replacement_predecessor_hash(root_vault, old)
+        assert not relocate.names_a_hidden_title(root_vault, [{"kind": "supersede", "args": {
+            "old_path": old, "title": LINKED_TITLE}}]) or held == "absent"
+    for refused in (applied, unavailable):
+        assert not any(word in str(refused.value).lower() for word in ("zebra", "quorum", "arbour"))
+
+
+@pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])
+def test_a_move_that_would_add_to_a_hidden_name_is_refused_when_it_is_planned(
+    root_vault: Path, monkeypatch, identity: str | None, moves: bool
+) -> None:
+    """The name followed the title already, so the plan was made and only its application was refused, for every page."""
+    page = "Research/Review of Insights Harbour budget.md"
+    note_type = note_types.Basis(root_vault).resolve("research-note").require()
+    monkeypatch.setattr(note, "planned_destination", lambda *_args, **_kwargs: "Research/Meadow/Any.md")
+    _withhold_from_external(root_vault, HIDDEN)
+
+    def planned() -> str | None:
+        return relocate.planned_path(
+            root_vault, page, note_type, LINKED_TITLE, relocate.Names(root_vault), project="meadow", identity=identity)
+
+    with request_scope(RESTRICTED_WRITER):
+        if moves:  # A page without an identity keeps its name in the other folder.
+            assert planned() == "Research/Meadow/Review of Insights Harbour budget.md"
+        else:
+            with pytest.raises(ValueError, match=egress.TITLE_NOT_READABLE):
+                planned()
+    with library_scope():
+        assert planned() == "Research/Meadow/Review of Insights Harbour budget.md"

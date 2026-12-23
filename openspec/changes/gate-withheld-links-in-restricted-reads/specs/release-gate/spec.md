@@ -355,6 +355,12 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 - **THEN** the plan is refused with the fixed reason, and nothing changes
 - **AND** the owner can still apply it
 
+#### Scenario: The preview of a plan that would make a page
+
+- **WHEN** a restricted caller previews a stored plan that creates a page
+- **THEN** every field that names the new page reads `[unavailable]`, whatever the title holds
+- **AND** the owner's preview names the page
+
 #### Scenario: A run that the owner began
 
 - **WHEN** a restricted caller resumes a run that the owner approved, retries its failed import or finishes a row that another caller held, and what is left names a page after such a text

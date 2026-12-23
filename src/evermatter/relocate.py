@@ -1149,40 +1149,42 @@ def names_a_hidden_title(root: Path, steps: Iterable[Mapping[str, Any]]) -> bool
     """Whether one of these steps names a page after a title that the caller does not read in full.
 
     A step that creates a page brings its title, one that adds a collection row brings the fields that
-    name its page, and a move that changes the file name follows the title of the page. Another caller's stored plan can hold such a name. Its preview shows the
-    marker, and applying it would give the name back as the page's own. A name that the caller
-    wrote counts too: an exception for it would tell a guess from a miss. A step on a page or a
-    collection that the caller may not see is left to the step's own checks, which answer as for
-    one that is absent.
+    name its page, and a move that changes the file name follows the title of the page. Another
+    caller's stored plan can hold such a name. Its preview shows the marker, and applying it would
+    give the name back as the page's own. A name that the caller wrote counts too: an exception for
+    it would tell a guess from a miss. A step on a page or a collection that the caller may not see
+    is left to the step's own checks, which answer as for one that is absent. Those are the page
+    that a new one replaces too.
     """
     from . import record_governance, structured_collections
     from .governance import egress
 
-    names = Names(root)
     if not egress.caller_restricted(root):
         return False
+    hides = egress.title_hider(root)
     for step in steps:
         args = step.get("args") or {}
         if isinstance(args.get("item"), Mapping):
             try:
-                manifest = record_governance.resolve_collection(root, args["collection"])
+                manifest = record_governance.resolve_collection_without_receipt(root, args["collection"])
             except (structured_collections.CollectionError, KeyError):
                 continue
-            if structured_collections.names_hidden_text(manifest, args["item"], names.hides_part_of):
+            if structured_collections.names_hidden_text(manifest, args["item"], hides):
                 return True
-        created = curation._CREATED_TITLE_ARGUMENT.get(step.get("kind"), "title")  # noqa: SLF001
-        if isinstance(args.get(created), str) and names.hides_part_of(args[created]):
-            return True
         old, new = args.get("old_path"), args.get("new_path")
-        if (step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name
-                or egress.write_target_withheld(root, old)):
+        if isinstance(old, str) and egress.write_target_withheld(root, old):
+            continue
+        created = curation._CREATED_TITLE_ARGUMENT.get(step.get("kind"), "title")  # noqa: SLF001
+        if isinstance(args.get(created), str) and hides(args[created]):
+            return True
+        if step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name:
             continue
         try:
             _path, text = curation._read_page(root, old)  # noqa: SLF001
         except curation.CurationError:  # The step's own checks answer for a page that is gone.
             continue
         frontmatter, body, _raw = vault.parse_frontmatter(text)
-        if names.hides_part_of(vault.authored_title(frontmatter, body)):
+        if hides(vault.authored_title(frontmatter, body)):
             return True
     return False
 
@@ -1263,8 +1265,8 @@ def planned_path(
     that the caller cannot see never changes the name. A restricted caller's page with no
     identity keeps its name: any suffix would be made up. In a `nested` vault nothing changes.
 
-    A page whose title the caller does not read in full is refused, unless its name follows that
-    title already: the new name would show the hidden part (`Names.hides_part_of`).
+    A page whose title the caller does not read in full is refused, unless it keeps its name: a new
+    name would show the hidden part (`Names.hides_part_of`), also with only a number added.
     """
     from . import note, title_occupancy
     from .governance import egress
@@ -1272,7 +1274,9 @@ def planned_path(
     if note_type is None or not renamed_by_title(path, note_type):
         return None
     current = PurePosixPath(path)
-    if names.hides_part_of(title):
+    unnamed = names.vault_wide and identity is None and egress.caller_restricted(root)
+    hidden = not unnamed and names.hides_part_of(title)
+    if hidden:
         try:
             follows = title_stem(root, path, note_type, title) in (None, current.stem)
         except (OpError, ValueError):  # The error can repeat the title.
@@ -1292,7 +1296,7 @@ def planned_path(
         )
         parent = PurePosixPath(planned).parent.as_posix()
     vault_wide = names.vault_wide
-    if vault_wide and identity is None and egress.caller_restricted(root):
+    if unnamed:
         # Only a project move can still take the page to another folder, and it keeps its name there
         # by the per-folder rule: a number from the vault-wide rule would report a withheld namesake.
         stem, vault_wide = current.stem, False
@@ -1333,6 +1337,8 @@ def planned_path(
     target = free.relative_to(root).as_posix()
     if vault.vault_name_key(target) == vault.vault_name_key(path):
         return None
+    if hidden and PurePosixPath(target).name != current.name:
+        raise ValueError(egress.TITLE_NOT_READABLE)
     names.claim(target)
     return target
 
