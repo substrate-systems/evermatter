@@ -400,17 +400,90 @@ The Cloud gateway SHALL answer each upload refusal that it makes itself with a J
 
 ### Requirement: A download reply carries no command
 
-A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. The skill text SHALL give the person that link and no command. Where a Cloud cell sets no link, the reply SHALL name the artifact and say that the person can open it in their own client. A personal server SHALL keep its native MCP blob and HTTPS delivery unchanged. No server reply and no plugin text in this change SHALL carry a download command.
+A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. No server reply, error, `outcome` or tool description SHALL carry a download command. An `outcome` SHALL stay a line that can be repeated to the person. Where a Cloud cell sets no link, the reply SHALL name the artifact and say that the person can open it in their own client. A personal server SHALL keep its native MCP blob and HTTPS delivery unchanged.
 
 #### Scenario: A Cloud cell with uploads on
 
 - **WHEN** an agent asks a Cloud cell with uploads on for an original
-- **THEN** the reply carries `link` and no `next_step`, and the skill gives the person the link
+- **THEN** the reply carries `link` and no `next_step`, and no text in it names a command
+- **AND** its `outcome` holds no text addressed to the agent
 
 #### Scenario: No link exists
 
 - **WHEN** an agent asks a Cloud cell with uploads off for an original
 - **THEN** the reply names the artifact and says that the person can open it in their own client, and it carries no command
+
+### Requirement: The skill writes the pinned download command
+
+In every edition except the listed Claude edition, the skill text SHALL write the pinned `cloud download` command with its output folder and one `--link` for each file, each reply `link` as one single-quoted word. No file name SHALL enter it, and the vault path only percent-encoded inside the link. It SHALL offer the command only where a browser is on the same computer as the shell, and otherwise give the person the link. The listed Claude edition SHALL name no command.
+
+#### Scenario: An agent with a shell recovers originals
+
+- **WHEN** an agent whose shell has network, `uvx` and a browser on the same computer runs the skill's `uvx evermatter@<exomem-release> cloud download` line with the replies' links
+- **THEN** it runs one command that asks for one sign-in
+- **AND** the built skill names the package's own release in place of `<exomem-release>`
+
+#### Scenario: A file is not kept
+
+- **WHEN** the agent has no such shell, or the result of a file is not `ok`
+- **THEN** it gives the person that file's link
+
+#### Scenario: A saved name with shell characters
+
+- **WHEN** the saved name holds a quote, `$(...)`, a leading dash or non-ASCII characters
+- **THEN** the reply's link is plain text inside single quotes, and nothing in the name runs
+
+#### Scenario: The listed Claude edition
+
+- **WHEN** packaging builds the listed Claude edition
+- **THEN** its skill gives the person the link and holds no download command
+
+### Requirement: A blocked or missing link counts as no link
+
+In every edition, the skill text SHALL treat a file whose reply gives no `link`, or a `link` that is not a web address, as one without a link. It SHALL never pass such a value on, and SHALL say what the person can do instead: on Evermatter Cloud, the export under "Your data" on the Home page where it is offered; on a personal server, the reply's `path` in the memory folder.
+
+#### Scenario: The output scrubber blanked a link
+
+- **WHEN** a reply's `link` is the blocked-credential notice
+- **THEN** the assistant says that the file has no link and names what works instead, and it does not hand over the notice
+
+### Requirement: The download command takes the reply's links
+
+`evermatter cloud download` SHALL accept `--link` once for each file and sign in once for all of them. It SHALL take only the `path` query value from a link, and send the request and the OAuth bearer to its configured gateway, whatever host the link names. It SHALL send nothing for a link that is not `https`, names another route or does not hold exactly one non-empty `path`. Its positional argument SHALL stay a vault path.
+
+#### Scenario: A link that names another host
+
+- **WHEN** the command gets a link whose host is not the person's Evermatter Cloud
+- **THEN** it requests that path from the configured gateway only
+
+#### Scenario: A link of another shape
+
+- **WHEN** the command gets a link with two `path` values
+- **THEN** it reports `LINK_NOT_ACCEPTED` for that link and sends no request for it
+
+#### Scenario: A release from before this change
+
+- **WHEN** a release without `--link` gets the skill's command
+- **THEN** it exits on the unknown option before it signs in
+
+### Requirement: A download by link reports each file and overwrites none
+
+The command SHALL print one JSON result for each link and exit 0 only when every file was kept. A failed file SHALL NOT stop the next, and an unfinished sign-in SHALL NOT be asked for again. A file that arrives by link SHALL be kept only when its size and SHA-256 match, in a folder of the output folder named by the first 12 characters of its SHA-256. The same bytes there SHALL count as kept, and other bytes SHALL NOT be overwritten.
+
+#### Scenario: Two originals with one name
+
+- **WHEN** one command fetches two originals that share a file name and differ in content
+- **THEN** both are kept, each in its own digest-named folder
+
+#### Scenario: One file fails
+
+- **WHEN** the second of three files is not found
+- **THEN** the other two are kept, each link has its result, and the exit code is not 0
+
+#### Scenario: The sign-in does not finish
+
+- **WHEN** nobody signs in before the wait ends
+- **THEN** every file reports `SIGN_IN_FAILED`, and the person is asked only once
 
 ### Requirement: Cloud imports name a pinned command in skill text
 

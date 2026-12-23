@@ -11731,7 +11731,7 @@ def _download_outcome(handoffs: list[dict]) -> str:
     for h in ready:
         found = h.get("artifact") or {}
         if h.get("link"):
-            # The link is the one way to the bytes on Cloud: it carries no command for the agent to run.
+            # The link carries no command: the skill's own text writes the one that fetches it.
             lines.append(
                 f"Open this link while signed in to Evermatter to download "
                 f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
@@ -11957,9 +11957,9 @@ def op_transfer_artifact(
 
         from . import artifact_recovery, cloud_origin, command_surface
 
-        # A person gets the signed-in route's link, which grants nothing without their own session. The reply
-        # names no command: the agent has no route to the bytes on Cloud, and no bearer link or native
-        # resource ever leaves the cell.
+        # The signed-in route's link grants nothing without the person's own session. The reply names no
+        # command: the skill's own text writes the one that fetches the link under that sign-in, and no bearer
+        # link or native resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",

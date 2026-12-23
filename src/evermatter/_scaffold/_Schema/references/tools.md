@@ -231,13 +231,28 @@ downloads only what the provider rows allow, and you download nothing here.
 ## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
-2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
-   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in, and
+2. A file has no link when the reply gives none, or gives a `link` that is not a web address, such as a
+   blocked-credential notice. Never pass such a value on. Name the page, say that this file has no link, and say what
+   the person can do: on Evermatter Cloud, "Export everything" under "Your data" on their Home page holds every
+   stored original, when Home offers it; on a personal server, the reply's `path` names the file in their memory
+   folder.
+3. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
+   SHA-256 with the reply before you say it is back.
+4. Evermatter Cloud, when you need the files yourself, your shell has network and `uvx`, and there is a browser on
+   the same computer as that shell that the person can sign in to: tell the person that a sign-in page may open, then
+   run this once, with one `--link 'LINK'` for each file.
+
+   ```sh
+   uvx evermatter@<exomem-release> cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
+   ```
+
+   `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the
+   command, and leave out a link that holds a quote or a space. The command asks for one sign-in and waits up to five
+   minutes for it, and its first run installs the client: give the shell call ten minutes. It prints one result for
+   each link, in their order. A result with `ok` true names the file's `path`, and its size and SHA-256 matched. For
+   every other file, give the person its link.
+5. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
-3. When the reply carries no link, name the page and tell the person that they can open the original in
-   their own client. Give no download command.
-4. On a personal server, compare the file's size and SHA-256 with the reply before you say it is back. On
-   Evermatter Cloud the person downloads through the link, so compare nothing.
 
 To look at an image, use `media.image` instead; it needs no download.
 

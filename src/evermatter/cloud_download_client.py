@@ -1,4 +1,4 @@
-"""Download one preserved original from Evermatter Cloud over the owner's OAuth: verified bytes, or no file."""
+"""Download preserved originals from Evermatter Cloud over the owner's OAuth: verified bytes, or no file."""
 from __future__ import annotations
 
 import argparse
@@ -9,9 +9,11 @@ import os
 import string
 import tempfile
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import httpx2
+from fastmcp.client.auth.oauth import ClientNotFoundError
+from mcp.client.auth.exceptions import OAuthFlowError
 
 from . import wire_headers
 from .cloud_import_client import (
@@ -26,6 +28,11 @@ CHUNK_BYTES = 1 << 20
 # A refusal is a short JSON object; anything longer is not read.
 REFUSAL_BYTES = 64 * 1024
 _DISPOSITION_PREFIX = "attachment; filename*=utf-8''"
+# The route of the signed-in download link that a Cloud reply carries.
+_LINK_ROUTE = "/api/evermatter/cloud/download"
+# What a browser sign-in raises when it does not finish: nobody answered in time, the person or the server
+# refused, or the client was not accepted.
+_SIGN_IN_FAILURES = (TimeoutError, RuntimeError, OAuthFlowError, ClientNotFoundError)
 
 
 class CloudDownloadError(Exception):
@@ -35,6 +42,36 @@ class CloudDownloadError(Exception):
         super().__init__(code)
         self.code = code
         self.message = message
+
+
+def _link_path(value: str) -> str:
+    """The vault path that a reply's download link carries as its `path`.
+
+    Nothing else is read from the link. Its host is never used: the request, and with it the OAuth bearer, goes
+    to the configured gateway.
+    """
+    refused = CloudDownloadError("LINK_NOT_ACCEPTED", "pass each download link exactly as the reply gives it")
+    try:
+        link = urlsplit(value)
+        query = parse_qsl(link.query, keep_blank_values=True, errors="strict")
+    except ValueError:
+        raise refused from None
+    if (link.scheme != "https" or not link.netloc or link.path != _LINK_ROUTE or link.fragment
+            or len(query) != 1 or query[0][0] != "path" or not query[0][1]):
+        raise refused
+    return query[0][1]
+
+
+def _failure(error: Exception) -> dict:
+    """What a result says of a failure: a stable code and message, and never a transport's own message."""
+    if isinstance(error, CloudDownloadError):
+        return {"error": error.code, "message": error.message}
+    # The sign-in waits inside a task group, which wraps what it raises.
+    while isinstance(error, BaseExceptionGroup):
+        error = error.exceptions[0]
+    if isinstance(error, _SIGN_IN_FAILURES):
+        return {"error": "SIGN_IN_FAILED", "message": "the sign-in did not finish, so this file was not fetched"}
+    return {"error": type(error).__name__}
 
 
 def _refusal(response: httpx2.Response, body: bytes) -> CloudDownloadError:
@@ -56,7 +93,15 @@ async def _read_refusal(response: httpx2.Response) -> bytes:
     return body
 
 
-def _place(pending: Path, final: Path, *, overwrite: bool) -> None:
+def _holds(path: Path, sha256: str) -> bool:
+    """Whether `path` is a regular file of exactly the bytes with this digest."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as stored:
+        return hashlib.file_digest(stored, "sha256").hexdigest() == sha256
+
+
+def _place(pending: Path, final: Path, *, overwrite: bool, advice: str) -> None:
     """Move the verified file into place; without `overwrite` an existing target is kept."""
     if overwrite:
         os.replace(pending, final)
@@ -67,7 +112,7 @@ def _place(pending: Path, final: Path, *, overwrite: bool) -> None:
         else:
             os.link(pending, final)  # fails on an existing target; the pending name is removed by the caller
     except FileExistsError:
-        raise CloudDownloadError("FILE_EXISTS", f"{final} already exists; use --overwrite to replace it") from None
+        raise CloudDownloadError("FILE_EXISTS", f"{final} already exists{advice}") from None
 
 
 def _digest(value: str | None) -> str:
@@ -100,9 +145,14 @@ def _file_name(disposition: str, path: str) -> str:
 
 
 async def download_original(
-    config: CloudImportClientConfig, path: str, out_dir: Path, *, api=None, overwrite: bool = False
+    config: CloudImportClientConfig, path: str, out_dir: Path, *, api=None, overwrite: bool = False,
+    by_digest: bool = False,
 ) -> dict:
-    """Stream the original to a private file in `out_dir`; keep it only if size and SHA-256 verify."""
+    """Stream the original to a private file in `out_dir`; keep it only if size and SHA-256 verify.
+
+    With `by_digest` the file goes into a folder of `out_dir` named by the first 12 characters of its SHA-256, so
+    two originals of one name do not meet, and the same bytes that already stand there count as kept.
+    """
     gateway = urlsplit(config.mcp_url)
     if gateway.scheme != "https" or not gateway.hostname or gateway.username or gateway.password:
         raise CloudDownloadError("URL_NOT_HTTPS", "the Cloud URL is not a plain https URL")
@@ -129,6 +179,9 @@ async def download_original(
                 if _count(response.headers.get("content-length"), "SIZE_UNAVAILABLE") != size:
                     raise CloudDownloadError("SIZE_MISMATCH", "the download length differs from the original's recorded size")
                 name = _file_name(response.headers.get("content-disposition", ""), path)
+                final = (out_dir / sha256[:12] if by_digest else out_dir) / name
+                if by_digest and _holds(final, sha256):
+                    return {"path": str(final), "bytes": size, "sha256": sha256}
                 # Raw bytes, so the digest covers exactly what the service sent.
                 async for chunk in response.aiter_raw(CHUNK_BYTES):
                     written += len(chunk)
@@ -142,8 +195,14 @@ async def download_original(
             raise CloudDownloadError("SIZE_MISMATCH", "the download is smaller than the original's recorded size")
         if digest.hexdigest() != sha256:
             raise CloudDownloadError("DIGEST_MISMATCH", "the download does not match the original's recorded digest")
-        final = out_dir / name
-        _place(pending, final, overwrite=overwrite)
+        final.parent.mkdir(exist_ok=True)
+        advice = ", and it holds other bytes; it was left as it is" if by_digest else "; use --overwrite to replace it"
+        try:
+            _place(pending, final, overwrite=overwrite, advice=advice)
+        except CloudDownloadError:
+            # Another run may have put the same bytes there since the check above.
+            if not (by_digest and _holds(final, sha256)):
+                raise
     finally:
         pending.unlink(missing_ok=True)
         if own_api:
@@ -151,23 +210,63 @@ async def download_original(
     return {"path": str(final), "bytes": written, "sha256": sha256}
 
 
+async def _download_links(config: CloudImportClientConfig, links: list[str], out_dir: Path, *, api=None) -> bool:
+    """Fetch each link under one sign-in and print one result for it; whether every file was kept.
+
+    A file that fails does not stop the next one. A sign-in that fails does, because each further file would ask
+    the person to sign in again.
+    """
+    own_api = api is None
+    if api is None:
+        api = authorized_api_client(config)
+    kept_all, sign_in_failure = True, None
+    try:
+        for number, link in enumerate(links, 1):
+            try:
+                path = _link_path(link)
+                if sign_in_failure:
+                    result = {"ok": False, "file": number, **sign_in_failure}
+                else:
+                    kept = await download_original(config, path, out_dir, api=api, by_digest=True)
+                    result = {"ok": True, "file": number, **kept}
+            except Exception as error:  # noqa: BLE001 -- one failed file is reported; the next still runs
+                failure = _failure(error)
+                if failure["error"] == "SIGN_IN_FAILED":
+                    sign_in_failure = failure
+                result = {"ok": False, "file": number, **failure}
+            kept_all = kept_all and result["ok"]
+            # At once, so that a run cut short still tells which files it kept.
+            print(json.dumps(result), flush=True)
+    finally:
+        if own_api:
+            await api.aclose()
+    return kept_all
+
+
 def main(argv=None, *, api=None) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter cloud download",
-        description="Download one preserved original from your Cloud, verified against its recorded size and digest.")
-    parser.add_argument("path", help="Vault-relative path of the preserved original.")
-    parser.add_argument("--out", type=Path, default=Path("."), help="Folder that receives the file (default: current folder).")
-    parser.add_argument("--overwrite", action="store_true", help="Replace the file if it already exists.")
+        description="Download preserved originals from your Cloud, each verified against its recorded size and digest.")
+    parser.add_argument("path", nargs="?", help="The vault-relative path of one preserved original.")
+    parser.add_argument(
+        "--link", action="append", default=[], metavar="LINK", dest="links",
+        help="The download link of a reply; repeat it for more files, all under one sign-in. Each file goes into a "
+             "folder of --out named by the first 12 characters of its SHA-256.")
+    parser.add_argument("--out", type=Path, default=Path("."), help="Folder that receives the files (default: current folder).")
+    parser.add_argument("--overwrite", action="store_true", help="Replace the file of a vault path if it already exists.")
     add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
+    if (args.path is None) == (not args.links):
+        parser.error("give one vault path, or one --link for each download link")
+    if args.links and args.overwrite:
+        parser.error("--overwrite applies to a vault path; a download by link never overwrites")
     try:
         config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
+        if args.links:
+            return 0 if asyncio.run(_download_links(config, args.links, args.out, api=api)) else 1
         result = asyncio.run(download_original(config, args.path, args.out, api=api, overwrite=args.overwrite))
-    except CloudDownloadError as error:
-        print(json.dumps({"ok": False, "error": error.code, "message": error.message}))
-        return 1
-    except Exception as error:  # noqa: BLE001 -- print the type only, never a transport message
-        print(json.dumps({"ok": False, "error": type(error).__name__}))
+    except Exception as error:  # noqa: BLE001 -- print a stable code, never a transport message
+        print(json.dumps({"ok": False, **_failure(error)}))
         return 1
     print(json.dumps({"ok": True, **result}))
     return 0
