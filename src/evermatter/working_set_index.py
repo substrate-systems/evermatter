@@ -1316,10 +1316,11 @@ def _page_entry(
     )
     # A carrier is attribution, not a link (`provenance.without_carriers`),
     # exactly as in the inbound-link index: its links are never an edge.
+    body_links = vault.iter_wikilinks(_WIKILINK, provenance.without_carriers(page.body))
     links = tuple(
         dict.fromkeys(
             normalize(match)
-            for match in _WIKILINK.findall(provenance.without_carriers(page.body))
+            for match in [found.group(1) for found in body_links]
             + list(_strings(frontmatter.get("relations")))
             + list(_strings(frontmatter.get("links")))
             if normalize(match)
