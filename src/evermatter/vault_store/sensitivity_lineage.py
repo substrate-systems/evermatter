@@ -287,6 +287,8 @@ def claim_keys(value: object) -> frozenset[str]:
     A ref names its page before any fragment, by the rule that admits a `sources` value
     (`vault.split_wikilink_target`), so a citation of a unit or an anchor names the page that holds it.
     A path or a title gives the dependency index's keys and the key that Obsidian's rule compares (`_link_key`).
+    A full path gives no key of its part below the managed root, which other items answer to by a trailing path.
+    Without that key no citation is lost: an item answers to its own full path, also after it moves or goes.
     """
     from .. import epistemic_graph, vault
 
@@ -298,7 +300,18 @@ def claim_keys(value: object) -> frozenset[str]:
     keys = {key for key in (ref_key(page), ref_key(text)) if key is not None}
     if keys:
         return frozenset(keys)
-    return frozenset(epistemic_graph.dependency_lookup_keys(text) | ({_link_key(page)} - {""}))
+    keys = epistemic_graph.dependency_lookup_keys(text) | ({_link_key(page)} - {""})
+    return frozenset({key for key in keys if _full_path(key)} if _full_path(_link_key(page)) else keys)
+
+
+def _full_path(text: str) -> bool:
+    """Whether a path or a lookup key starts with the folder that is the managed root. In a vault whose managed root is
+    the vault root, no text shows whether it is a full path, so the answer is no."""
+    from .. import held_fs, kbdir
+
+    if kbdir.bound().layout is kbdir.Layout.ROOT:
+        return False
+    return kbdir.managed_split(text, key=held_fs.vault_name_key) is not None
 
 
 def _link_key(text: str) -> str:
@@ -326,9 +339,10 @@ def _claim(claims: Claims, target: str, *, reverse: bool = False, both: bool = F
             claims.setdefault((key, int(not reverse)), str(target))
 
 
-#: The version of the rule that gives an item its names (`page_names`). The claim-rules digest and the registry pass's
-#: cursor carry it, so a store derives every item again once after a release that changes the rule. 2: an item answers
-#: to every trailing path of its path.
+#: The version of the rule that matches a claim to an item: the item's names (`page_names`) and the claim's keys
+#: (`claim_keys`). The claim-rules digest and the registry pass's cursor carry it, so a store derives every item again
+#: once after a release that changes the rule. 2: an item answers to every trailing path of its path, and a claim by a
+#: full path names that path alone.
 NAME_RULE = 2
 
 
@@ -337,8 +351,8 @@ def _path_names(path: str) -> set[str]:
 
     A reader resolves a link that gives a trailing path (`vault.normalize_wikilink`, its last step). A trailing path
     that several items share names each of them here, where a reader resolves it to none: a citation in doubt takes the
-    classes of all. The names carry the rule, not the claims, so an item that comes, moves or goes writes only its own
-    rows, and no citer is derived again.
+    classes of all. The names carry the rule, not the claims, so an item that comes, moves or goes derives no citer
+    again.
     """
     from .. import epistemic_graph, obsidian_links, vault
 
@@ -383,8 +397,8 @@ class ClaimRules:
         return definition is not None and definition.direction == "symmetric"
 
     def digest(self) -> str:
-        """The claim-rules digest (design D7): the inheriting relations, their aliases, the bound fields and the
-        version of the naming rule that the claims resolve against."""
+        """The claim-rules digest (design D7): `NAME_RULE`, then the hash of the inheriting relations, their aliases
+        and the bound fields. The digest of the first naming rule is the hash alone."""
         definitions = (*self.registry.core.values(), *self.registry.extensions.values())
         relations = sorted(
             (item.key, item.direction) for item in definitions if self.inherits(item.key)
@@ -394,7 +408,17 @@ class ClaimRules:
             for name, binding in self.registry.frontmatter_fields().items() if self.inherits(binding.relation)
         )
         aliases = sorted((alias, key) for alias, key in self.registry.aliases.items() if self.inherits(key))
-        return hashlib.sha256(json.dumps([relations, aliases, fields, NAME_RULE]).encode()).hexdigest()
+        return f"{NAME_RULE}:{hashlib.sha256(json.dumps([relations, aliases, fields]).encode()).hexdigest()}"
+
+    def renamed(self, stored: str) -> bool:
+        """Whether only the naming rule changed since the lineage under the digest `stored` was derived."""
+        today = self.digest()
+        return stored != today and stored.rpartition(":")[2] == today.rpartition(":")[2]
+
+
+def _name_rule(digest: str) -> int:
+    """The naming rule of a stored claim-rules digest."""
+    return int(digest.partition(":")[0]) if ":" in digest else 1
 
 
 def claim_rules(root: Path) -> ClaimRules:
@@ -1757,7 +1781,12 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
     _set_own(batch, item, own)
     tx.execute("UPDATE sensitivity_items SET content = ? WHERE item_id = ?", (f"{version}:{manifest}", item))
     lost_own = (earlier_own | historical_floors) - set(own)
-    lost_claims = {claim: target for claim, target in earlier_claims.items() if claim not in claims}
+    # A row that did not change since its last proof lost no claim when only the rule for a target's keys changed.
+    changed = stamp != f"{version}:{manifest}"
+    lost_claims = {
+        (key, reverse): target for (key, reverse), target in earlier_claims.items()
+        if (key, reverse) not in claims and (changed or key in claim_keys(target))
+    }
     if lost_own or lost_claims:
         companion = _item(tx, history_key(row_id))
         kept_own = {row[0] for row in tx.execute(
@@ -1998,22 +2027,36 @@ def retired_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
-def _name_retired_again(tx: sqlite3.Connection) -> None:
-    """Keep the classes of removed items under each trailing path of their retired names (`NAME_RULE`).
+def _names_of_path(key: str) -> set[str]:
+    """The names that `NAME_RULE` gives a removed item for one name that it left; none for a name that is no path.
 
-    No pass derives a retired name again, because the item is gone. A new name waits to spread (`pending`), so the
-    overlay withholds its citers until the store thread has given them the class. A name that holds the unknown marker
-    gives each trailing path a name of its own for the owner to assess, with the classes that the longer name holds
-    now. A pending removal gets the new names in its inputs. A second run adds nothing.
+    The exact path that a page left (`PATH_KEY`) says which of its names are paths, so a title is never cut: a page
+    titled `TCP/IP` leaves no name `ip`. A removed file and a row's view page left no exact path, but each left its
+    full path, which starts with the managed root's folder (`_full_path`). In a vault whose managed root is the vault
+    root, nothing tells their paths from a title that holds a slash, so every such name is cut there: that can only
+    withhold a citer too many.
     """
-    def shorter(key: str) -> set[str]:
-        # An identity or an exact path (`REF_KEY`, `PATH_KEY`) is no link text, so no trailing path of it is a name.
-        return set() if key.startswith("\x00") else _trailing(key) - {key, ""}
+    from .. import kbdir
 
+    if key.startswith(PATH_KEY):
+        return _path_names(key.removeprefix(PATH_KEY))
+    if key.startswith("\x00") or not (_full_path(key) or kbdir.bound().layout is kbdir.Layout.ROOT):
+        return set()
+    return _trailing(key) - {""}
+
+
+def _name_retired_again(tx: sqlite3.Connection) -> None:
+    """Keep the classes of removed items under each trailing path of the paths that they left (`NAME_RULE`).
+
+    The step only adds. No pass derives a retired name again, because the item is gone. A new name waits to spread
+    (`pending`), so the overlay withholds its citers until the store thread has given them the class. A path that holds
+    the unknown marker gives each trailing path a name of its own for the owner to assess, with the classes that the
+    path holds now. A pending removal gets the new names in its inputs. A second run adds nothing.
+    """
     known = tx.execute(f"SELECT lookup_key, class FROM {RETIRED} WHERE reverse = 0 AND name_id = ''").fetchall()
     tx.executemany(
         f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, class, pending) VALUES (?, ?, 1)",
-        sorted({(name, cls) for key, cls in known for name in shorter(key)}),
+        sorted({(name, cls) for key, cls in known for name in _names_of_path(key)}),
     )
     held: dict[str, dict[str, set[str]]] = {}
     for removal, key, cls in tx.execute(
@@ -2025,7 +2068,7 @@ def _name_retired_again(tx: sqlite3.Connection) -> None:
         added: dict[str, set[str]] = {}
         for key, classes in names.items():
             # A name that the owner assessed as holding no class leaves nothing to keep.
-            for name in shorter(key) - names.keys() if classes else ():
+            for name in _names_of_path(key) - names.keys() if classes else ():
                 added.setdefault(name, set()).update(classes)
         for name, classes in sorted(added.items()):
             name_id = uuid.uuid4().hex
@@ -2042,7 +2085,7 @@ def _name_retired_again(tx: sqlite3.Connection) -> None:
             (sum(sensitivity_classes.UNKNOWN in classes for classes in added.values()), removal),
         )
     for removal in _pending_removals(tx):
-        names = set(removal.names) | {(name, 0) for key in removal.named for name in shorter(key)}
+        names = set(removal.names) | {(name, 0) for key in removal.named for name in _names_of_path(key)}
         if len(names) > len(removal.names):
             tx.execute(
                 f"UPDATE {REMOVALS} SET inputs = json_set(inputs, '$.names', json(?)) WHERE removal_id = ?",
@@ -2056,12 +2099,13 @@ def mark_ready(tx: sqlite3.Connection, digest: str) -> None:
     if not owner_tables_present(tx):
         return
     before = tx.execute("SELECT value FROM store_meta WHERE key = ?", (DIGEST,)).fetchone()
-    if before is None or before[0] != digest:
+    renamed = before is None or _name_rule(before[0]) != NAME_RULE
+    if renamed:
         _name_retired_again(tx)
     if before is not None and before[0] != digest:
-        # The digest does not say which rule moved. A binary's names follow `NAME_RULE`, so it owes a proof too.
         owe_every_row(tx)
-        owe_every_binary(tx)
+        if renamed:  # a binary claims its owners by exact path, so no change of the relations reaches it
+            owe_every_binary(tx)
     tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (DIGEST, digest))
     tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, '1')", (READY,))
 
@@ -2109,18 +2153,36 @@ def _collections_moved(conn: sqlite3.Connection) -> bool:
     ).fetchone()[0])
 
 
-def _rules_moved(conn: sqlite3.Connection, root: Path) -> bool:
-    """Whether a settled store's claim rules differ from the registry's while no registry pass will derive them."""
-    from . import rederive
-
+def _settled_digest(conn: sqlite3.Connection) -> str | None:
+    """The claim-rules digest that every page was derived under, or None while the first pass has yet to end."""
     meta = dict(conn.execute(
         "SELECT key, value FROM store_meta WHERE key IN (?, ?)", (READY, DIGEST),
     ).fetchall())
-    if meta.get(READY) != "1":
+    return meta.get(DIGEST, "") if meta.get(READY) == "1" else None
+
+
+def _rules_moved(conn: sqlite3.Connection, root: Path) -> bool:
+    """Whether a settled store's claim rules differ from the registry's while no registry pass will derive them. A
+    change of the naming rule alone never waits for that pass (`_derive_all_again`)."""
+    from . import rederive
+
+    stored = _settled_digest(conn)
+    if stored is None:
         return False
     with _owner_lineage_inputs(root):
-        changed = meta.get(DIGEST) != claim_rules(root).digest()
-    return changed and rederive.read(conn).state == rederive.CURRENT
+        rules = claim_rules(root)
+    return stored != rules.digest() and (rules.renamed(stored) or rederive.read(conn).state == rederive.CURRENT)
+
+
+def _derive_all_again(tx: sqlite3.Connection, digest: str) -> None:
+    """Owe every item a new proof under `NAME_RULE`, and give the retired names the names of that rule.
+
+    The naming rule changes no search row and no graph row, so the ticks derive the lineage alone, from the stored pages
+    and their graph rows, and wait for no overlay file. A filtering read under a class policy refuses until they have
+    derived every page.
+    """
+    tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT path FROM store_pages")
+    mark_ready(tx, digest)
 
 
 def settle(root: Path, writer) -> str:
@@ -2128,6 +2190,7 @@ def settle(root: Path, writer) -> str:
 
     A claim-rules change that no registry pass will reach, such as a release that changes the pack's
     inheriting relations, asks the registry pass for one; it derives every page again and sets the mark.
+    A release that changes only the naming rule needs no such pass: the ticks derive all lineage again.
     Pending removals that wait for other saves answer `waiting`, so the store thread does not spin on them.
     """
     from ..governance import policy
@@ -2142,6 +2205,9 @@ def settle(root: Path, writer) -> str:
     current = policy.load(root)
     with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         rules = claim_rules(root)
+        if rules.renamed(_settled_digest(tx) or ""):
+            _derive_all_again(tx, rules.digest())
+            return rederive.ADVANCED
         removals = _removals_waiting(tx)
         # Removals cannot resolve under stale claim rules, so moved rules ask for the registry pass first.
         if not _due(tx) and not _collections_moved(tx) and (not removals or _rules_moved(tx, root)):
@@ -2628,8 +2694,10 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
         ).fetchone()[0]
         create_outside_tables(conn, temp=True)
         create_schema(conn, temp=True)
-        # The two store tables outside lineage that a derivation writes; it reads no value back from either.
+        # The two store tables outside lineage that a derivation writes. It reads one value back: the digest says whether
+        # the retired names follow today's naming rule already (`mark_ready`).
         conn.execute("CREATE TEMP TABLE store_meta(key TEXT PRIMARY KEY, value TEXT)")
+        conn.execute("INSERT INTO temp.store_meta SELECT key, value FROM main.store_meta WHERE key = ?", (DIGEST,))
         conn.execute("CREATE TEMP TABLE scope_set_queue(path TEXT PRIMARY KEY)")
         conn.execute(
             f"INSERT INTO temp.{RETIRED}(lookup_key, class, reverse, name_id) "
