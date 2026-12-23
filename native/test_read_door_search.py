@@ -27,7 +27,7 @@ from test_read_page_parity import (  # noqa: F401
 )
 from test_search_parity import engine_search
 
-from evermatter import access, find, kbdir, read_door_search
+from evermatter import access, find, kbdir, read_door_search, read_engine_client
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -37,17 +37,19 @@ ON = {**pages.ON, "EVERMATTER_READ_DOOR_ASK_MEMORY": "on"}
 
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine):  # noqa: F811
-    """A service that holds two linked notes, and a dataset with a value that a search finds."""
+    """A service that holds two linked notes, and two datasets with a value that a search finds."""
     with store_mode_service(tmp_path_factory.mktemp("door-search"), built_engine) as found:
         found.running(**SHADOW)
         found.owner = found.token()
         found.page = pages.created(found, "Retry policy", "Keep retries bounded #reliability")
         pages.created(found, "Backoff policy", "Cap the wait as in [[Retry policy]] #reliability")
-        kept = found.ask(
-            "POST", f"http://127.0.0.1:{found.local_port}/upload", headers={"authorization": f"Bearer {found.owner}"},
-            data={"scope": "harbor", "category": "exports"}, files={"file": ("levels.csv", "station,level\nHeron gauge,4.2\n")})
-        assert kept.status_code == 200, kept.text
-        found.until(lambda: "4.2" in search(found, "heron gauge")().text, 120)
+        for query, value, *file in (("heron gauge", "4.2", "levels.json", '[{"station": "Heron gauge", "level": 4.2}]'),
+                                    ("plover marker", "5.1", "depths.csv", "station,level\nPlover marker,5.1\n")):
+            kept = found.ask(
+                "POST", f"http://127.0.0.1:{found.local_port}/upload", headers={"authorization": f"Bearer {found.owner}"},
+                data={"scope": "harbor", "category": "exports"}, files={"file": tuple(file)})
+            assert kept.status_code == 201, kept.text
+            found.until(lambda query=query, value=value: value in search(found, query)().text, 120)
         yield found
 
 
@@ -67,9 +69,10 @@ def searches(service) -> dict:
         "one hit": ("served", search(service, "policy", limit=1)),
         "nothing": ("served", search(service, "gannet")),
         "a value in a dataset": ("served", search(service, "heron gauge")),
+        "a value in a table of text": ("dataset_values", search(service, "plover marker")),
         "every detail": ("served", search(service, "policy", detail="full")),
         "a filter": ("served", search(service, "policy", types=["insight"])),
-        "deep": ("deep_unported", search(service, "policy", options={"deep": True})),
+        "deep": ("deep_unported", search(service, "policy", deep=True)),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
         "a project": ("projects_unported", search(service, "policy", projects=["harbor"])),
         "a stranger": ("not_owner", search(service, "policy", stranger=True)),
@@ -135,13 +138,13 @@ def test_a_folder_that_the_owner_closes_leaves_the_search_at_once(service):
     service.running(**ON)
     ask = search(service, "retries")
     found, way = pages.in_time(service, ask)
-    assert way == "served" and service.page["path"] in found.text
+    assert way == "served" and "Retry policy" in found.text
     folder = service.page["path"].removeprefix("Knowledge Base/").rpartition("/")[0]
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     rules.write_text(f"excluded: [{folder!r}]\n", encoding="utf-8")
     try:
         closed, way = pages.in_time(service, ask)
-        assert way != "served" and service.page["path"] not in closed.text
+        assert way != "served" and "Retry policy" not in closed.text
     finally:
         rules.unlink()
     again, way = pages.in_time(service, ask)
@@ -188,9 +191,11 @@ def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, eng
         monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     options = {name: args[name] for name in ("deep", "rerank") if name in args}
     public = {name: args[name] for name in ("query", "projects") if name in args} | ({"options": options} if options else {})
-    found = engine_search(engine, vault_root, public, **state)
+    asker = read_engine_client.ReadEngineClient(engine[1])
+    asker.reopen_store(1)
+    found = engine_search(asker, vault_root, public, **state)
     known = read_door_search.known_refusal(args)
-    if known is None:
-        assert found.status == "served", (args, found.reason)
-    else:
-        assert found.status != "served" and found.reason in ("args_unported", known), (args, found.reason)
+    # No worker holds this vault's gate. So a search that the engine takes ends at the closed store, and one that it does not
+    # take ends before that: at its arguments, or at the vectors that this vault has none of.
+    reasons = ("store_closed",) if known is None else ("args_unported", "vector_lane")
+    assert (found.status, found.reason in reasons) == ("not_served", True), (args, found.reason)

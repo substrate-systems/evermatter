@@ -419,7 +419,8 @@ def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_an_engine_tha
     refuses.write_text(_REFUSES_ALL.format(python=sys.executable, version=PROTOCOL_VERSION))
     refuses.chmod(0o700)
     wanted = {"read-title": "uncompared:engine_bad_frame", "records-all-rows": "uncompared:engine_bad_frame",
-              "file-mode-read": "uncompared:engine_no_store", "search-query": "not_served:search"}
+              "file-mode-read": "uncompared:engine_no_store", "search-query": "uncompared:engine_bad_frame",
+              "recall-turn": "not_served:recall"}
     chosen = [case for case in cases.load(cli.PUBLIC_CASES) if case.id in wanted]
     case_file = tmp_path / "cases.jsonl"
     case_file.write_text("".join(json.dumps(case.row()) + "\n" for case in chosen))
@@ -434,7 +435,8 @@ def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_an_engine_tha
     assert code == 1 and not unwritten.exists()
     failures = capsys.readouterr().err.splitlines()
     assert failures == ["ratchet: the engine answered no read case: engine_bad_frame, engine_no_store",
-                        "ratchet: the engine answered no records case: engine_bad_frame"]
+                        "ratchet: the engine answered no records case: engine_bad_frame",
+                        "ratchet: the engine answered no search case: engine_bad_frame"]
     board = json.loads((out / "scoreboard.json").read_text())
     assert {row["id"]: row["outcome"] for row in board["cases"]} == wanted
     raw = {row["id"]: row for row in map(json.loads, (out / "raw" / "open.jsonl").read_text().splitlines())}

@@ -52,12 +52,19 @@ PAGE = "Knowledge Base/Notes/Insights/deploy.md"
 REPLY = {"path": PAGE, "body": "Ship on Friday", "status": "active"}
 
 
-def mcp(structured, *, sse=False, text=None, error=None) -> bytes:
+def mcp(structured, *, sse=False, text=None, error=None, wrapped=False) -> bytes:
+    """``wrapped``: as a tool replies whose declared result is no object, such as a search."""
     result = {"isError": True, "content": [{"type": "text", "text": error}]} if error else {
-        "structuredContent": structured,
+        "structuredContent": {"result": structured} if wrapped else structured,
         "content": [{"type": "text", "text": json.dumps(structured) if text is None else text}]}
+    if wrapped:
+        result["_meta"] = {"fastmcp": {"wrap_result": True}}
     message = json.dumps({"jsonrpc": "2.0", "id": 1, "result": result})
     return (f"event: message\r\ndata: {message}\r\n\r\n" if sse else message).encode()
+
+
+def scored(score: float) -> dict:
+    return {"hits": [{"path": PAGE, "signals": {"vector_score": score}}]}
 
 
 @pytest.mark.parametrize(("worker", "door", "verdict", "classes"), [
@@ -72,6 +79,8 @@ def mcp(structured, *, sse=False, text=None, error=None) -> bytes:
     (mcp(REPLY), mcp({**REPLY, "status": "draft"}), "differs", ("truth", "$.reply.status:value")),
     (mcp(REPLY), mcp({**REPLY, "path": "Knowledge Base/Notes/Hidden.md"}), "differs",
      ("governance", "truth", "$.reply.path:value")),
+    (mcp(scored(0.7123), wrapped=True), mcp(scored(0.7124), wrapped=True), "differs",
+     ("$.reply.hits[].signals.vector_score:last_place",)),
     (mcp(REPLY), mcp(REPLY, text="another text"), "differs", ("truth", "$.reply.result.content[].text:type")),
     (mcp(None, error="Error calling tool 'read_page': NOT_FOUND: no such page"), mcp(REPLY), "differs",
      ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
@@ -94,7 +103,7 @@ def mcp(structured, *, sse=False, text=None, error=None) -> bytes:
      ("truth", "$.reply.frontmatter.*:missing", "$.reply.frontmatter.*:extra", "$.reply.frontmatter.*:value")),
     (mcp({"rows": [{"id": "a", "Harbor tide": [{"berth": 1}]}]}), mcp({"rows": [{"id": "a", "Harbor tide": [{"berth": 2}]}]}),
      "differs", ("truth", "$.reply.rows[].*[].*:value")),
-], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "message", "refused", "busy", "no-time", "no-session",
+], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "refused", "busy", "no-time", "no-session",
         "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns"])
 def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdict, classes):
     found = compare(worker, door)

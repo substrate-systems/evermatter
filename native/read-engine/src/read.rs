@@ -294,7 +294,7 @@ pub(crate) fn admit_owner(request: &Request) -> Result<State, Reason> {
 pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     let state = admit_owner(request)?;
     let (page, part) = arguments(&request.args)?;
-    if part != Part::Text && state.units.is_none() {
+    if matches!(part, Part::Units | Part::Unit(_)) && state.units.is_none() {
         return Err(Reason::RegistrySkew);
     }
     admit_vault(&state.vault)?;

@@ -132,6 +132,8 @@ class Answer:
             code = _CODE.match(_said(message))
             return cls(None, None, code[1] if code else "UNNAMED")
         structured = result.get("structuredContent")
+        if (result.get("_meta") or {}).get("fastmcp", {}).get("wrap_result"):
+            structured = structured["result"]
         content = [
             {**part, "text": _same_or_text(part["text"], structured)} if isinstance(part, dict) and "text" in part
             else part for part in result.get("content") or ()]
