@@ -1,0 +1,48 @@
+## 1. Piece 0: the checker, one release before any removal
+
+- [ ] 1.1 Write failing tests for a removal event on plain rows, typed rows, an imported row with its original, an imported event whose original text is cut, two removals in one event, a split list and the store's copy; for a cut row that is then updated or retracted, a retracted row, two removals on one row and a description with many events under it; and for the refusals: history changed without a removal, a mark that no removal event stands behind, a named event changed later, the newest removal taken away, a description changed without a removal, and an older program on a migrated store with and without a removal.
+- [ ] 1.2 Add the missing proofs: a large collection, a cut-off at every step, planning collections and imported collections that brought their own history.
+- [ ] 1.3 Define the fixed list behind the new check number and its format number, and prove that an added column or another value form keeps an old removal valid.
+- [ ] 1.4 Add the schema step: store version number and compatibility ids. No history trigger changes for good.
+- [ ] 1.5 Teach every history check (cold, from a watermark, inspect, published copy) to accept a named event or description under its newest removal, and to check every neighbour event against the stored numbers.
+- [ ] 1.6 Decide and record whether the schema step needs an entry in `infra/contracts/upgrade-barriers-v1.json`, as `CONTRIBUTING.md` requires.
+- [ ] 1.7 Get two independent reviews and release with no visible change.
+
+## 2. Piece 1: find
+
+- [ ] 2.1 Build twenty invented forget cases, an invented family and a generated memory of a thousand pages. No model run is needed here.
+- [ ] 2.2 Write failing tests for the walk of the searched folders, the helper folders in the user's cache among them, the unpacking of JSON, base64 and gzip, and the letter comparison with NFC and the file-name form.
+- [ ] 2.3 Build the three lists, the parts of fifty with the count not read and the call for the next part, and the count of files not checked.
+- [ ] 2.4 Serve it to the owner with full access only, with one refusal for everyone else.
+- [ ] 2.5 Keep the wordings out of the past-search list, the save queue, the logs and the stored replies and claims.
+- [ ] 2.6 Put the choosing steps and the strongest allowed answer in the reply and in the generic skill scaffold.
+- [ ] 2.7 Get two independent reviews.
+
+## 3. Piece 2: remove
+
+- [ ] 3.1 Settle what happens to encrypted copies before the code that depends on it.
+- [ ] 3.2 Write failing tests for the refusals without a list and with an overtaken list, and for a removal that its own changes or a grown log do not stop.
+- [ ] 3.3 Cut pages and every version, compute the version numbers again and name what is lost, the origin notes of a cut Source among it.
+- [ ] 3.4 Delete the named whole things with their history and without a bin entry, remove Sources with a custody record through `sources.erase` where it accepts them, rename pages whose title or file name holds the words without recording the old path, and replace links to deleted pages.
+- [ ] 3.5 Cut the record store: current rows and the current description by a new version, older ones and retracted rows in place under a removal event in one transaction that lifts and restores the update triggers and compares the trigger set; compact, empty the journal and write the copy again.
+- [ ] 3.6 Clean imported originals, the row archive, store pages and, after its followers have passed, the page journal, and build derived files again.
+- [ ] 3.7 Handle the bin, corrected texts and unapplied media text; hand over the person's confirmation for failed saves, wait for saves under way, and replace the text of stored replies with their check values.
+- [ ] 3.8 Call each search store's cleaner, wait for all, stop a builder that read before the cut from publishing, and compact the search files.
+- [ ] 3.9 Handle saved originals and their text, copies in separate stores, uploads and downloaded links.
+- [ ] 3.10 Name every place that is not cleaned, faces and voices with their commands among them, and everything that is not removed, and keep the answer within its allowed claim.
+- [ ] 3.11 Continue a cut-off removal, and prove the same end state after a stop at every step.
+- [ ] 3.12 Measure the search and the compacting on the large generated memory.
+- [ ] 3.13 Run the acceptance points (every line of the table in `design.md`) on the forget cases, the invented family and the large memory, in each storage kind still in use.
+- [ ] 3.14 In the pull request that takes over the store cleaning, replace the sentence of `erase-captured-source-in-store` that forbids compacting and mark there the tasks that moved here.
+- [ ] 3.15 Check the write-back: run the twenty forget cases to the end with an assistant and count the replies, recaps and notes that write the words back. State the models, the runs and the cost before the run. If any case writes them back, change the reply text and run again before release.
+- [ ] 3.16 Add the user note and get two independent reviews.
+
+## 4. Piece 3: logs, receipts, journals, past searches and restore
+
+- [ ] 4.1 Write failing tests for the activity log, its archives, the index files, correction and import receipts, pointer-write records with their operation maps, and review decision reasons.
+- [ ] 4.2 Clean those places so that only the words change.
+- [ ] 4.3 Cut recap journals, compute their numbers again and refuse the next step of a recap in progress.
+- [ ] 4.4 Delete past-search lines that hold the words.
+- [ ] 4.5 Say after a restore which removals may be back.
+- [ ] 4.6 Run the acceptance points again, add the user note and get two independent reviews.
+- [ ] 4.7 Sync the deltas into the current specs and archive this change.
