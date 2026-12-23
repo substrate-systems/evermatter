@@ -1421,6 +1421,8 @@ def move_items(
         # An item that already holds the new path is left from an earlier move; its classes stay retired.
         _remove(batch, key)
     tx.executemany("UPDATE sensitivity_items SET key = ? WHERE key = ? AND retired = 0", keys)
+    # A move back can start with debt left, and nothing else owes a file that the store does not own.
+    tx.executemany(f"UPDATE OR IGNORE {OWED} SET key = ? WHERE key = ?", keys)
     spellings: dict[str, set[str]] = {}
 
     def respell(old: Iterable[str], new: set[str]) -> None:

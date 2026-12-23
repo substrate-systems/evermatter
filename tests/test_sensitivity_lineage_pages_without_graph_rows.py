@@ -40,7 +40,7 @@ from test_vault_store_readers import restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, semantic_units, sensitivity_classes
+from evermatter import commands, kbdir, layout, semantic_units, sensitivity_classes
 from evermatter.governance import store
 from evermatter.governance.principal import request_scope
 from evermatter.vault_store import derivation, projector, sensitivity_lineage, write
@@ -319,3 +319,30 @@ def test_an_update_derives_the_stored_pages_of_this_kind_again(served, writer, m
     settle_lineage(served, writer)
     assert withheld_from_external(served, [DIGEST, REVIEW, OPEN]) == {DIGEST, REVIEW}
     reads_as_fresh(served)
+
+
+def test_a_file_that_a_relayout_moves_before_the_update_read_it_is_read(served, writer, monkeypatch):  # noqa: F811
+    """Defect: a revert takes back a move whose derivation failed, so it can move a file that the update still owes. The
+    debt stayed at the old path, and no pass reads a file in a collection's folder again."""
+    restrict_external(served, HEALTH)
+    path = OUTSIDE[1]
+    moved = path.removeprefix("Knowledge Base/")
+    with release_without_graphless_text(monkeypatch):
+        commit(writer, {CLINIC: LABELLED, DIGEST: cites("Visit Digest", path.removesuffix(".md")), OPEN: PLAIN})
+        save_outside(served, writer, path)
+        settled(served, writer)
+        assert finish_upgrade(served, writer) == 0
+        assert withheld_from_external(served, [DIGEST, OPEN]) == set()
+    while not named(writer):
+        settle_once(served, writer)
+    assert path in sensitivity_lineage.page_debt(writer.connection, 100)
+
+    with writer.handle.transaction() as tx:
+        sensitivity_lineage.move_items(
+            tx, {path: moved}, (),
+            source=kbdir.Managed(layout.Layout.NESTED), destination=kbdir.Managed(layout.Layout.ROOT),
+        )
+    (served / moved).parent.mkdir(parents=True)
+    (served / path).rename(served / moved)
+    settle_lineage(served, writer)
+    assert withheld_from_external(served, [DIGEST, OPEN]) == {DIGEST}
