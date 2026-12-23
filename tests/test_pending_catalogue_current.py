@@ -758,3 +758,34 @@ def test_a_unit_hit_of_a_released_page_keeps_its_reference(tmp_path: Path, low_l
     _overflow(tmp_path)
     [hit] = _ask(tmp_path, "pilifted", result_level="unit")
     assert hit["unit_ref"] == f"evermatter://memory/{REL_ID}#crane", hit
+
+
+INDEXING = "Some saved pages are still being indexed and may be missing from these results."
+
+
+def test_a_search_says_that_saved_pages_are_still_being_indexed(tmp_path: Path, low_limit: None) -> None:
+    """It names no time: during a large import a page can wait for hours."""
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    assert "notice" not in commands.op_ask_memory(tmp_path, query="ordinary operations", mode="keyword", graph=False)
+    _overflow(tmp_path)
+    pending_recall.reset()
+    find_module.reset_page_and_result_caches()
+    reply = commands.op_ask_memory(tmp_path, query="ordinary operations", mode="keyword", graph=False)
+    assert reply["hits"] and reply["notice"] == INDEXING
+
+
+def test_a_search_says_the_same_while_the_word_index_lags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No page waits here: a file changed and the index has not taken it yet."""
+    monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", lambda *_args, **_kwargs: None)
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    owed = tmp_path / "Knowledge Base" / "Notes" / "owed.md"
+    owed.write_text(_text("This page has no row yet.", title="Owed"), encoding="utf-8")
+    freshness.on_files_changed(tmp_path, changed=[owed])
+    find_module.reset_page_and_result_caches()
+    assert pending_recall.overlay(tmp_path).empty
+    reply = commands.op_ask_memory(tmp_path, query="ordinary operations", mode="keyword", graph=False)
+    assert reply["hits"] and reply["notice"] == INDEXING

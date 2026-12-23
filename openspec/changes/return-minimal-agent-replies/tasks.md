@@ -6,7 +6,7 @@
 - [x] 1.4 Turn the capture-sweep rule into one `next_action` sentence and keep `unpaged_mentions` as data.
 - [x] 1.5 Return MCP refusals as `{error: {code, message, retry?, candidates?}}` with the old envelope under `diagnostics`.
 
-- [ ] 1.6 Replace the notice that names the last minute (`_SEARCH_NOTICE_RECENT` in `commands.py`) with "Some saved pages are still being indexed and may be missing from these results."; test it for waiting pages and for a lagging catalogue, and add the user note.
+- [x] 1.6 Replace the notice that names the last minute (`_SEARCH_NOTICE_RECENT` in `commands.py`) with "Some saved pages are still being indexed and may be missing from these results."; test it for waiting pages and for a lagging catalogue, and add the user note.
 
 ## 2. Teaching
 

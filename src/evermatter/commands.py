@@ -7756,7 +7756,9 @@ def op_served_context(vault_root: Path, *, served_context_id: str | None = None)
 #: A search reply says one sentence when part of the index was not ready. The tokens are the
 #: closed component names `find` defines for `warming`, not vocabulary a customer configures.
 _SEARCH_NOTICE_UNREADABLE = "Some pages could not be read just now, so these results may be incomplete."
-_SEARCH_NOTICE_RECENT = "Pages saved in the last minute may be missing from these results."
+_SEARCH_NOTICE_RECENT = (
+    "Some saved pages are still being indexed and may be missing from these results."
+)
 _SEARCH_NOTICE_WARMING = "Search is still starting up, so these results may miss related pages."
 _SEARCH_NOTICE_DEGRADED = "One search method failed, so these results may miss related pages."
 _SEARCH_NOTICE_BUDGET = (
