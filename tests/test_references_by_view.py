@@ -304,6 +304,46 @@ def test_a_hidden_source_entry_reads_as_the_marker(tmp_path: Path, audience: str
         assert frontmatter["sources"] == [GONE, "[[Notes/lonely]]"]
 
 
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_writer_can_send_back_what_it_read_and_erases_no_entry(tmp_path: Path, audience: str) -> None:
+    """Catches an entry that the read leaves out without a word: a hidden one, or one that the writer may see."""
+    visible = ["[[Notes/lonely]]", "[[Notes/lonely|the label]]", "[[Knowledge Base/Notes/lonely]]", "[[lonely]]"]
+    evidence = {"Notes/Withheld/quiet-otter.md": "why", "Notes/lonely.md": "why not", "scan": "Notes/lonely.md"}
+    page = _page("Probe", "Text.", type="insight", sources=json.dumps(visible), superseded_by=json.dumps(visible),
+                 evidence=json.dumps(evidence))
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, audience)
+
+    for command in ("read_memory", "get"):
+        answer = _same({variant: _call(vault, _writer(audience), command, path=PROBE) for variant, vault in vaults.items()}, command)
+        shown = answer["frontmatter"]
+        assert (shown["sources"], shown["superseded_by"]) == (visible, visible), command
+        assert shown["evidence"] == {GONE: "why", "Notes/lonely.md": "why not", "scan": "Notes/lonely.md"}, command
+        _tells_nothing(answer, command)
+
+
+@pytest.mark.parametrize("caller", [_principal, _writer])
+def test_a_withheld_page_with_the_name_of_a_visible_one_changes_no_answer(
+    tmp_path: Path, caller: Callable[[str], Any], request: pytest.FixtureRequest,
+) -> None:
+    """Catches a link that goes because a hidden page answers it too. A writer could then test a guessed name."""
+    if caller is _writer:
+        request.getfixturevalue("granted_writer")
+    links = ["[[Harvest budget]]", "[[harvest-budget]]", "[[Notes/HARVEST-budget]]", "[[Notes/harvest-budget]]"]
+    page = _page("Probe", "- [decision] probe cites [[Harvest budget]]", type="insight", title="Probe", **{
+        name: json.dumps(links) for name in ("sources", "supersedes", "superseded_by", "evidence")})
+    visible = {f"{NOTES}/harvest-budget.md": _page("Harvest budget", "Text.", type="insight", title="Harvest budget"), PROBE: page}
+    twin = _page("Harvest budget", "Hidden text.", type="insight", title="Harvest budget")
+    vaults = _twins(tmp_path, {**_filler(), **visible}, {
+        f"{WITHHELD_DIR}/harvest-budget.md": twin, f"{WITHHELD_DIR}/budget.md": twin}, "external")
+
+    for label in ("read_memory", "get", "find", "find-pack", "ask_memory", "ask-deep", "context", "inbound-links"):
+        command, kwargs = _READS[label]
+        answer = _same({variant: _call(vault, caller("external"), command, **kwargs) for variant, vault in vaults.items()}, label)
+        if label in ("read_memory", "find-pack"):
+            assert "[[Harvest budget]]" in _text(answer), label
+
+
 _HIDDEN_PAGE, _HIDDEN_PATH = "[[Notes/Withheld/quiet-otter]]", "Withheld/quiet-otter.md"
 #: Each frontmatter field that names other pages, whoever writes it, in the shape that a page holds it in.
 _REFERENCE_FIELDS: dict[str, Any] = {
@@ -357,14 +397,27 @@ def test_no_answer_repeats_a_hidden_entry_of_a_reference_field(tmp_path: Path) -
     private = "Private/quiet-plan.md"
     fields = {
         "supersedes": [_HIDDEN_PAGE, private], "superseded_by": ["[[quiet-otter]]", f"{private}#Part", "[[Notes/lonely]]"],
-        "evidence": ["[[quiet-otter|the label]]", "[[ quiet-otter ]]", private], "sources": ["[[quiet-otter]]", private, "[[Notes/lonely]]"],
+        "evidence": ["[[quiet-otter|the label]]", "[[ quiet-otter ]]", private, {"scan": private}, "quiet-otter.md"], "sources": ["[[quiet-otter]]", private, "[[Notes/lonely]]"],
     }
     page = _page("Probe", "- [decision] probe cites [[ quiet-otter ]]", type="insight", title="Probe", **{name: json.dumps(value) for name, value in fields.items()})
-    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, {
+    # A link without quotes is a list in a list, which an answer can turn into text.
+    unquoted = _page("Second", "- [decision] probe cites", type="insight", title="Second probe", **{
+        name: "[[quiet-otter]]" for name in ("supersedes", "superseded_by", "evidence", "sources")})
+    others = {f"{NOTES}/second-probe.md": unquoted}
+    for name, entry in {"third-probe": [{"scan": private}], "fourth-probe": "quiet-otter.md#Part"}.items():
+        others[f"{NOTES}/{name}.md"] = _page(name, "- [decision] probe cites", type="insight", title=name, **{
+            field: json.dumps(entry) for field in ("supersedes", "superseded_by", "evidence")})
+    # The key and a link that the caller may follow stand on one line, which an inbound-links answer quotes.
+    others[f"{NOTES}/fifth-probe.md"] = _page("Fifth", "Other words.", type="insight", title="Fifth", **{
+        field: json.dumps({key: "[[Notes/lonely]]"}) for field, key in {
+            "supersedes": private, "superseded_by": "quiet-otter.md", "evidence": f"{private}#Part"}.items()})
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page, **others}, {
         **WITHHELD, "Knowledge Base/Private/quiet-plan.md": _SECRET}, "external", "Notes/Withheld/**,Private/**")
 
     _ask(vaults, "external", "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
-    reads = {**_READS, "attention": ("review_memory", {"mode": "attention"}),
+    reads = {**_READS, **{f"context-{path}": ("connect_memory", {"operation": "context", "path": path}) for path in others},
+             **{f"read-{path}": ("read_memory", {"path": path}) for path in others},
+             "attention": ("review_memory", {"mode": "attention"}),
              "attention-chains": ("review_memory", {"mode": "attention", "categories": ["supersession_integrity"]})}
     wrong = {label: error for label, (command, kwargs) in reads.items()
              if (error := _wrong_read(vaults, "external", label, command, kwargs, (*_TOLD, "Private")))}
@@ -374,6 +427,28 @@ def test_no_answer_repeats_a_hidden_entry_of_a_reference_field(tmp_path: Path) -
         [GONE], [GONE, GONE, "Notes/lonely"]]  # An entry that is a link by path is left out, as in every list.
     report = _text(_call(vaults["B"], owner_principal(), "review_memory", mode="attention", categories=["supersession_integrity"]))
     assert "does not resolve to a page" in report.replace("\\n", " "), "the owner keeps the report"
+
+
+def test_a_hidden_link_changes_no_other_words_of_its_page(tmp_path: Path) -> None:
+    """Catches a second pass over a marked body that reads the end of a line as the cut of an excerpt."""
+    kept = "Read Notes/lonely and the tide table"
+    page = _page("Probe", f"{kept}\n\nSee [[quiet-otter]] too.", type="insight", title="Probe")
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, "external")
+    for command, kwargs in (("read_memory", {"path": PROBE}), ("get", {"path": PROBE}), ("fetch", {"id": PROBE})):
+        shown = _text(_same(_ask(vaults, "external", command, **kwargs), command))
+        assert kept in shown and GONE in shown, command
+
+
+def test_a_vault_without_a_policy_shows_a_reference_field_as_stored(tmp_path: Path) -> None:
+    """Catches a read that fails for a caller with less than the owner's rights where nothing is withheld."""
+    root = tmp_path / "open"
+    fields = {"supersedes": "Private/quiet-plan.md", "evidence": json.dumps([_HIDDEN_PAGE, "Private/quiet-plan.md#Part"])}
+    for path, text in {**_filler(), PROBE: _page("Probe", "Text.", type="insight", title="Probe", **fields)}.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_text(text, encoding="utf-8")
+    shown = _call(root, _principal("external"), "read_memory", path=PROBE)["frontmatter"]
+    assert [shown[name] for name in fields] == ["Private/quiet-plan.md", [_HIDDEN_PAGE, "Private/quiet-plan.md#Part"]]
+    assert "Private/quiet-plan.md" in _text(_call(root, _principal("external"), "connect_memory", operation="context", path=PROBE))
 
 
 @pytest.mark.usefixtures("granted_writer")
@@ -771,7 +846,7 @@ _LINK, _PATH = "[[Withheld/quiet-otter]]", "Knowledge Base/Notes/Withheld/quiet-
 def _long_source() -> tuple[dict[str, str], str]:
     """A Source whose text goes on in hidden part pages, and that text. A link and a path each lie across two parts."""
     prose = "The harbour ledger lists every boat of the bay. " * 40
-    parts = [f"Opening words.\n\n{prose}It cites {_LINK[:16]}",
+    parts = [f"Opening words of Notes/Withheld/gone, and then the rest.\n\n{prose}It cites {_LINK[:16]}",
              f"{_LINK[16:]} at the end.\n\n{prose}The cormorant cites {_PATH} now and {_LINK} today.\n\n{prose}See {_PATH[:35]}",
              f"{_PATH[35:]} once more.\n\n{prose}"]
     fields = {"type": "source", "source_type": "talk", "extraction_parts": len(parts), "next_part": ".talk.parts/part-02.md"}
@@ -804,7 +879,7 @@ def test_no_offset_and_no_passage_of_a_long_source_shows_a_part_of_a_name(tmp_pa
         window = _same(_ask(vaults, audience, "read_memory", path=_TALK, offset=offset))
         read.append(window["body"])
         offset = window["window"]["next_offset"]
-    assert "".join(read).count(GONE) == 6 and "The cormorant cites [unavailable] now and [unavailable] today." in read[1]
+    assert "".join(read).count(GONE) == 7 and "The cormorant cites [unavailable] now and [unavailable] today." in read[1]
     with request_scope(owner_principal()):
         assert whole[places[5]:places[5] + 40] in commands.op_read_memory(vaults["A"], _TALK, offset=places[5])["body"]
 

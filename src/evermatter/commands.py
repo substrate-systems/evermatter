@@ -9541,7 +9541,7 @@ def _window_extracted_text(vault_root: Path, result: dict, offset: int | None) -
     hidden = egress_module.hidden_spans_by_view(vault_root)
     whole = [stored, provenance_module.withheld_prose(stored, owner_path=path)]
     if hidden is not None and served not in whole:  # The read has marked the references of this page already.
-        whole = [egress_module.redact_withheld_references(vault_root, text, by_view=True) for text in whole]
+        whole = [egress_module.redact_withheld_references(vault_root, text, by_view=True, whole=True) for text in whole]
     if served not in whole:
         if offset:
             raise ValueError("INVALID_OFFSET: this read releases the page only as a whole")

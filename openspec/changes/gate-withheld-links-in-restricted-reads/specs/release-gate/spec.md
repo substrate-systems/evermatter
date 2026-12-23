@@ -46,7 +46,7 @@ No answer that the system writes to a restricted caller as text or data, and no 
 #### Scenario: A path whose names hold spaces or punctuation
 
 - **WHEN** a text holds a path from the managed root or from a top folder that the caller can see, and no visible file answers it
-- **THEN** `[unavailable]` stands in place of everything up to the next file ending in that line, or up to a later path that a visible file answers
+- **THEN** `[unavailable]` stands in place of everything up to the next file ending in that line, or up to a later path that ends at that file ending and that a visible file answers
 - **AND** the longest start that ends at the end of a word and that a visible page or folder answers stays, but not a folder that a slash and a further name follow
 - **AND** a link, a bracket, a quote, a code span or emphasis around the path ends it, and so does the cut of an excerpt that no page of the answer holds
 
@@ -63,12 +63,19 @@ No answer that the system writes to a restricted caller as text or data, and no 
 
 ### Requirement: A restricted answer never tells whether a hidden page exists
 
-The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. Only the order of full-text results and, under load, the names in `coverage_not_measured` MAY differ. A bare file name SHALL count as a reference only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
+The reference gate SHALL treat a withheld page and an absent page the same, so that a restricted caller's answer or error equals the one from a vault without the withheld pages. Only what the scenario "What may differ" names is excepted. A bare file name SHALL count as a reference only in an error or an adoption answer. A reference that a visible page or file answers, a web address, an anchor of the same page and other prose SHALL stay as written.
 
 #### Scenario: A guessed name
 
 - **WHEN** a restricted writer puts a guessed name in its own page, in any form of reference, and reads or searches that page
 - **THEN** each answer is the same whether a withheld page answers the name or no page does
+
+#### Scenario: What may differ
+
+- **WHEN** a restricted caller's answer is compared with the one from a vault without the withheld pages
+- **THEN** the order of full-text results MAY differ, and so which of them a small `limit` returns
+- **AND** under load, the names in `coverage_not_measured` MAY differ
+- **AND** a link to a visible page MAY be missing when its path also fits a withheld page outside the managed root or, in a context, a withheld page whose path differs only in upper and lower case
 
 #### Scenario: The product's own examples
 
@@ -330,6 +337,7 @@ For a reader other than the owner, a derived answer that depends on how a visibl
 
 - **WHEN** a withheld page's stem or title collides with a visible link's target
 - **THEN** a restricted reader's graph context, context pack, links and inbound counts are those of the twin without the withheld page
+- **AND** only the links that the scenario "What may differ" names are excepted
 
 #### Scenario: A graph around a link to a hidden page
 
