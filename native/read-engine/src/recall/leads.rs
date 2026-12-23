@@ -507,31 +507,40 @@ impl Basis<'_> {
         let Some(cleared) = self.rules.band.cleared(&mut scores)? else {
             return Ok(Vec::new());
         };
-        let mut best: Vec<(usize, f32)> = Vec::new();
+        let mut pages: BTreeMap<usize, Vec<(usize, f32)>> = BTreeMap::new();
         for (at, score) in cleared {
             let path = meaning.matrix.row(at, score).path;
-            let Some(rank) = window.iter().position(|(known, _)| **known == *path) else { continue };
-            match best.iter_mut().find(|(known, _)| *known == rank) {
-                Some(known) => known.1 = known.1.max(score),
-                None => best.push((rank, score)),
+            if let Some(rank) = window.iter().position(|(known, _)| **known == *path) {
+                pages.entry(rank).or_default().push((at, score));
             }
         }
+        // Each page by its best row, and its rows that may be the best one: the worker's rounding decides between them.
+        let mut best: Vec<(usize, f32, Vec<usize>)> = pages
+            .into_iter()
+            .map(|(rank, rows)| {
+                let most = rows.iter().map(|(_, score)| *score).fold(f32::NEG_INFINITY, f32::max);
+                (rank, most, rows.into_iter().filter(|(_, score)| most - score <= 2.0 * NEAR).map(|(at, _)| at).collect())
+            })
+            .collect();
         best.sort_by(|one, other| other.1.total_cmp(&one.1).then(one.0.cmp(&other.0)));
-        let mut listed: Vec<(usize, f32)> = Vec::new();
-        for (rank, score) in best {
+        let mut listed: Vec<(usize, f32, Vec<usize>)> = Vec::new();
+        for page in best {
             if listed.len() > reach.most_pages() {
                 break;
             }
-            if reach.current(&window[rank].0)? {
-                listed.push((rank, score));
+            if reach.current(&window[page.0].0)? {
+                listed.push(page);
             }
         }
-        // Two pages that score alike can stand in either order.
-        if listed.windows(2).any(|pair| pair[0].1 - pair[1].1 <= 2.0 * NEAR) {
-            return Err(Reason::VectorLane);
+        // Two pages that score alike can stand in either order, unless one vector gives both their score.
+        let vectors = |rows: &[usize]| rows.iter().map(|at| meaning.stored(*at, control)).collect::<Result<BTreeSet<_>, _>>();
+        for pair in listed.windows(2) {
+            if pair[0].1 - pair[1].1 <= 2.0 * NEAR && vectors(&pair[0].2)? != vectors(&pair[1].2)? {
+                return Err(Reason::VectorLane);
+            }
         }
         listed.truncate(reach.most_pages());
-        Ok(listed.into_iter().map(|(rank, _)| window[rank].0.clone()).collect())
+        Ok(listed.into_iter().map(|(rank, ..)| window[rank].0.clone()).collect())
     }
 }
 

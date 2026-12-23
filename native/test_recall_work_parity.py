@@ -314,7 +314,11 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
     assert all(any(key in listing for listing in listings) for key in ("names", "turn_items"))
 
 
-OIL, WICK = (f"5d3c1f0a-7b1e-4c57-9f3b-0000000000{tail}" for tail in ("b1", "b2"))
+#: The pages that the rows cite, with their ids.
+CITED = {
+    f"{NOTES}/{name}.md": f"5d3c1f0a-7b1e-4c57-9f3b-0000000000b{at}"
+    for at, name in enumerate(("lantern-oil-mix", "wick-trimming", "harbour-beacon-log", "lantern-count"))
+}
 
 
 def identified(path, identity):
@@ -346,24 +350,23 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         "    fuel: {type: number}\n",
         "    fuel: {type: number}\n    burned: {type: link, relation: cites}\n    read: {type: array, items: {type: link}}\n",
     )
-    oil, wick = (f"evermatter://memory/{identity}" for identity in (OIL, WICK))
+    oil, *others = (f"evermatter://memory/{identity}" for identity in CITED.values())
     register(f"{LEDGER}/_collection.md", manifest, [
-        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": oil, "read": [wick, oil] if day % 2 else []}
+        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": oil, "read": [*others, oil] if day % 2 else []}
         for day in range(1, 5)
     ])
-    pages = LAMP | identified(f"{NOTES}/lantern-oil-mix.md", OIL) | identified(f"{NOTES}/wick-trimming.md", WICK)
-    cited = [
-        lead for packet in same_parts(vault_root, engine, tmp_path, packets, pages, (
-            "lantern oil mix",
-            "Who trims the wick of the lantern, and on which night is the beacon lit?",
-            # A lead that is served when little room is left has no count.
-            *({"turn": "How is a lantern wick cut?", "max_chars": most} for most in range(900, 2300, 70)),
-        ))
-        for lead in packet["turn_slice"]["items"]
-    ]
-    assert {None, 0, 2, 6} == {lead.get("cited_by_count") for lead in cited}
+    pages = LAMP | {path: page for one in CITED.items() for path, page in identified(*one).items()}
+    asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
+    served = same_parts(vault_root, engine, tmp_path, packets, pages, (
+        "lantern oil mix", "harbour beacon log", asked[0],
+        *({"turn": turn, "max_chars": most} for turn in asked for most in range(800, 2400, 80)),
+    ))
+    cited = [lead for packet in served for lead in packet["turn_slice"]["items"]]
+    told = {(lead.get("cited_by_count"), len(lead.get("cited_by", ()))) for lead in cited}
+    assert {(0, 0), (2, 2), (6, 3)} <= told, told
+    # Where little room is left, a lead has its count alone, and where less is left, not even that.
+    assert (None, 0) in told and told & {(2, 0), (6, 0)}, (told, [packet.get("budget") for packet in served])
     assert not any("cited_by_state" in lead for lead in cited)
-    assert any(len(lead.get("cited_by", ())) == 3 for lead in cited)
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
