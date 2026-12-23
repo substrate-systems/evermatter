@@ -8,7 +8,7 @@ An earlier attempt let only pictures above the chance level vote. It moved the f
 
 - A. A picture whose own text holds the query's words leads.
 - B. When no picture holds them, no photo ranks lower than today.
-- When some picture does hold them, that picture never ranks lower than today, and a photo keeps a guaranteed place near its present one.
+- When some picture does hold them, that picture never ranks lower than today, except behind another one that a rerank prefers, and a photo keeps a guaranteed place near its present one.
 - The order tells a reader nothing about a page that release withholds from that reader.
 - Two engines give one order for the same search.
 - Non-goal: a new score, weight or threshold.
@@ -25,7 +25,7 @@ The input is the final order of a hybrid search restricted to pictures: fused, m
 Holders and others each keep the order of the input. Three facts follow, and a test proves the last two on every list of up to 9 pictures:
 
 - Without a holder the output is the input, so B holds exactly.
-- A holder never ranks lower than in the input.
+- A holder never ranks lower than in the input. "Rerank" gives the one exception.
 - A photo at place `r` of the input is never below place `2r` of the output, whatever number of pictures hold a common word.
 
 An earlier draft gave every second turn to an other. Four pictures with all the words then gave way to four with some of them, and a page of four lost two exact matches.
