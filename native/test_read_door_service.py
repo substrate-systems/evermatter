@@ -247,6 +247,7 @@ def test_a_change_of_policy_or_session_holds_from_the_next_call(service):
     ask_page = lambda: page_of(service, page)  # noqa: E731
     before, way = in_time(service, ask_page)
     assert way == "served"
+    time.sleep(2)  # The worker reads a sample of the served pages once more, and must not meet the new rule on that one.
     rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
     folder = page.removeprefix("Knowledge Base/").rpartition("/")[0]
     rules.write_text(f"excluded: [{folder!r}]\n", encoding="utf-8")

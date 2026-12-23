@@ -236,7 +236,8 @@ def test_a_served_recall_is_compared_by_what_the_worker_leaves_and_still_leaves_
     assert recall()[0] == "served"
     plain, noted = ask.attempts[-1].intents, ask.attempts[-1].noted
     assert noted is None, "no comparison asks for it"
-    way, reply, _ = recall(sampled=True)
+    # A credential that the filter takes out makes a receipt due.
+    way, reply, _ = recall(packet(limits=["Authorization: Bearer " + "abcdef0123456789" * 3]), sampled=True)
     attempt = ask.attempts[-1]
     assert way == "served" and [intent["kind"] for intent in attempt.intents if intent["kind"] != "receipt"] == [
         intent["kind"] for intent in plain]
@@ -315,7 +316,7 @@ def test_a_cut_beside_a_part_that_is_told_once_says_nothing_of_the_engine():
     lost its map to it, and a cut that hides a difference of its own."""
     cut = {name: value for name, value in packet(omitted=["map"]).items() if name != "map"}
     found = compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(packet()), recall=True)
-    assert found.verdict == "told_apart" and "$.reply.map:missing" in found.classes and asks_again(found)
+    assert found.verdict == "told_apart" and "$.reply.map:extra" in found.classes and asks_again(found)
     assert compare(mcp(cut), mcp({**packet(), "omitted": ["vocabulary_delta"]}), recall=True).verdict == "told_apart"
     # The copy that asks again is told nothing, so then a difference counts.
     assert compare(mcp(cut), mcp(packet()), recall=True).verdict == "differs"

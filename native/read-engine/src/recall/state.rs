@@ -102,10 +102,11 @@ impl States<'_> {
         Ok(None)
     }
 
-    /// The newest live page that the anchor is linked to.
+    /// The newest live page that the anchor is linked to. A replaced Source holds no state.
     fn neighbour(&self, anchor: &Anchor) -> Result<Option<State>, Reason> {
+        let silence = self.pages.silence()?;
         let mut best: Option<(String, String, &str)> = None;
-        for path in anchor.neighbourhood.iter().filter(|path| path.ends_with(".md")) {
+        for path in anchor.neighbourhood.iter().filter(|path| path.ends_with(".md") && !silence.covers(path)) {
             let Some(page) = self.frontmatter(path)? else {
                 continue;
             };
