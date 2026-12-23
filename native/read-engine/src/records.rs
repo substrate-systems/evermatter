@@ -1413,7 +1413,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         reply,
         records,
         intents: Vec::new(),
-        revision: window.revision,
+        revision: window.commit_seq,
         timings: Default::default(),
     })
 }

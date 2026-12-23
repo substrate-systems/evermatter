@@ -1,0 +1,112 @@
+"""Moves the reference twin and the candidate's twin through the same steps and keeps what each step showed."""
+
+from __future__ import annotations
+
+from collections import Counter
+from dataclasses import dataclass, field
+from typing import Any
+
+from read_conformance.fixtures import NESTED, ROOT
+
+from evermatter.reply_judge import Diff
+from evermatter.stored_rows import Field
+
+from . import compare
+from .candidate import At
+from .cases import SAVED
+from .declared import entries
+
+#: The reason of a step that asks the core for nothing.
+READS = "no save that it is asked for"
+
+OPENING = At("opening", 0)
+MATCHED, DIFFERENT, UNCOMPARED = "matched", "different", "uncompared"
+
+
+@dataclass
+class Scored:
+    """One step: what Python did, and every way in which the candidate did something else."""
+
+    at: At
+    command: str
+    says: str
+    layout: str
+    diffs: list[Diff] = field(default_factory=list)
+    carried: int = 0
+    #: Why Python made this step in the candidate's twin too, or None when the candidate did.
+    python_made: str | None = None
+    #: The step saved, and the store had left Python's title index behind. Python never saves so; the engine does.
+    titles_waited: bool = False
+    #: The advice that Python found for this step and the engine's reply says it left out.
+    advice_left_out: list[str] = field(default_factory=list)
+
+    @property
+    def name(self) -> str:
+        return f"{self.at.case}#{self.at.step}" + (f" {self.layout}" if self.layout == NESTED else "")
+
+    @property
+    def verdict(self) -> str:
+        """A difference counts whoever made the step, but Python cannot match itself."""
+        return DIFFERENT if self.diffs else UNCOMPARED if self.python_made else MATCHED
+
+    @property
+    def classes(self) -> list[str]:
+        return list(dict.fromkeys(diff.cls for diff in self.diffs))
+
+
+@dataclass
+class Run:
+    """One fixture's two twins, compared."""
+
+    fixture: str
+    layout: str
+    steps: list[Scored] = field(default_factory=list)
+    declared: Counter[Field] = field(default_factory=Counter)
+    minted: dict[str, set[str]] = field(default_factory=dict)
+    # What makes the run itself worthless: a case that tests nothing, or a store that fails its own check.
+    broken: list[str] = field(default_factory=list)
+    #: Who made the candidate's commits, where the candidate counts them.
+    commits: Counter[str] = field(default_factory=Counter)
+    #: What the daily audit says of the saves that the engine made, where the engine made them itself.
+    audit: dict[str, Any] | None = None
+
+
+def score(
+    fixture: str, reference: dict[str, Any], candidate: dict[str, Any], name: str = "python", layout: str = ROOT,
+) -> Run:
+    """Compare the two recorded twins. ``name`` says which candidate the second one is."""
+    python, other = (compare.Twin(twin["columns"], {}, append_only=twin["append_only"], declared=entries(name))
+                     for twin in (reference, candidate))
+    run = Run(fixture, layout, commits=Counter(candidate["commits"]), audit=candidate["audit"])
+    if [step["at"] for step in reference["steps"]] != [step["at"] for step in candidate["steps"]]:
+        run.broken.append(f"{fixture}: the twins did not run the same steps")
+        return run
+    run.broken += [f"the capture of changed keys missed {name}" for twin in (reference, candidate) for name in twin["missed"]]
+    opening = compare.opened(python, other, reference["opening"], candidate["opening"])
+    run.steps.append(Scored(OPENING, "opening", "", layout, opening.diffs))
+    run.declared += opening.declared
+    for ours, theirs in zip(reference["steps"], candidate["steps"], strict=True):
+        at = At(*ours["at"])
+        python.declared = other.declared = entries(name, python_made=theirs["python_made"] not in (None, READS))
+        verdict = compare.judge(python, other, ours, theirs)
+        # Python is held to its own proof too: a rule that it fails would accuse a core of what Python does.
+        run.broken += [f"{at.case}#{at.step}: python itself: {diff.example}"
+                       for diff in compare.unproved(python, ours["reply"], claims=ours["claims"])]
+        if ours["says"] != ours["expect"]:
+            run.broken.append(f"{at.case}#{at.step}: expected {ours['expect']!r}, python answered {ours['says']!r}")
+        command = at.case.partition("/")[0]
+        if ours["titles_behind"] != theirs["titles_behind"]:
+            verdict.diffs.append(Diff("title_index:behind", f"before the step: python {ours['titles_behind']} / "
+                                                            f"candidate {theirs['titles_behind']}"))
+        run.steps.append(Scored(at, command, ours["says"], layout, verdict.diffs, verdict.carried, theirs["python_made"],
+                                ours["titles_behind"] and ours["says"] == SAVED,
+                                [] if theirs["python_made"] else ours["advice_left_out"]))
+        run.declared += verdict.declared
+        run.minted.setdefault(ours["tool"], set()).update(ours["minted"])
+    for name, twin in (("python", reference), ("candidate", candidate)):
+        if twin["proofs"]["integrity"] != ["ok"]:
+            run.broken.append(f"{fixture}: SQLite's integrity check of the {name} store: {twin['proofs']['integrity'][:3]}")
+    if reference["proofs"]["chain"] != candidate["proofs"]["chain"]:
+        run.steps[-1].diffs.append(Diff("chain:value", f"python {reference['proofs']['chain']} / "
+                                                       f"candidate {candidate['proofs']['chain']}"))
+    return run

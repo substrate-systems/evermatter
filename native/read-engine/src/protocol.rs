@@ -169,7 +169,8 @@ impl FileIdentity {
 }
 
 /// The store a request reads, as the worker pinned it when it granted the window.
-#[derive(Debug)]
+#[derive(Debug, Deserialize)]
+#[serde(try_from = "WireStore")]
 pub struct StoreRef {
     pub root: PathBuf,
     pub store_id: String,
@@ -194,6 +195,29 @@ struct WireStore {
     instance_id: String,
     gate: GateRef,
     files: BTreeMap<String, String>,
+}
+
+impl TryFrom<WireStore> for StoreRef {
+    type Error = &'static str;
+
+    fn try_from(wire: WireStore) -> Result<StoreRef, &'static str> {
+        let root = PathBuf::from(wire.root);
+        if !root.is_absolute() || !wire.gate.lock.is_absolute() || !wire.gate.state.is_absolute() {
+            return Err("a store's paths are absolute");
+        }
+        let mut files = BTreeMap::new();
+        for (name, token) in &wire.files {
+            let name = contained(name).ok_or("a store file lies under its root")?;
+            files.insert(name, FileIdentity::parse(token).ok_or("a store file has an identity")?);
+        }
+        Ok(StoreRef {
+            root,
+            store_id: wire.store_id,
+            instance_id: wire.instance_id,
+            gate: wire.gate,
+            files,
+        })
+    }
 }
 
 /// Who asks, as the door resolved it. Principal resolution is door auth, not an engine stage: the
@@ -258,7 +282,7 @@ struct WireRequest {
     principal: Principal,
     budget_ms: u64,
     guard_reserve_ms: u64,
-    store: WireStore,
+    store: StoreRef,
     digests: Digests,
     state: Map<String, Value>,
 }
@@ -340,16 +364,6 @@ impl Request {
         if wire.id.is_empty() || wire.id.chars().count() > MAX_ID_CHARS {
             return Err(Reason::BadFrame);
         }
-        let root = PathBuf::from(&wire.store.root);
-        let gate = wire.store.gate;
-        if !root.is_absolute() || !gate.lock.is_absolute() || !gate.state.is_absolute() {
-            return Err(Reason::BadFrame);
-        }
-        let mut files = BTreeMap::new();
-        for (name, token) in &wire.store.files {
-            let name = contained(name).ok_or(Reason::BadFrame)?;
-            files.insert(name, FileIdentity::parse(token).ok_or(Reason::BadFrame)?);
-        }
         Ok(Request {
             id: wire.id,
             op: wire.op,
@@ -357,13 +371,7 @@ impl Request {
             principal: wire.principal,
             budget_ms: wire.budget_ms,
             guard_reserve_ms: wire.guard_reserve_ms,
-            store: StoreRef {
-                root,
-                store_id: wire.store.store_id,
-                instance_id: wire.store.instance_id,
-                gate,
-                files,
-            },
+            store: wire.store,
             digests: wire.digests,
             state: wire.state,
         })

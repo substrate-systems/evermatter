@@ -1,0 +1,458 @@
+"""Send a save to the save core where its command's leaf would run, and serve it here when the core does not take it.
+
+Each command has a switch of its own, and only ``on`` sends its saves. The environment's
+`EVERMATTER_SAVE_CORE_<COMMAND>` is its start value, and an entry in this machine's config file counts before it. Each
+save reads that file, so ``evermatter save-core off`` holds from the next save on, and also over a restart. The core is
+the read engine's process, so it needs that switch as well.
+
+A save stays one call of `writer_lease.LeaseManager.invoke`: its claim, its receipt and its reply are made there for
+both writers, so the caller cannot tell which of them saved.
+
+Until the core committed, this process can take the save over in the same call. Afterwards nobody can, and when the
+core's reply is lost, the store says whether it committed (`save_settle`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import logging
+import os
+import sqlite3
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterable, Mapping
+from contextvars import Context
+from functools import partial
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from . import (
+    metrics,
+    mode,
+    public_surface,
+    read_engine_client,
+    save_door,
+    save_protocol,
+    save_settle,
+)
+from .collection_store import connection
+
+if TYPE_CHECKING:
+    from .writer_lease import LeaseManager
+
+logger = logging.getLogger(__name__)
+
+SETTING_PREFIX = "EVERMATTER_SAVE_CORE_"
+#: The config file's switches: ``on`` or ``off`` by public command.
+CONFIG_KEY = "save_core"
+#: The public commands that the core can save, and the parts of the state that it plans each one from.
+_PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
+    "add_observation": ("inputs", "note"),
+    "create_note": ("inputs", "note", "new_page"),
+    "edit_note": ("inputs", "note", "new_page"),
+    "save_episode": ("inputs", "source"),
+}
+#: The public commands that a grouped command carries. A call that none of them can spell counts for the first.
+_CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
+    "observe_memory": ("add_observation", "edit_note"),
+    "remember": ("create_note",),
+    "edit_memory": ("edit_note",),
+    "episode_memory": ("save_episode",),
+}
+#: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
+#: the five seconds within which this process has to save again.
+BUDGET_MS = 1500
+#: How often a save is asked again with the places of the pages that it lacked. The core names those of the note and its
+#: links first and then those that the commit reaches, so a save after a start takes three.
+_ASKS_AGAIN = 4
+#: How long after a save the state is read again: what follows a commit has followed it by then.
+_FOLLOWED_SECONDS = 0.5
+#: How many time-outs in a row it takes until no save waits for the core, and how often it is then asked whether it answers.
+_SILENCES = 2
+_REST_SECONDS = 5.0
+#: The saves by writer, with the reason where this process served one, and how long the core held the store's turn.
+#: `/metrics.json` serves both, so a label holds only names that the code gives.
+SAVES_METRIC = "evermatter_save_core_saves_total"
+TURN_METRIC = "evermatter_save_core_turn_ms"
+
+
+class _Passed(Exception):
+    """This process serves the save, for the named reason."""
+
+
+_LOCK = threading.Lock()
+_ROUTES: dict[Path, Route] = {}
+
+
+def state(command: str) -> str:
+    """``on`` or ``off`` for this public command, or ``refused``: on, but with a SQLite that can damage a store that
+    two processes write."""
+    config = mode.read_config_if_valid()
+    switches = None if config is None else config.get(CONFIG_KEY, {})
+    if not isinstance(switches, Mapping):  # what cannot be read may say ``off``
+        return "off"
+    value = switches.get(command, os.environ.get(f"{SETTING_PREFIX}{command.upper()}", ""))
+    if str(value).strip().lower() != "on":
+        return "off"
+    return "on" if connection.wal_reset_fixed() else "refused"
+
+
+def is_on(command: str) -> bool:
+    """Whether the saves of this public command go to the core."""
+    return state(command) == "on"
+
+
+def commands() -> list[str]:
+    """The public commands that the core can save."""
+    return [*_PORTED]
+
+
+def switch(chosen: Iterable[str], value: str) -> Path:
+    """Send the saves of these commands to the core (``on``) or keep them here (``off``), from the next save on.
+
+    Every service that reads this machine's config file follows it, without a restart.
+    """
+    if value == "on":
+        connection.check_second_writer_sqlite()
+    config = mode.read_config()
+    switches = config.get(CONFIG_KEY)
+    config[CONFIG_KEY] = {**(switches if isinstance(switches, dict) else {}), **dict.fromkeys(chosen, value)}
+    return mode.write_config(config)
+
+
+def main(argv: list[str]) -> int:
+    """`evermatter save-core on|off [COMMAND ...]`."""
+    parser = argparse.ArgumentParser(
+        prog="evermatter save-core",
+        description="Send the saves of a command to the save core, or keep them in the service. A running service "
+        "follows from its next save on, without a restart. `evermatter status` shows who made the saves.")
+    parser.add_argument("value", choices=("on", "off"))
+    parser.add_argument("command", nargs="*", help=f"{', '.join(commands())}; without one, `off` means every command")
+    args = parser.parse_args(argv)
+    if unknown := sorted({*args.command} - {*commands()}):
+        parser.error(f"the save core has no command {', '.join(unknown)}")
+    if args.value == "on" and not args.command:
+        parser.error("name the commands to switch on")
+    chosen = args.command or commands()
+    try:
+        path = switch(chosen, args.value)
+    except (mode.UnreadableConfig, connection.CollectionStoreUnavailable, OSError) as error:
+        print(f"save-core: nothing was changed: {getattr(error, 'remediation', error)}", file=sys.stderr)
+        return 1
+    print(f"{', '.join(chosen)}: {args.value} from the next save on ({path})")
+    return 0
+
+
+class Route:
+    """One vault's way to its core (`save_door.Core`): the grant, and the state that this process keeps for the saves."""
+
+    def __init__(self, vault_root: Path, socket: Path) -> None:
+        from . import save_state
+
+        self.root = vault_root
+        self.client = save_protocol.SaveClient(socket)
+        self._kept = save_state.Kept(vault_root)
+        #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
+        self._turn = threading.Lock()
+        self._stale = threading.Event()
+        #: The time-outs since the core's last save. From `_SILENCES` on, no save waits for it.
+        self._silent = 0
+        threading.Thread(target=self._keep_fresh, name="save-core-state", daemon=True).start()
+
+    # -- the door's side -------------------------------------------------------------------------------------------
+
+    def close(self) -> None:
+        with self._turn:
+            self.client.end_grant()
+            if not self.client.close_store(read_engine_client._EPOCH):
+                raise save_door.CoreSilent
+
+    def kill(self) -> None:
+        if not self.client._kill_engine(read_engine_client.CLOSE_BOUND_SECONDS):
+            raise RuntimeError("the save core's process did not exit")
+
+    # -- a save's side ---------------------------------------------------------------------------------------------
+
+    def grant(self, manager: LeaseManager) -> dict[str, Any]:
+        """Have the core hold a grant for the served store, and return the store as a save names it."""
+        from . import mutation_lock, read_gate, runtime_state, writer_lease
+
+        if (granted := manager.store_grant()) is None:
+            raise _Passed("no_lease")
+        (store_id, instance_id, fencing_token), expires = granted
+        if (gate := read_gate.frame_paths(self.root, runtime_state.worker_directory())) is None:
+            raise _Passed("no_gate")
+        path, coordinator = connection.store_path(self.root), manager._mutation_coordinator_for(self.root)
+        store = {
+            "root": str(path.parent), "store_id": store_id, "instance_id": instance_id, "gate": gate,
+            "files": {path.name: read_engine_client.file_identity(path)},
+        }
+        journal = path.with_name("save-core")
+        journal.mkdir(mode=0o700, exist_ok=True)
+        with self._turn:  # the saves that wait here for a silent core are the first to hear of it
+            if self._silent >= _SILENCES:
+                raise _Passed("core_silent")
+            try:
+                save_door.serve(self.root, self)
+            except connection.CollectionStoreError as error:
+                raise _Passed(error.code.lower()) from None
+            if not self.client.is_open:
+                self.client.reopen_store(read_engine_client._EPOCH)
+            refused = self.client.grant(
+                store=store, fencing_token=fencing_token, follows=True, coordinated=manager.config.enabled,
+                expires_ns=int(expires * 1e9),
+                sqlite_version=sqlite3.sqlite_version, journal=journal,
+                boundary=save_protocol.Boundary(
+                    lock=coordinator.lock_path, waiters=mutation_lock._waiters_lock_path(coordinator.lock_path),
+                    holder=coordinator.metadata_path,
+                    generation=writer_lease._commit_generation_path(manager.config.state_dir, self.root)))
+            if refused is not None:
+                self.heard(refused)
+                raise _Passed(refused)
+        return store
+
+    def heard(self, reason: str | None) -> None:
+        """Count the core's time-outs in a row; ``reason`` is None for a save that it made.
+
+        A core that hangs costs each save its whole wait until the manager replaces it. So after a few of them the
+        saves stay here, until the core, or the one in its place, answers again.
+        """
+        if reason is None:
+            self._silent = 0
+        elif reason == "engine_timeout":
+            self._silent = silent = self._silent + 1
+            if silent == _SILENCES:
+                logger.warning("the save core does not answer, so the saves stay here until it does")
+                threading.Thread(target=self._await_core, name="save-core-rest", daemon=True).start()
+
+    def _await_core(self) -> None:
+        while True:
+            time.sleep(_REST_SECONDS)
+            try:
+                read_engine_client.probe(self.client.socket_path)
+            except (read_engine_client.EngineFailure, OSError):
+                continue
+            self._silent = 0
+            return
+
+    def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+        """What the core plans from, with the places of the pages that it ``asked`` for."""
+        from .governance import principal
+        from .vault_store import read
+
+        # Whatever one request may see, the state is the vault's own, because the next request uses it too.
+        with principal.request_scope(principal.owner_principal(surface="library")), \
+                read.snapshot(self.root, join_request=False) as view:
+            return self._kept.at(view, owners, asked)
+
+    def saved(self) -> None:
+        """The vault changed, so read again what went stale for the commands that go to the core."""
+        if any(map(is_on, commands())):
+            self._stale.set()
+
+    def _keep_fresh(self) -> None:
+        while True:
+            self._stale.wait()
+            time.sleep(_FOLLOWED_SECONDS)
+            self._stale.clear()
+            try:
+                self.state(tuple({owner for command in commands() if is_on(command) for owner in _PORTED[command]}))
+            except Exception:  # noqa: BLE001 - the next save reads it itself, or passes
+                logger.debug("the save core's state could not be read ahead", exc_info=True)
+
+
+def _route(root: Path) -> Route:
+    engine = read_engine_client.client()
+    if engine is None:
+        raise _Passed("engine_off")
+    with _LOCK:
+        if root not in _ROUTES:
+            _ROUTES[root] = Route(root, engine.socket_path)
+        return _ROUTES[root]
+
+
+def run(
+    manager: LeaseManager, command: Any, injected: tuple[Any, ...], arguments: dict[str, Any],
+    *, key: str | None, public_key: str | None,
+) -> tuple[Any, dict[str, Any] | None]:
+    """The result of the command's leaf, and the save's terminal where the core made the save."""
+    carried = _CARRIED.get(command.name, ())
+    if not any(map(is_on, carried)):
+        return command.leaf(*injected, **arguments), None
+    tool, wire = public_surface.spelled(command, arguments)
+    public = tool or carried[0]
+    if public not in carried or not is_on(public):  # another operation of the grouped command
+        return command.leaf(*injected, **arguments), None
+    token = save_protocol.new_token()
+    try:
+        if tool is None:
+            raise _Passed("args_unported")
+        terminal = _save(manager, Path(injected[0]).resolve(), public, wire, token, key=key, public_key=public_key)
+        return terminal["leaf_result"], terminal
+    except _Passed as passed:
+        reason = str(passed)
+        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": reason})
+    # The claim may hold the token, so the commit here has to say `saved` for it. An earlier token has its own binding.
+    with save_settle.serving(None if reason == "claimed_before" else token):
+        return command.leaf(*injected, **arguments), None
+
+
+def _save(
+    manager: LeaseManager, root: Path, public: str, wire: Mapping[str, Any], token: str,
+    *, key: str | None, public_key: str | None,
+) -> dict[str, Any]:
+    """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
+    owners = _PORTED[public]
+    try:
+        request = _request(manager, root, owners, token, key=key, public_key=public_key)
+    except _Passed:
+        raise
+    except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
+        logger.warning("a save could not be put to the save core (%s)", type(error).__name__,
+                       exc_info=logger.isEnabledFor(logging.DEBUG))
+        raise _Passed("error") from None
+    route, frame = request
+    reply = _ask(route, public, dict(wire), token, frame, partial(_confirm, manager, root))
+    route.heard(reply.reason)
+    if reply.status == save_protocol.UNSETTLED:
+        settled = save_settle.settle(root, token)
+        reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \
+            if settled.saved else save_protocol.SaveReply(save_protocol.REFUSED, reply.reason)
+    if reply.status != save_protocol.SAVED:
+        assert key is not None
+        manager.idempotency.core_refused(key)
+        raise _Passed(reply.reason or reply.status)
+    metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "core"})
+    if "turn_ms" in reply.timings:
+        metrics.observe_duration_ms(TURN_METRIC, reply.timings["turn_ms"], {"command": public})
+    return save_door.follow_saved(root, reply)
+
+
+def _ask(
+    route: Route, public: str, wire: dict[str, Any], token: str, frame: dict[str, Any],
+    confirm: Callable[[int], str],
+) -> save_protocol.SaveReply:
+    """The core's reply, once it has the place of each page that it needs. A core that names a page has saved nothing."""
+    until, named = time.monotonic() + BUDGET_MS / 1000, set[str]()
+    reply = route.client.save(public, wire, token=token, budget_ms=BUDGET_MS, confirm=confirm, **frame)
+    for _ in range(_ASKS_AGAIN):
+        # A page that is named once more has no place, so asking again would not end.
+        if reply.reason != save_protocol.UNPLACED or named.issuperset(reply.unplaced):
+            break
+        named.update(reply.unplaced)
+        try:
+            frame = {**frame, "state": route.state(_PORTED[public], reply.unplaced)}
+        except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
+            logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
+                           exc_info=logger.isEnabledFor(logging.DEBUG))
+            break
+        if (left := int((until - time.monotonic()) * 1000)) <= 0:
+            break
+        reply = route.client.save(public, wire, token=token, budget_ms=left, confirm=confirm, **frame)
+    return reply
+
+
+def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
+    """What this process's own writer checks again inside its transaction, for the core that asks inside its own."""
+    if manager.config.enabled:
+        manager.validate_fencing_token(fencing_token)
+    # The request keeps the policy that it began with. The commit needs the one that stands now.
+    return Context().run(read_engine_client.governance_digest, root)
+
+
+def _request(
+    manager: LeaseManager, root: Path, owners: tuple[str, ...], token: str, *, key: str | None, public_key: str | None,
+) -> tuple[Route, dict[str, Any]]:
+    """The route of this save and what it tells the core, once the save's claim holds ``token``."""
+    from . import save_state_rows, write_intake, writer_lease
+    from .governance import raw_protection
+    from .governance.principal import effective_principal
+
+    who, trace = effective_principal(), writer_lease.active_mutation_trace()
+    if not raw_protection.is_owner(who):
+        raise _Passed("not_owner")
+    if key is None or trace is None:
+        raise _Passed("unkeyed")
+    if manager._mutation_coordinator_for(root).current_thread_holds_boundary():
+        raise _Passed("wide_boundary")
+    route = _route(root)
+    store = route.grant(manager)
+    # Read before the state, so that a policy that changes while the state is read is another one at the commit.
+    digests = {"governance": read_engine_client.governance_digest(root)}
+    try:
+        state = route.state(owners)
+    except save_state_rows.Unstated:
+        raise _Passed("unstated") from None
+    request_id, _name, receipt = trace
+    given = save_protocol.Given.here(
+        request_id=request_id, receipt_id=None if receipt == "none" else receipt, idempotency_key=public_key)
+    who_frame = read_engine_client.principal_frame(root, who)
+    if not manager.idempotency.ask_core(key, token):
+        raise _Passed("claimed_before")
+    try:
+        # A queued save that stops after this point is settled by its claim's token, and never sent as a new one.
+        write_intake.mark_replay_reached_commit()
+    except Exception:
+        manager.idempotency.core_refused(key)
+        raise
+    return route, {"principal": who_frame, "given": given, "store": store, "digests": digests, "state": state}
+
+
+def committed(vault_root: Path | None) -> None:
+    """A command of this process committed: once its reply is kept, read again what the core's next save needs."""
+    if not _ROUTES or vault_root is None:
+        return
+    route = _ROUTES.get(Path(vault_root).resolve())
+    if route is not None:
+        from . import writer_lease
+
+        writer_lease.defer_until_terminal_persisted(lambda: route.saved() or [])
+
+
+def status() -> dict[str, Any]:
+    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``.
+
+    The serving process keeps its counts every minute, over its restarts. ``as_of`` is None when it kept none.
+    """
+    from . import writer_lease
+
+    kept: dict[str, Any] = {}
+    as_of = None
+    path = metrics.snapshot_path(writer_lease.LeaseConfig.from_env().state_dir)
+    try:
+        kept, as_of = json.loads(path.read_text(encoding="utf-8")), int(path.stat().st_mtime)
+    except (OSError, ValueError):
+        pass
+    states = {command: state(command) for command in commands()}
+    shown: dict[str, dict[str, Any]] = {
+        command: {"state": said, **({"reason": "sqlite_version"} if said == "refused" else {})}
+        for command, said in states.items()}
+    if as_of is not None:
+        for found in shown.values():
+            found.update(core=0, python={}, turn_ms=None)
+        # Another release may have counted a command that this one does not send.
+        ours = [entry for kind in ("counters", "histograms") for entry in kept.get(kind, ())
+                if entry["name"] in (SAVES_METRIC, TURN_METRIC) and entry["labels"]["command"] in shown]
+        for entry in ours:
+            found, labels = shown[entry["labels"]["command"]], entry["labels"]
+            if entry["name"] == TURN_METRIC:
+                shares = entry["buckets"], kept["bucket_bounds_ms"]
+                found["turn_ms"] = {"saves": entry["count"], "mean": round(entry["sum"] / entry["count"], 1),
+                                    "p50_below": _bound(*shares, 0.5), "max_below": _bound(*shares, 1.0)}
+            elif labels["by"] == "core":
+                found["core"] = entry["value"]
+            else:
+                found["python"][labels["reason"]] = entry["value"]
+    return {"as_of": as_of, "commands": shown}
+
+
+def _bound(buckets: list[int], bounds: list[float], share: float) -> float | None:
+    """The bucket bound that this share of the saves stays within. None is above every bound."""
+    seen = 0
+    for count, bound in zip(buckets, bounds, strict=False):  # the last bucket has no bound
+        seen += count
+        if seen >= share * sum(buckets):
+            return bound
+    return None

@@ -116,6 +116,15 @@ impl Unicode {
                 after > 0 && code <= ranges[after - 1].1
             })
     }
+
+    /// Whether `str.lower` gives another answer in this version than in this build: the text has a capital sigma beside
+    /// a character whose part in the final-sigma rule changed in between.
+    pub fn is_sigma_unsettled(self, text: &str) -> bool {
+        let is_reclassed = |character: char| {
+            RECLASSED.iter().any(|(changed, since)| *changed == character && (self < *since) != (LOWERCASE < *since))
+        };
+        text.contains('Σ') && text.contains(is_reclassed)
+    }
 }
 
 /// `str.isspace()`: Unicode's White_Space, and the four information separators that Python counts too.
@@ -179,12 +188,7 @@ pub fn name_key(text: &str) -> Option<String> {
 
 /// The folded text, or none where this build cannot reproduce the version's result.
 pub fn title_fold_v1(text: &str, version: Unicode) -> Option<String> {
-    let reclassed = |character: char| {
-        RECLASSED.iter().any(|(changed, since)| {
-            *changed == character && (version < *since) != (LOWERCASE < *since)
-        })
-    };
-    if text.contains('Σ') && text.contains(reclassed) {
+    if version.is_sigma_unsettled(text) {
         return None;
     }
     let mut lowered = String::with_capacity(text.len());

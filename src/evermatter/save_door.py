@@ -1,0 +1,231 @@
+"""What this process owes the save core, a second process that commits to its vault's collection store.
+
+A worker that serves a core registers it here (`serve`), and an exclusive window closes it (`window`):
+a store replacement, an export, a create and a storage cutover each need the store file to themselves.
+An install without a core registers nothing, and pays one dictionary look per window.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import logging
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Protocol
+
+from .collection_store import connection
+
+if TYPE_CHECKING:
+    from .save_protocol import SaveReply
+
+logger = logging.getLogger(__name__)
+
+
+class CoreSilent(Exception):
+    """The core did not acknowledge ``close`` within its bound."""
+
+
+class Core(Protocol):
+    """The control side of one core process, as the door drives it."""
+
+    def close(self) -> None:
+        """End the core's lease, and return once it says that it holds no connection to the store.
+
+        Raises `CoreSilent` when that does not come in time.
+        """
+
+    def kill(self) -> None:
+        """Kill the core, and return only once its process has exited."""
+
+
+_LOCK = threading.Lock()
+_CORES: dict[Path, Core] = {}
+#: How many windows hold each root's store now: an export inside a create is one window to the core.
+_WINDOWS: dict[Path, int] = {}
+
+
+def serve(vault_root, core: Core) -> None:
+    """Let ``core`` commit to this vault's store from here on. Call it before the core gets its lease.
+
+    Raises `CollectionStoreError` while an exclusive window holds the store, while this process does not follow
+    the store's commits, whose caches could then release a page that the core withheld, and when this process's
+    SQLite can damage a store that a second process also writes. The door serves the save through Python then.
+    """
+    from .vault_store import foreign_commits
+
+    connection.check_second_writer_sqlite()
+    root = Path(vault_root).resolve()
+    with _LOCK:
+        if root in _WINDOWS:
+            raise connection.CollectionStoreError("COLLECTION_STORE_BUSY", "an exclusive window holds the collection store")
+        if not foreign_commits.active(root):
+            raise connection.CollectionStoreError("COLLECTION_STORE_BUSY", "this process does not follow the collection store")
+        if _CORES.setdefault(root, core) is not core:
+            raise connection.CollectionStoreError("COLLECTION_STORE_BUSY", "another save core already serves this collection store")
+
+
+def withdraw(vault_root, core: Core) -> None:
+    """Forget ``core``, whose lease or process ended."""
+    root = Path(vault_root).resolve()
+    with _LOCK:
+        if _CORES.get(root) is core:
+            del _CORES[root]
+
+
+def serving(vault_root) -> bool:
+    """Whether a core may commit to this vault's store now."""
+    return bool(_CORES) and Path(vault_root).resolve() in _CORES
+
+
+def turn_wanted(vault_root) -> bool:
+    """Whether this vault's core waits for the mutation boundary, or for the store's write lock behind it.
+
+    The core raises the boundary's waiters lock while it waits for either one, as a Python writer does for the
+    boundary. It gives up after a quarter of a second, and cannot end a transaction of this process, so work
+    that holds one looks here between two of its units and rolls back.
+    """
+    if not serving(vault_root):
+        return False
+    from . import writer_lease
+
+    return writer_lease.active_manager()._mutation_coordinator_for(Path(vault_root)).another_process_waits()
+
+
+def kill(vault_root) -> bool:
+    """Kill this vault's core, which stalled, and return once its process exited. False when none serves."""
+    root = Path(vault_root).resolve()
+    core = _CORES.get(root)
+    if core is None:
+        return False
+    logger.warning("the save core kept the store past its bound, so it is killed")
+    _kill(core)
+    withdraw(root, core)
+    return True
+
+
+@dataclass
+class _LeftOut:
+    """The advice about a page that the core changed (`write_advice.Advice`): none, and the reply says so.
+
+    What the advice stores is no advice. A page that the save created has its question whose it is opened here too.
+    """
+
+    vault_root: Path
+    ref: str | None
+    created: Sequence[str] = ()
+    owes_due: bool = False
+
+    def before(self) -> None:
+        from . import capture_sweep
+
+        # The next save's advice counts from this one, and names its page.
+        capture_sweep.note_write(self.vault_root, ref=self.ref)
+        for path in self.created:
+            _ask_whose(self.vault_root, path)
+
+    def inside(self) -> dict[str, Any]:
+        from . import write_advice
+
+        raise write_advice.AdviceSkipped
+
+    def due(self) -> dict[str, Any]:
+        return {}
+
+
+def _ask_whose(root: Path, path: str) -> None:
+    """Open the ownership question of a page that the core created, as `ownership_review.suggestion_after_write` does
+    of one that Python created. The ledger is the only record that the question exists."""
+    from . import find_corpus, note_types, ownership_review, ownership_rotation
+
+    if (page := find_corpus.parse_page(root / path, 0, root)) is None:
+        return
+    subject = ownership_review.subject_of(
+        root, path, page_type=page.page_type, frontmatter=page.frontmatter, title=page.title,
+        type_basis=note_types.Basis(root))
+    if subject is not None:
+        ownership_rotation.mark_asked(root, [ownership_rotation.page_key(path, page.frontmatter)], on=dt.date.today())
+
+
+def _leave_advice_out(root: Path, leaf: dict[str, Any], created: Sequence[str] = ()) -> None:
+    from . import write_advice
+
+    advice = _LeftOut(root, str(leaf.get("unit_ref") or leaf.get("ref") or "").partition("#")[0] or None, created)
+    if (collector := write_advice.current(root)) is None:
+        write_advice._guarded("advice before", advice.before)
+    else:
+        collector.defer(advice)
+
+
+def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
+    """Do for a save that the core committed what this process does after a commit of its own, and return its terminal.
+
+    The door saves through `LeaseManager.invoke`, with the core where the command's leaf would run, and calls this
+    there, before the terminal is persisted: the late steps wait for that, as they always do. What stands around a
+    save of Python's, such as the claim, the vocabulary's delivery and the additions to its reply, so stands around
+    the core's too, and is not repeated here. The caches and queues that follow the store itself follow the commit
+    without it (`vault_store.foreign_commits`).
+    """
+    from . import episode_memory, query_log, working_set_heat, writer_lease
+    from .vault_store import batch
+
+    writer_lease.mark_active_mutation_committed()
+    root = Path(vault_root).resolve()
+    said: dict[str, Any] = {name: value for intent in reply.intents for name, value in intent.items()}
+    terminal, wrote = dict(reply.terminal or {}), said["wrote"]
+    working_set_heat.persist_commit(
+        working_set_heat.observe_commit(working_set_heat.begin_commit(root, [root / path for path in wrote])))
+    if (recorded := said.get("episode_recorded")) is not None:
+        terminal = episode_memory.follow_recorded(root, terminal, recorded)
+    elif (trace := writer_lease.active_mutation_trace()) is not None:
+        # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
+        logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)
+        if logged is not None:
+            query_log.log_write_call(written_path=terminal["path"], **logged)
+            working_set_heat.note_citations(root, logged["cited_sources"])
+        _leave_advice_out(root, terminal["leaf_result"], said.get("created", ()))
+    # The rows of the pages are in the commit, and the report says so of each path that has them.
+    writer_lease.defer_until_terminal_persisted(lambda: batch._derived_report(root, wrote))
+    return terminal
+
+
+@contextmanager
+def window(vault_root) -> Iterator[None]:
+    """Hold the store against the core for the body.
+
+    The body starts only once the core said that it closed its connections, or once its process exited. It never
+    starts on a spent bound, as a read door's transition may: a core that still commits would write to a store
+    that the window replaces. A core that can be neither closed nor killed refuses the window instead.
+    """
+    root = Path(vault_root).resolve()
+    with _LOCK:
+        _WINDOWS[root] = _WINDOWS.get(root, 0) + 1
+        core = _CORES.get(root)
+    try:
+        if core is not None:
+            _close(core)
+            withdraw(root, core)
+        yield
+    finally:
+        with _LOCK:
+            _WINDOWS[root] -= 1
+            if not _WINDOWS[root]:
+                del _WINDOWS[root]
+
+
+def _close(core: Core) -> None:
+    try:
+        core.close()
+        return
+    except CoreSilent:
+        logger.warning("the save core did not close its connections in time, so it is killed")
+    _kill(core)
+
+
+def _kill(core: Core) -> None:
+    try:
+        core.kill()
+    except Exception as error:
+        raise connection.CollectionStoreError("COLLECTION_STORE_BUSY", "the save core could not be stopped") from error

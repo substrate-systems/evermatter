@@ -55,12 +55,21 @@ class State:
     open: bool
 
 
+def boot_clock() -> float:
+    """The seconds since this machine started, its sleep included where the platform counts it.
+
+    Every process of the machine reads the same clock. A lease ends on it, because the coordinator's own clock goes on
+    while the machine sleeps, and `time.monotonic` does not.
+    """
+    clock = getattr(time, "CLOCK_BOOTTIME", None)
+    return time.monotonic() if clock is None else time.clock_gettime(clock)
+
+
 @dataclass(frozen=True)
 class Lease:
     """What the worker grants a door: ``slots`` windows at a time, until ``expires``, under ``fencing_token``.
 
-    ``expires`` is a ``time.monotonic`` value. Every process of one host reads the same monotonic clock, so the
-    worker's bound holds in the door without a margin for transit.
+    ``expires`` is on `boot_clock`, so the worker's bound holds in the door without a margin for transit.
     """
 
     slots: int
@@ -68,7 +77,7 @@ class Lease:
     fencing_token: int
 
     def live(self) -> bool:
-        return time.monotonic() < self.expires
+        return boot_clock() < self.expires
 
 
 def read_state(path: Path) -> State | None:

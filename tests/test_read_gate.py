@@ -52,7 +52,7 @@ class Door:
         source = str(Path(read_gate.__file__).parents[1])
         path = os.pathsep.join(filter(None, [source, os.environ.get("PYTHONPATH")]))
         self.process = subprocess.Popen(
-            [sys.executable, "-c", DOOR, str(vault_root), str(runtime_dir), str(token), str(time.monotonic() + BOUND)],
+            [sys.executable, "-c", DOOR, str(vault_root), str(runtime_dir), str(token), str(read_gate.boot_clock() + BOUND)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": path},
         )
         self.started = self._line()
@@ -250,11 +250,11 @@ def test_a_receipt_needs_the_window_s_epoch_and_store_and_a_live_lease_of_the_sa
 ):
     token = worker.manager._fencing_token
     store_id, instance_id = worker._identity
-    lease = read_gate.Lease(2, time.monotonic() + 60, token)
+    lease = read_gate.Lease(2, read_gate.boot_clock() + 60, token)
     served = (store_id, instance_id, token)
     with read_gate.window(worker.root, runtime_dir, lease) as window:
         assert window.admits(lease)
-        assert not window.admits(read_gate.Lease(2, time.monotonic() - 1, token)), "an expired lease"
+        assert not window.admits(read_gate.Lease(2, read_gate.boot_clock() - 1, token)), "an expired lease"
         for changed in ((store_id, instance_id, token + 1), (store_id, "replaced", token), None):
             read_gate.publish(worker.root, changed)  # the epoch stays, so only the named fact can refuse
             assert not window.admits(lease), changed
@@ -277,8 +277,8 @@ def test_a_receipt_needs_the_window_s_epoch_and_store_and_a_live_lease_of_the_sa
 def test_the_door_s_lease_ends_with_the_worker_s_grant_and_shows_its_window_as_a_pin(worker):
     manager = worker.manager
     granted = manager.door_lease(2)
-    fresh_until = manager._granted_monotonic + manager.config.ttl_seconds - manager._renew_interval_seconds()
-    assert time.monotonic() < granted.lease.expires <= fresh_until
+    fresh_until = manager._granted_at + manager.config.ttl_seconds - manager._renew_interval_seconds()
+    assert read_gate.boot_clock() < granted.lease.expires <= fresh_until
     assert granted.lease.fencing_token == manager._fencing_token
     gate_of_store = reader_gate.gate_for(worker.path)
     assert gate_of_store.leased_slots() == 2 and gate_of_store.open_slots() == 0

@@ -1,0 +1,333 @@
+"""Answer the ported saves as the service does with each command's setting on: through `save_route`, by the engine.
+
+A twin has neither a lease nor a gate, so it gives the engine a grant of its own. It gives each save the clock of its
+step and the ids that Python drew for the same save in its twin. A save that the engine refuses is Python's, and is
+counted with the reason.
+"""
+
+from __future__ import annotations
+
+import contextvars
+import dataclasses
+import fcntl
+import os
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import time
+from collections import Counter
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from functools import partial
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import time_machine
+from read_conformance.serve import Outcome
+
+from evermatter.stored_rows import STORE
+
+from . import between, planned
+from .candidate import At, Python
+from .cases import Edit, Step
+from .score import READS
+
+BINARY = "EVERMATTER_READ_ENGINE_BINARY"
+_START_SECONDS = 20.0
+_BUDGET_MS = 60_000
+#: The engine takes back a save that held the store too long or waited too long for it, as a busy machine makes it do. The
+#: comparison is about what the engine writes, so it asks for that save this often before the save is Python's.
+_ASKS, _BUSY = 20, {"deadline", "boundary_busy"}
+#: Ids that Python draws for the call and for its advice, and not for the save itself.
+_OUTSIDE = ("command_surface.", "write_advice.")
+#: Where the draws of another writer (`between.before`) and of no save start.
+_ANOTHER = "projector.store_thread_runner"
+#: Ids beyond those that Python stored. A plan may take one that its commit then needs not, and a call that Python refused
+#: has none at all. A row that holds one of these differs from Python's.
+_SPARE = [f"{number:032x}" for number in range(1, 9)]
+
+
+def stored_ids(step: Mapping[str, Any]) -> list[str]:
+    """The ids that a recorded step of Python's twin drew for its save, in the order in which it drew them."""
+    rows = b"\n".join(value if isinstance(value, bytes) else str(value).encode()
+                      for address, row in step["changed"].items() if address.sink == STORE and row for value in row)
+    dashed = lambda value: "-".join((value[:8], value[8:12], value[12:16], value[16:20], value[20:]))  # noqa: E731
+    return [value for site, value in step["mints"] if len(value) == 32 and not site.startswith(_OUTSIDE) and _ANOTHER not in site
+            and (value.encode() in rows or dashed(value).encode() in rows)]
+
+
+class Core:
+    """One engine process that holds a grant for one store. Its gate and boundary are files of this object's own."""
+
+    def __init__(self, store: Path) -> None:
+        from evermatter import read_engine_client, save_protocol
+
+        self.private = Path(tempfile.mkdtemp(prefix="wc-core-"))
+        self.store = store
+        boundary = {name: str(self.private / name) for name in ("lock", "waiters", "holder", "generation")}
+        with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+            self._frame = planned.frame(store, conn, {}, boundary, self.private, save={})
+        self._boundary = save_protocol.Boundary(**{name: Path(path) for name, path in boundary.items()})
+        socket = self.private / read_engine_client.SOCKET_NAME
+        self._log = (self.private / "engine.log").open("wb")
+        command = [os.environ[BINARY], "--socket", str(socket), "--memory-grant-bytes", "1", "--watch-stdin"]
+        self._process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=self._log, stderr=self._log)
+        deadline = time.monotonic() + _START_SECONDS
+        while not socket.exists():
+            if self._process.poll() is not None or time.monotonic() > deadline:
+                raise RuntimeError(f"the engine did not start; see {self._log.name}")
+            time.sleep(0.01)
+        self.client = save_protocol.SaveClient(socket)
+        self.client.reopen_store(1)
+
+    def grant(self) -> dict[str, Any]:
+        """Give the engine a fresh grant, and return the store as a save names it."""
+        grant = {**self._frame["grant"], "boundary": self._boundary, "journal": Path(self._frame["grant"]["journal"]),
+                 "expires_ns": time.clock_gettime_ns(time.CLOCK_BOOTTIME) + 600_000_000_000}
+        if refused := self.client.grant(**grant):
+            raise RuntimeError(f"the engine takes no grant: {refused}")
+        return self._frame["store"]
+
+    def save(self, command: str, arguments: Mapping[str, Any], given: Any, state: dict[str, Any], who: dict[str, Any]) -> Any:
+        """Ask for one save under a fresh grant."""
+        from evermatter import save_protocol
+
+        store = self.grant()
+        return self.client.save(command, dict(arguments), token=save_protocol.new_token(), principal=who, given=given,
+                                budget_ms=_BUDGET_MS, store=store, state=state)
+
+    def between(self, ask: Callable[[], Any], work: Callable[[], None]) -> Any:
+        """What ``ask`` brings back, with ``work`` done once the engine has its plan and waits for the boundary.
+
+        It would give up on the boundary after a moment, so its process stands still during the work. An engine that
+        makes no plan never waits, and then the work is done before the save is Python's. It is left out where the engine
+        only asks for places, since the save is then asked again.
+        """
+        from evermatter import save_protocol
+
+        with self._boundary.lock.open("ab") as held, ThreadPoolExecutor(1) as pool:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            asked = pool.submit(contextvars.copy_context().run, ask)
+            while not asked.done() and not self._waits():
+                time.sleep(0.0005)
+            if asked.done() and asked.result().reason == save_protocol.UNPLACED:
+                return asked.result()
+            self._process.send_signal(signal.SIGSTOP)
+            try:
+                contextvars.Context().run(work)  # another writer has nothing of the request that waits here
+            finally:
+                fcntl.flock(held, fcntl.LOCK_UN)
+                self._process.send_signal(signal.SIGCONT)
+            return asked.result()
+
+    def _waits(self) -> bool:
+        """Whether the engine has raised its sign that it waits for the boundary: it holds that file open until its turn."""
+        files = Path(f"/proc/{self._process.pid}/fd")
+        for file in files.iterdir():
+            try:
+                if os.readlink(file) == str(self._boundary.waiters):
+                    return True
+            except FileNotFoundError:  # closed since it was listed
+                continue
+        return False
+
+    def memory(self) -> tuple[int, int]:
+        """The bytes that the engine holds now, and the most that it ever held."""
+        told = Path(f"/proc/{self._process.pid}/status").read_text(encoding="ascii")
+        held = dict(line.split(":", 1) for line in told.splitlines())
+        return tuple(int(held[name].split()[0]) * 1024 for name in ("VmRSS", "VmHWM"))  # type: ignore[return-value]
+
+    def kill(self) -> None:
+        self._process.kill()
+        self._process.wait()
+
+    def close(self) -> None:
+        self.client.end_grant()
+        self._process.stdin.close()  # type: ignore[union-attr]
+        try:
+            self._process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            self.kill()
+
+
+def advise_as_the_engine() -> list[str]:
+    """Have Python answer with the part of a page's advice that the engine gives, the page's collection, and mark the
+    rest as late.
+
+    All of the advice still runs, because it also stores: the question to whom a created page belongs is asked once and
+    recorded as asked. A save of the engine that stores no such row then differs, as it should. The returned list takes
+    the name of each block that Python found and that this answer leaves out.
+    """
+    from evermatter import semantic_writes, write_advice
+
+    left_out: list[str] = []
+    advise = write_advice.Run._advice_inside
+
+    def inside(run: Any, advice: Any) -> Mapping[str, Any]:
+        blocks = advise(run, advice)
+        if not isinstance(advice, semantic_writes._PageAdvice):
+            return blocks
+        run.inside_skipped = True
+        given = {name: blocks[name] for name in ("records_routing", write_advice.ROUTING_UNVERIFIED_KEY) if name in blocks}
+        left_out.extend(name for name, block in blocks.items() if name not in given and block is not None)
+        return given
+
+    write_advice.Run._advice_inside = inside  # type: ignore[method-assign]
+    return left_out
+
+
+def stated(vault: Path, kept: Any, owners: Sequence[str], asked: Iterable[str]) -> dict[str, Any]:
+    """What a door states of the vault with a save, from the parts that it keeps."""
+    from evermatter.vault_store import read
+
+    with read.snapshot(vault, join_request=False) as view:
+        return kept.at(view, owners, asked)
+
+
+def _real_token(drawn: Callable[[], str]) -> Callable[[], str]:
+    """The engine reads a token's age on the real clock, which stands still in a twin."""
+    from evermatter import save_protocol
+
+    def token() -> str:
+        with patch.object(save_protocol, "time", SimpleNamespace(time_ns=time_machine.escape_hatch.time.time_ns)):
+            return drawn()
+
+    return token
+
+
+def made() -> Counter[str]:
+    """This process's saves by who made them, as the route counts them."""
+    from evermatter import metrics, save_route
+
+    saves = Counter[str]()
+    for entry in metrics.snapshot()["counters"]:
+        if entry["name"] == save_route.SAVES_METRIC:
+            said = entry["labels"]
+            saves["core" if said["by"] == "core" else f"Python: {said['command']} {said['reason']}"] += entry["value"]
+    return saves
+
+
+class Served(Python):
+    """Python's service with the setting of each ported command on."""
+
+    def __init__(self, door: Any, store: Path, vault: Path, reference: Sequence[Mapping[str, Any]]) -> None:
+        super().__init__(door, store)
+        self.vault, self.core = vault, Core(store)
+        self.timings: list[dict[str, float]] = []
+        #: Who made each step's save, as `made` counts it. A step that asks for none is not in here.
+        self._by: dict[At, str] = {}
+        self._ids = {tuple(step["at"]): stored_ids(step) for step in reference}
+        self._at: At | None = None
+        #: What another writer commits inside this step's save, until it did.
+        self._edits: Sequence[Edit] = ()
+
+    def install(self) -> None:
+        """Switch the commands on, and put this twin's grant, clock and ids where the route asks for its own."""
+        from evermatter import (
+            find,
+            save_door,
+            save_protocol,
+            save_route,
+            save_settle,
+            save_state,
+            save_state_rows,
+        )
+        from evermatter.collection_store import connection
+
+        connection.wal_reset_fixed = lambda *_version: True  # as `planned.frame` says of it
+        core, vault, stated_now = self.core, self.vault, stated
+
+        class Route(save_route.Route):
+            def grant(self, manager: Any) -> dict[str, Any]:
+                save_door.serve(vault, core)
+                return core.grant()
+
+            def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
+                """What the route states. A part that it kept too long is a fault of this run."""
+                held = super().state(owners, asked)
+                paths = held["inputs"]["places"]["paths"]
+                now = stated_now(vault, save_state.Kept(vault), owners, paths)
+                stale = [name for owner in now for name in now[owner]
+                         if name != "places" and held[owner][name] != now[owner][name]]
+                stale += [path for path in paths if save_state_rows.place(held["inputs"]["places"], path)
+                          != save_state_rows.place(now["inputs"]["places"], path)]
+                if stale:
+                    raise RuntimeError(f"the kept state is stale: {', '.join(stale)}")
+                return held
+
+        route = Route(vault, core.client.socket_path)
+        route.client = core.client
+        ask, given = core.client.save, save_protocol.Given.here
+
+        def another() -> Callable[[], None]:
+            """The other writer's commit of this step, which comes once."""
+            commit = between.on_store_thread(vault, self._edits)
+
+            def now() -> None:
+                self._edits = ()
+                commit()
+
+            return now
+
+        def asking(command: str, *arguments: Any, **options: Any) -> Any:
+            again = partial(ask, command, *arguments, **options)
+            for _ in range(_ASKS):
+                reply = core.between(again, another()) if self._edits else again()
+                if reply.reason not in _BUSY:
+                    break
+            if reply.status == save_protocol.SAVED:
+                self.timings.append(reply.timings)
+            elif reply.status != save_protocol.REFUSED:
+                raise RuntimeError(f"the engine left {command} {reply.status}: {reply.reason}")
+            return reply
+
+        def replayed(**named: Any) -> Any:
+            assert self._at is not None
+            return dataclasses.replace(given(**named), ids=[*self._ids[tuple(self._at)], *_SPARE], turn_ns=time.time_ns())
+
+        serving = save_settle.serving
+
+        def handed_back(token: str | None) -> Any:
+            """Python takes the save with its title index at hand, as its twin does (`child._titles_at_hand`)."""
+            if token is not None and self._edits:
+                contextvars.Context().run(another())
+            if token is not None and find.await_query_resolver_build(vault, _START_SECONDS) is None:
+                raise RuntimeError("Python's title index did not come up to the store for a save that the core handed back")
+            return serving(token)
+
+        core.client.save, save_protocol.Given.here = asking, replayed
+        save_settle.serving = handed_back
+        save_protocol.new_token = _real_token(save_protocol.new_token)
+        save_route._route, save_route.BUDGET_MS = lambda _root: route, _BUDGET_MS
+        for command in save_protocol.COMMANDS:
+            os.environ[f"{save_route.SETTING_PREFIX}{command.upper()}"] = "on"
+
+    @property
+    def made(self) -> Counter[str]:
+        return made()
+
+    async def call(self, at: At, step: Step, arguments: Mapping[str, Any]) -> Outcome:
+        made, self._at, self._edits = self.made, at, step.meanwhile
+        outcome = await super().call(at, step, arguments)
+        if self._edits:
+            raise RuntimeError(f"{at.case}#{at.step} never reached the engine, so no other writer came between")
+        for by in self.made - made:
+            self._by[at] = by
+        if self._by.get(at) == "core":
+            self._move_on()
+        return outcome
+
+    def by(self, at: At) -> str | None:
+        """Why the engine did not make this step's save, or None when it did."""
+        by = self._by.get(at)
+        return READS if by is None else None if by == "core" else by.rpartition(" ")[2]
+
+    def _move_on(self) -> None:
+        """Python derives in a commit of its own (`planned.Transaction._commit`)."""
+        from evermatter.vault_store import projector
+
+        projector.store_thread_runner(self.vault, operation="write_conformance")(planned.move_on)

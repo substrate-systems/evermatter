@@ -1,0 +1,146 @@
+//! Which page a caller's word names (`page_names.resolve_page`), and which wait for their derived rows.
+
+use rusqlite::{params, Connection, OptionalExtension};
+
+use super::{back, require};
+use crate::derive::inputs::{is_markdown, Inputs};
+use crate::derive::page::{MEMORY, STORED_MEMORY};
+use crate::derive::resolve::Names;
+use crate::derive::unicode::strip;
+use crate::protocol::Reason::{DerivationBehind, NameUnresolved};
+use crate::read::{canonical_uuid, head_range, id_head, is_short_id, page_id, HEAD_CHARS};
+use crate::save::Refusal;
+
+use super::page::stored;
+use super::rules::Rules;
+
+pub struct Resolver<'a> {
+    store: &'a Connection,
+    inputs: &'a Inputs,
+    names: Names<'a>,
+}
+
+impl<'a> Resolver<'a> {
+    pub fn over(store: &'a Connection, inputs: &'a Inputs, rules: &Rules) -> Result<Resolver<'a>, Refusal> {
+        let mut names = Names::over(store)?;
+        for (path, (title, _)) in &rules.loose {
+            names.add(path, title.as_deref().unwrap_or_default(), &inputs.layout);
+        }
+        Ok(Resolver { store, inputs, names })
+    }
+
+    pub fn names(&self) -> &Names<'a> {
+        &self.names
+    }
+
+    /// Lets a word name a page that this save makes.
+    pub fn add(&mut self, path: &str, title: &str) {
+        self.names.add(path, title, &self.inputs.layout);
+    }
+
+    /// The path of the one page that `written` names. A word that Python reads in a wider search gives the call back.
+    pub fn page(&self, written: &str) -> Result<String, Refusal> {
+        let name = strip(written);
+        if let Some((path, _)) = referred(self.store, name)? {
+            return Ok(path);
+        }
+        require(is_plain(name), NameUnresolved)?;
+        for path in [name.to_owned(), self.inputs.layout.join(name)] {
+            for path in [path.clone(), format!("{}.md", path.strip_suffix(".md").unwrap_or(&path))] {
+                require(!self.inputs.loose_files.contains(&path), NameUnresolved)?;
+                if stored(self.store, &path)?.is_some() {
+                    return Ok(path);
+                }
+            }
+        }
+        if is_short_id(name) {
+            let (path, _) = short(self.store, name)?;
+            // An id also says which text the caller read, and Python tells pages apart by it.
+            let page = stored(self.store, &path)?.ok_or_else(|| back(NameUnresolved))?;
+            let id = self.settled_id(&path)?;
+            require(page_id(id.as_deref(), &path, &page.base.sha256) == name, NameUnresolved)?;
+            return Ok(path);
+        }
+        require(!name.contains('/'), NameUnresolved)?;
+        let titled = self.names.titled(name)?;
+        let mut found = if titled.is_empty() { self.names.stemmed(name)? } else { titled };
+        require(found.len() == 1 && !self.inputs.loose_files.contains(&found[0]), NameUnresolved)?;
+        Ok(found.remove(0))
+    }
+
+    fn settled_id(&self, path: &str) -> Result<Option<String>, Refusal> {
+        let id = self.store.query_row("SELECT exomem_id FROM identities WHERE path = ?", [path], |row| row.get(0));
+        Ok(id.optional()?.flatten())
+    }
+}
+
+/// The path and the id of the page that a memory reference names. None for a text that is none.
+pub fn referred(store: &Connection, name: &str) -> Result<Option<(String, String)>, Refusal> {
+    let Some(id) = [MEMORY, STORED_MEMORY].iter().find_map(|scheme| name.strip_prefix(scheme)) else { return Ok(None) };
+    require(canonical_uuid(id), NameUnresolved)?;
+    owner(store, id, |held| held == id).map(Some)
+}
+
+/// The path and the id of the page that the short id `name` names, whichever text of the page it was given for.
+pub fn short(store: &Connection, name: &str) -> Result<(String, String), Refusal> {
+    let head = &name[..HEAD_CHARS];
+    owner(store, &head_range(head).0, |held| id_head(Some(held), "") == head)
+}
+
+/// The one page whose id starts with `leading` and passes `is_it`, among the rows and the claims of waiting pages, with
+/// that id.
+fn owner(store: &Connection, leading: &str, is_it: impl Fn(&str) -> bool) -> Result<(String, String), Refusal> {
+    let mut rows = store.prepare(
+        "SELECT path, exomem_id FROM identities \
+         WHERE status = 'valid' AND exomem_id >= ?1 AND exomem_id < ?1 || 'g' \
+         UNION SELECT path, claim FROM store_derivation_queue \
+         WHERE operation = 'derive' AND claim >= ?1 AND claim < ?1 || 'g'",
+    )?;
+    let mut rows = rows.query([leading])?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next()? {
+        let id: String = row.get(1)?;
+        if is_it(&id) {
+            found.push((row.get(0)?, id));
+        }
+    }
+    require(found.len() == 1, NameUnresolved)?;
+    Ok(found.remove(0))
+}
+
+/// Whether Python takes the word for a path, an id or a title, with no other meaning in it.
+fn is_plain(name: &str) -> bool {
+    let has_mark = name.contains(['\\', '#', '|']) || name.contains("://") || name.contains("[[");
+    let is_odd = name.split('/').any(|part| matches!(part, "" | "." | "..")) || name.chars().any(char::is_control);
+    // A file of another kind outside the store goes before a title.
+    let ending = name.rsplit_once('.').map_or("", |(_, ending)| ending);
+    let is_file = (1..=5).contains(&ending.len()) && ending.bytes().all(|b| b.is_ascii_alphanumeric());
+    !(has_mark || is_odd || is_file && !is_markdown(name) && !is_short_id(name))
+}
+
+/// The most waiting pages that a save reads before it leaves the call to Python.
+const MAX_WAITING: usize = 8;
+
+/// The pages whose rows show an older text. A save adds only lines of its own to the log.
+pub fn waiting(store: &Connection, rules: &Rules) -> Result<Vec<String>, Refusal> {
+    let mut waiting = store.prepare("SELECT path FROM store_derivation_queue ORDER BY path")?;
+    let waiting = waiting.query_map([], |row| row.get(0))?.collect::<Result<Vec<String>, _>>()?;
+    Ok(waiting.into_iter().filter(|path| is_markdown(path) && *path != rules.log).collect())
+}
+
+/// Refuses while a waiting page could change what a name means or how two pages relate: the rows still show its old
+/// text. A page whose title stands and that relates to nothing by itself changes neither.
+pub fn settled(store: &Connection, inputs: &Inputs, rules: &Rules) -> Result<(), Refusal> {
+    let waiting = waiting(store, rules)?;
+    require(waiting.len() <= MAX_WAITING, DerivationBehind)?;
+    for path in waiting {
+        let known = "SELECT title FROM pages WHERE path = ?";
+        let title: Option<Option<String>> = store.query_row(known, params![path], |row| row.get(0)).optional()?;
+        let (Some(page), Some(title)) = (stored(store, &path)?, title) else { return Err(back(DerivationBehind)) };
+        let is_same = super::page::with(store, &path, page.text, inputs, |page| {
+            Ok(Some(&page.title) == title.as_ref() && !super::page::relates(page))
+        });
+        require(is_same?, DerivationBehind)?;
+    }
+    Ok(())
+}

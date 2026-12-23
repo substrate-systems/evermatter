@@ -1,0 +1,261 @@
+//! What a page brings to the sensitivity of its own and other items, as `sensitivity_lineage` stores it: the names it
+//! answers to, the items it claims, and the classes its header states.
+//!
+//! How a class spreads along the claims is one computation over every item of the store. It is no row of a page.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde::Deserialize;
+
+use super::edges::{normalized, FRONTMATTER};
+use super::graph::{field_links, lookup_keys};
+use super::inputs::{Inputs, Place};
+use super::land::Catalogue;
+use super::media;
+use super::names::unquoted;
+use super::page::{memory_id, Page};
+use super::pyjson::{dumps, DEFAULT};
+use super::resolve::title_key;
+use super::rows::Row;
+use super::scopes::UNKNOWN_CLASS;
+use super::unicode::{casefold, is_space, strip};
+use super::value::V;
+use super::Derived;
+
+/// The keys that a canonical reference and an exact path are looked up by, which no title or path spells.
+const REF_KEY: &str = "\0ref:";
+const PATH_KEY: &str = "\0path:";
+const FIELD: &str = "sensitivity";
+const SCHEMES: [&str; 2] = ["exomem", "evermatter"];
+const LONGEST_ROW_KEY: usize = 512;
+
+/// What the vault's registries make of a claim and of a class.
+#[derive(Deserialize)]
+pub struct Rules {
+    /// The spellings of the relations that carry sensitivity from the item they name, and of the ones that hold both ways.
+    inherits: BTreeSet<String>,
+    symmetric: BTreeSet<String>,
+    /// The header fields bound to such a relation, in order.
+    fields: Vec<Bound>,
+    /// Every class that the vault holds.
+    classes: BTreeSet<String>,
+}
+
+#[derive(Deserialize)]
+struct Bound {
+    name: String,
+    /// Whether the claim is the named item's on this page.
+    is_reverse: bool,
+    is_symmetric: bool,
+}
+
+/// An edge of the graph as a claim reads it.
+pub struct Stated {
+    pub source: String,
+    pub target: String,
+    pub target_page: String,
+    pub relation: String,
+    pub raw_target: Option<String>,
+}
+
+/// Each lookup key with the side that claims, and the target that gave it as its author wrote it.
+type Claims = BTreeMap<(String, bool), String>;
+
+pub fn rows(page: &Page, derived: &[Row], catalogue: &Catalogue) -> Derived<Vec<Row>> {
+    if !page.place.owned {
+        return Ok(Vec::new());
+    }
+    let rules = &page.inputs.lineage;
+    let mut names = path_names(page.path, page.inputs);
+    names.insert(title_key(&page.title_as_written()));
+    if let Some(id) = page.identity.id.as_ref().filter(|_| page.place.identified) {
+        names.insert(format!("{REF_KEY}memory:{id}"));
+    }
+    for row in derived.iter().filter(|row| row.table == "prior_paths") {
+        names.extend(row.text("prior_path").map(|prior| lookup_keys(prior, page.inputs)).unwrap_or_default());
+    }
+    let fields = page.reading.is_strict.then_some(&page.reading.fields);
+    let mut claims = Claims::new();
+    if let Some(fields) = fields {
+        for bound in &rules.fields {
+            for target in fields.get(&bound.name).map(field_links).unwrap_or_default() {
+                claim(&mut claims, &target.target, bound.is_reverse, bound.is_symmetric, page.inputs)?;
+            }
+        }
+    }
+    if let Some(video) = fields.map(|fields| media::video_page(page.path, fields)).transpose()?.flatten() {
+        let mut parent = Claims::new();
+        claim(&mut parent, &video, false, false, page.inputs)?;
+        claims.extend(parent);
+    }
+    claims.extend(body_claims(page, derived, catalogue)?);
+    let own = own_classes(fields, rules);
+    let label = fields.and_then(|fields| fields.get(FIELD)).filter(|_| own.contains(UNKNOWN_CLASS));
+    let label = label.map(|value| Ok(dumps(&value.json()?, DEFAULT))).transpose()?;
+    let mut rows = item(page.path, &page.source_hash, label, names, &own);
+    rows.extend(claims.into_iter().map(|((key, is_reverse), target)| {
+        Row::new(
+            "sensitivity_claims",
+            [
+                ("stater", page.path.into()),
+                ("lookup_key", key.into()),
+                ("reverse", is_reverse.into()),
+                ("target", target.into()),
+            ],
+        )
+    }));
+    Ok(rows)
+}
+
+/// A file without a header to read: no classes, or for Markdown that does not decode, unknown ones.
+pub fn unread(path: &str, place: &Place, source_hash: &str, is_markdown: bool, inputs: &Inputs) -> Vec<Row> {
+    if !place.owned {
+        return Vec::new();
+    }
+    let own = is_markdown.then(|| UNKNOWN_CLASS.to_owned()).into_iter().collect();
+    item(path, source_hash, None, path_names(path, inputs), &own)
+}
+
+fn item(
+    path: &str,
+    source_hash: &str,
+    label: Option<String>,
+    names: BTreeSet<String>,
+    own: &BTreeSet<String>,
+) -> Vec<Row> {
+    let mut rows = vec![Row::new(
+        "sensitivity_items",
+        [("key", path.into()), ("content", source_hash.into()), ("label", label.into())],
+    )];
+    rows.extend(names.into_iter().map(|key| {
+        Row::new("sensitivity_names", [("item", path.into()), ("lookup_key", key.into()), ("prior", 0i64.into())])
+    }));
+    rows.extend(own.iter().map(|class| {
+        Row::new(
+            "sensitivity_support",
+            [("item", path.into()), ("class", class.as_str().into()), ("basis", "own".into())],
+        )
+    }));
+    rows
+}
+
+/// `dependency_keys_for_page` without a title, and the exact path.
+fn path_names(path: &str, inputs: &Inputs) -> BTreeSet<String> {
+    let mut names = lookup_keys(path, inputs);
+    let bare = path.strip_suffix(".md").unwrap_or(path);
+    names.insert(casefold(bare.rsplit('/').next().unwrap_or(bare)));
+    names.insert(format!("{PATH_KEY}{path}"));
+    names
+}
+
+/// `stored_relation_claims`, over the edges that the page's own derivation gives and the relationships that the store
+/// records for its units.
+fn body_claims(page: &Page, derived: &[Row], catalogue: &Catalogue) -> Derived<Claims> {
+    let rules = &page.inputs.lineage;
+    let own_key = page.inputs.layout.file_key(page.path);
+    let (recorded, related) = catalogue.recorded(page.path)?;
+    let text = |row: &Row, column| row.text(column).unwrap_or_default().to_owned();
+    let stated: Vec<Stated> = derived
+        .iter()
+        .filter(|row| row.table == "graph_edges" && row.text("origin") != Some(FRONTMATTER))
+        .map(|row| Stated {
+            source: text(row, "src_key"),
+            target: text(row, "dst_key"),
+            target_page: text(row, "dst_page_key"),
+            relation: text(row, if row.text("relation_type").is_some() { "relation_type" } else { "raw_relation" }),
+            raw_target: row.text("raw_target").map(str::to_owned),
+        })
+        .collect();
+    let mut claims = Claims::new();
+    // Python reads the edges by an index on the raw target, and the first target that gives a key keeps it.
+    let mut every: Vec<&Stated> = stated.iter().chain(&recorded).collect();
+    every.sort_by(|a, b| a.raw_target.cmp(&b.raw_target));
+    for edge in every {
+        let relation = normalized(&edge.relation);
+        let raw_target = edge.raw_target.as_deref().filter(|raw| !raw.is_empty());
+        if !rules.inherits.contains(&relation) || (raw_target.is_none() && edge.target_page == own_key) {
+            continue;
+        }
+        let is_reverse = edge.target == own_key && edge.source != own_key;
+        let is_symmetric = rules.symmetric.contains(&relation);
+        claim(&mut claims, raw_target.unwrap_or(&edge.target_page), is_reverse, is_symmetric, page.inputs)?;
+    }
+    for (relation, target) in &related {
+        let relation = normalized(relation);
+        if rules.inherits.contains(&relation) {
+            claim(&mut claims, target, false, rules.symmetric.contains(&relation), page.inputs)?;
+        }
+    }
+    Ok(claims)
+}
+
+/// `_claim`.
+fn claim(claims: &mut Claims, target: &str, is_reverse: bool, is_symmetric: bool, inputs: &Inputs) -> Derived<()> {
+    for key in claim_keys(target, inputs)? {
+        if is_symmetric {
+            claims.entry((key.clone(), !is_reverse)).or_insert_with(|| target.to_owned());
+        }
+        claims.entry((key, is_reverse)).or_insert_with(|| target.to_owned());
+    }
+    Ok(())
+}
+
+/// `claim_keys`.
+fn claim_keys(target: &str, inputs: &Inputs) -> Derived<BTreeSet<String>> {
+    let text = strip(target);
+    let page = text.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]")).map_or(text, strip);
+    let page = strip(page.split('|').next().unwrap_or(page)).split('#').next().unwrap_or_default();
+    let mut keys = BTreeSet::new();
+    for spelled in [page.trim_end_matches(is_space), text] {
+        keys.extend(ref_key(spelled)?);
+    }
+    Ok(if keys.is_empty() { lookup_keys(text, inputs) } else { keys })
+}
+
+/// `ref_key`: what a canonical reference to a page or a row is looked up by.
+fn ref_key(value: &str) -> Derived<Option<String>> {
+    let value = strip(value);
+    let Some(rest) = SCHEMES.iter().find_map(|scheme| after(value, scheme).and_then(|rest| rest.strip_prefix("://")))
+    else {
+        return Ok(None);
+    };
+    if let Some(id) = after(rest, "memory/") {
+        return Ok(memory_id(id)?.map(|id| format!("{REF_KEY}memory:{id}")));
+    }
+    for kind in ["record", "plan"] {
+        let Some((collection, key)) = after(rest, kind).and_then(|rest| rest.strip_prefix('/')?.split_once('/')) else {
+            continue;
+        };
+        let key = unquoted(key);
+        let is_key = !key.is_empty() && key.len() <= LONGEST_ROW_KEY;
+        return Ok(memory_id(collection)?.filter(|_| is_key).map(|id| format!("{REF_KEY}{kind}:{id}/{key}")));
+    }
+    Ok(None)
+}
+
+/// The rest of a text after a word in any letter case.
+fn after<'t>(text: &'t str, word: &str) -> Option<&'t str> {
+    let head = text.get(..word.len())?;
+    head.eq_ignore_ascii_case(word).then(|| &text[word.len()..])
+}
+
+/// `own_classes`.
+fn own_classes(fields: Option<&V>, rules: &Rules) -> BTreeSet<String> {
+    let unknown = || BTreeSet::from([UNKNOWN_CLASS.to_owned()]);
+    let Some(fields) = fields else { return unknown() };
+    let named = match fields.get(FIELD) {
+        None => return BTreeSet::new(),
+        Some(V::Seq(items)) => items.iter().map(V::as_str).collect::<Option<Vec<_>>>(),
+        Some(_) => None,
+    };
+    let Some(named) = named else { return unknown() };
+    let known = |name: &str| Some(token(name)).filter(|key| rules.classes.contains(key));
+    named.into_iter().map(|name| known(name).unwrap_or_else(|| UNKNOWN_CLASS.to_owned())).collect()
+}
+
+/// `vocabulary.registry.token`.
+fn token(text: &str) -> String {
+    let folded = casefold(strip(text));
+    let kept = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
+    folded.split(|c| !kept(c)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")
+}

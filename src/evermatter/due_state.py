@@ -344,10 +344,10 @@ def _queued(delta: Callable[..., Any]) -> Callable[..., Any]:
     """
 
     @functools.wraps(delta)
-    def offer(vault_root: Path, *args: Any, **kwargs: Any) -> Any:
+    def offer(vault_root: Path, *args: Any, points: Any = None, **kwargs: Any) -> Any:
         from . import due_state_queue
 
-        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs)):
+        if due_state_queue.offer(vault_root, functools.partial(delta, vault_root, *args, **kwargs), points=points):
             return None
         return delta(vault_root, *args, **kwargs)
 
@@ -2519,8 +2519,11 @@ def apply_write_delta(
     )
 
 
-def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite]) -> None:
+def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite], *, points: Any = None) -> None:
     """Apply the projection delta of writes that have committed, best effort.
+
+    ``points`` is the store's point pair (`due_state_queue.points_at`) at the snapshot that named the
+    writes, for a caller that follows another process's commits and so has no writer to read it from.
 
     A fault here costs the projection a refresh that the next reconcile performs,
     never the write that already committed.
@@ -2529,7 +2532,7 @@ def refresh_after_writes(vault_root: Path, writes: Iterable[PageWrite]) -> None:
     if not writes:
         return
     try:
-        apply_write_deltas(vault_root, writes)
+        apply_write_deltas(vault_root, writes, points=points)
     except Exception:  # noqa: BLE001 - a projection delta never breaks a committed write
         log.debug("due-state delta failed for %d written page(s)", len(writes), exc_info=True)
 

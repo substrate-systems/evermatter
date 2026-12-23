@@ -52,7 +52,7 @@ const RAW_ROLES: [&str; 2] = ["source", "evidence"];
 const INERT_ENTRY_KEYS: [&str; 4] = ["label", "description", "attributes", "guidance"];
 
 /// `page_ids._ID_PATTERN` and `HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more.
-const HEAD_CHARS: usize = 7;
+pub const HEAD_CHARS: usize = 7;
 const VERSION_CHARS: usize = 4;
 
 /// The `read` part of a request's `state`, as `read_engine_client.read_frame_state` builds it.
@@ -478,7 +478,7 @@ fn name_of(page: &str, state: &State) -> Result<Name, Reason> {
 }
 
 /// `str(uuid.UUID(value))` == value (memory_refs.py:119): lower-case hex in the 8-4-4-4-12 form.
-pub(crate) fn canonical_uuid(value: &str) -> bool {
+pub fn canonical_uuid(value: &str) -> bool {
     value.len() == 36
         && value.char_indices().all(|(at, c)| match at {
             8 | 13 | 18 | 23 => c == '-',
@@ -487,7 +487,7 @@ pub(crate) fn canonical_uuid(value: &str) -> bool {
 }
 
 /// `page_ids.is_page_id`.
-fn is_short_id(value: &str) -> bool {
+pub fn is_short_id(value: &str) -> bool {
     let base32 = |c: char| c.is_ascii_lowercase() || ('2'..='7').contains(&c);
     value.len() == HEAD_CHARS + 1 + VERSION_CHARS
         && value.char_indices().all(|(at, c)| {
@@ -785,7 +785,7 @@ fn uuid_bytes(id: &str) -> Vec<u8> {
 }
 
 /// `page_ids.id_head` (page_ids.py:46).
-fn id_head(id: Option<&str>, path: &str) -> String {
+pub fn id_head(id: Option<&str>, path: &str) -> String {
     match id {
         Some(id) => base32(&uuid_bytes(id)[..5], HEAD_CHARS),
         None => base32(&sha256::digest(path.as_bytes())[..5], HEAD_CHARS),
@@ -793,7 +793,7 @@ fn id_head(id: Option<&str>, path: &str) -> String {
 }
 
 /// `page_ids.page_id` (page_ids.py:58): the head, a dot, and 4 base32 characters of the content hash.
-fn page_id(id: Option<&str>, path: &str, content_hash: &str) -> String {
+pub fn page_id(id: Option<&str>, path: &str, content_hash: &str) -> String {
     let digest: Vec<u8> = (0..6)
         .step_by(2)
         .filter_map(|at| u8::from_str_radix(&content_hash[at..at + 2], 16).ok())
@@ -809,7 +809,7 @@ pub(crate) fn part_id(identity: &str, version: &str) -> String {
 
 /// The first 8 hex digits an id with this head starts with, and the first string after them
 /// (`page_names._owners_for_head`, page_names.py:297, and `memory_refs.store_owners_by_prefix`).
-fn head_range(head: &str) -> (String, String) {
+pub fn head_range(head: &str) -> (String, String) {
     let mut value = 0u64;
     for c in format!("{head}a").chars() {
         let digit = match c {
@@ -1191,7 +1191,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let state = &admitted.state;
     let control = window.control();
     custody_known(window, state, &control)?;
-    let revision = window.revision;
+    let revision = window.commit_seq;
     let conn = window.read(Path::new(STORE_FILE))?;
     let reader = Reader {
         conn,

@@ -1,0 +1,232 @@
+//! What Python stores as the result of a committed `create_note` (`note._build_write_feedback`,
+//! `mutation_terminal.committed_terminal`).
+
+use super::relations::Cited;
+use super::review::{QUALIFYING, REVIEWED_NONE};
+use super::rules::NewType;
+use super::terminal::{none, object, text, texts, Note, Route};
+use crate::derive::units::Form;
+use crate::json::J;
+use crate::save::{terminal, Given, Refusal};
+
+/// The most sources that an answer tells the caller to read, and the longest path among them
+/// (`source_coverage.COMPILATION_SOURCES_LISTED`, `COMPILATION_PATH_CHARS`).
+const MAX_READ: usize = 5;
+const MAX_PATH_CHARS: usize = 2_048;
+
+const COUNT_BASIS: &str = "registered relation syntax, including generic associations; not semantic specificity";
+const UNREVIEWED: &str = "No link review applies to this page, so the unlinked reason was not recorded.";
+const CONNECT: &str = "connect this page now: cite the `Sources/` page it draws from in `sources:`, or link the \
+    prior conclusions it builds on — it currently has no outbound connection of any kind";
+const CITE: &str = "cite the `Sources/` page this drew from in `sources:` — each entry appends this note's wikilink \
+    to that source's `ingested_into:`. A live citing derivative clears the citation backlog; semantic compilation \
+    remains unassessed";
+const RELATE: &str = "review relation debt with `connect_memory(operation='suggest-relations')`";
+const NOTHING: &str = "no immediate structural follow-up";
+
+/// Why the new note may stand without a relation of its own.
+#[derive(Clone, Copy)]
+pub enum Ground<'a> {
+    /// Its prose links to this many pages.
+    Linked(usize),
+    /// The caller says why, and the receipt keeps it.
+    Reviewed { reason: &'a str, receipt: &'a str },
+}
+
+/// What the answer takes from the save.
+pub struct Saved<'a> {
+    pub given: &'a Given,
+    pub note: Note<'a>,
+    /// The file name without its ending, and without its number.
+    pub slug: &'a str,
+    pub made: &'a NewType,
+    /// What the save tells of the project and of the file name.
+    pub warnings: Vec<String>,
+    /// How many pages the text names.
+    pub targets: usize,
+    /// The pages that the note cites, and what the answer says of each.
+    pub cited: &'a [Cited],
+    pub rejected: Vec<J>,
+    pub ground: Ground<'a>,
+    /// Whether the caller said why the note stands alone.
+    pub has_reason: bool,
+    pub fingerprint: &'a str,
+    pub sealed: &'a str,
+    pub after: &'a str,
+    pub written: &'a [String],
+    pub sensitivity: &'a J,
+}
+
+impl Saved<'_> {
+    pub fn terminal(&self, route: &Route) -> Result<J, Refusal> {
+        let side = self.note.side;
+        let mut warnings: Vec<String> = self.warnings.clone();
+        if self.made.needs_sources && self.cited.is_empty() {
+            warnings.push(format!(
+                "no `sources:` cited — frontmatter marks provenance required for {}. If this came from live work with \
+                 nothing captured, that is an honest empty list; otherwise cite the `Sources/` page it draws from \
+                 (each entry also appends this note to that source's `ingested_into:`).",
+                side.note_type
+            ));
+        }
+        if self.has_reason && matches!(self.ground, Ground::Linked(_)) {
+            warnings.push(UNREVIEWED.to_owned());
+        }
+        let leaf = object(vec![
+            ("path", J::str(&side.path)),
+            ("ref", J::Str(side.reference(None))),
+            ("warnings", texts(&warnings)),
+            ("slug", J::str(self.slug)),
+            ("write_feedback", self.feedback()),
+            ("creation", self.creation(route)?),
+            ("sensitivity", self.sensitivity.clone()),
+        ]);
+        Ok(terminal::committed(self.given, &side.path, warnings.len(), leaf, &[route.mark()]))
+    }
+
+    fn creation(&self, route: &Route) -> Result<J, Refusal> {
+        let (side, contract) = (self.note.side, self.contract()?);
+        let (kind, receipt) = match self.ground {
+            Ground::Linked(_) => (QUALIFYING, None),
+            Ground::Reviewed { receipt, .. } => (REVIEWED_NONE, Some(receipt)),
+        };
+        let draft = object(vec![
+            ("draft_id", J::str(&side.id)),
+            ("draft_hash", J::str(self.sealed)),
+            ("content_fingerprint", J::str(self.fingerprint)),
+            ("destination", J::str(&side.path)),
+            ("mutated", J::Bool(true)),
+            ("relation_disposition", J::str(kind)),
+            ("review_reference", text(receipt)),
+            ("review_state_current", J::Bool(receipt.is_some())),
+            ("resumed_prepared", J::Bool(false)),
+            ("written_paths", texts(self.written)),
+            ("contract_result", contract.clone()),
+        ]);
+        let mut creation = vec![
+            ("applicability", J::str("full")),
+            ("mutated", J::Bool(true)),
+            ("written_paths", texts(self.written)),
+            ("contract_result", contract),
+            ("creation", draft),
+        ];
+        if let Route::Known(Some(route)) = *route {
+            creation.push(("records_routing", route.clone()));
+        }
+        creation.extend([("_relation_advisory_context", self.note.registry()), ("after_hash", J::str(self.after))]);
+        Ok(object(creation))
+    }
+
+    /// `ContractResult.as_dict`, which this command answers whole.
+    fn contract(&self) -> Result<J, Refusal> {
+        let (kind, signal, pages, reason, receipt) = match self.ground {
+            Ground::Linked(pages) => (QUALIFYING, "connectivity", pages, None, None),
+            Ground::Reviewed { reason, receipt } => (REVIEWED_NONE, "typed", 0, Some(reason), Some(receipt)),
+        };
+        let findings = if pages > 0 { J::Arr(vec![self.note.untyped()]) } else { none() };
+        let disposition = object(vec![
+            ("kind", J::str(kind)),
+            ("satisfied", J::Bool(true)),
+            ("current", J::Bool(true)),
+            ("qualifying_directions", J::Arr(vec![J::str("outbound"); pages])),
+            ("qualifying_facts", none()),
+            ("rejected_facts", J::Arr(self.rejected.clone())),
+            ("actions", none()),
+            ("qualifying_signal", J::str(signal)),
+            ("review_reason", text(reason)),
+            ("review_reference", text(receipt)),
+            ("review_renewed", J::Bool(false)),
+        ]);
+        let mut contract = self.note.contract("create", findings.clone(), findings)?;
+        contract.extend([("relation_disposition", disposition), ("actions", none())]);
+        contract.extend(self.note.feedback()?);
+        Ok(object(contract))
+    }
+
+    /// `note._build_write_feedback` of a note without a relation of its own.
+    fn feedback(&self) -> J {
+        let mut kinds: Vec<(String, i64)> = Vec::new();
+        for unit in self.note.units.iter().filter(|unit| unit.form == Form::Rich) {
+            match kinds.iter_mut().find(|(kind, _)| *kind == unit.kind) {
+                Some((_, count)) => *count += 1,
+                None => kinds.push((unit.kind.clone(), 1)),
+            }
+        }
+        let count = |count: usize| J::Int(count as i64);
+        let (cited, targets) = (self.cited.len(), self.targets);
+        // The type, the status and the name of a new page never spare it a link, and its tags were looked at.
+        let is_alone = targets == 0;
+        let mut next = Vec::new();
+        next.extend((cited == 0).then_some(if is_alone { CONNECT } else { CITE }));
+        next.extend(is_alone.then_some(RELATE));
+        if next.is_empty() {
+            next.push(NOTHING);
+        }
+        object(vec![
+            ("contract", J::str("compiled-note")),
+            ("note_type", J::str(&self.note.side.note_type)),
+            ("semantic_blocks", object(vec![
+                ("total", J::Int(kinds.iter().map(|(_, count)| count).sum())),
+                ("by_kind", J::Obj(kinds.into_iter().map(|(kind, count)| (kind, J::Int(count))).collect())),
+                ("errors", none()),
+                ("warnings", none()),
+            ])),
+            ("sources", object(vec![
+                ("cited", count(cited)),
+                ("present", J::Bool(cited > 0)),
+                ("backrefs_planned", count(cited)),
+                ("required", J::Bool(self.made.needs_sources)),
+                ("missing", J::Bool(self.made.needs_sources && cited == 0)),
+                ("semantic_compilation", self.readings()),
+            ])),
+            ("links", object(vec![
+                ("body_wikilinks", count(targets)),
+                ("generic_wikilinks", count(targets)),
+                ("source_wikilinks", count(cited)),
+                ("unresolved_count", count(0)),
+                ("unresolved", none()),
+            ])),
+            ("relations", object(vec![
+                ("typed_note", J::Int(0)),
+                ("typed_block", J::Int(0)),
+                ("count_basis", J::str(COUNT_BASIS)),
+                ("errors", none()),
+                ("relation_debt", J::Bool(is_alone)),
+            ])),
+            ("suggestions", object(vec![
+                ("related_pages", J::Int(0)),
+                ("computed", J::Bool(false)),
+                ("route", call("create_note", vec![
+                    ("suggestions", J::Bool(true)),
+                    ("response_detail", J::str("full")),
+                ])),
+            ])),
+            ("next_actions", J::Arr(next.into_iter().map(J::str).collect())),
+        ])
+    }
+
+    /// `source_coverage.compilation_guidance`: the sources to read whole.
+    fn readings(&self) -> J {
+        let paths = self.cited.iter().map(|cited| &cited.path);
+        let paths: Vec<&String> =
+            paths.filter(|path| path.chars().count() <= MAX_PATH_CHARS).take(MAX_READ).collect();
+        let mut out = vec![("state", J::str("unassessed"))];
+        if !paths.is_empty() {
+            let read = |path: &&String| {
+                call("read_memory", vec![("path", J::str(path.as_str())), ("include_raw", J::Bool(true))])
+            };
+            let all = J::Arr(paths.iter().map(|path| J::str(path.as_str())).collect());
+            out.push(("full_source_reads", J::Arr(paths.iter().map(read).collect())));
+            out.push(("preparation_route", call("compile_source", vec![("sources", all)])));
+        }
+        if paths.len() < self.cited.len() {
+            out.push(("truncated", J::Bool(true)));
+        }
+        object(out)
+    }
+}
+
+/// A call that the caller may make next.
+fn call(tool: &str, args: Vec<(&str, J)>) -> J {
+    object(vec![("tool", J::str(tool)), ("args", object(args))])
+}

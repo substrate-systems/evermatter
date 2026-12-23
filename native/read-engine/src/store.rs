@@ -28,7 +28,7 @@ pub const STORE_FILE: &str = "collections.sqlite";
 const CUSTODY_TABLE: &str = "custody";
 
 /// SQLite calls the progress handler about every this many virtual machine steps; each call reads the clock.
-const PROGRESS_STEPS: i32 = 1000;
+pub const PROGRESS_STEPS: i32 = 1000;
 
 /// What a window's work checks: its own deadline, whether a `close` cancelled it, and whether the peer
 /// that asked has hung up.
@@ -90,11 +90,17 @@ struct GateState {
     open: bool,
     store_id: Option<String>,
     instance_id: Option<String>,
+    fencing_token: Option<i64>,
 }
 
 /// The engine's own shared hold on the worker's gate for one window (design D12, D2a point 3). It never waits:
 /// a transition that holds the gate, or has announced itself, leaves the window to Python.
 fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
+    hold_gate_under(store, None)
+}
+
+/// The same hold for a save, which also needs the worker that granted it to be the store's writer still.
+pub fn hold_gate_under(store: &StoreRef, fencing_token: Option<i64>) -> Result<File, Reason> {
     let lock = OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW)
@@ -113,6 +119,9 @@ fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
         || state.instance_id.as_deref() != Some(store.instance_id.as_str())
     {
         return Err(Reason::IdentityMismatch);
+    }
+    if fencing_token.is_some() && state.fencing_token != fencing_token {
+        return Err(Reason::StoreClosed);
     }
     Ok(lock)
 }
@@ -264,7 +273,7 @@ impl Store {
             files: store.files.clone(),
             held: Vec::new(),
             _gate: None,
-            revision: None,
+            commit_seq: None,
         };
         if let Some(stop) = window.control.stop_reason() {
             return Err(stop);
@@ -276,12 +285,12 @@ impl Store {
             }
         }
         let main = window.read(Path::new(STORE_FILE))?;
-        let (store_id, instance_id, revision) =
+        let (store_id, instance_id, commit_seq) =
             read_identity(main).map_err(|error| window.failure(&error))?;
         if store_id != store.store_id || instance_id != store.instance_id {
             return Err(Reason::IdentityMismatch);
         }
-        window.revision = revision;
+        window.commit_seq = commit_seq;
         Ok(window)
     }
 
@@ -364,8 +373,9 @@ pub struct Window {
     held: Vec<(PathBuf, Pooled)>,
     /// The engine's shared hold on the worker's gate, freed when the window drops.
     _gate: Option<File>,
-    /// The store's `commit_seq` at the window's snapshot.
-    pub revision: Option<i64>,
+    /// How many commits the store counts at the window's snapshot, which a read's reply names as its `revision`. A save
+    /// compares its pages and relations with another number, `store_mode.revision`.
+    pub commit_seq: Option<i64>,
 }
 
 impl Window {
@@ -599,7 +609,7 @@ mod tests {
             .store
             .begin(&store_ref(&fixture, "i-1"), soon(), None)
             .unwrap();
-        assert_eq!(window.revision, Some(7));
+        assert_eq!(window.commit_seq, Some(7));
         assert_eq!(fixture.store.snapshot().active_windows, 1);
         drop(window);
         let after = fixture.store.snapshot();

@@ -1,0 +1,240 @@
+"""The daily audit of the save core's saves: which fault it finds, whose it says it is, and that it touches nothing.
+
+The store's own writer stands in for the core: it commits the pages, and the case writes the outcome and the journal
+that the core leaves with them. The audit runs whole, with its copy of the store and its process.
+`native/test_served_saves.py` audits the saves of the core itself.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import hashlib
+import json
+import threading
+import time
+from pathlib import Path
+
+import pytest
+from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_vault_store_default_migration import _recording_backup, vault_root  # noqa: F401
+from test_vault_store_migration import ALPHA, BETA, vault  # noqa: F401
+from test_vault_store_read_write import rows, stored, writer  # noqa: F401
+
+from evermatter import (
+    media_brakes,
+    private_state,
+    save_audit,
+    save_audit_child,
+    save_protocol,
+    save_settle,
+)
+from evermatter.collection_store import connection, schema
+from evermatter.collection_store.writer import CollectionWriter
+from evermatter.init import init_vault
+from evermatter.kbdir import Layout
+from evermatter.vault_store import default_migration, derivation, write
+
+pytestmark = pytest.mark.timeout(600)
+
+GAMMA, DELTA, OMEGA, SIGMA = (f"Knowledge Base/Notes/{name} log.md" for name in ("Gamma", "Delta", "Omega", "Sigma"))
+
+
+def body(title: str, text: str) -> bytes:
+    return f"---\ntitle: {title}\ntype: note\n---\n# {title}\n\n{text}\n".encode()
+
+
+def commit(writer, command: str, path: str, new: bytes) -> None:  # noqa: F811
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, command, puts=(write.PagePut(path, new),)))
+
+
+def core_save(root: Path, writer, command: str, path: str, new: bytes, *, journal: bool = True) -> str:  # noqa: F811
+    """Commit ``new`` and leave what the core leaves with ``command``: its outcome, its reply and its journal."""
+    token = save_protocol.new_token()
+    before = rows(root, "SELECT path, revision, sha256, CAST(body AS TEXT) FROM store_pages WHERE path = ?", path)
+    commit(writer, command, path, new)
+    reply = {"path": path, "leaf_result": {"after_hash": hashlib.sha256(new).hexdigest()}, "mutated": True}
+    with writer.handle.transaction() as tx:
+        tx.execute("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
+            save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(reply)))
+    if journal:
+        folder = connection.store_path(root).with_name(save_audit.JOURNAL_DIRNAME)
+        folder.mkdir(mode=0o700, exist_ok=True)
+        # A page that the save creates has no line of its own.
+        images = [dict(zip(("path", "revision", "sha256", "body"), row, strict=True)) for row in before]
+        lines = [{"token": token, "command": command, "args": {}}, *images]
+        (folder / f"{token}.jsonl").write_text("".join(f"{json.dumps(line)}\n" for line in lines), encoding="utf-8")
+    return token
+
+
+def spoil(writer, *statements: tuple[str, tuple[str, ...]]) -> None:  # noqa: F811
+    with writer.handle.transaction() as tx:
+        for statement, arguments in statements:
+            tx.execute(statement, arguments)
+
+
+def held(root: Path) -> dict[str, str]:
+    """Every file of the vault and of its state, but for the audit's own folder and the memory that readers share (`-shm`)."""
+    return {
+        str(path): hashlib.sha256(path.read_bytes()).hexdigest()
+        for folder in (root, connection.store_path(root).parent) for path in sorted(folder.rglob("*"))
+        if path.is_file() and save_audit.STORE_DIRNAME not in path.parts and not path.name.endswith("-shm")
+    }
+
+
+def figures(checked: int, *, unchecked: dict[str, int] | None = None, **classes: int) -> dict:
+    return {"checked": checked, "different": int(bool(classes)), "classes": classes, "unchecked": unchecked or {}}
+
+
+def audited(root: Path) -> dict:
+    """The audit of everything up to now, as the service runs it."""
+    now = int(time.time() * 1000)
+    return save_audit.run(root, now - 3_600_000, now + 1000, (0, None), stop=threading.Event())
+
+
+def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, writer):  # noqa: F811
+    """Catches a core that derives wrong rows, one that stores other bytes than it committed, and an audit that counts
+    a page it could not judge as an equal one."""
+    core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide in [[Beta]]."))
+    # The bytes of the save before this one stand in this one's journal, so the audit can still prove them.
+    core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the wind in [[Beta]]."))
+    core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table by [[Alpha]]."))
+    core_save(stored, writer, "edit_note", DELTA, body("Delta log", "The keeper logs rain."))
+    core_save(stored, writer, "save_episode", BETA, body("Beta", "The tide table."), journal=False)
+    core_save(stored, writer, "save_source", OMEGA, body("Omega log", "The keeper logs snow."))
+    commit(writer, "a later save of Python", OMEGA, body("Omega log", "The keeper logs hail."))
+    commit(writer, "a save of Python", SIGMA, body("Sigma log", "The harbour master reads [[Gamma log]]."))
+    derivation.drain(stored, writer)
+    sound = audited(stored)
+    print(json.dumps(sound, indent=1))
+    later = {"changed_since": 1}
+    assert sound["commands"] == {
+        "add_observation": {"text": figures(2), "rows": figures(1, unchecked=later)},
+        "create_note": {"text": figures(1), "rows": figures(1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
+        "save_source": {"text": figures(0, unchecked=later), "rows": figures(0, unchecked=later)},
+    }
+    assert sound["python"]["rows"]["checked"] and not sound["python"]["rows"]["different"]
+    assert sound["chain"]["chain"] == "proved"
+    # One save left no journal, so nothing says what it replaced: the day is not called equal.
+    assert (sound["state"], sound["saves_unread"]) == (save_audit.INCOMPLETE, {"journal_missing": 1})
+    spoil(writer,
+          ("UPDATE pages SET title = 'Other' WHERE path = ?", (GAMMA,)),
+          ("DELETE FROM inbound_links WHERE source_path = ?", (ALPHA,)),
+          ("UPDATE store_meta SET value = ? WHERE key = ?", ("0" * 64, schema.META_STORE_HEAD_HASH)),
+          ("UPDATE store_pages SET body = CAST(replace(CAST(body AS TEXT), 'rain', 'fog') AS BLOB) WHERE path = ?", (DELTA,)))
+    before = held(stored)
+    made = audited(stored)
+    print(json.dumps(made, indent=1))
+    assert (made["state"], made["chain"]["chain"]) == (save_audit.DIFFERENT, "broken")
+    found = {command: {check: set(checks[check]["classes"]) for check in checks} for command, checks in made["commands"].items()}
+    assert found["create_note"] == {"text": set(), "rows": {"pages.title:value"}}
+    assert found["add_observation"] == {"text": set(), "rows": {"inbound_links:missing"}}
+    assert found["edit_note"]["text"] == {"unproved"}
+    assert made["python"]["rows"] == sound["python"]["rows"]
+    assert held(stored) == before
+    assert not list(connection.store_path(stored).with_name(save_audit.STORE_DIRNAME).glob("scratch-*"))
+
+
+def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811
+    """Catches an audit whose process takes every vault for a nested one, and so finds each page of this one different."""
+    init_vault(vault_root, vault_layout=Layout.ROOT)
+    _recording_backup(monkeypatch, [])
+    default_migration.migrate_by_default(vault_root, why="drill")
+    with connection.open_writer(connection.store_path(vault_root), lease_check=lambda: True) as handle:
+        writer = CollectionWriter(vault_root, handle)
+        commit(writer, "a save of Python", "Insights/Sigma.md", body("Sigma", "The harbour master reads the tide table."))
+        derivation.drain(vault_root, writer)
+    judged = audited(vault_root)["python"]["rows"]
+    assert judged["checked"] and not judged["different"], judged
+
+
+def test_receipts_that_do_not_follow_from_the_last_proved_ones_are_named(stored, writer):  # noqa: F811
+    """Catches a store that an older copy replaced: its own chain is whole, and the receipts since that copy are gone."""
+    order = save_audit.Order("", "", "", 0, 0, base_seq=9, base_head="f" * 64, pages=0, own_pages=0, seconds=0.0)
+    assert save_audit_child._chain(writer.connection, order)["chain"] == "rewritten"
+
+
+def test_an_audit_that_must_end_says_why_and_counts_what_it_did_not_reach(stored, monkeypatch):  # noqa: F811
+    """Catches an audit that takes memory from a service under pressure, and one that calls an unfinished audit clean."""
+    monkeypatch.setattr(media_brakes, "short_of_memory", lambda: True)
+    made = audited(stored)
+    assert (made["state"], made["stopped"], made["chain"]) == (save_audit.INCOMPLETE, "pressure", None)
+    assert not list(connection.store_path(stored).with_name(save_audit.STORE_DIRNAME).glob("scratch-*"))
+
+    report = save_audit.Report(0, 1)
+    for line in ({"saves": {"edit_note": 3}, "unread": {}}, {"chain": "proved", "seq": 1, "head": "h"}, {"due": {"edit_note": 3}},
+                 {"rows": "edit_note", "token": "t", "page": "p", "classes": []}, {"stopped": "memory"}):
+        report.take(line)
+    made = report.record()
+    assert made["state"] == save_audit.INCOMPLETE
+    assert made["commands"]["edit_note"]["rows"] == {
+        "checked": 1, "different": 0, "classes": {}, "unchecked": {"stopped_memory": 2}}
+
+
+def _kept(root: Path, at: float, *, stopped: str | None = None, classes: dict[str, int] | None = None) -> dict:
+    figures = {"checked": 1, "different": int(bool(classes)), "classes": classes or {}, "unchecked": {}}
+    clean = {"checked": 1, "different": 0, "classes": {}, "unchecked": {}}
+    return {
+        "at": at, "since_ms": 0, "until_ms": int(at * 1000), "seconds": 1.0, "stopped": stopped, "saves": {"edit_note": 1},
+        "state": save_audit.DIFFERENT if classes else save_audit.EQUAL, "saves_unread": {}, "python": None,
+        "commands": {"edit_note": {"text": clean, "rows": figures}},
+        "chain": {"chain": "proved", "seq": 1, "head": "h"}, "examples": [{"page": "a page of the owner"}],
+    }
+
+
+def test_a_difference_stays_in_the_status_after_a_clean_audit_and_names_no_page(stored):  # noqa: F811
+    """Catches a finding that the next night's clean audit hides before the owner has seen it, and a private page
+    name in a status that support reads."""
+    store = private_state.store(stored, save_audit.STORE_DIRNAME)
+    audits = [_kept(stored, 1000.0, classes={"pages.title:value": 1}), _kept(stored, 2000.0)]
+    private_state.write_record(store, save_audit.RECORD_STEM, {"schema": save_audit.SCHEMA, "audits": audits}, temp_suffix=".tmp")
+    block = save_audit.status(stored)
+    assert block["state"] == save_audit.EQUAL
+    assert block["differences"] == {"edit_note": {
+        "last_found": "1970-01-01T00:16:40+00:00", "classes": {"pages.title:value": 1}, "python_too": False}}
+    assert "edit_note" in block["summary"] and "a page of the owner" not in json.dumps(block)
+
+
+def test_a_difference_that_pythons_own_pages_share_is_not_blamed_on_the_core(stored):  # noqa: F811
+    """Catches an audit that reads every page wrongly and tells the owner to switch a healthy command back."""
+    store = private_state.store(stored, save_audit.STORE_DIRNAME)
+    shared = {**_kept(stored, 1000.0, classes={"pages.title:value": 1}), "python": {"rows": {"classes": {"pages.title:value": 9}}}}
+    more = {**shared, "commands": _kept(stored, 1000.0, classes={"pages.title:value": 1, "fts.body:value": 1})["commands"]}
+    said = []
+    for audit in (shared, more):
+        record = {"schema": save_audit.SCHEMA, "audits": [audit]}
+        private_state.write_record(store, save_audit.RECORD_STEM, record, temp_suffix=".tmp")
+        block = save_audit.status(stored)
+        said.append((block["state"], block["differences"]["edit_note"]["python_too"], "back to Python" in block["summary"]))
+    assert said == [(save_audit.DIFFERENT, True, False), (save_audit.DIFFERENT, False, True)]
+
+
+def test_the_audit_is_off_unless_the_owners_machine_turns_it_on(tmp_path, monkeypatch):
+    """Catches an audit that starts by an upgrade alone, or on a hosted cell."""
+    started: list[Path] = []
+    monkeypatch.setattr(save_audit, "_run", started.append)
+    monkeypatch.delenv(save_audit.SETTING, raising=False)
+    assert save_audit.start(tmp_path) is None and save_audit.status(tmp_path)["state"] == save_audit.OFF
+    monkeypatch.setenv(save_audit.SETTING, "on")
+    with monkeypatch.context() as cell:
+        cell.setattr(save_audit.cloud_cell, "cloud_mode_enabled", lambda: True)
+        assert save_audit.start(tmp_path) is None
+    save_audit.start(tmp_path).join(10)
+    save_audit.stop()
+    assert started == [tmp_path.resolve()]
+
+
+@pytest.mark.parametrize(("audits", "hour", "expected"), [
+    pytest.param([], 4, True, id="a first audit"),
+    pytest.param([(-1, 4, None)], 2, False, id="before the hour of today, yesterday's stands"),
+    pytest.param([(-1, 4, None)], 4, True, id="a new day"),
+    pytest.param([(0, 3, None)], 23, False, id="once a day"),
+    pytest.param([(0, 3, "time")], 23, False, id="one that used its time is the day's"),
+    pytest.param([(0, 3, "pressure")], 3, False, id="not at once again after pressure"),
+    pytest.param([(0, 3, "pressure")], 5, True, id="again after pressure"),
+    pytest.param([(0, 3, "pressure"), (0, 5, "pressure"), (0, 7, "failed")], 23, False, id="not all day long"),
+])
+def test_an_audit_falls_due_once_a_day_and_soon_again_when_it_was_ended(audits, hour, expected):
+    """Catches a day without an audit after one that memory pressure ended, and a machine that audits all day."""
+    today = dt.datetime(2026, 5, 20, tzinfo=dt.UTC)
+    kept = [{"at": (today + dt.timedelta(days=day, hours=at)).timestamp(), "stopped": stopped} for day, at, stopped in audits]
+    assert save_audit.due(kept, today + dt.timedelta(hours=hour, minutes=30)) is expected
