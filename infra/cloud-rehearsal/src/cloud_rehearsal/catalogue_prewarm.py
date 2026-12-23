@@ -146,6 +146,7 @@ REPEAT_WATCH_SECONDS = 100.0  # three of cellctl's 30-s passes, in which a faile
 LARGE_PAGE_LINES = 40000  # links or open brackets in each large page
 FILLER_FREE_FRACTION = Decimal("0.75")  # the filler leaves this share of the build's CPU request free
 MAX_LISTED_PATHS = 20
+MAX_SAID = 1000  # characters of a failed check's detail that the report keeps
 # cellctl's own names for an upgrade hold's StatefulSet annotations (cellctl.manifests). A start beside a
 # catalogue build writes them by merge patch, and one left after the hold ends makes cellctl hold the cell
 # again. The harness lists them apart from cellctl's own cleanup, so a key that cellctl forgets to remove still shows.
@@ -287,12 +288,13 @@ from evermatter.vault import kb_root
 print(json.dumps(str(kb_root(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))) / 'Notes')))
 """
 
-# Runs inside the cell, read-only: the vault's notes whose file name ends with the harness's own token.
+# Runs inside the cell, read-only: the vault's notes whose file name holds the harness's own token. A note's file is named
+# by its title as written, spaces included.
 TOKEN_NOTES = """
 import json, os, sys
 from pathlib import Path
 root = Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH']))
-print(json.dumps([str(path.relative_to(root)) for path in root.rglob(f'*-{sys.argv[1]}.md')]))
+print(json.dumps([str(path.relative_to(root)) for path in root.rglob(f'*{sys.argv[1]}*.md')]))
 """
 
 # Runs inside the cell: size, mtime and hash of every vault file, to compare across the scenario.
@@ -1121,6 +1123,7 @@ class Run:
         self.checks[name] = passed
         if not passed:
             self.problems.append(name)
+            self.record.setdefault("failed_checks", {})[name] = said[:MAX_SAID] or "no detail"
             if blocking:
                 raise StepFailure(f"scenario {self.name}: check {name!r} failed{': ' + said if said else ''}")
 
@@ -1449,7 +1452,8 @@ async def _wait_ready_on_target(run: Run) -> Tick:
 
 
 def _common_checks(run: Run, tick: Tick, *, peaks: bool = True) -> None:
-    run.check("cell_runs_the_target_image", tick.row["observed_image"] == run.record["image"])
+    run.check("cell_runs_the_target_image", tick.row["observed_image"] == run.record["image"],
+              said=f"the cell ran {tick.row['observed_image']}")
     run.check("window_stayed_pinned", run.unpinned_ticks == 0, blocking=False,
               said=f"{run.unpinned_ticks} poll(s) saw another window annotation than the one pinned")
     if peaks:
@@ -1511,11 +1515,18 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
                 "unfinished and fit their windows")
 
     run.record["phase"] = "evidence_before_stop"
-    prefix, footprint = None, {"added": [], "changed": [], "removed": []}
+    # Two readings, each with its own outcome, so that one lost reading leaves the other's proof whole. An in-cell read
+    # fails once the stop has begun.
+    prefix, footprint, unread = None, {"added": [], "changed": [], "removed": []}, ""
     try:
-        prefix, footprint = await _evidence_before_stop(run, view)
-    except StepFailure as error:  # an in-cell read failed, as it does once the stop has begun
-        run.check("evidence_before_stop_read", False, blocking=False, said=str(error)[:300])
+        prefix = _staged_before_stop(run, view)
+    except StepFailure as error:
+        run.check("staged_copy_read_before_stop", False, blocking=False, said=_said(error))
+    try:
+        footprint = await _edit_before_stop(run)
+    except StepFailure as error:
+        unread = _said(error)
+        run.check("edit_read_before_stop", False, blocking=False, said=unread)
 
     run.record["phase"] = "attempt"
     attempt = await run.watch(lambda t: t.attempting, timeout=idle_seconds + CATCH_UP_SLACK + 60,
@@ -1525,8 +1536,10 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
     _common_checks(run, ready)
     after = _after_restart(run)
     run.check("staged_catalogue_is_the_new_identity", prefix is not None and after["identity"].startswith(prefix),
-              said="no single staged copy was read before the stop" if prefix is None else "")
-    run.check("live_catalogue_holds_the_new_identity", after["live_matches"])
+              blocking=False, said="no single staged copy was read before the stop" if prefix is None
+              else f"the staged copy was {prefix}, and the cell now serves {after['identity']}")
+    run.check("live_catalogue_holds_the_new_identity", after["live_matches"],
+              said=f"the live catalogue does not hold {after['identity']}")
 
     run.record["phase"] = "catch_up"
     notes, began, held = [footprint["note"]] if footprint.get("note") else [], time.monotonic(), False
@@ -1540,9 +1553,9 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
     log = run.catalogue_log()
     run.check("staged_catalogue_adopted", "adopted" in log["adoption"], said=f"the adoption events read {log['adoption']}")
     run.check("no_full_parse_after_adoption", not log["rebuilt"], said=json.dumps(log["rebuilt"][:3]))
-    run.check("edit_caught_up_in_the_live_catalogue", held,
+    run.check("edit_caught_up_in_the_live_catalogue", held, blocking=False,
               said=f"the live catalogue held no page for the edit {CATCH_UP_TIMEOUT} s after the restart" if notes
-              else "no edit was written before the stop, so none could be caught up")
+              else "no note of the edit was read before the stop, so none could be looked for")
     parsed = [r.get("reparsed", 0) + r.get("inserted", 0) for r in log["reconciled"]]
     limit = max(10, run.plan.notes // 20)
     run.observe("catch_up_parsed_only_the_changes", all(n <= limit for n in parsed) if parsed else None,
@@ -1566,7 +1579,8 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
         "unexpected": {key: value[:MAX_LISTED_PATHS] for key, value in unexpected.items()},
         "counts": {key: len(value) for key, value in unexpected.items()}}
     run.check("vault_changed_only_by_the_edit", not any(unexpected.values()),
-              said=json.dumps(run.record["vault_changes"]["counts"]))
+              said=json.dumps(run.record["vault_changes"]["counts"])
+              + ("; the edit's own changes were not read, so they count here" if unread else ""))
     run.finish()
 
 
@@ -1591,15 +1605,18 @@ async def _serving_alone(run: Run, _shared: dict[str, Any]) -> None:
             alone["edits"].append(saved)
             token = secrets.token_hex(4)
             try:
-                saved["written"], _ = await _save_edit(run, f"Edited while alone {token}", token, saved)
+                saved["written"], said = await _save_edit(run, f"Edited while alone {token}", token, saved)
+                saved.update({} if saved["written"] else {"failure": said})
             except StepFailure as error:  # one refused call is a reading; the ten minutes go on
                 saved.update({"written": False, "failure": _said(error)})
             edit_at = now + ALONE_EDIT_SECONDS
         alone["seconds"] = round(time.monotonic() - began, 1)
         await asyncio.sleep(POLL_SECONDS)
     run.cells.look(force=True)
-    run.check("every_search_answered", not alone["searches_refused"], blocking=False)
-    run.check("every_edit_written", all(saved["written"] for saved in alone["edits"]), blocking=False)
+    run.check("every_search_answered", not alone["searches_refused"], blocking=False,
+              said=f"{alone['searches_refused']} of {alone['searches']} searches had no answer")
+    run.check("every_edit_written", all(saved["written"] for saved in alone["edits"]), blocking=False,
+              said=json.dumps([saved for saved in alone["edits"] if not saved["written"]]))
     run.finish()
 
 
@@ -1697,35 +1714,48 @@ def _body(reply: dict[str, Any]) -> dict[str, Any]:
 async def _save_edit(run: Run, phrase: str, token: str, saved: dict[str, Any]) -> tuple[bool, str]:
     """Write the edit and wait until its save has settled and its note is on disk; false with the last answer if not.
 
-    A save that meets a busy boundary is accepted into the cell's durable queue and applied after the reply, so the
-    reply alone proves no file. `saved` records how it went.
+    The reply alone proves no file: a cell with a busy boundary answers a save with a refusal that says when to send it
+    again, without the tool-error flag, or accepts it into its durable queue and applies it later. The wait keeps sending
+    requests, because reading the vault's files is none and an idle cell stops for its upgrade. `saved` records how it went.
     """
 
     began = time.monotonic()
-    edit = run.in_cell(MCP_PROBE, phrase, "write", what="the edit")
-    receipt = (_body(edit).get("queued_write") or {}).get("ref")
-    saved["answered"] = "refused" if edit["is_error"] else "accepted" if receipt else "committed"
-    settled, landed, said = not receipt, [], json.dumps(edit["result"])[:300]
-    while not edit["is_error"]:
-        if not settled:
+    settled, landed, resend = False, [], True
+    saved["busy_answers"] = 0
+    while True:
+        if resend:
+            edit = run.in_cell(MCP_PROBE, phrase, "write", what="the edit")
+            run.last_touch = time.monotonic()
+            answer, said = _body(edit), json.dumps(edit["result"])[:300]
+            error = answer.get("error") or {}
+            after = (error.get("retry") or {}).get("after_s")
+            resend = after is not None
+            receipt = (answer.get("queued_write") or {}).get("ref")
+            settled = not (error or edit["is_error"] or receipt)
+            saved["answered"] = "accepted" if receipt else "committed" if settled else "busy" if resend else "refused"
+            saved["busy_answers"] += resend
+            if saved["answered"] == "refused":
+                break
+        elif not settled:
             reply = run.in_cell(MCP_PROBE, receipt, "receipt", what="the edit's receipt")
+            run.last_touch = time.monotonic()
             state = (_body(reply).get("queued_write") or {}).get("state")
             settled, said = state == "applied", json.dumps(reply["result"])[:300]
             if state in ("failed", "kept"):  # the save's two ends that write nothing further
                 break
+        elif time.monotonic() - run.last_touch >= TOUCH_SECONDS:
+            run.touch()
         landed = run.in_cell(TOKEN_NOTES, token, what="the edit's note on disk")
         if settled and landed or time.monotonic() - began >= EDIT_TIMEOUT:
             break
         run.cells.look()
-        await asyncio.sleep(EDIT_POLL_SECONDS)
-    run.last_touch = time.monotonic()  # each read of the receipt is a request, so the idle clock starts here
-    saved.update({"settled": settled, "notes_on_disk": len(landed), "seconds": round(run.last_touch - began, 1)})
-    return settled and bool(landed) and not edit["is_error"], said
+        await asyncio.sleep(max(EDIT_POLL_SECONDS, after or 0))
+    saved.update({"settled": settled, "notes_on_disk": len(landed), "seconds": round(time.monotonic() - began, 1)})
+    return settled and bool(landed), said
 
 
-async def _evidence_before_stop(run: Run, view: dict[str, Any]) -> tuple[str | None, dict[str, list[str]]]:
-    """The staged copy the build left and an edit written after it. Returns the copy's identity prefix, None
-    unless exactly one copy was staged, and the edit's footprint on the vault."""
+def _staged_before_stop(run: Run, view: dict[str, Any]) -> str | None:
+    """The identity prefix of the staged copy that the build left; None unless exactly one copy was staged."""
 
     output = run.ctx.kubectl("logs", "--namespace", run.namespace, f"job/{view.get('job')}", "--tail=2", check=False)
     run.record["build_output"] = output.stdout.strip().splitlines()[-1:] if output.returncode == 0 else "unavailable"
@@ -1734,23 +1764,29 @@ async def _evidence_before_stop(run: Run, view: dict[str, Any]) -> tuple[str | N
     copies = staged["staged"]  # the product's own reading of its reserved names: the build lock is not a copy
     run.check("one_staged_copy_after_the_build", len(copies) == 1, blocking=False, said=f"staged files: {copies}")
     prefix = copies[0].removeprefix(STAGED_PREFIX).split(".")[0] if len(copies) == 1 else None
-    run.check("staged_copy_is_a_new_identity", bool(prefix) and not run.record["before"]["identity"].startswith(prefix),
-              blocking=False)
+    before = run.record["before"]["identity"]
+    run.check("staged_copy_is_a_new_identity", bool(prefix) and not before.startswith(prefix), blocking=False,
+              said=f"the staged copy was {prefix}, and the cell served {before}")
+    return prefix
+
+
+async def _edit_before_stop(run: Run) -> dict[str, Any]:
+    """An edit written after the build, and its footprint on the vault."""
+
     before_edit = _manifest(run, "before the edit")
     token = secrets.token_hex(4)
     phrase = f"Edited after the build {token}"
     saved = run.record.setdefault("edit", {})
     written, said = await _save_edit(run, phrase, token, saved)
-    run.check("edit_after_the_build_written", written, blocking=False,
-              said=f"after {saved['seconds']} s: {json.dumps(saved)}; the last answer read {said}")
+    run.check("edit_after_the_build_written", written, blocking=False, said=f"{json.dumps(saved)}; the last answer read {said}")
     # The edit's own footprint: what it wrote is the only change the vault may show after the restart.
     footprint = diff_manifests(before_edit, _manifest(run, "after the edit"))
     # A governed write also updates indexes and the log, so the edit is found by the harness's own random title token.
-    notes = [path for path in footprint["added"] if path.endswith(f"-{token}.md")]
+    notes = [path for path in footprint["added"] if token in path.rsplit("/", 1)[-1] and path.endswith(".md")]
     footprint["note"] = notes[0] if len(notes) == 1 else None
     run.check("edit_created_its_note", footprint["note"] is not None and not footprint["removed"], blocking=False,
               said=json.dumps({key: value[:MAX_LISTED_PATHS] for key, value in footprint.items() if key != "note"}))
-    return prefix, footprint
+    return footprint
 
 
 def _restore_force_minutes(run: Run) -> bool:
@@ -1834,7 +1870,8 @@ def _cold_fallback(run: Run, *, outcome: str = "cut-short") -> None:
               said=("the cancelled build published a complete staged copy before it ended, and the cell adopted it; "
                     "the boundary fell too late in the build to reach the cold path" if raced else
                     f"adoption events {log['adoption']}, full catalogue builds {len(log['rebuilt'])}"))
-    run.check("live_catalogue_holds_the_new_identity", after["live_matches"])
+    run.check("live_catalogue_holds_the_new_identity", after["live_matches"],
+              said=f"the live catalogue does not hold {after['identity']}")
 
 
 async def _insufficient_capacity(run: Run, shared: dict[str, Any]) -> None:

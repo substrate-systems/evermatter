@@ -678,21 +678,30 @@ def _no_pause(monkeypatch) -> None:
     monkeypatch.setattr(cp.asyncio, "sleep", pause)
 
 
-def _edited_cell(answer: dict, states: list[str], lands_after: int):
-    """A cell that applies an accepted save only after `lands_after` looks at the vault for its note."""
+# The product's answers to a save, reduced: a busy cell refuses it inside an ordinary result, with the wait it advises.
+SAVED = {"user_summary": "Saved -> the edit", "title": "the edit"}
+BUSY = {"error": {"code": "COLLECTION_STORE_BUSY", "retry": {"tool": "create_note", "after_s": 1}}}
+INVALID = {"error": {"code": "INVALID_NOTE", "message": "The title is empty."}}
+
+
+def _edited_cell(answers: list[dict], states: list[str], lands_after: int):
+    """A cell that writes the note, named by its title as the product names it, only after `lands_after` looks for it."""
 
     looks: list[str] = []
 
     def in_cell(script: str, *args: str, what: str):
         if script == cp.MCP_PROBE and args[1] == "write":
-            looks.append(args[0].rsplit(" ", 1)[-1])
+            answer = answers.pop(0) if len(answers) > 1 else answers[0]
+            looks[:] = [] if "error" in answer else [args[0]]
             return {"is_error": False, "result": answer}
+        if script == cp.MCP_PROBE and args[1] == "search":
+            return {"is_error": False, "result": {}}
         if script == cp.MCP_PROBE:
             assert args == (RECEIPT["queued_write"]["ref"], "receipt")
             return {"is_error": False, "result": {"queued_write": {"state": states.pop(0) if len(states) > 1 else states[0]}}}
-        if script == cp.TOKEN_NOTES:
+        if script == cp.TOKEN_NOTES and looks:
             looks.append(args[0])
-        landed = [f"Notes/edited-{looks[0]}.md"] if looks and len(looks) > lands_after else []
+        landed = [f"Knowledge Base/Notes/Insights/{looks[0]}.md"] if looks and len(looks) > lands_after else []
         if script == cp.MANIFEST:
             return {"seed.md": [1, 1, "a"], **{path: [1, 1, "b"] for path in landed}}
         return landed if script == cp.TOKEN_NOTES else {"staged": [cp.STAGED_PREFIX + "new.sqlite"]}
@@ -700,32 +709,121 @@ def _edited_cell(answer: dict, states: list[str], lands_after: int):
     return in_cell
 
 
-@pytest.mark.parametrize("answer, states, lands_after, written", [
-    ({"path": "Notes/edited.md"}, [], 0, True),
-    (RECEIPT, ["queued", "applying", "applied"], 3, True),
-    (RECEIPT, ["applied"], 4, True),
-    (RECEIPT, ["queued"], 0, False),
-    (RECEIPT, ["queued", "failed"], 10**6, False),
-    (RECEIPT, ["applied"], 10**6, False),
-    ({"path": "Notes/edited.md"}, [], 10**6, False),
-], ids=["committed", "accepted-then-applied", "applied-before-its-note-shows", "never-settles", "fails", "never-lands",
-        "committed-without-a-note"])
+@pytest.mark.parametrize("answers, answered, states, lands_after, written", [
+    ([SAVED], "committed", [], 0, True),
+    ([BUSY, BUSY, SAVED], "committed", [], 0, True),
+    ([BUSY], "busy", [], 10**6, False),
+    ([INVALID], "refused", [], 10**6, False),
+    ([RECEIPT], "accepted", ["queued", "applying", "applied"], 3, True),
+    ([RECEIPT], "accepted", ["applied"], 4, True),
+    ([RECEIPT], "accepted", ["queued"], 0, False),
+    ([RECEIPT], "accepted", ["queued", "failed"], 10**6, False),
+    ([RECEIPT], "accepted", ["applied"], 10**6, False),
+    ([SAVED], "committed", [], 10**6, False),
+], ids=["committed", "busy-then-committed", "always-busy", "refused", "accepted-then-applied",
+        "applied-before-its-note-shows", "never-settles", "fails", "never-lands", "committed-without-a-note"])
 def test_the_edits_footprint_is_read_once_its_save_has_settled_and_its_note_is_on_disk(
-        monkeypatch, answer, states, lands_after, written):
+        monkeypatch, answers, answered, states, lands_after, written):
     _no_pause(monkeypatch)
     clock = iter(range(0, 10**6, 5))  # each look at the clock is five seconds later
     monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=lambda: next(clock)))
-    run = _run(kubectl=lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="staged\n"))
-    run.record["before"] = {"identity": "old"}
-    run.in_cell = _edited_cell(answer, list(states), lands_after)
+    run = _run()
+    run.in_cell = _edited_cell(list(answers), list(states), lands_after)
 
-    _prefix, footprint = asyncio.run(cp._evidence_before_stop(run, {"job": "catalogue-build-1"}))
+    footprint = asyncio.run(cp._edit_before_stop(run))
 
     assert run.checks["edit_after_the_build_written"] is written, run.record["edit"]
+    assert (run.record["edit"]["answered"], run.record["edit"]["settled"]) == (answered, answered == "committed" or states[-1:] == ["applied"])
     if lands_after < 10**6:
         assert run.checks["edit_created_its_note"] and footprint["added"] == [footprint["note"]]
     else:
         assert not run.checks["edit_created_its_note"] and footprint["note"] is None
+
+
+def test_the_probe_finds_a_note_whose_file_is_named_by_its_title(tmp_path):
+    folder = tmp_path / "Knowledge Base/Notes/Insights"
+    folder.mkdir(parents=True)
+    for name in ("Edited after the build 0a1b2c3d.md", "Edited after the build ffffffff.md", "0a1b2c3d.json"):
+        (folder / name).write_text("text")
+
+    found = subprocess.run([sys.executable, "-c", cp.TOKEN_NOTES, "0a1b2c3d"], capture_output=True, text=True, check=True,
+                           env={"EVERMATTER_VAULT_PATH": str(tmp_path)})
+
+    assert json.loads(found.stdout) == ["Knowledge Base/Notes/Insights/Edited after the build 0a1b2c3d.md"]
+
+
+@pytest.mark.parametrize("answers, states", [([SAVED], []), ([RECEIPT], ["queued"]), ([BUSY], [])],
+                         ids=["committed", "accepted", "busy"])
+def test_the_wait_for_the_edits_note_never_lets_the_cell_go_idle(monkeypatch, answers, states):
+    """An idle cell stops for its upgrade, and a look at the vault's files is no request."""
+
+    now, asked = [0.0], []
+
+    async def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    monkeypatch.setattr(cp.asyncio, "sleep", pause)
+    monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    run, cell = _run(), _edited_cell(list(answers), list(states), 10**6)
+
+    def in_cell(script: str, *args: str, what: str):
+        now[0] += 3.0  # an exec into the cell takes seconds
+        if script == cp.MCP_PROBE:
+            asked.append(now[0])
+        return cell(script, *args, what=what)
+
+    run.in_cell = in_cell
+    asyncio.run(cp._save_edit(run, "Edited 0a1b2c3d", "0a1b2c3d", {}))
+
+    gaps = [later - earlier for earlier, later in zip(asked, [*asked[1:], now[0]], strict=True)]
+    assert now[0] >= cp.EDIT_TIMEOUT and max(gaps) < run.plan.settings.idle_minutes * 60 / 2
+    assert run.last_touch == asked[-1]
+
+
+def test_the_report_keeps_what_every_failed_check_saw():
+    run = _run()
+    run.check("passes", True, said="unused")
+    run.check("fails", False, blocking=False, said="the reason")
+    with pytest.raises(StepFailure, match="another reason"):
+        run.check("ends_the_scenario", False, said="another reason")
+    assert run.record["failed_checks"] == {"fails": "the reason", "ends_the_scenario": "another reason"}
+
+
+@pytest.mark.parametrize("lost, failed", [
+    ("_staged_before_stop", {"staged_copy_read_before_stop", "staged_catalogue_is_the_new_identity"}),
+    ("_edit_before_stop", {"edit_read_before_stop", "edit_caught_up_in_the_live_catalogue"}),
+])
+def test_one_lost_reading_before_the_stop_leaves_the_other_proof_whole(monkeypatch, lost, failed):
+    run, note = _run(), "Notes/Edited 0a1b2c3d.md"
+
+    async def nothing(*_args, **_kwargs) -> None: ...
+
+    async def watch(_done, **_kwargs):
+        run.last_view = {"state": "complete"}
+        return SimpleNamespace(build={"bound": True, "state": "running"}, idle={"last_request_age_seconds": 10**6},
+                               attempting=False, row={"hold_kind": None}, serving={"old": "serving"}, mono=0.0)
+
+    async def edit(_run):
+        return {"added": [note], "changed": [], "removed": [], "note": note}
+
+    def absent(*_args):
+        raise StepFailure("the runtime is absent")
+
+    manifests = iter([{}, {} if lost == "_edit_before_stop" else {note: [1, 1, "a"]}])
+    for name, fake in {"_begin": nothing, "_manifest": lambda _run, _when: next(manifests), "_wait_ready_on_target": nothing,
+                       "_staged_before_stop": lambda _run, _view: "new", "_edit_before_stop": edit,
+                       "_common_checks": lambda _run, _ready: None,
+                       "_after_restart": lambda _run: {"identity": "new-identity", "live_matches": True}, lost: absent}.items():
+        monkeypatch.setattr(cp, name, fake)
+    run.open_window, run.watch, run.touch, run.outcome_seen = nothing, watch, lambda: True, "succeeded"
+    run.in_cell = lambda _script, path, what: {path: True}
+    run.catalogue_log = lambda: {"adoption": ["adopted"], "rebuilt": [], "reconciled": []}
+    run.cellctl_lines, run.finish = lambda _text: [], lambda: None
+
+    asyncio.run(cp._completed_build(run, {"fixture_folder": "Seeded"}))
+
+    assert set(run.problems) == failed and run.record["phase"] == "unrelated_state"
+    assert run.record["failed_checks"][next(name for name in failed if "read_before" in name)] == "the runtime is absent"
 
 
 def test_a_completed_build_leaves_its_memory_to_the_next_scenarios_when_a_later_check_fails(monkeypatch):
@@ -741,12 +839,13 @@ def test_a_completed_build_leaves_its_memory_to_the_next_scenarios_when_a_later_
         return SimpleNamespace(build={"bound": True, "state": "complete"}, idle=None, attempting=False,
                                row={"hold_kind": None}, serving={"old": "serving"})
 
-    async def evidence(_run, _view):
-        return "new", {"added": [], "changed": [], "removed": [], "note": None}
+    async def edit(_run):
+        return {"added": [], "changed": [], "removed": [], "note": None}
 
     monkeypatch.setattr(cp, "_begin", nothing)
     monkeypatch.setattr(cp, "_manifest", lambda _run, _when: {})
-    monkeypatch.setattr(cp, "_evidence_before_stop", evidence)
+    monkeypatch.setattr(cp, "_staged_before_stop", lambda _run, _view: "new")
+    monkeypatch.setattr(cp, "_edit_before_stop", edit)
     run.open_window, run.watch, run.touch = nothing, watch, lambda: True
 
     with pytest.raises(StepFailure, match="never started"):
