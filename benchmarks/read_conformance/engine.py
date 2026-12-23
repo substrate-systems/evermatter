@@ -31,6 +31,7 @@ from evermatter import (
     memory_refs,
     read_door,
     read_door_serve,
+    read_door_state,
     read_engine_client,
     read_gate,
     reply_judge,
@@ -161,6 +162,8 @@ async def _called(
                     "commands_in": lambda *_modes: (command,),
                     "budget_ms": lambda *given, **more: budget_ms(*given, **more) + int(SPARE_SECONDS * 1000)},
         read_door_serve: {"_slot": _slot, "_ask": kept, "RECEIPT_SECONDS": SPARE_SECONDS},
+        # The server holds what a recall reads of the worker's state, so no copy of it is behind.
+        read_door_state: {"current": lambda _link: True},
         # The engine for the call's thread alone: the store's own thread would grant it the store under another epoch.
         read_engine_client: {"client": lambda: client if threading.get_ident() in asking else None},
     }

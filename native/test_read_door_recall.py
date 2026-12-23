@@ -41,6 +41,7 @@ from evermatter import (
     read_engine_client,
     recall_summary,
     reply_volatile,
+    served_context,
 )
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.read_door_shadow import TOLD_ONCE
@@ -121,9 +122,15 @@ def recalls(service) -> dict:
     }
 
 
+def rows_left(service) -> int:
+    """How many recalls left the row that says what they showed."""
+    with closing(sqlite3.connect(f"file:{service.state() / served_context.SIDECAR_NAME}?mode=ro", uri=True)) as sidecar:
+        return sidecar.execute("SELECT count(*) FROM served_context").fetchone()[0]
+
+
 def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(service):
-    """Catches a part of a packet that only one of the two processes gives, a copy that leaves a receipt, and a status
-    that says a recall was compared when the engine never saw it."""
+    """Catches a part of a packet that only one of the two processes gives, a recall of the door that leaves no row of what
+    it showed, a copy that leaves one too, and a status that says a recall was compared when the engine never saw it."""
     service.running(**SHADOW)
     by_the_worker = {}
     for name, (way, call) in recalls(service).items():
@@ -136,9 +143,15 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
             handed_back(service, way, call, COMMAND)
     found = service.shadow(COMMAND)
     assert found["not_an_owners_read"].get("not_owner", 0) == 0 and found["only_the_door_kept_back"] == 0, found
-    receipts = pages.receipt_count(service)
-    compared(service, COMMAND, recalls(service)["a page"][1], "same")
-    in_the_shadow = pages.receipt_count(service) - receipts
+    asked = []
+
+    def page():
+        asked.append(True)
+        return recalls(service)["a page"][1]()
+
+    left = rows_left(service)
+    compared(service, COMMAND, page, "same")
+    assert rows_left(service) == left + len(asked), "a recall leaves one row, and its copy none"
     assert service.door()["ingress"]["served"] == 0
 
     service.running(**ON)
@@ -147,9 +160,12 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
             assert served(service, call) == by_the_worker[name], name
         else:
             assert pages.in_time(service, call)[1] == way, name
-    receipts = pages.receipt_count(service)
-    served(service, recalls(service)["a page"][1])
-    assert in_the_shadow and pages.receipt_count(service) > receipts, "a recall leaves its receipt"
+    time.sleep(1)  # the rows of the recalls before this one
+    asked.clear()
+    left = rows_left(service)
+    served(service, page)
+    # The door leaves its row to the worker, which writes it after the reply.
+    service.until(lambda: rows_left(service) == left + len(asked), 30)
 
 
 def saved(service, tool: str, arguments: dict) -> dict:
