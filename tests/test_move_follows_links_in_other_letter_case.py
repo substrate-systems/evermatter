@@ -7,6 +7,8 @@ one. Each test runs in file mode and in store mode where both can hold its pages
 from __future__ import annotations
 
 import bisect
+import contextlib
+import hashlib
 import itertools
 import json
 from collections.abc import Iterator
@@ -17,6 +19,7 @@ import pytest
 import test_derived_identifier_egress as egress_suite
 import test_vault_store_read_write as read_write
 import test_vault_store_write_path as write_path
+from test_collection_store_migration import WORK
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_migration import (  # noqa: F401  (the store-mode vault)
     _lease_environment,
@@ -31,13 +34,18 @@ from evermatter import (
     memory_refs,
     move_file,
     prior_claims,
+    repoint_links,
     semantic_units,
     unit_references,
 )
 from evermatter import find as find_module
 from evermatter import vault as vault_module
+from evermatter.cli_ops import OpError
+from evermatter.collection_store import aliases, conversion
+from evermatter.governance import connector_boundary
+from evermatter.governance.principal import request_scope
 from evermatter.init import init_vault
-from evermatter.vault_store import derivation
+from evermatter.vault_store import derivation, write
 from evermatter.vault_store import read as store_read
 from evermatter.vault_store import targets as store_targets
 
@@ -449,6 +457,185 @@ def test_the_pages_of_one_folder_share_the_seeks_of_its_name() -> None:
     assert seeks <= one + 200 * 2 * 3
 
 
+# ---------------- one decision, in the caller's view ----------------
+
+SHORT_RIGHT = "[[Notes/Kitchen/Butter]]"
+#: A withheld page that takes the name of `SHORT` from the page for the owner: by its title, or by the end of its path.
+RIVALS = {
+    "title": {f"{egress_suite.WITHHELD_DIR}/plan.md": _text("Notes/food/Butter", "Withheld words.")},
+    "path": {f"{egress_suite.WITHHELD_DIR}/Notes/Food/Butter.md": _text("Plan", "Withheld words.")},
+    "left path": {f"{egress_suite.WITHHELD_DIR}/plan.md": _text("Plan", "Withheld words.", LEFT_PATH)},
+}
+VISIBLE_LINKERS = {
+    LINKER: _text("Shopping", f"Buy {SHORT}."),
+    EVIDENCE: _text("Tasting", f"Compared with {SHORT}."),
+}
+
+
+def _with_and_without(tmp_path: Path, rival: str, pages: dict[str, str]) -> dict[str, Path]:
+    vaults = {
+        name: egress_suite._materialize(tmp_path / name / "vault", {**pages, **extra}, "external")
+        for name, extra in (("with", RIVALS[rival]), ("without", {}))
+    }
+    for vault_root in vaults.values():
+        memory_refs.ReferenceIndex(vault_root).rebuild_all()
+    return vaults
+
+
+def _said(answer: dict) -> str:
+    return egress_suite._VOLATILE_TEXT.sub("<v>", egress_suite._text(
+        {key: value for key, value in answer.items() if key != "request_id"}
+    ))
+
+
+def _restricted(vault_root: Path, command: str, **arguments) -> dict:
+    return egress_suite._call(vault_root, egress_suite._writer("external"), command, **arguments)
+
+
+@pytest.mark.usefixtures("granted_writer", "backend")
+@pytest.mark.parametrize("linkers", [(LINKER,), (LINKER, EVIDENCE)], ids=["ordinary", "and append-only"])
+@pytest.mark.parametrize("rival", sorted(RIVALS))
+def test_a_withheld_page_that_holds_the_name_changes_nothing_in_a_restricted_move(
+    tmp_path: Path, rival: str, linkers: tuple[str, ...],
+) -> None:
+    """The look-up leaves the withheld page out, so the preview, the commit and the bytes must do so too."""
+    vaults = _with_and_without(tmp_path, rival, {OLD: BUTTER, **{rel: VISIBLE_LINKERS[rel] for rel in linkers}})
+    arguments = {"operation": "move", "old_path": OLD, "new_path": NEW}
+
+    previews = {name: _restricted(root, "manage_memory_file", validate_only=True, **arguments)
+                for name, root in vaults.items()}
+    assert {row["path"]: row["outcome"] for row in previews["with"]["referrers"]} == {
+        rel: move_file.REPOINTED if rel == EVIDENCE else move_file.REWRITTEN for rel in linkers
+    }
+    assert _said(previews["with"]) == _said(previews["without"])
+    results = {
+        name: _restricted(root, "manage_memory_file", preview_digest=previews[name]["preview_digest"], **arguments)
+        for name, root in vaults.items()
+    }
+
+    assert "__error__" not in results["with"], results["with"]
+    assert _said(results["with"]) == _said(results["without"])
+    for root in vaults.values():
+        assert {rel: _bytes(root, rel) for rel in linkers} == {
+            rel: VISIBLE_LINKERS[rel].replace(SHORT, SHORT_RIGHT) for rel in linkers
+        }
+
+
+@pytest.mark.usefixtures("granted_writer", "backend")
+@pytest.mark.parametrize("rival", sorted(RIVALS))
+def test_a_restricted_delete_counts_the_link_whatever_page_is_withheld(tmp_path: Path, rival: str) -> None:
+    vaults = _with_and_without(tmp_path, rival, {OLD: BUTTER, LINKER: VISIBLE_LINKERS[LINKER]})
+
+    answers = {name: _restricted(root, "manage_memory_file", operation="delete", path=OLD, confirm=True)
+               for name, root in vaults.items()}
+
+    assert "INBOUND_LINKS" in answers["without"].get("message", ""), answers["without"]
+    assert _said(answers["with"]) == _said(answers["without"])
+
+
+@pytest.mark.usefixtures("granted_writer")
+@pytest.mark.parametrize("bound", [False, True], ids=["preview", "commit"])
+@pytest.mark.parametrize("backend", ["store"], indirect=True)
+def test_an_unread_file_counts_for_a_restricted_caller_whatever_page_is_withheld(
+    tmp_path: Path, backend: None, bound: bool,
+) -> None:
+    counts = {}
+    for name, root in _with_and_without(tmp_path, "title", {OLD: BUTTER, LINKER: VISIBLE_LINKERS[LINKER]}).items():
+        stray = root / "Inbox" / "stray.md"
+        stray.parent.mkdir(exist_ok=True)
+        stray.write_text(f"Buy {SHORT}.\n", encoding="utf-8")
+        with (
+            _vault_backend.backend_writer(root) if bound else contextlib.nullcontext(),
+            request_scope(egress_suite._writer("external")),
+        ):
+            checks = store_targets.inbound_links(root, [OLD], governed=True)
+            counts[name] = sorted(link.path for link in store_targets.visible_links(root, checks)[OLD])
+
+    assert counts["with"] == counts["without"]
+    assert LINKER in counts["with"]
+
+
+@pytest.mark.usefixtures("granted_writer", "backend")
+@pytest.mark.parametrize("rival", sorted(RIVALS))
+def test_a_restricted_repoint_step_seals_the_same_pages_whatever_page_is_withheld(tmp_path: Path, rival: str) -> None:
+    sealed = {}
+    for name, root in _with_and_without(tmp_path, rival, {OLD: BUTTER, **VISIBLE_LINKERS}).items():
+        egress_suite._reset()
+        with request_scope(egress_suite._writer("external")):
+            sealed[name] = repoint_links.prepare(root, [(OLD, NEW)], {NEW: BUTTER})
+
+    assert {row["path"]: row["outcome"] for row in sealed["with"]["referrers"]} == {
+        LINKER: move_file.REWRITTEN, EVIDENCE: move_file.REPOINTED,
+    }
+    assert sealed["with"] == sealed["without"]
+
+
+def test_the_owner_still_leaves_a_link_that_names_a_page_withheld_from_others(tmp_path: Path) -> None:
+    """Control, in file mode: the owner sees every page, so the link names the other page."""
+    root = _with_and_without(tmp_path, "title", {OLD: BUTTER, LINKER: VISIBLE_LINKERS[LINKER]})["with"]
+
+    egress_suite._call(root, None, "manage_memory_file", operation="move", old_path=OLD, new_path=NEW)
+
+    assert _bytes(root, LINKER) == VISIBLE_LINKERS[LINKER]
+
+
+def test_a_withheld_link_leaves_a_restricted_readers_inbound_list_empty_not_unknown(tmp_path: Path) -> None:
+    """File mode, with the index resident and the resolver not."""
+    root = tmp_path / "file-vault"
+    init_vault(root)
+    hidden = f"{egress_suite.WITHHELD_DIR}/diary.md"
+    _save(root, {OLD: BUTTER.replace("Churned.", f"See {SHORT}."), hidden: _text("Diary", f"I ate {WRONG_CASE}.")})
+    _seen(root)
+    vault_module.find_inbound_wikilinks_many(root, [LINKER])
+    find_module._RESOLVER_CACHE.pop(root, None)
+
+    assert vault_module.cached_inbound_wikilinks(root, OLD, visible=lambda rel: rel != hidden) == []
+    assert vault_module.cached_inbound_wikilinks(root, OLD) is None
+
+
+def test_a_kept_link_in_another_letter_case_is_reported_as_dangling(
+    root: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The lineage resolves the exact old path, and an earlier path that is spelled this way, but no other spelling."""
+    exact, earlier = f"{NOTES}/Exact.md", f"{NOTES}/Earlier.md"
+    butter = BUTTER.replace("type: note\n", "type: note\nmoved_from:\n- path: Knowledge Base/Notes/FOOD/Butter.md\n")
+    _save(root, {
+        OLD: butter, LINKER: _text("Shopping", f"Buy {SHORT}."), exact: _text("Exact", f"Buy [[{OLD[:-3]}]]."),
+        earlier: _text("Earlier", "Buy [[Notes/FOOD/Butter]]."),
+    })
+    wanted = {LINKER: move_file.KEPT_DANGLING, exact: move_file.KEPT, earlier: move_file.KEPT}
+    monkeypatch.setattr(connector_boundary, "effect_admission", lambda _root: lambda rel: rel not in wanted)
+
+    move = move_file.move_file(root, old_path=OLD, new_path=NEW, preview=True).as_dict()["referrers"]
+    step = repoint_links.prepare(root, [(OLD, NEW)], {NEW: butter})["referrers"]
+
+    assert {row["path"]: row["outcome"] for row in move} == wanted
+    assert {row["path"]: row["outcome"] for row in step} == wanted
+
+
+def test_an_undo_restores_no_link_whose_name_two_pages_now_hold(root: Path) -> None:
+    tasting = _text("Tasting", f"Compared with {SHORT}.")
+    _save(root, {OLD: BUTTER, EVIDENCE: tasting})
+    _move(root, record_repoints=True)
+    _save(root, {f"{NOTES}/{name}.md": _text("Notes/food/Butter", "Another.") for name in ("One", "Two")})
+
+    with pytest.raises(move_file.MoveFileError) as refused:
+        move_file.move_file(root, old_path=NEW, new_path=OLD, undo_lineage=True)
+
+    assert refused.value.code == "APPEND_ONLY"
+
+
+def test_an_undo_restores_no_link_whose_path_two_pages_now_end_in(root: Path) -> None:
+    _save(root, {OLD: BUTTER, EVIDENCE: _text("Tasting", f"Compared with {SHORT}.")})
+    _move(root, record_repoints=True)
+    _save(root, {f"{NOTES}/{name}/Notes/Food/Butter.md": _text(name, "Another.") for name in ("One", "Two")})
+
+    with pytest.raises(move_file.MoveFileError) as refused:
+        move_file.move_file(root, old_path=NEW, new_path=OLD, undo_lineage=True)
+
+    assert refused.value.code == "APPEND_ONLY"
+
+
 # ---------------- the store's rows ----------------
 
 
@@ -503,3 +690,68 @@ def test_a_page_whose_rows_wait_counts_by_its_bytes(served: Path, monkeypatch: p
     assert _links(served) == [(LINKER, SHORT[2:-2])]
     _overwrite(served, f"{NOTES}/Old/Notes/Food/Butter.md", _text("Old butter", "Rancid."))
     assert _links(served) == []
+
+
+def test_unread_files_are_read_with_no_store_view_open(served: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _save(served, {OLD: BUTTER})
+    stray = served / "Inbox" / "stray.md"
+    stray.parent.mkdir(exist_ok=True)
+    stray.write_text(f"Buy {SHORT}.\n", encoding="utf-8")
+    opened, held, during = store_read.snapshot, [0], []
+
+    @contextlib.contextmanager
+    def snapshot(*arguments, **options):
+        held[0] += 1
+        try:
+            with opened(*arguments, **options) as view:
+                yield view
+        finally:
+            held[0] -= 1
+
+    unread = store_targets._unread_links
+    monkeypatch.setattr(store_read, "snapshot", snapshot)
+    monkeypatch.setattr(store_targets, "_unread_links", lambda *given: during.append(held[0]) or unread(*given))
+
+    check = store_targets.inbound_links(served, [OLD])[OLD]
+
+    assert during == [0]
+    assert [link.path for link in (*check.links, *check.unimported)] == ["Inbox/stray.md"]
+
+
+def test_a_retired_collection_path_never_competes_with_a_stored_page(served: Path, writer) -> None:  # noqa: F811
+    """The row of a converted collection answers for its old path, whose folder takes a page in no letter case.
+
+    So no link in another letter case can name both a stored page and a retired row, for any reader.
+    """
+    (retired,) = writer.connection.execute(
+        "SELECT i.view_path FROM items i JOIN collections c USING(collection_id) WHERE c.manifest_path = ? LIMIT 1",
+        (WORK,),
+    ).fetchone()
+    assert conversion.convert(served, WORK, why="Retire the item files")["phase"] == "complete"
+    assert aliases.link_target(served, retired.removesuffix(".md")) == retired
+    managed, *parts = retired.removesuffix(".md").split("/")
+
+    for at in range(len(parts)):
+        page = "/".join([managed, *parts[:at], parts[at].upper(), *parts[at + 1:]]) + ".md"
+        change = write.StoreChange(write.Origin.OUTSIDE_EDITOR, "a rival", puts=(write.PagePut(page, b"# Rival\n"),))
+        with pytest.raises(OpError, match="VAULT_STORE_NOT_OWNED"):
+            write.commit(writer, change)
+
+
+def test_a_captures_note_that_moves_with_its_original_repoints_both(root: Path) -> None:
+    """The note's own link and an ordinary page's links follow, each to the file that it names."""
+    folder = "Knowledge Base/Sources/Articles"
+    original, note = f"{folder}/report.md", f"{folder}/report-notes.md"
+    body = "The kept words.\n"
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    binding = f"evidence_file: {original}\nbinary_sha256: {digest}\nbinary_size: {len(body)}\n"
+    links = "[[Sources/articles/report]] and [[Sources/articles/report-notes]]"
+    _save(root, {original: body, note: _text("Report", "About it.", IDENTITY + binding),
+                 LINKER: _text("Shopping", f"See {links}.")})
+    assert move_file._paired_artifact(root, note, None if root.name == "file-vault" else
+                                      lambda rel: store_targets.holds(root, rel)) == (note, original)
+
+    _preview, result = _move(root, note, f"{folder}/Kept/report-notes.md")
+
+    assert result["wikilinks_updated"] == 2
+    assert _bytes(root, LINKER) == _text("Shopping", f"See {links.replace('articles', 'Articles/Kept')}.")

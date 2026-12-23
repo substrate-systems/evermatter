@@ -422,7 +422,7 @@ def _delete_file_local(
             inbound_all.extend(
                 match
                 for match in find_inbound_wikilinks(
-                    vault_root, filing_path, target_has_no_file=filing is not None and filing_path == binary_rel
+                    vault_root, filing_path, visible=visible, target_has_no_file=filing is not None and filing_path == binary_rel
                 )
                 if visible is None or visible(match.path)
             )

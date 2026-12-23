@@ -70,11 +70,13 @@ from .vault import (
     case_link_keys,
     case_spellings,
     content_hash,
+    dead_case_keys,
     find_inbound_wikilinks_many,
     folder_split_warnings,
     in_append_only_tree,
     in_curated_tree,
     kept_name_refusal,
+    link_page_key,
     parse_frontmatter,
     plan_log_entry,
     read_guarded_text,
@@ -715,11 +717,12 @@ def plan_inbound_rewrites(
     paired: tuple[str, str] | None = None,
     undo: bool = False,
     check: Callable[[], None] | None = None,
+    visible: Callable[[str], bool] | None = None,
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
 ) -> list[InboundRewrite]:
     return list(iter_inbound_rewrites(
         vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
-        paired=paired, undo=undo, check=check, resolver_factory=resolver_factory,
+        paired=paired, undo=undo, check=check, visible=visible, resolver_factory=resolver_factory,
     ))
 
 
@@ -734,6 +737,7 @@ def iter_inbound_rewrites(
     paired: tuple[str, str] | None = None,
     undo: bool = False,
     check: Callable[[], None] | None = None,
+    visible: Callable[[str], bool] | None = None,
     resolver_factory: Callable[[], WikilinkResolver] | None = None,
     read_text: Callable[[Path, Path], tuple[str, PathGuard]] | None = None,
 ) -> Iterator[InboundRewrite]:
@@ -741,6 +745,7 @@ def iter_inbound_rewrites(
 
     The move and its preview both read their referrer outcomes from here. A
     page that cannot be read is skipped, and each guard binds the bytes read.
+    `visible` is the view that chose `inbound`: what a link names is decided in that view alone.
     `named_in` are pages that may cite the moved paths in prose, and `paired` is the
     moved file's binary when the page moves with one; the mention rewrite covers both.
 
@@ -767,7 +772,10 @@ def iter_inbound_rewrites(
             wikilink_keys(page, None)[0] == wikilink_keys(original, None)[0]
             for page, original in zip((old_rel, new_rel), paired, strict=True)
         )
-    matcher = pointer_write.page_matcher(vault_root, targets, resolver_factory=resolver_factory)
+    spellings = {path: case_link_keys(inbound, path) for path in targets}
+    matcher = pointer_write.page_matcher(
+        vault_root, targets, restoring=undo, spellings=spellings, visible=visible, resolver_factory=resolver_factory,
+    )
     # Read on the first append-only page the undo changes, so pages it does not plan never
     # reach the records.
     restore: dict[str, str] | None = None
@@ -786,7 +794,6 @@ def iter_inbound_rewrites(
         withholds[paired[0]] = _name_withholder(
             vault_root, *paired, original.decode("utf-8", errors="replace") if original is not None else None, pages
         )
-    spellings = {path: case_link_keys(inbound, path) for path in targets}
     for rel in pages:
         if check is not None:
             check()
@@ -1870,17 +1877,22 @@ def _move_file_local(
     if update_wikilinks:
         plans = plan_inbound_rewrites(
             vault_root, old_rel, new_rel, inbound, moved_text=moved_text, named_in=named_in,
-            paired=paired_binary, undo=undo_lineage,
+            paired=paired_binary, undo=undo_lineage, visible=referrer_visible,
         ) if inbound or named_in else []
         if _referrer_proof is not None:
             recheck_referrers = _referrer_proof.verify(
                 inbound, named_in, plans, _referrer_proof.visible, writable_page,
                 mention_lookup is not None and mention_lookup.complete,
             )
+        # The lineage keeps the exact old path alone, so a kept link in another letter case names nothing.
+        dead = frozenset().union(*(
+            dead_case_keys(vault_root, target, case_link_keys(inbound, target)) for target in targets
+        ))
+        dead_links = {hit.path for hit in inbound if link_page_key(hit.raw_target) in dead}
         for item in plans:
             rel = item.path
             shown = visible is None or visible(rel)
-            unchanged = KEPT if keeps_lineage else KEPT_DANGLING
+            unchanged = KEPT if keeps_lineage and rel not in dead_links else KEPT_DANGLING
             if item.left_mentions and shown:
                 kept_mentions += 1
             if not (item.changes or item.mentions):

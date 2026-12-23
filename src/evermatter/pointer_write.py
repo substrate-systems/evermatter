@@ -32,6 +32,7 @@ import uuid
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 from . import obsidian_links, page_fields, page_lineage, private_state, vault
@@ -230,7 +231,9 @@ def identity_at(vault_root: Path, rel: str) -> str | None:
 
 
 def page_matcher(
-    vault_root: Path, moves: Mapping[str, str], *, settled: bool = False,
+    vault_root: Path, moves: Mapping[str, str], *, settled: bool = False, restoring: bool = False,
+    spellings: Mapping[str, Collection[str]] = MappingProxyType({}),
+    visible: Callable[[str], bool] | None = None,
     resolver_factory: Callable[[], vault.WikilinkResolver] | None = None,
 ) -> Callable[[str, str], bool]:
     """Whether an old and a new link target name one page with an `exomem_id`, across `moves`.
@@ -239,6 +242,12 @@ def page_matcher(
     path, which holds no page yet, stands for the page that moves there. With `settled` the
     moves have committed: a target that names a move's old path stands for the page now at its
     new path, as a curation `repoint-links` step reads the pages its plan's moves placed.
+
+    `spellings` gives the link keys that name each old path in another letter case, as the look-up
+    decided once in the caller's view (`vault.case_link_keys`); `visible` is that view, for every other
+    name. With `restoring` a page gets back the bytes that an undone move changed: a target there that
+    spells an arriving path in another letter case stands for the arriving page while nothing else in
+    the view holds the name.
     """
     root = Path(vault_root)
     arriving: dict[str, str] = {}
@@ -247,6 +256,16 @@ def page_matcher(
         no_ext = obsidian_links.without_suffix(named)
         for form in (no_ext, managed_relative(managed_form(no_ext))):
             arriving[form] = held
+    if settled:
+        # The page stands at its new path, whatever else the caller may see there.
+        for new_rel in moves.values():
+            no_ext = obsidian_links.without_suffix(new_rel)
+            for form in (no_ext, managed_relative(managed_form(no_ext))):
+                arriving.setdefault(form, new_rel)
+    respelled = {
+        key: new_rel if settled else old_rel
+        for old_rel, new_rel in moves.items() for key in spellings.get(old_rel, ())
+    }
 
     held_resolver: list[vault.WikilinkResolver] = []
 
@@ -263,20 +282,22 @@ def page_matcher(
 
     def page_of(target: str) -> str | None:
         key = obsidian_links.without_suffix(target)
-        if key in arriving:
-            return identity_at(root, arriving[key])
+        if (at := arriving.get(key) or respelled.get(key)) is not None:
+            return identity_at(root, at)
         # Resolve the original spelling once. Stripping .md twice turns a companion into its original.
-        _, warning, candidate = vault._normalize_wikilink(target, root, resolver_factory=resolver)
+        _, warning, candidate = vault._normalize_wikilink(
+            target, root, resolver_factory=resolver, visible=visible,
+        )
         if warning is not None:
             if "/" not in key:
                 # A bare name that no live page holds, of a page that one of the moves renames.
                 for form, held in arriving.items():
                     if form.rsplit("/", 1)[-1] == key:
                         return identity_at(root, held)
-            # A path in another letter case, which names the arriving page while no page holds it.
-            for form, held in arriving.items():
+            for form, held in arriving.items() if restoring else ():
                 if vault.differs_in_case_only(key, form):
-                    return identity_at(root, held)
+                    takes = vault.arrival_takes_name(key, root, held, resolver(), visible)
+                    return identity_at(root, held) if takes else None
             return None
         return identity_at(root, candidate.path) if candidate is not None else None
 

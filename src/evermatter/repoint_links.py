@@ -208,7 +208,7 @@ def prepare(
         moves, renames = _needed(texts, moves, renames, spellings)
         location = dict(moves)
     pointers = page_fields.pointer_fields(root)
-    matcher = pointer_write.page_matcher(root, location)
+    matcher = pointer_write.page_matcher(root, location, spellings=spellings, visible=visible)
     # A page the step leaves unchanged resolves an old link through the moved page's lineage,
     # which only a Markdown page with a frontmatter block records.
     unchanged = (
@@ -216,6 +216,8 @@ def prepare(
         if all(move_file.records_lineage(root, old, new, undo=False) for old, new in moves)
         else move_file.KEPT_DANGLING
     )
+    # The lineage keeps the exact old path alone, so a kept link in another letter case names nothing.
+    dead = frozenset().union(*(vault.dead_case_keys(root, old, keys) for old, keys in spellings.items()))
     pages: dict[str, dict[str, Any]] = {}
     outcomes: list[dict[str, str]] = []
     repoints: list[pointer_write.PointerWrite] = []
@@ -227,7 +229,8 @@ def prepare(
         after, changes, written, kept = _rewrite(text, moves, renames, spellings, body_immutable=append_only)
         if not (changes or written) or not writable(rel):
             if changes or written or kept:
-                outcomes.append({"path": rel, "outcome": unchanged})
+                dangles = bool(dead) and not dead.isdisjoint(vault.link_keys(text))
+                outcomes.append({"path": rel, "outcome": move_file.KEPT_DANGLING if dangles else unchanged})
             if only is not None:
                 held = vault.content_hash(text)
                 pages[rel] = {"path": rel, "before_hash": held, "after_hash": held, "append_only": append_only}
@@ -323,7 +326,9 @@ def commit(vault_root: Path, prepared: Mapping[str, Any], *, operation: str) -> 
     )
     spellings = prepared.get("spellings", {})
     pointers = page_fields.pointer_fields(root)
-    matcher = pointer_write.page_matcher(root, location, settled=True)
+    matcher = pointer_write.page_matcher(
+        root, location, settled=True, spellings=spellings, visible=_view(root)[0],
+    )
     writes: list[vault.PlannedWrite] = []
     repoints: list[pointer_write.PointerWrite] = []
     for row in prepared["pages"]:

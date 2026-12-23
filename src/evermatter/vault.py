@@ -10594,6 +10594,12 @@ def _released_inbound_candidates(
 # ---------------- links that spell a page's path in another letter case ----------------
 # The resolver's last step ignores letter case, so such a link names the page while nothing else holds
 # the name. The look-ups below find the spellings that the index holds and ask the resolver about each.
+#
+# A link that names another page is no inbound link, and no writer of links to this page touches it. That
+# holds inside the caller's view, as for a bare name: a page that the caller may not see holds no name, so a
+# restricted caller's move also rewrites a link that names such a page for the owner. Leaving that one link
+# would tell the caller that the page exists. The decision is made once, by the look-up; the later steps of
+# an operation take its keys (`case_link_keys`) and do not ask the resolver again.
 
 
 def link_page_key(link: str) -> str:
@@ -10875,8 +10881,7 @@ def case_spellings(
     matching = _case_matcher(targets)
     keys: dict[str, set[str]] = {}
     for text in texts:
-        for start, end in rewritable_link_ranges(text):
-            key = link_page_key(text[start + 2 : end - 2])
+        for key in link_keys(text):
             for target in matching(key):
                 keys.setdefault(target, set()).add(key)
     if not keys:
@@ -10885,16 +10890,57 @@ def case_spellings(
     return {target: spelled for target, spelled in named.items() if spelled}
 
 
-def store_case_reached(conn, targets: Iterable[str], keys: Iterable[str]) -> dict[str, set[str]]:
-    """Each of `keys`, the link keys of files that the store holds no rows for, that spells the path of
-    one of `targets` in another letter case and resolves to it, with those targets."""
+def case_reached(
+    vault_root: Path, targets: Iterable[str], keys: Iterable[str], visible: Callable[[str], bool] | None,
+) -> dict[str, set[str]]:
+    """Each of `keys`, link keys found outside the index, that spells the path of one of `targets` in another
+    letter case and names it in the caller's view, with those targets. Without one it reads nothing."""
     matching = _case_matcher(targets)
-    found = {key: wanted for key in keys if (wanted := matching(key))}
-    named = _store_case_names(conn, found, None) if found else {}
-    return {
-        key: {target for target in wanted if named.get(key) == _named_page(target)}
-        for key, wanted in found.items()
-    }
+    wanted: dict[str, list[str]] = {}
+    for key in keys:
+        for target in matching(key):
+            wanted.setdefault(target, []).append(key)
+    reached: dict[str, set[str]] = {}
+    for target, spelled in _case_keys_naming(vault_root, wanted, visible).items():
+        for key in spelled:
+            reached.setdefault(key, set()).add(target)
+    return reached
+
+
+def link_keys(text: str) -> set[str]:
+    """The keys of the live links in `text`."""
+    return {link_page_key(text[start + 2 : end - 2]) for start, end in rewritable_link_ranges(text)}
+
+
+def dead_case_keys(vault_root: Path, old_rel: str, spellings: Collection[str]) -> frozenset[str]:
+    """Those of `spellings`, the page's `case_link_keys`, that name nothing once it leaves `old_rel`.
+
+    Its lineage keeps the exact path, and an earlier path that is spelled this way, but no other letter case.
+    """
+    if not spellings:
+        return frozenset()
+    kept = {key for prior in lineage_link_targets(vault_root, old_rel) for key in _case_paths(prior)}
+    return frozenset(spellings) - kept
+
+
+def arrival_takes_name(
+    key: str, vault_root: Path, held: str, resolver: WikilinkResolver, visible: Callable[[str], bool] | None,
+) -> bool:
+    """Whether `key` names the page now at `held` once that page moves to a path that `key` spells in another
+    letter case: no other page that the caller may see holds the name, and no collection row does."""
+    try:
+        _canonical, _warning, page = _normalize_wikilink(
+            key, vault_root, resolver=resolver, strict=True, visible=visible,
+        )
+        return page is not None and page.path == held
+    except AmbiguousWikilinkError:
+        return False
+    except UnresolvedWikilinkError:
+        pass
+    _canonical, warning, _page = _normalize_wikilink(key, vault_root, resolver=resolver, visible=visible)
+    # Obsidian's rule names no page while two end in the key, so the strict form reports them as none.
+    rivals = {path for path in resolver.link_names().rule.resolve(key).paths if visible is None or visible(path)}
+    return warning is not None and not rivals - {held}
 
 
 def store_inbound_sources(conn, rels: Iterable[str]) -> frozenset[str]:
@@ -11122,12 +11168,15 @@ def find_inbound_wikilinks(
     """Return every wikilink in the vault that resolves to `target_rel_path`.
 
     `target_rel_path` is vault-relative POSIX, with or without `.md`. Matches
-    three forms:
+    three forms, the paths also in another letter case:
     - full path with leading `<managed root>/`: `[[<managed root>/Notes/Insights/foo]]`
     - KB-stripped path: `[[Notes/Insights/foo]]`
     - bare basename (only if unambiguous in the vault): `[[foo]]`
 
-    A path in another letter case counts too while it resolves to the target (`_case_keys_naming`).
+    A path in another letter case counts while it resolves to the target in the caller's view
+    (`_case_keys_naming`). Two such spellings are not found, though they resolve: one whose folded form has
+    another length (a sharp s against SS), and one that composes a letter which the path decomposes, or
+    the reverse. A link that uses the target's own Unicode form is found.
 
     The bare-basename match only fires if the target's basename is unique
     across the vault — otherwise an inbound `[[foo]]` could mean any
@@ -11398,6 +11447,12 @@ def cached_inbound_wikilinks(
     result = None
     if snapshot is not None:
         named: Collection[str] = ()
+        # A key that only the target itself or pages outside the view use changes nothing for this reader,
+        # who must not learn of it by an unknown answer.
+        case_keys = tuple(key for key in case_keys if any(
+            _named_page(entry.path) != _named_page(target_rel_path) and (reading is None or reading(entry.path))
+            for entry in snapshot.buckets.get(key, ())
+        ))
         if case_keys:
             from . import find
 

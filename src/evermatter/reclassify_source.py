@@ -1422,7 +1422,7 @@ def _referrer_outcome(
         vault_root, rel, destination, inbound,
         moved_text=text, named_in=named_in, paired=paired, undo=undo,
         check=foreground_priority.check_cancelled if read_hashes is not None else None,
-        resolver_factory=borrow_resolver if read_hashes is not None else None,
+        visible=visible, resolver_factory=borrow_resolver if read_hashes is not None else None,
         read_text=iter_reader,
     )
     for item in plans:
@@ -1538,7 +1538,8 @@ def _write_correction(
         return _Written(rel)
     if not paged:
         outcome = _referrer_outcome(
-            vault_root, rel, text, destination, _visible_inbound(vault_root, rel), undo=undo_lineage
+            vault_root, rel, text, destination, _visible_inbound(vault_root, rel), undo=undo_lineage,
+            visible=egress.visible_page_filter(vault_root),
         )
         if outcome.refusals:
             refusal = outcome.refusals[0]
