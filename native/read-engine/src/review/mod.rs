@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod advisory;
+pub mod due;
 pub mod family;
 pub mod state;
 pub(crate) mod approvals;

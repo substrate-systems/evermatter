@@ -29,7 +29,7 @@ mod relations;
 mod reverted;
 mod review;
 mod routing;
-mod rules;
+pub mod rules;
 mod stated;
 mod superseded;
 mod tags;
