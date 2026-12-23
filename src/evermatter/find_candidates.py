@@ -1245,7 +1245,10 @@ def collect_candidates(
         # owner keeps the whole-vault resolution and its cost.
         link_view = recall_paths.__contains__ if admitted_paths is not None else None
         graph_paths = recall_paths - waiting if waiting else recall_paths
-        seed_lanes = (vector_ranking, [path for path in bm25_ranking if path not in waiting])
+        # After its filter, a lane gets a waiting page back when a frame or a part of that page matches.
+        seed_lanes = tuple(
+            [path for path in lane if path not in waiting] for lane in (vector_ranking, bm25_ranking)
+        )
         with _span(timings, "graph"):
             primary_set: set[str] = set(vector_ranking) | set(bm25_ranking)
             vector_set: set[str] = set(vector_ranking)

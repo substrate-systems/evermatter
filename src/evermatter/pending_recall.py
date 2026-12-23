@@ -235,7 +235,8 @@ class PendingOverlay:
         return frozenset(row.rel_path for row in self.rows.values() if row.page is None)
 
 
-_EMPTY_OVERLAY: Final = PendingOverlay(
+#: No page waits: also for a request that takes no waiting page into account (`find._request_pending_coverage`).
+EMPTY_OVERLAY: Final = PendingOverlay(
     outcome="ready", failure_code=None, snapshot_generation=0, rows={}
 )
 

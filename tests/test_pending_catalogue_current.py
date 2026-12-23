@@ -603,6 +603,51 @@ def test_the_edges_of_a_released_page_give_no_evidence(
         assert "crane" not in [hit["source_anchor"] for hit in found], operator
 
 
+FRAME = "Knowledge Base/Notes/harbour-frame.md"
+
+
+@pytest.mark.parametrize("many_wait", [True, False], ids=["above-the-limit", "below-the-limit"])
+def test_a_frame_of_a_waiting_page_brings_back_no_edge_of_its_older_text(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch, many_wait: bool
+) -> None:
+    """The frame does not wait, and its hit is the page that it belongs to. That page waits, so it starts no graph search."""
+    old = _text(f"Old text zetaold.\n\n## Relations\n\n- supersedes [[{PIER.removesuffix('.md')}]]", identity=REL_ID)
+    new = _text("New text zetanew.", day=2, identity=REL_ID)
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, REL, old)
+    delta._write(tmp_path, PIER, _text("The pier bell zetapier.", title="Pier", identity=PIER_ID))
+    delta._write(tmp_path, FRAME, (
+        "---\ntitle: Harbour frame\ntype: insight\nstatus: active\nupdated: 2026-03-01\n"
+        f"parent_media: {REL.removesuffix('.md')}\nframe_ts: 1.5\n---\n\n# Harbour frame\n\nA crane.\n"
+    ))
+    index = embeddings.get_embedding_index(tmp_path)
+    index.upsert_file(FRAME, ["A crane."], np.stack([_vector(1.0)]), 1.0)
+    index.all_vectors()
+    delta._prime(tmp_path)
+    epistemic_graph.EpistemicGraphIndex(tmp_path).rebuild_all()
+    _embed_queries(monkeypatch)
+
+    def found(mode: str) -> dict[str, dict]:
+        # No page holds a word of the query: the vector of the frame finds its page, and the graph what that page names.
+        return {hit["path"]: hit["signals"] for hit in _hits(tmp_path, "lifting gear", mode=mode)}
+
+    for mode in ("hybrid", "vector"):
+        before = found(mode)
+        assert set(before) == {REL, PIER} and "graph" in str(before[PIER]), mode
+
+    _publish(tmp_path, "batch-crane", (REL, old, new))
+    _index(tmp_path, REL, new)
+    if many_wait:
+        _overflow(tmp_path)
+    pending_recall.reset()
+    find_module.reset_page_and_result_caches()
+    assert pending_recall.overlay(tmp_path).outcome == ("degraded" if many_wait else "ready")
+
+    for mode in ("hybrid", "vector"):
+        after = found(mode)
+        assert set(after) == {REL} and "graph" not in str(after[REL]), mode
+
+
 def test_a_file_edited_after_its_save_is_not_served_from_the_index(tmp_path: Path, low_limit: None) -> None:
     """The index and the save agree, but the file on disk is newer than both."""
     saved = _text("The buoy is painted lambdasaved red.")

@@ -191,6 +191,7 @@ Only words, titles, substrings, lexical units, filters, catalogue browse and the
 
 - **WHEN** a released page's vectors or graph edges come from an older text
 - **THEN** they give the page no rank, score or excerpt
+- **AND** the graph lane finds no other page through such an edge, also when a frame or a part of the page matches
 
 #### Scenario: A released page has a stale unit vector
 

@@ -73,6 +73,7 @@ from .kbdir import managed_form, managed_root, managed_split, managed_splitter, 
 from .published_admission import AdmittedPredicate
 
 if TYPE_CHECKING:
+    from . import pending_recall
     from .lexstore import KeywordGroup
     from .vault import WikilinkResolver
 
@@ -1116,48 +1117,6 @@ class FreshnessSnapshot:
                 raise _deadline_refusal("projection_unavailable", "recall_projection") from exc
 
 
-class _EmptyPendingCoverage:
-    """The no-custody projection an offline caller proceeds under.
-
-    Structurally identical to a ready, empty overlay: it shadows nothing, merges
-    nothing, and leaves every existing lane exactly as it was.
-    """
-
-    ready = True
-    servable = True
-    empty = True
-    rows: dict[str, Any] = {}
-    paths: frozenset[str] = frozenset()
-    waiting: frozenset[str] = frozenset()
-
-    @staticmethod
-    def covers(_rel_path: str) -> bool:
-        return False
-
-    @staticmethod
-    def shadow(rel_paths: Iterable[str]) -> list[str]:
-        return list(rel_paths)
-
-    @staticmethod
-    def page(_rel_path: str) -> ParsedPage | None:
-        return None
-
-    @staticmethod
-    def current_pages() -> tuple:
-        return ()
-
-    @staticmethod
-    def current_paths() -> frozenset[str]:
-        return frozenset()
-
-    @staticmethod
-    def tombstoned_paths() -> frozenset[str]:
-        return frozenset()
-
-
-_EMPTY_PENDING_COVERAGE = _EmptyPendingCoverage()
-
-
 def _relative_to_root(raw_paths: Iterable[str], root: Path) -> set[str]:
     """The vault-relative POSIX spelling of each path under `root`; any other path is dropped.
 
@@ -1588,11 +1547,16 @@ def _validated_find_limit(
     return limit
 
 
-def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindTimings | None):
+def _request_pending_coverage(
+    vault_root: Path, *, managed: bool, timings: FindTimings | None,
+) -> pending_recall.PendingOverlay:
+    """The waiting pages of this request. A request that takes none into account gets the ready, empty overlay."""
+    from . import pending_recall
+
     # A store-mode commit writes no pending custody: its snapshot is the whole answer, and a
     # receipt that file mode left behind names bytes the store has since replaced (D9).
     if find_corpus.store_serves(vault_root):
-        return _EMPTY_PENDING_COVERAGE
+        return pending_recall.EMPTY_OVERLAY
     with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
         pending = freshness.recall_pending_coverage(vault_root)
         if not pending.servable:
@@ -1602,11 +1566,13 @@ def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindT
                 raise RetrievalIndexWarming(
                     site="pending_visibility_incomplete", status="temporarily_unavailable",
                 )
-            pending = _EMPTY_PENDING_COVERAGE
+            pending = pending_recall.EMPTY_OVERLAY
         return pending
 
 
-def _released_to_words(pending: Any, view: Any | None, timings: FindTimings | None) -> Any:
+def _released_to_words(
+    pending: pending_recall.PendingOverlay, view: Any | None, timings: FindTimings | None,
+) -> pending_recall.PendingOverlay:
     """`pending` without the waiting pages whose exact current text the request's own catalogue view holds.
 
     The proof reads two stored hashes and no page (`PendingOverlay.releasing`). A request without a retained

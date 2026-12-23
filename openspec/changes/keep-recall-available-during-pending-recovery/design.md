@@ -71,12 +71,12 @@ A waiting path without a hydrated page is **released** when the `after_hash` of 
 | --- | --- | --- |
 | Word lanes: keyword, titles, substrings, BM25, also inside hybrid | narrowed | One transaction wrote their rows and the hash. `find_candidates.py` passes one suppression to vectors, images and BM25 today; BM25 gets its own. |
 | Hydration of a hit (`_resolve_page`, the keyword reader), temporal order, parent hints | narrowed | The full overlay answers "covered, no page" and drops the hit. With the narrowed copy the page is read from disk and compared with the view. |
-| Lexical units, filters and browse over the catalogue | narrowed | Same transaction. Two filters read the graph and leave the released pages out: the relation filter and the dimension filter. The graph can hold the edges of an older text, or none yet. So a search with such a filter can miss a page that waits, as it did before this change, and the notice says so. It never returns a page because of an old edge, and a negated dimension never takes a missing edge for "no such relation". |
+| Lexical units, filters and browse over the catalogue | narrowed | Same transaction. Two filters read the graph and leave the released pages out: the relation filter and the dimension filter. The graph can hold the edges of an older text, or none yet. So a search with such a filter can miss a page that waits, as it did before this change, and the notice says so. It never returns a released page because of an old edge, and a negated dimension never takes a missing edge for "no such relation". A page that does not wait can still match the relation filter by an old edge of a waiting page, as before this change. |
 | The caller's published verdicts | narrowed | Only pages that are not released are decided again (see Privacy). |
 | Page vectors | full | Their rows can hold an older text. The lane subtracts the full footprint from the paths that it may search, before it takes the best rows. It dropped every waiting page before this change too, but after it took the best rows, so old vectors took places. This includes `score_listed` in `find_candidates.py`, which scores a given list of pages by their vectors. |
 | Unit vectors | released pages left out | One stale unit empties the lane, and a long queue holds many. So the lane subtracts the released pages before it takes the best rows. A waiting page that the overlay holds is not released, and for it the lane works as before: a page that was just saved is found by the meaning of a unit as soon as that unit's vector is current, and until then its stale unit still empties the lane. |
 | Image vectors | full | As for page vectors. |
-| Graph: seeds, edges, link counts and provenance | full | An edge can come from an older text. A released page neither starts nor receives graph evidence. |
+| Graph: seeds, edges, link counts and provenance | full | An edge can come from an older text. A waiting page neither starts nor receives graph evidence. A frame or a part that does not wait can put its waiting page back into the vector and BM25 lists after their filter, so the lists that start the graph search leave the waiting pages out again. The page keeps its place in the vector list, because the current text of the frame or part earned it. |
 | Score maps, chunk text and excerpts that come from vectors | full | They describe the vector row and not the page. |
 | Exact references, and the `ref` on a hit | full | See "A hit without a `ref`". |
 | Redaction, citation projection and status | full | They ask for the overlay themselves. |
@@ -293,15 +293,16 @@ Both readings of a page share one memory allowance. The new file is read once pe
 
 ## Build parts
 
-This delivery has three parts. They can be built side by side, because no two of them change the same product file. The sizes are estimates of changed lines.
+This delivery has four parts. The pace part follows the release part, because both change `derived_receipts.py` and `pending_recall.py`. The other parts share no product file, so they can be built side by side.
 
-| Part | Tasks | Files | Code | Tests |
-| --- | --- | --- | --- | --- |
-| Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py`, `lexstore.py`, `adoption_run.py` | 280 | 460 |
-| Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` | 5 | 20 |
-| Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` | 480 | 380 |
+| Part | Tasks | Files |
+| --- | --- | --- |
+| Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py`, `lexstore.py`, `adoption_run.py`, `kept_speech.py` |
+| Pace of a large import | group 8 | `derived_receipts.py`, `pending_recall.py`, `index_sync.py`, `embeddings.py` |
+| Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` |
+| Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` |
 
-Together this is about 770 lines of code and 860 lines of tests. The first slice of the release is 5.1 and 5.2: they turn the four failing tests green. The full rehearsal run (5.4 of `scale-agent-led-imports`) needs all three parts.
+The full rehearsal run (5.4 of `scale-agent-led-imports`) needs all four parts.
 
 ## Later parts
 
