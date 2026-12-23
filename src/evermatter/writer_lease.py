@@ -9458,6 +9458,7 @@ class LeaseManager:
             redeeming.already_stored = already_stored
             redeeming.stored = write_intake_pins.all_bytes(write_intake_pins.stored_contents())
             redeeming.left_out = left_out
+            redeeming.answered = answers_for_its_files(stored_result)
         if not worker_terminal:
             return present(result)
         committed = (

@@ -50,6 +50,7 @@ from evermatter import (
     write_intake,
     write_intake_kept,
     write_intake_pins,
+    write_intake_redeem,
     write_intake_sweep,
     writer_lease,
 )
@@ -628,6 +629,32 @@ def test_a_redeem_that_stores_one_file_and_drops_another_keeps_the_row(vault: Pa
 
 
 @_BOTH_LANES
+@pytest.mark.parametrize("way", ["answered", "process-died"])
+def test_a_redeem_that_drops_a_file_that_was_never_fetched_keeps_the_row(
+    vault: Path, cards: _Cards, monkeypatch, tmp_path: Path, way: str,
+) -> None:
+    """Defect: the sweep compared only the fetched files with the reply, so it closed the row that the live redeem keeps."""
+    cards.send_links(monkeypatch, tmp_path)
+    fewer = {"files": [cards.upload(1)]}
+    ref = cards.keep_unfetched(monkeypatch, 1, 2)
+    before = _kept_row(vault, ref)["arguments"]
+
+    if way == "process-died":
+        with monkeypatch.context() as dies:
+            dies.setattr(write_intake_redeem, "_finish", lambda *_args, **_kwargs: None)
+            cards.redeem(ref, **fewer)
+        assert _kept_row(vault, ref)["state"] == "redeeming"
+        monkeypatch.setattr(writer_lease.IdempotencyStore, "process_gone", lambda *_args: True)
+        write_intake_sweep.sweep(vault)
+    else:
+        assert cards.redeem(ref, **fewer)["redeemed"] == {"ref": ref, "state": "failed"}
+
+    row = _kept_row(vault, ref)
+    assert (row["state"], row["arguments"]) == ("failed", before) and len(cards.copies()) == 1
+    assert "file list" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
+
+
+@_BOTH_LANES
 @pytest.mark.parametrize("then", ["sweep", "redeem"])
 def test_a_file_save_sent_again_that_lost_its_reply_keeps_its_row(
     vault: Path, cards: _Cards, monkeypatch, tmp_path: Path, then: str,
@@ -712,11 +739,12 @@ def test_a_redeem_that_sends_the_kept_files_as_new_uploads_closes_the_row(
 
 @_BOTH_LANES
 @pytest.mark.parametrize("way", ["reply-lost", "process-died"])
-def test_a_redeem_whose_lost_reply_could_name_a_text_as_left_out_keeps_the_row(
-    vault: Path, cards: _Cards, monkeypatch, way: str,
+@pytest.mark.parametrize("missing", [True, False], ids=["a-text-is-missing", "nothing-is-missing"])
+def test_the_redeem_after_a_lost_reply_names_what_is_missing_or_closes_the_row(
+    vault: Path, cards: _Cards, monkeypatch, way: str, missing: bool,
 ) -> None:
-    """Defect: the redeem stored one file, left out the text of another and lost its reply, and its row closed."""
-    cards.land(1)
+    """Defect: the row closed after the lost reply, and later when the same redeem read its own claim as "Saved"."""
+    cards.land(1, **({} if missing else {"text": "Card text."}))
     ref = cards.keep(1, 2, text="Card text.")
     before, pinned = _kept_row(vault, ref)["arguments"], _pinned_files(vault)
 
@@ -724,14 +752,24 @@ def test_a_redeem_whose_lost_reply_could_name_a_text_as_left_out_keeps_the_row(
         _redeem_and_die(vault, "commit_receipt_written", ref, {})
     else:
         _lose_the_next_reply(monkeypatch)
-        reply = cards.redeem(ref)
-        assert reply["committed"] is True and reply["redeemed"] == {"ref": ref, "state": "failed"}, reply
-        assert "reply was lost" in reply["user_summary"] and "note" in reply["next_action"], reply
+        lost = cards.redeem(ref)
+        assert lost["committed"] is True and lost["redeemed"] == {"ref": ref, "state": "failed"}, lost
+        assert "reply was lost" in lost["user_summary"] and "Redeem" in lost["next_action"], lost
     write_intake_sweep.sweep(vault)
-
     row = _kept_row(vault, ref)
     assert (row["state"], row["arguments"]) == ("failed", before) and len(cards.copies()) == 2
     assert _pinned_files(vault) == pinned and len(pinned) == 2
+    assert "Redeem" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
+
+    first, again = cards.redeem(ref), cards.redeem(ref)
+
+    assert first["redeemed"] == again["redeemed"] == {"ref": ref, "state": "failed" if missing else "applied"}, first
+    assert first["user_summary"] == again["user_summary"] and len(cards.copies()) == 2
+    if missing:
+        assert "transcription" in first["next_action"] and "transcription" in again["next_action"], again
+        assert _kept_row(vault, ref)["arguments"] == before and _pinned_files(vault) == pinned
+    else:
+        assert _kept_row(vault, ref)["arguments"] is None and _pinned_files(vault) == []
 
 
 @pytest.mark.parametrize(("answer", "says"), [
