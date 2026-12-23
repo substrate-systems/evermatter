@@ -3902,8 +3902,9 @@ IMPORT_JOB_OPERATIONS = frozenset({
 #: Content-free control transitions a collection-store txn may record. Each changes no
 #: item, manifest or container hash, and its receipt carries counts and ids only.
 #: ``import_member`` records one export member an import completed (its import log row).
+#: ``statement_remove`` names the older events and descriptions that a removal cut (``collection_store.removals``).
 # nosemgrep: ep-word-set -- the store's closed set of control operations, each implemented here.
-CONTROL_OPERATIONS = frozenset({"store_reconcile", "import_member", *IMPORT_JOB_OPERATIONS})
+CONTROL_OPERATIONS = frozenset({"store_reconcile", "import_member", "statement_remove", *IMPORT_JOB_OPERATIONS})
 CONTROL_RECEIPT_MARKER = "exomem.collection-control"
 #: Identifiers one control receipt may carry; a larger transition is recorded in parts.
 CONTROL_RECEIPT_MAX_IDS = 4096
@@ -3924,6 +3925,9 @@ CONTROL_ID_PATTERNS = {
     "import_job_ids": re.compile(r"[0-9a-f]{32}"),
     "member_sha256": _HEX64,
     "rows_digest": _HEX64,
+    # The stored number, then the number of what a removal left; a description's version stands first.
+    "removed_events": re.compile(r"[0-9a-f]{64}:[0-9a-f]{64}"),
+    "removed_descriptions": re.compile(r"[1-9][0-9]{0,18}:[0-9a-f]{64}:[0-9a-f]{64}"),
 }
 
 

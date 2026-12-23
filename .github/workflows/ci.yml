@@ -29,8 +29,8 @@ env:
   EXOMEM_TEST_OLDER_READER_SHA256: "a3d18d3abbfcf93b4831950c033197b5ca3f6aecdd89756e6359ca5b51cba626"
   # The newest release one store schema back; move it to the next one with each schema bump.
   # Each pinned release comes with its published wheel's SHA-256 (scripts/ci_install_release.py).
-  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.253.1"
-  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "7a2729d64b5e99ce369a86a534dc3704a31133350ddc558d594afb04f5dc91ef"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_VERSION: "0.258.0"
+  EXOMEM_TEST_PREVIOUS_SCHEMA_SHA256: "9aa609be6085469f01a8bc37a059f701659eff500b437d87737817c8cfd8ae65"
   # The earlier release that full runs qualify as the rollback application on a migrated store,
   # with its published wheel's SHA-256: any published release that reads the current store schema. A store schema bump empties both, because no earlier
   # release reads the new schema; the next release that ships that schema sets them again.
