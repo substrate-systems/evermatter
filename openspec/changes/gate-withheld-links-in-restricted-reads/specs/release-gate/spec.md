@@ -23,15 +23,9 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 
 #### Scenario: A reference field with a hidden entry
 
-- **WHEN** a restricted reader reads a page whose `sources` list names a withheld page, quoted or as an unquoted YAML link
-- **THEN** the list carries `[unavailable]` in place of that entry and keeps the others
-
-#### Scenario: A field that only the server writes
-
-- **WHEN** a restricted reader reads or filters on a page whose `transcripts`, `text_from`, `superseded_by` or other field that only the server writes holds an entry that no visible page answers
-- **THEN** the frontmatter and the filters leave the entry out without a marker, and the field too when no entry is left
-- **AND** `ingested_into` stays as an empty list, as in a source that no note cites yet
-- **AND** the missing raw `content`, the refused download and `status: superseded` stay, the same for a withheld and an absent page
+- **WHEN** a restricted reader reads a page whose `sources`, `transcripts`, `superseded_by` or other reference field names a withheld page, quoted or as an unquoted YAML link
+- **THEN** the field carries `[unavailable]` in place of that entry and keeps the others
+- **AND** a write or a preview that puts that value back over the entry is refused
 
 #### Scenario: The owner reads the page
 
@@ -51,6 +45,8 @@ No answer that the system writes to a restricted caller as text or data, and no 
 
 - **WHEN** a text holds a path from the managed root or from a top folder that the caller can see, and no visible file answers it
 - **THEN** `[unavailable]` stands in place of everything up to the next file ending in that line, or up to a later path that a visible file answers
+- **AND** the longest start of the path that a visible page or folder answers stays
+- **AND** a link, a bracket, a quote or a code span around the path ends it, and so does the cut of an excerpt that no page of the answer holds
 
 #### Scenario: What a text can still show
 

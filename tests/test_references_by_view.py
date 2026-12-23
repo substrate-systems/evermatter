@@ -293,47 +293,63 @@ def test_a_hidden_source_entry_reads_as_the_marker(tmp_path: Path, audience: str
         assert frontmatter["sources"] == [GONE, "[[Notes/lonely]]"]
 
 
-_HIDDEN_PAGE, _HIDDEN_FILE = "[[Notes/Withheld/quiet-otter]]", "Knowledge Base/Notes/Withheld/quiet-otter.png"
-#: What Evermatter alone writes on a page, and only because the page or the file that each names exists.
-_SERVER_LINKS: dict[str, Any] = {
-    "transcripts": [_HIDDEN_PAGE], "transcripts_matched": [_HIDDEN_PAGE], "transcripts_matched_at": "2026-01-02T03:04:05Z",
-    "text_from": _HIDDEN_PAGE, "superseded_by": [_HIDDEN_PAGE], "supersedes": _HIDDEN_PAGE, "duplicate_of": _HIDDEN_PAGE,
-    "ingested_into": [_HIDDEN_PAGE], "parent_media": _HIDDEN_FILE, "evidence_file": _HIDDEN_FILE,
-    "part_of": "../Withheld/quiet-otter.md", "next_part": "../Withheld/quiet-otter.md",
+_HIDDEN_PAGE, _HIDDEN_PATH = "[[Notes/Withheld/quiet-otter]]", "Withheld/quiet-otter.md"
+#: Each frontmatter field that names other pages, whoever writes it, in the shape that a page holds it in.
+_REFERENCE_FIELDS: dict[str, Any] = {
+    "sources": [_HIDDEN_PAGE, "[[Notes/lonely]]"], "transcripts": [_HIDDEN_PATH, "[[Notes/lonely]]"],
+    "transcripts_matched": [_HIDDEN_PAGE], "text_from": _HIDDEN_PAGE, "superseded_by": [_HIDDEN_PAGE],
+    "supersedes": _HIDDEN_PATH, "duplicate_of": _HIDDEN_PATH, "ingested_into": [_HIDDEN_PAGE],
+    "parent_media": "Knowledge Base/Notes/Withheld/quiet-otter.png",
 }
 
 
+def _marked(value: Any) -> Any:
+    return [item if "lonely" in item else GONE for item in value] if isinstance(value, list) else GONE
+
+
 @pytest.mark.parametrize("audience", AUDIENCES)
-def test_a_link_that_only_the_server_writes_goes_without_a_trace(tmp_path: Path, audience: str) -> None:
-    """Nobody else writes these fields, so the marker in one would say that the page it names exists."""
-    shown = {"type": "source", "title": "Probe", "ingested_into": []}
-    linked = _twins(tmp_path / "linked", {**_filler(), PROBE: _page("Probe", "Text.", **{**shown, **_SERVER_LINKS})}, WITHHELD, audience)
-    plain = _twins(tmp_path / "plain", {**_filler(), PROBE: _page("Probe", "Text.", **shown)}, WITHHELD, audience)
+def test_every_reference_field_shows_the_marker_for_an_entry_that_no_visible_page_answers(tmp_path: Path, audience: str) -> None:
+    fields = {"type": "source", "title": "Probe", **{name: json.dumps(value) for name, value in _REFERENCE_FIELDS.items()}}
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Text.", **fields)}, WITHHELD, audience)
 
     for command in ("read_memory", "get"):
-        assert _call(plain["B"], _principal(audience), command, path=PROBE)["frontmatter"]["ingested_into"] == []
-        for vault in linked.values():
-            answer = _call(vault, _principal(audience), command, path=PROBE)
-            assert answer["frontmatter"] == _call(plain["B"], _principal(audience), command, path=PROBE)["frontmatter"]
-            _tells_nothing(answer, command)
-    for name in _SERVER_LINKS.keys() - shown.keys():
-        for wanted in (True, False):
-            asked = {"query": "probe", "filters": {f"page.frontmatter:/{name}": {"$exists": wanted}}}
-            found = [PROBE in _text(_call(vault, _principal(audience), "find", **asked))
-                     for vault in (linked["A"], plain["B"])]
-            assert found == [not wanted] * 2, (name, wanted)
+        answer = _same(_ask(vaults, audience, command, path=PROBE), command)
+        assert {name: answer["frontmatter"][name] for name in _REFERENCE_FIELDS} == {
+            name: _marked(value) for name, value in _REFERENCE_FIELDS.items()}
+        _tells_nothing(answer, command)
+    for name in _REFERENCE_FIELDS:
+        answer = _same(_ask(vaults, audience, "find", query="probe", filters={f"page.frontmatter:/{name}": {"$exists": True}}), name)
+        assert PROBE in _text(answer), name
 
 
-def test_a_server_link_list_keeps_the_entries_that_the_caller_may_see(tmp_path: Path) -> None:
-    kept = "[[Notes/lonely]]"
-    fields = {**_SERVER_LINKS, "transcripts": [_HIDDEN_PAGE, kept], "transcripts_matched": [kept], "ingested_into": [kept, _HIDDEN_PAGE]}
-    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", "Text.", type="source", **fields)}, WITHHELD, AUDIENCES[0])
+@pytest.mark.usefixtures("granted_writer")
+def test_no_hidden_entry_of_a_reference_field_is_erased_unseen(tmp_path: Path) -> None:
+    """A list with a path and a single link. What a read gives does not go back over the entry."""
+    held = {name: _REFERENCE_FIELDS[name] for name in ("transcripts", "text_from")}
+    page = _page("Probe", "Open words.", type="insight", title="Probe", **{name: json.dumps(value) for name, value in held.items()})
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, AUDIENCES[0])
 
-    frontmatter = _same(_ask(vaults, AUDIENCES[0], "get", path=PROBE))["frontmatter"]
-    assert {name: frontmatter.get(name) for name in ("transcripts", "transcripts_matched", "ingested_into")} == {
-        "transcripts": [kept], "transcripts_matched": [kept], "ingested_into": [kept]}
-    assert "transcripts_matched_at" in frontmatter
-    assert "text_from" not in frontmatter
+    def write(command: str, **asked: Any) -> dict[str, Any]:
+        return {variant: _call(vault, _writer(AUDIENCES[0]), command, path=PROBE, **asked) for variant, vault in vaults.items()}
+
+    read = _same(write("read_memory", include_raw=True))
+    assert "content" not in read
+    asked = [("manage_memory_file", {"operation": "create", "overwrite": True, "content": page.replace(
+        f"{name}: {json.dumps(value)}", f"{name}: {json.dumps(read['frontmatter'][name])}")}) for name, value in held.items()]
+    asked += [("edit_memory", {"why": "Correct it.", "validate_only": preview, "operation": {
+        "kind": "patch_frontmatter", "field": name, "value": read["frontmatter"][name]}})
+        for name, preview in (("transcripts", False), ("transcripts", True), ("text_from", False))]
+    for command, given in asked:
+        refused = _same(write(command, **given), given)
+        assert "this text puts" in _text(refused) and "quiet" not in _text(refused), (given, refused)
+    assert {page_bytes(vault, PROBE).decode() for vault in vaults.values()} == {page}
+
+    # An edit of other words keeps every entry.
+    kept = write("edit_memory", why="Correct it.", operation={"kind": "replace_string", "old_string": "Open", "new_string": "Calm"})
+    for variant, vault in vaults.items():
+        assert "__error__" not in kept[variant], kept[variant]
+        after = page_bytes(vault, PROBE).decode()
+        assert "Calm words" in after and after.count("quiet-otter") == page.count("quiet-otter")
 
 
 #: Each command that takes a path that may not be there, with the guess in its path argument.
@@ -583,18 +599,87 @@ _PATHS = {
     "It cites %255B%255Bgone%255D%255D now.": "It cites %255B%255Bgone%255D%255D now.",
     "It files them in Notes/ and plan.md is done.": "It files them in Notes/ and plan.md is done.",
     "It is either/or, and plan.md says so.": "It is either/or, and plan.md says so.",
+    # The visible start of a path stays: a page without its ending or a folder. A hidden page can have the longer name.
+    "It cites Notes/lonely and plan.md here.": f"It cites Notes/lonely {GONE} here.",
+    "It cites Knowledge Base/Notes/lonely and plan.md here.": f"It cites Knowledge Base/Notes/lonely {GONE} here.",
+    "It cites Notes/north, south's plan and plan.md here.": f"It cites Notes/north, south's plan {GONE} here.",
+    "It cites Notes/lonely, and plan.md here.": f"It cites Notes/lonely{GONE} here.",
+    "It cites Notes/lonely. Then plan.md here.": f"It cites Notes/lonely{GONE} here.",
+    "It cites Notes/lonely.md and plan.md here.": "It cites Notes/lonely.md and plan.md here.",
+    "It cites `Notes/lonely.md and plan.md` here.": "It cites `Notes/lonely.md and plan.md` here.",
+    "It cites `Notes/lonely and plan.md` here.": f"It cites `Notes/lonely {GONE}` here.",
+    "It cites `Notes/lonely` and plan.md here.": "It cites `Notes/lonely` and plan.md here.",
+    # A link, a bracket, a quote or a code span ends the path in it, also a hidden one.
+    "It cites [[Notes/Withheld/gone]] and plan.md here.": f"It cites {GONE} and plan.md here.",
+    "It cites [[Withheld/gone|the label]] and Notes/lonely.md here.": f"It cites {GONE} and Notes/lonely.md here.",
+    "It cites (Notes/Withheld/gone) and plan.md here.": f"It cites ({GONE}) and plan.md here.",
+    "It cites (see Notes/Withheld/gone thing) and plan.md here.": f"It cites (see {GONE}) and plan.md here.",
+    "It cites (Notes/Withheld/north (old) plan.md) and plan.md here.": f"It cites ({GONE}) and plan.md here.",
+    "It cites <Notes/Withheld/gone> and plan.md here.": f"It cites <{GONE}> and plan.md here.",
+    'It cites "Notes/Withheld/gone" and plan.md here.': f'It cites "{GONE}" and plan.md here.',
+    "It cites 'Notes/Withheld/north's plan.md' and plan.md here.": f"It cites '{GONE}' and plan.md here.",
+    "It cites \u201cNotes/Withheld/gone\u201d and plan.md here.": f"It cites \u201c{GONE}\u201d and plan.md here.",
+    "It cites `Notes/Withheld/gone` and plan.md here.": f"It cites `{GONE}` and plan.md here.",
+    "It cites `cat Notes/Withheld/gone` and plan.md here.": f"It cites `cat {GONE}` and plan.md here.",
+    "It cites Notes/Withheld/gone and plan.md here.": f"It cites {GONE} here.",
+    "It cites `cat Notes/lonely` and plan.md here.": "It cites `cat Notes/lonely` and plan.md here.",
+    "It cites (see Notes/lonely) and plan.md here.": "It cites (see Notes/lonely) and plan.md here.",
+    "It cites Notes/lonely) and plan.md here.": f"It cites Notes/lonely{GONE} here.",
+    'It cites "Notes/lonely" and plan.md here.': 'It cites "Notes/lonely" and plan.md here.',
+    "It's in **Notes/lonely** and plan.md here.": "It's in **Notes/lonely** and plan.md here.",
+    "It cites Notes%2Flonely and plan.md here.": f"It cites Notes%2Flonely {GONE} here.",
+    "It cites Notes/l%6Fnely and plan.md here.": f"It cites Notes/l%6Fnely {GONE} here.",
+    "It cites Notes/lonely%20and%20plan.md here.": f"It cites {GONE} here.",
+    "It cites Notes/Quay and plan.md here.": f"It cites Notes/Quay {GONE} here.",
+    "It cites Knowledge Base/Notes/Quay and plan.md here.": f"It cites Knowledge Base/Notes/Quay {GONE} here.",
+    "It cites `Notes/Quay and plan.md` here.": f"It cites `Notes/Quay {GONE}` here.",
+    "It cites Harbour Log/East Quay and plan.md here.": f"It cites Harbour Log/East Quay {GONE} here.",
+    "It cites Harbour Log/East Quay/ and plan.md here.": "It cites Harbour Log/East Quay/ and plan.md here.",
+    "It cites Harbour Log/East Quay/gone plan.md here.": f"It cites {GONE} here.",
+    "It cites Notes/lonely and plan.md, so and plan.md goes.": f"It cites Notes/lonely {GONE}, so and plan.md goes.",
+    "It cites Notes/lonely and plan.md, not lonely and plan.md.": f"It cites Notes/lonely {GONE}, not {GONE}.",
+    # The cut of a text whose page is not known ends a path as a file ending does.
+    "It cites Notes/Withheld & quiet\u2026": f"It cites {GONE}\u2026",
+    "It cites Notes/gone, too... ": f"It cites {GONE}... ",
+    "It cites Notes/gone, too \u2026 and more.": f"It cites {GONE} \u2026 and more.",
+    "It cites Notes/lonely and more\u2026": f"It cites Notes/lonely {GONE}\u2026",
+    "It cites Notes/lonely\u2026": "It cites Notes/lonely\u2026",
+    "It cites Notes/lonely.md and more\u2026": "It cites Notes/lonely.md and more\u2026",
+    "It files them in Notes/ and more\u2026": "It files them in Notes/ and more\u2026",
+    "It files them in Notes/\u2026": "It files them in Notes/\u2026",
+    "It is either/or, and more\u2026": "It is either/or, and more\u2026",
 }
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The gate is one code path for both.
 def test_a_path_in_prose_goes_whole_up_to_its_file_ending(tmp_path: Path) -> None:
-    pages = {f"{NOTES}/north, south's plan.md": _page("Plan", "Body."), "Harbour Log/day 1, north.md": _page("Day", "Body.")}
+    pages = {f"{NOTES}/north, south's plan.md": _page("Plan", "Body."), "Harbour Log/day 1, north.md": _page("Day", "Body."),
+             f"{NOTES}/Quay/crane.md": _page("Crane", "Body."), "Harbour Log/East Quay/crane.md": _page("Crane", "Body.")}
     vaults = _twins(tmp_path, {**_filler(), **pages}, {
-        f"{NOTES}/Old Work/plan.md": _SECRET, f"{WITHHELD_DIR}/north, south.md": _SECRET}, "external", "Notes/Withheld/**,Notes/Old Work/**")
+        f"{NOTES}/Old Work/plan.md": _SECRET, f"{WITHHELD_DIR}/north, south.md": _SECRET,
+        f"{NOTES}/lonely and plan.md": _SECRET}, "external", "Notes/Withheld/**,Notes/Old Work/**,Notes/lonely and *")
 
     for vault in vaults.values():
         with request_scope(_principal("external")):
             assert {text: egress.text_by_view(vault, text) for text in _PATHS} == _PATHS
+            fields = {"frontmatter": {"summary": list(_PATHS)}}
+            assert egress.postfilter("read_memory", fields, vault)["frontmatter"]["summary"] == list(_PATHS.values())
+
+
+@pytest.mark.parametrize("vault_backend", ["file"], indirect=True)  # The gate is one code path for both.
+def test_an_excerpt_takes_its_pages_decision_and_a_cut_alone_ends_a_path(tmp_path: Path) -> None:
+    text = "It cites Notes/lonely and the tide table of the bay."
+    ended = "It cites Notes/lonely and waits\u2026"
+    vaults = _twins(tmp_path, {**_filler(), PROBE: _page("Probe", f"{text}\n\n{ended}", type="insight")}, WITHHELD, "external")
+
+    cut = f"{text[:36]}\u2026"
+    for vault in vaults.values():
+        with request_scope(_principal("external")):
+            known = egress.postfilter("read_memory", {"hits": [{"path": PROBE, "excerpt": cut}]}, vault)
+            alone = egress.postfilter("read_memory", {"hits": [{"excerpt": cut}]}, vault)
+        assert known["hits"][0]["excerpt"] == cut
+        assert ended in _call(vault, _principal("external"), "read_memory", path=PROBE)["body"]
+        assert alone["hits"][0]["excerpt"] == f"It cites Notes/lonely {GONE}\u2026"
 
 
 @pytest.mark.parametrize("vault_backend", ["file"], indirect=True)
@@ -823,7 +908,9 @@ def _registered() -> list[str]:
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_the_answer_and_the_error_of_every_command_pass_the_gate(tmp_path: Path, audience: str) -> None:
     """Every registered command, so that a new one cannot give out a text that no view judged."""
-    vaults = _twins(tmp_path, {**_filler(), PROBE: _probe()}, WITHHELD, audience)
+    # The pieces that name their page are taken from its text, as an excerpt is.
+    page = "\n".join([_probe(), *(f"It cites {form}\n" for form in _forms())])
+    vaults = _twins(tmp_path, {**_filler(), PROBE: page}, WITHHELD, audience)
 
     cuts = [_cuts(form)[0] for form in _forms() if not form.startswith(("[r]", "<"))]
     told = (*_TOLD, *_PIECES)

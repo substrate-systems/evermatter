@@ -57,7 +57,7 @@ QUERY_WORDS = 75
 UNREADABLE: tuple[type[Exception], ...] = (OSError, UnicodeError, PathGuardError)
 
 #: The page fields that a comparison writes on a recording, in the order a page shows them.
-WRITTEN = (TRANSCRIPTS, MATCHED, MATCHED_AT, TEXT_FROM)
+_WRITTEN = (TRANSCRIPTS, MATCHED, MATCHED_AT, TEXT_FROM)
 
 
 def expected_failure(error: BaseException) -> bool:
@@ -193,7 +193,7 @@ def with_fields(content: str, fields: Mapping[str, Any]) -> str:
     """`content` with the comparison's fields set and every other byte kept."""
     from .record_formats import splice_markdown_frontmatter
 
-    return splice_markdown_frontmatter(content, {name: fields[name] for name in WRITTEN if name in fields})
+    return splice_markdown_frontmatter(content, {name: fields[name] for name in _WRITTEN if name in fields})
 
 
 def with_kept_links(rendered: str, original: str) -> str:

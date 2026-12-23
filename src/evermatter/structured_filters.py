@@ -2595,8 +2595,6 @@ def _evaluate_node(
     if isinstance(node, Predicate):
         if node.field.namespace == "unit" and unit is None:
             return None
-        if by_view is not None and node.field.pointer is not None:
-            page = _server_links_by_view(node.field.pointer[0], page, by_view)
         runtime = _resolve_runtime_field(
             node.field, page=page, unit=unit, instance=instance, dimensions=dimensions
         )
@@ -2642,26 +2640,6 @@ def _evaluate_node(
         node.child, page=page, unit=unit, instance=instance, dimensions=dimensions, by_view=by_view
     )
     return None if value is None else not value
-
-
-def _server_links_by_view(
-    name: str, page: Mapping[str, Any], by_view: Callable[[list[Any]], list[Any]],
-) -> Mapping[str, Any]:
-    """`page` as a filter on its frontmatter key `name` reads it: a field that only Evermatter writes is absent, not
-    marked, where it names a page that the caller may not see."""
-    from .governance import egress
-
-    frontmatter = page.get("frontmatter")
-    if not isinstance(frontmatter, Mapping) or name not in frontmatter or name not in egress.server_link_fields():
-        return page
-
-    def hides(item: Any) -> bool:
-        # A path in such a field is a reference wherever it starts, as a read of the page judges it.
-        path = isinstance(item, str) and "/" in item and item.lower().endswith(".md") and "[[" not in item
-        spellings = [item, f"[[{item}]]"] if path else [item]
-        return by_view(spellings) != spellings
-
-    return {**page, "frontmatter": egress.server_links_by_view(frontmatter, hides)}
 
 
 def _any_category(
