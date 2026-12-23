@@ -542,6 +542,36 @@ def test_a_title_finds_its_rows_and_says_which_collections_were_not_searched(ask
     ask(scenario)
 
 
+def test_a_header_that_yaml_cuts_in_other_places_is_left_to_python(ask, vault_root, monkeypatch):  # noqa: F811
+    """YAML ends a line, and with it a comment, at more characters than a line feed, and a quoted text can go on at the
+    first column. A key that the engine misses or invents there says "not set up" of a register that a title finds, or
+    shows the long text that a browse leaves out."""
+    lookup = "title_lookup:\n  field: name\n"
+    after = {f"{ord(end):x}": SIGNALS.replace(lookup, f"# Names are looked up.{end}{lookup}") for end in "\r\x85\u2028\u2029"}
+    quoted = SIGNALS.replace(lookup, 'summary: "Written as\ntitle_lookup: {field: name}\nand: read"\n')
+
+    async def scenario(client, asker):
+        monkeypatch.setattr(records, "require_store_storage", lambda _manifest: None)
+        for number, (name, manifest) in enumerate({**after, "quoted": quoted}.items(), 11):
+            identity = f"00000000-0000-4000-8000-{number:012}"
+            manifest = manifest.replace(SIGNALLED, identity).replace("title: Signals", f"title: Signals {name}")
+            await collection(client, f"Knowledge Base/Records/Signals {name}/_collection.md", manifest, [{"edition": "a", "name": "Quay"}])
+            args = {"title": "Quay", "collection": identity}
+            assert (await python_query(client, args))["coverage"] == ("unavailable" if name == "quoted" else "complete"), name
+            assert await asker.agree(args) == "collection_shape", name
+            # A query reads the declared fields from the same lines. The invented key is none of them.
+            assert await asker.agree({"collection": identity}) == (None if name == "quoted" else "collection_shape"), name
+
+        filed = FILED.replace("item_presentation:", "# The remarks are long.\u2028item_presentation:")
+        await collection(client, WORKS, filed, [{"vessel": "Dunlin", "note": "Tarred in May"}])
+        await written(vault_root)
+        await asyncio.to_thread(import_files, vault_root)
+        assert (await python_query(client, {"collection": CID}))["projection"]["omitted"] == ["note"]
+        assert await asker.agree({"collection": CID}) == "collection_shape"
+
+    ask(scenario)
+
+
 def test_an_aggregate_is_pythons_value_over_the_same_rows(ask, monkeypatch):
     """A sum in another order or a distinct list that is cut without a word is a wrong answer that looks right."""
     monkeypatch.setattr(query_data, "PROFILE_MAX_DISTINCT", 3)
