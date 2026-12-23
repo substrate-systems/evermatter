@@ -218,7 +218,7 @@ def unheld_files(root: Path, conn: Connection) -> list[str]:
     held = {path for (path,) in conn.execute("SELECT path FROM store_pages UNION ALL SELECT path FROM store_binaries")}
     managed = layout.managed_of(root)
     held.update(kbdir.managed_join(name, layout=managed.layout) for name in disk_entries.POLICY_NAMES)
-    return sorted(item.path for item in ownership.iter_owned(root, managed=managed) if item.path not in held)
+    return sorted(item.rel for item in ownership.iter_owned(root, managed=managed) if item.rel not in held)
 
 
 def _scan(directory: Path) -> list[os.DirEntry[str]] | None:
