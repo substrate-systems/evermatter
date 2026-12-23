@@ -1,4 +1,4 @@
 ---
-title: Corrected saves leave the unsaved list
+title: A refused save clears once it goes through
 ---
-When a corrected version of a refused save goes through, the refused one no longer shows as unsaved, and an unrelated change never hides it.
+When a refused change to a page or a plan item goes through on a later try, it no longer shows as unsaved. When in doubt, it stays on the list.
