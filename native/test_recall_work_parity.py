@@ -185,8 +185,19 @@ COPIES = {
     ) for at in range(400, 408)
 }
 COPY_TURN = "Was the chandler asked for oil, a wick and a square lens before the winter?"
+#: Things that a turn can name, enough of them to say how near to a turn chance alone brings one.
+STORES = {
+    f"Knowledge Base/Systems/{name}.md": page(name, f"## Summary\n\n{lede}\n", type="note")
+    for name, lede in {
+        "Mixing bench": "How to mix lantern oil so that the paraffin does not leave soot.",
+        **{f"{of} {kind}": f"{how} {kind} for {of.lower()}."
+           for of in ("Tar", "Rope", "Sail", "Chain", "Barrel", "Cork", "Pitch")
+           for how, kind in (("Dry", "shed"), ("High", "loft"), ("Open", "yard"), ("Cool", "cellar"),
+                             ("Long", "bench"), ("Iron", "rack"), ("Narrow", "locker"), ("Wooden", "crate"))},
+    }.items()
+}
 #: The encoder's size for the turns above. With fewer, chance alone brings a page near a turn.
-WIDTH = 256
+WIDTH = 320
 
 
 def words_of(pages, turns):
@@ -217,9 +228,11 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     vault_root, engine, tmp_path, monkeypatch, packets, meaning,  # noqa: F811
 ):
     """A lead that is missing, out of place or without its reason sends an agent to the wrong page, or to none."""
-    pages, turns, near = LAMP | COPIES, (*LAMP_TURNS, COPY_TURN), []
+    pages, turns, near, named = LAMP | COPIES, (*LAMP_TURNS, COPY_TURN), [], []
     if meaning:
+        pages |= STORES
         plain, resident = test_vector_search_parity.tokenizer_json, working_set._resident_vector_paths
+        signatures = working_set.signature_evidence
 
         def fuller():
             spec = plain()
@@ -231,15 +244,25 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
             near.append(paths)
             return paths, state
 
+        def banded(*args, **kwargs):
+            found = signatures(*args, **kwargs)
+            named.append(found[:2])
+            return found
+
         monkeypatch.setattr(test_vector_search_parity, "WIDTH", WIDTH)
         monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", fuller)
         monkeypatch.setattr(working_set, "_resident_vector_paths", watched)
+        monkeypatch.setattr(working_set, "signature_evidence", banded)
         test_vector_search_parity.install_encoder(tmp_path / "model", monkeypatch)
     served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, meaning=meaning)
     if meaning:
         # Pages lead by their vectors, and more copies of one text than the engine could try in every order.
         assert {path for paths in near for path in paths} & {*LAMP}, near
         assert max(len({*paths} & {*COPIES}) for paths in near) > 4, near
+        # A thing leads by its vector too, and where no thing does, the copies that share the turn's words.
+        assert {state for _, state in named} == {"ready"} and any(any(bands.values()) for bands, _ in named), named
+        related = [[lead["title"] for lead in packet["turn_slice"]["items"] if lead["match"] == "related"] for packet in served]
+        assert max(map(len, related)) > 1, related
     leads = [lead for packet in served for lead in packet["task_context"]["candidates"]]
     gaps = {gap["reason"] for packet in served for gap in packet["task_context"]["missing"]}
     # The turns reach what this test is about.
@@ -314,15 +337,17 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
     assert all(any(key in listing for listing in listings) for key in ("names", "turn_items"))
 
 
+#: Pages that a turn finds alone, so that its packet has room for their rows.
+ALONE = {
+    f"{NOTES}/sextant-repair.md": page("Sextant repair", "The mirror was silvered again.\n"),
+    f"{NOTES}/barometer-glass.md": page("Barometer glass", "The tube was filled anew.\n"),
+}
 #: The pages that the rows cite, with their ids.
 CITED = {
-    f"{NOTES}/{name}.md": f"5d3c1f0a-7b1e-4c57-9f3b-0000000000b{at}"
-    for at, name in enumerate(("lantern-oil-mix", "wick-trimming", "harbour-beacon-log", "lantern-count"))
+    path: f"5d3c1f0a-7b1e-4c57-9f3b-0000000000b{at}" for at, path in enumerate((
+        *ALONE, *(f"{NOTES}/{name}.md" for name in ("lantern-oil-mix", "wick-trimming", "harbour-beacon-log")),
+    ))
 }
-
-
-def identified(path, identity):
-    return {path: LAMP[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1)}
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -336,7 +361,7 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         and says until then that it could not look. The engine finds the page in the store, and counts at once."""
         def cited():
             with request_scope(owner_principal(surface="mcp")), library_scope():
-                return page_citations.for_hits([oil], root)[oil]
+                return page_citations.for_hits([most], root)[most]
 
         while (before := cited()) == {"cited_by_state": "warming"}:  # the store still indexes the rows' links
             time.sleep(0.1)
@@ -350,22 +375,23 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         "    fuel: {type: number}\n",
         "    fuel: {type: number}\n    burned: {type: link, relation: cites}\n    read: {type: array, items: {type: link}}\n",
     )
-    oil, *others = (f"evermatter://memory/{identity}" for identity in CITED.values())
+    most, *others = (f"evermatter://memory/{identity}" for identity in CITED.values())
     register(f"{LEDGER}/_collection.md", manifest, [
-        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": oil, "read": [*others, oil] if day % 2 else []}
+        {"night": f"2026-09-{day:02}", "keeper": "Marit", "burned": most, "read": [*others, most] if day % 2 else []}
         for day in range(1, 5)
     ])
-    pages = LAMP | {path: page for one in CITED.items() for path, page in identified(*one).items()}
+    pages = LAMP | ALONE
+    pages |= {path: pages[path].replace("---\n", f"---\nexomem_id: {identity}\n", 1) for path, identity in CITED.items()}
     asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
     served = same_parts(vault_root, engine, tmp_path, packets, pages, (
-        "lantern oil mix", "harbour beacon log", asked[0],
-        *({"turn": turn, "max_chars": most} for turn in asked for most in range(800, 2400, 80)),
+        "sextant repair", "barometer glass", "lantern oil mix", "harbour beacon log",
+        *({"turn": turn, "max_chars": room} for turn in asked for room in range(800, 2400, 80)),
     ))
     cited = [lead for packet in served for lead in packet["turn_slice"]["items"]]
     told = {(lead.get("cited_by_count"), len(lead.get("cited_by", ()))) for lead in cited}
     assert {(0, 0), (2, 2), (6, 3)} <= told, told
     # Where little room is left, a lead has its count alone, and where less is left, not even that.
-    assert (None, 0) in told and told & {(2, 0), (6, 0)}, (told, [packet.get("budget") for packet in served])
+    assert {(2, 0), (None, 0)} <= told, (told, [packet.get("budget") for packet in served])
     assert not any("cited_by_state" in lead for lead in cited)
 
 

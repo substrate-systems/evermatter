@@ -19,7 +19,8 @@ const DEVIATIONS: f64 = 1.4826;
 #[serde(deny_unknown_fields)]
 pub struct Rules {
     alpha: f64,
-    least_rows: usize,
+    /// Fewer rows than this say nothing about chance.
+    pub least_rows: usize,
     /// More anchors than this near one turn say nothing about any of them.
     pub most_anchors: usize,
     /// How many tokens of a turn its vector reads.
