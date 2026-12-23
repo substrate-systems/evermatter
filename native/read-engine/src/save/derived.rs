@@ -19,8 +19,8 @@ use crate::derive::mentions::Index;
 use crate::derive::resolve::title_key;
 use crate::derive::rows::{Cell, Row};
 use crate::derive::tokens::Tokenizer;
-use crate::derive::unicode::casefold;
-use crate::derive::{Derivation, Source};
+use crate::derive::unicode::{casefold, Version};
+use crate::derive::{standing, Derivation, Source};
 use crate::protocol::Reason;
 
 /// `lexstore.SCHEMA_VERSION`: the catalogue whose rows this engine writes. A test compares the two.
@@ -41,6 +41,10 @@ pub struct Known {
 impl Known {
     pub fn of(inputs: Arc<Inputs>) -> Known {
         Known { entities: Index::new(&inputs.entity_names), inputs }
+    }
+
+    pub fn unicode(&self) -> Version {
+        self.inputs.versions.unicode
     }
 }
 
@@ -115,7 +119,8 @@ fn settled(tx: &Connection, inputs: &Inputs) -> Result<(), Refusal> {
         && exists(tx, journal, [])?
         && stamp("core_registry_version")? == Some(inputs.relations.core_version.to_string())
         && stamp("extension_registry_hash")?.as_ref() == Some(&inputs.relations.extension_hash)
-        && stamp("traversal_profile_hash")?.is_some();
+        && stamp("traversal_profile_hash")?.is_some()
+        && standing::behind(tx, inputs)?.is_none();
     if is_settled { Ok(()) } else { Err(Refusal::StoreSchema) }
 }
 

@@ -9,8 +9,8 @@ use serde::Deserialize;
 
 use super::parse::Grammar;
 use super::resolve::name_key;
-use super::unicode::{casefold, strip};
-use super::{linkify_tables, lineage, media, scopes, stem, unicode_tables, units, Derived, Refusal};
+use super::unicode::{casefold, strip, Version};
+use super::{linkify_tables, lineage, media, scopes, stem, units, Derived, Refusal};
 
 #[derive(Deserialize)]
 pub struct Inputs {
@@ -19,6 +19,8 @@ pub struct Inputs {
     pub note_types: NoteTypes,
     /// The kind of a unit that has no heading.
     pub compact_kind: String,
+    /// `semantic_units.MAX_CATEGORIES`: how many categories a unit may have.
+    pub max_categories: usize,
     /// `semantic_labels`: the verdict that each folded spelling names.
     pub verdicts: BTreeMap<String, String>,
     /// The frontmatter keys that `structural_frontmatter` keeps.
@@ -174,7 +176,7 @@ impl Places {
 /// The tables and rules that this engine shares with the Python that wrote the rows.
 #[derive(Deserialize)]
 pub struct Versions {
-    pub unicode: String,
+    pub unicode: Version,
     pub stemmer: String,
     pub linkify: String,
     /// `semantic_index.PARSER_VERSION` and `page_admission.FACTS_VERSION`: the rules that this engine follows.
@@ -456,7 +458,6 @@ impl Inputs {
     pub fn checked(self) -> Result<Inputs, String> {
         let inputs = self;
         for (name, theirs, ours) in [
-            ("Unicode", &inputs.versions.unicode, unicode_tables::VERSION),
             ("stemmer", &inputs.versions.stemmer, stem::VERSION),
             ("link matcher", &inputs.versions.linkify, linkify_tables::VERSION),
         ] {
@@ -485,7 +486,9 @@ impl Inputs {
         Grammar {
             attributes: place.lane.is_none(),
             compact_kind: &self.compact_kind,
+            max_categories: self.max_categories,
             read_by_model: &self.media.read_by_model,
+            unicode: self.versions.unicode,
         }
     }
 }

@@ -140,12 +140,14 @@ pub struct Grammar<'a> {
     pub attributes: bool,
     /// The kind of a unit that has no heading.
     pub compact_kind: &'a str,
+    pub max_categories: usize,
     /// The media whose text a model writes.
     pub read_by_model: &'a BTreeSet<String>,
+    pub unicode: unicode::Version,
 }
 
 pub fn read(stored: String, grammar: Grammar) -> Derived<Reading> {
-    unicode::require_assigned(&stored)?;
+    unicode::require_assigned(grammar.unicode, &stored)?;
     let text = line_feeds(&stored);
     let Split { header, body } = split(&text);
     let is_unclosed = header.is_none() && opens_fence(&text);
@@ -242,7 +244,7 @@ fn semantics(
         let links = masked_links(&blanked);
         (Cow::Owned(blanked.iter().collect()), blanked, links)
     };
-    let units = units::scan(&authored, grammar.compact_kind)?;
+    let units = units::scan(&authored, grammar.compact_kind, grammar.max_categories)?;
     let mut excluded = owned.clone();
     excluded.extend(&reserved);
     excluded.extend(media::machine_text(&authored, fields, grammar.read_by_model));
@@ -290,7 +292,10 @@ mod tests {
 
     fn read_text(text: &str) -> Reading {
         let read_by_model = BTreeSet::new();
-        read(text.to_owned(), Grammar { attributes: false, compact_kind: "", read_by_model: &read_by_model }).unwrap()
+        let unicode = unicode::Version::newest();
+        let grammar =
+            Grammar { attributes: false, compact_kind: "", max_categories: 8, read_by_model: &read_by_model, unicode };
+        read(text.to_owned(), grammar).unwrap()
     }
 
     /// A page with `.nan` in its header that loses the proof of its scopes, because a NaN equals nothing.

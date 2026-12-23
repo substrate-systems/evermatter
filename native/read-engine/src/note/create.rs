@@ -68,7 +68,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         }
     }
     let linked = written(&call.content, names.names(), &inputs.layout, &rules.editor)?;
-    require(args::is_plain(&linked, rules)?, ArgsUnported)?;
+    require(args::is_plain(&linked, rules), ArgsUnported)?;
 
     let [at, second] = clock(given)?;
     let id = dashed(given.ids().take()?)?;

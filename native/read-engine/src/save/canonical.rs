@@ -5,8 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::plan::{Base, Plan, Write};
 use super::{relations, Refusal};
-use crate::derive::unicode::{casefold, nfc, require_assigned};
-use crate::derive::unicode_tables;
+use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
 use crate::edge::text::{shared, Body};
 use crate::model::PageRef;
@@ -138,8 +137,10 @@ pub struct Stamp {
     pub audited: String,
 }
 
-/// Write the rows of `images`.
-pub fn write(tx: &Connection, plan: &Plan, images: &[Image], stamp: &Stamp) -> Result<(), Refusal> {
+/// Write the rows of `images`. A plan that creates a page states the worker's Unicode version.
+pub fn write(
+    tx: &Connection, plan: &Plan, images: &[Image], stamp: &Stamp, unicode: Option<Version>,
+) -> Result<(), Refusal> {
     let reason = format!("{ORIGIN}: {}", plan.operation);
     let created: Vec<&PageRef> = images.iter().filter(|image| image.before.is_none()).map(|image| &image.page).collect();
     let folders = new_folders(tx, &created)?;
@@ -180,7 +181,7 @@ pub fn write(tx: &Connection, plan: &Plan, images: &[Image], stamp: &Stamp) -> R
         )?;
         queued.push((path.to_owned(), held.claim));
     }
-    key(tx, &created)?;
+    key(tx, &created, unicode)?;
     single_spelling(tx, &created, &folders)?;
     if let Some(change) = &plan.relations {
         // The projection of a page shows its relations, and its derived rows hold them.
@@ -256,17 +257,18 @@ fn fold(text: &str) -> String {
 }
 
 /// `path_keys.record` for pages that the store did not hold.
-fn key(tx: &Connection, created: &[&PageRef]) -> Result<(), Refusal> {
+fn key(tx: &Connection, created: &[&PageRef], unicode: Option<Version>) -> Result<(), Refusal> {
     if created.is_empty() {
         return Ok(());
     }
-    let rule = format!("{FOLD}:{}", unicode_tables::VERSION);
+    let unicode = unicode.ok_or(Reason::RegistrySkew)?;
+    let rule = format!("{FOLD}:{}", unicode.name);
     if !exists(tx, "SELECT 1 FROM store_meta WHERE key = 'store_path_key_fold' AND value = ?1", [rule])? {
         return Err(Refusal::StoreSchema);
     }
     for page in created {
         let path = page.as_str();
-        require_assigned(path).map_err(|_| Reason::PageUnported)?;
+        require_assigned(unicode, path).map_err(|_| Reason::PageUnported)?;
         let name = path.rsplit('/').next().unwrap_or_default();
         let name = page.is_markdown().then(|| fold(&name[..name.len() - ".md".len()]));
         let add = "INSERT OR IGNORE INTO store_path_keys(path, path_key, name_key) VALUES (?1, ?2, ?3)";

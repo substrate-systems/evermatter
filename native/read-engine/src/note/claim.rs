@@ -15,7 +15,7 @@ use crate::derive::inputs::Inputs;
 use crate::derive::page::{MEMORY, STORED_MEMORY};
 use crate::derive::parse::Reading;
 use crate::derive::text::lines;
-use crate::derive::unicode::{require_assigned, strip};
+use crate::derive::unicode::strip;
 use crate::derive::units::{Form, Unit};
 use crate::edge::text::observation::{self, LEVEL, ROWS};
 use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
@@ -126,9 +126,8 @@ pub fn read(act: Act, args: &Value, inputs: &Inputs, rules: &Rules) -> Result<(C
     let kind = args::kind(wire.kind, inputs, rules)?;
     // A line cannot say that it replaces another one.
     require(is_kindless || kind.is_some(), ArgsUnported)?;
-    let is_told = is_plain(&wire.why, rules)? && has_plain_lines(&wire.why) && !strip(&wire.why).is_empty();
+    let is_told = is_plain(&wire.why, rules) && has_plain_lines(&wire.why) && !strip(&wire.why).is_empty();
     require(is_told, ArgsUnported)?;
-    require_assigned(&wire.note)?;
     let has_words_only = is_kindless && wire.as_of.is_none() && wire.links.is_none();
     let asked = match (act, wire.unit, wire.span, wire.observation) {
         (Act::Supersede, Some(unit), None, None) => Asked::Unit(strip(&unit).to_owned()),
@@ -138,12 +137,11 @@ pub fn read(act: Act, args: &Value, inputs: &Inputs, rules: &Rules) -> Result<(C
         _ => return Err(back(ArgsUnported)),
     };
     let (Asked::Unit(text) | Asked::Read(text) | Asked::Words(text)) = &asked;
-    require_assigned(text)?;
     require(!strip(text).is_empty(), ArgsUnported)?;
     let has_tags = wire.tags.is_some();
     let observation = Observation {
         kind,
-        categories: wire.category.map(args::categories).transpose()?.unwrap_or_default(),
+        categories: wire.category.map(|labels| args::categories(labels, inputs)).transpose()?.unwrap_or_default(),
         content,
         tags: args::tags(wire.tags.unwrap_or_default())?,
         context,
