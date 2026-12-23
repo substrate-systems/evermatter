@@ -174,6 +174,27 @@ def test_a_landed_page_edit_replaces_a_refused_one_only_when_it_makes_the_same_c
     assert _open_kept(vault) == still_open
 
 
+@pytest.mark.parametrize("name", ["path", "id"])
+def test_a_landed_page_edit_replaces_a_refused_one_that_gave_the_page_another_name(
+    vault: Path, monkeypatch, name: str,
+) -> None:
+    """Defect: an edit refused under the page's title stayed in the save notice after the corrected edit landed under
+    the page's path or id."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    edit = {"action": "set_fields", "why": "it changed"}
+    _refused(mcp, "edit_note", {**edit, "note": "Ladder", "fields": {"sources": ["No such captured page"]}})
+
+    unrelated = _mcp_call(mcp, "edit_note", {**edit, "note": "Ladder", "fields": {"tags": ["tools"]}})
+    assert "error" not in unrelated, unrelated
+    assert _open_kept(vault) == 1
+    page = {**_mcp_call(mcp, "read_page", {"page": "Ladder"}), "id": unrelated["id"]}
+    saved = _mcp_call(mcp, "edit_note", {**edit, "note": page[name], "fields": {"sources": []}})
+
+    assert "error" not in saved, saved
+    assert _open_kept(vault) == 0
+
+
 @pytest.mark.parametrize(("refused", "landed", "still_open"), [
     ({"status": "dropped-off"}, {"status": "cancelled"}, 0),
     ({"status": "dropped-off"}, {"changes": {"status": "cancelled", "title": "Return both ladders"}}, 0),

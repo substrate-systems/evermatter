@@ -1558,8 +1558,8 @@ def _failed_by_call(conn: sqlite3.Connection, leaf: Mapping[str, Any], command: 
     ]
 
 
-def _replaced(conn: sqlite3.Connection, same_target: str, values: tuple[Any, ...], own_call: tuple[str, str],
-              custody: Any, leaf: Mapping[str, Any]) -> list[str]:
+def _replaced(conn: sqlite3.Connection, index: str, same_target: str, values: tuple[Any, ...],
+              own_call: tuple[str, str], custody: Any, leaf: Mapping[str, Any]) -> list[str]:
     """The ids of the open kept rows of its target that the landed save `leaf` replaces.
 
     A row of the same call is replaced. So is another call's row, as decision 15 says, unless its target proves
@@ -1570,7 +1570,7 @@ def _replaced(conn: sqlite3.Connection, same_target: str, values: tuple[Any, ...
     own_digest = "resend_digest" if "resend_digest" in present else "NULL AS resend_digest"
     return [row["id"] for row in conn.execute(
         f"SELECT id, command, argument_digest, {own_digest}, argument_form, surface, target_collection "
-        f"FROM intake INDEXED BY intake_kept_target WHERE {same_target}", values,
+        f"FROM intake INDEXED BY {index} WHERE {same_target}", values,
     ).fetchall() if (
         row["command"] == own_call[0] and own_call[1] in (row["argument_digest"], row["resend_digest"])
         or _makes_its_change(conn, row, custody, leaf)
@@ -1622,14 +1622,22 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
     values = (captured.scope, captured.command, argument_digest, KEPT, write_intake.FAILED)
     custody = save_custody(command, leaf)
     target = None if custody is None else write_intake_target.key(vault_root, custody, leaf, result, for_resend=True)
-    same_target = ("target_collection = ? AND target_item = ? AND state IN (?, ?) AND scope = ? "
-                   f"AND superseded_at IS NULL AND kept_custody = 1 AND {_resendable_target_sql()} = 1")
+    open_target = ("state IN (?, ?) AND scope = ? AND superseded_at IS NULL AND kept_custody = 1 "
+                   f"AND {_resendable_target_sql()} = 1")
+    open_values = (KEPT, write_intake.FAILED, captured.scope)
     own_call = (captured.command, argument_digest)
     first_row = None if custody is None else write_intake_target.first_row_key(custody, leaf)
-    target_values, first_row_values = (
-        None if found_key is None or found_key[1] is None else (*found_key, KEPT, write_intake.FAILED, captured.scope)
-        for found_key in (target, first_row)
-    )
+    # The lookups of the open kept rows with this save's target: each its index, its condition and its values.
+    lookups = [("intake_kept_target", f"target_collection = ? AND target_item = ? AND {open_target}",
+                (*found_key, *open_values))
+               for found_key in (target, first_row) if found_key is not None and found_key[1] is not None]
+    if custody is not None and custody.binding == "page" and isinstance((page := (result or {}).get("path")), str):
+        # A page answers to its title, its path and an id of each of its versions, so a public edit of it, which leaves
+        # only with its own change, is found by the path too.
+        lookups.append(("intake_kept_attempt",
+                        "resolved_target = ? AND command = ? AND argument_form = 'wire' AND argument_digest IS NOT NULL "
+                        f"AND {open_target}",
+                        (write_intake._json((page, "")), captured.command, *open_values)))  # noqa: SLF001
     answered = (f"target_collection = ? AND target_item = ? AND scope = ? AND later_save_at IS NULL "
                 f"AND {_answerable_failure_sql()}")
     answered_values = (*(target or ("", "")), captured.scope)
@@ -1653,8 +1661,8 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
                     target).fetchone() is not None
             )
             # Decided here, so the write transaction reads no stored call. A row that is kept after this read stays open.
-            replacing = [(values, ids) for values in (target_values, first_row_values) if values is not None
-                         and (ids := _replaced(conn, same_target, values, own_call, custody, leaf))]
+            replacing = [(*lookup, ids) for lookup in lookups
+                         if (ids := _replaced(conn, *lookup, own_call, custody, leaf))]
             # A local owner has no registration: only its own scope.
             failed = _failed_by_call(conn, leaf, captured.command, captured.scope,
                                      write_intake_access.registration_range(captured.scope))
@@ -1693,14 +1701,14 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             if changed:
                 pins += write_intake_pins.drop(conn, row["id"])
                 closed_unknown = closed_unknown or bool(row["unresolved"])
-        for replaced_values, replaced_ids in replacing:
+        for index, same_target, replaced_values, replaced_ids in replacing:
             # A superseded row is `kept`: a `not_landed` row leaves the failed saves with it, and
             # its redeem and owner review read it as every superseded row. The row the resend's own
             # call belongs to is marked so `read` can say it was replaced rather than lost; a row
             # the cap wrote without its input still knows its call by `resend_digest`, and a row
             # written before that column was filled knows it by `argument_digest`.
             conn.execute(
-                "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
+                f"UPDATE intake INDEXED BY {index} SET superseded_at = ?, state = ?, "
                 "updated_at = ?, "
                 "outcome = json_set(COALESCE(outcome, '{}'), '$.settled_by_resend', json('true')) "
                 f"WHERE {same_target} AND command = ? AND (resend_digest = ? OR argument_digest = ?)",
@@ -1708,7 +1716,7 @@ def _settle_resend(vault_root: Path, command: Any, leaf: Mapping[str, Any],
             )
             # The own call's rows are superseded already, so `same_target` leaves them out here.
             conn.execute(
-                "UPDATE intake INDEXED BY intake_kept_target SET superseded_at = ?, state = ?, "
+                f"UPDATE intake INDEXED BY {index} SET superseded_at = ?, state = ?, "
                 f"updated_at = ? WHERE {same_target} AND id IN ({', '.join('?' for _id in replaced_ids)})",
                 (now, KEPT, now, *replaced_values, *replaced_ids),
             )
