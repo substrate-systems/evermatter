@@ -8,7 +8,7 @@ A profile page holds a product's standing goals and rules. A session that works 
 
 ## What Changes
 
-- The service gets one new REST path that returns only the profile of the session's product: every live line, up to 8,000 characters, with the count of lines it could not show.
+- The service gets one new REST path that returns the profile of the session's product: every live line, up to 8,000 characters, with the count of lines it could not show. Parent domains follow when they fit. A failure is told apart from "there is no profile".
 - The retrieve hook gets a second session-start entry, `--session-profile`. It asks that path and prints the profile as soon as it arrives. The text names each profile page once and carries no reference per line.
 - The existing session-start entry leaves out the lines of a profile that was already printed for this start.
 - The installer registers the new entry for Claude Code and Codex. The self-hosted Claude Code plugin registers it too.
@@ -33,4 +33,4 @@ None.
 
 ## Impact
 
-`domain_profiles.py`, `server_rest.py`, the egress guard's caller, the retrieve hook with its generated copies, `install_hook.py` and `package_skills.py`. No tool, tool argument or stored value changes. An old hook works with the new service, and a new hook works with an old service.
+`domain_profiles.py`, `server_rest.py`, a guard for the new path in `governance/egress.py`, the retrieve hook with its generated copies, `install_hook.py` and `package_skills.py`. No tool, tool argument or stored value changes. An old hook works with the new service, and a new hook works with an old service.

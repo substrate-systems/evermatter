@@ -2,34 +2,35 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 ## 1. Prototype
 
-- [ ] 1.1 Build the path and the `--session-profile` entry in their simplest form. Against a service on a copy of a real store and under ordinary load, time 40 starts of a bound project, as `printed_ms` and from outside the process.
-- [ ] 1.2 Go on only when at least 38 of 40 print the whole profile in under one second. Otherwise name the slowest part and report.
-- [ ] 1.3 Confirm on Claude Code and on Codex that both entries run in parallel and that the agent receives both texts.
+- [ ] 1.1 Build the path and the `--session-profile` entry in their simplest form. Against a service on a copy of a real store and under ordinary load, time 40 starts of a bound project. Each start runs both entries at the same moment. Take `ready_ms` and the time from outside, from the start of the process to its print.
+- [ ] 1.2 Go on only when at least 38 of 40 print the whole profile in under one second on the outside clock. Otherwise name the slowest part and report.
+- [ ] 1.3 Confirm on Claude Code and on Codex that the agent receives the text of both entries, each under its own cap.
 
 ## 2. Service
 
-- [ ] 2.1 The path. Tests: a bound product with 24 lines is whole; two bound products, inside and over the ceiling; a bound project without a profile; no project; a pending page, visible and hidden; a budget of 0; `EVERMATTER_ACTIVATION_PROFILES=off`; missing or wrong credentials.
-- [ ] 2.2 The counts. Tests: `live`, `omitted` and `unreadable` for a missing category, a broken bracket, a unit with an error, a relation, a link list and a task; null for a restricted caller; archived, expired, hidden and review-due lines as today; terminal egress withholds a line whose release was lost after the compile.
-- [ ] 2.3 Nothing else changes. Test: the replies of `recall_context` for a profile fixture are byte-identical before and after, over REST and the connector, and the tool list is unchanged.
+- [ ] 2.1 The path. Tests: a bound product with 24 lines is whole; a second bound product and a parent, inside and over the ceiling; a bound project without a profile; no project; missing or wrong credentials.
+- [ ] 2.2 The states. Tests: an unreadable catalogue, a pending profile page and a release lost after the compile are each `unavailable`; the switch and a budget of 0 are `off`; a page hidden from the caller gives the same reply as a store without it.
+- [ ] 2.3 The counts. Tests: `live` and `omitted` at the ceiling, with a long line in the middle; `unreadable` for a broken bracket and not for an ordinary bullet; null for a restricted caller and for a named profile; archived, expired and review-due lines as today.
+- [ ] 2.4 Nothing else changes. Test: the replies of `recall_context` for a profile fixture are byte-identical before and after, over REST and the connector, also in a vault that sets `domain_profile_max_chars` to 8,000 and after a call of the new path; the tool list is unchanged.
 
 ## 3. Hook, installer and plugin
 
 - [ ] 3.1 The entry. Tests: it prints without waiting for the packet; the other entry then leaves those lines out; both at once; the profile alone; the packet alone; neither; 404; ended before the print; level `off`; no lane.
-- [ ] 3.2 The text. Tests: no reference per line; the page line; the counted lines for the ceiling, the client's cap and unreadable lines, in characters and in UTF-8 bytes; the lines for `unknown` and `pending`.
-- [ ] 3.3 The installer and the self-hosted plugin register the entry once, with a timeout; another mode removes it; no Cloud edition gains one.
+- [ ] 3.2 The text. Tests: no reference per line; the page line; the counted lines for the ceiling, the client's cap and unreadable lines, in characters and in UTF-8 bytes; `none`, `unavailable` and `off`; the counted line in the fallback.
+- [ ] 3.3 The installer and the self-hosted plugin register the entry once, with a timeout; another mode of the installer removes it; no Cloud edition gains one.
 - [ ] 3.4 Regenerate the hook copies, the plugin trees and `docs/capabilities.md`.
 
 ## 4. Counting
 
-- [ ] 4.1 The log row. Tests: each value of `product`; null for a count that was not read; the row follows the print; no domain, label, reference or text of the fixture is in it.
+- [ ] 4.1 The log row. Tests: each value of `outcome`; null for a count that was not read; a run without a lane writes none; no domain, label, reference or text of the fixture is in it.
 
 ## 5. Real-model check
 
 - [ ] 5.1 Write three cases with invented products and their pass rules before any run: a line past the old cut that the task must respect; a task that conflicts with a line past the old cut, where the agent must say so; a task that no line concerns, which must still be done.
-- [ ] 5.2 Run the version before and the version after in turn, in the same hour, one draw per case. Read each failure. Repeat a case at most twice more when one draw does not explain itself.
+- [ ] 5.2 Run the new version once on each case, and the old version once on the third, in the same hour. The old version cannot show the lines of the first two. Use the runner's default model on a subscription. Read each failure, and repeat a case at most twice more when one draw does not explain itself.
 
 ## 6. Delivery
 
 - [ ] 6.1 Add one file under `user-notes/`.
 - [ ] 6.2 Run the OpenSpec strict gate, the public-artifact gate and the changed test modules, and get the blind review.
-- [ ] 6.3 After the release, read the last 20 real starts per client from the log and report complete starts, starts over one second, and `unknown`, `pending` and unread starts as rows of their own. Then archive this change.
+- [ ] 6.3 After the release, read the last 20 `session profile` rows with a known product per client. Report the complete starts under one second, the misses by outcome, and `none` beside them. Compare the product that was printed with the folder of each of these starts. Then archive this change.
