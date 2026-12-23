@@ -7420,7 +7420,13 @@ def _annotate_page(
             authorization_session=who.authorization_session_id,
             authorization_context=who.verified_authorization_session,
         )
-        return ref_decision is None or ref_decision.level < RELEASE_FLOOR
+        if ref_decision is not None:
+            return ref_decision.level < RELEASE_FLOOR
+        # No file has this spelling. Another spelling of a page, or an erased one, is still decided. A path that names
+        # nothing in the vault withholds nothing: without its entry the owner would read a shorter list, and lose the
+        # entry by writing that list back.
+        named = view.resolve(rel)
+        return named is None or not all(map(view._permits, named))
 
     withheld = (
         frozenset() if view.judges_view()
@@ -7537,9 +7543,8 @@ def _resolve_reference_targets(vault_root: Path, targets: Iterable[str]) -> set[
     A wikilink is written either vault-relative or Knowledge-Base-relative, so
     both are tried against the filesystem — two `is_file()` calls per
     reference, versus the whole-vault walk a stem lookup would cost on every
-    page carrying provenance. An unresolvable reference is kept verbatim so
-    `_decide_path` fails it closed rather than silently dropping it from the
-    set of things that must be decided.
+    page carrying provenance. An unresolvable reference is kept verbatim, so
+    that the caller still decides it: it can name an erased page.
     """
     out: set[str] = set()
     for token in targets:

@@ -1167,3 +1167,30 @@ def test_the_answer_and_the_error_of_every_command_pass_the_gate(tmp_path: Path,
             if not given["A"] == given["B"] == given["C"] or any(word in json.dumps(given["A"]) for word in told):
                 wrong.append((name, kind, given["A"]))
     assert wrong == [], wrong[:3]
+
+
+def test_the_owner_reads_every_reference_that_no_rule_withholds_from_them(tmp_path):
+    """An entry that names no file, or names one in another spelling, is no withheld page. A list that is read without
+    it is written back without it."""
+    kept = [
+        "Notes/lonely.md", "[[Notes/lonely]]", "[[Notes/lonely#part|Lonely]]", f"{NOTES}/lonely.md", "lonely.md",
+        "Notes/never.md", "[[Notes/never]]", "docs/setup.md", "../setup.md", "https://example.org/a.md",
+    ]
+    hidden = [
+        "Notes/Withheld/quiet-otter.md", "[[Notes/Withheld/quiet-otter]]", "[[Notes/Withheld/quiet-otter#part|Plan]]",
+        f"{NOTES}/Withheld/quiet-otter.md", "Notes/Withheld/quiet-otter.md#part", r"Notes\Withheld\quiet-otter.md",
+        "Notes/Withheld/quiet%2Dotter.md",
+    ]
+    listed = [entry for pair in zip(kept, [*hidden, *hidden], strict=False) for entry in pair]
+    pages = {
+        PROBE: _page("Probe", "Probe cites.", type="insight", title="Probe", sources=json.dumps(listed), transcripts=json.dumps(kept)),
+        f"{NOTES}/one.md": _page("One", "One cites.", type="insight", title="One", superseded_by=json.dumps(kept[0])),
+    }
+    vault = _twins(tmp_path, {**_filler(), **pages}, WITHHELD, "owner")["A"]
+    owner = owner_principal(surface="mcp")
+
+    assert "__error__" in _call(vault, owner, "read_memory", path=f"{WITHHELD_DIR}/{NAME}.md")
+    read = _call(vault, owner, "read_memory", path=PROBE)["frontmatter"]
+    assert read["sources"] == kept
+    assert read["transcripts"] == kept
+    assert _call(vault, owner, "read_memory", path=f"{NOTES}/one.md")["frontmatter"]["superseded_by"] == kept[0]
