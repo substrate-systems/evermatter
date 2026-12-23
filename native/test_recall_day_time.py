@@ -1,4 +1,4 @@
-"""Times of the day parts on invented rows: how much each part adds to a recall. It measures and compares nothing."""
+"""Times of recalls that read many invented rows. It compares nothing, and it measures when `ROWS` and `PLANS` ask for many."""
 
 from __future__ import annotations
 
@@ -36,7 +36,7 @@ from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import owner_principal, request_scope
 
 pytestmark = pytest.mark.timeout(1500)
-ROWS, PLANS = int(os.environ.get("ROWS", 10_000)), int(os.environ.get("PLANS", 2_500))
+ROWS, PLANS = int(os.environ.get("ROWS", 200)), int(os.environ.get("PLANS", 50))
 EVIDENCE = "Knowledge Base/Evidence/import-a.md"
 
 
@@ -133,27 +133,18 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
         lines = [line.strip()[-110:] for line in out.getvalue().splitlines() if line.strip()]
         return {"pages": len(paths), "rows": len(rows), "calls": 20, "lines": lines}
 
-    def timed(client, root, args, trial=None):
-        reply = asked(client, root, args, trial)
+    def timed(client, root, args):
+        reply = asked(client, root, args)
         if reply.status != "served" or args["turn"] == "warm up" or args["turn"] in told:
             return reply
         told[args["turn"]] = {"first": reply.timings}
         pages_asked.clear()
         for kept in spans.values():
             kept.clear()
-        known, runs = day.read_engine_client.probe(engine[1])["recall"], {}
-        missing = {*known["missing"]}
-        parts = [name for name in known["parts"] if name not in missing]
-        trials = {"whole": None, "whole as a trial": harness.trial_of(packets[-1], parts, missing)} | {
-            f"without {one}": harness.trial_of(packets[-1], [name for name in parts if name != one], missing | {one})
-            for one in ("agenda", "subject_records", "records", "relevant_due_refs")}
-        for _ in range(40):  # by turns, so that a slow moment of the machine meets each kind
-            for kind, one in trials.items():
-                runs.setdefault(kind, []).append(asked(client, root, args, one))
-        for kind, replies in runs.items():
-            told[args["turn"]][kind] = next((one.reason for one in replies if one.status != "served"), None) or {
-                key: [round(of(one.timings[key] for one in replies), 3) for of in (statistics.median, min)]
-                for key in ("wall_ms", "cpu_ms")}
+        replies = [asked(client, root, args) for _ in range(40)]
+        told[args["turn"]]["whole"] = next((one.reason for one in replies if one.status != "served"), None) or {
+            key: [round(of(one.timings[key] for one in replies), 3) for of in (statistics.median, min)]
+            for key in ("wall_ms", "cpu_ms")}
         if pages_asked:
             told[args["turn"]]["answers"] = {"count": len(spans["answer_ms"])} | {
                 name: [round(of(kept), 2) for of in (statistics.median, min, max)] for name, kept in spans.items()}
