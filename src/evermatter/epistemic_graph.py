@@ -19903,12 +19903,13 @@ def _frontmatter_source_candidates(
     visible = vault_module.writer_link_visibility(vault_root)
     if reached is None:
         targets = frontmatter_link_paths(
-            declared, vault_root, resolver=find_module.writer_resolver_snapshot(vault_root), visible=visible,
+            declared, vault_root, visible=visible,
+            resolver=find_module.writer_resolver_snapshot(vault_root),
         )
     else:
         targets = [
-            path if link.wikilink and (path := reached.get(link.target)) and (visible is None or visible(path))
-            else _with_md(link.target)
+            path if link.wikilink and (path := reached.get(link.target))
+            and (visible is None or visible(path)) else _with_md(link.target)
             for link in _frontmatter_field_links(declared)
         ]
     return [
