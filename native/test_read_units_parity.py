@@ -289,6 +289,10 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             assert (await same("fingerprint", page=HARBOUR, options={"unit_ref": f"{ref}#unit-{fingerprint}"}))["status"] == "found"
             for address in ("", "words", ref, f"{ref}#", f"{ref}#unit-0", f"evermatter://memory/{identity(2)}#opens"):
                 await same(f"address {address!r}", page=HARBOUR, options={"unit_ref": address})
+            # Python shows the one unit, not the list that `part` names.
+            one = await same("both", page=HARBOUR, part="units", options={"unit_ref": f"{ref}#closes"})
+            assert one["status"] == "found" and "units" not in one
+            await same("a false option", page=HARBOUR, part="units", options={"frontmatter_only": False})
             await same("by id, text stated", page=closes["parent"]["ref"], part="text", options={"unit_ref": f"{ref}#closes"})
             await same("no such page", page=f"evermatter://memory/{identity(99)}", options={"unit_ref": f"{ref}#closes"})
 
@@ -321,7 +325,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 await refused("page_unported", page=rel, part="units")
             await refused("args_unported", page=HARBOUR, part="brief")
             for args in (
-                {"part": "units", "options": {"unit_ref": f"{ref}#closes"}}, {"options": {"links": True}},
+                {"part": "units", "options": {"frontmatter_only": True}}, {"options": {"links": True}},
                 {"options": {"unit_ref": f"{ref}#closes", "relationship_limit": 5}}, {"part": "units", "more": "next"},
             ):
                 served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": HARBOUR, **args})

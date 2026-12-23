@@ -129,6 +129,9 @@ WINDOWED = {
 #: Text that fits a window alone, though not with what follows it.
 FITTING = f"{SOURCES}/fitting.md"
 FITTED = "---\ntype: source\n---\n\n## Extracted text\n\n" + "a" * LONG + ENDED
+#: Python reads a transcript by its times once a read states an offset.
+TIMED = f"{SOURCES}/timed.md"
+SPOKEN = "---\ntype: source\n---\n\n## Extracted text\n\n[0:01] The tide turns.\n[0:09] The gate closes.\n"
 
 #: The page of a picture, before and after the text in it was read.
 PHOTO = (
@@ -395,7 +398,7 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
-            pages = {**WINDOWED, **LEFT, FITTING: FITTED, **{rel: text for rel, (text, _, _) in PHOTOS.items()}}
+            pages = {**WINDOWED, **LEFT, FITTING: FITTED, TIMED: SPOKEN, **{rel: text for rel, (text, _, _) in PHOTOS.items()}}
             for rel, text in pages.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
             for rel in pages:
@@ -405,6 +408,22 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                 oracle, served = await both(rel)
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in WINDOWED else (False, True)), rel
+            # From window to window as a caller goes through a long text, and from inside one.
+            for rel in WINDOWED:
+                offset, seen = 0, 0
+                while offset is not None:
+                    for start in (offset, offset + 3):
+                        oracle, served = await both(rel, options={"offset": start})
+                        same_reply(oracle, served, f"{rel} from {start}")
+                        if start == offset:
+                            following, seen = oracle["window"]["next_offset"], seen + 1
+                    offset = following
+                assert seen > 1, rel
+                await refused(rel, "args_unported", options={"offset": 10 * LONG})
+            same_reply(*await both(FITTING, options={"offset": 0}), "a text that fits, from its start")
+            await refused(FITTING, "args_unported", options={"offset": 7})
+            await refused(TIMED, "page_unported", options={"offset": 0})
+            same_reply(*await both(TIMED), "a transcript")
             for rel, (_, found, cut) in PHOTOS.items():
                 same_reply(*await both(rel, **WHOLE), f"the file of {rel}")
                 for extra in ({}, HEADER):

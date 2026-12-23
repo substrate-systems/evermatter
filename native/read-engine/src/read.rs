@@ -90,7 +90,8 @@ pub struct State {
 /// What a read asks of its page (`public_tools.ReadPage`).
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
-    Text,
+    /// The text, from the offset that the read states: of a long one, the window there.
+    Text(Option<usize>),
     /// The text, and beside it all that the page's file holds.
     Raw,
     /// The frontmatter alone.
@@ -282,15 +283,22 @@ const OLD_ENDS: [&str; 2] = ["\n## Artifact\n", "\n## Preserved notes\n"];
 
 impl Sources {
     /// The part of the page that a read shows, or None for all of it.
-    fn cut(&self, page: &Page, raw: bool) -> Result<Option<Cut>, Reason> {
-        match raw.then(|| self.first_window(&page.body)).transpose()?.flatten() {
+    fn cut(&self, page: &Page, raw: bool, offset: Option<usize>) -> Result<Option<Cut>, Reason> {
+        match raw.then(|| self.window_at(&page.body, offset)).transpose()?.flatten() {
             Some(cut) => Ok(Some(cut)),
+            // Python answers an offset into a text that it shows whole with an error.
+            None if offset.is_some_and(|offset| offset > 0) => Err(Reason::ArgsUnported),
             None => self.without_readings(page),
         }
     }
 
-    /// `commands._window_extracted_text` without an offset: the start of a text that is longer than one window.
-    fn first_window(&self, body: &str) -> Result<Option<Cut>, Reason> {
+    /// `commands._window_extracted_text`: the window at an offset of a text that is longer than one, or its start.
+    fn window_at(&self, body: &str, offset: Option<usize>) -> Result<Option<Cut>, Reason> {
+        // Given an offset, Python cuts a transcript by another rule, however short it is. Each of its lines starts so.
+        let timed = |line: &&str| line.trim_start().strip_prefix('[').is_some_and(|line| line.starts_with(char::is_numeric));
+        if offset.is_some() && body.lines().filter(timed).count() > 1 {
+            return Err(Reason::PageUnported);
+        }
         let Some((_, rest)) = body.split_once(self.extracted.as_str()) else {
             return Ok(None);
         };
@@ -305,15 +313,20 @@ impl Sources {
         let end = end.unwrap_or(rest.len());
         let withheld = last(&rest[..(end + 1).min(rest.len())], &self.withheld);
         let text = py_strip(&rest[..withheld.unwrap_or(end)]);
-        let Some((full, _)) = text.char_indices().nth(self.window) else {
+        if text.chars().count() <= self.window {
             return Ok(None);
-        };
+        }
         // A window could end inside an origin comment, which the worker would then not know as one.
         if !shown::origins(body).is_empty() {
             return Err(Reason::PageUnported);
         }
-        let mut shown = &text[..full];
-        for mark in ["\n\n", "\n"] {
+        let offset = offset.unwrap_or_default();
+        // Python answers an offset past the end with an error.
+        let (from, _) = text.char_indices().nth(offset).ok_or(Reason::ArgsUnported)?;
+        let left = &text[from..];
+        let full = left.char_indices().nth(self.window);
+        let mut shown = &left[..full.map_or(left.len(), |(full, _)| full)];
+        for mark in ["\n\n", "\n"].into_iter().filter(|_| full.is_some()) {
             if let Some(at) = shown.rfind(mark) {
                 if shown[..at + mark.len()].chars().count() >= self.passage {
                     shown = &shown[..at + mark.len()];
@@ -321,11 +334,12 @@ impl Sources {
                 }
             }
         }
-        let count = |text: &str| J::Int(text.chars().count() as i64);
+        let count = |text: &str| text.chars().count() as i64;
+        let (next, total) = (offset as i64 + count(shown), count(text));
         let window = J::Obj(vec![
-            ("offset".to_owned(), J::Int(0)),
-            ("next_offset".to_owned(), count(shown)),
-            ("total_chars".to_owned(), count(text)),
+            ("offset".to_owned(), J::Int(offset as i64)),
+            ("next_offset".to_owned(), if next < total { J::Int(next) } else { J::Null }),
+            ("total_chars".to_owned(), J::Int(total)),
             // A page that names further parts is refused by that key.
             ("part".to_owned(), J::Int(1)),
             ("parts".to_owned(), J::Int(1)),
@@ -468,7 +482,7 @@ fn arguments(args: &Value) -> Result<(String, Part), Reason> {
     if given("more").is_some() || !args.keys().all(|key| matches!(key.as_str(), "page" | "part" | "more" | "options")) {
         return Err(Reason::ArgsUnported);
     }
-    let mut asked = Part::Text;
+    let mut asked = Part::Text(None);
     if let Some(options) = given("options") {
         let options = options.as_object().filter(|options| options.len() <= 1).ok_or(Reason::ArgsUnported)?;
         for (option, value) in options {
@@ -476,14 +490,20 @@ fn arguments(args: &Value) -> Result<(String, Part), Reason> {
                 ("unit_ref", Value::String(reference)) => Part::Unit(reference.to_owned()),
                 ("frontmatter_only", Value::Bool(true)) => Part::Header,
                 ("include_raw", Value::Bool(true)) => Part::Raw,
-                ("frontmatter_only" | "include_raw", Value::Bool(false)) => Part::Text,
+                ("frontmatter_only" | "include_raw", Value::Bool(false)) => Part::Text(None),
+                ("offset", Value::Number(offset)) => {
+                    let offset = offset.as_u64().and_then(|offset| usize::try_from(offset).ok());
+                    Part::Text(Some(offset.ok_or(Reason::ArgsUnported)?))
+                }
                 _ => return Err(Reason::ArgsUnported),
             };
         }
     }
-    let part = match given("part").map(Value::as_str) {
-        None | Some(Some("text")) => asked,
-        Some(Some("units")) if given("options").is_none() => Part::Units,
+    let part = match (given("part").map(Value::as_str), asked) {
+        (None | Some(Some("text")), asked) => asked,
+        (Some(Some("units")), Part::Text(None)) => Part::Units,
+        // Python shows the one unit, whatever part the read names beside it.
+        (Some(Some("units")), Part::Unit(reference)) => Part::Unit(reference),
         _ => return Err(Reason::ArgsUnported),
     };
     let page = given("page").and_then(Value::as_str).ok_or(Reason::ArgsUnported)?;
@@ -1549,9 +1569,10 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     let raw = raw_page(&page, state)?;
     let whole = admitted.part == Part::Raw;
-    let cut = if header_only || whole { None } else { state.sources.cut(&page, raw)? };
+    let offset = if let Part::Text(offset) = admitted.part { offset } else { None };
+    let cut = if header_only || whole { None } else { state.sources.cut(&page, raw, offset)? };
     let ocr = state.sources.ocr_told(&page.frontmatter);
-    if (cut.is_some() && admitted.part != Part::Text) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
+    if (cut.is_some() && !matches!(admitted.part, Part::Text(_))) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
         return Err(Reason::PageUnported);
     }
     let refused = if header_only { &state.refuse_header_keys } else { &state.refuse_keys };
@@ -2065,12 +2086,14 @@ mod tests {
     fn only_a_stated_option_changes_what_a_read_shows() {
         let read = |args: Value| arguments(&args);
         for (options, part) in [
-            (serde_json::json!(null), Part::Text),
-            (serde_json::json!({}), Part::Text),
-            (serde_json::json!({"frontmatter_only": false}), Part::Text),
+            (serde_json::json!(null), Part::Text(None)),
+            (serde_json::json!({}), Part::Text(None)),
+            (serde_json::json!({"frontmatter_only": false}), Part::Text(None)),
             (serde_json::json!({"frontmatter_only": true}), Part::Header),
-            (serde_json::json!({"include_raw": false}), Part::Text),
+            (serde_json::json!({"include_raw": false}), Part::Text(None)),
             (serde_json::json!({"include_raw": true}), Part::Raw),
+            (serde_json::json!({"offset": 0}), Part::Text(Some(0))),
+            (serde_json::json!({"offset": 40}), Part::Text(Some(40))),
         ] {
             assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Ok(("a".into(), part)));
         }
@@ -2079,9 +2102,23 @@ mod tests {
             serde_json::json!({"frontmatter_only": "true"}),
             serde_json::json!({"frontmatter_only": true, "links": true}),
             serde_json::json!({"for_edit": true}),
+            serde_json::json!({"offset": -1}),
+            serde_json::json!({"offset": 1.0}),
+            serde_json::json!({"offset": true}),
             serde_json::json!("frontmatter_only"),
         ] {
             assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Err(Reason::ArgsUnported));
+        }
+        for (options, part) in [
+            (serde_json::json!({}), Ok(Part::Units)),
+            (serde_json::json!({"frontmatter_only": false}), Ok(Part::Units)),
+            (serde_json::json!({"unit_ref": "u"}), Ok(Part::Unit("u".into()))),
+            (serde_json::json!({"frontmatter_only": true}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"include_raw": true}), Err(Reason::ArgsUnported)),
+            (serde_json::json!({"offset": 0}), Err(Reason::ArgsUnported)),
+        ] {
+            let asked = read(serde_json::json!({"page": "a", "part": "units", "options": options}));
+            assert_eq!(asked, part.map(|part| ("a".to_owned(), part)));
         }
     }
 
@@ -2256,9 +2293,9 @@ mod tests {
     fn a_long_text_shows_its_first_window_only() {
         let sources = state().sources;
         let window = |rest: &str| {
-            sources.first_window(&format!("Note\n\n## Extracted text{rest}")).map(|cut| cut.map(|cut| cut.body))
+            sources.window_at(&format!("Note\n\n## Extracted text{rest}"), None).map(|cut| cut.map(|cut| cut.body))
         };
-        assert_eq!(sources.first_window("A long text without the heading\n"), Ok(None));
+        assert_eq!(sources.window_at("A long text without the heading\n", None), Ok(None));
         for (rest, shown) in [
             // Five characters fit, whatever their bytes and what follows the text on the page.
             ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", None),
@@ -2273,6 +2310,20 @@ mod tests {
         ] {
             assert_eq!(window(rest), Ok(shown.map(str::to_owned)), "{rest:?}");
         }
+        let at = |body: &str, offset| sources.window_at(body, Some(offset)).map(|cut| cut.map(|cut| (cut.body, cut.fields)));
+        let long = "\n## Extracted text\n\nabc\ndefgh";
+        for (offset, shown, next) in
+            [(0, "abc\n", J::Int(4)), (2, "c\ndef", J::Int(7)), (4, "defgh", J::Null), (8, "h", J::Null)]
+        {
+            let (body, fields) = at(long, offset).unwrap().unwrap();
+            let J::Obj(window) = &fields.iter().find(|(name, _)| name == "window").unwrap().1 else { panic!() };
+            assert_eq!((body.as_str(), &window[0].1, &window[1].1), (shown, &J::Int(offset as i64), &next));
+        }
+        assert_eq!(at(long, 9), Err(Reason::ArgsUnported));
+        assert_eq!(at("\n## Extracted text\n\nabc\n", 0), Ok(None));
+        // Two lines with a time make a transcript, which an offset reads by another rule.
+        assert_eq!(at("[0:01] a\n[1] b\n", 0), Err(Reason::PageUnported));
+        assert_eq!(at("[0:01] a, [2]\n", 0), Ok(None));
         for rest in ["\n\nabcdef\n## Preserved notes\nmore", "\n\nabcdef <!-- exomem-origin:v1 x -->"] {
             assert_eq!(window(rest), Err(Reason::PageUnported), "{rest:?}");
         }
