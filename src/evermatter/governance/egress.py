@@ -13981,7 +13981,7 @@ def _entry_candidate_paths(
         if isinstance(value, str):
             if reference_markup is not None:
                 found.extend(reference_markup(value, directory))
-            # A reference to an identity names no path that a writer could guess, so it needs its proof everywhere.
+            # A reference to an identity names no path that a writer could guess, so it needs its proof here too.
             own_text = own_text and not memory_refs.has_ref_prefix(value.strip().casefold())
             value = _strip_identifier_prefix(value)
             if _current_parent_binding is not None:
