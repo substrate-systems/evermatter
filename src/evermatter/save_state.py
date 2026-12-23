@@ -200,6 +200,7 @@ class _Part:
 
 def _parts() -> tuple[_Part, ...]:
     from . import save_state_notes as notes
+    from . import save_state_originals as originals
     from . import save_state_rows as rows
     from . import save_state_sources as sources
 
@@ -217,6 +218,7 @@ def _parts() -> tuple[_Part, ...]:
         _Part("source", None, _registries, lambda root, _store: sources.state(root)),
         _Part("source", "on_disk", _source_folders, lambda root, _store: sources.on_disk(root)),
         _Part("source", "listed", _listings, sources.listed),
+        _Part("source", "originals", originals.basis, lambda root, _store: originals.state(root)),
     )
 
 

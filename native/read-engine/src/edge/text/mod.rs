@@ -6,6 +6,7 @@ pub mod fields;
 pub mod history;
 pub mod note;
 pub mod observation;
+pub mod original;
 pub mod prepared;
 pub mod recap;
 pub mod shared;

@@ -14,10 +14,10 @@ pub mod edited;
 mod existing;
 #[cfg(test)]
 mod hostile;
-mod links;
+pub(crate) mod links;
 mod logged;
 pub mod names;
-mod naming;
+pub(crate) mod naming;
 pub mod page;
 #[cfg(test)]
 mod proof;
@@ -25,9 +25,9 @@ mod relations;
 mod review;
 mod routing;
 mod rules;
-mod tags;
+pub(crate) mod tags;
 mod terminal;
-mod words;
+pub(crate) mod words;
 
 use std::borrow::Cow;
 use std::collections::HashSet;

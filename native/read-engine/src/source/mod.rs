@@ -5,6 +5,7 @@
 //! back to it before anything is written.
 
 mod listing;
+mod original;
 pub(crate) mod recap;
 mod rules;
 mod slug;
@@ -49,6 +50,10 @@ const FOLDERS: &str = "## By type";
 const CAPTURES: &str = "## Recent captures";
 const ACTIVITY: &str = "## Recent activity";
 const SOURCES: &str = "Sources";
+
+pub fn save_source(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    Ok(Decision::Commit(Box::new(original::plan(request, store)?)))
+}
 
 pub fn save_episode(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     Ok(Decision::Commit(Box::new(episode(request, store)?)))
