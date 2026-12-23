@@ -352,6 +352,11 @@ Under a class policy, an item whose effective classes the store cannot prove at 
 - **WHEN** an item or an item that would give it a class has a pending derivation, a Records row has a debt row, a derivation failed, own classes cannot be read, or a row's source facts are incomplete
 - **THEN** the item is withheld from filtering callers under a class policy
 
+#### Scenario: A page that waits for its derivation cites a classified page
+
+- **WHEN** a saved page gains an inheriting citation of a classified page, in any form that its derivation reads
+- **THEN** the page and its citers are withheld before that derivation, and the citers also after a delete before it
+
 #### Scenario: A restricted write that cites a file with no identity
 
 - **WHEN** a caller from whom a class policy withholds anything imports from, or cites, a file with no memory identity

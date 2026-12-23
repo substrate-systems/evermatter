@@ -944,7 +944,8 @@ def keep_deleted_inputs(tx: sqlite3.Connection, root: Path, paths: Iterable[str]
         claims.update(stored[path])
         keys = {(name, 0) for name in names} | {(key, 1) for key, reverse in claims if reverse}
         forward = {key for key, reverse in claims if not reverse}
-        own = own_classes(parsed.frontmatter, held)
+        label = own_classes(parsed.frontmatter, held)
+        own = parsed.own(held)
         known = set(own) | _retired_classes(tx, names, claims=True)
         if live:
             known |= _classes(tx, item)
@@ -955,7 +956,8 @@ def keep_deleted_inputs(tx: sqlite3.Connection, root: Path, paths: Iterable[str]
         names_json = json.dumps(sorted(keys))
         if known:
             _retire(tx, path, known, _NAMED, names_json, pending=True,
-                    label=_unreadable_label(parsed.frontmatter, own), inherited=sensitivity_classes.UNKNOWN not in own)
+                    label=_unreadable_label(parsed.frontmatter, label),
+                    inherited=sensitivity_classes.UNKNOWN not in own)
         if exact:
             gained = _claimed_classes(tx, forward, {name for name, reverse in keys if not reverse}) - known
             if gained:
@@ -3158,18 +3160,26 @@ class Overlay:
 @dataclass(frozen=True, slots=True)
 class _Pending:
     """What a pending page's bytes state: its frontmatter (None when it does not parse), its body relations and
-    the targets of its body links."""
+    the targets that its body names. `unread` says that the body could not be parsed."""
 
     frontmatter: Mapping[str, Any] | None
     title: str | None
     relations: tuple[tuple[str, str], ...]
     links: tuple[str, ...]
+    unread: bool = False
+
+    def own(self, held: frozenset[str]) -> tuple[str, ...]:
+        """The page's own classes, with the unknown marker for a body that nobody could read."""
+        own = own_classes(self.frontmatter, held)
+        return tuple(sorted({*own, sensitivity_classes.UNKNOWN})) if self.unread else own
 
 
 def _overlay_parse(path: str, body: bytes) -> _Pending:
     """`_Pending` from a page's bytes. A pure function of the bytes, so `derivation.underived_parsed` may keep it
-    while a failed page stays queued; the claim rules and the class registry are applied by the caller."""
-    from .. import markdown_relations, vault
+    while a failed page stays queued; the claim rules and the class registry are applied by the caller.
+
+    The body goes through the graph derivation's own reading, so a page names the same before and after indexing."""
+    from .. import epistemic_graph
 
     frontmatter, title = _page_input(path, body)
     if not path.lower().endswith(".md"):
@@ -3178,11 +3188,12 @@ def _overlay_parse(path: str, body: bytes) -> _Pending:
         text = body.decode("utf-8")
     except UnicodeDecodeError:
         return _Pending(None, None, (), ())
-    # Legacy bullets count too: an overlay that over-reads a claim withholds more, never less.
-    found = markdown_relations.scan_markdown_relations(text, include_legacy=True).candidates
-    relations = tuple((candidate.raw_kind or "", candidate.target) for candidate in found if candidate.target)
-    links = tuple(dict.fromkeys(match.group(0)[2:-2].strip() for match in vault.find_body_wikilinks(text)))
-    return _Pending(frontmatter, title, relations, links)
+    try:
+        found = epistemic_graph.authored_references(path, text)
+    except Exception:  # noqa: BLE001 - one page that its derivation cannot parse must not fail every restricted read
+        log.debug("the body of %s could not be read for lineage", path, exc_info=True)
+        return _Pending(frontmatter, title, (), (), unread=True)
+    return _Pending(frontmatter, title, found.relations, found.links)
 
 
 def _resolve(conn: sqlite3.Connection, keys: Iterable[str], *, limit: int = -1) -> set[int]:
@@ -3197,13 +3208,14 @@ def _pending_inputs(
     path: str, page: _Pending, rules: ClaimRules, priors: Iterable[str] = (),
 ) -> tuple[set[str], Claims]:
     """The names and authored claims that a save can add before its graph rows exist."""
-    from .. import memory_refs
+    from .. import memory_refs, page_lineage
 
     claims: Claims = {}
     frontmatter = page.frontmatter
     if frontmatter is not None:
         claims.update(frontmatter_claims(rules, frontmatter))
         claims.update(parent_claims(path, frontmatter))
+        priors = {*priors, *page_lineage.prior_paths(frontmatter, path)}
     for relation, target in page.relations:
         if rules.inherits(relation):
             _claim(claims, target, both=rules.symmetric(relation))
@@ -3297,7 +3309,7 @@ def _pending_seeds(
         item, claims, names = items.get(path), stated[path], names_of[path]
         # A body edit keeps its existing edges. The overlay reaches it if one of those edges can grow.
         may_inherit_pending = others and bool(names or claims.keys() - existing.get(item, set()))
-        would = set(own_classes(pending[path].frontmatter, held))
+        would = set(pending[path].own(held))
         for key in forward[path]:
             would |= retired.get((key, 0), set()) | by_name.get(key, set())
         for key in names:
