@@ -3217,8 +3217,21 @@ def seal_proposal(
             derived_by=prepared.derived_by,
             summary=prepared.summary,
         )
+    from .governance import egress
+
+    if "plan" in created and egress.caller_restricted(root):
+        created = {**created, "plan": {**created["plan"], "binding_manifest": [
+            _without_neighbours(item) for item in created["plan"]["binding_manifest"]]}}
     warnings = _plan_warnings(prepared.binding_manifest)
     return {**created, "warnings": warnings} if warnings else created
+
+
+def _without_neighbours(item: Mapping[str, Any]) -> Mapping[str, Any]:
+    """A binding as a restricted caller reads it. Each sealed rename lists endings of the names of files beside it,
+    which nothing judged for that caller."""
+    if not isinstance(prepared := item.get("prepared"), Mapping) or "renames" not in prepared:
+        return item
+    return {**item, "prepared": {key: value for key, value in prepared.items() if key != "renames"}}
 
 
 def _plan_warnings(binding_manifest: Iterable[Mapping[str, Any]]) -> list[str]:
@@ -3499,10 +3512,7 @@ def _shown_steps(root: Path, plan: Mapping[str, Any], committed: set[str]) -> tu
     kinds = {step["step_id"]: index for index, step in enumerate(steps)}
     for index, item in enumerate(bindings):
         if item["step_id"] not in committed and _reads_binding(root, item, readable):
-            if isinstance(prepared := item.get("prepared"), Mapping) and "renames" in prepared:
-                # Each rename lists endings of the names of files beside it, which nothing judged for this caller.
-                bindings[index] = {**item, "prepared": {
-                    key: value for key, value in prepared.items() if key != "renames"}}
+            bindings[index] = _without_neighbours(item)
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}

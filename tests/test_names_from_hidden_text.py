@@ -491,6 +491,29 @@ def test_a_stored_step_on_a_readable_page_shows_until_the_page_changes(root_vaul
         assert not any(word in str(shown).lower() for word in TEXT)
 
 
+def test_the_answer_to_a_planned_move_names_no_hidden_file_beside_the_page(root_vault: Path) -> None:
+    """The plan keeps the endings of neighbour names that start with the page's name, to tell its links apart. The
+    short answer leaves the plan out, so ask the module that builds the long one."""
+    steps = [{"step_id": "move", "kind": "move", "args": {
+                 "old_path": "Insights/Quay runbook.md", "new_path": "Insights/Pier runbook.md"}},
+             {"step_id": "repoint", "kind": "repoint-links", "args": {}}]
+    with library_scope():
+        moved = _write(root_vault, "Quay runbook", note_type="insight")
+        (root_vault / f"{moved} zebra.md").write_text("---\ntitle: Zebra\n---\n\nText.\n", encoding="utf-8")
+        with (root_vault / _write(root_vault, "Tide table", note_type="insight")).open("a", encoding="utf-8") as page:
+            page.write(f"\nSee [[{moved.removesuffix('.md')}]].\n")
+        find.clear_cache()
+        whole = curation.propose(root_vault, {"version": 1, "title": "Rename", "steps": steps})
+    _withhold_from_external(root_vault, "Insights/Quay runbook.md zebra.md")
+
+    with request_scope(RESTRICTED_WRITER):
+        planned = curation.propose(root_vault, {"version": 1, "title": "Rename it", "steps": steps})
+    assert "zebra" in str(whole)
+    assert "zebra" not in str(planned)
+    sealed = curation.CurationStore(root_vault).load_plan(planned["run_id"])
+    assert "zebra" in str(sealed["binding_manifest"])
+
+
 def test_a_proposed_undo_shows_a_restricted_caller_no_line_that_it_puts_back(root_vault: Path) -> None:
     """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back."""
     with library_scope():
