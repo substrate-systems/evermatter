@@ -588,7 +588,7 @@ def test_a_page_that_is_served_brings_what_keeps_going_wrong_with_it(
 
     path = f"{LEDGER}/_collection.md"
     register(path, ledger("Beacon ledger", "claims:\n  terms: [beacon fuel, night watch]\n", "a1"))
-    monkeypatch.setattr(due_state, "recurrence_view", lambda _root, _sees=None: [
+    monkeypatch.setattr(due_state, "recurrence_view", lambda _root, _sees=None, payload=None: [
         group("lantern-oil-mix", "Lantern oil mix", 3, "2026-09-02"),
         group("wick-trimming", "It's a \"wick\"", 4, None, regressed=True, latest_settled="2026-08-31"),
         group("beacon-schedule", "", 4, "2026-09-04"),

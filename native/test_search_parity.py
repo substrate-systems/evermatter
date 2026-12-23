@@ -59,6 +59,7 @@ from evermatter import (  # noqa: E402
     scene_frames,
     semantic_contract,
     server_transfer,
+    vault,
 )
 from evermatter import server as server_module  # noqa: E402
 from evermatter.collection_store import capability, connection  # noqa: E402
@@ -172,6 +173,12 @@ def lenders(path: str, hit: dict) -> set[str]:
     return paths
 
 
+def heading(path: str) -> str:
+    """The title that a page of the vault gives itself in its first heading."""
+    lines = (vault.resolve_vault() / path).read_text(encoding="utf-8").splitlines()
+    return next((line.removeprefix("# ") for line in lines if line.startswith("# ")), "")
+
+
 def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: dict, shape: str) -> None:
     assert (served.status, served.reason) == ("served", None), (shape, oracle)
     # The order of the fields and the type of each value are part of the reply, so the texts are compared.
@@ -188,9 +195,9 @@ def same_search(oracle: dict, served: read_engine_client.EngineReply, logged: di
     released += [(entity["path"], entity) for entity in [*named.get("resolved", []), *named.get("candidates", [])]]
     ours = [(record["path"], json.loads(record["fragment"] or "null")) for record in served.records]
     beside = {path for path, unit in ours if (path, unit) not in released}
-    # A link that shows its page's title names that page too. These pages are named as their titles are.
+    # A link that shows its page's title names that page too.
     links = {name for hit in oracle["hits"] for name in re.findall(r"\[\[([^]|#]+)", hit.get("excerpt", ""))}
-    beside -= {path for path, unit in ours if unit is None and Path(path).stem in links}
+    beside -= {path for path, unit in ours if unit is None and heading(path) in links}
     assert [unit for unit in ours if unit in released] == released, shape
     assert beside == {lender for path, hit in zip(shown, oracle["hits"], strict=True) for lender in lenders(path, hit)}, shape
     # A dataset's values leave at the full level or not at all, so the door must know them.
@@ -819,7 +826,7 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
             old = await tool("read_page", {"page": first["path"]})
             link = f"[[{first['path'].removesuffix('.md')}]]"
             await asyncio.to_thread(save, vault_root, bell, file_page(
-                301, "Quay bell", f"See {link}: the bell rang at dawn.\n\n## Relations\n\n- supports: {link}\n"))
+                301, "Quay bell", f"See {link}: the bell rang at dawn.\n\n## Relations\n\n- supports: {link}\n", type="insight"))
             await settled(vault_root, [first["path"], bell])
             assert (await asked("lantern fee", limit=1))[0] == [told]
             titles, reply = await asked("bell rang dawn")

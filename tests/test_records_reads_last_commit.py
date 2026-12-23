@@ -651,10 +651,12 @@ def test_the_read_door_decides_a_collection_that_a_recall_names_as_the_worker_do
 
     def decided():
         with request_scope(OWNER):
-            return read_door_search.withheld(root, answer), egress.postfilter("activate_context", packet, root)
+            # The filter also gives each recall a number of its own.
+            shown = egress.postfilter("activate_context", packet, root)["map"]
+            return read_door_search.withheld(root, answer), shown
 
     worker = decided()
-    assert worker == (([manifest_path()], {"map": {"items": []}}) if closed else ([], packet))
+    assert worker == (([manifest_path()], {"items": []}) if closed else ([], packet["map"]))
     monkeypatch.setattr(runtime, "_server", lambda _root: None)
     with read_door_serve._owned_pages(root):
         assert decided() == worker
