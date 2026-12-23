@@ -25,6 +25,7 @@ from test_store_second_writer import (  # noqa: F401
 )
 
 from evermatter import (
+    mutation_terminal,
     save_door,
     save_protocol,
     save_settle,
@@ -256,7 +257,8 @@ def test_a_redeem_that_died_after_it_asked_the_core_ends_at_the_next_sweep(claim
     redeem has none."""
     assert save_settle.claim(claims, "key", "digest", T)
     assert claims.dead_redeem_claim("key", None) == ("open", None), "a reader asks no store"
-    store = Store(saved=saved, result={"path": PAGE, "mutated": True})
+    store = Store(saved=saved, result=mutation_terminal.committed_terminal(
+        {"path": PAGE}, request_id="request", receipt_id=None, idempotency_key=None))
     standing, reply = claims.dead_redeem_claim("key", None, settle=store.settle)
     assert standing == ("applied" if saved else "uncommitted")
     assert reply is None or reply["path"] == PAGE

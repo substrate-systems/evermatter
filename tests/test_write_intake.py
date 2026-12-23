@@ -392,18 +392,30 @@ def test_a_resend_while_queued_returns_the_same_receipt_and_commits_once(
     assert len(_pages_titled(vault, "Queued save 2")) == 1
 
 
-@pytest.mark.parametrize("claim", ["saved", "still_runs", "unreadable"])
-def test_a_resend_behind_a_queue_is_no_second_save(
-    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, claim: str
+_REMARK = {
+    "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
+    "operation": "add", "category": "operating_constraint", "content": "A resent save lands once",
+}
+
+
+def _times_on_its_page(vault: Path, remark: dict) -> int:
+    return (vault / remark["path"]).read_text(encoding="utf-8").count(remark["content"])
+
+
+@pytest.mark.parametrize(("way", "claim"), [
+    *(("queue", claim) for claim in ("saved", "still_runs", "unknown", "unreadable")),
+    # An unknown save that nothing holds runs again once the line is free (OpenSpec settle-unknown-save-outcomes).
+    *(("line_clears", claim) for claim in ("saved", "still_runs", "unreadable")),
+    *(("line_stays", claim) for claim in ("saved", "still_runs", "unknown", "unreadable")),
+])
+def test_a_resend_that_meets_a_queue_or_a_busy_line_is_no_second_save(
+    vault: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch, way: str, claim: str
 ) -> None:
     """Defect: a remark stood on its page twice. The client sent a saved remark again while another save waited in the
-    queue, and the call was queued as a new save, because nothing asked whether its key had one already."""
+    queue, or while other saves stood in line for the boundary, and the call was queued as a new save, because nothing
+    asked whether its key had one already."""
     writer, holder = managers
     observe = _command("observe_memory")
-    remark = {
-        "path": "Knowledge Base/Notes/Insights/percentage-based-feature-flag-rollout.md",
-        "operation": "add", "category": "operating_constraint", "content": "A resent save behind a queue lands once",
-    }
     begun, release = threading.Event(), threading.Event()
 
     def held_leaf(root: Path, *injected, **kwargs):
@@ -415,39 +427,117 @@ def test_a_resend_behind_a_queue_is_no_second_save(
     def save_in_another_process() -> None:
         """The save of a process that this one shares no memory with, only the claims."""
         with request_scope(local_owner_principal(surface="mcp")):
-            holder.invoke(replace(observe, leaf=held_leaf), (vault,), dict(remark),
+            holder.invoke(replace(observe, leaf=held_leaf), (vault,), dict(_REMARK),
                           implicit_idempotency_scope="principal:session-a")
 
-    first = threading.Thread(target=save_in_another_process)
+    original, first = threading.Thread(target=save_in_another_process), {}
     if claim == "still_runs":
-        first.start()
+        original.start()
         assert begun.wait(_HOLD_SECONDS)
     else:
-        assert "queued_write" not in _send(observe, vault, remark)
-    with ExitStack() as held:
-        if claim != "still_runs":
-            held.enter_context(_Hold(holder, vault))
-        waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 62))
-        assert waiting["state"] == "queued" and drainer.has_backlog()
-        if claim == "unreadable":
-            def unreadable(_origin):
-                raise OSError("invented: the claims cannot be read")
+        first = _send(observe, vault, _REMARK)
+        assert "queued_write" not in first
+    if claim == "unknown":
+        with writer.idempotency._connect() as conn:
+            marked = conn.execute("UPDATE mutations SET result = ? WHERE state = 'completed'",
+                                  (writer_lease._OUTCOME_UNKNOWN_PAYLOAD,))
+            assert marked.rowcount == 1
 
-            monkeypatch.setattr(writer.idempotency, "has_retained_claim", unreadable)
-        try:
-            answer = _send(observe, vault, remark)
-        except OpError as error:
-            answer = {"code": error.code}
+    line = writer._capture_queue
+    ahead = None if way == "queue" else line.enter_line()
+    waiting = None
+    with ExitStack() as held:
+        if ahead is not None:
+            held.callback(line.leave, ahead)
+        elif claim != "still_runs":
+            held.enter_context(_Hold(holder, vault))
+        if way == "queue":
+            waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 62))
+            assert waiting["state"] == "queued" and drainer.has_backlog()
+        if claim == "unknown" or way == "line_stays":
+            monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.5")
+        with monkeypatch.context() as during:
+            if claim == "unreadable":
+                def unreadable(*_args, **_kwargs):
+                    raise OSError("invented: the claims cannot be read")
+
+                during.setattr(writer.idempotency, "_foreground_row", unreadable)
+            if way == "line_clears":
+                asked = writer.idempotency.has_retained_claim
+
+                def clear_the_line(origin):
+                    line.leave(ahead)
+                    return asked(origin)
+
+                during.setattr(writer.idempotency, "has_retained_claim", clear_the_line)
+            try:
+                answer = _send(observe, vault, _REMARK)
+            except OpError as error:
+                answer = {"code": error.code, "committed": error.details.get("committed")}
         release.set()
     if claim == "still_runs":
-        first.join(_HOLD_SECONDS)
-        assert answer.get("code") in {"MUTATION_BUSY", "MUTATION_ACKNOWLEDGEMENT_PENDING"} or answer["committed"] is None
+        original.join(_HOLD_SECONDS)
+
+    if claim in ("still_runs", "unknown") or (way, claim) == ("line_stays", "unreadable"):
+        assert answer["committed"] is None, answer
+    elif way == "line_stays":
+        assert answer["committed"] is True and "an identical save already landed" in answer["user_summary"], answer
     else:
-        assert "queued_write" not in answer and "code" not in answer, answer
-    _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
+        assert "queued_write" not in answer and answer.get("user_summary") == first["user_summary"], answer
+    if waiting is not None:
+        _wait_for_state(vault, waiting["queued_write"]["ref"], "applied")
     _wait_for_drainer_recount(vault)
-    page = vault / remark["path"]
-    assert page.read_text(encoding="utf-8").count(remark["content"]) == 1
+    assert _times_on_its_page(vault, _REMARK) == 1
+
+
+def test_a_queue_keeps_its_rules_for_a_new_key_and_for_a_key_with_other_arguments(
+    vault: Path, managers, drainer
+) -> None:
+    """Realistic failure: the look at the claim stops a first send from being queued, or the queue saves a second text
+    under a key that already named another one."""
+    _, holder = managers
+    observe = _command("observe_memory")
+    other = {**_REMARK, "content": "Another text under a used key"}
+    fresh = {**_REMARK, "content": "A first send behind the queue"}
+
+    def send(key: str, remark: dict) -> dict:
+        with request_scope(local_owner_principal(surface="mcp")):
+            return writer_lease.invoke_command(observe, vault, idempotency_key=key, **remark)
+
+    assert "queued_write" not in send("remark-1", _REMARK)
+    with _Hold(holder, vault):
+        waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 63))
+        assert waiting["state"] == "queued" and drainer.has_backlog()
+        with pytest.raises(OpError) as reused:
+            send("remark-1", other)
+        queued = send("remark-2", fresh)
+    assert reused.value.code == "IDEMPOTENCY_KEY_REUSED"
+    assert queued["state"] == "queued"
+    _wait_for_state(vault, queued["queued_write"]["ref"], "applied")
+    _wait_for_drainer_recount(vault)
+    assert [_times_on_its_page(vault, remark) for remark in (_REMARK, other, fresh)] == [1, 0, 1]
+
+
+def test_a_saved_call_sent_again_for_an_early_receipt_is_answered_from_its_claim(
+    vault: Path, tmp_path: Path, managers, drainer, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Realistic failure: a login that gets its receipt before the save runs sends a saved remark again behind a queue,
+    and the remark is accepted as a new save."""
+    _, holder = managers
+    caller, retry = _remote_owner(tmp_path, monkeypatch)
+    observe = _command("observe_memory")
+    with monkeypatch.context() as another_process:
+        another_process.setattr(writer_lease, "get_manager", lambda: holder)
+        another_process.setattr(write_intake, "drainer_for", lambda _root: None)
+        first = _send(observe, vault, _REMARK, principal=caller, scope=retry)
+    with _Hold(holder, vault):
+        waiting = _send(_command("remember"), vault, _remember_kwargs(vault, 64))
+        assert waiting["state"] == "queued" and drainer.has_backlog()
+        with write_intake.receipt_delivery(managed_receipts=True):
+            answer = _send(observe, vault, _REMARK, principal=caller, scope=retry)
+    assert "queued_write" not in answer and answer.get("user_summary") == first["user_summary"], answer
+    _wait_for_drainer_recount(vault)
+    assert _times_on_its_page(vault, _REMARK) == 1
 
 
 def test_disabling_intake_stops_new_acceptance_and_keeps_existing_retries(
