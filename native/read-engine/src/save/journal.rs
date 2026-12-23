@@ -101,7 +101,7 @@ mod tests {
         let folder = std::env::temp_dir().join(format!("evermatter-journal-{}", std::process::id()));
         fs::create_dir_all(&folder).unwrap();
         let token = Token::try_from("0123456789ab7000800000000000abcd".to_owned()).unwrap();
-        let mut journal = Journal::begin(&folder, &token, Command::SaveEpisode, &json!({"title": "Fog"})).unwrap();
+        let mut journal = Journal::begin(&folder, &token, Command::SaveEpisode, &json!({"title": "Fog at the pier"})).unwrap();
         let keep = |journal: &mut Journal, name: &str| {
             let page = PageRef::new(name).unwrap();
             let held = canonical::stored(&store, &page).unwrap().unwrap();
@@ -114,7 +114,7 @@ mod tests {
         fs::remove_dir_all(&folder).unwrap();
         let lines: Vec<Value> = written.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
         let last = lines.iter().rposition(|line| line["command"] == "save_episode").unwrap();
-        assert_eq!(lines[last]["args"]["title"], "Fog");
+        assert_eq!(lines[last]["args"]["title"], "Fog at the pier");
         assert_eq!(lines[last + 1..].iter().map(|line| &line["path"]).collect::<Vec<_>>(), ["log.md"]);
     }
 }

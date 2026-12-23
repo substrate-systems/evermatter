@@ -20,7 +20,7 @@ use crate::derive::resolve::title_key;
 use crate::derive::rows::{Cell, Row};
 use crate::derive::tokens::Tokenizer;
 use crate::derive::unicode::{casefold, Version};
-use crate::derive::{Derivation, Source};
+use crate::derive::{standing, Derivation, Source};
 use crate::protocol::Reason;
 
 /// `lexstore.SCHEMA_VERSION`: the catalogue whose rows this engine writes. A test compares the two.
@@ -92,9 +92,11 @@ pub fn write(tx: &Connection, known: Known, revision: i64) -> Result<(), Refusal
             [],
         )?;
     }
+    let naming = lineage::naming(tx)?;
     for (page, derived) in pages.iter().zip(&derived) {
         lineage::write(tx, page.path(), &page.lineage(derived, &catalogue)?)?;
     }
+    lineage::keep_naming(tx, naming)?;
     for page in &pages {
         tx.execute("DELETE FROM sensitivity_owed WHERE key = ?1", [page.path()])?;
     }
@@ -117,7 +119,8 @@ fn settled(tx: &Connection, inputs: &Inputs) -> Result<(), Refusal> {
         && exists(tx, journal, [])?
         && stamp("core_registry_version")? == Some(inputs.relations.core_version.to_string())
         && stamp("extension_registry_hash")?.as_ref() == Some(&inputs.relations.extension_hash)
-        && stamp("traversal_profile_hash")?.is_some();
+        && stamp("traversal_profile_hash")?.is_some()
+        && standing::behind(tx, inputs)?.is_none();
     if is_settled { Ok(()) } else { Err(Refusal::StoreSchema) }
 }
 

@@ -134,6 +134,17 @@ def test_every_command_is_known_and_its_refusal_leaves_the_store_and_the_token_f
     assert sum(counted["refused"].values()) == len(save_protocol.COMMANDS) + 2
 
 
+def test_a_state_that_does_not_fit_the_core_is_refused_with_what_is_wrong(client, store, grant):  # noqa: F811
+    """Catches a refusal that leaves open which table differs, and one that hands out a text of the vault."""
+    assert grant() is None
+    for state, named in (({}, "no inputs"), ({"inputs": {}}, "missing field"),
+                         ({"inputs": {"versions": {"unicode": "13.0.0"}}}, "no tables of Unicode 13.0.0"),
+                         ({"inputs": {"versions": "Quokka census"}}, "invalid type: string")):
+        refused = ask(client, store, state=state)
+        assert refused.reason == "registry_skew" and named in refused.skew, state
+        assert "Quokka" not in refused.skew
+
+
 def test_the_core_holds_a_grant_only_while_the_worker_can_stand_behind_it(client, grant):
     """Catches a grant that outlives what it rests on: the core would write beside a new owner, or unseen by the
     caches."""

@@ -23,7 +23,7 @@ use crate::derive::units::Unit;
 use crate::derive::value::V;
 use crate::derive::Derived;
 use crate::json::J;
-use crate::protocol::Reason::{CollectionShape, PageUnported, RegistrySkew, Surface};
+use crate::protocol::Reason::{CollectionShape, PageUnported, Surface};
 use crate::rows::Stored;
 use crate::save::Refusal;
 
@@ -114,6 +114,11 @@ impl Basis {
 type Facets = BTreeMap<String, BTreeSet<String>>;
 
 impl Routing {
+    /// Whether the store has the collections that Python read this from, if the answer names one at all.
+    pub fn fits(&self, store: &Connection) -> Result<bool, Refusal> {
+        Ok(self.is_quiet || manifests(store)? == self.manifests)
+    }
+
     /// What the answer says of the page's collection, if anything, and which rows that rests on.
     pub fn advice(
         &self, store: &Connection, page: &Page, note: &Side, units: &[&Unit], rules: &Rules,
@@ -121,7 +126,6 @@ impl Routing {
         if self.is_quiet {
             return Ok((None, Basis::default()));
         }
-        require(manifests(store)? == self.manifests, RegistrySkew)?;
         let tags = strings(page.field("tags"))?;
         let unit_tags = units.iter().flat_map(|unit| unit.tags.iter().map(String::as_str));
         let title = page.title_as_written();

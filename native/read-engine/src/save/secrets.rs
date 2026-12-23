@@ -108,7 +108,7 @@ const SHAPES: [(&str, &[Part]); 10] = [
         &[Edge, AnyCase(&["bearer"]), Run(is_space, 1, MANY), Run(is_value, 16, MANY)],
     ),
     (
-        r#"(?i:(?:\b(?:api[_-]?key|secret|password|passwd|token)\s*[=:]\s*["']?[A-Za-z0-9._~+/-]{16,}["']?))"#,
+        r#"(?i:(?:\b(?:api[_-]?key|secret|password|passwd|token)\s*[=:]\s*[\"']?[A-Za-z0-9._~+/-]{16,}[\"']?))"#,
         &[
             Edge,
             AnyCase(&["apikey", "api_key", "api-key", "secret", "password", "passwd", "token"]),

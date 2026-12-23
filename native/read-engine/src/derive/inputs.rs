@@ -8,6 +8,7 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 
 use super::parse::Grammar;
+use super::resolve::name_key;
 use super::unicode::{casefold, strip, Version};
 use super::{linkify_tables, lineage, media, scopes, stem, units, Derived, Refusal};
 
@@ -18,6 +19,8 @@ pub struct Inputs {
     pub note_types: NoteTypes,
     /// The kind of a unit that has no heading.
     pub compact_kind: String,
+    /// `semantic_units.MAX_CATEGORIES`: how many categories a unit may have.
+    pub max_categories: usize,
     /// `semantic_labels`: the verdict that each folded spelling names.
     pub verdicts: BTreeMap<String, String>,
     /// The frontmatter keys that `structural_frontmatter` keeps.
@@ -338,6 +341,13 @@ impl Layout {
         page.strip_suffix(".md").unwrap_or(page)
     }
 
+    /// `sensitivity_lineage._full_path`: whether a path or a lookup key starts with the managed folder. Where the vault's
+    /// root is that folder, no text shows it.
+    pub fn is_full_path(&self, text: &str) -> bool {
+        let folder = self.prefix.strip_suffix('/');
+        folder.zip(text.split_once('/')).is_some_and(|(folder, (head, _))| name_key(head) == name_key(folder))
+    }
+
     pub fn is_curated(&self, head: &str) -> bool {
         self.curated.contains(head)
     }
@@ -476,6 +486,7 @@ impl Inputs {
         Grammar {
             attributes: place.lane.is_none(),
             compact_kind: &self.compact_kind,
+            max_categories: self.max_categories,
             read_by_model: &self.media.read_by_model,
             unicode: self.versions.unicode,
         }

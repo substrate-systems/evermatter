@@ -33,9 +33,10 @@ use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE};
 const WAIT: Duration = Duration::from_millis(250);
 const HOLD: Duration = Duration::from_millis(250);
 /// The tokens whose outcome and whose result stay however old the clock makes them, counted by the rows of `store_meta`
-/// since: a save adds two. A clock that jumped ahead makes every token old, and one that then comes back would find a
-/// save without its outcome, which reads as a save that never landed.
-const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 4_000), (rows::RESULT, 400)];
+/// since: a save adds two, and puts a third one back (`lineage::keep_naming`), which takes a new row. A clock that jumped
+/// ahead makes every token old, and one that then comes back would find a save without its outcome, which reads as a save
+/// that never landed.
+const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 6_000), (rows::RESULT, 600)];
 /// `schema.SCHEMA_VERSION`: the store whose rows this engine writes. A test compares the two.
 pub const STORE_SCHEMA: &str = "25";
 
@@ -410,6 +411,7 @@ mod tests {
             for (prefix, _) in KEPT_ROWS {
                 store.execute("INSERT INTO store_meta VALUES (?1, 'saved')", [format!("{prefix}{}", made(at))]).unwrap();
             }
+            super::super::lineage::keep_naming(&store, Some("[2, 3, null]".to_owned())).unwrap();
         }
         let is_kept = |prefix: &str, at: u64| -> bool {
             let kept = "SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ?1)";

@@ -140,6 +140,7 @@ pub struct Grammar<'a> {
     pub attributes: bool,
     /// The kind of a unit that has no heading.
     pub compact_kind: &'a str,
+    pub max_categories: usize,
     /// The media whose text a model writes.
     pub read_by_model: &'a BTreeSet<String>,
     pub unicode: unicode::Version,
@@ -243,7 +244,7 @@ fn semantics(
         let links = masked_links(&blanked);
         (Cow::Owned(blanked.iter().collect()), blanked, links)
     };
-    let units = units::scan(&authored, grammar.compact_kind)?;
+    let units = units::scan(&authored, grammar.compact_kind, grammar.max_categories)?;
     let mut excluded = owned.clone();
     excluded.extend(&reserved);
     excluded.extend(media::machine_text(&authored, fields, grammar.read_by_model));
@@ -292,7 +293,8 @@ mod tests {
     fn read_text(text: &str) -> Reading {
         let read_by_model = BTreeSet::new();
         let unicode = unicode::Version::newest();
-        let grammar = Grammar { attributes: false, compact_kind: "", read_by_model: &read_by_model, unicode };
+        let grammar =
+            Grammar { attributes: false, compact_kind: "", max_categories: 8, read_by_model: &read_by_model, unicode };
         read(text.to_owned(), grammar).unwrap()
     }
 

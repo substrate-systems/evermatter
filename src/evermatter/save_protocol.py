@@ -80,6 +80,8 @@ class SaveReply:
     timings: dict[str, float] = field(default_factory=dict)
     #: The pages that `UNPLACED` is about.
     unplaced: list[str] = field(default_factory=list)
+    #: What of the state does not fit the core or the store, for a save refused with ``registry_skew``.
+    skew: str | None = None
 
 
 @dataclass(frozen=True)
@@ -284,4 +286,5 @@ def _read(answer: dict[str, Any], token: str) -> SaveReply:
         revision=revision,
         timings=dict(answer.get("timings") or {}),
         unplaced=list(answer.get("unplaced") or []),
+        skew=answer.get("skew"),
     )
