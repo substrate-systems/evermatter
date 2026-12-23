@@ -201,6 +201,16 @@ When a removal's claims may still bring a class that stored lineage lacks, the s
 - **THEN** the lineage tick SHALL resolve that removal and release its citers without waiting for the failing page
 - **AND** while a removal waits, `memory_settings` SHALL name the pages and items that it waits for
 
+#### Scenario: The store thread looks for work while the removal of a file waits
+
+- **WHEN** a file is removed while its page cannot be indexed, the registry pass runs or the naming pass runs, and that ends
+- **THEN** the lineage tick SHALL resolve the removal, and the note that cites the file SHALL hold the file's classes
+
+#### Scenario: One part of a lineage batch fails
+
+- **WHEN** resolving a removal fails at every lineage tick
+- **THEN** the store SHALL still derive the pages, files and rows that wait, and the citers of the removed item stay withheld
+
 ### Requirement: The owner assesses a retired name whose classes are unknown
 
 `memory_settings` SHALL list, for the owner alone, each removed item that left a name holding the unknown marker, with its path, its unreadable label value and its names. The owner SHALL be able to set, and later reset, the classes of a listed name there, in a change of its own. The store SHALL record each assessment, SHALL release no citer before a recheck, and SHALL refuse any other caller.
@@ -388,7 +398,7 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 
 ### Requirement: A store proves that its lineage follows the release's naming rule
 
-A store without the naming proof SHALL name every item again. A transaction SHALL end when its time slice is over, between two items or two groups of one item's citers, and the next SHALL go on there. The pass SHALL NOT wait for an overlay file. When a release with another naming rule derives an item, or keeps the names of a removed one, that transaction SHALL delete the proof, also when that release does not know it. A change of the claim rules SHALL make the store derive every page again.
+A store without the naming proof SHALL name every item again. A transaction SHALL end when its time is over or a request waits, between two items or two groups of one item's citers, and the next SHALL go on there. The pass SHALL NOT wait for an overlay file. When a release with another naming rule derives an item, or keeps the names of a removed one, that transaction SHALL delete the proof, even if it does not know it. A change of the claim rules SHALL make the store derive every page again.
 
 #### Scenario: A release changes only the naming rule
 
