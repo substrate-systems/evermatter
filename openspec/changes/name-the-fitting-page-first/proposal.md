@@ -9,7 +9,7 @@ Two causes. The first line lists the task-context candidates before the turn sli
 - `user_summary` names the turn slice's pages before the candidates. When the slice alone would fill the three places, the last one goes to the first candidate.
 - The `task_read` step says to open a ref from the turn slice first, only while the reply holds a slice item.
 - A page's stored description is taken from its prose without headings, unit metadata rows, and the lines and sections of the categories that the registry gives to the contact intent. A phone number therefore no longer describes a person's page.
-- Every description is made again once after the update, and again when those categories change. The stored rows keep serving until then.
+- Every description is made again once after the update, and again when those categories change: in the background, in batches that survive a stop. The stored rows keep serving until then, and no change to the vault waits for it.
 
 ## Capabilities
 

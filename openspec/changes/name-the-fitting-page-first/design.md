@@ -16,11 +16,19 @@ The step stays `task_read`, so no client sees a new state. Its text comes from t
 
 `lede` stays as it is. Headings become blank lines before it is called. The old rule also hid what stood right under a heading, so the same step leaves out a unit's metadata rows and a section whose heading names a contact category. Contact is registry data: the categories of the roles with the contact intent, with every spelling that the vault's semantic-language registry resolves to them.
 
-### One full fold, without a wipe
+### Each row says what its description was made on
 
-The catalogue records what its descriptions were made on: a revision number and the contact spellings. Another value owes one full fold, as unfilled tags do. The fold reads pages, not their units. Until it lands, an owner's recall serves the stored rows as stale, and a restricted caller is told that the index is warming. `FOLD_BASIS` would also cause a full fold, but it empties the catalogue for every caller first.
+Each row carries a mark: a digest of the rule's revision and the contact spellings. A row with another mark is owed a new description. A background pass makes these a hundred pages and one commit at a time, after the pass that follows the vault. A pass that is stopped goes on where it ended, and a new page never waits for it. An old description is no missing page, so it does not count as lag: a restricted caller, who abstains while the listing lags, is served as before.
+
+An older release that shares the catalogue writes rows without the mark, so the next pass of this release finds them again. One mark for the whole catalogue could not say that, and it owed a full fold that every change to the vault had to wait for. `FOLD_BASIS` would also cause a full fold, but it empties the catalogue for every caller first.
+
+Outside a managed runtime nothing runs in the background, so each call that looks at the catalogue makes one batch.
+
+### A broken registry file changes no description
+
+While the role file or the semantic-language file cannot be read, the registries answer with what ships. The catalogue then keeps the contact spellings of its last fold. Otherwise a slip in that file would put phone numbers back and cost a pass over every page, and its repair another.
 
 ## Risks
 
-- A description made before the update can show a contact line until the background fold lands.
+- A description made before the update can show a contact line until the background pass reaches its page.
 - A category alias that only a project's own registry instance declares is not read as contact.

@@ -191,9 +191,12 @@ class Entry:
     profile: bool = False
     #: The manifest's semantic profile, carried only for collection entries.
     collection_profile: str = ""
+    #: What the description was made on (`page_description.basis`); empty when a release without this mark wrote the row.
+    #: No part of the digest: a new mark on the same description is no change that a reader could see.
+    described_by: str = ""
 
     def digest(self) -> str:
-        """Identity of everything this entry stores, to diff a stored row without loading it."""
+        """Identity of everything a reader sees of this entry, to diff a stored row without loading it."""
         payload = json.dumps(
             [
                 self.kind, self.anchor_kind, self.path, self.ref, self.title, self.description,
@@ -355,7 +358,10 @@ class ContextCatalogue:
             conn.execute("ALTER TABLE entries ADD COLUMN self_mark INTEGER NOT NULL DEFAULT 0")
         if "entity_type" not in columns:
             conn.execute("ALTER TABLE entries ADD COLUMN entity_type TEXT NOT NULL DEFAULT ''")
+        if "described_by" not in columns:
+            conn.execute("ALTER TABLE entries ADD COLUMN described_by TEXT NOT NULL DEFAULT ''")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_thread ON entries(thread_key)")
+        conn.execute("CREATE INDEX IF NOT EXISTS entries_described_by ON entries(described_by) WHERE entry_id = path")
         conn.execute("CREATE INDEX IF NOT EXISTS entries_stance ON entries(stance) WHERE stance = 1")
         if not _skill_index_current(conn):
             with conn:
@@ -441,9 +447,25 @@ class ContextCatalogue:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
         return self._meta("entry_tags_filled") == "1"
 
-    def descriptions_current(self) -> bool:
-        """Whether one full fold has made every description as the code and the contact categories make it now."""
-        return self._meta("description_basis") == page_description.basis(page_description.contact_labels(self.vault_root))
+    def described_otherwise(self, limit: int, *, after: str = "") -> list[tuple[str, str]]:
+        """Up to `limit` pages past `after`, as (path, kind), whose description was made on another basis than today's.
+
+        A pending page is left out: it waits on its own fold, which describes it too.
+        """
+        conn = self._connect()
+        if conn is None:
+            return []
+        basis = page_description.basis(_contact(self.vault_root, self._meta))
+        found = [
+            (str(path), str(kind))
+            for side in ("<", ">")  # each side is one range of the index, so nothing is read when every row is current
+            for path, kind in conn.execute(
+                f"SELECT path, kind FROM entries WHERE entry_id = path AND described_by {side} ? AND path > ? "
+                "AND path NOT IN (SELECT path FROM pending) ORDER BY path LIMIT ?",
+                (basis, after, limit),
+            )
+        ]
+        return sorted(found)[:limit]
 
     def freshness_stamp(self) -> str:
         return self._meta("freshness_key") or ""
@@ -913,7 +935,7 @@ class ContextCatalogue:
         `expected` binds a path to the file signature a freshness delta
         observed; a file that differs is left in `pending`. `limit` folds that
         many pages and leaves the rest in `pending`. `fill_tags` runs one full fold when the
-        entries' tags were never stored, or their descriptions were made on another basis: only a background pass sets it, since a full fold ignores `limit`.
+        entries' tags were never stored: only a background pass sets it, since a full fold ignores `limit`.
         `prove` is the graph's cold-proof mode: a request passes `SINGLE_FLIGHT`, so a graph
         proof another reader is running, or one a managed request starts in the background,
         leaves the stored edges as they are and the catalogue reports them `warming`.
@@ -1011,7 +1033,7 @@ class ContextCatalogue:
 _ENTRY_COLUMNS = (
     "entry_id", "kind", "anchor_kind", "path", "ref", "title", "description", "description_origin",
     "status", "lifecycle_class", "activity", "thread_key", "thread_order", "source_signature", "stance", "skill",
-    "profile", "self_mark", "entity_type", "collection_profile", "skill_mode", "skill_when",
+    "profile", "self_mark", "entity_type", "collection_profile", "skill_mode", "skill_when", "described_by",
 )
 
 
@@ -1093,8 +1115,6 @@ class _Fold:
         })
         # The frontmatter keys of the identity role, read once: a fold judges every page by them.
         self.identity_fields = page_fields.identity_fields(vault_root)
-        #: The category spellings that no description serves, read once: a fold judges every page by them.
-        self.contact = page_description.contact_labels(vault_root)
         self.prove = prove
         self.registry = activation_conventions.load_conventions(vault_root)
         self.skip_folders = self.registry.conventions.skip_folders
@@ -1134,6 +1154,9 @@ class _Fold:
             str(path) for (path,) in _selected(conn, "SELECT path FROM pending", "path", self.only, yielding=self.paced)
         }
         self.meta = {str(key): str(value) for key, value in conn.execute("SELECT key, value FROM catalogue_meta")}
+        #: The category spellings that no description serves, read once: a fold judges every page by them.
+        self.contact = _contact(vault_root, self.meta.get)
+        self.described_by = page_description.basis(self.contact)
         self.new: dict[str, Entry] = {}
         self.removed: set[str] = set()
         self.pending: dict[str, str] = {}
@@ -1245,9 +1268,6 @@ class _Fold:
             or self.meta.get("conventions_hash") != self.registry.conventions_hash
             # Rows from before `entry_tags` hold no tags: one full fold stores them, with no wipe.
             or (fill_tags and self.meta.get("entry_tags_filled") != "1")
-            # A page's bytes do not say that its description is made in another way now, or that a category joined the
-            # contact role. The rows stay served until that fold lands, as they do for the tags.
-            or (fill_tags and self.meta.get("description_basis") != page_description.basis(self.contact))
         )
 
     def _read_edges(self) -> None:
@@ -1527,6 +1547,7 @@ class _Fold:
             skill_when=vault_skills.when_to_use(frontmatter) if skill else "",
             profile=self.types.selects(activation.normalized_page_type(frontmatter.get("type")), note_types.profile),
             collection_profile=self._collection_profile(rel),
+            described_by=self.described_by,
         )
 
     def _mirror_other_anchors(self) -> None:
@@ -1561,21 +1582,23 @@ class _Fold:
     def commit(self, conn: sqlite3.Connection, *, freshness_stamp: str | None) -> bool:
         """Apply the fold inside the caller's write transaction. True when any row changed."""
         moved = False
-        digests = {
-            str(entry_id): str(digest)
-            for entry_id, digest in _selected(
-                conn,
-                "SELECT entry_id, entry_digest FROM entries",
-                "entry_id",
-                self.only if self.only is not None else self.touched,
-            )
-        }
+        digests: dict[str, str] = {}
+        marks: dict[str, str] = {}
+        for entry_id, digest, mark in _selected(
+            conn,
+            "SELECT entry_id, entry_digest, described_by FROM entries",
+            "entry_id",
+            self.only if self.only is not None else self.touched,
+        ):
+            digests[str(entry_id)], marks[str(entry_id)] = str(digest), str(mark)
         for entry_id in sorted(self.removed & set(digests)):
             _delete_entry(conn, entry_id)
             moved = True
         for entry_id, entry in sorted(self.new.items()):
             digest = entry.digest()
             if digests.get(entry_id) == digest:
+                if marks[entry_id] != entry.described_by:
+                    conn.execute("UPDATE entries SET described_by = ? WHERE entry_id = ?", (entry.described_by, entry_id))
                 continue
             # A replaced entry keeps its edges: the edge commit below diffs them against the graph, and a fold that did not read the graph must not drop them.
             _delete_entry(conn, entry_id, keep_edges=True)
@@ -1583,6 +1606,9 @@ class _Fold:
             moved = True
         moved |= self._commit_pending(conn)
         moved |= self._commit_edges(conn)
+        conn.execute(
+            "INSERT OR REPLACE INTO catalogue_meta (key, value) VALUES ('contact_labels', ?)", (json.dumps(sorted(self.contact)),)
+        )
         if self.only is not None:
             # The state the meta records is the last full or delta fold's: a named fold judged a few rows of it.
             return moved
@@ -1624,7 +1650,6 @@ class _Fold:
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
-            updates["description_basis"] = page_description.basis(self.contact)
         if freshness_stamp is not None:
             updates["freshness_key"] = freshness_stamp
         return updates
@@ -1636,6 +1661,17 @@ class _Fold:
 #: Still 1 under the bounded YAML merge reader: the only rows it would refuse are headers past its
 #: merge budget, and the skills extension re-reads every served header through that reader anyway.
 FOLD_BASIS = 1
+
+
+def _contact(vault_root: Path, meta: Callable[[str], str | None]) -> frozenset[str]:
+    """The contact spellings of today's registries, or those of the last fold while a registry file cannot be read.
+
+    A file that is broken for a while must not put phone numbers back, nor cost two passes over every page.
+    """
+    labels, readable = page_description.contact_labels(vault_root)
+    if not readable and (stored := meta("contact_labels")) is not None:
+        return frozenset(json.loads(stored))
+    return labels
 
 
 def _built_basis() -> str:
@@ -1960,6 +1996,7 @@ def keep_current(vault_root: Path) -> bool:
         if catalogue.graph_state() == EDGES_WARMING:
             log.info("context catalogue keep_current retry owed: graph edges still warming")
             return False
+        _describe_again(root)
         return True
     finally:
         catalogue.close()
@@ -2045,11 +2082,13 @@ def ensure_unlisted(
     if not _managed():
         if (
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
-            and not catalogue.pending() and catalogue.tags_filled() and catalogue.descriptions_current()
+            and not catalogue.pending() and catalogue.tags_filled() and not catalogue.described_otherwise(1)
         ):
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
+            # Nothing runs in the background here, so each call brings some of the old descriptions up to date.
+            _describe_again(root, batches=1)
         return READY, catalogue, index_stale or bool(result.get("unavailable"))
     unlisted = _advance(root, catalogue, index, freshness_stamp, fold, cold=abstains_on_lag)
     return READY, catalogue, unlisted or index_stale
@@ -2067,9 +2106,45 @@ def _advance(
     if not catalogue.tags_filled():
         # The fill is a full fold, so it also brings in the freshness delta.
         return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
-    if not catalogue.descriptions_current():
-        return _catch_up(root, freshness_stamp, fold, "descriptions_not_current", cold=cold)
-    return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
+    lags = _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
+    # An old description is no page that the listing misses, so it never counts as lag: the rows serve as they are.
+    if not lags and fold != FOLD_DEFER and catalogue.described_otherwise(1):
+        if fold == FOLD_BACKGROUND:
+            _describe_again(root)
+        else:
+            _schedule(root, freshness_stamp, DESCRIPTIONS)
+    return lags
+
+
+#: The reason of a scheduled pass that folds no change and only makes old descriptions again.
+DESCRIPTIONS = "descriptions"
+#: How many pages one commit of that pass covers. A stopped pass loses at most this many.
+DESCRIBE_BATCH = 100
+
+
+def _describe_again(root: Path, *, batches: int | None = None) -> None:
+    """Make the descriptions again that another rule or other contact categories made, a batch and a commit at a time.
+
+    Each row says what its description was made on, so a pass that was stopped goes on where it ended, and a row that an
+    older release wrote since is found again. One pass visits each page once: a page that keeps its old mark is left to
+    the next pass.
+    """
+    after = ""
+    with closing(ContextCatalogue(root)) as catalogue:
+        while batches is None or batches > 0:
+            foreground_priority.check_cancelled()
+            foreground_priority.yield_in_bulk()
+            rows = catalogue.described_otherwise(DESCRIBE_BATCH, after=after)
+            if not rows:
+                return
+            after = rows[-1][0]
+            pages = [path for path, kind in rows if kind != KIND_COLLECTION]
+            collections = [path for path, kind in rows if kind == KIND_COLLECTION]
+            if pages and contextvars.Context().run(_fold_named, root, pages).get("owed"):
+                return  # a full fold is due, and it describes every page
+            if collections:  # only a fold that reads the collection set can judge a manifest
+                catalogue.update(changed=collections)
+            batches = None if batches is None else batches - 1
 
 
 def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str, *, cold: bool = False) -> bool:
@@ -2251,17 +2326,19 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
 
     The activation index's scheduler owns the slot, the shutdown binding and the
     thread, so a vault never runs both passes at once and a stopping runtime
-    waits for either one. `reason` names the trigger that the pass logs. `cold`
+    waits for either one. `reason` names the trigger that the pass logs. Each pass ends with the descriptions that
+    another rule made (`_describe_again`), and `DESCRIPTIONS` asks for these alone. `cold`
     starts the pass without its gap, for a catalogue that has no rows to serve
     or a reader that answers warming until the pass lands. A later trigger
     replaces a pending pass, so the pass that runs records its newer key.
     """
     def advance() -> None:
-        if reason is not None:
-            _fold_all(root, freshness_stamp, reason)
-        else:
+        if reason is None:
             with closing(ContextCatalogue(root)) as catalogue:
                 _advance_by_store_log(root, catalogue, freshness_stamp)
+        elif reason != DESCRIPTIONS:
+            _fold_all(root, freshness_stamp, reason)
+        _describe_again(root)
 
     working_set_runtime._schedule_build(
         root,

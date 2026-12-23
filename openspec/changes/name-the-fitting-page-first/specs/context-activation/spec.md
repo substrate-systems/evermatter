@@ -36,14 +36,42 @@ A description taken from a page's lede SHALL be read from its prose without head
 - **WHEN** a person's page starts with a `[contact]` line, right under the heading or after a blank line, and the message asks about something else
 - **THEN** the number stands nowhere in the reply, and the description is the next line that is not contact
 
+### Requirement: Contact text ends where another block starts
+
+A contact section SHALL end at the next heading of its level or above. A first heading of level 1 is the page's title and SHALL NOT open a contact section. A contact item SHALL take with it every following line that is indented by at least two columns more than its marker, also after blank lines, and an unindented line right after its text, unless that line is a heading, a code fence, another list item, a block quote or a thematic break. Fenced text SHALL NOT be read as a heading or an item.
+
+#### Scenario: The page is named after a contact category
+- **WHEN** a page's title heading is `# Contact` and prose follows it
+- **THEN** that prose describes the page
+
+#### Scenario: A quote follows a phone number
+- **WHEN** a block quote stands right after a `[contact]` item
+- **THEN** the item is left out and the quote is read
+
 ### Requirement: Descriptions follow the contact categories
 
-The context catalogue SHALL record the revision of the description rule and the contact spellings that its descriptions were made on. When either differs from the current one, one background fold SHALL make every description again. The stored rows SHALL serve until it lands, and no request SHALL run that fold in a managed runtime.
+The context catalogue SHALL store with each row what its description was made on: the SHA-256 digest, in hexadecimal, of the rule's revision and the contact spellings in code point order, joined by line feeds, in UTF-8. A row with another value SHALL get a new description in a background pass that commits in batches. A pass that is stopped SHALL keep its finished batches.
 
 #### Scenario: The owner adds a category to the contact role
 - **WHEN** the vault's role override adds a category to the contact role and no page changes
-- **THEN** one full fold makes the descriptions again, and lines of that category describe no page
+- **THEN** each description is made again once, and lines of that category describe no page
+
+### Requirement: Old descriptions delay nothing
+
+The stored rows SHALL serve until then, and an old description SHALL NOT count as a page that the listing misses, delay the listing of a changed page, or make the catalogue abstain. No request SHALL run that pass in a managed runtime.
 
 #### Scenario: A catalogue from before this rule
-- **WHEN** a managed runtime opens a catalogue that records no basis for its descriptions
-- **THEN** it serves the stored rows and schedules one fold
+- **WHEN** a managed runtime opens a catalogue whose rows hold no such value
+- **THEN** it serves the stored rows, also to a restricted caller, and schedules one pass
+
+#### Scenario: The pass is stopped and a page is saved
+- **WHEN** the pass is stopped halfway and a new page is saved
+- **THEN** the new page is listed without waiting, and the next pass visits only the pages that the first one left
+
+### Requirement: A broken registry file changes no description
+
+While a registry file cannot be read, the catalogue SHALL keep the contact spellings of its last fold.
+
+#### Scenario: The role file is broken for a while
+- **WHEN** the vault's role override cannot be read
+- **THEN** no description is made again, and lines of the categories that it had added still describe no page

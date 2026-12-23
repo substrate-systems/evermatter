@@ -114,25 +114,146 @@ def test_a_category_that_joins_the_contact_role_leaves_every_description_once(
     assert len(folded) == len(set(folded)) and any(rel.endswith("/shed.md") for rel in folded)
 
 
-def test_a_catalogue_from_before_this_basis_keeps_serving_until_a_background_fold(
+def _written_by_an_older_release(vault: Path, *names: str) -> None:
+    """Rows as a release without the mark leaves them: the old text, and nothing that says how it was made."""
+    with sqlite3.connect(cc.sidecar_path(vault)) as conn:
+        for name in names:
+            conn.execute(
+                "UPDATE entries SET description = 'as it was', entry_digest = 'before', described_by = '' WHERE path LIKE ?",
+                (f"%/{name}.md",),
+            )
+
+
+def _managed(monkeypatch: pytest.MonkeyPatch, scheduled: list[tuple]) -> None:
+    monkeypatch.setattr(cc, "_managed", lambda: True)
+    monkeypatch.setattr(cc, "_schedule", lambda _root, _stamp, reason, **options: scheduled.append((reason, options)))
+
+
+def test_old_descriptions_are_served_as_current_rows_while_a_background_pass_makes_them_again(
     vault: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """An update must not empty the catalogue, and no request may pay for reading every page."""
+    """An update must not empty the catalogue, no request may pay for reading every page, and a restricted caller,
+    who abstains while the listing lags, must not wait for it."""
     _page(vault, "shed", body="- [fact] Keeps the shed\n")
     _built(vault).close()
-    with sqlite3.connect(cc.sidecar_path(vault)) as conn:
-        conn.execute("UPDATE entries SET description = 'as it was', entry_digest = 'before'")
-        conn.execute("DELETE FROM catalogue_meta WHERE key = 'description_basis'")
-    scheduled: list[Path] = []
+    assert cc.keep_current(vault)
+    with closing(cc.ContextCatalogue(vault)) as catalogue:
+        stamp = catalogue.freshness_stamp()
+    _written_by_an_older_release(vault, "shed")
+    scheduled: list[tuple] = []
     with monkeypatch.context() as managed:
-        managed.setattr(cc, "_managed", lambda: True)
-        managed.setattr(cc, "_schedule", lambda root, *_arguments, **_options: scheduled.append(root))
-        state, catalogue, unlisted = cc.ensure_unlisted(vault, freshness_stamp="fresh")
-    assert (state, unlisted, scheduled) == (cc.READY, True, [vault.absolute()])
-    assert catalogue is not None and catalogue.built()
+        _managed(managed, scheduled)
+        managed.setattr(cc, "_advance_delta", lambda *_arguments, **_options: False)
+        state, catalogue, unlisted = cc.ensure_unlisted(vault, freshness_stamp=stamp or "fresh", abstains_on_lag=True)
+    assert catalogue is not None
     catalogue.close()
+    assert (state, unlisted, scheduled) == (cc.READY, False, [(cc.DESCRIPTIONS, {})])
     assert _descriptions(vault)["shed"] == "as it was"
 
     assert cc.keep_current(vault)
 
     assert _descriptions(vault)["shed"] == "[fact] Keeps the shed"
+
+
+def test_a_stopped_pass_goes_on_where_it_ended_and_a_new_page_does_not_wait_for_it(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    names = [f"loom-{number}" for number in range(5)]
+    for name in names:
+        _page(vault, name, body=f"- [fact] The {name} weaves\n")
+    _built(vault).close()
+    assert cc.keep_current(vault)
+    _written_by_an_older_release(vault, *names)
+    monkeypatch.setattr(cc, "DESCRIBE_BATCH", 2)
+    folded: list[str] = []
+    fold = cc._Fold._fold_path
+
+    class Stopped(BaseException):
+        pass
+
+    def once(self: cc._Fold, rel: str) -> None:
+        if len(folded) == 3:
+            raise Stopped
+        folded.append(rel)
+        fold(self, rel)
+
+    monkeypatch.setattr(cc._Fold, "_fold_path", once)
+    with pytest.raises(Stopped):
+        cc._describe_again(vault)
+    assert sum(text == "as it was" for text in _descriptions(vault).values()) == 3  # one batch of two is kept
+
+    monkeypatch.setattr(cc._Fold, "_fold_path", lambda self, rel: (folded.append(rel), fold(self, rel))[1])
+    folded.clear()
+    _page(vault, "shed", body="- [fact] Keeps the shed\n")
+    new = "Knowledge Base/Notes/Insights/shed.md"
+    assert cc.fold_paths(vault, [new])["folded"] == 1  # a named fold is not refused while descriptions are old
+    assert _descriptions(vault)["shed"] == "[fact] Keeps the shed"
+    cc._describe_again(vault)
+    assert "as it was" not in _descriptions(vault).values()
+    assert len(folded) == 1 + 3  # the new page, and only the three that the stopped pass left
+
+    folded.clear()
+    cc._describe_again(vault)
+    assert folded == []
+
+
+def test_a_new_mark_alone_changes_nothing_that_a_reader_sees(vault: Path) -> None:
+    _page(vault, "shed", body="- [fact] Keeps the shed\n")
+    _built(vault).close()
+    assert cc.keep_current(vault)
+    with sqlite3.connect(cc.sidecar_path(vault)) as conn:
+        conn.execute("UPDATE entries SET described_by = 'another'")
+    with closing(cc.ContextCatalogue(vault)) as catalogue:
+        before = catalogue.generation()
+        assert catalogue.described_otherwise(1)
+    cc._describe_again(vault)
+    with closing(cc.ContextCatalogue(vault)) as catalogue:
+        assert (catalogue.generation(), catalogue.described_otherwise(1)) == (before, [])
+
+
+def test_a_page_that_cannot_be_read_does_not_keep_the_pass_going(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _page(vault, "shed", body="- [fact] Keeps the shed\n")
+    _page(vault, "barn", body="- [fact] Keeps the barn\n")
+    _built(vault).close()
+    assert cc.keep_current(vault)
+    _written_by_an_older_release(vault, "shed", "barn")
+    tried: list[str] = []
+    fold = cc._Fold._fold_path
+
+    def unreadable(self: cc._Fold, rel: str) -> None:
+        tried.append(rel)
+        if not rel.endswith("/barn.md"):
+            fold(self, rel)
+
+    monkeypatch.setattr(cc._Fold, "_fold_path", unreadable)
+    cc._describe_again(vault)
+    assert sorted(rel.rsplit("/", 1)[-1] for rel in tried) == ["barn.md", "shed.md"]
+
+
+@pytest.mark.parametrize("broken", ["roles: [", "schema_version: 1\nroles: 7\n", "- nothing\n"])
+def test_a_broken_role_file_neither_brings_a_number_back_nor_costs_a_pass(vault: Path, broken: str) -> None:
+    _page(vault, "shed", body=f"- [reach] Ring {PHONE}\n- [fact] Keeps the shed\n")
+    _contact_role(vault, "reach")
+    _built(vault).close()
+    assert cc.keep_current(vault)
+    assert _descriptions(vault)["shed"] == "[fact] Keeps the shed"
+
+    context_roles.override_path(vault).write_text(broken, encoding="utf-8")
+    context_roles.clear_cache()
+    with closing(cc.ContextCatalogue(vault)) as catalogue:
+        assert catalogue.described_otherwise(1) == []
+    _page(vault, "shed", body=f"- [reach] Ring {PHONE} now\n- [fact] Keeps the shed dry\n")
+    assert cc.keep_current(vault)
+    assert _descriptions(vault)["shed"] == "[fact] Keeps the shed dry"
+
+
+@pytest.mark.parametrize("after", ["---\n\nCedar boards.\n", "***\nCedar boards.\n", "> Cedar boards.\n"])
+def test_a_contact_item_ends_where_another_block_starts(vault: Path, after: str) -> None:
+    text = _described(vault, f"# Shed\n- [contact] Ring {PHONE}\n{after}")
+    assert "Cedar boards." in text and PHONE not in text
+
+
+def test_a_page_named_after_a_contact_category_keeps_its_description(vault: Path) -> None:
+    assert _described(vault, f"# Contact\nHow the club reaches its members.\n\n## Contact\nRing {PHONE}\n") == (
+        "How the club reaches its members."
+    )

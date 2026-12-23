@@ -6,7 +6,7 @@
 ## 2. The description
 
 - [x] 2.1 Leave headings, metadata rows and contact out of the prose a description is taken from. Proof: `tests/test_page_description.py`.
-- [x] 2.2 Make every description again once after the update and after a change of the contact categories. Proof: `tests/test_page_description.py`.
+- [x] 2.2 Mark each row with what its description was made on, and make old ones again in background batches that go on after a stop, also after a change of the contact categories. Hold the last spellings while a registry file is broken. Proof: `tests/test_page_description.py`.
 
 ## 3. Closure
 
