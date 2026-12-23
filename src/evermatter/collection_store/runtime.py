@@ -1378,6 +1378,7 @@ def wal_limit_bytes() -> int:
 WAL_RETRY_SECONDS = 1.0
 WAL_RECORD_SECONDS = 30.0
 #: How that record names a read beside the store thread, whose work can keep its snapshot for as long as it runs.
+#: ``@`` and the asking site (``_call_site``) follow it.
 READ_BESIDE_HOLDER = "a read beside the store thread"
 _SERVERS: dict[Path, StoreServer] = {}
 _SERVED: dict[Path, object] = {}  # vault root -> the lease manager of the service serving it
@@ -3380,6 +3381,7 @@ class StoreServer:
                 refreshed=refreshed, accept_until=accept_until, lock_waits=lock_waits,
                 unit_ran=unit_ran)
 
+        holder = f"{READ_BESIDE_HOLDER}@{_call_site(sys._getframe(1))}"
         # The snapshot route takes no checkout and no reader of the writer handle (design D2).
         borrow = borrow and not records_query
         snapshot_release = not borrow and not records_query and title_preflight is None
@@ -3546,7 +3548,7 @@ class StoreServer:
                     request_budget.checkpoint()
                     query_scope = scope.enter_context(ExitStack())
                     with call_spans.span("store.snapshot_open"):
-                        query_scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
+                        query_scope.enter_context(connection.pinned_read(runtime.path, holder))
                         query = query_scope.enter_context(query_runtime.query_snapshot(
                             runtime.path, limits=query_runtime.QueryLimits(profile="records"), deadline=deadline,
                             wait_for_lock=False))
@@ -3582,7 +3584,7 @@ class StoreServer:
                     return read_inside(scope, records_exit)
             else:
                 with call_spans.span("store.snapshot_open"):
-                    scope.enter_context(connection.pinned_read(runtime.path, READ_BESIDE_HOLDER))
+                    scope.enter_context(connection.pinned_read(runtime.path, holder))
                     reader = scope.enter_context(
                         connection.store_reader(runtime.path, handle.readers if borrow else None))
             with call_spans.span("store.snapshot_bind"):
