@@ -51,9 +51,6 @@ from evermatter.vault_store import mode
 
 pytestmark = pytest.mark.timeout(400)
 
-#: The guard's part of a frame's budget (`engine_read`) and the engine's own time to send a reply (`REPLY_GRACE_MS`).
-GUARD_AND_REPLY_MS = 100 + 500
-
 #: The surface that lists `query_records`. The door builds a frame while it serves a call of it.
 PUBLIC = capabilities.ActiveSurfaceDescriptor(
     surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
@@ -669,29 +666,26 @@ def test_a_query_that_the_engine_does_not_port_is_refused_by_name(ask):
     ask(scenario)
 
 
-def test_a_read_whose_time_ends_is_refused_whole(ask):
-    """The first rows of a sort over a part of the collection, or an answer without a save that the caller just sent,
-    read as the whole answer."""
+def test_a_read_whose_time_ends_is_refused_whole(ask, engine):  # noqa: F811
+    """The first rows of a sort over a part of the collection, a page cut short where the time ended, or an answer
+    without a save that the caller just sent, read as the whole answer."""
     async def scenario(client, asker):
-        await collection(client, WORKS, HARBOR, [{"vessel": f"Hull {n:02}", "note": "\u00c9 " * 900} for n in range(24)])
-        # The scan has to outlast the start of a window, so that some window ends within it.
-        slow = {"collection": CID, "columns": ["vessel"], "sort_by": "vessel", "descending": True, "limit": 3,
-                "filters": [{"column": "note", "op": "icontains", "value": "\u00e9"}] * 20}
-        # A busy machine can need more than the usual window for the whole of it.
-        asker.query.args[0].hard_bound_ms = 60_000
-        whole, served = await asker.both(slow, budget_ms=lambda _: 60_000)
-        same_bytes(whole, served, "in time")
-        window, refused = 1, 0
+        await collection(client, WORKS, HARBOR, [{"vessel": f"Hull {n:02}", "note": f"Berth {n}"} for n in range(24)])
+        args = {"collection": CID, "columns": ["vessel"], "sort_by": "vessel", "descending": True, "limit": 3,
+                "filters": [{"column": "note", "op": "icontains", "value": "berth"}]}
+        # The time ends at the first look at the clock, then at the second, until the read ends before it.
+        looks = engine[1].with_name("looks")
+        whole, refused = await python_query(client, args), 0
         while True:
-            budget = GUARD_AND_REPLY_MS + window
-            served = await asyncio.to_thread(asker.query, slow, budget_ms=lambda _, budget=budget: budget)
+            looks.write_text(str(refused))
+            served = await asyncio.to_thread(asker.query, args)
             if served.status == "served":
-                same_bytes(whole, served, budget)
+                same_bytes(whole, served, refused)
                 break
-            assert (served.status, served.reason, served.reply) == ("not_served", "deadline", None), budget
+            assert (served.status, served.reason, served.reply) == ("not_served", "deadline", None), refused
             refused += 1
-            window *= 2
-        assert refused, "no window ended within the read"
+        looks.unlink()
+        assert refused >= 24 + 3, "the time ended at each row that is read and at each row of the page"
 
         for args in ({}, {"title": "Hull 01"}, {"collection": CID}, {"collection": CID, "options": {"aggregate": "count"}}):
             assert await asker.agree(args, change=lambda state: {**state, "pending_saves": 2}) == "saves_pending", args
