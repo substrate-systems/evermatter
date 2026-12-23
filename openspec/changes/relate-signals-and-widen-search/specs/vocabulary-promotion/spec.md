@@ -2,7 +2,7 @@
 
 ### Requirement: Category ties live in their own registries
 
-The registry `category-tie-kinds` SHALL declare the kinds of tie between categories, and its shipped pack SHALL hold `kind_of` and `related`.
+The registry `category-tie-kinds` SHALL hold the shipped tie kinds `kind_of` and `related`, and a vault SHALL NOT add a tie kind.
 The registry `category-ties` SHALL hold the ties: an empty shipped pack, and the vault overlay `_Schema/category-ties.yaml`.
 Each tie SHALL name a `tie_kind`, a `from` category key and a `to` category key.
 Both SHALL have inspect, save, history, restore and a promotion record.
@@ -12,6 +12,27 @@ Ties SHALL NOT be written into the semantic-language registry.
 
 - **WHEN** a vault has no `_Schema/category-ties.yaml`
 - **THEN** `schema.inspect` of `category-ties` lists no tie, and every search returns what it returned before this change
+
+#### Scenario: A vault tie kind is refused
+
+- **WHEN** an agent saves a `category-tie-kinds` entry `variant_of` into the vault overlay
+- **THEN** the save is refused, saying that tie kinds ship with Evermatter
+
+### Requirement: A tie's identity is its kind and its two categories
+
+A tie's entry key SHALL be the owner's choice, and its identity SHALL be its tie kind with its two categories after alias resolution, unordered for a `symmetric` tie kind.
+A save SHALL refuse a tie whose identity another tie already has, naming that tie's key; for a `symmetric` tie kind, the mirrored tie SHALL count as the same.
+A duplicate that a later alias creates SHALL be a finding, and a search SHALL use it once.
+
+#### Scenario: A mirrored related tie is a duplicate
+
+- **WHEN** the overlay holds `vision` related to `goal` and an agent saves `goal` related to `vision`
+- **THEN** the save is refused naming the existing tie's key
+
+#### Scenario: A reversed kind-of tie is a cycle, not a duplicate
+
+- **WHEN** the overlay holds `a` a kind of `b` and an agent saves `b` a kind of `a`
+- **THEN** the save commits with a cycle finding
 
 ### Requirement: A tie save checks the tie's shape only
 
@@ -32,15 +53,15 @@ A cycle of directed ties SHALL produce a finding and SHALL NOT refuse the save.
 
 ### Requirement: Tie kinds carry closed attributes that code implements
 
-Each tie kind SHALL declare `direction`, one of `directed` and `symmetric`, `reach`, one of `transitive` and `one_step`, and a `label` that opens the reason of a hit it adds.
+Each tie kind SHALL declare `direction`, `reach` and a `label` that opens the reason of a hit it adds.
 The shipped `kind_of` SHALL be `directed` and `transitive` with the label "a kind of", and `related` SHALL be `symmetric` and `one_step` with the label "related to".
+The registry schema SHALL accept only these two pairs of `direction` and `reach`.
 Code SHALL branch only on the `direction` and `reach` values and SHALL NOT compare a tie kind's key.
-A vault MAY add a tie kind with these attribute values.
 
-#### Scenario: A vault tie kind follows its attributes
+#### Scenario: Behaviour follows the attributes
 
-- **WHEN** a vault adds the tie kind `variant_of` with `direction: directed`, `reach: one_step` and the label "a variant of", and ties `rye_loaf` to `loaf` with it
-- **THEN** a widened search for `loaf` adds `rye_loaf` with the reason "a variant of loaf", and does not add a variant of `rye_loaf`
+- **WHEN** a test pack renames `kind_of` to `narrower_of` with the same attributes
+- **THEN** a widened search adds the same categories, with the reasons opened by the same label
 
 ### Requirement: A category tie re-reads no page and registers no category
 
