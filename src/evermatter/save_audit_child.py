@@ -3,16 +3,22 @@
 The service copies the store and starts this process with a scratch state root that holds only that copy, so nothing
 here can reach the live store. It reads one JSON order from standard input and writes one JSON object per line:
 
-- `saves`: the core's saves of the window by command.
+- `store`: whether the store is the one that the last audit saw, or grew from it, and how many journals beside it have no
+  outcome in it (`save_audit_kept.age`, `save_audit_saves.unanswered`). `lost_save` names some of them.
+- `waits`: the saves that this audit takes on, and `read`: one of them that it has judged.
+- `saves`: these saves by command. `unread_save`: one that cannot be read, or whose journal cannot, and why.
 - `chain`: whether each receipt of the records since the last audit derives from the one before it.
 - `text`: whether a page's stored bytes are the ones that its save committed.
+- `kept`: whether a page or a row that a save of the last week names still matches its newest history.
 - `due`: how many pages of each command stand as it wrote them, so that the service can count those that a stopped
   audit did not reach.
+- `scope_basis`: why no page's scope set can be judged (`save_audit_scopes`), or null.
+- `limit`: the pages had used the time that they may take, so the others wait.
 - `rows`: how a page's stored rows differ from the ones that Python derives now from the same bytes. Each page is
   derived in a transaction of its own that rolls back, so it is judged alone. For a save of a collection's row, which
   writes no page: whether Python's own verifier proves the whole history of its collection, whether the reply names the
   version that is stored, and whether the current row and its dates are the ones that Python makes of its newest version.
-- `end`: the audit reached its end.
+- `stopped`: the time ran out, or the memory. `end`: the audit reached its end.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
 """
@@ -28,78 +34,46 @@ import sqlite3
 import sys
 import time
 from collections import Counter, defaultdict
-from collections.abc import Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from itertools import chain as joined
 from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any
 
-from . import layout, media_brakes, runtime_resources, save_settle, stored_rows
+from . import (
+    layout,
+    media_brakes,
+    runtime_resources,
+    save_audit_kept,
+    save_audit_saves,
+    save_audit_scopes,
+    stored_rows,
+)
 from . import structured_collections as collections
 from .collection_store import chain, connection, date_index, history, tokens, typed_storage
 from .governance.principal import library_scope
 from .planning_values import PlanningValues
-from .save_audit import MEMORY_BYTES, PYTHON, Order
+from .save_audit import AGE_PUT_BACK, LOST_NAMED, MEMORY_BYTES, NO_JOURNAL, PYTHON, Order
+from .save_audit_saves import Save
 from .stored_rows import DECLARED, STORE, Address, Declared, Field, Twin, Verdict
 from .vault_store import derivation, derive, read
-
-
-@dataclass(frozen=True)
-class Save:
-    """One save that the core committed, from its outcome in the store and its private journal."""
-
-    token: str
-    command: str
-    reply: dict[str, Any]
-    #: The pages that it says it wrote.
-    wrote: frozenset[str]
-    #: The revision and the hash of each page that it replaced, as the journal kept them.
-    replaced: dict[str, tuple[int, str]]
-
+from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE
 
 # --- which pages ------------------------------------------------------------------------------
-
-
-def _saves(conn: sqlite3.Connection, order: Order) -> tuple[list[Save], Counter[str], set[str]]:
-    """The core's saves in the window, how many of them left no journal that can be read, by reason, and the pages of all."""
-    found, unread, pages = [], Counter[str](), set[str]()
-    outcomes = dict(conn.execute(
-        "SELECT substr(key, ?), value FROM store_meta WHERE key GLOB ?",
-        (len(save_settle.OUTCOME) + 1, f"{save_settle.OUTCOME}*"),
-    ))
-    for token, value in conn.execute(
-        "SELECT substr(key, ?), value FROM store_meta WHERE key GLOB ? ORDER BY key",
-        (len(save_settle.RESULT) + 1, f"{save_settle.RESULT}*"),
-    ).fetchall():
-        if not order.since_ms <= int(token[:12], 16) < order.until_ms or outcomes.get(token) != save_settle.SAVED:
-            continue
-        result = json.loads(value)
-        reply = result.get("terminal", result)
-        wrote = {path for intent in result.get("intents", ()) for path in intent.get("wrote", ())} or {reply.get("path")} - {None}
-        pages |= wrote
-        try:
-            lines = [json.loads(line) for line in (Path(order.journals) / f"{token}.jsonl").read_text("utf-8").splitlines()]
-            # An attempt that saved nothing may have left its lines before those of the one that saved.
-            begun = max(number for number, line in enumerate(lines) if "command" in line)
-        except FileNotFoundError:
-            unread["journal_missing"] += 1
-            continue
-        except (OSError, ValueError):
-            unread["journal_unreadable"] += 1
-            continue
-        found.append(Save(token, str(lines[begun]["command"]), reply, frozenset(wrote), {
-            line["path"]: (line["revision"], hashlib.sha256(line["body"].encode()).hexdigest()) for line in lines[begun + 1:]
-        }))
-    return found, unread, pages
 
 
 def _revision(conn: sqlite3.Connection, save: Save) -> int | None:
     """The revision of ``save``, or None when its pages do not agree on one.
 
-    Each page that it replaced has its next audit row there. A page that it created has there its first row since it
-    was last deleted before the save began, if it ever was.
+    Each page that it replaced has its next audit row there, and that is the revision that its result states. Where the
+    result states none, a page that it created has there its first row since it was last deleted before the save began.
     """
+    if save.revision is not None:
+        # The row of a flipped original is no change of its page (`write.SUPERSEDED_ORIGIN_REASON`).
+        follows = all(conn.execute(
+            f"SELECT min(revision) FROM store_audit WHERE path = ? AND revision > ? AND ({BEGINS_A_LIFE} OR {ENDS_A_LIFE})",  # noqa: S608
+            (path, earlier)).fetchone()[0] == save.revision for path, (earlier, _sha256) in save.replaced.items())
+        return save.revision if follows else None
     began = int(save.token[:12], 16) // 1000
     after = set()
     for path in save.wrote | save.replaced.keys():
@@ -114,13 +88,19 @@ def _revision(conn: sqlite3.Connection, save: Save) -> int | None:
     return after.pop() if len(after) == 1 else None
 
 
-def _own_pages(conn: sqlite3.Connection, order: Order, besides: Iterable[str]) -> list[str]:
-    """The newest pages of the window that only Python wrote and that stand as it wrote them."""
+def _own_pages(conn: sqlite3.Connection, order: Order, saves: Iterable[Save]) -> list[str]:
+    """The newest pages of the window that only Python wrote and that stand as it wrote them.
+
+    A page at the revision of a core save is the core's, also when that save did not name it: it must not vouch for the core.
+    """
+    pages = sorted({path for save in saves for path in save.wrote | save.replaced.keys()})
+    revisions = sorted({save.revision for save in saves if save.revision is not None and not save.is_row})
     return [path for (path,) in conn.execute(
         "SELECT a.path FROM store_audit AS a JOIN store_pages AS p ON p.path = a.path AND p.revision = a.revision "
         "WHERE unixepoch(a.at) * 1000 BETWEEN ? AND ? AND a.path NOT IN (SELECT value FROM json_each(?)) "
+        "AND a.revision NOT IN (SELECT value FROM json_each(?)) "
         "ORDER BY a.seq DESC LIMIT ?",
-        (order.since_ms, order.until_ms, json.dumps(sorted(besides)), order.own_pages),
+        (order.since_ms, order.until_ms, json.dumps(pages), json.dumps(revisions), order.own_pages),
     )]
 
 
@@ -136,24 +116,30 @@ def _spread(due: Mapping[str, list[tuple[str, str]]]) -> Iterator[tuple[str, str
 # --- the text ---------------------------------------------------------------------------------
 
 
-def _hashes(value: Any) -> Iterator[str]:
-    """Each `after_hash` that a reply states."""
-    if isinstance(value, dict):
-        yield from (each for key, each in value.items() if key == "after_hash" and isinstance(each, str))
-    if isinstance(value, (dict, list)):
-        for each in value.values() if isinstance(value, dict) else value:
-            yield from _hashes(each)
+#: The hash of each page in the trail of the store, by revision. No index leads from a revision to its rows, so the rows of
+#: all the window's saves are read in one pass.
+Trail = dict[int, dict[str, str]]
+
+
+def _trail(conn: sqlite3.Connection, saves: Iterable[Save]) -> Trail:
+    trail: Trail = {save.revision: {} for save in saves if save.revision is not None}
+    if trail:
+        for revision, path, sha256 in conn.execute("SELECT revision, path, sha256 FROM store_audit WHERE path IS NOT NULL"):
+            if revision in trail:
+                trail[revision][path] = sha256
+    return trail
 
 
 def _text(
-    conn: sqlite3.Connection, save: Save, revision: int, bodies: Mapping[tuple[str, int], str],
+    conn: sqlite3.Connection, save: Save, revision: int, bodies: Mapping[tuple[str, int], str], trail: Trail,
 ) -> Iterator[dict[str, Any]]:
     """Whether each page of ``save`` holds what the save committed, which its audit rows and its reply both state."""
-    audited = dict(conn.execute("SELECT path, sha256 FROM store_audit WHERE revision = ?", (revision,)))
+    audited = trail[revision] if revision in trail else dict(
+        conn.execute("SELECT path, sha256 FROM store_audit WHERE revision = ?", (revision,)))
     for path in sorted(save.wrote - audited.keys()):
         yield {"page": path, "classes": [stored_rows.UNPROVED]}
     for path, sha256 in sorted(audited.items()):
-        said = _hashes(save.reply) if path == save.reply.get("path") else ()
+        said = save.said if path == save.path else ()
         classes = [stored_rows.UNPROVED] if any(each != sha256 for each in said) else []
         rows, columns = stored_rows.read(conn, STORE, {
             "store_pages": [(path,)],
@@ -162,7 +148,7 @@ def _text(
         twin = Twin(columns, rows, dict.fromkeys(rows))
         page = Address(STORE, "store_pages", (path,))
         if twin.named(page, rows.get(page)).get("revision") == revision:
-            yield {"page": path, "classes": classes + [diff.cls for diff in stored_rows.unproved(twin, save.reply, claims=False)],
+            yield {"page": path, "classes": classes + [diff.cls for diff in stored_rows.unproved(twin, {}, claims=False)],
                    "stands": True}
         elif (later := bodies.get((path, revision))) is not None:
             # The next save of the core on this page kept the bytes that this one had written.
@@ -232,6 +218,7 @@ class Rows:
     def __init__(self, conn: sqlite3.Connection, root: Path) -> None:
         self._conn, self._root, self._proofs = conn, root, history.PrefixProofs()
         self._proved = functools.cache(self._collection)
+        self._manifest = functools.cache(self._parsed)
 
     def _collection(self, collection_id: str) -> bool:
         try:
@@ -240,9 +227,13 @@ class Rows:
             return False
         return True
 
+    def _parsed(self, path: str, text: str) -> Any:
+        return collections.parse_manifest_bytes(
+            self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
+
     def save(self, save: Save) -> list[str]:
         """How the stored history, version and row differ from the receipt and the reply of ``save``."""
-        leaf = save.reply.get("leaf_result") or {}
+        leaf = save.leaf
         stored = self._conn.execute(
             "SELECT e.row_id, t.collection_id, e.item_key, e.version_after, e.hash_after FROM txns AS t "
             "JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
@@ -266,9 +257,17 @@ class Rows:
                 "WHERE i.row_id = ? AND e.effect = 'retract'", (row,)).fetchone()
             return [] if taken_back else ["items"]
         version, path, text = newest
-        manifest = collections.parse_manifest_bytes(
-            self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
-        values = typed_storage.version_values(self._conn, row, version)[0]
+        # An older version that stands again would be sound in itself: the newest entry of the history names the right one.
+        (last,) = self._conn.execute(
+            "SELECT version_after FROM audit_effects WHERE row_id = ? AND version_after IS NOT NULL "
+            "ORDER BY txn_id DESC, ordinal DESC LIMIT 1", (row,)).fetchone() or (None,)
+        if last != version:
+            return ["items"]
+        manifest = self._manifest(path, text)
+        try:
+            values = typed_storage.version_values(self._conn, row, version)[0]
+        except typed_storage.TypedStorageError:
+            return ["items"]
         try:
             current = typed_storage.canonical_json(typed_storage.item_values(self._conn, row))
         except typed_storage.TypedStorageError:
@@ -302,49 +301,130 @@ def _chain(conn: sqlite3.Connection, order: Order) -> dict[str, Any]:
     return {"chain": "proved" if known else "rewritten", "seq": seq, "head": head}
 
 
+def _guarded(line: dict[str, Any], judge: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """``line`` with what ``judge`` found. One thing that cannot be judged must not end the audit of the others."""
+    try:
+        return {**line, **judge()}
+    except MemoryError:
+        raise
+    except Exception as error:  # noqa: BLE001 - counted under its own reason, and its text may quote a page
+        print(f"{next(iter(line), 'a kept row')} was not judged: {type(error).__name__}", file=sys.stderr)
+        return {**line, "unchecked": "judge_failed"}
+
+
+def _save(
+    conn: sqlite3.Connection, save: Save, rows: Rows, bodies: Mapping[tuple[str, int], str], trail: Trail,
+) -> Iterator[dict[str, Any]]:
+    """The lines on one save of the window: its text, or its row."""
+    if save.is_row:
+        yield _guarded({"rows": save.command, "token": save.token, "page": None}, lambda: {"classes": rows.save(save)})
+        return
+    line = {"text": save.command, "token": save.token}
+    if save.revision is None and save.command == NO_JOURNAL:
+        yield {**line, "page": None, "unchecked": "revision_unknown"}
+        return
+    revision = _revision(conn, save)
+    if revision is None:
+        # The journal says which pages the save was about to replace, and the store has no one save that did.
+        yield {**line, "page": None, "classes": [stored_rows.UNPROVED]}
+        return
+    for found in _text(conn, save, revision, bodies, trail):
+        stands = found.get("stands")
+        yield {**line, **found}
+        if stands is False:
+            # The rows of a page follow its present bytes, which a later save wrote.
+            yield {"rows": save.command, "token": save.token, "page": found["page"], "unchecked": "changed_since"}
+
+
 def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, Any]]:
     """Judge the window on the copy of the store, which stands at this state root's own store path."""
     ends = clock() + order.seconds
+
+    def late() -> bool:
+        return clock() >= ends
+
     with connection.staging_store(Path(order.store)) as conn:
-        saves, unread, pages = _saves(conn, order)
-        yield {"saves": Counter(save.command for save in saves), "unread": unread}
+        found = save_audit_saves.read(conn, order)
+        age = save_audit_kept.age(conn, order)
+        lost, silent, is_ahead = save_audit_saves.unanswered(order, found, age["revision"])
+        if is_ahead:
+            age |= {"store": AGE_PUT_BACK, "why": [*age["why"], "journal_ahead"]}
+        yield {**age, "lost": len(lost)}
+        # The window's saves stand first in line, so that the service knows them when this process is ended.
+        yield {"waits": [save.token for save in found.window]}
+        for reason, token in (*found.unread, *(("result_missing", token) for token in silent)):
+            yield {"unread_save": reason, "token": token}
+        for token in lost[:LOST_NAMED]:
+            yield {"lost_save": token}
+        yield {"saves": Counter(save.command for save in found.window if save.command != NO_JOURNAL)}
         yield _chain(conn, order)
-        bodies = {(path, revision): sha256 for save in saves for path, (revision, sha256) in save.replaced.items()}
+        bodies = {(path, revision): sha256 for save in found.window for path, (revision, sha256) in save.replaced.items()}
+        rows, trail = Rows(conn, Path(order.vault)), _trail(conn, found.window)
+        carried = {(token, page): command for command, token, page in order.first_pages}
         due: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
-        rows = Rows(conn, Path(order.vault))
-        for save in saves:
-            if not save.wrote and not save.replaced:
-                yield {"rows": save.command, "token": save.token, "page": None, "classes": rows.save(save)}
-                continue
-            revision = _revision(conn, save)
-            if revision is None:
-                # The journal says which pages the save was about to replace, and the store has no one save that did.
-                yield {"text": save.command, "token": save.token, "page": None, "classes": [stored_rows.UNPROVED]}
-                continue
-            for line in _text(conn, save, revision, bodies):
-                stands = line.pop("stands", None)
-                yield {"text": save.command, "token": save.token, **line}
-                if stands:
-                    due[save.command].append((save.token, line["page"]))
-                elif stands is False:
-                    # The rows of a page follow its present bytes, which a later save wrote.
-                    yield {"rows": save.command, "token": save.token, "page": line["page"], "unchecked": "changed_since"}
-        due[PYTHON] = [("", path) for path in _own_pages(conn, order, pages)]
-        yield {"due": {command: len(pages) for command, pages in due.items()}}
-        waiting = derivation.pending_paths(conn, [page for pages in due.values() for _token, page in pages])
-        again = None
-        for command, token, page in islice(_spread(due), order.pages):
-            line = {"rows": command, "token": token, "page": page}
-            if clock() >= ends:
+        for save in found.window:
+            if late():
                 break
-            if page in waiting:
-                yield {**line, "unchecked": "not_derived_yet"}
-                continue
-            again = again or Again(conn, Path(order.vault))
-            verdict = again.page(page)
-            yield {**line, "classes": [diff.cls for diff in verdict.diffs],
-                   "unjudged": [f"{TIME.table}.{TIME.column}"] if verdict.declared[TIME] else []}
-    yield {"end": True}
+            for line in _save(conn, save, rows, bodies, trail):
+                if line.get("stands") and (save.token, line["page"]) not in carried:
+                    due[save.command].append((save.token, line["page"]))
+                yield line
+            yield {"read": save.token}
+
+        # Every page and row that the kept saves name, by its newest history.
+        yield from save_audit_kept.unnamed(conn, order, found.kept)
+        judged = {save.token for save in found.window if save.is_row}
+
+        def row(save: Save) -> dict[str, Any]:
+            return _guarded({}, lambda: {"classes": rows.save(save)})
+
+        yield from save_audit_kept.again(conn, order, found.kept, judged, row, late)
+
+        # The pages that an earlier audit did not reach stand first, with Python's own beside them.
+        first: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
+        revisions = {save.token: save.revision for save in found.kept}
+        for (token, page), command in carried.items():
+            stands = conn.execute("SELECT revision FROM store_pages WHERE path = ?", (page,)).fetchone()
+            if token not in revisions:
+                yield {"rows": command, "token": token, "page": page, "unchecked": "carried_expired"}
+            elif stands is None or stands[0] != revisions[token]:
+                yield {"rows": command, "token": token, "page": page, "unchecked": "changed_since"}
+            else:
+                first[command].append((token, page))
+        first[PYTHON] = [("", path) for path in _own_pages(conn, order, found.kept)]
+        counts = Counter({command: len(pages) for command, pages in first.items()})
+        counts.update({command: len(pages) for command, pages in due.items()})
+        yield {"due": counts}
+        waiting = derivation.pending_paths(conn, [page for pages in (*first.values(), *due.values()) for _token, page in pages])
+        scopes = save_audit_scopes.Scopes(conn, Path(order.vault), Path(order.store))
+        with scopes.deriving():
+            yield {"scope_basis": scopes.reason}
+            derive_ends = clock() + order.derive_seconds
+            again = None
+            for command, token, page in islice(joined(_spread(first), _spread(due)), order.pages):
+                line = {"rows": command, "token": token, "page": page, "is_due": True}
+                if late():
+                    break
+                if clock() >= derive_ends:
+                    yield {"limit": "over_time"}
+                    break
+                if page in waiting:
+                    yield {**line, "unchecked": "not_derived_yet", "stays": True}
+                    continue
+                again = again or Again(conn, Path(order.vault))
+
+                def derived(again: Again = again, page: str = page) -> dict[str, Any]:
+                    verdict = again.page(page)
+                    classes, reason = scopes.split(page, (diff.cls for diff in verdict.diffs))
+                    if reason is not None and not classes:
+                        # The other rows are sound, and that is not enough to call the page equal.
+                        return {"unchecked": reason, "stays": True}
+                    unjudged = [f"{TIME.table}.{TIME.column}"] if verdict.declared[TIME] else []
+                    # A page stays in line until its scope set is judged, also when its other rows differ.
+                    return {"classes": classes, "unjudged": [*unjudged, *filter(None, [reason])], "stays": reason is not None}
+
+                yield _guarded(line, derived)
+    yield {"stopped": "time"} if late() else {"end": True}
 
 
 def main() -> int:
