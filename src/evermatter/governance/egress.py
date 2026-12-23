@@ -14882,7 +14882,10 @@ def filter_withheld_entries(
     addressed: dict[str, bool] = {}
 
     def _permits_address(value: str) -> bool:
-        """Whether `value` is the memory address of a page, or of a statement on it, that this caller may see."""
+        """Whether `value` is the memory address of a page, or of a statement on it, that this caller may see.
+
+        A view or a connector ceiling holds files. It holds no address, so the page behind the address decides.
+        """
         page = value.split("#", 1)[0]
         if page not in addressed:
             memory_id = memory_refs.parse_memory_ref(page)
@@ -14899,7 +14902,6 @@ def filter_withheld_entries(
         found_path = False
         for rel_path in candidates:
             if not _independent_content_permits(vault_root, rel_path, who):
-                # A view or a connector ceiling holds files, so it holds no memory address: the page with it decides.
                 if fail_closed or not _permits_address(rel_path):
                     return None
                 found_path = True
@@ -14968,7 +14970,7 @@ def filter_withheld_entries(
     def _walk(node: Any, *, directory: str | None = None, location=(), candidates=None) -> Any:
         request_budget.checkpoint()
         if isinstance(node, Mapping) and any(
-            not _independent_content_permits(vault_root, path, who)
+            not _independent_content_permits(vault_root, path, who) and not _permits_address(path)
             for path in _named_paths(node, directory, location)
         ):
             return None
