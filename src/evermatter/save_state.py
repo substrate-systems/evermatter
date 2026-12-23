@@ -36,14 +36,17 @@ def _routing(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
 
     The claims and the citing rows come from the due-state projection, which follows a commit late, for Python's own
     answer too. While there is none, the claims are worked out from the collections, so their own marks are here as
-    well. The page that says how to write a row is a stored page or a file, and the access policy decides who sees it.
+    well, and whether one is still being set up: it is no target until then. The page that says how to write a row is a
+    stored page or a file, and the access policy decides who sees it.
     """
     from . import due_state, review_state
+    from .collection_store import authority
     from .governance import policy
     from .vocabulary import registry
 
     return (
         due_state._projection_token(root),
+        authority.pending_create(view.connection) is None,
         tuple(view.connection.execute(
             "SELECT collection_id, manifest_version, generation, updated_txn, audit_head FROM collections"
             " ORDER BY collection_id")),

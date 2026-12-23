@@ -194,10 +194,13 @@ impl Target {
         for (at, unit) in recognised(&found.units, &inputs.headings).into_iter().enumerate() {
             units.push(unit_key(path, unit));
             unit.block_names.iter().for_each(|name| answer(&mut names, name, at));
-            if let Some(anchor) = unit.anchor.as_deref().filter(|anchor| !anchor.is_empty()) {
-                answer(&mut anchors, anchor, at);
+            if let Some(anchor) = &unit.anchor {
+                // A blank `id:` row is an empty name to `_block_match`, and no reference.
                 answer(&mut names, anchor, at);
-                continue;
+                if !anchor.is_empty() {
+                    answer(&mut anchors, anchor, at);
+                    continue;
+                }
             }
             let count = seen.entry(&unit.identity.signature).or_default();
             *count += 1;

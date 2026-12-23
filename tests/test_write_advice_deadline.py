@@ -103,13 +103,13 @@ def test_a_page_advice_past_the_deadline_keeps_its_first_steps_block_and_skips_t
     assert (run.inside_failed, run.inside_skipped) == (False, True)
 
 
-def test_a_save_of_the_core_says_that_it_has_no_advice_and_counts_for_the_next_one(tmp_path: Path) -> None:
-    """The core gives no advice. Unmarked, the reply would pass for one with nothing to advise, and the next save would
-    ask for a page that this one has just written."""
+def test_a_save_of_the_core_says_that_advice_is_missing_and_counts_for_the_next_one(tmp_path: Path) -> None:
+    """A save of the core gets a part of the advice. Unmarked, the reply would pass for one with nothing more to advise, and
+    the next save would ask for a page that this one has just written."""
     page = "evermatter://memory/11111111-1111-4111-8111-111111111111"
     capture_sweep.reset_state()
     with write_advice.collecting(tmp_path) as collector:
-        save_door._leave_advice_out(tmp_path, {"unit_ref": f"{page}#obs-1"})
+        save_door._advised(tmp_path, {"path": "Tide table.md", "leaf_result": {"unit_ref": f"{page}#obs-1"}}, {})
     run = write_advice.Run(collector, {
         "_terminal": "exomem.mutation-terminal", "version": 1, "ok": True, "state": "committed", "leaf_result": {},
     })

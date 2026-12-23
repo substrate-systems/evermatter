@@ -99,7 +99,7 @@ impl DateTime {
     /// The ISO text that `yaml.rs` renders a timestamp as: `T` between day and time, `Z` for a zero offset.
     pub fn parse(text: &str) -> Option<DateTime> {
         let date = Date::parse(text.get(..10)?)?;
-        clock(date, text.get(11..)?).ok().flatten()
+        clock(date, text.get(11..)?)
     }
 
     /// `datetime.isoformat(separator)`.
@@ -168,10 +168,10 @@ pub enum Iso {
     Instant(DateTime),
 }
 
-/// `date.fromisoformat`, then `datetime.fromisoformat`. The compact and week forms that Python also reads are
-/// refused rather than ported.
+/// `date.fromisoformat`, then `datetime.fromisoformat`. The other forms that Python also reads are refused rather than
+/// ported: no answer here means that Python has none either.
 pub fn read_iso(text: &str) -> Derived<Option<Iso>> {
-    if !text.is_ascii() || !text.starts_with(|c: char| c.is_ascii_digit()) {
+    if !text.starts_with(|c: char| c.is_ascii_digit()) {
         return Ok(None);
     }
     let b = text.as_bytes();
@@ -181,64 +181,55 @@ pub fn read_iso(text: &str) -> Derived<Option<Iso>> {
             return Err(Refusal("compact iso date"));
         }
     }
-    if let Some(date) = Date::parse(text) {
-        return Ok(Some(Iso::Day(date)));
-    }
-    let (Some(day), Some(rest)) = (text.get(..10).and_then(Date::parse), text.get(11..)) else {
+    let Some((day, rest)) = text.split_at_checked(10).and_then(|(day, rest)| Some((Date::parse(day)?, rest))) else {
         return Ok(None);
     };
-    Ok(clock(day, rest)?.map(Iso::Instant))
+    // Any one character may stand between the day and the time.
+    let mut time = rest.chars();
+    if time.next().is_none() {
+        return Ok(Some(Iso::Day(day)));
+    }
+    let time = time.as_str();
+    match clock(day, time) {
+        Some(moment) => Ok(Some(Iso::Instant(moment))),
+        // Python takes a mark or a space before the offset, and an hour of 24. Each time that it reads starts so.
+        None if time.len() > 1 && time.bytes().take(2).all(|b| b.is_ascii_digit()) => Err(Refusal("an unusual iso time")),
+        None => Ok(None),
+    }
 }
 
-/// The time part of `datetime.fromisoformat`: `HH[:MM[:SS[.ffffff]]]` and a `Z` or `+HH:MM[:SS]` offset.
-fn clock(date: Date, text: &str) -> Derived<Option<DateTime>> {
-    let zone = text.find(['Z', '+', '-']).unwrap_or(text.len());
-    let (time, zone) = text.split_at(zone);
-    let Some((seconds, micros)) = hours(time)? else { return Ok(None) };
-    let offset = match zone.as_bytes().first() {
-        None => None,
-        Some(b'Z') if zone.len() == 1 => Some(0),
-        Some(b'Z') => return Ok(None),
-        Some(sign) => {
-            let Some((offset, 0)) = hours(&zone[1..])? else { return Ok(None) };
-            Some(if *sign == b'-' { -(offset as i32) } else { offset as i32 })
+/// `HH[:MM[:SS[.ffffff]]]` and a `Z` or `+HH:MM[:SS]` offset. None for every other form.
+fn clock(date: Date, text: &str) -> Option<DateTime> {
+    let (time, zone) = text.split_at(text.find(['Z', '+', '-']).unwrap_or(text.len()));
+    let (seconds, micros) = hours(time)?;
+    let offset = match zone {
+        "" => None,
+        "Z" => Some(0),
+        zone => {
+            let (sign, zone) = zone.split_at(1);
+            let (offset, 0) = hours(zone).filter(|_| sign != "Z")? else { return None };
+            Some(if sign == "-" { -(offset as i32) } else { offset as i32 })
         }
     };
-    Ok(Some(DateTime { date, seconds, micros, offset }))
+    Some(DateTime { date, seconds, micros, offset })
 }
 
-fn hours(text: &str) -> Derived<Option<(u32, u32)>> {
-    let (whole, fraction) = match text.find(['.', ',']) {
-        Some(at) => (&text[..at], Some(&text[at + 1..])),
-        None => (text, None),
-    };
-    if whole.len() > 2 && whole.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(Refusal("compact iso time"));
-    }
+/// The seconds of the day and the microseconds of a time of two digits to a part.
+fn hours(text: &str) -> Option<(u32, u32)> {
+    let (whole, fraction) = text.split_once(['.', ',']).map_or((text, None), |(whole, part)| (whole, Some(part)));
     let parts: Vec<&str> = whole.split(':').collect();
     if parts.len() > 3 || parts.iter().any(|part| part.len() != 2) || (fraction.is_some() && parts.len() != 3) {
-        return Ok(None);
+        return None;
     }
     let mut numbers = [0u32; 3];
     for (slot, part) in numbers.iter_mut().zip(&parts) {
-        match digits(part) {
-            Some(number) => *slot = number,
-            None => return Ok(None),
-        }
+        *slot = digits(part)?;
     }
     let micros = match fraction {
         None => 0,
-        Some(fraction) if digits(&fraction[..fraction.len().min(9)]).is_some() && fraction.bytes().all(|b| b.is_ascii_digit()) => {
-            format!("{fraction:0<6}")[..6].parse().map_err(|_| Refusal("iso fraction"))?
-        }
-        Some(_) => return Ok(None),
+        Some(part) if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) => return None,
+        Some(part) => format!("{part:0<6}")[..6].parse().ok()?,
     };
     let [hour, minute, second] = numbers;
-    if hour == 24 {
-        return Err(Refusal("hour 24"));
-    }
-    if hour > 23 || minute > 59 || second > 59 {
-        return Ok(None);
-    }
-    Ok(Some((hour * 3600 + minute * 60 + second, micros)))
+    (hour <= 23 && minute <= 59 && second <= 59).then_some((hour * 3600 + minute * 60 + second, micros))
 }

@@ -14,6 +14,7 @@ import os
 import random
 import sqlite3
 import subprocess
+import unicodedata
 from collections import Counter
 from contextlib import closing
 from pathlib import Path
@@ -120,7 +121,7 @@ def keep(path: Path, collections: list[dict[str, Any]]) -> None:
 
 
 def asked(engine: str, file: Path, given: dict[str, Any], collections: list[dict[str, Any]]) -> dict[str, Any]:
-    file.write_text(json.dumps(given), encoding="utf-8")
+    file.write_text(json.dumps({"unicode": unicodedata.unidata_version, **given}), encoding="utf-8")
     keep(file.with_suffix(".sqlite"), collections)
     call = [engine, "--exact", DRIVER, "--ignored", "--nocapture"]
     subprocess.run(call, check=True, env={**os.environ, "EVERMATTER_NOTE_ROUTES": str(file)})  # noqa: S603

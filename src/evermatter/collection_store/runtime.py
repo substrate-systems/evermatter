@@ -4122,6 +4122,7 @@ class StoreServer:
         from .. import due_state, semantic_drain, semantic_writes, working_set_runtime
         from ..vault_store import derivation, foreign_commits
         from ..vault_store import ownership as vault_ownership
+        from .preview import preview_store
 
         if self.runtime is None or self._idle_released():
             return
@@ -4130,10 +4131,13 @@ class StoreServer:
             if owed is None:
                 return
             # The due items first: the look counts its commits as offered, so nothing may fail before they are.
-            paths, points = owed
+            paths, rows, points = owed
             pages = [path for path in paths if vault_ownership.is_markdown(path)]
             due_state.refresh_after_writes(self.root, [due_state.PageWrite(path) for path in pages], points=points)
             semantic_writes.follow_observations(self.root, pages, points=points)
+            # Off the S1 arm the step reads the rows here, where no request has bound the store.
+            with nullcontext() if not rows or worker_writes_enabled() else preview_store(self.root, self.runtime):
+                due_state.refresh_after_rows(self.root, rows, points=points)
             if self.runtime._publisher is not None:
                 self.runtime._publisher.note_commit()
             # The audit log owes the embeddings; this only ends the drain's idle wait.

@@ -62,7 +62,7 @@ struct Places {
 
 /// Which changes since leave something else to state.
 #[derive(Deserialize)]
-struct Trail {
+pub struct Trail {
     /// The last row of the audit trail that all of the state is as new as. None for a store without one.
     after: Option<i64>,
     /// The files and the folders, each folder with its slash, that Python reads to state anything here or in a command's
@@ -77,7 +77,7 @@ const UNREAD: Refusal = Refusal("the store does not answer for a path");
 
 impl Trail {
     /// Whether the changes since leave all of the state as it was.
-    fn leaves(&self, store: &Connection) -> Derived<bool> {
+    pub fn leaves(&self, store: &Connection) -> Derived<bool> {
         let Some(after) = self.after else { return Ok(true) };
         let is_read = |path: &str| {
             let below = |folders: &[String]| folders.iter().any(|folder| path.starts_with(folder.as_str()));

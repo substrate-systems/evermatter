@@ -2740,6 +2740,11 @@ class PublishedCorpusSnapshot:
     _owns: Callable[[str], bool] | None = field(default=None, repr=False)
     store_revision: int | None = None
 
+    @property
+    def corpus(self) -> SemanticCorpusContext:
+        """The whole generation. Files that the proof does not cover are in it as of the last build."""
+        return self._corpus
+
     def pages(self, *, path_prefix: str = "") -> Iterator[tuple[str, SemanticPageState]]:
         """Expose only pages covered by this publication's proof."""
         if not path_prefix:
@@ -3139,7 +3144,7 @@ def borrow_link_snapshot(
         if published is None:
             decline(CORPUS_ABSENT)
             return None, CORPUS_ABSENT
-        return _link_snapshot(published._corpus, published._corpus.identity_census._reference_owners), None
+        return _link_snapshot(published.corpus, published.corpus.identity_census._reference_owners), None
     if not _CORPUS_CONTEXT_UPDATE_LOCK.acquire(blocking=False):
         decline(LOCK_BUSY)
         return None, LOCK_BUSY
@@ -8801,6 +8806,26 @@ def relation_quality_advisory(code: str) -> dict[str, str]:
     return {"detail": detail, "remediation": remediation.format(inspect=inspect)}
 
 
+def _relation_quality_finding(page: SemanticPageState, code: str, subject: str) -> ContractFinding:
+    return ContractFinding(
+        code=code,
+        severity="warning",
+        path=page.path,
+        span=None,
+        **relation_quality_advisory(code),
+        governed_element_identity=("relations", subject),
+        resolved_rule=("relations", "*", subject),
+    )
+
+
+def _authored_all_generic(page: SemanticPageState) -> ContractFinding:
+    return _relation_quality_finding(page, "RELATION_AUTHORED_ALL_GENERIC", "authored_generic")
+
+
+def _typed_edge_absent(page: SemanticPageState) -> ContractFinding:
+    return _relation_quality_finding(page, "RELATION_TYPED_EDGE_ABSENT", "typed_edge")
+
+
 def _authored_generic_finding(
     page: SemanticPageState, disposition: RelationDisposition, corpus: SemanticCorpusContext,
 ) -> ContractFinding | None:
@@ -8824,15 +8849,7 @@ def _authored_generic_finding(
             definitions.append(definition)
     if not definitions or not all(definition.generic for definition in definitions):
         return None
-    return ContractFinding(
-        code="RELATION_AUTHORED_ALL_GENERIC",
-        severity="warning",
-        path=page.path,
-        span=None,
-        **relation_quality_advisory("RELATION_AUTHORED_ALL_GENERIC"),
-        governed_element_identity=("relations", "authored_generic"),
-        resolved_rule=("relations", "*", "authored_generic"),
-    )
+    return _authored_all_generic(page)
 
 
 def _typed_edge_finding(
@@ -8847,15 +8864,7 @@ def _typed_edge_finding(
         return None
     if disposition.qualifying_signal != "connectivity":
         return None
-    return ContractFinding(
-        code="RELATION_TYPED_EDGE_ABSENT",
-        severity="warning",
-        path=page.path,
-        span=None,
-        **relation_quality_advisory("RELATION_TYPED_EDGE_ABSENT"),
-        governed_element_identity=("relations", "typed_edge"),
-        resolved_rule=("relations", "*", "typed_edge"),
-    )
+    return _typed_edge_absent(page)
 
 
 def _disposition_detail(page: SemanticPageState, disposition: RelationDisposition) -> str:

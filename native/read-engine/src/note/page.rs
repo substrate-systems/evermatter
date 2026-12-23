@@ -74,6 +74,16 @@ fn relates_in_prose(page: &Page) -> bool {
     })
 }
 
+/// What the page's relations name, but for its citations.
+pub fn related(page: &Page) -> Result<Vec<String>, Refusal> {
+    let units = &page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?.units;
+    let fields = page.inputs.relations.fields.iter().filter(|(field, ..)| field != SOURCES);
+    let in_header = fields.filter_map(|(field, ..)| page.field(field)).flat_map(graph::field_links);
+    let on_lines = units.headings.iter().flat_map(|heading| &heading.relations).map(|relation| &relation.target);
+    let in_prose = on_lines.chain(units.notes.iter().map(|note| &note.target)).cloned();
+    Ok(in_header.map(|link| link.target).chain(in_prose).collect())
+}
+
 /// What a relation between two pages takes from one of them.
 pub struct Side {
     pub path: String,
@@ -81,6 +91,10 @@ pub struct Side {
     pub note_type: String,
     pub role: String,
     pub projects: BTreeSet<String>,
+    /// Whether a typed relation can connect the page and another one (`eligible_governed`).
+    pub is_eligible: bool,
+    /// Whether a plain link to the page connects the page that links.
+    pub is_connectable: bool,
     units: Vec<Named>,
 }
 
@@ -92,10 +106,17 @@ pub struct Named {
 }
 
 impl Side {
-    /// Refuses a page that no typed relation connects (`eligible_governed`).
+    /// Refuses a page that no typed relation connects.
     pub fn of(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
+        let side = Side::other(page, rules)?;
+        require(side.is_eligible, PageUnported)?;
+        Ok(side)
+    }
+
+    /// The page at the other end of a relation: also one that the note replaced, or that somebody else wrote.
+    pub fn other(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
         let (note_type, meaning) = note_type(page, rules)?;
-        require(page.place.placed && meaning.qualifies && is_current(page, rules)?, PageUnported)?;
+        require(meaning.qualifies || meaning.is_raw, PageUnported)?;
         let id = page.identity.id.clone().filter(|_| page.identity.status == VALID);
         let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
         let mut units = Vec::new();
@@ -111,6 +132,8 @@ impl Side {
             note_type,
             role: meaning.role.clone().ok_or_else(|| back(PageUnported))?,
             projects: page.projects()?,
+            is_eligible: page.place.placed && meaning.qualifies && is_current(page, rules)?,
+            is_connectable: is_connectable(page, rules)?,
             units,
         })
     }
@@ -206,7 +229,8 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     };
     require(!found.headings.iter().any(is_empty), PageUnported)?;
     let mut fence = Fence::default();
-    let is_sound = lines(&reading.body).iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
+    let body = lines(&reading.body);
+    let is_sound = body.iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
     require(is_sound, PageUnported)?;
     let mut anchors = BTreeSet::new();
     for unit in recognised(found, &page.inputs.headings) {

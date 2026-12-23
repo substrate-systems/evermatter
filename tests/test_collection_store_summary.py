@@ -20,7 +20,14 @@ from test_governance_egress import _external, _gov_dir, write_rule, write_scope
 from test_query_engine_legacy_sql import engine_result
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
-from evermatter import due_state, get_page, mutation_terminal, record_formats, records, vault
+from evermatter import (
+    due_state,
+    get_page,
+    mutation_terminal,
+    record_formats,
+    records,
+    vault,
+)
 from evermatter import structured_collections as collections
 from evermatter.collection_store import governance, legacy_import, typed_storage, writer
 from evermatter.collection_store.preview import preview_store
@@ -630,3 +637,28 @@ def test_stale_planning_binding_to_a_summary_collection_never_loads_its_rows(sto
         due_state.apply_plan_write_delta(store.root, planning, path=added["affected_paths"][0], key=KEY,
                                          values=values)
     assert loaded == []
+
+
+def test_a_row_of_the_save_core_moves_the_due_projection_as_the_leaf_does(store, monkeypatch):
+    """A row that the core saved and that reaches the projection with other values, under another path, as a record
+    although it is a plan, or without what it held before."""
+    create(store)
+    planning = summary_text(manifest_text("planning").replace(CID, OTHER))
+    store.create_collection(manifest_path("planning"), planning, why="create", scaffold=False)
+    due_state.save(store.root, {"version": due_state.SCHEMA_VERSION, "categories": {}})
+    moved = []
+    for name in ("apply_record_write_delta", "apply_plan_write_delta"):
+        monkeypatch.setattr(due_state, name, lambda _root, manifest, *, path, key, values, previous, _name=name, **_: (
+            moved.append((_name, manifest.path, path, key, dict(values), previous))))
+    added = store.append_record(CID, item={"title": "Batch", "count": 1}, item_key=KEY, why="observe")
+    store.update_record(CID, item_key=KEY, changes={"count": 2}, why="recount",
+                        expected_container_hash=added["after_container_hash"], expected_item_version=added["after_item_hash"])
+    store.append_record(OTHER, item={"title": "Batch", "kind": "outcome"}, item_key=KEY, why="plan")
+    by_the_leaf, saved = moved[:], store.connection.execute(
+        "SELECT c.manifest_path,t.transition_id FROM txns t JOIN collections c ON c.collection_id=t.collection_id "
+        "WHERE EXISTS(SELECT 1 FROM audit_effects e WHERE e.txn_id=t.txn_id) ORDER BY t.txn_id").fetchall()
+    moved.clear()
+    with preview_store(store.root, store.handle):
+        for collection, transition in saved:
+            due_state.apply_saved_row(store.root, collection, transition)
+    assert len(by_the_leaf) == 3 and moved == by_the_leaf

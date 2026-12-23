@@ -31,11 +31,12 @@ fn is_edge(c: char) -> bool {
     !c.is_ascii_alphanumeric() && (is_blank(c) || within(&PUNCTUATION, c))
 }
 
+/// The library's class of any character ends at U+FFFF.
 fn is_letter(c: char) -> bool {
     if c.is_ascii_alphanumeric() {
         return true;
     }
-    !is_separator(c) && !is_edge(c)
+    c <= '\u{ffff}' && !is_separator(c) && !is_edge(c)
 }
 
 /// The lower-case letter that a pattern under IGNORECASE compares.

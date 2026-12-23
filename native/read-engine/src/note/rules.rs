@@ -3,12 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use rusqlite::Connection;
 use serde::Deserialize;
 
 use super::naming::Naming;
+use super::page::stored;
 use super::routing::Routing;
+use super::require;
 use crate::derive::unicode::{casefold, strip};
+use crate::protocol::Reason::{DerivationBehind, VaultLayout};
 use crate::save::secrets::Secrets;
+use crate::save::Refusal;
 use crate::source::Census;
 
 #[derive(Deserialize)]
@@ -42,8 +47,10 @@ pub struct Rules {
     /// whether the file keeps its name and its title from a new page.
     pub loose: BTreeMap<String, (Option<String>, bool)>,
     pub routing: Routing,
-    /// What an answer says of a note that only links connect.
+    /// What an answer says of a note that no typed relation connects, and of one that states only relations which say
+    /// no more than that two pages are related.
     pub untyped: Finding,
+    pub generic: Finding,
     /// The folder of the relation reviews, the one of the history entries, and the log.
     pub reviews: String,
     pub history: String,
@@ -125,6 +132,17 @@ pub struct Listing {
     pub headings: BTreeMap<String, Option<String>>,
 }
 
+impl Listing {
+    /// Refuses once an index page, or the number of the pages that they count, is no longer what Python found: its next
+    /// save of a note may write other counts.
+    pub fn check(&self, store: &Connection) -> Result<(), Refusal> {
+        for (page, sha256) in &self.pages {
+            require(stored(store, page)?.is_some_and(|held| held.base.sha256 == *sha256), VaultLayout)?;
+        }
+        require(self.census.stands(store)?, DerivationBehind)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum Projects {
@@ -175,10 +193,14 @@ impl Known {
 #[derive(Deserialize)]
 pub struct Relation {
     pub family: String,
-    /// Whether such a relation connects a note: a generic or associative one does not.
-    pub connects: bool,
-    /// Why such a relation connects no note when a field of the header states it.
+    /// Why such a relation connects no note, whatever its ends are: when a unit states it, and when a field of the
+    /// header does.
     pub unfit: Vec<String>,
+    pub unfit_in_header: Vec<String>,
+    /// Whether it says no more than that two pages are related.
+    pub is_generic: bool,
+    /// Whether a save may add it without a review of its own.
+    pub is_addable: bool,
     pub symmetric: bool,
     /// The roles that the pages at both ends may have, or None where any may.
     pub endpoints: Option<Endpoints>,

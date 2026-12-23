@@ -48,7 +48,7 @@ STEPS[ADD] = {
     "absent_page": {0: "name_unresolved"},
     "no_reason": {0: None},
     "withheld": {1: "governance"},  # another caller sees only a part of the vault
-    "on_source": {1: "page_unported", 4: "page_unported"},  # a typed relation that is no connection of its own
+    "on_source": {1: None, 4: None},
     "after_a_link_to_a_source": {2: None, 3: None},
 }
 STEPS[CREATE] = {
@@ -68,7 +68,7 @@ STEPS[EDIT] = {
     "set_tags": {0: None},
     "set_fields": {0: "args_unported"},
     "edit_observation": {1: None},
-    "remove_observation": {1: "args_unported"},
+    "remove_observation": {2: "args_unported"},
     "supersede_observation": {0: None},
     "revert": {1: "args_unported"},
     "text_not_found": {0: "args_unported"},
@@ -255,12 +255,10 @@ CALLS[ADD] = {
     "text_links": [
         add(TIDE, "See [[dockside memo|the memo]], [[Insights/Long fog watch journal.md#Observations]] and `[[low tide]]` #harbor"),
         note("Old tide chart", "Stands where a deleted page stood."),
-        add("Old tide chart", "Another [[old tide chart]] is in the trash"),
-        add("Old tide chart", "Beside [[dockside memo]] is [[No such page]]", "args_unported"),  # Python warns of the link
+        add("Old tide chart", "Another [[old tide chart]] is in the trash, and [[No such page]] and [['Else', \"where\"]] are nowhere"),
         add("Old tide chart", "Now it is beside [[dockside memo]]"),
-        add("Old tide chart", "Near [[Marlowe Tide Cooperative]]"),
-        add("Old tide chart", "Near [[Marlowe Co-op]]", "args_unported"),  # Python warns of a name that only an Entity gives
-        add(TIDE, "Two lines\n\n- [[old tide chart]]\n- [[dockside memo|a place]]", kind="hypothesis", tags=["harbor"]),
+        add("Old tide chart", "Near [[Marlowe Tide Cooperative]] and [[Marlowe Co-op]]"),
+        add(TIDE, "Two lines\n\n- [[old tide chart]]\n- [[No such page|a place]]", kind="hypothesis", tags=["harbor"]),
         add(TIDE, "Beside [[old tide chart]]", relation=("supports", "Dockside memo")),
         # A collection's own page is a file beside the store, and whether it connects a note is Python's to say.
         add(TIDE, "Of [[Harbor deliveries]] and [[mooring inspections]]"),
@@ -297,6 +295,42 @@ claims:
         add("Cited pier", "Beside [[dockside memo]]"),
         add("Cited pier", "And after", relation=("supports", TIDE)),
     ],
+    # A relation that says only where a claim comes from, or that ends at what somebody else wrote, connects a note as a
+    # link does, and the answer says why no more. One that comes in connects nothing.
+    "loose_relations": [
+        letter("First letter"),
+        note("Quoted pier", "Stands alone."),
+        add("Quoted pier", "The lamp is lit", relation=("derived_from", "First letter")),
+        add("Quoted pier", "And after"),
+        add("Quoted pier", "The letter bears it out", relation=("supports", "First letter")),
+        add("Quoted pier", "Seen in the fog", relation=("observed_in", FOG)),
+        add(FOG, "The other end"),
+        add("Quoted pier", "With a relation of its own", relation=("supports", TIDE)),
+        reworded("Quoted pier", "Stands alone.", "Stands beside [[Dockside memo]]."),
+        add("Quoted pier", "Both kinds now"),
+        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "First letter")),
+    ],
+    # The answer tells sixteen relations of a kind and counts the others.
+    "many_loose_relations": [
+        letter("First letter"),
+        note("Crowded pier", "Stands alone."),
+        (ADD, {"note": "Crowded pier", "category": "finding", "text": "In every way", "links": [
+            {"relation": label, "page": "First letter"} for label in (
+                "answers", "assesses", "blocks", "caused_by", "causes", "cites", "contains", "contradicts", "depends_on",
+                "derived_from", "duplicates", "evidenced_by", "extends", "follows", "implements", "mitigates", "observed_in")
+        ]}, None),
+        add("Crowded pier", "And after"),
+    ],
+    # A page that is no longer current connects nothing, and it stays at the other end.
+    "old_ends": [
+        add(TIDE, "As the roster says", relation=("supports", "Lighthouse keeper roster")),
+        edit("Lighthouse keeper roster", "set_fields", fields={"status": "archived"}),
+        add(TIDE, "The roster is old"),
+        add("Dockside memo", "As the watch says", relation=("supports", FOG)),
+        edit("Dockside memo", "set_fields", fields={"status": "archived"}),
+        add(FOG, "The memo is old"),
+        add(TIDE, "As the old memo says", relation=("supports", "Dockside memo")),
+    ],
     # What Python saves in other words than the caller's, and a target that is no page of the store.
     "reworded": [
         add(TIDE, "api_key: abcdef0123456789abcdef", "args_unported"),
@@ -309,7 +343,8 @@ claims:
         add(TIDE, "Two\nlines", "args_unported"),
         add(TIDE, "A tag of two words", "args_unported", tags=["two words"]),
         add(TIDE, "Ends before it starts", "args_unported", kind="hypothesis", as_of="2026-02-01", until="2026-01-01"),
-        add(TIDE, "Says nothing", "page_unported", relation=("relates_to", FOG)),
+        add(TIDE, "Says nothing", "args_unported", relation=("relates_to", FOG)),
+        add(TIDE, "Says the least", "args_unported", relation=("mentions", FOG)),
         add(TIDE, "## A heading inside", "page_unported", kind="hypothesis"),
     ],
     # The owner's rules change only as a preview showed them.
@@ -382,15 +417,14 @@ CALLS[CREATE] = {
         page("Unitless pier", units="", back="page_unported"),
         page("Doubled pier", units=UNIT + " ^one\n- [finding] Two bells ^one", back="page_unported"),
     ],
-    # A link to a page connects the note. Python warns of one that leads to no page, and keeps that it asked for the page.
+    # A link to a page connects the note, and one that leads nowhere is told to the caller.
     "links": [
         page("Tide and rota", f"Compares [[{TIDE.lower()}]] with [[{FOG}|the watch]].", why=None),
         page("Has reason and link", f"See [[{TIDE}]]."),
-        page("Lost pier", "See [[No such page]] and [[Lost pier]].", back="args_unported"),
+        page("Lost pier", "See [[No such page]] and [[Lost pier]]."),
         page("Only itself", "See [[Only itself]].", why=None, back="page_unported"),
         page("No reason", why=None, back="page_unported"),
-        page("Names a cooperative", "Of [[Marlowe Tide Cooperative]]."),
-        page("Names it shorter", "Of [[Marlowe Co-op]].", back="args_unported"),  # a name that only an Entity gives
+        page("Names a cooperative", "Of [[Marlowe Co-op]] and [[Marlowe Tide Cooperative]]."),
         page("Names a collection", "Of [[mooring inspections]].", back="page_unported"),
         page("Relates pier", f"Body.\n\n## Relations\n- supports [[{TIDE}]]", why=None, back="page_unported"),
     ],
@@ -463,7 +497,7 @@ CALLS[EDIT] = {
         note("Linked pier", f"See [[{TIDE}]] and [[{FOG}|the watch]].\n\nStands beside `[[{TIDE}]]`."),
         reworded("Linked pier", f"See [[{TIDE}]] and", f"Look at [[{TIDE}]], [[dockside memo]] and"),
         reworded("Linked pier", "Look at", "See"),
-        reworded("Linked pier", f"[[{FOG}|the watch]]", "[[No such page]] and [[Lost bell]]", "args_unported"),
+        reworded("Linked pier", f"[[{FOG}|the watch]]", "[[No such page]] and [[Lost bell]]"),
         reworded("Linked pier", "tide log", "log", "args_unported"),
         reworded("Linked pier", f"Stands beside `[[{TIDE}]]`", f"Stands beside [[{TIDE}]]"),
         reworded("Linked pier", f"See [[{TIDE}]], [[Dockside memo]] and [[No such page]] and [[Lost bell]].", "See nothing."),
@@ -487,10 +521,7 @@ CALLS[EDIT] = {
         note("Batched pier", f"One, two, two. See [[{TIDE}]]."),
         change("Batched pier", "replace_text", edits=[
             {"old_text": "One,", "new_text": "Two,"}, {"old_text": "two", "new_text": "three", "replace_all": True},
-            {"old_text": f"[[{TIDE}]]", "new_text": f"[[{TIDE}]] and [[dockside memo]]"},
-        ]),
-        change("Batched pier", "replace_text", "args_unported", edits=[
-            {"old_text": "three,", "new_text": "four,"}, {"old_text": "[[Dockside memo]]", "new_text": "[[No such page]]"},
+            {"old_text": f"[[{TIDE}]]", "new_text": f"[[{TIDE}]] and [[No such page]]"},
         ]),
         change("Batched pier", "replace_text", "args_unported", edits=[
             {"old_text": "Two,", "new_text": "One,"}, {"old_text": "Not there", "new_text": "Lost"},
@@ -613,9 +644,9 @@ claims:
     "given_back": [
         reworded(TIDE, "invented harbor", "api_key: abcdef0123456789abcdef", "args_unported"),
         reworded(TIDE, "invented harbor", "old harbor", "args_unported", preview=True),
-        reworded(TIDE, "invented harbor", "invented harbor", "args_unported"),
+        reworded(TIDE, "invented harbor", "invented harbor", "page_unported"),
         reworded("No such page", "invented harbor", "old harbor", "name_unresolved"),
-        reworded("Marlowe Tide Cooperative", "tide", "ebb", "page_unported"),
+        reworded("Marlowe Tide Cooperative", "fishes", "dredges", "page_unported", replace_all=True),
     ],
 }
 for tool, calls in CALLS.items():
@@ -706,6 +737,7 @@ def test_a_call_is_planned_as_python_plans_it_or_given_back(captures, layout, to
         return
     assert "refused" not in made, made
     assert not call["options"], "the commit has an option that a plan does not carry"
+    made["plan"]["reads"].sort()  # as `planned.plan` gives them
     writes = made["plan"]["writes"]
     for write in writes:
         if write["base"] is None and write["kind"] in ("create", "shared", "history"):
@@ -737,7 +769,10 @@ def semantic(terminal: dict[str, Any], tool: str) -> dict[str, Any]:
 @pytest.mark.parametrize(("layout", "tool", "case", "step"), PLANNED)
 def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, tool, case, step):
     """Catches a field of the result that a caller reads and that the engine words otherwise, and advice that Python gave
-    and that the engine left out without a name. Advice is no match: the engine marks the result and names its steps."""
+    and that the engine left out without a name. Advice is no match: the engine marks the result and names its steps.
+
+    Whether a linked name deserves a page is Python's to ask after the commit, of the names that the page did not link
+    before. A name missing there asks the caller again at each edit, and one too many never asks."""
     call = captures(layout, tool)[case, step]
     theirs, ours = call["terminal"], call["made"]["terminal"]
     del semantic(theirs, tool)["_advice_slot"]
@@ -746,7 +781,10 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     same(theirs, ours)
     same(call["route"], route)
     skipped = {name for intent in call["made"]["intents"] for name in intent.get("advice_skipped", ())}
-    assert set(call["advice"]) <= skipped
+    asked = set(call["advice"]) & {"entity_candidate", "undeclared_referents"}
+    assert set(call["advice"]) - asked <= skipped
+    before = [intent["named_before"] for intent in call["made"]["intents"] if "named_before" in intent]
+    assert before == [call["named_before"]] or not (before or asked)
 
 
 @pytest.mark.parametrize("step", [step for step, back in STEPS[CREATE]["cited"].items() if back is None])

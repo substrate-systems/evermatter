@@ -12,7 +12,7 @@ use unsafe_libyaml as sys;
 use super::temporal::{Date, DateTime};
 use super::{work, Derived, Refusal};
 use crate::json::J;
-use crate::yaml::{self, Outside, Y};
+use crate::yaml::{self, NoValue, Y};
 
 /// One loaded value. A mapping keeps its keys in the order Python's `dict` holds them.
 #[derive(Clone, Debug)]
@@ -378,8 +378,8 @@ fn plain(text: &str) -> Result<V, Stop> {
             _ => Err(Stop::Refused(Refusal("timestamp"))),
         },
         Ok(Y::Seq(_) | Y::Map(_)) => Err(Stop::Refused(Refusal("yaml scalar"))),
-        // A constructor that raises: an impossible date, or a merge or value mark that is no key.
-        Err(Outside("integer size")) => Err(Stop::Refused(Refusal("integer size"))),
-        Err(_) => Err(Stop::Invalid),
+        // An impossible date, or a merge or value mark that is no key.
+        Err(NoValue::Raises(_)) => Err(Stop::Invalid),
+        Err(NoValue::Unported(why)) => Err(Stop::Refused(Refusal(why))),
     }
 }

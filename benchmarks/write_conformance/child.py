@@ -24,7 +24,7 @@ from contextlib import AsyncExitStack, asynccontextmanager, closing
 from pathlib import Path
 from typing import Any
 
-from .cases import BY_ID, OUTSIDE, READ, SAVED, Case, Step, saves
+from .cases import BY_ID, OUTSIDE, READ, SAVED, Case, Step, plans, saves
 from .order import Order
 from .sources import Mint, Sources
 
@@ -34,9 +34,6 @@ QUIET_SECONDS = 180.0
 # A server that starts on a copy of a real store first looks at every file of its record collections.
 OPENING_SECONDS = 900.0
 _LOOK_SECONDS = 0.1
-#: How long a vault that is copied afterwards may take to hand its store over at the end. A busy machine does not make the
-#: last copy of the store within the product's own bound of 5 s, and a copy that is cut off can never be finished.
-_HAND_OVER = {"EVERMATTER_MUTATION_TIMEOUT": str(QUIET_SECONDS)}
 # Longer than the store thread's idle wait below, so work that a save left behind has started by then.
 _QUIET_LOOKS = 5
 
@@ -45,14 +42,27 @@ class NotQuiet(RuntimeError):
     """The store still moves after the bound: the image would be a matter of timing."""
 
 
+def _set_up(work: Path, state_root: Path | None, *, resident: bool) -> None:
+    """Point every product location at ``work``, and give a save the time that a busy machine needs.
+
+    Python makes a collection within the save's time limit, and answers `pending` once its copy of the store does not fit
+    into it. That answer says how busy the machine was, and not what the save does. A server that ends hands its store over
+    within the same limit, and a copy of the store that is cut off can never be finished.
+    """
+    from read_conformance import environment
+
+    environment.isolate(work, state_root, resident=resident)
+    os.environ["EVERMATTER_MUTATION_TIMEOUT"] = str(QUIET_SECONDS)
+
+
 @asynccontextmanager
 async def _served(
     work: Path, vault: Path, state_root: Path | None, order: Order, *, build: bool, layout: str | None = None,
     watch: Any = None, resident: bool = False,
 ) -> AsyncIterator[Any]:
-    from read_conformance import coordinator, environment, serve
+    from read_conformance import coordinator, serve
 
-    environment.isolate(work, state_root, resident=resident)
+    _set_up(work, state_root, resident=resident)
     async with AsyncExitStack() as stack:
         stack.enter_context(coordinator.store_mode(work))
         if not build:
@@ -168,7 +178,7 @@ def _stored_mints(mints: list[Mint], changed: dict[Any, Any]) -> list[Mint]:
     for mint in mints:
         shapes = [mint.value, mint.value.hex().encode()]
         if len(mint.value) == 16:
-            shapes.append(str(uuid.UUID(bytes=mint.value)).encode())
+            shapes += [str(uuid.UUID(bytes=mint.value)).encode(), shapes[1][:24]]  # the last is a row's transition
         if len(mint.value) >= 4 and any(shape in kept for shape in shapes):
             found.append(mint)
     return found
@@ -180,7 +190,6 @@ async def _build(work: Path, fixture: str, layout: str, sources: Sources) -> Non
     from .image import Camera
 
     vault, order = work / "vault", Order()
-    os.environ.update(_HAND_OVER)
     for path, text in OUTSIDE.items() if layout == fixtures.NESTED else ():
         (vault / path).parent.mkdir(parents=True, exist_ok=True)
         (vault / path).write_text(text, encoding="utf-8")
@@ -196,6 +205,8 @@ async def _build(work: Path, fixture: str, layout: str, sources: Sources) -> Non
             return await door.call(tool, arguments)
 
         await fixtures.build(call, fixture, layout)
+        if (made := await call(*plans(layout))).error or "error" in made.reply:
+            raise RuntimeError(f"the plan collection was refused: {made.reply!r:.900}")
         print(json.dumps(await door.warm()))
         await quiet()
         store = _places(work, vault)[1]
@@ -210,13 +221,12 @@ async def _admit(arguments: argparse.Namespace) -> None:
     The service never saw this store, so the product refuses every save until the owner says that it goes on from
     this copy. `adopt_local_route` is the product's own route for that.
     """
-    from read_conformance import coordinator, environment
+    from read_conformance import coordinator
 
     from .image import Camera
 
     work, vault, state_root = Path(arguments.work), Path(arguments.vault), Path(arguments.state_root)
-    os.environ.update(_HAND_OVER)
-    environment.isolate(work, state_root, resident=False)
+    _set_up(work, state_root, resident=False)
     with coordinator.store_mode(work):
         from evermatter import layout
         from evermatter.collection_store import admission
@@ -324,11 +334,11 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 sources.step(f"{case.id}#{number}")
                 left_out.clear()
                 sent = step.arguments(replies) if callable(step.arguments) else step.arguments
-                started = time.perf_counter()
+                started, titles_moved = time.perf_counter(), False
                 async with order.reply_first():
                     if step.meanwhile and not arguments.served:
                         await asyncio.to_thread(between.before, vault, step.meanwhile)
-                        await asyncio.to_thread(_titles_at_hand, vault)
+                        titles_moved, _ = await asyncio.to_thread(_titles_at_hand, vault)
                     outcome = await asyncio.wait_for(candidate.call(at, step, sent), CALL_SECONDS)
                 seconds = time.perf_counter() - started
                 await _quiet(camera, store, vault, order)
@@ -346,6 +356,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                     "minted": sorted({mint.site.split("<")[0] for mint in minted}),
                     "mints": [(mint.site, mint.value.hex()) for mint in minted],
                     "python_made": candidate.by(at) if arguments.served else None, "titles_behind": titles_behind,
+                    "titles_moved": titles_moved,
                     "advice_left_out": sorted(left_out),
                 })
         return {

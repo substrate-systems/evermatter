@@ -7,6 +7,7 @@
 //! never guesses what PyYAML would have built.
 
 use std::collections::{HashMap, HashSet};
+use std::num::{IntErrorKind, ParseIntError};
 
 use crate::json::J;
 
@@ -67,6 +68,22 @@ pub enum Mode {
 pub struct Outside(pub &'static str);
 
 type Parsed<T> = Result<T, Outside>;
+
+/// Why a plain scalar has no value here. Only the first says anything of the text itself.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NoValue {
+    /// PyYAML's constructor raises too, so no reader of Python's reads the text that holds it.
+    Raises(&'static str),
+    /// PyYAML gives a value that this port does not hold.
+    Unported(&'static str),
+}
+
+impl From<NoValue> for Outside {
+    fn from(why: NoValue) -> Outside {
+        let (NoValue::Raises(why) | NoValue::Unported(why)) = why;
+        Outside(why)
+    }
+}
 
 /// The answer of `parse_while` when its caller has no time left.
 pub const STOPPED: Outside = Outside("stopped");
@@ -692,7 +709,7 @@ impl<'a> Cursor<'a> {
 // --- PyYAML's implicit resolvers (yaml/resolver.py) and safe constructors (yaml/constructor.py) ---
 
 /// The type PyYAML gives a plain scalar, constructed as SafeConstructor does.
-pub fn resolve(text: &str) -> Parsed<Y> {
+pub fn resolve(text: &str) -> Result<Y, NoValue> {
     // resolver.py: bool, float, int, merge, null, timestamp, value; the first that matches wins.
     if matches!(
         text,
@@ -713,7 +730,7 @@ pub fn resolve(text: &str) -> Parsed<Y> {
         return construct_int(text);
     }
     if text == "<<" || text == "=" {
-        return Err(Outside("merge or value key"));
+        return Err(NoValue::Raises("merge or value key"));
     }
     if matches!(text, "~" | "null" | "Null" | "NULL" | "") {
         return Ok(Y::Null);
@@ -868,8 +885,13 @@ fn is_int(text: &str) -> bool {
     scan.done() || (scan.sexagesimal() && scan.done())
 }
 
-fn construct_int(text: &str) -> Parsed<Y> {
-    // constructor.py construct_yaml_int.
+fn construct_int(text: &str) -> Result<Y, NoValue> {
+    // constructor.py construct_yaml_int. Python's int has no bound; the engine's JSON integer is an i64.
+    const TOO_LARGE: NoValue = NoValue::Unported("integer size");
+    let unread = |error: ParseIntError| match error.kind() {
+        IntErrorKind::PosOverflow | IntErrorKind::NegOverflow => TOO_LARGE,
+        _ => NoValue::Raises("integer"),
+    };
     let value = text.replace('_', "");
     let (negative, value) = match value.as_bytes().first() {
         Some(b'-') => (true, &value[1..]),
@@ -879,33 +901,30 @@ fn construct_int(text: &str) -> Parsed<Y> {
     let magnitude: i128 = if value == "0" {
         0
     } else if let Some(digits) = value.strip_prefix("0b") {
-        i128::from_str_radix(digits, 2).map_err(|_| Outside("integer"))?
+        i128::from_str_radix(digits, 2).map_err(unread)?
     } else if let Some(digits) = value.strip_prefix("0x") {
-        i128::from_str_radix(digits, 16).map_err(|_| Outside("integer"))?
+        i128::from_str_radix(digits, 16).map_err(unread)?
     } else if value.starts_with('0') {
-        i128::from_str_radix(value, 8).map_err(|_| Outside("integer"))?
+        i128::from_str_radix(value, 8).map_err(unread)?
     } else if value.contains(':') {
         let mut total: i128 = 0;
         let mut base: i128 = 1;
         for part in value.split(':').rev() {
-            let part: i128 = part.parse().map_err(|_| Outside("integer"))?;
+            let part: i128 = part.parse().map_err(unread)?;
             total = total
-                .checked_add(part.checked_mul(base).ok_or(Outside("integer size"))?)
-                .ok_or(Outside("integer size"))?;
-            base = base.checked_mul(60).ok_or(Outside("integer size"))?;
+                .checked_add(part.checked_mul(base).ok_or(TOO_LARGE)?)
+                .ok_or(TOO_LARGE)?;
+            base = base.checked_mul(60).ok_or(TOO_LARGE)?;
         }
         total
     } else {
-        value.parse().map_err(|_| Outside("integer"))?
+        value.parse().map_err(unread)?
     };
     let signed = if negative { -magnitude } else { magnitude };
-    // Python's int has no bound; the engine's JSON integer is an i64, so a larger one is refused.
-    i64::try_from(signed)
-        .map(Y::Int)
-        .map_err(|_| Outside("integer size"))
+    i64::try_from(signed).map(Y::Int).map_err(|_| TOO_LARGE)
 }
 
-fn construct_float(text: &str) -> Parsed<Y> {
+fn construct_float(text: &str) -> Result<Y, NoValue> {
     // constructor.py construct_yaml_float.
     let value = text.replace('_', "").to_lowercase();
     let (sign, value) = match value.as_bytes().first() {
@@ -921,13 +940,13 @@ fn construct_float(text: &str) -> Parsed<Y> {
         let mut total = 0.0f64;
         let mut base = 1.0f64;
         for part in value.split(':').rev() {
-            let part: f64 = part.parse().map_err(|_| Outside("float"))?;
+            let part: f64 = part.parse().map_err(|_| NoValue::Raises("float"))?;
             total += part * base;
             base *= 60.0;
         }
         total
     } else {
-        value.parse::<f64>().map_err(|_| Outside("float"))?
+        value.parse::<f64>().map_err(|_| NoValue::Raises("float"))?
     };
     Ok(Y::Float(sign * magnitude))
 }
@@ -935,7 +954,7 @@ fn construct_float(text: &str) -> Parsed<Y> {
 /// resolver.py timestamp, and its construction (constructor.py construct_yaml_timestamp) rendered as
 /// pydantic writes a `date` or `datetime`. None when the text is no timestamp; `Some(Err)` when it is
 /// one that Python cannot construct (month 13, an offset of a day), which raises there.
-fn timestamp(text: &str) -> Option<Parsed<String>> {
+fn timestamp(text: &str) -> Option<Result<String, NoValue>> {
     let mut scan = Scan::new(text);
     let number = |scan: &mut Scan, least: usize, most: usize| -> Option<u32> {
         let start = scan.at;
@@ -1003,7 +1022,7 @@ fn timestamp(text: &str) -> Option<Parsed<String>> {
     let valid = date(year, month, day).is_ok() && hour <= 23 && minute <= 59 && second <= 59;
     // datetime.timezone takes an offset strictly inside a day.
     if !valid || offset.is_some_and(|minutes| minutes.abs() >= 24 * 60) {
-        return Some(Err(Outside("timestamp Python cannot construct")));
+        return Some(Err(NoValue::Raises("timestamp")));
     }
     let mut out = format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}");
     if micros != 0 {
@@ -1022,17 +1041,17 @@ fn timestamp(text: &str) -> Option<Parsed<String>> {
     Some(Ok(out))
 }
 
-fn date(year: u32, month: u32, day: u32) -> Parsed<()> {
+fn date(year: u32, month: u32, day: u32) -> Result<(), NoValue> {
     let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
     let days = match month {
         1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
         4 | 6 | 9 | 11 => 30,
         2 if leap => 29,
         2 => 28,
-        _ => return Err(Outside("date")),
+        _ => return Err(NoValue::Raises("date")),
     };
     if year == 0 || day == 0 || day > days {
-        return Err(Outside("date"));
+        return Err(NoValue::Raises("date"));
     }
     Ok(())
 }
@@ -1079,8 +1098,21 @@ mod tests {
         for (text, expected) in cases {
             assert_eq!(resolve(text).unwrap(), expected, "{text}");
         }
-        for refused in ["12345678901234567890", "2026-02-30", "2026-12-21T24:00:00", "<<", "0b_"] {
-            assert!(resolve(refused).is_err(), "{refused}");
+    }
+
+    /// Catches a number that only this port cannot hold and that counts as one PyYAML cannot read: the derivation then
+    /// takes the whole header for none, and the page loses its type, its identity and its state.
+    #[test]
+    fn a_value_that_is_only_too_large_is_told_from_one_that_pyyaml_cannot_construct() {
+        for raises in ["2026-02-30", "2026-12-21T24:00:00", "<<", "=", "0b_", "0x_"] {
+            assert!(matches!(resolve(raises), Err(NoValue::Raises(_))), "{raises}");
+        }
+        let long = |start: &str, part: &str| format!("{start}{}", part.repeat(70));
+        for number in ["", "-"] {
+            for wide in ["12345678901234567890".into(), long("9", "9"), long("0b1", "1"), long("0x", "f"), long("0", "7"), long("1", ":59")] {
+                let wide = format!("{number}{wide}");
+                assert_eq!(resolve(&wide), Err(NoValue::Unported("integer size")), "{wide}");
+            }
         }
     }
 

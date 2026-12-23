@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::page::{stored, Side, Stored};
-use super::relations::Direction;
+use super::relations::{Direction, Relations};
 use super::rules::Rules;
 use super::terminal::{Cut, MAX_FACTS, MAX_ITEMS};
 use super::{back, require, written};
@@ -25,6 +25,9 @@ use crate::sha256::hex_digest;
 pub const REVIEWED_NONE: &str = "reviewed_none";
 pub const QUALIFYING: &str = "qualifying_relation";
 const BOOTSTRAP: &str = "bootstrap";
+/// How a note is connected: by a relation that says how two pages relate, or only as a link connects them.
+pub const TYPED: &str = "typed";
+pub const CONNECTIVITY: &str = "connectivity";
 /// `relation_review`'s bound on the decisions of one note, and on the bytes of one.
 const MAX_DECISIONS: i64 = 256;
 const MAX_ARTIFACT_BYTES: usize = 16 * 1024;
@@ -147,9 +150,9 @@ fn kind(receipt: &Stored, id: &str) -> Result<String, Refusal> {
 
 /// Why the note may stand as the save leaves it.
 pub enum Standing {
-    /// It has relations, by direction and identity.
-    Related { facts: Vec<(Direction, J)>, is_review_needless: bool },
-    /// It has no relation, but its prose links to this many pages.
+    /// It has relations, by direction and identity, that connect it so.
+    Related { signal: &'static str, facts: Vec<(Direction, J)>, is_review_needless: bool },
+    /// It has no such relation, but its prose links to this many pages.
     Linked { pages: usize, is_review_needless: bool },
     /// An earlier review still holds: a lifecycle decision, or the one of the note's creation.
     Carried(Option<PageRef>),
@@ -161,7 +164,7 @@ impl Standing {
     pub fn of(
         store: &Connection,
         reviews: &Reviews,
-        facts: Vec<(Direction, J)>,
+        (signal, facts): (&'static str, Vec<(Direction, J)>),
         linked: usize,
         after: &str,
         reason: Option<&str>,
@@ -169,7 +172,7 @@ impl Standing {
         let decision = reviews.decision_page(after)?;
         require(stored(store, decision.as_str())?.is_none(), PageUnported)?;
         if !facts.is_empty() {
-            return Ok(Standing::Related { facts, is_review_needless: reviews.is_needless() });
+            return Ok(Standing::Related { signal, facts, is_review_needless: reviews.is_needless() });
         }
         if linked > 0 {
             return Ok(Standing::Linked { pages: linked, is_review_needless: reviews.is_needless() });
@@ -190,14 +193,20 @@ impl Standing {
         J::Arr(is_needless.then(|| J::str(CLEANUP)).into_iter().collect())
     }
 
-    /// `relation_disposition`, for a note whose citations are `rejected`.
-    pub fn answer(&self, rejected: &[J], cut: &mut Cut) -> J {
+    /// Whether the note is connected, though no typed relation connects it.
+    pub fn is_untyped(&self) -> bool {
+        matches!(self, Standing::Related { signal: CONNECTIVITY, .. } | Standing::Linked { .. })
+    }
+
+    /// `relation_disposition` of a note with these relations.
+    pub fn answer(&self, relations: &Relations, cut: &mut Cut) -> J {
+        let rejected = relations.rejected();
         let outbound = |pages: &usize| vec![Direction::Outbound; *pages];
         let (signal, directions, facts) = match self {
-            Standing::Related { facts, .. } => {
-                (Some("typed"), facts.iter().map(|fact| fact.0).collect(), facts.as_slice())
+            Standing::Related { signal, facts, .. } => {
+                (Some(*signal), facts.iter().map(|fact| fact.0).collect(), facts.as_slice())
             }
-            Standing::Linked { pages, .. } => (Some("connectivity"), outbound(pages), [].as_slice()),
+            Standing::Linked { pages, .. } => (Some(CONNECTIVITY), outbound(pages), [].as_slice()),
             _ => (None, Vec::new(), [].as_slice()),
         };
         let mut omitted = Vec::new();

@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::page::{fingerprint, kind, reference, Side};
+use super::relations::Relations;
 use super::review::Standing;
 use super::rules::{Finding, Known, Rules};
 use super::{back, require, Suffix};
@@ -47,6 +48,8 @@ pub struct Added<'a> {
     pub suffix: Option<Suffix<'a>>,
     /// How many dates gave the unit its kind (`observe_memory._dated_default_outcome`).
     pub dates: usize,
+    /// What the caller learns of the links in the new text.
+    pub warnings: &'a [String],
     /// The body that holds the units.
     pub body: &'a str,
     pub before: &'a str,
@@ -60,8 +63,7 @@ pub struct Saved<'a> {
     pub after: &'a str,
     pub written: Vec<String>,
     pub standing: &'a Standing,
-    /// What the answer says of the pages that the note cites.
-    pub rejected: Vec<J>,
+    pub relations: &'a Relations,
     pub is_first: bool,
     pub token: &'a str,
 }
@@ -114,9 +116,14 @@ impl Note<'_> {
         J::obj([("vault", J::str(&self.rules.vault)), ("registry_hash", J::str(&self.rules.registry))])
     }
 
-    /// The finding of a note that only links connect.
+    /// What the answer says of a note that no typed relation connects.
     pub fn untyped(&self) -> J {
         finding(&self.rules.untyped, &self.side.path)
+    }
+
+    /// What it says of a note that states only relations of no meaning.
+    fn generic(&self) -> J {
+        finding(&self.rules.generic, &self.side.path)
     }
 
     /// The first part of `ContractResult.as_dict`, for a note whose only finding is a warning.
@@ -210,6 +217,9 @@ impl Added<'_> {
         if let Some(suffix) = &self.suffix {
             leaf.push(("suffix_read", J::obj([("tags", texts(suffix.tags)), ("context", text(suffix.context))])));
             leaf.push(("outcome", J::Str(said(suffix))));
+        }
+        if !self.warnings.is_empty() {
+            leaf.push(("warnings", texts(self.warnings)));
         }
         leaf.extend([
             ("unit_ref", J::Str(own)),
@@ -321,12 +331,14 @@ impl Saved<'_> {
     fn contract(&self) -> Result<J, Refusal> {
         let mut cut = Cut::default();
         // The same finding stands in two lists, and Python cuts and counts each one.
-        let mut reported = || match self.standing {
-            Standing::Linked { .. } => J::Arr(vec![cut.value(&self.note.untyped())]),
-            _ => none(),
+        let missing = if self.relations.is_generic() {
+            Some(self.note.generic())
+        } else {
+            self.standing.is_untyped().then(|| self.note.untyped())
         };
+        let mut reported = || J::Arr(missing.iter().map(|finding| cut.value(finding)).collect());
         let mut answer = self.note.contract(self.operation, reported(), reported())?;
-        let disposition = self.standing.answer(&self.rejected, &mut cut);
+        let disposition = self.standing.answer(self.relations, &mut cut);
         answer.extend(self.note.feedback()?);
         let bounds = J::obj([
             ("byte_budget", J::Int(MAX_ANSWER_BYTES as i64)),
