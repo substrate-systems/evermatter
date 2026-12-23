@@ -23,6 +23,7 @@ import hashlib
 import json
 import logging
 import sqlite3
+import time
 import uuid
 from bisect import bisect_left
 from collections.abc import Callable, Iterable, Iterator, Mapping
@@ -290,12 +291,11 @@ def claim_keys(value: object) -> frozenset[str]:
 
     A ref names its page before any fragment, by the rule that admits a `sources` value
     (`vault.split_wikilink_target`), so a citation of a unit or an anchor names the page that holds it.
-    A path or a title gives the dependency index's keys and the key that Obsidian's rule compares (`_link_key`), also
-    without a second `.md`, which the reader takes off as well (`vault.normalize_wikilink`).
+    A path or a title gives the dependency index's keys and those that Obsidian's rule compares (`_link_keys`).
     A full path gives no key of its part below the managed root, which other items answer to by a trailing path.
     Without that key no citation is lost: an item answers to its own full path, also after it moves or goes.
     """
-    from .. import epistemic_graph, obsidian_links, vault
+    from .. import epistemic_graph, vault
 
     text = str(value or "").strip()
     if not text:
@@ -305,8 +305,7 @@ def claim_keys(value: object) -> frozenset[str]:
     keys = {key for key in (ref_key(page), ref_key(text)) if key is not None}
     if keys:
         return frozenset(keys)
-    links = {_link_key(page), _link_key(obsidian_links.without_suffix(page))} - {""}
-    keys = epistemic_graph.dependency_lookup_keys(text) | links
+    keys = epistemic_graph.dependency_lookup_keys(text) | _link_keys(page)
     return frozenset({key for key in keys if _full_path(key)} if _full_path(_link_key(page)) else keys)
 
 
@@ -325,6 +324,14 @@ def _link_key(text: str) -> str:
     from .. import held_fs, obsidian_links
 
     return held_fs.vault_name_key(obsidian_links.without_suffix(text.strip().strip("/")))
+
+
+def _link_keys(page: str) -> set[str]:
+    """`_link_key` of a link's page part, also without a second `.md`, which the reader takes off as well
+    (`vault.normalize_wikilink`)."""
+    from .. import obsidian_links
+
+    return {_link_key(page), _link_key(obsidian_links.without_suffix(page))} - {""}
 
 
 def _trailing(key: str) -> set[str]:
@@ -793,14 +800,23 @@ def _add_names(batch: _Batch, item: int, names: set[str]) -> None:
     # A removed item's reverse claim on the name names this item too, so it takes the classes retired with that claim.
     _take(batch, (item,), _retired_classes(tx, new, claims=True))
     # Claims that other items stated before this item took the name now resolve to it as well.
+    _cite_waiting(batch, item, new)
+
+
+def _cite_waiting(batch: _Batch, item: int, names: Iterable[str], limit: int = -1) -> bool:
+    """Give at most `limit` of the claims on `names` that have no edge with the item yet that edge and its classes;
+    whether there was one."""
+    waiting = batch.tx.execute(
+        "SELECT c.stater, c.lookup_key, c.reverse FROM json_each(?1) n CROSS JOIN sensitivity_claims c "
+        "ON c.lookup_key = n.value WHERE c.stater <> ?2 AND NOT EXISTS (SELECT 1 FROM sensitivity_edges e "
+        "WHERE e.citer = iif(c.reverse, ?2, c.stater) AND e.target = iif(c.reverse, c.stater, ?2) "
+        "AND e.stater = c.stater AND e.lookup_key = c.lookup_key) LIMIT ?3",
+        (json.dumps(sorted(names)), item, limit),
+    ).fetchall()
     _cite(batch, [
-        (item, stater, stater, key) if reverse else (stater, item, stater, key)
-        for stater, key, reverse in tx.execute(
-            "SELECT stater, lookup_key, reverse FROM sensitivity_claims WHERE lookup_key IN "
-            "(SELECT value FROM json_each(?))",
-            (json.dumps(new),),
-        ).fetchall()
+        (item, stater, stater, key) if reverse else (stater, item, stater, key) for stater, key, reverse in waiting
     ])
+    return bool(waiting)
 
 
 def _set_claims(batch: _Batch, item: int, claims: Claims) -> None:
@@ -2097,22 +2113,41 @@ def _names_of_path(key: str) -> set[str]:
     return _trailing(key) - {""}
 
 
+def _keys_again(key: str, reverse: int) -> set[str]:
+    """The keys that `NAME_RULE` gives for one key that a removed item left: a name, or with `reverse` a claim's key.
+
+    An older release took `.md` off a link once and in lower case alone, so a claim's key can still end in it.
+    """
+    if not reverse:
+        return _names_of_path(key)
+    return set() if key.startswith(_UNTYPED) else _link_keys(key)
+
+
 #: The rows that one transaction of the naming pass reads. It parses no page, so it takes more than a tick derives.
 NAME_ITEMS = 256
+#: The claims on one item that the pass gives their edges before it looks at the time again.
+NAME_CLAIMS = 256
 
 
-def _name_items(batch: _Batch, after: int | None) -> int | None:
+def _late(deadline: float | None) -> bool:
+    return deadline is not None and time.monotonic() >= deadline
+
+
+def _name_items(batch: _Batch, after: int | None, deadline: float | None) -> int | None:
     """Give each stored item the names of every path that it has or had, and the claim keys of its stored targets.
 
     A name brings its waiting citers the item's classes. A binary's owners are read again, because an owner that embeds
     it by a trailing path states no claim on it. A claim key that `NAME_RULE` no longer gives stays until its item is
     derived, which can only withhold too much: two targets of an item can share a key, and only its source tells
     whether one of them still gives it.
+
+    An item takes its names after the claims that wait for them have their edges. When the time runs out between those,
+    the item stays the next one, and the claims without an edge show what is left.
     """
     tx = batch.tx
+    after = after or 0
     items = tx.execute(
-        "SELECT item_id, key FROM sensitivity_items WHERE item_id > ? ORDER BY item_id LIMIT ?",
-        (after or 0, NAME_ITEMS),
+        "SELECT item_id, key FROM sensitivity_items WHERE item_id > ? ORDER BY item_id LIMIT ?", (after, NAME_ITEMS),
     ).fetchall()
     for item, key in items:
         held = {row[0] for row in tx.execute("SELECT lookup_key FROM sensitivity_names WHERE item_id = ?", (item,))}
@@ -2127,34 +2162,43 @@ def _name_items(batch: _Batch, after: int | None) -> int | None:
             names = set().union(*map(_names_of_path, held))
             for target, reverse in dict.fromkeys((target, reverse) for (_, reverse), target in stated.items()):
                 _claim(claims, target, reverse=bool(reverse))
+        while _cite_waiting(batch, item, names - held, NAME_CLAIMS):
+            if _late(deadline):
+                return after
         _add_names(batch, item, names - held)
         _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in stated})
-    return items[-1][0] if len(items) == NAME_ITEMS else None
+        after = item
+        if _late(deadline):
+            return after
+    return after if len(items) == NAME_ITEMS else None
 
 
-def _name_retired(batch: _Batch, after: str | None) -> str | None:
-    """Keep the classes of removed items under each trailing path of the paths that they left.
+def _name_retired(batch: _Batch, after: str | None, deadline: float | None) -> str | None:
+    """Keep the classes of removed items under the names and claims that the rule gives for those that they left.
 
-    A new name waits to spread (`pending`), so the overlay withholds its citers until a tick has given them the class.
+    A new one waits to spread (`pending`), so the overlay withholds the items that it reaches until a tick has given
+    them the class.
     """
     keys = [row[0] for row in batch.tx.execute(
-        f"SELECT DISTINCT lookup_key FROM {RETIRED} WHERE lookup_key > ? AND reverse = 0 AND name_id = '' "
-        "ORDER BY lookup_key LIMIT ?",
+        f"SELECT DISTINCT lookup_key FROM {RETIRED} WHERE lookup_key > ? AND name_id = '' ORDER BY lookup_key LIMIT ?",
         (after or "", NAME_ITEMS),
     )]
-    batch.tx.executemany(
-        f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, class, pending) SELECT ?, class, 1 FROM {RETIRED} "
-        "WHERE lookup_key = ? AND reverse = 0 AND name_id = ''",
-        [(name, key) for key in keys for name in sorted(_names_of_path(key))],
-    )
+    for key in keys:
+        batch.tx.executemany(
+            f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, reverse, class, pending) SELECT ?, reverse, class, 1 "
+            f"FROM {RETIRED} WHERE lookup_key = ? AND reverse = ? AND name_id = ''",
+            [(new, key, reverse) for reverse in (0, 1) for new in sorted(_keys_again(key, reverse))],
+        )
+        if _late(deadline):
+            return key
     return keys[-1] if len(keys) == NAME_ITEMS else None
 
 
-def _name_removals(batch: _Batch, after: str | None) -> str | None:
-    """Give each removal the trailing paths of the paths that its item left.
+def _name_removals(batch: _Batch, after: str | None, deadline: float | None) -> str | None:
+    """Give each removal the names and claims that the rule gives for those that its item left.
 
-    A pending removal gets them in its inputs. A path that holds the unknown marker gives each trailing path a name of
-    its own for the owner to assess, with the classes that the path holds now.
+    A pending removal gets them in its inputs. One that holds the unknown marker gives each new one a name of its own
+    for the owner to assess, with the classes that it holds now.
     """
     tx = batch.tx
     removals = tx.execute(
@@ -2163,49 +2207,60 @@ def _name_removals(batch: _Batch, after: str | None) -> str | None:
     ).fetchall()
     for removal, inputs in removals:
         if inputs is not None:
-            named = {(key, int(reverse)) for key, reverse in json.loads(inputs)["names"]}
-            named |= {(name, 0) for key, reverse in named if not reverse for name in _names_of_path(key)}
+            kept = json.loads(inputs)
+            left = {(key, int(reverse)) for key, reverse in kept["names"]}
+            left |= {(new, reverse) for key, reverse in left for new in _keys_again(key, reverse)}
+            claims = set(kept["claims"]).union(*(_keys_again(key, 1) for key in kept["claims"]))
             tx.execute(
-                f"UPDATE {REMOVALS} SET inputs = json_set(inputs, '$.names', json(?)) WHERE removal_id = ?",
-                (json.dumps(sorted(named)), removal),
+                f"UPDATE {REMOVALS} SET inputs = json_set(inputs, '$.names', json(?), '$.claims', json(?)) "
+                "WHERE removal_id = ?",
+                (json.dumps(sorted(left)), json.dumps(sorted(claims)), removal),
             )
-            continue
-        names: dict[str, set[str]] = {}
-        for key, cls in tx.execute(
-            f"SELECT u.lookup_key, r.class FROM {RETIRED_UNKNOWN} u LEFT JOIN {RETIRED} r "
-            "ON r.lookup_key = u.lookup_key AND r.reverse = 0 AND r.name_id = u.name_id "
-            "WHERE u.removal_id = ? AND u.reverse = 0",
-            (removal,),
-        ):
-            names.setdefault(key, set()).update(() if cls is None else (cls,))
-        added: dict[str, set[str]] = {}
-        for key, classes in names.items():
-            # A name that the owner assessed as holding no class leaves nothing to keep.
-            for name in _names_of_path(key) - names.keys() if classes else ():
-                added.setdefault(name, set()).update(classes)
-        for name, classes in sorted(added.items()):
-            name_id = uuid.uuid4().hex
-            tx.execute(
-                f"INSERT INTO {RETIRED_UNKNOWN}(lookup_key, reverse, removal_id, name_id) VALUES (?, 0, ?, ?)",
-                (name, removal, name_id),
-            )
-            tx.executemany(
-                f"INSERT INTO {RETIRED}(lookup_key, class, name_id, pending) VALUES (?, ?, ?, 1)",
-                [(name, cls, name_id) for cls in sorted(classes)],
-            )
-        tx.execute(
-            f"UPDATE {REMOVALS} SET unresolved = unresolved + ? WHERE removal_id = ?",
-            (sum(sensitivity_classes.UNKNOWN in classes for classes in added.values()), removal),
-        )
+        else:
+            _name_unknown(tx, removal)
+        if _late(deadline):
+            return removal
     return removals[-1][0] if len(removals) == NAME_ITEMS else None
+
+
+def _name_unknown(tx: sqlite3.Connection, removal: str) -> None:
+    """`_name_removals` for the names and claims that one settled removal lists for the owner."""
+    held: dict[tuple[str, int], set[str]] = {}
+    for key, reverse, cls in tx.execute(
+        f"SELECT u.lookup_key, u.reverse, r.class FROM {RETIRED_UNKNOWN} u LEFT JOIN {RETIRED} r "
+        "ON r.lookup_key = u.lookup_key AND r.reverse = u.reverse AND r.name_id = u.name_id WHERE u.removal_id = ?",
+        (removal,),
+    ):
+        held.setdefault((key, reverse), set()).update(() if cls is None else (cls,))
+    added: dict[tuple[str, int], set[str]] = {}
+    for (key, reverse), classes in held.items():
+        # A name that the owner assessed as holding no class leaves nothing to keep.
+        for new in _keys_again(key, reverse) if classes else ():
+            if (new, reverse) not in held:
+                added.setdefault((new, reverse), set()).update(classes)
+    for (key, reverse), classes in sorted(added.items()):
+        name_id = uuid.uuid4().hex
+        tx.execute(
+            f"INSERT INTO {RETIRED_UNKNOWN}(lookup_key, reverse, removal_id, name_id) VALUES (?, ?, ?, ?)",
+            (key, reverse, removal, name_id),
+        )
+        tx.executemany(
+            f"INSERT INTO {RETIRED}(lookup_key, reverse, class, name_id, pending) VALUES (?, ?, ?, ?, 1)",
+            [(key, reverse, cls, name_id) for cls in sorted(classes)],
+        )
+    tx.execute(
+        f"UPDATE {REMOVALS} SET unresolved = unresolved + ? WHERE removal_id = ?",
+        (sum(sensitivity_classes.UNKNOWN in classes for classes in added.values()), removal),
+    )
 
 
 #: Items come first, so an item that goes during the pass leaves its names to a later step.
 _NAME_STEPS = (_name_items, _name_retired, _name_removals)
 
 
-def _name_again(tx: sqlite3.Connection) -> None:
-    """Run the next bounded part of the pass that gives stored lineage the names of `NAME_RULE`.
+def _name_again(tx: sqlite3.Connection, deadline: float | None = None) -> None:
+    """Run the next part of the pass that gives stored lineage the names of `NAME_RULE`, until `deadline` at the latest
+    plus one item, or one group of the claims on one item (`NAME_CLAIMS`).
 
     The pass only adds, and it derives no item: it reads no page and leaves each item's `content`, so an item that was
     not proven stays so. The triggers make every later lineage write delete the position, also a write of a release that
@@ -2221,7 +2276,7 @@ def _name_again(tx: sqlite3.Connection) -> None:
             f"BEGIN DELETE FROM store_meta WHERE key = '{NAME_PROOF}'; END"
         )
     batch = _Batch(tx)
-    after = _NAME_STEPS[step](batch, after)
+    after = _NAME_STEPS[step](batch, after, deadline)
     batch.named = json.dumps([NAME_RULE, step + (after is None), after])
     _finish(batch)
 
@@ -2306,8 +2361,9 @@ def _rules_moved(conn: sqlite3.Connection, root: Path) -> bool:
     return changed and rederive.read(conn).state == rederive.CURRENT
 
 
-def settle(root: Path, writer) -> str:
+def settle(root: Path, writer, *, deadline: float | None = None) -> str:
     """Run one bounded lineage batch on the store thread, then use any remaining budget for rechecks.
+    A part of the naming pass also ends by time, at `deadline`.
 
     A claim-rules change that no registry pass will reach, such as a release that changes the pack's
     inheriting relations, asks the registry pass for one; it derives every page again and sets the mark.
@@ -2326,7 +2382,7 @@ def settle(root: Path, writer) -> str:
     current = policy.load(root)
     with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         if _name_rule_due(tx):
-            _name_again(tx)
+            _name_again(tx, deadline)
             return rederive.ADVANCED
         rules = claim_rules(root)
         removals = _removals_waiting(tx)

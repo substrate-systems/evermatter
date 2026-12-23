@@ -517,22 +517,81 @@ def test_a_page_that_keeps_failing_stays_unproven_through_the_upgrade(stored, wr
     assert withheld_from_external(stored, [DIGEST, OPEN]) == {DIGEST}
 
 
-def test_a_label_with_a_date_as_its_key_withholds_that_page_and_its_citers_alone(stored, writer):  # noqa: F811
+@pytest.mark.parametrize("to_trash", [False, True])
+def test_a_label_with_a_date_as_its_key_withholds_that_page_and_its_citers_alone(
+    served, writer, to_trash,  # noqa: F811
+):
     """Defect: the owner's copy of such a label cannot be written, so the page is never indexed and its delete fails."""
-    restrict_external(stored, HEALTH)
+    restrict_external(served, HEALTH)
     commit(writer, {
         TWIN: note("title: Visit Twin\ntype: note\nsensitivity:\n  2026-03-01: health\n"),
         SUMMARY: cites("Visit Summary", "Visit Twin"),
         OPEN: PLAIN,
     })
-    settle_lineage(stored, writer)
-    assert classes(stored, TWIN) == (sensitivity_classes.UNKNOWN,)
-    assert withheld_from_external(stored, [TWIN, SUMMARY, OPEN]) == {TWIN, SUMMARY}
+    settle_lineage(served, writer)
+    assert classes(served, TWIN) == (sensitivity_classes.UNKNOWN,)
+    assert withheld_from_external(served, [TWIN, SUMMARY, OPEN]) == {TWIN, SUMMARY}
 
-    delete(writer, TWIN)
-    settle_lineage(stored, writer)
-    assert withheld_from_external(stored, [SUMMARY, OPEN]) == {SUMMARY}
-    assert "2026" in str(retired_entries(stored)[TWIN]), "the owner sees the label that the page had"
+    if to_trash:
+        with request_scope(OWNER):
+            commands.op_delete(served, TWIN, confirm=True, force_orphan=True)
+        derivation.drain(served, writer)
+    else:
+        delete(writer, TWIN)
+    settle_lineage(served, writer)
+    assert withheld_from_external(served, [SUMMARY, OPEN]) == {SUMMARY}
+    if not to_trash:
+        assert "2026" in str(retired_entries(served)[TWIN]), "the owner sees the label that the page had"
+
+
+@pytest.mark.parametrize(("link", "label"), [
+    ("Spring/visit.MD", "[health]"), ("Spring/visit.md.md", "[health]"), ("Spring/visit.MD", "[helth]"),
+])
+def test_a_removed_page_gives_its_class_to_the_page_that_its_link_with_a_suffix_named(
+    stored, writer, monkeypatch, link, label,  # noqa: F811
+):
+    """Defect: a private page names the page that replaces it by `[[Spring/visit.MD]]` and is removed before the
+    upgrade. The earlier release kept that claim with `.md` in its key, so the named page is served."""
+    restrict_external(stored, HEALTH)
+    with earlier_release(monkeypatch, first_store=writer):
+        commit(writer, {
+            SPRING: note("title: Spring Visit\ntype: note\n"),
+            AUTUMN: note(f'title: Autumn Visit\ntype: note\nsensitivity: {label}\nsuperseded_by: ["[[{link}]]"]\n'),
+            OPEN: PLAIN,
+        })
+        settle_lineage(stored, writer)
+        delete(writer, AUTUMN)
+        settle_lineage(stored, writer)
+        assert withheld_from_external(stored, [SPRING]) == set(), "the earlier release serves the named page"
+    upgrade_again(stored, writer, {SPRING: None})
+
+
+@pytest.mark.parametrize("leaves", [False, True])
+def test_a_tick_that_is_out_of_time_stops_between_the_citers_of_one_item(
+    stored, writer, monkeypatch, leaves,  # noqa: F811
+):
+    """Defect: one item that many pages cite holds the store until each of them has its class. Or it leaves in between,
+    and the pages that were still to come are served."""
+    restrict_external(stored, HEALTH)
+    citers = {path: cites(f"Plan {number}", "Spring/visit")
+              for number, path in enumerate((SUMMARY, DIGEST, REVIEW, TWIN))}
+    with earlier_release(monkeypatch, first_store=writer):
+        commit(writer, {SPRING: LABELLED, OPEN: PLAIN, **citers})
+        settle_lineage(stored, writer)
+        assert withheld_from_external(stored, list(citers)) == set()
+
+    monkeypatch.setattr(sensitivity_lineage, "NAME_CLAIMS", 1)
+    linked = [0]
+    while linked[-1] < 2:
+        assert sensitivity_lineage.settle(stored, writer, deadline=0.0) == rederive.ADVANCED
+        linked.append(writer.connection.execute(
+            "SELECT COUNT(*) FROM sensitivity_edges WHERE lookup_key = 'spring/visit'",
+        ).fetchone()[0])
+    assert linked[-2:] == [1, 2], "each tick ends after one citer"
+    if leaves:
+        delete(writer, SPRING)
+        derivation.drain(stored, writer)
+    upgrade_again(stored, writer, citers)
 
 
 def test_a_pass_goes_on_where_it_stopped_and_a_write_of_an_earlier_release_starts_it_again(
@@ -599,6 +658,8 @@ def test_an_upgrade_after_a_revert_names_what_the_earlier_release_wrote(stored, 
     LABELLED,
     # Its class comes from a page whose save still waits, so the delete stores no class, only a removal to resolve.
     cites("Autumn Visit", "Spring Visit"),
+    cites("Autumn Visit", "Spring/visit.MD"),
+    cites("Autumn Visit", "Spring/visit.md.md"),
 ])
 def test_a_page_that_an_earlier_release_removed_before_it_derived_it_gives_its_class(
     stored, writer, monkeypatch, removed,  # noqa: F811
