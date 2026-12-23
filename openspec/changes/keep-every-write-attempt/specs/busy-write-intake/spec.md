@@ -930,13 +930,20 @@ A settlement SHALL keep the row's kept-custody mark, setting and clearing none. 
 
 ### Requirement: A resend closes a settled row without arguments
 
-A crash or outcome-unknown row written without arguments SHALL take its target key from those arguments before they are dropped. The target lookup of a successful covered save SHALL also match a row without arguments that a `not_landed` settlement left, and SHALL supersede it.
+A crash or outcome-unknown row written without arguments SHALL take its target key from those arguments before they are dropped. The target lookup of a successful covered save SHALL also match a row without arguments that a `not_landed` settlement left, and SHALL supersede it. Where only a save that makes the row's whole change supersedes it, as for an `edit_note` or an `edit_plan_item`, the row holds no change to compare, so only the identical save SHALL supersede it.
 
 #### Scenario: A resend that lands closes a row without arguments
 
 - **WHEN** a `not_landed` row without arguments has a target key
 - **AND** the agent sends the save again and it commits
 - **THEN** the row is superseded and leaves `unsettled_writes` and the notice
+
+#### Scenario: Another edit leaves a page or plan row without arguments open
+
+- **WHEN** a `not_landed` row without arguments was an `edit_note` or an `edit_plan_item`
+- **AND** another edit of the same page or plan item commits
+- **THEN** the row stays in `unsettled_writes` and the notice
+- **AND** the identical edit supersedes it when it commits
 
 #### Scenario: A row without arguments or target key waits for the owner
 

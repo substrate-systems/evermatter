@@ -255,6 +255,57 @@ def test_a_refused_redeem_names_the_edit_that_closes_its_row(vault: Path, monkey
     assert _open_kept(vault) == 0
 
 
+@pytest.mark.parametrize(("refused", "corrected", "place"), [
+    ({**_LENT, "old_text": "Who drivs?"}, {"old_text": "Who drives?"}, True),
+    (_section("Questons", "Tamlin drives."), {"heading": "Questions"}, True),
+    ({"action": "set_fields", "fields": {"sources": ["No such captured page"]}}, {"fields": {"sources": []}}, False),
+], ids=["old-text", "heading", "field"])
+def test_a_refused_redeem_of_a_page_edit_says_when_only_a_dismissal_closes_it(
+    vault: Path, monkeypatch, refused: dict, corrected: dict, place: bool,
+) -> None:
+    """Defect: the reply named a new edit as the way to close the row, and the edit with the corrected old text left it
+    listed, because it counts as another edit."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
+    ref = _refused(mcp, "edit_note", {**edit, **refused})
+    other = _mcp_call(mcp, "edit_note", {**edit, **_text("The ladder is old.", "The ladder is very old.")})
+    assert "error" not in other, other
+
+    reply = _mcp_call(mcp, "manage_memory", {
+        "operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": corrected}})["error"]
+
+    assert reply["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert "A new edit that makes the same change replaces it." in reply["message"]
+    assert ("If you corrected the old text or heading, dismiss this one." in reply["message"]) == place
+    landed = _mcp_call(mcp, "edit_note", {**edit, **refused, **corrected})
+    assert "error" not in landed, landed
+    assert _open_kept(vault) == int(place)
+    if place:
+        write_intake.dismiss(vault, ref)
+        assert _open_kept(vault) == 0
+
+
+def test_only_the_identical_edit_replaces_a_page_row_without_its_input(vault: Path, monkeypatch) -> None:
+    """A row that holds no input names no change that another edit of the page could be compared with."""
+    mcp = _mcp(monkeypatch)
+    _page(mcp)
+    edit = {"note": "Ladder", "why": "it changed", "unlinked_reason": "a page of its own"}
+    sent = {**edit, **_text("The gate is open.", "The gate is shut.")}
+    _refused(mcp, "edit_note", sent)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        # As a full cap writes a row: the outcome is recorded, the input is not.
+        conn.execute("UPDATE intake SET arguments = NULL, argument_digest = NULL")
+
+    another = _mcp_call(mcp, "edit_note", {**edit, **_text("Who drives?", "The gate is open.")})
+    assert "error" not in another, another
+    assert _open_kept(vault) == 1
+    identical = _mcp_call(mcp, "edit_note", sent)
+
+    assert "error" not in identical, identical
+    assert _open_kept(vault) == 0
+
+
 @pytest.mark.parametrize(("item", "still_open"), [
     ({"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, 0),
     ({"tool": "Ladder", "lent_on": "2026-03-01"}, 1),

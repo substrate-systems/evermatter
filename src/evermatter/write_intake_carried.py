@@ -44,6 +44,16 @@ def carries(landed_custody: Custody, landed: Mapping[str, Any], kept_custody: Cu
     return saved_parts[-len(parts):] == parts and options.items() <= saved_options.items()
 
 
+def finds_its_place(leaf: Mapping[str, Any]) -> bool:
+    """Whether a page edit names the place that it changes by an old text or a heading, which can be mistyped."""
+    operation = to_jsonable_python(leaf.get("operation"), fallback=str)
+    if not isinstance(operation, Mapping):
+        return False
+    edits = operation.get("edits")
+    parts = [operation, *(edits if isinstance(edits, list) else ())]
+    return any(isinstance(part, Mapping) and (part.get("old_string") or part.get("heading")) for part in parts)
+
+
 def _fields(custody: Custody, leaf: Mapping[str, Any]) -> tuple[set[str], set[str]] | None:
     """The fields of its row that a call sets, with `body` for the row's text, and those that it removes.
 
