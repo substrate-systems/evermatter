@@ -29,9 +29,11 @@ from test_read_door_service import (
 )
 from test_read_engine import built_engine  # noqa: F401
 
+from evermatter import mutation_terminal
 from evermatter.collection_store import connection, removals, schema
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
+from evermatter.service_manager import ReleaseRecords
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -51,6 +53,18 @@ def two_releases(tmp_path, built_engine):  # noqa: F811
         old = make_release(tmp_path / "door" / "release-earlier", built_engine)
         earlier.undo()
         yield service, old, service.python
+
+
+def step_to(service, python) -> None:
+    """Stop the service; its next start serves this release. The manager otherwise keeps the one that it last served."""
+    service.stop()
+    service.python = python
+    (service.runtime_dir / ReleaseRecords.ACTIVE).unlink()
+
+
+def serving(service) -> str:
+    """The interpreter that the manager recorded for its worker."""
+    return ReleaseRecords(service.runtime_dir).active()["python"]
 
 
 def number(service) -> int:
@@ -95,19 +109,41 @@ def reads(service) -> dict:
     }
 
 
-def remove(service) -> tuple:
-    """Take ``WORDS`` out of the ledger's history under one removal, while no service runs."""
+def remove(service, *, control_events: int = 0, removal_events: int = 1) -> None:
+    """Take ``WORDS`` out of the ledger's history under one removal, while no service runs. ``control_events`` first
+    adds so many events that hold them: a list of more than ``CONTROL_RECEIPT_MAX_IDS`` stands in two events."""
     path = connection.store_path(service.root / "vault")
     with connection.open_writer(path, lease_check=lambda: True) as handle, library_scope():
-        named = forget(CollectionWriter(service.root / "vault", handle), LEDGER)
-    with closing(sqlite3.connect(path)) as store:
-        found = store.execute("SELECT count(*) FROM txns WHERE operation=? AND collection_id=?", (removals.OPERATION, LEDGER)).fetchone()
-    assert found == (1,)
-    return named
+        writer = CollectionWriter(service.root / "vault", handle)
+        if control_events:
+            with writer._mutation():
+                row, manifest, _ = writer._collection(LEDGER)
+                for _ in range(control_events):
+                    facts = {"counts": {}, "ids": {}}
+                    txn = writer._txn(row, manifest, "store_reconcile", WORDS, None, None, effects=facts, control=True)
+                    writer._insert_txn(txn, {
+                        "_control_receipt": mutation_terminal.CONTROL_RECEIPT_MARKER, "receipt_version": 1,
+                        "operation": "store_reconcile", "collection_id": LEDGER, "transition_id": txn["transition_id"],
+                        "commit_seq": txn["commit_seq"], **facts, "outcome": "committed"})
+        before = removals_in(writer.connection)
+        events, _ = forget(writer, LEDGER)
+        assert removals_in(writer.connection) == before + removal_events
+    print("== a removal in", removal_events, "events names", len(events))
+
+
+def removals_in(store) -> int:
+    return store.execute("SELECT count(*) FROM txns WHERE operation=? AND collection_id=?", (removals.OPERATION, LEDGER)).fetchone()[0]
 
 
 def digest(service) -> str:
-    return hashlib.sha256(connection.store_path(service.root / "vault").read_bytes()).hexdigest()
+    """Of every row in the store; the file's own bytes also change when a last reader folds the write-ahead log in."""
+    found = hashlib.sha256()
+    with closing(sqlite3.connect(connection.store_path(service.root / "vault"))) as store:
+        tables = store.execute("SELECT name FROM sqlite_master WHERE type='table' AND sql NOT LIKE 'CREATE VIRTUAL%' ORDER BY name")
+        for (name,) in tables.fetchall():
+            for row in store.execute(f'SELECT * FROM "{name}"'):
+                found.update(repr((name, row)).encode())
+    return found.hexdigest()
 
 
 def test_the_door_reads_a_store_of_the_newer_number_and_a_collection_with_a_removal(two_releases, monkeypatch):
@@ -117,18 +153,17 @@ def test_the_door_reads_a_store_of_the_newer_number_and_a_collection_with_a_remo
     service.python = old
     service.running(**ON)
     fill(service)
-    assert number(service) == NEWER - 1
+    assert (serving(service), number(service)) == (str(old), NEWER - 1)
     by_the_earlier = same_from_both(service, reads(service))
     assert WORDS in by_the_earlier["history"][2], by_the_earlier["history"][2][:2000]
 
-    service.stop()
-    service.python = new
+    step_to(service, new)
     by_the_newer = same_from_both(service, reads(service))
-    assert number(service) == NEWER
+    assert (serving(service), number(service)) == (str(new), NEWER)
     print("== changed by the step alone:", [name for name in by_the_newer if by_the_newer[name] != by_the_earlier[name]])
 
     service.stop()
-    print("== the removal names", remove(service))
+    remove(service)
     after = same_from_both(service, reads(service))
     changed = [name for name in after if after[name] != by_the_newer[name]]
     print("== changed by the removal:", changed)
@@ -142,9 +177,26 @@ def test_the_door_reads_a_store_of_the_newer_number_and_a_collection_with_a_remo
         assert found["differs"]["count"] == 0, (name, found)
     print("== shadow", {command: service.shadow(command)["compared"] for command in ("read_memory", "record_memory")})
 
-    # The way back: the earlier release on the store that this one wrote.
+    # Ordinary saves after the removal, then one more whose list stands in two events.
+    service.running(**ON)
+    rows = {row["slug"]: row["id"] for row in service.mcp("query_records", NAMED, service.owner)["rows"]}
+    service.mcp("edit_record", {**NAMED, "record": rows["note-1"], "changes": {"exact_text": "First entry, again."},
+                                "why": "Correct the text"}, service.owner)
+    service.mcp("manage_memory", {"operation": "records.retract", "arguments": {
+        **NAMED, "item_id": rows["note-3"], "why": "Entered twice"}}, service.owner)
+    left = lambda: service.mcp("query_records", NAMED, service.owner)["rows"]  # noqa: E731
+    service.until(lambda: {row["slug"] for row in left()} == {"note-1", "note-2"} and "again" in json.dumps(left()), 90)
+    saved = same_from_both(service, reads(service))
+    assert "First entry, again." in saved["whole rows"][2] and "note-3" not in saved["whole rows"][2]
     service.stop()
-    service.python, before = old, digest(service)
+    remove(service, control_events=mutation_terminal.CONTROL_RECEIPT_MAX_IDS + 4, removal_events=2)
+    in_two = same_from_both(service, reads(service))
+    print("== changed by the removal in two events:", [name for name in in_two if in_two[name] != saved[name]])
+    assert WORDS not in str(in_two)
+
+    # The way back: the earlier release on the store that this one wrote.
+    step_to(service, old)
+    before = digest(service)
     monkeypatch.setattr(read_door_service, "READY_SECONDS", 90)
     try:
         service.start(**ON)
@@ -181,7 +233,7 @@ print(json.dumps(found))
     assert digest(service) == before
 
 
-def test_a_number_that_rises_under_a_running_door_changes_no_reply(two_releases):
+def test_a_number_that_rises_under_a_running_door_gives_no_wrong_reply(two_releases):
     """Catches a wrong reply, or a door or an engine that dies, when a newer program raises the number under it."""
     service, old, _ = two_releases
     service.python = old
@@ -200,7 +252,6 @@ def test_a_number_that_rises_under_a_running_door_changes_no_reply(two_releases)
         reply, way = service.through(lambda call=call: answered(call))
         print(f"== {name}: {way!r}, before {before[name][1]!r}, the same reply: {reply == before[name][0]}")
         if reply != before[name][0]:
-            print("   ", reply[0], reply[2][:700])
+            print("   ", reply[0], reply[2][:260])
             assert "note-1" not in reply[2] and "retries bounded" not in reply[2], f"{name}: a wrong reply"
-    print("== processes", pids, {process: service.pid(process) for process in pids})
-    print("== door", json.dumps(service.door())[:1500])
+    assert {process: service.pid(process) for process in pids} == pids
