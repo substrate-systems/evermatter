@@ -1720,7 +1720,7 @@ def test_a_restricted_writer_deletes_no_folder(
 _VOLATILE_TEXT = re.compile(
     r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{16,}"
     r"|\d{4}-\d\d-\d\d[T ][\d:.+Z]+"
-    r'|"age_seconds": \d+|waited \d+ seconds'
+    r'|"age_seconds": \d+|The page file (?:has waited \d+ seconds to catch up|catches up shortly)'
 )
 
 

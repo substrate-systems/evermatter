@@ -22,6 +22,7 @@ from test_rows_in_every_answer import world as world  # noqa: F401
 
 from evermatter import commands, lexstore
 from evermatter.collection_store.preview import preview_store
+from evermatter.governance import egress
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.writer_lease import invoke_command
 
@@ -56,7 +57,7 @@ KEYED = "\n".join([
 ])
 #: A manifest that is only validated, with a field for each guess: a writer chooses the names of fields.
 MANIFEST = ledgers.ledger_text(subject="", fields="    label: {type: string, required: true}\n" + "".join(
-    f'    "{guess}": {{type: string}}\n' for guess in (PAGE, FILE, *TEXTS))).replace(ledgers.LEDGER, "9a9a9a9a-0000-4000-8000-000000009a9a")
+    f'    "{guess}": {{type: string}}\n' for guess in (PAGE, *TEXTS, INNER))).replace(ledgers.LEDGER, "9a9a9a9a-0000-4000-8000-000000009a9a")
 _VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
 
 
@@ -119,8 +120,7 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
     for command, collection in (("record_memory", ledgers.LEDGER), ("plan_memory", rows.PLANS)):
         asked += [(command, {"action": action, "collection": collection}) for action in
                   ("describe", "inspect", "query", "history", "timeline", "aggregate", "coverage", "validate", "views", "relations")]
-    asked += [("record_memory", {"action": "validate", "manifest_path": "Knowledge Base/Records/Guess/_collection.md", "manifest_text": MANIFEST}),
-              ("record_memory", {"action": "query", "collection": ledgers.LEDGER, "query": {"version": 1}}),
+    asked += [("record_memory", {"action": "query", "collection": ledgers.LEDGER, "query": {"version": 1}}),
               ("record_memory", {"action": "query", "sql": 'SELECT label, whole, files, note FROM "Tab"'}),
               ("record_memory", {"action": "find_title", "title": "r1"}), ("record_memory", {"action": "find_title", "title": "guess"})]
     return asked
@@ -151,8 +151,18 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     def answers() -> list[dict[str, Any]]:
         return [dict(_flat(_call(world, _external(), name, arguments))) for name, arguments in asked]
 
-    named = answers()[next(index for index, (_, arguments) in enumerate(asked) if "manifest_text" in arguments)]
-    assert any(TABLE in place for place in named), "the manifest was refused, so no answer printed the names of its fields"
+    # The filter of a caller that may not declare a collection, over the answer of one that may.
+    checked = _call(world, owner_principal(), "record_memory", {
+        "action": "validate", "manifest_path": "Knowledge Base/Records/Guess/_collection.md", "manifest_text": MANIFEST})
+
+    def names() -> list[str]:
+        with request_scope(_external()), preview_store(world.root, world.handle):
+            shown = egress.postfilter("record_memory", json.loads(json.dumps(checked)), world.root)
+        return sorted(shown["normalized_contract"]["fields"])
+
+    named = names()
+    assert {*TEXTS, "label", egress.UNAVAILABLE_REFERENCE} <= set(named) and PAGE not in named
+    answers()
     # The first round built the caches that a later answer reports on.
     absent = answers()
     for path in (PAGE, SPACED, INNER):
@@ -160,6 +170,7 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     for path in (FILE, TABLE, INNER_FILE):
         (world.root / path).write_text("a,b\n", encoding="utf-8")
     withheld = answers()
+    assert names() == named, "a name of a field tells whether a withheld page has it"
 
     wrong = []
     for index, question in enumerate(asked):

@@ -13929,10 +13929,10 @@ def _directory_of(node: Mapping[str, Any]) -> str | None:
 # nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
 _OWN_ITEM_FIELDS = ("path", "paths")
 #: The mappings of an answer whose keys a writer chose: the metadata of a unit, a block or a graph node, the tags of a
-#: provenance comment, the fields of a collection, the filters of a saved query and the key of a reference to a row. A
-#: `path` directly in one of them is the writer's text and no item of the answer.
+#: provenance comment, the fields and views of a collection, the filters of a saved query, the key of a reference to a
+#: row and the plan titles of the agenda. A `path` directly in one of them is the writer's text and no item of the answer.
 # nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
-_WRITER_KEYED_FIELDS = ("metadata", "tags", "fields", "filters", "key")
+_WRITER_KEYED_FIELDS = ("metadata", "tags", "fields", "views", "filters", "key", "plans", "owner_not_declared")
 
 
 def _names_own_item(location: tuple[Any, ...]) -> bool:
@@ -14737,7 +14737,7 @@ def filter_withheld_entries(
                     continue
                 # A map keyed BY vault path (`outcomes[source] = {...}`) leaks
                 # through its KEYS, which no amount of value filtering reaches.
-                if _path_like(key) is not None and _kept_paths(_as_key(key), here) is None:
+                if _path_like(key) is not None and _kept_paths(_as_key(key), here, location) is None:
                     continue
                 # …and a map VALUE that is itself an entry gets the same
                 # predicate a list entry gets. Without this, the whole check
@@ -14805,7 +14805,7 @@ def filter_withheld_entries(
                 if _read_by_view(child_location, own_rows=_own_rows) and _view_judged():
                     continue
                 if _path_like(key) is not None:
-                    yield from _candidate_paths(_as_key(key), here, ())
+                    yield from _candidate_paths(_as_key(key), here, location)
                 if _is_identifier_key(key) or isinstance(value, Mapping):
                     yield from _candidate_paths(value, here, child_location)
                 yield from _pages_named(value, here, child_location)
