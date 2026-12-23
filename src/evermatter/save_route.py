@@ -339,6 +339,8 @@ def _save(
     route, frame = request
     reply = _ask(route, public, dict(wire), token, frame, partial(_confirm, manager, root))
     route.heard(reply.reason)
+    if reply.skew is not None:
+        logger.warning("the save core gave a save back, because the state does not fit: %s", reply.skew)
     if reply.status == save_protocol.UNSETTLED:
         settled = save_settle.settle(root, token)
         reply = save_protocol.SaveReply(save_protocol.SAVED, None, terminal=settled.result, intents=settled.intents) \

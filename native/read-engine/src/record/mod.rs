@@ -151,7 +151,7 @@ impl Named {
     ) -> Result<Named, Refusal> {
         let mut state = State::released(&request.state, &request.digests)?;
         let mut rules: Rules = stated(request, "record")?;
-        require(rules.trail.leaves(store)?, RegistrySkew)?;
+        request.agrees(rules.trail.leaves(store)?, "a registry or a manifest that the state was read from changed since")?;
         if matches!(profile, Profile::Planning) {
             let plans: plan::Rules = stated(request, "plans")?;
             state.file_titles.clone_from(&plans.file_titles);

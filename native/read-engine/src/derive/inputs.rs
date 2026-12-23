@@ -19,6 +19,8 @@ pub struct Inputs {
     pub note_types: NoteTypes,
     /// The kind of a unit that has no heading.
     pub compact_kind: String,
+    /// `semantic_units.MAX_CATEGORIES`: how many categories a unit may have.
+    pub max_categories: usize,
     /// `semantic_labels`: the verdict that each folded spelling names.
     pub verdicts: BTreeMap<String, String>,
     /// The frontmatter keys that `structural_frontmatter` keeps.
@@ -484,6 +486,7 @@ impl Inputs {
         Grammar {
             attributes: place.lane.is_none(),
             compact_kind: &self.compact_kind,
+            max_categories: self.max_categories,
             read_by_model: &self.media.read_by_model,
             unicode: self.versions.unicode,
         }

@@ -31,6 +31,7 @@ pub(crate) mod rows;
 mod rows_lexical;
 mod rows_page;
 mod scopes;
+pub mod standing;
 mod stem;
 mod stored;
 pub(crate) mod temporal;

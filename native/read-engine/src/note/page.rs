@@ -219,7 +219,7 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     };
     require(!found.headings.iter().any(is_empty), PageUnported)?;
     let mut fence = Fence::default();
-    let is_sound = lines(&reading.body).iter().all(|line| fence.covers(line.body) || reads_whole(line.text()));
+    let is_sound = lines(&reading.body).iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
     require(is_sound, PageUnported)?;
     let mut anchors = BTreeSet::new();
     for unit in recognised(found, &page.inputs.headings) {
@@ -232,13 +232,13 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
 }
 
 /// Whether Python takes the line for an observation or for no observation, and reports neither.
-fn reads_whole(line: &str) -> bool {
+fn reads_whole(line: &str, inputs: &Inputs) -> bool {
     let Some((label, tail)) = units::compact_line(line) else { return true };
     let label = strip(label);
     if units::is_task_mark(label) || tail.chars().next().is_some_and(|c| !crate::derive::unicode::is_space(c)) {
         return true;
     }
-    match units::categories(label) {
+    match units::categories(label, inputs.max_categories) {
         Some(_) => !units::suffixes(strip(tail)).0.is_empty(),
         None => !label.contains(',') && !label.starts_with(crate::derive::unicode::is_letter),
     }
@@ -249,7 +249,7 @@ fn has_plain_rows(unit: &Unit, inputs: &Inputs) -> bool {
     let day = |key| unit.metadata.get(key).map(|raw| units::calendar_date(Some(raw)));
     let is_ordered = !matches!((day("as_of"), day("until")), (Some(Some(from)), Some(Some(until))) if from > until);
     let is_plain = |(key, value): &(String, String)| match key.as_str() {
-        "category" => units::categories(value).is_some(),
+        "category" => units::categories(value, inputs.max_categories).is_some(),
         "id" => units::is_anchor(value),
         "tags" => !unit.tags.is_empty(),
         "context" => unit.context.is_some(),

@@ -97,7 +97,7 @@ const MAX_REASON: (usize, usize) = (2_000, 8_192);
 pub fn read(args: &Value, inputs: &Inputs, rules: &Rules) -> Result<Call, Refusal> {
     let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
     require(wire.preview != Some(true), ArgsUnported)?; // it commits nothing
-    let categories = categories(wire.category)?;
+    let categories = categories(wire.category, inputs)?;
     let (content, context) = words(&wire.text, wire.context, rules)?;
     let is_kindless = wire.kind.is_none();
     let mut kind = kind(wire.kind, inputs, rules)?;
@@ -295,14 +295,14 @@ pub fn named(value: Option<String>) -> Result<Option<String>, Refusal> {
 }
 
 /// `_canonical_category`: the keys of the categories, the primary one first.
-pub fn categories(labels: Labels) -> Result<Vec<String>, Refusal> {
+pub fn categories(labels: Labels, inputs: &Inputs) -> Result<Vec<String>, Refusal> {
     let written = match labels {
         Labels::One(label) => label,
         // A comma inside one label would split it into two.
         Labels::Many(labels) if labels.iter().any(|label| label.contains(',')) => return Err(back(ArgsUnported)),
         Labels::Many(labels) => labels.join(", "),
     };
-    let read = units::categories(&written).ok_or_else(|| back(ArgsUnported))?;
+    let read = units::categories(&written, inputs.max_categories).ok_or_else(|| back(ArgsUnported))?;
     Ok(read.into_iter().map(|(_, key)| key).collect())
 }
 

@@ -90,7 +90,8 @@ def row_save(root: Path, writer, command: str, key: str, title: str, **values: o
 def spoil(writer, *statements: tuple[str, tuple[str, ...]]) -> None:  # noqa: F811
     with writer.handle.transaction() as tx:
         for statement, arguments in statements:
-            tx.execute(statement, arguments)
+            # A statement that finds no row would leave a sound store for the audit to judge.
+            assert tx.execute(statement, arguments).rowcount != 0, statement
 
 
 def held(root: Path) -> dict[str, str]:
@@ -184,8 +185,8 @@ def test_a_saved_row_is_judged_by_its_receipt_and_its_reply(stored, writer):  # 
 def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa: F811
     """Catches a core whose version and receipt are sound and whose current row or agenda date is another one, which
     every list and every count reads."""
-    def classes() -> dict[str, dict[str, int]]:
-        return {command: found["rows"]["classes"] for command, found in audited(stored)["commands"].items()}
+    def judged() -> dict[str, dict]:
+        return {command: found["rows"] for command, found in audited(stored)["commands"].items()}
 
     dated = manifest_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
         "    count: {type: integer}\n", "    count: {type: integer}\n    seen: {type: date}\n")
@@ -195,14 +196,16 @@ def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa
         pass
     row_save(stored, writer, "add_record", KEY, "The pilot boat", seen="2026-01-02")
     row_save(stored, writer, "edit_record", OTHER, "The ferry", seen="2026-01-03")
-    assert classes() == {"add_record": {}, "edit_record": {}}
+    assert judged() == {"add_record": figures(1), "edit_record": figures(1)}
     layout = typed_storage.require_layout(writer.connection, MOORINGS_ID)
-    cells, row = ",".join((*layout.value_columns, "r")), "(SELECT row_id FROM item_rows WHERE item_key = ?)"
+    # The collection that the vault was migrated with has rows of the same keys.
+    row = f"(SELECT row_id FROM item_rows WHERE item_key = ? AND collection_id = '{MOORINGS_ID}')"  # noqa: S608
+    cells = ",".join((*layout.value_columns, "r"))
     spoil(writer, (f"UPDATE {layout.current_relation} SET ({cells}) = (SELECT {cells} FROM {layout.current_relation} "  # noqa: S608
                    f"WHERE row_id = {row}) WHERE row_id = {row}", (OTHER, KEY)))
-    assert classes() == {"add_record": {"items": 1}, "edit_record": {}}
+    assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1)}
     spoil(writer, (f"UPDATE item_dates SET starts = '2026-01-04' WHERE row_id = {row}", (OTHER,)))  # noqa: S608
-    assert classes() == {"add_record": {"items": 1}, "edit_record": {"item_dates": 1}}
+    assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1, item_dates=1)}
 
 
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811

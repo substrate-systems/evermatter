@@ -19,7 +19,7 @@ use super::land::Catalogue;
 use super::resolve::title_key;
 use super::rows::{Cell, Row};
 use super::tokens::Tokenizer;
-use super::{derive, Refusal};
+use super::{derive, standing, Refusal};
 
 /// A stored table: how to read one page's rows of it, and the columns that name a row.
 struct Table {
@@ -275,7 +275,11 @@ pub fn run(arguments: &[String]) -> Result<bool, String> {
     let store = Connection::open_with_flags(&options.store, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .and_then(|store| store.execute_batch("BEGIN").map(|()| store))
         .map_err(|error| format!("the store does not open: {error}"))?;
-    compare(&store, &inputs, options.show).map_err(|error| format!("the store does not read: {error}"))
+    let unread = |error| format!("the store does not read: {error}");
+    match standing::behind(&store, &inputs).map_err(unread)? {
+        Some(Refusal(reason)) => Err(format!("a save of this store is Python's: {reason}")),
+        None => compare(&store, &inputs, options.show).map_err(unread),
+    }
 }
 
 fn compare(store: &Connection, inputs: &Inputs, show: bool) -> rusqlite::Result<bool> {
