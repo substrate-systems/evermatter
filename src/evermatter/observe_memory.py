@@ -87,7 +87,7 @@ _RELOCATION_OPERATIONS = frozenset({"embed", "move"})
 #: The operations that preview with `validate_only`;
 #: an add or an update previews as `operation="validate"`.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
-_CLAIM_OPERATIONS = frozenset({"supersede", "assess"})
+_VALIDATE_ONLY_PREVIEWED = frozenset({"supersede", "assess", "remove"})
 #: The operations that preview as `operation="validate"`.
 # nosemgrep: ep-word-set -- this command's own operation names, fixed by its tool schema
 _VALIDATE_PREVIEWED = frozenset({"add", "update"})
@@ -105,7 +105,7 @@ def profile_preview_step(op: str) -> str:
     """
     if op in _RELOCATION_OPERATIONS:
         return "relocate"
-    if op in _CLAIM_OPERATIONS:
+    if op in _VALIDATE_ONLY_PREVIEWED:
         return "observe_claim"
     return "observe" if op in _VALIDATE_PREVIEWED else "observe_other"
 
@@ -212,7 +212,7 @@ def observe_memory(
 ) -> dict[str, Any]:
     """Validate or atomically mutate one semantic unit in a compiled or entity page.
 
-    `validate_only` previews a supersede, assess, embed or move, as `validate` previews an add or
+    `validate_only` previews a supersede, assess, remove, embed or move, as `validate` previews an add or
     update: the reply carries the transition token that the same call then commits with.
     """
     op = str(operation or "").strip().lower()
@@ -2319,10 +2319,10 @@ def _require_edit_request(
     """
     # Only these operations have a preview entry; elsewhere the surface would queue
     # and report a preview as a write.
-    if validate_only and op not in {"supersede", "assess"}:
+    if validate_only and op not in _VALIDATE_ONLY_PREVIEWED:
         raise ObserveMemoryError(
             "INVALID_OBSERVE_INPUT",
-            f"validate_only previews a supersede, assess, embed or move; "
+            f"validate_only previews a supersede, assess, remove, embed or move; "
             f"preview {op} as operation validate",
         )
     # Unlike the drift guards below, the vault mode gates no later check of an insert, so a call

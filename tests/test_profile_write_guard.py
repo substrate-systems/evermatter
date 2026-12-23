@@ -278,3 +278,174 @@ def test_an_edit_spelled_back_for_the_agent_keeps_the_review_it_carried() -> Non
     })
 
     assert spelled is not None and spelled["review"] == "token-from-the-preview"
+
+
+# The page an agent adds to may already hold the line in other words. Before the preview named the lines that stand
+# there, the agent could not know, and the person got the same goal twice.
+
+LINES = (
+    "- [rule] Tactical cooperative play only. ^coop\n"
+    "- [rule] Finish one game before starting the next.\n"
+    "- [comfort] Subtitles are always on.\n"
+)
+COOP = "Tactical cooperative play only."
+FINISH = "Finish one game before starting the next."
+TRAVEL = f"{KB}/Notes/Profiles/travel.md"
+
+
+def _live(vault: Path, path: str, lines: str, kind: str = "profile") -> None:
+    """A page that recall serves: a draft page has no live line."""
+    text = _page(kind, Path(path).stem, lines).replace("status: draft", "status: active")
+    (vault / path).parent.mkdir(parents=True, exist_ok=True)
+    (vault / path).write_text(text, encoding="utf-8")
+
+
+def _add(vault: Path, text: str) -> dict:
+    """The preview of one added line, as the grouped tool returns it."""
+    return commands.op_observe_memory(vault, PROFILE, operation="validate", category="rule", content=text)["semantic"]
+
+
+def _listed(preview: dict) -> list[str]:
+    return [line["text"] for line in preview.get("existing_lines", ())]
+
+
+def test_a_new_profile_line_is_previewed_beside_the_lines_of_its_category(pages: Path, mcp) -> None:
+    _live(pages, PROFILE, LINES)
+
+    preview = _public(
+        mcp, "add_observation", note=PROFILE, category="rule", text="One game at a time, to its end.", preview=True,
+    )["semantic"]
+
+    assert _listed(preview) == [COOP, FINISH]
+    assert "change that line instead of adding another" in preview["next_action"]
+    # What an agent must do before it commits still ends the same field.
+    assert preview["next_action"].endswith(semantic_writes.PROFILE_PREVIEW_NEXT_ACTION)
+    # The id that names a listed line is the one that edit_note takes.
+    changed = _public(
+        mcp, "edit_note", note=PROFILE, why="say it better", action="edit_observation",
+        observation=preview["existing_lines"][1]["id"], text="Finish each game before the next.", preview=True,
+    )["semantic"]
+    assert changed["review_token"] and _listed(changed) == [COOP]
+
+
+def test_the_line_an_edit_rewords_is_not_listed_as_an_existing_one(pages: Path) -> None:
+    _live(pages, PROFILE, LINES)
+
+    preview = _edit(pages, PROFILE, validate_only=True, old_string="Finish one game", new_string="End each game")
+
+    assert _listed(preview["semantic"]) == [COOP]
+
+
+def test_a_replaced_body_lists_the_lines_it_keeps_beside_the_ones_that_are_new_in_it(pages: Path) -> None:
+    _live(pages, PROFILE, LINES)
+
+    def replaced(body: str) -> dict:
+        return commands.op_edit_memory(pages, path=PROFILE, why="rewrite the page", operation={
+            "kind": "replace_body", "new_body": f"# games\n\n{body}{RELATIONS}", "validate_only": True,
+            "expected_hash": vault_module.content_hash(_bytes(pages, PROFILE).decode()),
+        })["semantic"]
+
+    assert _listed(replaced(f"{LINES}- [comfort] Large text.\n")) == ["Subtitles are always on."]
+    # The same lines in another order add none, so the preview has nothing to compare.
+    assert "existing_lines" not in replaced("".join(reversed(LINES.splitlines(keepends=True))))
+
+
+def test_a_superseded_profile_line_is_not_listed(pages: Path) -> None:
+    _live(pages, PROFILE, LINES)
+    claim = {"operation": "supersede", "unit": "coop", "content": "Any genre, together.", "reason": "the group changed"}
+    corrected = commands.op_observe_memory(pages, PROFILE, validate_only=True, **claim)["semantic"]
+    commands.op_observe_memory(pages, PROFILE, transition_token=corrected["transition_token"], **claim)
+    assert COOP.encode() in _bytes(pages, PROFILE)
+
+    assert _listed(_add(pages, "One game at a time.")) == [FINISH, "Any genre, together."]
+
+
+@pytest.mark.parametrize(
+    ("lines", "shown", "left_out"),
+    [([f"Rule number {number}." for number in range(23)], 20, 3), ([f"{number} " + "word " * 200 for number in range(3)], 2, 1)],
+    ids=["by lines", "by characters"],
+)
+def test_a_preview_says_how_many_existing_lines_it_leaves_out(pages: Path, lines: list[str], shown: int, left_out: int) -> None:
+    _live(pages, PROFILE, "".join(f"- [rule] {line.strip()}\n" for line in lines))
+
+    preview = _add(pages, "One game at a time.")
+
+    assert _listed(preview) == [line.strip() for line in lines[:shown]]
+    assert f"Left out of this list: {left_out}." in preview["next_action"]
+
+
+def test_a_line_the_caller_may_not_read_is_neither_listed_nor_counted(pages: Path) -> None:
+    from test_context_catalogue import _built
+    from test_governance_egress import _external, _reset_caches
+    from test_working_set_withheld_twins import _withhold
+
+    from evermatter.governance.principal import request_scope
+
+    secret = f"{KB}/Notes/Insights/withheld.md"
+    _live(pages, secret, "- [rule] Hidden.\n", "insight")
+    _live(pages, PROFILE, f"{LINES}- [rule] Follow [[{secret.removesuffix('.md')}]] first.\n")
+    assert len(_listed(_add(pages, "One game at a time."))) == 3
+    _withhold(pages, secret, ceiling=0)
+    # A link in a line is judged by the page that the link index names for it.
+    _built(pages).close()
+    _reset_caches()
+
+    source = _bytes(pages, PROFILE).decode()
+    with request_scope(_external()):
+        preview = semantic_writes.preflight_existing(
+            pages, path=PROFILE, after_source=source.replace("\n\n## Relations", "\n- [rule] One game.\n\n## Relations"),
+            operation="edit", validate_only=True,
+        ).as_dict()
+
+    assert _listed(preview) == [COOP, FINISH]
+    assert "Left out" not in preview["next_action"]
+
+
+def test_a_preview_says_so_when_it_could_not_read_the_existing_lines(pages: Path, monkeypatch) -> None:
+    from evermatter import session_units
+
+    def unreadable(*_args: object, **_kwargs: object) -> None:
+        raise OSError("disk")
+
+    _live(pages, PROFILE, LINES)
+    monkeypatch.setattr(session_units, "admit", unreadable)
+
+    preview = _add(pages, "One game at a time.")
+
+    assert "could not list the lines" in preview["next_action"] and preview["review_token"]
+
+
+def test_a_second_profile_for_a_domain_names_the_one_it_has(vault: Path, owner_scope: None, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
+    line = "- [preference] Trains over planes.\n"
+    _live(vault, TRAVEL, f"{line}- [comfort] Window seat.\n")
+    (vault / TRAVEL).write_text((vault / TRAVEL).read_text(encoding="utf-8").replace("[games]", "[travel]"), encoding="utf-8")
+    _built(vault).close()
+    monkeypatch.setattr(server, "load_dotenv", lambda *_a, **_k: None)
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    monkeypatch.setenv("EVERMATTER_DISABLE_FILE_WATCHER", "1")
+    page = {
+        "title": "Travel goals", "content": "- [preference] Rail whenever it is possible.\n", "type": "profile",
+        "fields": {"topics": ["travel"]}, "unlinked_reason": "a new profile has nothing to link yet",
+    }
+
+    preview = _public(server.build_server(require_auth=False), "create_note", **page, preview=True)
+
+    assert '"travel"' in preview["next_action"] and "instead of saving a second page" in preview["next_action"]
+    assert [(line["page"], line["text"]) for line in preview["existing_lines"]] == [(TRAVEL, "Trains over planes.")]
+
+
+def test_a_connected_agent_removes_a_profile_line_with_the_review_its_preview_returned(pages: Path, mcp) -> None:
+    """Defect: a removal was refused for want of a preview, and its preview was refused as one that does not exist."""
+    (line,) = _public(mcp, "read_page", page=PROFILE, part="units")["units"]
+    removal = {"note": PROFILE, "why": "the owner dropped it", "action": "remove_observation", "observation": line["id"]}
+    before = _bytes(pages, PROFILE)
+    assert _public(mcp, "edit_note", **removal)["error"]["code"] == "PROFILE_PREVIEW_REQUIRED"
+    preview = _public(mcp, "edit_note", **removal, preview=True)["semantic"]
+    assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+    assert _bytes(pages, PROFILE) == before
+
+    _public(mcp, "edit_note", **removal, review=preview["review_token"])
+
+    assert COOP.encode() not in _bytes(pages, PROFILE)
