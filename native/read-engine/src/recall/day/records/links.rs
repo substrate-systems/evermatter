@@ -139,6 +139,9 @@ fn mentions(recall: &Recall, draft: &Draft, rules: &Rules) -> Result<Vec<(String
             rows.find(|row| row.reference.as_deref() == Some(reference)).map(|row| row.path.as_str())
         };
         let Some(path) = text(lead, "path").or_else(anchored).filter(|path| !path.is_empty()) else { continue };
+        if unindexed(recall, path)? {
+            continue;
+        }
         let page = recall.pages.page(path)?;
         if page.links.is_empty() {
             continue;
@@ -158,6 +161,21 @@ fn mentions(recall: &Recall, draft: &Draft, rules: &Rules) -> Result<Vec<(String
         found.extend(links.into_iter().map(|link| (link.to_owned(), reference.to_owned())));
     }
     Ok(found)
+}
+
+/// Whether this is the manifest of a stored collection that has no row in the catalogue and holds no link. The store
+/// writes its file, and the row follows when the service next looks at the vault's files. Python reads the file.
+fn unindexed(recall: &Recall, path: &str) -> Result<bool, Reason> {
+    let found = recall
+        .reader
+        .conn
+        .prepare_cached(
+            "SELECT 1 FROM collections c JOIN collection_manifests m \
+             ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version \
+             WHERE c.manifest_path=?1 AND instr(m.manifest_text,'[[')=0 AND NOT EXISTS(SELECT 1 FROM pages WHERE path=?1)",
+        )
+        .and_then(|mut statement| statement.exists([path]));
+    found.map_err(recall.reader.fail(Reason::StoreError))
 }
 
 /// Python reads the links of a page without the comments that say where a text came from
