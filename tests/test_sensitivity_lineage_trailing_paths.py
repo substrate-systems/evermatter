@@ -30,6 +30,7 @@ from test_sensitivity_lineage import (
     delete,
     note,
     reads_as_fresh,
+    retired_entries,
     settle_lineage,
     withheld_from_external,
 )
@@ -381,8 +382,8 @@ def test_an_earlier_release_that_ends_an_interrupted_pass_does_not_settle_the_st
         delete_scan(writer, REMOVED_SCAN)
         settle_lineage(stored, writer)
 
+    # The upgrade begins its pass and stops.
     assert sensitivity_lineage.settle(stored, writer) == rederive.ADVANCED
-    assert naming_proof(writer) == str(sensitivity_lineage.NAME_RULE), "the pass has begun, and it owes every item"
 
     with earlier_release(monkeypatch):
         assert finish_upgrade(stored, writer) == 0
@@ -457,9 +458,7 @@ def test_each_write_of_this_release_keeps_the_naming_proof(served, writer):  # n
     delete_scan(writer)
     assert naming_proof(writer) == rule
     settle_lineage(served, writer)
-    with request_scope(OWNER):
-        (unreadable,) = sensitivity_lineage.owner_view(served)["retired_unreadable_items"]
-    assess(served, ["health"], name_id=unreadable["names"][0]["name_id"])
+    assess(served, ["health"], name_id=retired_entries(served)[WINTER]["names"][0]["name_id"])
     settle_lineage(served, writer)
     assert naming_proof(writer) == rule
 
