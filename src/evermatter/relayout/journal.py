@@ -25,13 +25,19 @@ class Pending:
     target: layout.Layout
     basis: int
     disk: Mapping[str, disk_entries.Witness]
+    #: The operation of the move that this one reverts before that move admitted any reader.
+    takes_back: str | None = None
 
     @classmethod
-    def create(cls, root: Path, source: layout.Layout, target: layout.Layout, basis: int) -> Pending:
-        return cls(uuid4().hex, source, target, basis, disk_entries.capture(root, source, target))
+    def create(
+        cls, root: Path, source: layout.Layout, target: layout.Layout, basis: int, takes_back: str | None = None,
+    ) -> Pending:
+        return cls(uuid4().hex, source, target, basis, disk_entries.capture(root, source, target), takes_back)
 
     def bytes(self) -> bytes:
+        # Only a move that takes one back writes the field, so an earlier release's marker still reads.
         return (json.dumps({
+            **({} if self.takes_back is None else {"takes_back": self.takes_back}),
             "version": 1,
             "operation": self.operation,
             "source": self.source.value,
@@ -134,7 +140,7 @@ def _decode(body: bytes | None) -> Pending:
                 disk[name] = (value[0], value[1])
             else:
                 raise ValueError
-        pending = Pending(operation, source, target, basis, disk)
+        pending = Pending(operation, source, target, basis, disk, fields.get("takes_back"))
         if pending.bytes() != body:
             raise ValueError
         return pending
@@ -148,10 +154,19 @@ def load(root: Path) -> Pending | None:
     return None if existing is None else _decode(existing.body)
 
 
-def write_new(root: Path, pending: Pending, check_authority: Callable[[], None]) -> None:
-    """Publish the marker before the canonical transaction. An existing marker must be resumed."""
+def write_new(
+    root: Path, pending: Pending, check_authority: Callable[[], None], *, replaces: Pending | None = None,
+) -> None:
+    """Publish the marker before the canonical transaction. An existing marker must be resumed.
+
+    `replaces` is the marker of the move that this one takes back. It gives way in one step, so no reader is admitted
+    between the two.
+    """
     with held_fs.acquire(projector.anchor(root)).require() as fs:
-        projector._publish(fs, layout.RELAYOUT_PENDING, pending.bytes(), None, check_authority, rename_new=True)
+        existing = None if replaces is None else _observed(fs, replaces)
+        projector._publish(
+            fs, layout.RELAYOUT_PENDING, pending.bytes(), existing, check_authority, rename_new=existing is None,
+        )
     if os.name == "nt":
         # The projector skips directory flushes on Windows. The marker must reach disk before the store commit.
         marker = root / layout.RELAYOUT_PENDING
@@ -159,10 +174,15 @@ def write_new(root: Path, pending: Pending, check_authority: Callable[[], None])
         held_fs.flush_directory_path(marker.parent.parent).require()
 
 
+def _observed(fs: held_fs.HeldFilesystem, pending: Pending) -> projector.OnDisk:
+    """The marker on disk, only while it is still this operation's."""
+    existing = projector.observe(fs, layout.RELAYOUT_PENDING, keep_body=True)
+    if existing is None or _decode(existing.body) != pending:
+        raise OpError("RELAYOUT_MARKER_CHANGED", "The pending relayout marker changed during recovery.")
+    return existing
+
+
 def clear(root: Path, pending: Pending, check_authority: Callable[[], None]) -> None:
     """Remove only the marker whose operation has finished projecting and moving its disk files."""
     with held_fs.acquire(projector.anchor(root)).require() as fs:
-        existing = projector.observe(fs, layout.RELAYOUT_PENDING, keep_body=True)
-        if existing is None or _decode(existing.body) != pending:
-            raise OpError("RELAYOUT_MARKER_CHANGED", "The pending relayout marker changed during recovery.")
-        projector._unlink(fs, layout.RELAYOUT_PENDING, existing, check_authority)
+        projector._unlink(fs, layout.RELAYOUT_PENDING, _observed(fs, pending), check_authority)

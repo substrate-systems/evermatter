@@ -7,6 +7,7 @@ import json
 from collections import defaultdict
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path, PurePosixPath
+from sqlite3 import Connection
 
 from .. import extraction_parts, kbdir, layout, pointer_write, relayout_record, vault
 from ..cli_ops import OpError
@@ -34,9 +35,14 @@ from . import (
     repoint,
     reverse_links,
 )
-from .links import LinkEdit
+from .facts import INGESTED_INTO
+from .links import LinkEdit, quoted_text
 from .plan import READ_KEY, RelayoutPlan
 from .pointers import PointerEdit
+
+#: The audit's key for the sensitivity classes of every item before the move, each item under its new path. The commit
+#: writes it, so a run that resumes after a stop compares with the same classes.
+CLASSES = "sensitivity_classes"
 
 
 @dataclass(frozen=True, slots=True)
@@ -48,11 +54,18 @@ class Prepared:
 
 def land(
     writer: CollectionWriter, draft: RelayoutPlan | None, backup: Path | None, *, reason: str,
-    preview_digest: str | None = None,
+    preview_digest: str | None = None, replaces: journal.Pending | None = None,
 ) -> journal.Pending:
-    """Publish the marker and commit the prepared store change once under the offline writer."""
+    """Publish the marker and commit the prepared store change once under the offline writer.
+
+    `replaces` is the marker of a finished move that this one takes back before that move admits a reader. The store
+    owes no derived row (`settle`): the move compares the classes that each item holds before and after it, and an
+    owed recheck holds a class that it would remove without any move.
+    """
     root = Path(writer.root)
     existing = journal.load(root)
+    if replaces is not None and existing == replaces:
+        existing = None
     with layout.relayout_recovery(root):
         with read.snapshot(root) as view:
             if existing is not None and existing.is_committed(view):
@@ -62,11 +75,18 @@ def land(
             availability.require_no_governance_catalog(root)
             preflight.require_plan(draft)
             revision = preflight.require_store(root, view.connection, backup)
-            pending = existing or journal.Pending.create(root, draft.current, draft.target, revision)
+            if _owes_derivation(view.connection, root):
+                raise OpError(
+                    "RELAYOUT_DERIVATION_PENDING",
+                    "Start the service until its background work ends, stop it, back up the store again, then run the relayout again.",
+                )
+            pending = existing or journal.Pending.create(
+                root, draft.current, draft.target, revision, None if replaces is None else replaces.operation,
+            )
             if (pending.source, pending.target) != (draft.current, draft.target):
                 raise OpError("RELAYOUT_DIRECTION_CHANGED", "Resume the move named by the pending relayout record.")
             try:
-                prepared = build(root, draft, view, operation=pending.operation, reason=reason)
+                prepared = build(root, draft, view, operation=pending.operation, reason=reason, takes_back=pending.takes_back)
             except pointer_write.PointerWriteError as error:
                 raise OpError(error.code, error.reason) from error
             try:
@@ -77,9 +97,23 @@ def land(
             except pointer_write.PointerWriteError as error:
                 raise OpError(error.code, error.reason.replace("`preview_digest`", "`--preview-digest`")) from error
         if existing is None:
-            journal.write_new(root, pending, writer.handle.require_write_authority)
+            journal.write_new(root, pending, writer.handle.require_write_authority, replaces=replaces)
         write.commit(writer, prepared.change, layout_transfer=prepared.transfer)
     return pending
+
+
+def settle(writer: CollectionWriter) -> None:
+    """Derive what the store owes: every page first, because the lineage waits for that pass."""
+    root = Path(writer.root)
+    while rederive.settle(root, writer) == rederive.ADVANCED:
+        pass
+    while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
+        pass
+
+
+def _owes_derivation(conn: Connection, root: Path) -> bool:
+    return (rederive.pending(conn, root) != rederive.IDLE
+            or sensitivity_lineage.pending(conn, root) == rederive.READY)
 
 
 def finish_projection(writer: CollectionWriter, pending: journal.Pending) -> None:
@@ -161,8 +195,12 @@ def _require_projected(root: Path, pending: journal.Pending, view: read.StoreSna
     preflight.require_projection_empty(view.connection)
 
 
-def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> None:
-    """Derive changed pages under the projected layout and its installed policy."""
+def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, reversing: bool = False) -> None:
+    """Derive every page again under the projected layout and its installed policy, then prove who may read the vault.
+
+    `reversing` finishes a move that the same run takes back: no reader sees it, so a class that it lost does not stop
+    the run that restores it.
+    """
     root = Path(writer.root)
     with layout.relayout_recovery(root), read.snapshot(root) as view:
         _require_projected(root, pending, view)
@@ -186,11 +224,8 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
         with derivation.scope(root):
             derivation.started(root, writer)
         drained = derivation.drain(root, writer)
-        while rederive.settle(root, writer) == rederive.ADVANCED:
-            pass
         # Class scopes read the lineage at the new paths. Their pass cannot settle while that lineage is owed.
-        while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
-            pass
+        settle(writer)
         retry = scope_pass.Retry()
         # A completed sweep can still owe a retry for rows it observed before the lineage settled.
         while scope_pass.pending(writer.connection, root, retry) == rederive.READY:
@@ -200,24 +235,73 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending) -> Non
             if queued is not None:
                 raise OpError("RELAYOUT_DERIVATION_PENDING", f"Finish deriving {queued[0]} before serving the relayout.")
             walks = name_mention_pass.figures(view.connection, derivation.ATTEMPTS)
-            if drained.stopped or drained.failed or walks != (0, 0) or (
-                rederive.pending(view.connection, root) != rederive.IDLE
-                or sensitivity_lineage.pending(view.connection, root) == rederive.READY
-                or scope_pass.pending(view.connection, root, retry) != rederive.IDLE
+            if drained.stopped or drained.failed or walks != (0, 0) or _owes_derivation(view.connection, root) or (
+                scope_pass.pending(view.connection, root, retry) != rederive.IDLE
             ):
                 raise OpError("RELAYOUT_DERIVATION_PENDING", "Finish the pending derivation before serving the relayout.")
+            if not reversing:
+                _require_classes(view.connection, audit)
         disclosure.require_membership(root, audit, destinations)
+
+
+def _require_classes(conn: Connection, audit: dict) -> None:
+    """Refuse to admit readers while an item lacks a sensitivity class that it held before the move.
+
+    An added class is allowed: it withholds more, and nothing is disclosed. The audit of an earlier release recorded no
+    classes to compare with.
+    """
+    lost = sensitivity_lineage.lost_classes(conn, audit.get(CLASSES, {}))
+    if not lost:
+        return
+    back = (
+        "Run store-mode relayout --revert to return to the layout that holds it."
+        if audit["target"] == layout.Layout.ROOT else
+        "Keep the service stopped and restore the vault tree together with the store backup of this run."
+    )
+    item, cls = lost[0]
+    raise OpError(
+        "RELAYOUT_CLASS_LOST",
+        f"{item} no longer holds the sensitivity class {cls} that it held before the relayout, and {len(lost) - 1} more "
+        f"such losses exist, so no reader is admitted. {back}",
+        details={"lost": [{"item": item, "class": cls} for item, cls in lost[:20]], "lost_count": len(lost)},
+    )
+
+
+def _link_texts(draft: RelayoutPlan) -> tuple[tuple[str, str, str], ...]:
+    """Each link text that the move writes over another one, with the old path of its page.
+
+    A link that becomes plain text has no new spelling.
+    """
+    found = [(edit.page, edit.old, edit.new) for edit in draft.pointers.edits if edit.field == INGESTED_INTO]
+    for edit in (*draft.links.edits, *draft.collection_links.edits):
+        if edit.unlinks:
+            continue
+        found.append((edit.page, edit.old, edit.new))
+        if edit.region == "frontmatter":
+            # The edit holds the text as YAML writes it and not the quote around it, so each quote's reading counts.
+            for quote in "'\"":
+                old, new = quoted_text(quote, edit.old), quoted_text(quote, edit.new)
+                if old is not None and new is not None:
+                    found.append((edit.page, old, new))
+    return tuple(dict.fromkeys(found))
 
 
 def build(
     root: Path, draft: RelayoutPlan, view: read.StoreSnapshot, *, operation: str, reason: str,
+    takes_back: str | None = None,
 ) -> Prepared:
-    """Prepare page moves, binary moves and the two records from the plan's store revision."""
+    """Prepare page moves, binary moves and the two records from the plan's store revision.
+
+    `takes_back` is the operation of an unfinished move that this one reverts. No reader saw that move, so this one
+    owes the classes from before it, and not those that it left.
+    """
     reading = draft.diagnostics.get(READ_KEY)
     if not isinstance(reading, dict) or reading.get("store_revision") != view.revision:
         raise OpError("RELAYOUT_STORE_CHANGED", "Run relayout --plan again against the current store revision.")
     basis = draft.disclosure.basis if draft.disclosure is not None else None
     disclosure.require_basis(root, basis)
+    earlier = None if takes_back is None else journal.committed_audit(view, takes_back).get(CLASSES)
+    classes = sensitivity_lineage.held_classes(view.connection) if earlier is None else earlier
     prefix = kbdir.managed_join("", layout=draft.current)
     pages = list(view.pages(prefix))
     binaries = list(view.binaries(prefix))
@@ -320,6 +404,7 @@ def build(
         "tier_membership": draft.disclosure.tiers.membership if draft.disclosure is not None else None,
         "path_authority": draft.disclosure.authority.membership if draft.disclosure is not None else None,
         "binding_membership": draft.disclosure.binding_membership(draft.target) if draft.disclosure is not None else {},
+        CLASSES: sensitivity_lineage.moved_classes(classes, draft.moved, gone=draft.retired),
         "links": [asdict(edit) for edits in links.values() for edit in edits],
         "pointers": [asdict(edit) for edits in pointers.values() for edit in edits],
         "inverse_edits": inverses,
@@ -420,8 +505,7 @@ def build(
             ),
         ),
         write.LayoutTransfer(
-            source_layout, destination, view.revision, draft.moved, collection_transfer,
-            rederive_for_class_scopes=bool(draft.disclosure and draft.disclosure.class_scopes),
+            source_layout, destination, view.revision, draft.moved, _link_texts(draft), collection_transfer,
         ),
         tuple(proof for proof, _ in proofs),
     )

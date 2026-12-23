@@ -49,7 +49,7 @@ from .. import (
 )
 from ..cli_ops import OpError
 from ..held_fs import vault_name_key
-from ..vault_store import read
+from ..vault_store import read, sensitivity_lineage
 from . import alternatives, collection_move, journal, part_move, repoint, reverse, reverse_links
 from .disclosure import Disclosure, read_policy
 from .disclosure import build as build_disclosure
@@ -133,7 +133,7 @@ class RelayoutPlan:
     registry: layout.Registry
     unmappable: tuple[layout.Unmappable, ...]
     unregistered_folders: tuple[tuple[str, int], ...]
-    #: Generated navigation pages directly in `Notes/` that keep that folder in `root`: a log, or a class-scoped vault's hub.
+    #: Generated navigation pages directly in `Notes/` that keep that folder in `root`: a log, or a hub that classes need.
     kept_in_notes: tuple[str, ...]
     #: Pages directly in `Notes/` that move to the vault root, where `root` has no `Notes/` level.
     moved_from_notes: tuple[str, ...]
@@ -419,8 +419,11 @@ def plan(vault_root: Path, target: layout.Layout | str = layout.Layout.ROOT) -> 
             policy = policy_read[1]
             # With class scopes the hub keeps `Notes/index.md`: an absent hub has no live class proof when a revert
             # restores it, and a new name would drop the `index.md` basename by which search, recall and the
-            # working set treat a page as navigation.
-            if not (policy is not None and policy.class_scope_ids):
+            # working set treat a page as navigation. A hub that holds a class stays too: what cites it or is shown
+            # in it holds that class through it, and a class scope may come later.
+            if not (policy is not None and policy.class_scope_ids) and not any(
+                sensitivity_lineage.page_classes(root, hub) for hub in hubs
+            ):
                 retired = tuple(sorted(hubs))
                 placements = [placement for placement in placements if placement.current_path not in retired]
         allocations = layout.allocate(placements)

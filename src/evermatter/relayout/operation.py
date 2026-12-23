@@ -12,11 +12,16 @@ from ..vault_store import availability, mode, read
 from . import disk_entries, journal, plan, store_change, verify
 
 
-def _finish(session, token, writer, pending: journal.Pending) -> dict:
+def _finish(session, token, writer, pending: journal.Pending, *, reversing: bool = False) -> dict:
+    """Run the phases after the commit, then admit readers.
+
+    `reversing` finishes a move only for the revert that follows in the same run. The marker stays, so no reader sees
+    a layout that is about to go, and that revert's own marker replaces it.
+    """
     availability.require_no_governance_catalog(writer.root)
     store_change.finish_projection(writer, pending)
     store_change.finish_disk_entries(writer, pending)
-    store_change.finish_derivation(writer, pending)
+    store_change.finish_derivation(writer, pending, reversing=reversing)
     published = admission.publish_current_epoch(session, writer, token)
     if published.status != "published":
         raise OpError(
@@ -26,7 +31,8 @@ def _finish(session, token, writer, pending: journal.Pending) -> dict:
     with read.snapshot(writer.root) as view:
         vacated = disk_entries.vacated_folders(writer.root, pending.source, (row.old_path for row in journal.placed_rows(view, pending)))
     disk_entries.remove_empty_folders(writer.root, vacated, writer.handle.require_write_authority)
-    journal.clear(writer.root, pending, writer.handle.require_write_authority)
+    if not reversing:
+        journal.clear(writer.root, pending, writer.handle.require_write_authority)
     return {
         "outcome": f"The vault now uses the {pending.target.value} layout.",
         "status": "relayout_complete",
@@ -59,16 +65,19 @@ def apply_route(
                         raise OpError("RELAYOUT_BACKUP_REQUIRED", "Keep the pre-revert backup outside the vault and store directory.")
 
                     def reverse_pending(session, token, writer):
-                        _finish(session, token, writer, pending)
+                        _finish(session, token, writer, pending, reversing=True)
                         layout.bind(root)
                         draft = plan(root, target)
                         if draft.preview_digest is not None and draft.preview_digest != preview_digest:
                             raise OpError(
                                 "POINTER_PREVIEW_REQUIRED",
-                                "The forward move is complete. Review store-mode relayout --plan --target nested and pass its digest with --preview-digest.",
+                                "The revert also restores the links in append-only pages that the forward move changed. "
+                                f"To agree, run --revert again with --preview-digest {draft.preview_digest}.",
                             )
                         owner.backup(root, destination=backup, replace_existing=False)
-                        move = store_change.land(writer, draft, backup, reason=reason, preview_digest=preview_digest)
+                        move = store_change.land(
+                            writer, draft, backup, reason=reason, preview_digest=preview_digest, replaces=pending,
+                        )
                         return {**_finish(session, token, writer, move), "backup": str(backup.absolute())}
 
                     return admission.relayout_recovery_route(root, pending, reverse_pending)
@@ -87,6 +96,7 @@ def apply_route(
             target = pending.target
 
         def land(session, token, writer):
+            store_change.settle(writer)
             draft = plan(root, target)
             move = store_change.land(writer, draft, backup, reason=reason, preview_digest=preview_digest)
             return _finish(session, token, writer, move)

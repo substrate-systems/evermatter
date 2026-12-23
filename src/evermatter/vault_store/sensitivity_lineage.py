@@ -25,7 +25,7 @@ import logging
 import sqlite3
 import uuid
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -688,15 +688,26 @@ def _set_names(batch: _Batch, item: int, names: set[str]) -> None:
     if not new:
         return
     tx.executemany("INSERT INTO sensitivity_names(lookup_key, item_id) VALUES (?, ?)", [(key, item) for key in new])
+    _answer(batch, [(key, item) for key in new])
+
+
+def _answer(batch: _Batch, names: list[tuple[str, int]]) -> None:
+    """Resolve what already waits for each name that an item just took, as `(lookup key, item)` pairs."""
+    tx, wanted = batch.tx, json.dumps(names)
     # A removed item's reverse claim on the name names this item too, so it takes the classes retired with that claim.
-    _take(batch, (item,), _retired_classes(tx, new, claims=True))
+    _give(batch, tx.execute(
+        f"SELECT DISTINCT j.value->>1, r.class FROM json_each(?) j CROSS JOIN {RETIRED} r "
+        "ON r.lookup_key = j.value->>0 AND r.reverse = 1 WHERE NOT EXISTS "
+        "(SELECT 1 FROM sensitivity_support h WHERE h.item_id = j.value->>1 AND h.class = r.class)",
+        (wanted,),
+    ))
     # Claims that other items stated before this item took the name now resolve to it as well.
     _cite(batch, [
         (item, stater, stater, key) if reverse else (stater, item, stater, key)
-        for stater, key, reverse in tx.execute(
-            "SELECT stater, lookup_key, reverse FROM sensitivity_claims WHERE lookup_key IN "
-            "(SELECT value FROM json_each(?))",
-            (json.dumps(new),),
+        for stater, key, reverse, item in tx.execute(
+            "SELECT c.stater, c.lookup_key, c.reverse, j.value->>1 FROM json_each(?) j "
+            "CROSS JOIN sensitivity_claims c ON c.lookup_key = j.value->>0",
+            (wanted,),
         ).fetchall()
     ])
 
@@ -1234,64 +1245,96 @@ def _rekey(tx: sqlite3.Connection, old: str, new: str) -> bool:
     return tx.execute("UPDATE sensitivity_items SET key = ? WHERE key = ? AND retired = 0", (new, old)).rowcount == 1
 
 
-def move_pages(
-    tx: sqlite3.Connection, moves: Mapping[str, str], *, source: Managed, destination: Managed,
+def move_items(
+    tx: sqlite3.Connection, moves: Mapping[str, str], links: Iterable[tuple[str, str]], *,
+    source: Managed, destination: Managed,
 ) -> None:
-    """Keep the lineage of pages that a relayout moves, inside its commit, and owe every one of them.
+    """Keep the lineage of the pages and binaries that a relayout moves, inside its commit, and owe every moved page.
 
-    Each item keeps its names, claims, edges and classes under its new path, and a retired name of a moved path
-    is retired under its new spellings too. A moved page takes its new names only when it is derived, so each one
-    is owed: it proves nothing until then, and a stop after the commit leaves the debt for the resumed relayout.
+    `links` holds each link text that the move writes over another one. Whatever answered to an old spelling, a path
+    or such a text, answers to the new one too and keeps the old one: an item, a retired name and a pending removal.
+    So a citer loses no class when its link changes, also one that it holds from an item other than the page that the
+    link opens, such as a removed page of that name or a page that left the path.
     """
-    from .. import epistemic_graph
-
     if not owner_tables_present(tx):
         return
     batch = _Batch(tx)
-    moved = [(old, new) for old, new in moves.items() if old != new]
+    moved = {old: new for old, new in moves.items() if old != new}
+    # The key of a page is its path, and the key of a binary is its path behind a prefix.
+    keys = [(prefix + new, prefix + old) for old, new in moved.items() for prefix in ("", BINARY_KEY)]
+    for (key,) in tx.execute(
+        "SELECT i.key FROM json_each(?1) j CROSS JOIN sensitivity_items i ON i.key = j.value->>0 "
+        "WHERE EXISTS (SELECT 1 FROM sensitivity_items o WHERE o.key = j.value->>1)",
+        (json.dumps(keys),),
+    ).fetchall():
+        # An item that already holds the new path is left from an earlier move; its classes stay retired.
+        _remove(batch, key)
+    tx.executemany("UPDATE sensitivity_items SET key = ? WHERE key = ? AND retired = 0", keys)
     spellings: dict[str, set[str]] = {}
-    for old, new in moved:
-        if tx.execute("SELECT 1 FROM sensitivity_items WHERE key = ?", (old,)).fetchone() is not None:
-            # An item that already holds the new path is left from an earlier move; its classes stay retired.
-            _remove(batch, new)
-            _rekey(tx, old, new)
-        keys = epistemic_graph._dependency_lookup_keys(new, managed=destination) | {PATH_KEY + new}
-        for key in epistemic_graph._dependency_lookup_keys(old, managed=source) | {PATH_KEY + old}:
-            spellings.setdefault(key, set()).update(keys - {key})
-    _respell_retired(tx, spellings)
+
+    def respell(old: Iterable[str], new: set[str]) -> None:
+        for key in old:
+            spellings.setdefault(key, set()).update(new)
+
+    for old, new in moved.items():
+        respell(_exact_keys(old, source), _exact_keys(new, destination))
+        # A file keeps the class of a companion that was deleted before the move, through that companion's path.
+        respell(_companion_keys(old), _companion_keys(new))
+    for old, new in links:
+        respell(_text_keys(old, source), _text_keys(new, destination))
+    pairs = json.dumps([[key, sorted(names)] for key, names in spellings.items()])
+    _answer(batch, tx.execute(
+        "INSERT OR IGNORE INTO sensitivity_names(lookup_key, item_id, prior) SELECT DISTINCT n.value, s.item_id, 1 "
+        "FROM json_each(?) j CROSS JOIN sensitivity_names s ON s.lookup_key = j.value->>0 "
+        "CROSS JOIN json_each(j.value, '$[1]') n RETURNING lookup_key, item_id",
+        (pairs,),
+    ).fetchall())
+    tx.execute(
+        f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, reverse, class, pending) "
+        f"SELECT DISTINCT n.value, r.reverse, r.class, 1 FROM json_each(?) j CROSS JOIN {RETIRED} r "
+        "ON r.lookup_key = j.value->>0 AND r.name_id = '' CROSS JOIN json_each(j.value, '$[1]') n",
+        (pairs,),
+    )
+    _respell_unreadable(tx, spellings)
+    _respell_removals(tx, spellings, moved)
     tx.execute(
         f"INSERT INTO {OWED}(key) SELECT p.path FROM json_each(?) j CROSS JOIN store_pages p ON p.path = j.value "
         "WHERE 1 ON CONFLICT(key) DO NOTHING",
-        (json.dumps([new for _old, new in moved]),),
+        (json.dumps(list(moved.values())),),
     )
     _finish(batch)
 
 
-def _respell_retired(tx: sqlite3.Connection, spellings: Mapping[str, set[str]]) -> None:
-    """Retire each name under `spellings` under its new spellings too, and owe the spread to their citers.
+def _exact_keys(path: str, managed: Managed) -> set[str]:
+    """The lookup keys that name exactly this path under one layout."""
+    return _text_keys(path, managed) | {PATH_KEY + path}
 
-    An unreadable removal takes a name of its own for each new spelling, so the owner can assess it like the others.
-    """
-    wanted = json.dumps(sorted(spellings))
-    for key, reverse, cls in tx.execute(
-        f"SELECT lookup_key, reverse, class FROM {RETIRED} "
-        "WHERE name_id = '' AND lookup_key IN (SELECT value FROM json_each(?))",
-        (wanted,),
-    ).fetchall():
-        tx.executemany(
-            f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, reverse, class, pending) VALUES (?, ?, ?, 1)",
-            [(new, reverse, cls) for new in spellings[key]],
-        )
+
+def _text_keys(text: str, managed: Managed) -> set[str]:
+    from .. import epistemic_graph
+
+    return epistemic_graph._dependency_lookup_keys(text, managed=managed)
+
+
+def _companion_paths(path: str) -> tuple[str, ...]:
+    """Every path that a companion of this file may have under any layout, the legacy forms included."""
+    from ..governance.raw_protection import marked
+    from ..preserve import _sidecar_paths
+
+    return tuple(found.as_posix() for found in _sidecar_paths(Path(path), protected=marked(path), source=True))
+
+
+def _companion_keys(path: str) -> set[str]:
+    return {PATH_KEY + companion for companion in _companion_paths(path)}
+
+
+def _respell_unreadable(tx: sqlite3.Connection, spellings: Mapping[str, set[str]]) -> None:
+    """Give an unreadable removal a retired name of its own for each new spelling, so the owner can assess it like the
+    others."""
     for key, reverse, removal, name_id in tx.execute(
-        f"SELECT lookup_key, reverse, removal_id, name_id FROM {RETIRED_UNKNOWN} "
-        "WHERE lookup_key IN (SELECT value FROM json_each(?))",
-        (wanted,),
+        f"SELECT lookup_key, reverse, removal_id, name_id FROM {RETIRED_UNKNOWN}",
     ).fetchall():
-        classes = [row[0] for row in tx.execute(
-            f"SELECT class FROM {RETIRED} WHERE lookup_key = ? AND reverse = ? AND name_id = ?",
-            (key, reverse, name_id),
-        )]
-        for new in spellings[key]:
+        for new in sorted(spellings.get(key, ())):
             if tx.execute(
                 f"SELECT 1 FROM {RETIRED_UNKNOWN} WHERE lookup_key = ? AND reverse = ? AND removal_id = ?",
                 (new, reverse, removal),
@@ -1302,12 +1345,65 @@ def _respell_retired(tx: sqlite3.Connection, spellings: Mapping[str, set[str]]) 
                 f"INSERT INTO {RETIRED_UNKNOWN}(lookup_key, reverse, removal_id, name_id) VALUES (?, ?, ?, ?)",
                 (new, reverse, removal, copy),
             )
-            tx.executemany(
-                f"INSERT INTO {RETIRED}(lookup_key, reverse, name_id, class, pending) VALUES (?, ?, ?, ?, 1)",
-                [(new, reverse, copy, cls) for cls in classes],
-            )
+            classes = {cls for (cls,) in tx.execute(
+                f"INSERT INTO {RETIRED}(lookup_key, reverse, name_id, class, pending) SELECT ?1, reverse, ?2, class, 1 "
+                f"FROM {RETIRED} WHERE lookup_key = ?3 AND reverse = ?4 AND name_id = ?5 RETURNING class",
+                (new, copy, key, reverse, name_id),
+            )}
             if sensitivity_classes.UNKNOWN in classes:
                 tx.execute(f"UPDATE {REMOVALS} SET unresolved = unresolved + 1 WHERE removal_id = ?", (removal,))
+
+
+def _respell_removals(tx: sqlite3.Connection, spellings: Mapping[str, set[str]], moved: Mapping[str, str]) -> None:
+    """Give each pending removal the new spellings of its names, so the classes that it finds reach what cites them now.
+
+    A removed file is not in `moved`; its owners are read beside it, so it follows a companion that moved.
+    """
+    changes = []
+    for removal, inputs in tx.execute(f"SELECT removal_id, inputs FROM {REMOVALS} WHERE inputs IS NOT NULL"):
+        value = json.loads(inputs)
+        names = {(key, int(reverse)) for key, reverse in value["names"]}
+        value["names"] = sorted(names | {(new, reverse) for key, reverse in names for new in spellings.get(key, ())})
+        if binary := value.get("binary"):
+            value["binary"] = next(
+                (Path(moved[page]).with_name(Path(binary).name).as_posix()
+                 for page in _companion_paths(binary) if page in moved), binary,
+            )
+        changes.append((json.dumps(value), removal))
+    tx.executemany(f"UPDATE {REMOVALS} SET inputs = ? WHERE removal_id = ?", changes)
+
+
+def held_classes(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """The items that hold each class, by class, the unknown marker included."""
+    if not owner_tables_present(conn):
+        return {}
+    return {cls: json.loads(keys) for cls, keys in conn.execute(
+        "SELECT s.class, json_group_array(DISTINCT i.key) FROM sensitivity_support s "
+        "JOIN sensitivity_items i ON i.item_id = s.item_id AND i.retired = 0 GROUP BY s.class ORDER BY s.class",
+    )}
+
+
+def moved_classes(
+    held: Mapping[str, list[str]], moves: Mapping[str, str], *, gone: Collection[str] = (),
+) -> dict[str, list[str]]:
+    """`held_classes` with each item under the key that `moves` gives it, without the pages in `gone`."""
+    def key_after(key: str) -> str:
+        path = key.removeprefix(BINARY_KEY)
+        return key.removesuffix(path) + moves.get(path, path)
+
+    return {cls: sorted(key_after(key) for key in keys if key not in gone) for cls, keys in held.items()}
+
+
+def lost_classes(conn: sqlite3.Connection, before: Mapping[str, list[str]]) -> list[tuple[str, str]]:
+    """Each `(item, class)` of `before` that the store no longer holds, the item as the owner reads it."""
+    if not before:
+        return []
+    return [(_item_label(conn, key), cls) for key, cls in conn.execute(
+        "SELECT k.value, c.key FROM json_each(?) c CROSS JOIN json_each(c.value) k WHERE NOT EXISTS "
+        "(SELECT 1 FROM sensitivity_items i JOIN sensitivity_support s ON s.item_id = i.item_id "
+        "WHERE i.key = k.value AND s.class = c.key) ORDER BY k.value, c.key",
+        (json.dumps(before),),
+    )]
 
 
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
