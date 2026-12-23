@@ -18,6 +18,7 @@ from test_collection_store_writer import store as store  # noqa: F401
 
 from evermatter import access, commands, layout, recall_policy, topic_carriers
 from evermatter import find as find_module
+from evermatter import vault as vault_module
 from evermatter.collection_store import connection, history
 from evermatter.governance import egress, membership, policy, scope_sets
 from evermatter.governance.principal import RequestPrincipal, library_scope, owner_principal, request_scope
@@ -150,6 +151,48 @@ def test_an_exclude_path_keeps_its_page_out_of_the_scope_however_it_is_authored(
     assert seen["get"] == "NOT_FOUND"
 
 
+def _reads(vault: Path, path: str, principal: RequestPrincipal) -> bool:
+    """Whether a read by path gives this caller the page's text."""
+    with request_scope(principal):
+        try:
+            return TOKEN in str(commands.op_get(vault, path=path))
+        except ValueError as refused:
+            assert str(refused).startswith("NOT_FOUND")
+            return False
+
+
+def test_a_page_that_a_device_brings_back_at_its_old_place_stays_withheld(root_vault: Path) -> None:
+    """The page lies under the former wrapper, and the selector that names that place reads as the new one."""
+    returned = f"{KB}/Notes/Insights/returned.md"
+    _write(root_vault, returned, _page("Returned pump"))
+    _withhold(root_vault, paths=f'["{KB}/Notes/Insights/**"]')
+
+    seen = _seen_by_the_external_caller(root_vault)
+
+    assert seen["search"] == {OPEN}
+    assert _reads(root_vault, returned, owner_principal())
+    assert not _reads(root_vault, returned, EXTERNAL)
+
+
+def test_a_page_that_a_device_brings_back_after_a_move_back_stays_withheld(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vault is `nested` again, so its old place is at the vault root, where no wrapper form selector matches."""
+    vault = tmp_path / "moved-back"
+    shutil.copytree(FIXTURE_VAULT, vault)
+    _write(vault, f"{KB}/_Schema/{layout.RECORD_NAME}", "layout: nested\n")
+    monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(vault))
+    vault_module.resolve_vault()
+    initialize_vault_state_offline(vault, source="moved back fixture")
+    _write(vault, "Insights/returned.md", _page("Returned pump"))
+    _write(vault, "Reading/list.md", _page("Reading list"))
+    _withhold(vault / KB, paths=f'["{KB}/Notes/Insights/**"]')
+
+    assert _reads(vault, "Insights/returned.md", owner_principal())
+    assert not _reads(vault, "Insights/returned.md", EXTERNAL)
+    assert _reads(vault, "Reading/list.md", EXTERNAL)
+
+
 def test_a_selector_names_the_same_pages_in_every_spelling(root_vault: Path) -> None:
     """The translated read is the proof of the plan's disclosure diff: one member set for all three spellings."""
     members = []
@@ -271,6 +314,7 @@ def test_a_nested_vault_still_reads_the_selector_as_written(tmp_path: Path) -> N
     patterns = ("Notes/Patterns/**",)
 
     assert layout.read_selectors(patterns) is patterns
+    assert layout.places("Patterns/list.md") == ("Patterns/list.md",)
     assert membership.path_selector_matches(patterns, f"{KB}/Notes/Patterns/kill-switch-for-risky-releases.md")
     assert not membership.path_selector_matches(("Patterns/**",), f"{KB}/Notes/Patterns/kill-switch-for-risky-releases.md")
 
@@ -381,6 +425,14 @@ def test_an_excluded_tier_keeps_its_area_unreadable_however_it_is_authored(root_
     with library_scope():
         found = {item["id"] for item in commands.op_search(root_vault, query=TOKEN, limit=50)["results"]}
     assert found == {OPEN}
+
+
+def test_an_excluded_tier_reaches_a_page_that_a_device_brings_back_at_its_old_place(root_vault: Path) -> None:
+    returned = f"{KB}/Notes/Insights/returned.md"
+    _write(root_vault, returned, _page("Returned pump"))
+    _write(root_vault, "_access.yaml", f"excluded:\n  - {KB}/Notes/Insights\n")
+
+    assert access.access_tier(root_vault, returned) == access.TIER_EXCLUDED
 
 
 @pytest.mark.parametrize("prefix", _TIER_SPELLINGS.values(), ids=_TIER_SPELLINGS.keys())
