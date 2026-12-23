@@ -3069,14 +3069,18 @@ def _released_unfinished(root: Path, writer, path: str) -> collections.Collectio
         return None
     manifest = writer.released_unfinished(entry)
     if manifest is not None:
-        # The refusal's text filter records the paths that it can decide, and it cannot decide this one.
-        operation = writer._operation
-        egress._outcome_for_decision(
-            root, path, decision=operation.decision(operation.manifest_subject(entry["collection_id"])),
-            policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
-            purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
-        )
+        _record_candidate(root, writer, entry["collection_id"], manifest)
     return manifest
+
+
+def _record_candidate(root: Path, writer, cid: str, manifest: collections.CollectionManifest) -> None:
+    """Record that a refusal names this collection. The refusal's text filter takes its path as released."""
+    operation = writer._operation
+    egress._outcome_for_decision(
+        root, manifest.path, decision=operation.decision(operation.manifest_subject(cid)),
+        policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
+        purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
+    )
 
 
 @canonical_read
@@ -3100,11 +3104,15 @@ def require_current_title_candidates(
                         break
                 elif (writer := selected_writer(root, path)) is None:
                     manifest = collections.load_manifest(root, path)
+                    if bound is not None:
+                        # A bound store decides a file without a receipt row, and this refusal owes one for each name.
+                        egress.release_level_for_file(root, path, receipt_decision="released")
                 else:
                     cid = ownership.current(root).selected(root, path)["collection_id"]
                     if not writer._shown(cid, path, None):
                         break
                     manifest = writer._operation.field_manifest(cid)
+                    _record_candidate(root, writer, cid, manifest)
                 if manifest.path != path or manifest.semantic_profile != profile or vault.title_key(manifest.title) != key:
                     break
                 candidates.append((path, None if writer is None else manifest.collection_id,

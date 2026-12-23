@@ -8896,9 +8896,9 @@ def postfilter_error(
     the always-on scrubber runs exactly as it does for results. The gate's own
     empty-policy short circuit keeps an ungoverned vault's text byte-identical.
 
-    `released` holds the paths that the caller has just proven released, such as
-    those of a collection that is still being created, whose files the gate
-    cannot find yet.
+    `released` holds paths whose release the caller has just proven and recorded
+    itself. The gate cannot find the files of a collection that is still being
+    created.
 
     Mutates in place and returns the same object, so the caller re-raises with
     its original type, error code and traceback intact.
@@ -8916,13 +8916,11 @@ def postfilter_error(
         vault_root,
         principal=None,
         purpose=None,
-        exempt=_caller_supplied_references(command_name, request_kwargs) | _reference_keys(own_words),
+        exempt=_caller_supplied_references(command_name, request_kwargs) | _reference_keys(frozenset(released) | own_words),
         # A restricted caller cannot tell a page that is withheld from one that is absent here either.
         by_view=True,
         operation_text=True,
     )
-    # The gate decides and records each released path that it can find. Only the others need the caller's word.
-    gate.exempt |= _reference_keys(frozenset(path for path in released if not gate._visible_path(path)))
     if gate.judges_view():
         named = [text for text in _strings(request_kwargs or {})
                  if text.lower().endswith(obsidian_links.MARKDOWN_SUFFIX) and "\n" not in text]
