@@ -86,20 +86,21 @@ Both runs are small and failure-first. They stay within the metered-spend rule a
 
 ### D7. A list of the categories in use
 
-`search_memory` gains `list_categories: true` in `options`. The reply carries `categories_in_use` instead of hits: each category that the units matching the request carry, with its count.
-- **Plan.** The complete list needs an exact category, kind or unit filter, and a request such as "categories in project `shop`" has none. So `list_categories` runs as a unit search with an implicit "has a category" unit filter, which every unit meets because every unit has a primary category. That makes the plan an exact unit plan, and the complete list applies to a request with only a scope.
-- **Counts.** Counts fall within the request's own filters, scope and caller, through the same complete-list read as the near counts of D2: ids and categories only, a unit counted once under each category it carries.
-- **Order and size.** Entries sort by count descending, then key. At most 200 entries are returned. When more exist, the reply says how many were left out, and the agent narrows the scope. The list does not page, so a `more` value with `list_categories` is refused with `INVALID_ARGUMENT`, naming the narrower scope as the fix.
+`search_memory` gains `list_categories: true` in `options`. The reply carries `categories_in_use` instead of hits: each counted category that the units matching the request carry, with its count.
+- **Candidates.** The list counts the 64 most used categories in use, by vault count then key, from the same cached `usage.categories_in_use()` that D2 reads. A request that also names `categories` counts those, as named, instead.
+- **Counts.** Each candidate is counted within the request's own filters, scope and caller through the same budgeted union count as D2: one exact search over the candidates, which reads the complete list a page at a time, ids and categories only, a unit counted once under each candidate it carries. The union over named categories is an exact plan, so the count runs for a request with only a scope.
+- **Order and size.** Entries sort by count descending, then key, and a zero count is left out. `categories_beyond_pool` says how many categories in use lie beyond the 64, and the first line says to name them in `categories` to count them. The list does not page, so a `more` value with `list_categories` is refused with `INVALID_ARGUMENT`, naming that fix.
 - **Where it runs.**
-  - The list runs only where the complete list runs, like near categories. A restricted caller gets no counts and a first line that says the list is not available to it.
+  - The list runs only where the complete list runs, like near categories. A restricted caller gets no counts and a first line that says the list is not available to it. A search that checks relations, people or dimensions on its hits, or asks for pages or passages, gets no counts and a first line that says why.
   - A request with query text is refused with `INVALID_ARGUMENT`, because a search by meaning has no true count. The fix is to leave out the text.
-- **Time and parity.** The list stays within the request's time budget as D2 does. It uses no model, and gives the same bytes in both engines.
+- **Time and parity.** The count stays within the request's time budget as D2 does. When the time runs out, the reply lists none and `categories_not_counted` says how many candidates were not counted, so the agent knows the list is partial. It uses no model, and gives the same bytes in both engines.
 
-Near categories are then the list's entries chosen by D2's rules. Both read the same counts.
+Near categories and the list read the same cached categories in use and count through the same union read.
 
 Rejected:
 - **`schema.inspect` of `categories`.** It counts the whole vault and only registered keys. A project-scoped question would get counts it cannot return.
-- **Paging the list.** A vault with more than 200 categories in one scope is better served by a narrower scope than by pages of rare words.
+- **Paging the list.** A vault with more categories in use than the pool is better served by naming the rarer ones in `categories` than by pages of rare words.
+- **An implicit "has a category" unit filter.** The first plan ran the list as a unit search with `unit.category` `$exists`, so that the complete list would apply to a request with only a scope. The filter planner gives `$exists` no candidate seed and checks it on each hit, so that plan is not exact and the complete list never runs. Giving `$exists` a seed would change the planner that every unit filter search and the complete list depend on, for one option. The union count over named candidates needs no planner change.
 
 ### D8. The save tools tell close categories apart
 

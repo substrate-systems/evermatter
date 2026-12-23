@@ -41,11 +41,15 @@ Near categories SHALL be computed within the request's remaining time budget. Wh
 - **THEN** the reply carries the search results without `near_categories`, and its diagnostics say they were skipped for time
 
 ### Requirement: An Agent Can List The Categories In Use
-`search_memory` SHALL accept `list_categories: true` in `options` and run it as a unit search with an implicit "has a category" unit filter. Its reply SHALL carry `categories_in_use`: each category the matching units carry, with its count within the request's filters, scope and caller, by count then key, at most 200, with the number left out. Query text or `more` SHALL be refused with `INVALID_ARGUMENT`.
+`search_memory` SHALL accept `list_categories: true` in `options` and count the 64 most used categories in use, or the named ones, within the request's filters, scope and caller, through one budgeted union search. `categories_in_use` SHALL list each counted category by count then key, without zero counts, with `categories_beyond_pool` and `categories_not_counted`. Query text or `more` SHALL be refused with `INVALID_ARGUMENT`.
 
 #### Scenario: The list stays within the project
 - **WHEN** an owner asks `list_categories` scoped to project `shop` with no other filter, where 9 `goal` and 2 `aim` statements sit
-- **THEN** the search runs as a unit search through the complete list, and `categories_in_use` holds `goal` 9 then `aim` 2, and no category used only outside `shop`
+- **THEN** the count runs through the complete list, and `categories_in_use` holds `goal` 9 then `aim` 2, and no category used only outside `shop`
+
+#### Scenario: The list says what it did not count
+- **WHEN** an owner asks `list_categories` in a vault with more categories in use than the 64 it counts
+- **THEN** `categories_beyond_pool` holds how many it did not count, and the first line says to name them in `categories` to count them
 
 #### Scenario: Text has no true count
 - **WHEN** a request sets `list_categories` and the query text `oven`
@@ -53,7 +57,7 @@ Near categories SHALL be computed within the request's remaining time budget. Wh
 
 #### Scenario: The list does not page
 - **WHEN** a request sets `list_categories` and a `more` value
-- **THEN** it is refused with `INVALID_ARGUMENT`, saying that the list is complete up to 200 entries and to narrow the scope instead
+- **THEN** it is refused with `INVALID_ARGUMENT`, saying that the list has no further page and to name less used categories in `categories` instead
 
 ### Requirement: The Category List Follows The Complete List's Rules
 The list of categories in use SHALL be served only where the complete list runs; elsewhere the reply SHALL carry no counts and its first line SHALL say why. It SHALL keep within the request's time budget as near categories do, and the same request with no write between SHALL give the same bytes.
@@ -61,3 +65,7 @@ The list of categories in use SHALL be served only where the complete list runs;
 #### Scenario: A restricted caller gets no counts
 - **WHEN** a restricted caller sets `list_categories`
 - **THEN** the reply carries no `categories_in_use`, and its first line says that the list is not available to this caller
+
+#### Scenario: The time runs out before the counts finish
+- **WHEN** the request's time budget runs out before the list's count finishes
+- **THEN** `categories_in_use` is empty, `categories_not_counted` holds the number of candidates, and the diagnostics say the count was skipped for time

@@ -203,8 +203,10 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # `add_observation.category` and `edit_note.category` list the shipped core categories from the registry, with the
 # pack's `contrast` line where one exists, and say when to list two keys (name-near-categories-and-list-signals D8):
 # an agent filed a statement that both states something and sets a limit under one key. The merged wire is
-# 44,123 bytes. Round the total and the two ceilings up to the next 10 bytes.
-TOTAL_BUDGET = 44_130
+# 44,123 bytes. Round the total and the two ceilings up to the next 10 bytes. `search_memory` names
+# `list_categories` among its rare settings, the categories in use with their counts in the request's scope (D7):
+# the merged wire is 44,140 bytes.
+TOTAL_BUDGET = 44_140
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {

@@ -1,8 +1,10 @@
-"""The near categories of a short category search: which categories in use the agent may have meant.
+"""The near categories of a short category search, and the list of the categories in use.
 
 A category search that finds fewer than `SHORT_TOTAL` units names up to `MAX_NEAR` categories in use near
-the asked ones. Each count reads the complete list of the owner's unit search (`unit_listing`) with the
-same filters, scope and caller as the request, so a count is never more than the request could return.
+the asked ones. A `list_categories` search counts the `POOL_CAP` most used categories in use, or the ones it
+names. Each count is one union search over the candidates that reads the complete list of the owner's unit
+search (`unit_listing`) with the same filters, scope and caller as the request, so a count is never more
+than the request could return.
 
 The rules are fixed and read no model, so another engine can give the same bytes: candidates by close
 spelling (`close`), then by vault-wide use; each counted within the request; sorted by source, count
@@ -47,10 +49,18 @@ UNAVAILABLE = "unavailable"
 class Request:
     """What `search_memory` asks the search in its block for, and what the count found."""
 
+    #: Count the categories of a `list_categories` search instead of naming near categories.
+    listing: bool = False
+    #: The caller may be withheld pages, so it gets no counts.
+    restricted: bool = False
+    #: The complete list ran for this request.
+    applied: bool = False
+    #: The counted categories of a `list_categories` search, by key.
+    counts: dict[str, int] | None = None
     #: The resolved asked categories of a short category search, and its near categories.
     asked: tuple[str, ...] = ()
     near: list[dict[str, Any]] | None = None
-    #: Why near categories are missing: `SKIPPED_FOR_TIME` or `UNAVAILABLE`.
+    #: Why the counts are missing: `SKIPPED_FOR_TIME` or `UNAVAILABLE`.
     missing: str | None = None
 
 
@@ -58,9 +68,12 @@ _REQUEST: contextvars.ContextVar[Request | None] = contextvars.ContextVar("categ
 
 
 @contextlib.contextmanager
-def requested() -> Iterator[Request]:
-    """Ask the search in this block for near categories (`search_memory` asks; other readers do not)."""
-    request = Request()
+def requested(*, listing: bool = False) -> Iterator[Request]:
+    """Ask the search in this block for near categories, or with `listing` for the counts of its categories.
+
+    Only `search_memory` asks; every other reader of `find` counts nothing.
+    """
+    request = Request(listing=listing)
     token = _REQUEST.set(request)
     try:
         yield request
@@ -156,6 +169,38 @@ def near_line(asked: Sequence[str], entries: Sequence[Mapping[str, Any]]) -> str
     """The first-line clause that names the near categories with their counts."""
     named = ", ".join(f"{entry['category']} ({entry['count']})" for entry in entries)
     return f"Categories in use near {' or '.join(asked)}: {named}."
+
+
+def list_pool(in_use: Mapping[str, int]) -> tuple[list[str], int]:
+    """The categories a `list_categories` search counts: the `POOL_CAP` most used, by vault count then key,
+    and how many categories in use lie beyond them."""
+    ordered = sorted(in_use, key=lambda key: (-in_use[key], key))
+    return ordered[:POOL_CAP], max(0, len(ordered) - POOL_CAP)
+
+
+def list_entries(counts: Mapping[str, int]) -> list[dict[str, Any]]:
+    """The counted categories by count descending, then key; a category the request counts zero times is left out."""
+    return [
+        {"category": key, "count": counts[key]}
+        for key in sorted((key for key in counts if counts[key] > 0), key=lambda key: (-counts[key], key))
+    ]
+
+
+def list_line(entries: Sequence[Mapping[str, Any]], beyond: int) -> str:
+    """The first line of a `list_categories` reply: the first `MAX_NEAR` entries, and what was not counted."""
+    if not entries:
+        line = "No categories are in use in this scope."
+    else:
+        shown = ", ".join(f"{entry['category']} ({entry['count']})" for entry in entries[:MAX_NEAR])
+        more = ", and more" if len(entries) > MAX_NEAR else ""
+        noun = "category" if len(entries) == 1 else "categories"
+        line = f"Found {len(entries)} {noun} in use: {shown}{more}."
+    if beyond:
+        line += (
+            f" {beyond} less used {'category was' if beyond == 1 else 'categories were'} not counted;"
+            " name them in categories to count them."
+        )
+    return line
 
 
 #: One page of the complete list: `(cursor) -> (hits, next cursor, whether the complete list ran)`.

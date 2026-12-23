@@ -1,9 +1,10 @@
-"""A short category search names the categories in use near the asked one, and the save tools tell
-close categories apart.
+"""A short category search names the categories in use near the asked one, an agent can list the categories
+in use, and the save tools tell close categories apart.
 
 Pins OpenSpec change ``name-near-categories-and-list-signals``: the near categories of a search through
-``options.categories`` that finds fewer than three units (D1, D2), and the save tools' category text (D8).
-Every count reads the complete list of the same request, so it falls within its filters, scope and caller.
+``options.categories`` that finds fewer than three units (D1, D2), ``options.list_categories`` (D7), and the
+save tools' category text (D8). Every count reads the complete list of the same request, so it falls within
+its filters, scope and caller.
 """
 
 from __future__ import annotations
@@ -311,6 +312,132 @@ def test_a_guest_a_page_search_and_a_relation_check_get_no_near_categories(tmp_p
         assert "Categories in use" not in reply["user_summary"]
 
 
+# --- The list of the categories in use (D7) ----------------------------------------------------
+
+
+def _shop_vault(tmp_path: Path) -> Path:
+    """9 `goal` and 2 `aim` statements in project `shop`, and 4 `rule` statements outside it."""
+    return _vault(tmp_path, {
+        "shop-goals": ("goal", 9, "shop"),
+        "shop-aims": ("aim", 2, "shop"),
+        "rules": ("rule", 4, None),
+    })
+
+
+@needs_fts5
+def test_a_list_with_only_a_project_scope_counts_that_projects_categories(tmp_path: Path) -> None:
+    """Catches a list that needs a filter to run, counts outside the scope, or names a zero count."""
+    vault = _shop_vault(tmp_path)
+
+    reply = _search(vault, query="", projects=["shop"], list_categories=True)
+
+    assert reply == {
+        "user_summary": "Found 2 categories in use: goal (9), aim (2).",
+        "categories_in_use": [{"category": "goal", "count": 9}, {"category": "aim", "count": 2}],
+        "categories_beyond_pool": 0,
+        "categories_not_counted": 0,
+    }
+
+
+@needs_fts5
+def test_a_list_says_how_many_categories_lie_beyond_the_counted_pool(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a list cut at the pool that reads as complete."""
+    vault = _shop_vault(tmp_path)
+    monkeypatch.setattr(category_counts, "POOL_CAP", 2)
+
+    reply = _search(vault, query="", list_categories=True)
+
+    assert reply["categories_in_use"] == [{"category": "goal", "count": 9}, {"category": "rule", "count": 4}]
+    assert reply["categories_beyond_pool"] == 1
+    assert reply["user_summary"] == (
+        "Found 2 categories in use: goal (9), rule (4)."
+        " 1 less used category was not counted; name them in categories to count them."
+    )
+
+
+@needs_fts5
+def test_a_list_that_names_categories_counts_those_within_the_request(tmp_path: Path) -> None:
+    """Catches named categories lost to the most-used pool, or counted outside the scope."""
+    vault = _shop_vault(tmp_path)
+
+    reply = _search(vault, query="", categories=["aim", "rule"], projects=["shop"], list_categories=True)
+
+    assert reply["categories_in_use"] == [{"category": "aim", "count": 2}]
+    assert reply["categories_beyond_pool"] == 0
+
+
+@needs_fts5
+def test_a_list_out_of_time_says_how_many_categories_were_not_counted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches a list that overruns the deadline, or an empty list that reads as no categories in use."""
+    from evermatter import request_budget
+
+    vault = _shop_vault(tmp_path)
+    monkeypatch.setattr(category_counts, "RESERVE_SECONDS", 10_000.0)
+    token = request_budget.set_current(request_budget.RequestBudget(seconds=120.0))
+    try:
+        reply = _search(vault, query="", list_categories=True)
+    finally:
+        request_budget.reset_current(token)
+
+    assert reply == {
+        "user_summary": "The time ran out before the categories in use were counted, so none are listed.",
+        "categories_in_use": [],
+        "categories_beyond_pool": 0,
+        "categories_not_counted": 3,
+        "diagnostics": ["categories_in_use_skipped_for_time"],
+    }
+
+
+@needs_fts5
+def test_a_list_refuses_query_text_and_a_next_page_naming_the_fix(tmp_path: Path) -> None:
+    """Catches a count of a ranked search, which has no true count, and a page token the list never mints."""
+    from evermatter.cli_ops import OpError
+
+    vault = _shop_vault(tmp_path)
+
+    with pytest.raises(OpError, match="query text"):
+        _search(vault, query="oven", list_categories=True)
+    with pytest.raises(OpError, match="no further page"):
+        _search(vault, query="", list_categories=True, continuation="next-page")
+
+
+@needs_fts5
+def test_a_guest_and_a_relation_check_get_no_category_list(tmp_path: Path) -> None:
+    """Catches counts reaching a caller that may be withheld pages, and a list where the complete list
+    does not run."""
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+
+    vault = _shop_vault(tmp_path)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)):
+        guest = _search(vault, query="", list_categories=True)
+    relation_check = _search(vault, query="", list_categories=True, relations=["supports"])
+
+    assert guest == {"user_summary": "The list of categories in use is not available to this caller."}
+    assert "categories_in_use" not in relation_check
+    assert relation_check["user_summary"].startswith("The categories in use cannot be counted for this search")
+
+
+@needs_fts5
+def test_the_same_list_request_gives_the_same_bytes(tmp_path: Path) -> None:
+    """Catches a list whose order or counts depend on a cache or a dict's order."""
+    vault = _shop_vault(tmp_path)
+
+    from evermatter.vocabulary import usage
+
+    first = _search(vault, query="", list_categories=True)
+    warm = _search(vault, query="", list_categories=True)
+    usage._IN_USE.clear()
+    find_module.clear_cache()
+    cold = _search(vault, query="", list_categories=True)
+
+    assert json.dumps(first) == json.dumps(warm) == json.dumps(cold)
+
+
 # --- The rules, on their own -------------------------------------------------------------------
 
 
@@ -434,13 +561,16 @@ _PINNED_FIELDS = ("user_summary", "total", "total_exact", "near_categories")
 
 
 def _pinned(reply: dict) -> dict:
+    if "categories_in_use" in reply:
+        # A list reply carries no hits: every field is pinned.
+        return reply
     shown = {field: reply[field] for field in _PINNED_FIELDS if field in reply}
     shown["hit_count"] = len(reply["hits"])
     return shown
 
 
 @needs_fts5
-@pytest.mark.parametrize("case", ["short_exact_reply", "project_scoped_reply"])
+@pytest.mark.parametrize("case", ["short_exact_reply", "project_scoped_reply", "category_list_reply"])
 def test_a_parity_reply_matches_its_fixture(tmp_path: Path, case: str) -> None:
     """Catches any change to the near reply's bytes that the other engine would not make with it."""
     fixture = json.loads((PARITY / f"{case}.json").read_text(encoding="utf-8"))

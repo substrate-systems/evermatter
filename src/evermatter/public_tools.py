@@ -386,7 +386,7 @@ class SearchMemory(Wire):
         default=None, description="Page metadata filter; read_instructions lists the keys."
     )
     options: dict[str, Any] | None = Field(
-        default=None, description="Rare settings: mode, rerank, scope, relations, categories, kinds, pending_write_refs."
+        default=None, description="Rare settings: mode, rerank, scope, relations, categories, kinds, list_categories, pending_write_refs."
     )
     deep: bool | None = Field(default=None, description="Also return the matching passages.")
     limit: int | None = None
