@@ -9,6 +9,7 @@ its bytes and rows are those of any other page, and only a receipt beside the st
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
 
 import pytest
 from fastmcp import Client
@@ -31,6 +32,7 @@ from test_read_page_parity import (  # noqa: F401
 from evermatter import (
     extraction_parts,
     page_ids,
+    preserve,
     read_engine_client,
     skill_files,
     source_corrections,
@@ -102,27 +104,57 @@ entries:
 """
 TIDES = "Knowledge Base/Notes/Tides/north.md"
 
-#: Pages that Python shows only a part of.
-WINDOWED = {
-    f"{SOURCES}/long.md":
-        "---\ntype: source\n---\n\n## Extracted text\n\n" + "A line of text.\n" * (extraction_parts.WINDOW_CHARS // 16 + 1),
-    f"{SOURCES}/parted.md": "---\ntype: source\nextraction_parts: 2\n---\n\n## Extracted text\n\nThe first part.\n",
+#: More text than one window, which Python shows the start of: up to the last paragraph or line that ends in it, or cut
+#: off where the only break comes too early. What a page holds after its text is no part of it.
+LONG = extraction_parts.WINDOW_CHARS
+ENDED = f"\n\n{preserve.SIDECAR_PRESERVED_NOTES_SENTINEL}\n## Preserved notes\n\nMy own note.\n"
+TEXTS = {
+    "paragraphs": "The tide at the n\u00f6rth quay.\nIt turns.\n\n" * (LONG // 30),
+    "lines": "\u00f6" * 100 + "\n\n" + "A line of text.\n" * (LONG // 16 + 1) + ENDED,
+    "unbroken": "Early.\n\n" + "\u00f6" * LONG,
+    "withheld": "word " * (LONG // 5) + f"more words\n{preserve.low_confidence_block('A blurred word.')}{ENDED}",
 }
+WINDOWED = {
+    f"{SOURCES}/{name}.md":
+        f"---\ntype: source\nexomem_id: 00000000-0000-4000-8000-0000000000c{at}\n---\n\n# Harbour log\n\nSee [[Odd scalars]].\n\n"
+        f"## Extracted text\n\n{text}"
+    for at, (name, text) in enumerate(TEXTS.items())
+}
+#: Text that fits a window alone, though not with what follows it.
+FITTING = f"{SOURCES}/fitting.md"
+FITTED = "---\ntype: source\n---\n\n## Extracted text\n\n" + "a" * LONG + ENDED
 
 #: The page of a picture, before and after the text in it was read.
 PHOTO = (
     "---\ntype: source\nevidence_file: Knowledge Base/Evidence/photo.png\nbinary_sha256: '0'\nbinary_size: 12\n"
-    "media_type: image\nextracted_by: ocr-v1:1:tesseract\nprocessing_state: {}\n---\n\n# Quay photo\n"
+    "media_type: image\nextracted_by: {}\nprocessing_state: {}\n---\n\n# Quay photo\n"
 )
-READ_PHOTO, READINGS = f"{SOURCES}/completed-photo.md", f"{SOURCES}/readings.md"
+BLOCK, READ_TEXT = "\n## Readings\n\n```json\n[]\n```\n", "\n## Extracted text\n\nNorth quay.\n"
+#: Each with what Python says of the text in the picture, and whether it leaves the readings out of the page.
 PHOTOS = {
-    READ_PHOTO: PHOTO.format("completed"),
-    # Python leaves the readings out of the text.
-    READINGS: PHOTO.format("queued") + "\n## Readings\n\n```json\n[]\n```\n\n## Extracted text\n\nNorth quay.\n",
+    f"{SOURCES}/found.md": (PHOTO.format("ocr-v1:1:tesseract", "completed"), True, False),
+    f"{SOURCES}/empty.md": (PHOTO.format("ocr-v1:0:tesseract+eng", "completed") + BLOCK, False, True),
+    f"{SOURCES}/caption.md": (PHOTO.format("ocr-v1:1:florence", "completed") + READ_TEXT, None, False),
+    f"{SOURCES}/queued.md": (PHOTO.format("ocr-v1:1:tesseract", "queued") + BLOCK + READ_TEXT, None, True),
+    f"{SOURCES}/counted.md":
+        (PHOTO.format("tesseract\nreading_units: 2", "completed") + BLOCK + "\nA caption.\n" + READ_TEXT, None, True),
+    # The same words in the text itself are no readings.
+    f"{SOURCES}/quoted.md": (PHOTO.format("tesseract", "completed") + READ_TEXT + BLOCK, None, False),
+}
+
+#: Pages that Python cuts by a rule that is left to it: a text in parts, with an old end or with an origin comment, and
+#: readings that are counted and not there.
+LEFT = {
+    f"{SOURCES}/parted.md": "---\ntype: source\nextraction_parts: 2\n---\n\n## Extracted text\n\nThe first part.\n",
+    f"{SOURCES}/legacy.md":
+        f"---\ntype: source\n---\n\n## Extracted text\n\n{'a' * LONG}b\n\n## Preserved notes\n\nMine.\n",
+    f"{SOURCES}/credited.md":
+        f"---\ntype: source\n---\n\n<!-- exomem-origin:v1 {{}} -->\n\n## Extracted text\n\n{'a' * LONG}b\n",
+    f"{SOURCES}/lost.md": PHOTO.format("tesseract\nreading_units: 2", "completed") + READ_TEXT,
 }
 
 SKILLS = "Knowledge Base/Skills"
-TIDE_LOG, WATCH = f"{SKILLS}/tide-log/SKILL.md", f"{SKILLS}/watch/SKILL.md"
+TIDE_LOG, WATCH, STEPS = f"{SKILLS}/tide-log/SKILL.md", f"{SKILLS}/watch/SKILL.md", f"{SKILLS}/steps/SKILL.md"
 WATCH_ID = "00000000-0000-4000-8000-0000000000b2"
 #: Skill pages, and files by a skill's name that are none.
 SKILLED = {
@@ -131,13 +163,18 @@ SKILLED = {
     WATCH: f"---\nname: watch\ndescription: Keep a watch.\ntitle: The night watch\nexomem_id: {WATCH_ID}\n---\n\nStand by.\n",
     f"{SKILLS}/draft/SKILL.md": "---\nname: draft\n---\n\n# A draft\n",
     f"{SKILLS}/bare/SKILL.md": "# No header\n",
+    # Its links by path: a skill with an id, one without, the first again, a page that is no skill, and itself.
+    STEPS: f"---\nname: steps\ndescription: Take the steps.\n---\n\nFirst [[{WATCH}|the watch]], then "
+           f"[[{TIDE_LOG.removesuffix('.md')}#Reading tides]] and [[{WATCH}]], not [[{SKILLS}/draft/SKILL]]. "
+           f"[[{SKILLS}/steps/SKILL]] is this page.\n",
 }
 #: Skills that Python says more about, or shows less of: what it says beside the field that each of them has.
 OTHER_SKILLS = {
     "retired": ("status: archived\n", "Stay ashore.", "switched_off"),
     "asked": ("disable-model-invocation: true\n", "Only when asked.", "explicit_only"),
-    "steps": ("", f"First [[{WATCH}]].", "skills"),
+    "pulls": ("", f"First [[{SKILLS}/asked/SKILL]].", "skills"),
     "titled": ("", "First [[The night watch]].", "skills"),
+    "short": ("", "First [[Skills/watch/SKILL]].", "skills"),
 }
 
 KIT, INNER, OLD_ID = f"{SKILLS}/kit", f"{SKILLS}/kit/inner", "00000000-0000-4000-8000-0000000000b3"
@@ -162,29 +199,40 @@ KIT_FILES = {
 MANY, VAST = f"{SKILLS}/many", f"{SKILLS}/vast"
 
 
-def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
+def opened(engine) -> read_engine_client.ReadEngineClient:  # noqa: F811
     _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
-    engine_client.reopen_store(1)
+    client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    client.reopen_store(1)
+    return client
+
+
+def readers(client: Client, engine_client: read_engine_client.ReadEngineClient, root: Path):
+    """One read by Python and by the engine, and one that the engine must leave to Python."""
+
+    async def both(page: str, **extra):
+        args = {"page": page, **extra}
+        return (await python_read(client, args, current=root),
+                await asyncio.to_thread(engine_read, engine_client, root, args))
+
+    async def refused(page: str, reason: str, **extra) -> dict:
+        oracle, served = await both(page, **extra)
+        assert (served.status, served.reason, served.reply) == ("not_served", reason, None), page
+        return oracle
+
+    return both, refused
+
+
+def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
+    engine_client = opened(engine)
     (vault_root / "Knowledge Base/_Schema/note-types.yaml").write_text(OVERLAY, encoding="utf-8")
 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
-
-            async def both(page: str, **extra):
-                args = {"page": page, **extra}
-                return (await python_read(client, args, current=vault_root),
-                        await asyncio.to_thread(engine_read, engine_client, vault_root, args))
-
-            async def refused(page: str, reason: str, **extra) -> dict:
-                oracle, served = await both(page, **extra)
-                assert (served.status, served.reason, served.reply) == ("not_served", reason, None), page
-                return oracle
-
-            tides = {TIDES: "---\ntype: tide-table\n---\n\n# North tides\n"}
-            for rel, text in {**PAGES, **WINDOWED, **PHOTOS, **tides}.items():
+            both, refused = readers(client, engine_client, vault_root)
+            others = {TIDES: "---\ntype: tide-table\n---\n\n# North tides\n"}
+            for rel, text in {**PAGES, **others}.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
-            for rel in (*PAGES, *WINDOWED, *PHOTOS, *tides):
+            for rel in (*PAGES, *others):
                 await derived(vault_root, rel)
             replies = {}
             for rel in PAGES:
@@ -205,10 +253,6 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
             file = KEPT.removesuffix(".md")
             await asyncio.to_thread((vault_root / file).write_text, "North quay: 4\n")
             await refused(file, "name_unresolved")
-            for rel in (*WINDOWED, *PHOTOS):
-                # Python answers with a window of the first, names a missing part of the second, says whether the text of
-                # a picture was found, and leaves the readings of the last out.
-                await refused(rel, "page_unported")
             # A page that holds no id is named by its path, whatever version the short id names.
             unnamed = [rel for rel, reply in replies.items() if "ref" not in reply]
             assert len(unnamed) > 5
@@ -216,9 +260,6 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 head, _, version = replies[rel]["id"].partition(".")
                 for name in (f"{head}.{version}", f"{head}.aaaa"):
                     same_reply(*await both(name), f"{rel} by a short id")
-            for rel in {*WINDOWED, *PHOTOS} - {READ_PHOTO}:
-                same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
-            assert (await refused(READ_PHOTO, "page_unported", **HEADER))["ocr_text_available"] is True
             assert (await refused(TIDES, "page_unported"))["title"] == "North tides"
 
             # A saved source, by each name, until a correction takes its place. Nothing in the old page says so.
@@ -262,20 +303,43 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
     asyncio.run(scenario())
 
 
-def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
-    """A skill without its field is read and not followed, and a skill that is off must never read as one that is on."""
-    _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
-    engine_client.reopen_store(1)
+def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # noqa: F811
+    """Text left out without a word reads as all there is, and a hash beside it would let an edit delete the rest."""
+    engine_client = opened(engine)
 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
+            both, refused = readers(client, engine_client, vault_root)
+            pages = {**WINDOWED, **LEFT, FITTING: FITTED, **{rel: text for rel, (text, _, _) in PHOTOS.items()}}
+            for rel, text in pages.items():
+                await asyncio.to_thread(save, vault_root, rel, text)
+            for rel in pages:
+                await derived(vault_root, rel)
+            for rel in (*WINDOWED, FITTING):
+                oracle, served = await both(rel)
+                same_reply(oracle, served, rel)
+                assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in WINDOWED else (False, True)), rel
+            for rel, (_, found, cut) in PHOTOS.items():
+                for extra in ({}, HEADER):
+                    oracle, served = await both(rel, **extra)
+                    same_reply(oracle, served, f"{rel} {extra}")
+                    assert oracle.get("ocr_text_available") is found, rel
+                    assert ("readings_note" in oracle) is (cut and not extra), rel
+            for rel in LEFT:
+                await refused(rel, "page_unported")
+                same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
+            await refused(next(iter(WINDOWED)), "page_unported", part="units")
 
-            async def both(page: str, **extra):
-                args = {"page": page, **extra}
-                return (await python_read(client, args, current=vault_root),
-                        await asyncio.to_thread(engine_read, engine_client, vault_root, args))
+    asyncio.run(scenario())
 
+
+def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
+    """A skill without its field is read and not followed, and a skill that is off must never read as one that is on."""
+    engine_client = opened(engine)
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            both, refused = readers(client, engine_client, vault_root)
             others = {
                 f"{SKILLS}/{name}/SKILL.md": f"---\nname: {name}\ndescription: Do it.\n{keys}---\n\n{text}\n"
                 for name, (keys, text, _) in OTHER_SKILLS.items()
@@ -293,26 +357,25 @@ def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
                 for name in (rel.removeprefix("Knowledge Base/").removesuffix(".md"), replies[rel]["id"]):
                     same_reply(*await both(name), f"{rel} as {name}")
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
-            assert [reply["title"] for reply in replies.values()] == ["tide log", "The night watch", "A draft", "No header"]
-            assert ["skill" in reply for reply in replies.values()] == [True, True, False, False]
+            assert [reply["title"] for reply in replies.values()] == [
+                "tide log", "The night watch", "A draft", "No header", "steps"]
+            assert ["skill" in reply for reply in replies.values()] == [True, True, False, False, True]
+            assert replies[STEPS]["skill"]["skills"] == [
+                {"name": "watch", "ref": f"evermatter://memory/{WATCH_ID}"}, {"name": "tide log", "ref": TIDE_LOG}]
             same_reply(*await both("tide log"), "a skill by its name")
             same_reply(*await both(f"evermatter://memory/{WATCH_ID}"), "a skill by its ref")
             same_reply(*await both(WATCH, part="units"), "a skill with its units")
             for rel, (_, _, field) in zip(others, OTHER_SKILLS.values(), strict=True):
-                oracle, served = await both(rel)
+                oracle = await refused(rel, "page_unported")
                 assert oracle["skill"].get(field), (rel, oracle["skill"])
-                assert (served.status, served.reason, served.reply) == ("not_served", "page_unported", None), rel
-            _, served = await both(f"{SOURCES}/SKILL.md")
-            assert (served.status, served.reason, served.reply) == ("not_served", "page_unported", None)
+            await refused(f"{SOURCES}/SKILL.md", "page_unported")
 
     asyncio.run(scenario())
 
 
 def test_the_files_of_a_skill_are_listed_as_python_lists_them(vault_root, engine):  # noqa: F811
     """An agent opens a script by its `ref`: a missing one is never run, and one from the wrong skill is run by mistake."""
-    _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
-    engine_client.reopen_store(1)
+    engine_client = opened(engine)
 
     def write(path: str, content: bytes) -> None:
         file = vault_root / path

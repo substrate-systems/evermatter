@@ -1,12 +1,11 @@
 //! The `skill` field of a read whose page is a vault skill (`skill_block.for_page`): how to follow the skill and how
-//! it is offered. The port serves a skill that is on as each skill starts out and that names no other skill.
+//! it is offered. The port serves a skill that is on as each skill starts out and that names no other skill by title.
 
 use serde::Deserialize;
 
 use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
-use crate::shown;
 use crate::skill_files;
 use crate::yaml::Y;
 
@@ -25,6 +24,8 @@ pub struct Rules {
     mode_change: String,
     /// The keys that give a skill another mode.
     mode_keys: Vec<String>,
+    /// `skill_block.MAX_LINKS`, past which Python leaves links out.
+    pub(crate) links: usize,
     pub(crate) files: skill_files::Rules,
 }
 
@@ -48,30 +49,30 @@ pub fn name(frontmatter: &Y) -> Result<Option<String>, Reason> {
     if name.contains("[[") { Err(Reason::PageUnported) } else { Ok(Some(name)) }
 }
 
-/// The field. A read of the frontmatter alone (`body` is None) says only how the skill is offered. `files` gives the fields
-/// for the files in the skill's folder, once the rest is known to be served.
-pub fn block(
-    rules: &Rules, frontmatter: &Y, body: Option<&str>, files: impl FnOnce() -> Result<Vec<(String, J)>, Reason>,
-) -> Result<J, Reason> {
-    if rules.mode_keys.iter().any(|key| frontmatter.get(key).is_some()) {
-        return Err(Reason::PageUnported);
+/// Refuse a skill that a key of its page gives another mode.
+pub fn starts_on(rules: &Rules, frontmatter: &Y) -> Result<(), Reason> {
+    match rules.mode_keys.iter().any(|key| frontmatter.get(key).is_some()) {
+        true => Err(Reason::PageUnported),
+        false => Ok(()),
     }
+}
+
+/// The field of a skill that starts on. `shown` holds the skills that its text links and the fields for the files in its
+/// folder. A read of the frontmatter alone shows no text, and says only how the skill is offered.
+pub fn block(rules: &Rules, shown: Option<(Vec<J>, Vec<(String, J)>)>) -> J {
     let mut fields = Vec::new();
-    if let Some(body) = body {
-        if shown::targets(body)?.iter().any(|page| may_name_a_skill(page)) {
-            return Err(Reason::PageUnported);
-        }
+    if let Some((skills, files)) = shown {
         fields.push(("follow".to_owned(), J::str(&rules.follow)));
-        fields.push(("skills".to_owned(), J::Arr(Vec::new())));
-        fields.extend(files()?);
+        fields.push(("skills".to_owned(), J::Arr(skills)));
+        fields.extend(files);
     }
     fields.push(("mode".to_owned(), J::str(&rules.mode)));
     fields.push(("mode_change".to_owned(), J::str(&rules.mode_change)));
-    Ok(J::Obj(fields))
+    J::Obj(fields)
 }
 
 /// `skill_block._targets`: a path to any other file is no skill, and a bare title may be one.
-fn may_name_a_skill(page: &str) -> bool {
+pub fn may_be_linked(page: &str) -> bool {
     match page.rsplit_once('/') {
         Some((_, leaf)) => leaf.strip_suffix(".md").unwrap_or(leaf) == "SKILL",
         None => !page.is_empty(),

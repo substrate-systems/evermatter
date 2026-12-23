@@ -514,7 +514,7 @@ pub(crate) fn targets(body: &str) -> Result<Vec<&str>, Reason> {
 }
 
 /// Each `<!-- exomem-origin` comment at its longest: to the first `-->`, else to the end (`provenance.reserved_spans`).
-fn origins(body: &str) -> Vec<Span> {
+pub(crate) fn origins(body: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();
     for (start, opener) in body.match_indices("<!--") {
         let after = start + opener.len();

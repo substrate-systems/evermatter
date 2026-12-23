@@ -248,22 +248,129 @@ struct Sources {
     extracted: String,
     /// `extraction_parts.WINDOW_CHARS`.
     window: usize,
-    /// `media_readings.HEADING`, the start of the readings of a kept picture.
-    readings: String,
+    /// `find_parts.MAX_PASSAGE_CHARS`: a window that ends at a line break shows at least this much.
+    passage: usize,
+    /// The marks that end the extracted text (`preserve._extraction_end`).
+    ends: Vec<String>,
+    /// The mark before the words that the extraction withheld.
+    withheld: String,
+    readings: Readings,
+    /// `ocr_facts._OCR_TEXT_PREFIX`: what follows it says whether a picture has text.
+    ocr_text: String,
 }
 
+/// The block of a kept picture's readings, and what a read says when it leaves the block out (`media_readings`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Readings {
+    open: String,
+    close: String,
+    note: String,
+}
+
+/// A body that is a part of its page, and the fields that say so.
+#[derive(Debug, PartialEq)]
+struct Cut {
+    body: String,
+    fields: Vec<(String, J)>,
+}
+
+/// What ends the text on pages of an older release, by rules that this port leaves to Python.
+const OLD_ENDS: [&str; 2] = ["\n## Artifact\n", "\n## Preserved notes\n"];
+
 impl Sources {
-    /// The extracted text fits one window, so the read returns the page whole (`commands._window_extracted_text`). What
-    /// follows the text on the page counts here too, so a page near the limit can refuse without need.
-    fn whole(&self, body: &str) -> bool {
-        body.split_once(self.extracted.as_str()).is_none_or(|(_, text)| text.chars().count() <= self.window)
+    /// The part of the page that a read shows, or None for all of it.
+    fn cut(&self, page: &Page, raw: bool) -> Result<Option<Cut>, Reason> {
+        match raw.then(|| self.first_window(&page.body)).transpose()?.flatten() {
+            Some(cut) => Ok(Some(cut)),
+            None => self.without_readings(page),
+        }
     }
 
-    /// Python may leave a part of this text out: the readings that a kept file's page can hold
-    /// (`media_readings.served_body`).
-    fn has_readings(&self, page: &Page) -> bool {
-        ["media_type", "ocr_confidence"].iter().any(|key| page.frontmatter.get(key).is_some())
-            && page.body.contains(&self.readings)
+    /// `commands._window_extracted_text` without an offset: the start of a text that is longer than one window.
+    fn first_window(&self, body: &str) -> Result<Option<Cut>, Reason> {
+        let Some((_, rest)) = body.split_once(self.extracted.as_str()) else {
+            return Ok(None);
+        };
+        if rest.chars().count() <= self.window {
+            return Ok(None);
+        }
+        let last = |text: &str, mark: &str| text.rfind(&format!("\n{mark}\n"));
+        let end = self.ends.iter().filter_map(|mark| last(rest, mark)).max();
+        if end.is_none() && OLD_ENDS.iter().any(|mark| rest.contains(mark)) {
+            return Err(Reason::PageUnported);
+        }
+        let end = end.unwrap_or(rest.len());
+        let withheld = last(&rest[..(end + 1).min(rest.len())], &self.withheld);
+        let text = py_strip(&rest[..withheld.unwrap_or(end)]);
+        let Some((full, _)) = text.char_indices().nth(self.window) else {
+            return Ok(None);
+        };
+        // A window could end inside an origin comment, which the worker would then not know as one.
+        if !shown::origins(body).is_empty() {
+            return Err(Reason::PageUnported);
+        }
+        let mut shown = &text[..full];
+        for mark in ["\n\n", "\n"] {
+            if let Some(at) = shown.rfind(mark) {
+                if shown[..at + mark.len()].chars().count() >= self.passage {
+                    shown = &shown[..at + mark.len()];
+                    break;
+                }
+            }
+        }
+        let count = |text: &str| J::Int(text.chars().count() as i64);
+        let window = J::Obj(vec![
+            ("offset".to_owned(), J::Int(0)),
+            ("next_offset".to_owned(), count(shown)),
+            ("total_chars".to_owned(), count(text)),
+            // A page that names further parts is refused by that key.
+            ("part".to_owned(), J::Int(1)),
+            ("parts".to_owned(), J::Int(1)),
+        ]);
+        let fields = vec![("body_truncated".to_owned(), J::Bool(true)), ("window".to_owned(), window)];
+        Ok(Some(Cut { body: shown.to_owned(), fields }))
+    }
+
+    /// `commands._without_readings`: the page of a kept file without the block of its readings.
+    fn without_readings(&self, page: &Page) -> Result<Option<Cut>, Reason> {
+        let held = |key: &str| page.frontmatter.get(key).is_some();
+        let counted = held("reading_units");
+        if !(counted || held("ocr_confidence") || held("media_type")) {
+            return Ok(None);
+        }
+        let head = page.body.split_once(self.extracted.as_str()).map_or(page.body.as_str(), |(head, _)| head);
+        let Readings { open, close, note } = &self.readings;
+        let start = if head.starts_with(open) { Some(0) } else { head.find(&format!("\n{open}")).map(|at| at + 1) };
+        let Some(start) = start else {
+            // Python looks for a block that the page counts in the text too.
+            return if counted { Err(Reason::PageUnported) } else { Ok(None) };
+        };
+        let typed = matches!(page.frontmatter.get("media_type"), Some(Y::Str(text)) if !text.is_empty());
+        // The fence may close right after it opened.
+        let from = start + open.len() - 1;
+        let (true, Some(at)) = (counted || held("ocr_confidence") || typed, head[from..].find(close)) else {
+            return Err(Reason::PageUnported);
+        };
+        let rest = &page.body[from + at + close.len()..];
+        let body = format!("{}{}", &page.body[..start], rest.strip_prefix('\n').unwrap_or(rest));
+        Ok(Some(Cut { body, fields: vec![("readings_note".to_owned(), J::str(note))] }))
+    }
+
+    /// `ocr_text_available`, which Python adds for a picture whose text was read when the reader says if it found any.
+    fn ocr_told(&self, frontmatter: &Y) -> Option<(String, J)> {
+        let text = |key: &str| match frontmatter.get(key) {
+            Some(Y::Str(text)) => Some(text.as_str()),
+            _ => None,
+        };
+        let untyped = matches!(frontmatter.get("media_type"), None | Some(Y::Null));
+        if text("processing_state") != Some("completed") || !(untyped || text("media_type") == Some("image")) {
+            return None;
+        }
+        let (measured, engine) = text("extracted_by")?.strip_prefix(&self.ocr_text)?.split_once(':')?;
+        // `ocr_facts._is_image_ocr_engine`.
+        let found = matches!(measured, "0" | "1") && engine.split('+').next() == Some("tesseract");
+        found.then(|| ("ocr_text_available".to_owned(), J::Bool(measured == "1")))
     }
 }
 
@@ -1423,12 +1530,13 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
-    if !header_only && ((raw && !state.sources.whole(&page.body)) || state.sources.has_readings(&page)) {
+    let cut = if header_only { None } else { state.sources.cut(&page, raw)? };
+    let ocr = state.sources.ocr_told(&page.frontmatter);
+    if (cut.is_some() && admitted.part != Part::Text) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
         return Err(Reason::PageUnported);
     }
     let refused = if header_only { &state.refuse_header_keys } else { &state.refuse_keys };
     if refused.iter().any(|key| page.frontmatter.get(key).is_some())
-        || ocr_told(&page.frontmatter)
         || reader.superseded(&page.path)?
         || !reader.stored_frontmatter_plain(&page.path, refused)?
     {
@@ -1462,7 +1570,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let skill = skill_of(&page, state)?;
     if header_only {
         control.stop_reason().map_or(Ok(()), Err)?;
-        return header(request, &page, skill.as_deref(), reference.as_deref(), state, revision);
+        return header(request, &page, skill.as_deref(), reference.as_deref(), ocr, state, revision);
     }
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
@@ -1490,9 +1598,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         fields.extend(evidence_version(&page).filter(|_| raw && found));
         return Ok(served(request, &page, memory_ref, fields, Vec::new(), false, revision));
     }
+    // A part of a page says nothing of what cites it (`commands._with_cited_by`).
     let cited = match &reference {
-        None => None,
-        Some(id) => {
+        Some(id) if cut.is_none() => {
             let (reply, count, records) = citations::cited_by(conn, &control, id)?;
             // Python finds a cited page in its index of the derived pages, which has a page that was just saved only later.
             if count > 0 && reader.settled_id(&page.path)?.as_deref() != Some(id) {
@@ -1500,25 +1608,38 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             }
             Some((reply, records))
         }
+        _ => None,
     };
     // The fields stand as `page_names._name_read` (page_names.py:800) orders them. A raw page keeps the links that it was
     // captured with.
     let titled = state.surface.links_by_title && !raw;
-    let (shown, listed) = shown_text(&reader, admitted, &page, titled, units.as_ref())?;
+    let body = cut.as_ref().map_or(&page.body, |cut| &cut.body);
+    let (shown, listed) = shown_text(&reader, admitted, body, titled, units.as_ref())?;
     control.stop_reason().map_or(Ok(()), Err)?;
-    // Python takes the title from the reply, so a heading with a link gives it as shown.
-    let title = display_title(&page.path, skill.as_deref(), Some(&page.frontmatter), &shown.body)?;
-    let id = page_id(reference.as_deref(), &page.path, &page.sha256);
-    let mut fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
-    fields.extend(memory_ref.as_ref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
-    fields.extend([
-        ("path".to_owned(), J::str(&page.path)),
-        ("frontmatter".to_owned(), page.frontmatter.to_json()),
-        ("body".to_owned(), J::Str(shown.body)),
-        ("content_hash".to_owned(), J::str(&page.sha256)),
-        ("mtime".to_owned(), J::Float(page.mtime)),
-    ]);
-    fields.extend(evidence_version(&page).filter(|_| raw));
+    let named = memory_ref.as_ref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref)));
+    let frontmatter = ("frontmatter".to_owned(), page.frontmatter.to_json());
+    let mtime = ("mtime".to_owned(), J::Float(page.mtime));
+    let mut fields;
+    if let Some(cut) = cut {
+        fields = written_name(&page, None, reference.as_deref(), state)?;
+        fields.extend([frontmatter, ("body".to_owned(), J::Str(shown.body)), mtime]);
+        fields.extend(named);
+        fields.extend(cut.fields);
+    } else {
+        // Python takes the title from the reply, so a heading with a link gives it as shown.
+        let title = display_title(&page.path, skill.as_deref(), Some(&page.frontmatter), &shown.body)?;
+        let id = page_id(reference.as_deref(), &page.path, &page.sha256);
+        fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
+        fields.extend(named);
+        fields.extend([
+            ("path".to_owned(), J::str(&page.path)),
+            frontmatter,
+            ("body".to_owned(), J::Str(shown.body)),
+            ("content_hash".to_owned(), J::str(&page.sha256)),
+            mtime,
+        ]);
+        fields.extend(evidence_version(&page).filter(|_| raw));
+    }
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
     let mut records = shown.records;
     if let Some((reply, citing)) = cited {
@@ -1526,9 +1647,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         records.extend(citing);
     }
     if skill.is_some() {
-        let files = || folder_files(&reader, &page, &mut records);
-        fields.push(("skill".to_owned(), skill::block(&state.skills, &page.frontmatter, Some(&page.body), files)?));
+        skill::starts_on(&state.skills, &page.frontmatter)?;
+        let skills = linked_skills(&reader, &page, &mut records)?;
+        let files = folder_files(&reader, &page, &mut records)?;
+        fields.push(("skill".to_owned(), skill::block(&state.skills, Some((skills, files)))));
     }
+    fields.extend(ocr);
     Ok(served(request, &page, memory_ref, fields, records, false, revision))
 }
 
@@ -1558,6 +1682,50 @@ fn skill_of(page: &Page, state: &State) -> Result<Option<String>, Reason> {
         return Err(Reason::PageUnported);
     }
     skill::name(&page.frontmatter)
+}
+
+/// The skills that a skill links by their paths, in its order (`skill_block.linked_batch`), and a record of each. Python
+/// asks its resolver for a link by title and for a page that is not there.
+fn linked_skills(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Result<Vec<J>, Reason> {
+    let state = reader.state;
+    let mut links = shown::targets(&page.body)?;
+    links.retain(|link| skill::may_be_linked(link));
+    let mut seen = BTreeSet::new();
+    links.retain(|link| seen.insert(*link));
+    if links.len() > state.skills.links {
+        return Err(Reason::PageUnported);
+    }
+    let mut seen = BTreeSet::from([page.path.clone()]);
+    let mut skills = Vec::new();
+    for link in links {
+        let path = if link.ends_with(".md") { link.to_owned() } else { format!("{link}.md") };
+        if !path.starts_with(&state.vault.managed_prefix) || !served_path(&path, state) {
+            return Err(Reason::PageUnported);
+        }
+        if !seen.insert(path.clone()) {
+            continue;
+        }
+        no_symlinks(state, &path)?;
+        let linked = reader.page(&path)?.ok_or(Reason::PageUnported)?;
+        let Some(name) = skill_of(&linked, state)? else {
+            continue;
+        };
+        skill::starts_on(&state.skills, &linked.frontmatter)?;
+        let reference = match identity(&linked.frontmatter, &state.names.identity_keys)? {
+            Identity::Missing => None,
+            Identity::Valid(id) => {
+                state.current(&id)?;
+                if reader.owners(&id)?.0 != BTreeSet::from([path.clone()]) {
+                    return Err(Reason::PageUnported);
+                }
+                memory_ref(Some(&id), state)
+            }
+        };
+        let reference = reference.unwrap_or_else(|| path.clone());
+        skills.push(J::Obj(vec![("name".to_owned(), J::Str(name)), ("ref".to_owned(), J::str(&reference))]));
+        records.push(Record { unit: reference, path, revision: linked.revision, fragment: String::new() });
+    }
+    Ok(skills)
 }
 
 /// The fields for the files in the folder of a skill, and a record of each, so that the worker decides their release too.
@@ -1591,13 +1759,6 @@ fn folder_files(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Resu
     Ok(listed.fields)
 }
 
-/// Whether Python may add `ocr_text_available`, which it does for a picture whose text was taken out of it.
-fn ocr_told(frontmatter: &Y) -> bool {
-    let is = |key: &str, value: &str| matches!(frontmatter.get(key), Some(Y::Str(text)) if text == value);
-    let untyped = matches!(frontmatter.get("media_type"), None | Some(Y::Null));
-    is("processing_state", "completed") && (untyped || is("media_type", "image"))
-}
-
 fn evidence_version(page: &Page) -> Option<(String, J)> {
     evidence::version(&page.frontmatter, &page.body).map(|version| ("evidence_version".to_owned(), J::Str(version)))
 }
@@ -1605,12 +1766,12 @@ fn evidence_version(page: &Page) -> Option<(String, J)> {
 /// The body, and the units that the read asks for, with their links shown by title where Python shows them, and the
 /// linked pages that decided it.
 fn shown_text(
-    reader: &Reader, admitted: &Admitted, page: &Page, titled: bool, units: Option<&Units>,
+    reader: &Reader, admitted: &Admitted, body: &str, titled: bool, units: Option<&Units>,
 ) -> Result<(Shown, Option<J>), Reason> {
     let state = &admitted.state;
     let listed;
     // A unit's text is a part of the body, so it has no link where the body has none.
-    let mut links = if page.body.contains("[[") {
+    let mut links = if body.contains("[[") {
         let files = match &admitted.loose {
             Some(files) => files,
             None => {
@@ -1626,7 +1787,7 @@ fn shown_text(
         Some(links) => links.show(text, titled),
         None => Ok(Shown { body: text.to_owned(), records: Vec::new() }),
     };
-    let mut shown = show(&page.body)?;
+    let mut shown = show(body)?;
     let listed = units.map(|units| {
         units.list(reader, |text| {
             let part = show(text)?;
@@ -1655,36 +1816,44 @@ fn duplicated(reader: &Reader, id: &str) -> Result<bool, Reason> {
         .map_err(reader.fail(Reason::StoreError))
 }
 
-/// The reply to `frontmatter_only`. It has no content hash, so Python names the page as it does in a write's reply: title
-/// and short id in place of the path, both of the page's file (`page_names._name_write`).
+/// The title and the id in a reply that has no content hash. Python names the page there as it does in a write's reply, in
+/// place of its path and both from the page's file (`page_names._name_write`): a skill by its name, titled or not.
+fn written_name(
+    page: &Page, skill: Option<&str>, reference: Option<&str>, state: &State,
+) -> Result<Vec<(String, J)>, Reason> {
+    if !in_step(&Path::new(&state.vault.root).join(&page.path), &page.sha256) {
+        return Err(Reason::DerivationBehind);
+    }
+    let title = match skill {
+        Some(name) => name.to_owned(),
+        None => display_title(&page.path, None, Some(&page.frontmatter), &page.body)?,
+    };
+    let id = page_id(reference, &page.path, &page.sha256);
+    Ok(vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))])
+}
+
+/// The reply to `frontmatter_only`.
 fn header(
     request: &Request,
     page: &Page,
     skill: Option<&str>,
     reference: Option<&str>,
+    ocr: Option<(String, J)>,
     state: &State,
     revision: Option<i64>,
 ) -> Result<Reply, Reason> {
-    if !in_step(&Path::new(&state.vault.root).join(&page.path), &page.sha256) {
-        return Err(Reason::DerivationBehind);
-    }
     let memory_ref = memory_ref(reference, state);
-    // Python names this reply as it names a write's (`PageIdentity.write_title`): a skill by its name, titled or not.
-    let title = match skill {
-        Some(name) => name.to_owned(),
-        None => display_title(&page.path, None, Some(&page.frontmatter), &page.body)?,
-    };
-    let mut fields = vec![
-        ("title".to_owned(), J::Str(title)),
-        ("id".to_owned(), J::Str(page_id(reference, &page.path, &page.sha256))),
+    let mut fields = written_name(page, skill, reference, state)?;
+    fields.extend([
         ("frontmatter".to_owned(), page.frontmatter.to_json()),
         ("has_frontmatter".to_owned(), J::Bool(page.headed)),
-    ];
+    ]);
     fields.extend(memory_ref.as_deref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
     if skill.is_some() {
-        let block = skill::block(&state.skills, &page.frontmatter, None, || Ok(Vec::new()))?;
-        fields.push(("skill".to_owned(), block));
+        skill::starts_on(&state.skills, &page.frontmatter)?;
+        fields.push(("skill".to_owned(), skill::block(&state.skills, None)));
     }
+    fields.extend(ocr);
     Ok(served(request, page, memory_ref, fields, Vec::new(), true, revision))
 }
 
@@ -1843,9 +2012,12 @@ mod tests {
                 "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
-            "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5, "readings": "## Readings"},
+            "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5, "passage": 3,
+                        "ends": ["<!-- notes -->", "<!-- artifact -->"], "withheld": "<!-- low -->",
+                        "readings": {"open": "## Readings\n\n```json\n", "close": "\n```\n", "note": "Left out."},
+                        "ocr_text": "ocr-v1:"},
             "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"],
-                       "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
+                       "links": 20, "files": {"listed": 50, "scanned": 1000, "sniffed": 8192, "relations": ".rel"}},
             "registry": {"note_types": ""},
             "refuse_keys": ["media_type"], "refuse_header_keys": [],
             "reserved": {"exact": ["collections.sqlite"], "trees": ["face-deletion"]},
@@ -2051,14 +2223,28 @@ mod tests {
     }
 
     #[test]
-    fn a_source_is_whole_while_its_extracted_text_fits_one_window() {
+    fn a_long_text_shows_its_first_window_only() {
         let sources = state().sources;
-        for (body, whole) in [
-            ("A long text without the heading\n", true),
-            ("Note\n\n## Extracted text\n\nöö", true),
-            ("Note\n\n## Extracted text\n\nöööö", false),
+        let window = |rest: &str| {
+            sources.first_window(&format!("Note\n\n## Extracted text{rest}")).map(|cut| cut.map(|cut| cut.body))
+        };
+        assert_eq!(sources.first_window("A long text without the heading\n"), Ok(None));
+        for (rest, shown) in [
+            // Five characters fit, whatever their bytes and what follows the text on the page.
+            ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", None),
+            ("\n\nabcde\n<!-- artifact -->\nmore", None),
+            ("\n\nabcde\n<!-- low -->\nwords\n<!-- notes -->\nmore", None),
+            ("\n\n\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}\n", Some("\u{f6}\u{f6}\u{f6}\u{f6}\u{f6}")),
+            // The last end counts, as a text can hold the mark itself.
+            ("\n\na\n<!-- notes -->\nb\n<!-- notes -->\nmore", Some("a\n<!-")),
+            // A window ends at a break when it shows enough up to there.
+            ("\n\nabc\ndef", Some("abc\n")),
+            ("\n\na\nbcdef", Some("a\nbcd")),
         ] {
-            assert_eq!(sources.whole(body), whole, "{body:?}");
+            assert_eq!(window(rest), Ok(shown.map(str::to_owned)), "{rest:?}");
+        }
+        for rest in ["\n\nabcdef\n## Preserved notes\nmore", "\n\nabcdef <!-- exomem-origin:v1 x -->"] {
+            assert_eq!(window(rest), Err(Reason::PageUnported), "{rest:?}");
         }
     }
 
