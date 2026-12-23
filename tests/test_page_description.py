@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import time
 from contextlib import closing
 from pathlib import Path
 
@@ -16,7 +17,7 @@ from test_activate_context_maps import _activate
 from test_context_catalogue import _built, _page, _write
 
 from evermatter import context_catalogue as cc
-from evermatter import context_roles
+from evermatter import context_roles, working_set_runtime
 
 PEOPLE = "Knowledge Base/Entities/People"
 PHONE = "555-0142"
@@ -124,9 +125,12 @@ def _written_by_an_older_release(vault: Path, *names: str) -> None:
             )
 
 
-def _managed(monkeypatch: pytest.MonkeyPatch, scheduled: list[tuple]) -> None:
-    monkeypatch.setattr(cc, "_managed", lambda: True)
-    monkeypatch.setattr(cc, "_schedule", lambda _root, _stamp, reason, **options: scheduled.append((reason, options)))
+def _pass(vault: Path) -> int:
+    """The whole pass, one job after the other on this thread. How many jobs it took."""
+    jobs = 1
+    while cc._describe_batch(vault):
+        jobs += 1
+    return jobs
 
 
 def test_old_descriptions_are_served_as_current_rows_while_a_background_pass_makes_them_again(
@@ -140,14 +144,15 @@ def test_old_descriptions_are_served_as_current_rows_while_a_background_pass_mak
     with closing(cc.ContextCatalogue(vault)) as catalogue:
         stamp = catalogue.freshness_stamp()
     _written_by_an_older_release(vault, "shed")
-    scheduled: list[tuple] = []
+    scheduled: list[Path] = []
     with monkeypatch.context() as managed:
-        _managed(managed, scheduled)
+        managed.setattr(cc, "_managed", lambda: True)
+        managed.setattr(cc, "_schedule_descriptions", scheduled.append)
         managed.setattr(cc, "_advance_delta", lambda *_arguments, **_options: False)
         state, catalogue, unlisted = cc.ensure_unlisted(vault, freshness_stamp=stamp or "fresh", abstains_on_lag=True)
     assert catalogue is not None
     catalogue.close()
-    assert (state, unlisted, scheduled) == (cc.READY, False, [(cc.DESCRIPTIONS, {})])
+    assert (state, unlisted, scheduled) == (cc.READY, False, [vault.absolute()])
     assert _descriptions(vault)["shed"] == "as it was"
 
     assert cc.keep_current(vault)
@@ -179,7 +184,7 @@ def test_a_stopped_pass_goes_on_where_it_ended_and_a_new_page_does_not_wait_for_
 
     monkeypatch.setattr(cc._Fold, "_fold_path", once)
     with pytest.raises(Stopped):
-        cc._describe_again(vault)
+        _pass(vault)
     assert sum(text == "as it was" for text in _descriptions(vault).values()) == 3  # one batch of two is kept
 
     monkeypatch.setattr(cc._Fold, "_fold_path", lambda self, rel: (folded.append(rel), fold(self, rel))[1])
@@ -188,13 +193,59 @@ def test_a_stopped_pass_goes_on_where_it_ended_and_a_new_page_does_not_wait_for_
     new = "Knowledge Base/Notes/Insights/shed.md"
     assert cc.fold_paths(vault, [new])["folded"] == 1  # a named fold is not refused while descriptions are old
     assert _descriptions(vault)["shed"] == "[fact] Keeps the shed"
-    cc._describe_again(vault)
+    _pass(vault)
     assert "as it was" not in _descriptions(vault).values()
     assert len(folded) == 1 + 3  # the new page, and only the three that the stopped pass left
 
     folded.clear()
-    cc._describe_again(vault)
+    _pass(vault)
     assert folded == []
+
+
+def test_another_job_of_the_background_slot_waits_for_one_batch_and_not_for_the_pass(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save needs the vault's one slot for its index build and its fold. Runs the real scheduler."""
+    names = [f"loom-{number}" for number in range(8)]
+    for name in names:
+        _page(vault, name, body=f"- [fact] The {name} weaves\n")
+    _built(vault).close()
+    assert cc.keep_current(vault)
+    _written_by_an_older_release(vault, *names)
+    monkeypatch.setattr(cc, "DESCRIBE_BATCH", 2)
+    root = vault.absolute()
+    events: list[str] = []
+    fold = cc._Fold._fold_path
+
+    def folded(self: cc._Fold, rel: str) -> None:
+        if not events:
+            working_set_runtime._schedule_build(root, job=lambda: events.append("save"), label="a save", cold=True)
+        events.append(rel)
+        fold(self, rel)
+
+    monkeypatch.setattr(cc._Fold, "_fold_path", folded)
+    cc._schedule_descriptions(root)
+    until = time.monotonic() + 30
+    while time.monotonic() < until and (slot := working_set_runtime._BUILDS.get(root)) is not None:
+        slot.join(0.1)
+
+    assert events.index("save") == 2 and len(events) == 1 + len(names)
+    assert "as it was" not in _descriptions(vault).values()
+
+
+def test_a_manifest_that_the_catalogue_holds_as_a_note_ends_the_pass(vault: Path) -> None:
+    """The named fold drops a manifest's name, so such a row would stay old and every request would ask for a pass."""
+    _write(
+        vault, "Knowledge Base/Notes/Insights/_collection.md",
+        "---\ntype: insight\nstatus: active\n---\n\n# Shed\n- [fact] Keeps the shed\n",
+    )
+    _built(vault).close()
+    assert cc.keep_current(vault)
+    with sqlite3.connect(cc.sidecar_path(vault)) as conn:
+        assert conn.execute("UPDATE entries SET described_by = '' WHERE path LIKE '%_collection.md'").rowcount == 1
+    _pass(vault)
+    with closing(cc.ContextCatalogue(vault)) as catalogue:
+        assert not catalogue.has_old_descriptions()
 
 
 def test_a_new_mark_alone_changes_nothing_that_a_reader_sees(vault: Path) -> None:
@@ -205,10 +256,10 @@ def test_a_new_mark_alone_changes_nothing_that_a_reader_sees(vault: Path) -> Non
         conn.execute("UPDATE entries SET described_by = 'another'")
     with closing(cc.ContextCatalogue(vault)) as catalogue:
         before = catalogue.generation()
-        assert catalogue.described_otherwise(1)
-    cc._describe_again(vault)
+        assert catalogue.has_old_descriptions()
+    _pass(vault)
     with closing(cc.ContextCatalogue(vault)) as catalogue:
-        assert (catalogue.generation(), catalogue.described_otherwise(1)) == (before, [])
+        assert (catalogue.generation(), catalogue.has_old_descriptions()) == (before, False)
 
 
 def test_a_page_that_cannot_be_read_does_not_keep_the_pass_going(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,7 +277,7 @@ def test_a_page_that_cannot_be_read_does_not_keep_the_pass_going(vault: Path, mo
             fold(self, rel)
 
     monkeypatch.setattr(cc._Fold, "_fold_path", unreadable)
-    cc._describe_again(vault)
+    _pass(vault)
     assert sorted(rel.rsplit("/", 1)[-1] for rel in tried) == ["barn.md", "shed.md"]
 
 
@@ -241,7 +292,7 @@ def test_a_broken_role_file_neither_brings_a_number_back_nor_costs_a_pass(vault:
     context_roles.override_path(vault).write_text(broken, encoding="utf-8")
     context_roles.clear_cache()
     with closing(cc.ContextCatalogue(vault)) as catalogue:
-        assert catalogue.described_otherwise(1) == []
+        assert not catalogue.has_old_descriptions()
     _page(vault, "shed", body=f"- [reach] Ring {PHONE} now\n- [fact] Keeps the shed dry\n")
     assert cc.keep_current(vault)
     assert _descriptions(vault)["shed"] == "[fact] Keeps the shed dry"

@@ -58,7 +58,7 @@ The context catalogue SHALL store with each row what its description was made on
 
 ### Requirement: Old descriptions delay nothing
 
-The stored rows SHALL serve until then, and an old description SHALL NOT count as a page that the listing misses, delay the listing of a changed page, or make the catalogue abstain. No request SHALL run that pass in a managed runtime.
+The stored rows SHALL serve until then, and an old description SHALL NOT count as a page that the listing misses, delay the listing of a changed page, or make the catalogue abstain. Each batch SHALL be a job of its own in the vault's background slot, so that another job waits for one batch at most. No request SHALL run that pass in a managed runtime.
 
 #### Scenario: A catalogue from before this rule
 - **WHEN** a managed runtime opens a catalogue whose rows hold no such value

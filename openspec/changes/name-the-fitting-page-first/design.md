@@ -18,7 +18,7 @@ The step stays `task_read`, so no client sees a new state. Its text comes from t
 
 ### Each row says what its description was made on
 
-Each row carries a mark: a digest of the rule's revision and the contact spellings. A row with another mark is owed a new description. A background pass makes these a hundred pages and one commit at a time, after the pass that follows the vault. A pass that is stopped goes on where it ended, and a new page never waits for it. An old description is no missing page, so it does not count as lag: a restricted caller, who abstains while the listing lags, is served as before.
+Each row carries a mark: a digest of the rule's revision and the contact spellings. A row with another mark is owed a new description. A background pass makes these in small batches, each a commit and a job of its own in the vault's one background slot. A save needs that slot too, so it waits for one batch at most and never for the pass. A pass that is stopped goes on where it ended. An old description is no missing page, so it does not count as lag: a restricted caller, who abstains while the listing lags, is served as before.
 
 An older release that shares the catalogue writes rows without the mark, so the next pass of this release finds them again. One mark for the whole catalogue could not say that, and it owed a full fold that every change to the vault had to wait for. `FOLD_BASIS` would also cause a full fold, but it empties the catalogue for every caller first.
 

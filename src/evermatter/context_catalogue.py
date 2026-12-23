@@ -447,8 +447,23 @@ class ContextCatalogue:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
         return self._meta("entry_tags_filled") == "1"
 
-    def described_otherwise(self, limit: int, *, after: str = "") -> list[tuple[str, str]]:
-        """Up to `limit` pages past `after`, as (path, kind), whose description was made on another basis than today's.
+    def has_old_descriptions(self) -> bool:
+        """Whether `described_otherwise` would name a page. It sorts nothing, as a request asks it."""
+        conn = self._connect()
+        if conn is None:
+            return False
+        basis = page_description.basis(_contact(self.vault_root, self._meta))
+        return any(
+            conn.execute(
+                f"SELECT 1 FROM entries WHERE entry_id = path AND described_by {side} ? "
+                "AND path NOT IN (SELECT path FROM pending) LIMIT 1",
+                (basis,),
+            ).fetchone()
+            for side in ("<", ">")
+        )
+
+    def described_otherwise(self, limit: int) -> list[str]:
+        """The first `limit` pages whose description was made on another basis than today's.
 
         A pending page is left out: it waits on its own fold, which describes it too.
         """
@@ -456,16 +471,15 @@ class ContextCatalogue:
         if conn is None:
             return []
         basis = page_description.basis(_contact(self.vault_root, self._meta))
-        found = [
-            (str(path), str(kind))
+        return [
+            str(path)
             for side in ("<", ">")  # each side is one range of the index, so nothing is read when every row is current
-            for path, kind in conn.execute(
-                f"SELECT path, kind FROM entries WHERE entry_id = path AND described_by {side} ? AND path > ? "
-                "AND path NOT IN (SELECT path FROM pending) ORDER BY path LIMIT ?",
-                (basis, after, limit),
+            for (path,) in conn.execute(
+                f"SELECT path FROM entries WHERE entry_id = path AND described_by {side} ? "
+                "AND path NOT IN (SELECT path FROM pending) LIMIT ?",
+                (basis, limit),
             )
-        ]
-        return sorted(found)[:limit]
+        ][:limit]
 
     def freshness_stamp(self) -> str:
         return self._meta("freshness_key") or ""
@@ -1996,7 +2010,12 @@ def keep_current(vault_root: Path) -> bool:
         if catalogue.graph_state() == EDGES_WARMING:
             log.info("context catalogue keep_current retry owed: graph edges still warming")
             return False
-        _describe_again(root)
+        if catalogue.has_old_descriptions():
+            # The drain has other batches waiting, so the pass takes its own turns in the background slot.
+            if _managed():
+                _schedule_descriptions(root)
+            else:
+                _describe_batch(root)
         return True
     finally:
         catalogue.close()
@@ -2082,13 +2101,13 @@ def ensure_unlisted(
     if not _managed():
         if (
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
-            and not catalogue.pending() and catalogue.tags_filled() and not catalogue.described_otherwise(1)
+            and not catalogue.pending() and catalogue.tags_filled() and not catalogue.has_old_descriptions()
         ):
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
             result = catalogue.update(freshness_stamp=freshness_stamp or None, fill_tags=True)
             # Nothing runs in the background here, so each call brings some of the old descriptions up to date.
-            _describe_again(root, batches=1)
+            _describe_batch(root)
         return READY, catalogue, index_stale or bool(result.get("unavailable"))
     unlisted = _advance(root, catalogue, index, freshness_stamp, fold, cold=abstains_on_lag)
     return READY, catalogue, unlisted or index_stale
@@ -2108,43 +2127,48 @@ def _advance(
         return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
     lags = _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
     # An old description is no page that the listing misses, so it never counts as lag: the rows serve as they are.
-    if not lags and fold != FOLD_DEFER and catalogue.described_otherwise(1):
-        if fold == FOLD_BACKGROUND:
-            _describe_again(root)
-        else:
-            _schedule(root, freshness_stamp, DESCRIPTIONS)
+    if not lags and fold != FOLD_DEFER and catalogue.has_old_descriptions():
+        _schedule_descriptions(root)
     return lags
 
 
-#: The reason of a scheduled pass that folds no change and only makes old descriptions again.
-DESCRIPTIONS = "descriptions"
-#: How many pages one commit of that pass covers. A stopped pass loses at most this many.
-DESCRIBE_BATCH = 100
+#: How many pages one job of `_schedule_descriptions` covers, in one commit. A save waits for one such job at most.
+DESCRIBE_BATCH = 25
 
 
-def _describe_again(root: Path, *, batches: int | None = None) -> None:
-    """Make the descriptions again that another rule or other contact categories made, a batch and a commit at a time.
+def _schedule_descriptions(root: Path) -> None:
+    """Make the descriptions again that another rule or other contact categories made, one batch to a job.
 
-    Each row says what its description was made on, so a pass that was stopped goes on where it ended, and a row that an
-    older release wrote since is found again. One pass visits each page once: a page that keeps its old mark is left to
-    the next pass.
+    The vault has one background slot, and a save needs it for its index build and its fold. So each batch is a job of
+    its own that asks for the next one, and the slot's other jobs take their turns in between. Each row says what its
+    description was made on, so a stopped pass goes on where it ended, and a row that an older release wrote since is
+    found again. The job is `cold`, since the gap of the other jobs is there to gather a burst of saves.
     """
-    after = ""
+    def batch() -> None:
+        if _describe_batch(root):
+            _schedule_descriptions(root)
+
+    working_set_runtime._schedule_build(root, job=batch, label="context catalogue descriptions", cold=True)
+
+
+def _describe_batch(root: Path) -> bool:
+    """Make the next `DESCRIBE_BATCH` old descriptions again in one commit. True when another batch may follow."""
+    from . import structured_collections
+
+    foreground_priority.check_cancelled()
     with closing(ContextCatalogue(root)) as catalogue:
-        while batches is None or batches > 0:
-            foreground_priority.check_cancelled()
-            foreground_priority.yield_in_bulk()
-            rows = catalogue.described_otherwise(DESCRIBE_BATCH, after=after)
-            if not rows:
-                return
-            after = rows[-1][0]
-            pages = [path for path, kind in rows if kind != KIND_COLLECTION]
-            collections = [path for path, kind in rows if kind == KIND_COLLECTION]
-            if pages and contextvars.Context().run(_fold_named, root, pages).get("owed"):
-                return  # a full fold is due, and it describes every page
-            if collections:  # only a fold that reads the collection set can judge a manifest
-                catalogue.update(changed=collections)
-            batches = None if batches is None else batches - 1
+        paths = catalogue.described_otherwise(DESCRIBE_BATCH)
+        # A named fold leaves a manifest to the fold that reads the collection set.
+        manifests = [path for path in paths if path.rpartition("/")[2] == structured_collections.MANIFEST_FILENAME]
+        if manifests and catalogue.update(changed=manifests).get("unavailable"):
+            return False
+        pages = [path for path in paths if path not in manifests]
+        if pages:
+            result = contextvars.Context().run(_fold_named, root, pages)
+            if result.get("owed") or result.get("unavailable"):
+                return False  # a full fold is due, which describes every page, or a later trigger tries again
+        # A page that kept its old mark would come first again, so the pass ends there instead of turning in place.
+        return bool(paths) and set(paths).isdisjoint(catalogue.described_otherwise(DESCRIBE_BATCH))
 
 
 def _catch_up(root: Path, freshness_stamp: str, fold: str, reason: str, *, cold: bool = False) -> bool:
@@ -2326,8 +2350,7 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
 
     The activation index's scheduler owns the slot, the shutdown binding and the
     thread, so a vault never runs both passes at once and a stopping runtime
-    waits for either one. `reason` names the trigger that the pass logs. Each pass ends with the descriptions that
-    another rule made (`_describe_again`), and `DESCRIPTIONS` asks for these alone. `cold`
+    waits for either one. `reason` names the trigger that the pass logs. `cold`
     starts the pass without its gap, for a catalogue that has no rows to serve
     or a reader that answers warming until the pass lands. A later trigger
     replaces a pending pass, so the pass that runs records its newer key.
@@ -2336,9 +2359,8 @@ def _schedule(root: Path, freshness_stamp: str, reason: str | None, *, cold: boo
         if reason is None:
             with closing(ContextCatalogue(root)) as catalogue:
                 _advance_by_store_log(root, catalogue, freshness_stamp)
-        elif reason != DESCRIPTIONS:
+        else:
             _fold_all(root, freshness_stamp, reason)
-        _describe_again(root)
 
     working_set_runtime._schedule_build(
         root,
