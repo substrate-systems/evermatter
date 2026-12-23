@@ -56,6 +56,8 @@ class Save:
     wrote: frozenset[str]
     #: The revision and the hash of each page that it replaced, as the journal kept them.
     replaced: dict[str, tuple[int, str]]
+    #: The hash of each file that it placed and that is no page.
+    originals: dict[str, str]
 
 
 # --- which pages ------------------------------------------------------------------------------
@@ -89,8 +91,9 @@ def _saves(conn: sqlite3.Connection, order: Order) -> tuple[list[Save], Counter[
             unread["journal_unreadable"] += 1
             continue
         found.append(Save(token, str(lines[begun]["command"]), reply, frozenset(wrote), {
-            line["path"]: (line["revision"], hashlib.sha256(line["body"].encode()).hexdigest()) for line in lines[begun + 1:]
-        }))
+            line["path"]: (line["revision"], hashlib.sha256(line["body"].encode()).hexdigest())
+            for line in lines[begun + 1:] if "original" not in line
+        }, {line["original"]: line["sha256"] for line in lines[begun + 1:] if "original" in line}))
     return found, unread, pages
 
 
@@ -150,8 +153,17 @@ def _text(
 ) -> Iterator[dict[str, Any]]:
     """Whether each page of ``save`` holds what the save committed, which its audit rows and its reply both state."""
     audited = dict(conn.execute("SELECT path, sha256 FROM store_audit WHERE revision = ?", (revision,)))
-    for path in sorted(save.wrote - audited.keys()):
+    for path in sorted((save.wrote | save.originals.keys()) - audited.keys()):
         yield {"page": path, "classes": [stored_rows.UNPROVED]}
+    for path in sorted(save.originals.keys() & audited.keys()):
+        # A file has no page row and no derived ones. The store keeps its hash, which the save's audit row states too.
+        sha256 = save.originals[path]
+        stored = conn.execute("SELECT sha256, revision FROM store_binaries WHERE path = ?", (path,)).fetchone()
+        if stored is not None and stored[1] == revision:
+            yield {"page": path, "classes": [] if (stored[0], audited[path]) == (sha256, sha256) else [stored_rows.UNPROVED]}
+        else:
+            yield {"page": path, "unchecked": "changed_since"}
+        del audited[path]
     for path, sha256 in sorted(audited.items()):
         said = _hashes(save.reply) if path == save.reply.get("path") else ()
         classes = [stored_rows.UNPROVED] if any(each != sha256 for each in said) else []

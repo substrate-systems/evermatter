@@ -2,6 +2,7 @@
 //! A command that writes a page adds its renderer here, as a file of its own.
 
 pub mod edited;
+pub mod evidence;
 pub mod fields;
 pub mod history;
 pub mod note;
