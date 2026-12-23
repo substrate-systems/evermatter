@@ -12,7 +12,6 @@ use std::sync::Mutex;
 use regex::{Regex, RegexBuilder};
 use serde::Deserialize;
 
-use crate::fold;
 use crate::protocol::Reason;
 
 /// `ranking_config.LANE_ORDER`: the weights and the fused sums follow it.
@@ -70,7 +69,6 @@ pub struct Facts {
 fn marker(pattern: &str, text: &str) -> Result<bool, Reason> {
     static COMPILED: Mutex<Vec<(String, Regex)>> = Mutex::new(Vec::new());
     let mut compiled = COMPILED.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let text = &fold::caseless(text);
     if let Some((_, found)) = compiled.iter().find(|(source, _)| source == pattern) {
         return Ok(found.is_match(text));
     }
@@ -381,8 +379,6 @@ pub mod tests {
     #[test]
     fn a_question_about_time_and_a_quoted_one_take_their_own_weights() {
         assert!(policy().temporal("what is RECENT").unwrap());
-        // `re.IGNORECASE` takes both letters of Turkish for an i.
-        assert!(marker(r"\btonight\b", "ton\u{131}ght").unwrap() && marker(r"\btonight\b", "TON\u{130}GHT").unwrap());
         assert!(!policy().temporal("recently").unwrap());
         let recent = recency(&[&lane(&["b", "a", "c", "a"])], 9, |path| {
             Ok(if path == "c" { "0000-00-00" } else { "2026-01-31T10:00:00Z" }.to_owned())

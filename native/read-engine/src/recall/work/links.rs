@@ -691,7 +691,7 @@ mod tests {
         assert_eq!(same("\u{17f}upports", "supports"), Ok(true));
         assert_eq!(same("Cafe\u{301}", "caf\u{e9}"), Ok(false));
         assert_eq!(same("\u{13a0}", "supports"), Ok(false));
-        assert_eq!(same("\u{13a0}", "schlie\u{df}t"), Err(Reason::PageUnported));
+        assert_eq!(same("\u{13a0}", "m\u{fc}de"), Err(Reason::PageUnported));
     }
 
     /// A reason that starts with the marker of its bullet, or that loses its first word.

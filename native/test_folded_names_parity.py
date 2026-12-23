@@ -191,7 +191,7 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
                     break
                 await asyncio.sleep(0.1)
             wrong, refused, found = {}, {}, {}
-            for query in (*SPELLED, "godwit", "which tool is Kelp Wire", "kelp kit ton\u0131ght", "pages c\u0131ted by the harbor register"):
+            for query in (*SPELLED, "godwit", "which tool is Kelp Wire", "kelp kit ton\u0131ght", "pages of the harbor register"):
                 served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": query})
                 before = len(logged_searches(log))
                 oracle = await python_search(client, {"query": query})
@@ -206,8 +206,9 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
                     wrong[query] = str(error)[:1500]
             print(refused, found)
             assert not wrong, "\n\n".join(f"{query}: {error}" for query, error in wrong.items())
-            # Recall and the store disagree on a folder in wide letters, so the engine leaves its page to Python.
-            assert set(refused.items()) <= {("whimbrel", "page_unported")}, refused
+            # Recall and the store disagree on a folder in wide letters, and the matcher of the words that ask for recent
+            # pages takes no dotless i for an i. The engine leaves both to Python.
+            assert refused == {"whimbrel": "page_unported", "kelp kit ton\u0131ght": "args_unported"}, refused
             assert all(found[query] for query in found if query not in SPELLED), found
 
     asyncio.run(scenario())

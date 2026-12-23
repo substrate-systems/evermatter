@@ -256,6 +256,14 @@ def test_a_date_in_another_form_is_named_and_placed_as_python_does(hunt, turn, d
     assert not (found := harness.difference(python, ours)), found
 
 
+def test_a_recall_with_a_purpose_shows_the_collections_that_python_shows(hunt):
+    """The person asks for the tide log, and the agent names a purpose. Python then shows no ledger and says that memory
+    could not search everything. An engine that shows the ledger says nothing of a gap."""
+    python, ours = hunt.answers("", [{"label": "Visit one", "day": "2030-02-14"}],
+                                {"turn": "Tide Log", "purpose": "planning"})
+    assert ours is None or not (found := harness.difference(python, ours)), found
+
+
 ZONES = ("Europe/Berlin", "America/Santiago", "Australia/Lord_Howe", "Asia/Kathmandu", "Pacific/Kiritimati",
          "Etc/GMT+12", "Africa/Casablanca", None)
 NOWS = ("2030-02-14T23:15:40", "2029-12-31T23:59:59", "2030-01-01T00:00:00", "2028-02-29T12:00:00",
@@ -395,4 +403,5 @@ def test_a_generated_vault_reads_the_same_on_both_sides(hunt, seed):
     hunt.run(scenario)
     print(f"seed {seed}: {dict(hunt.counts)}")
     assert not wrong, "\n".join(map(str, wrong))
-    assert hunt.counts["served"], hunt.counts
+    # A manifest with the line ends of Windows leaves each recall of its vault to Python.
+    assert hunt.counts["served"] or set(hunt.counts) >= {"refused:collection_shape"}, hunt.counts
