@@ -42,6 +42,7 @@ from evermatter import (  # noqa: E402
     due_state,
     page_citations,
     read_engine_recall_work,
+    recall_recording,
     record_governance,
     semantic_contract,
     working_set,
@@ -302,8 +303,8 @@ SPOKEN = {
     f"Knowledge Base/{TALKS}/ferry.wav.md": talk("ferry.wav", SAID["ferry"], status="superseded"),
     f"Knowledge Base/{TALKS}/anchor.wav.md": talk("anchor.wav", SAID["anchor"]),
     f"Knowledge Base/{TALKS}/divers.mp4.md": talk("divers.mp4", SAID["divers"], kind="video"),
-    f"{NOTES}/tarpaulin-stitching.md": page(
-        "Tarpaulin stitching", "Double seams hold in a gale.\n", sources=f'["[[{TALKS}/anchor.wav]]"]',
+    f"{NOTES}/anchor-chains.md": page(
+        "Anchor chains", "Double seams hold in a gale.\n", sources=f'["[[{TALKS}/anchor.wav]]"]',
     ),
     f"{NOTES}/varnish-drying.md": page(
         "Varnish drying", "Thin coats harden overnight.\n", sources=f'["[[{TALKS}/divers.mp4]]"]',
@@ -320,17 +321,25 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
         SAID["gulls"]: "not_cited",
         SAID["ferry"]: "none_qualified",
         # The turn names the page that cites the recording, so another block of the reply serves that page.
-        f"Tarpaulin stitching: {SAID['anchor']}": "left_out",
+        SAID["anchor"]: "left_out",
         "lantern oil mix": "none_qualified",
         SAID["divers"]: "brought_in",
     }
-    pages = LAMP | STORES | SPOKEN
+    pages, choose, near = LAMP | STORES | SPOKEN, recall_recording.choose, set()
+
+    def watched(*args, reading, **kwargs):
+        near.update(path for path, *_ in (reading.outside if reading else ()))
+        return choose(*args, reading=reading, **kwargs)
+
+    monkeypatch.setattr(recall_recording, "choose", watched)
     install_knowing(tmp_path, monkeypatch, pages, outcomes)
     served = same_parts(
         vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=(SAID["divers"],), meaning=True,
     )
     told = [packet["task_context"].get("cited_recording", {}).get("outcome") for packet in served]
     assert dict(zip(outcomes, told, strict=True)) == outcomes
+    # Each recording is near its turn, so none of them is passed over for its score alone.
+    assert near >= {path for path in SPOKEN if TALKS in path}, near
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
