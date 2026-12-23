@@ -85,6 +85,9 @@ BINARY_KEY = "/binary/"
 REF_KEY = "\x00ref:"
 #: Binary ownership uses exact page paths. An unrelated page with the same title or stem cannot own a binary.
 PATH_KEY = "\x00path:"
+#: The prefix of the claim keys that a page keeps when its text alone states its relations and links (`_text_claims`):
+#: the prefix itself, and one key for each file that its body names. Nothing answers to such a key, so it cites nothing.
+TEXT_KEY = "\x00text:"
 
 _OWNED_PAGE_DEBT = f"EXISTS(SELECT 1 FROM {OWED} WHERE key < '/' OR key >= '0')"
 #: The `item_rows` columns that a row's lineage reads (`derive_rows`, `_ROW_ORIGIN`) and that an update may change.
@@ -356,7 +359,7 @@ def _claim(claims: Claims, target: str, *, reverse: bool = False, both: bool = F
 #: The version of the rule that matches a claim to an item: the item's names (`page_names`) and the claim's keys
 #: (`claim_keys`). The store records it in `NAME_PROOF`, so a release that changes the rule gives every item its names.
 #: 2: an item answers to every trailing path of its path, and a claim by a full path names that path alone.
-#: 3: a page without graph rows states the relations of its text (`_derive_page`).
+#: 3: a page without graph rows states the relations and the links of its text (`_derive_page`).
 NAME_RULE = 3
 
 
@@ -548,12 +551,14 @@ def _name_rule_triggers() -> list[tuple[str, str]]:
     """The name and event of each trigger that deletes `NAME_PROOF`.
 
     An item takes its names and claims together with its `content`. A release that deletes an item before it derived
-    it writes only a retired name or a pending removal, from its own rule.
+    it writes only a retired name or a pending removal, from its own rule. One that removes an item without a class
+    writes neither, and the item's file can still be there: an earlier release reads only what the store owns.
     """
     return [
         ("sensitivity_name_rule_item", "UPDATE OF content ON sensitivity_items"),
         ("sensitivity_name_rule_retired", f"INSERT ON {RETIRED}"),
         ("sensitivity_name_rule_removal", f"INSERT ON {REMOVALS}"),
+        ("sensitivity_name_rule_gone", "DELETE ON sensitivity_items"),
     ]
 
 
@@ -838,6 +843,7 @@ def _set_claims(batch: _Batch, item: int, claims: Claims) -> None:
     held = {(row[0], row[1]) for row in tx.execute(
         "SELECT lookup_key, reverse FROM sensitivity_claims WHERE stater = ?", (item,),
     )}
+    _owe_linked_files(tx, (key for key, _ in held ^ claims.keys()))
     for key, reverse in held - claims.keys():
         tx.execute("DELETE FROM sensitivity_claims WHERE stater = ? AND lookup_key = ? AND reverse = ?",
                    (item, key, reverse))
@@ -849,6 +855,19 @@ def _set_claims(batch: _Batch, item: int, claims: Claims) -> None:
     if lost_retired:
         _recheck_later(tx, [(item, cls) for cls in _retired_classes(tx, lost_retired)])
     _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in held})
+
+
+def _owe_linked_files(tx: sqlite3.Connection, keys: Iterable[str]) -> None:
+    """Owe each binary that the text of a page without graph rows began or ceased to name, of the claim keys `keys`.
+    The triggers on `graph_dependencies` do it for every other page (`create_schema`)."""
+    named = [key.removeprefix(TEXT_KEY) for key in keys if key.startswith(TEXT_KEY) and key != TEXT_KEY]
+    if named:
+        tx.execute(
+            f"INSERT INTO {OWED}(key) SELECT i.key FROM json_each(?) j CROSS JOIN sensitivity_names n "
+            "ON n.lookup_key = j.value JOIN sensitivity_items i ON i.item_id = n.item_id "
+            f"WHERE i.key >= '{BINARY_KEY}' AND i.key < '{BINARY_KEY[:-1]}0' ON CONFLICT(key) DO NOTHING",
+            (json.dumps(named),),
+        )
 
 
 def _add_claims(batch: _Batch, item: int, added: Claims) -> None:
@@ -1367,6 +1386,9 @@ def _remove(batch: _Batch, key: str) -> None:
 
 def _forget(batch: _Batch, item: int) -> None:
     tx = batch.tx
+    _owe_linked_files(tx, [key for (key,) in tx.execute(
+        "SELECT lookup_key FROM sensitivity_claims WHERE stater = ? AND reverse = 0", (item,),
+    )])
     _drop_edges(batch, "target = ?1 OR citer = ?1 OR stater = ?1", (item,))
     for table, column in (("sensitivity_claims", "stater"), ("sensitivity_names", "item_id"),
                           ("sensitivity_support", "item_id"), ("sensitivity_work", "item_id")):
@@ -1704,7 +1726,7 @@ def derive_pages(
     tx: sqlite3.Connection, root: Path, paths: Iterable[str], source: Callable[[str], bytes | None], *,
     rules: ClaimRules | None = None, held: frozenset[str] | None = None,
     give_way: Callable[[], None] | None = None,
-) -> None:
+) -> list[str]:
     """The page step: derive the lineage of each page at `paths` from `source`, after the graph rows.
 
     `give_way`, when given, runs before each page's source read and each page's derivation. The caller
@@ -1713,20 +1735,27 @@ def derive_pages(
     A page that `source` no longer holds is removed. When the audit trail says that it moved, the page at its new
     path takes over its item, so a move keeps its rows. The step clears each page's debt row, which the
     `page_admission` triggers wrote in this transaction.
+
+    A file that is there and cannot be read is no removed page: `source` raises its `OSError`. The page keeps its item,
+    and a debt row that makes filtering reads refuse until a later tick reads the file. The step returns those paths.
     """
     from .. import epistemic_graph  # noqa: F401 - loaded once for the claim readers below
 
     if not owner_tables_present(tx):
-        return
+        return []
     rules = rules if rules is not None else claim_rules(root)
     held = held if held is not None else frozenset(sensitivity_classes.held_keys(root))
     batch = _Batch(tx)
     wanted = list(dict.fromkeys(paths))
     bodies: dict[str, bytes | None] = {}
+    unread: list[str] = []
     for path in wanted:
         if give_way is not None:
             give_way()
-        bodies[path] = source(path)
+        try:
+            bodies[path] = source(path)
+        except OSError:
+            unread.append(path)
     gone = [path for path, body in bodies.items() if body is None]
     # The path that a page moved to can derive in a later batch, and it can hold the item of a page that was deleted.
     moves = {path: target for path in gone if (target := _moved_to(tx, path)) is not None}
@@ -1745,9 +1774,53 @@ def derive_pages(
             give_way()
         _derive_page(batch, rules, held, path, body)
     tx.execute(
-        f"DELETE FROM {OWED} WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(wanted),),
+        f"DELETE FROM {OWED} WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(bodies)),),
     )
+    tx.executemany(f"INSERT OR IGNORE INTO {OWED}(key) VALUES (?)", [(path,) for path in unread])
     _finish(batch)
+    return unread
+
+
+#: What storage raised, and not the page: the page keeps its debt, so nothing that cites it is served.
+_STORAGE_ERRORS = (sqlite3.Error, OSError, MemoryError)
+
+
+def _derive_alone(
+    tx: sqlite3.Connection, root: Path, path: str, source: Callable[[str], bytes | None], *,
+    rules: ClaimRules, held: frozenset[str],
+) -> bool:
+    """`derive_pages` for one page that fails alone; whether its file could be read.
+
+    A page whose derivation raises is stored as unknown, as a page that cannot be parsed: it and what cites it stay
+    withheld, and no other page waits for it. Its next change derives it again. A storage error is raised.
+    """
+    raised: list[Exception] = []
+    unread: list[str] = []
+    with _on_its_own(tx, raised):
+        unread = derive_pages(tx, root, [path], source, rules=rules, held=held)
+    if not raised:
+        return not unread
+    body = None if isinstance(raised[0], _STORAGE_ERRORS) else source(path)
+    if body is None:
+        raise raised[0]
+    log.warning("the sensitivity of one page could not be derived (%s); it counts as unknown until the page changes",
+                type(raised[0]).__name__)
+    if tx.execute("SELECT 1 FROM sensitivity_items WHERE key = ? AND retired = 1", (path,)).fetchone():
+        batch = _Batch(tx)
+        _remove(batch, path)
+        _finish(batch)
+    batch = _Batch(tx)
+    item = _item(tx, path)
+    _add_names(batch, item, ({PATH_KEY + path} | _path_names(path)).difference(
+        name for (name,) in tx.execute("SELECT lookup_key FROM sensitivity_names WHERE item_id = ?", (item,))
+    ))
+    _set_own(batch, item, {sensitivity_classes.UNKNOWN}.union(cls for (cls,) in tx.execute(
+        f"SELECT class FROM sensitivity_support WHERE item_id = ? AND basis = '{OWN}'", (item,),
+    )))
+    tx.execute("UPDATE sensitivity_items SET content = ? WHERE item_id = ?", (hashlib.sha256(body).hexdigest(), item))
+    tx.execute(f"DELETE FROM {OWED} WHERE key = ?", (path,))
+    _finish(batch)
+    return True
 
 
 def _moved_to(tx: sqlite3.Connection, path: str) -> str | None:
@@ -1782,14 +1855,18 @@ def _derive_page(batch: _Batch, rules: ClaimRules, held: frozenset[str], path: s
     tx = batch.tx
     item = _item(tx, path)
     # The graph keeps no rows for a page in the trash, a file that the store does not own or a page that it cannot
-    # parse. The relations of such a page are in its text alone.
-    page = _overlay_parse(path, body) if _lacks_graph_rows(tx, path) else _Pending(*_page_input(path, body), (), ())
+    # parse. The relations and the links of such a page are in its text alone.
+    text = _text_alone(tx, path)
+    page = _overlay_parse(path, body) if text else _Pending(*_page_input(path, body), (), ())
     identity = tx.execute("SELECT exomem_id FROM identities WHERE path = ?", (path,)).fetchone()
     priors = [row[0] for row in tx.execute("SELECT prior_path FROM prior_paths WHERE path = ?", (path,))]
     _set_names(batch, item, {PATH_KEY + path} | page_names(
         path, page.title, identity[0] if identity else None, priors,
     ))
-    _set_claims(batch, item, {**_authored_claims(path, page, rules), **stored_relation_claims(tx, rules, path)})
+    _set_claims(batch, item, {
+        **_authored_claims(path, page, rules), **stored_relation_claims(tx, rules, path),
+        **(_text_claims(page) if text else {}),
+    })
     _set_own(batch, item, page.own(held))
     tx.execute(
         "UPDATE sensitivity_items SET content = ?, label = ? WHERE item_id = ?",
@@ -1798,9 +1875,28 @@ def _derive_page(batch: _Batch, rules: ClaimRules, held: frozenset[str], path: s
     )
 
 
-def _lacks_graph_rows(tx: sqlite3.Connection, path: str) -> bool:
-    """Whether the graph has no rows of the page at `path`. It keeps a coverage row for every page that it reads."""
-    return tx.execute("SELECT 1 FROM graph_dependency_coverage WHERE source_path = ?", (path,)).fetchone() is None
+def _is_markdown(path: str) -> bool:
+    return path.lower().endswith(".md")
+
+
+def _text_alone(tx: sqlite3.Connection, path: str) -> bool:
+    """Whether the text of the page at `path` is all that states its relations and links: a Markdown page without graph
+    rows. The graph keeps a coverage row for every page that it reads, and a page of another kind states none."""
+    return _is_markdown(path) and tx.execute(
+        "SELECT 1 FROM graph_dependency_coverage WHERE source_path = ?", (path,),
+    ).fetchone() is None
+
+
+def _text_claims(page: _Pending) -> Claims:
+    """The claims under `TEXT_KEY`, which bring no class. The first one says that this rule derived the item, so the
+    naming pass does not owe the page again. The others say what the body names, for `_binary_owners`.
+
+    They have no target, so no list of claims shows them and no naming pass gives them other keys. An older release that
+    derives the item takes them off, as every claim that it does not state."""
+    from .. import epistemic_graph
+
+    names = {key for target in page.links for key in epistemic_graph.dependency_lookup_keys(target)}
+    return {(TEXT_KEY + name, 0): "" for name in {"", *names}}
 
 
 def _unreadable_label(frontmatter: Mapping[str, Any] | None, own: tuple[str, ...]) -> str | None:
@@ -1832,7 +1928,7 @@ def _owed_page_source(tx: sqlite3.Connection, root: Path) -> Callable[[str], byt
     def source(path: str) -> bytes | None:
         if ownership.classify(path) is ownership.Ownership.PAGE:
             return stored(path)
-        found = read.page_source(tx, root, path)
+        found = read.file_source(root, path)
         return None if found is None else found[0]
     return source
 
@@ -1846,7 +1942,8 @@ def _binary_debt(conn: sqlite3.Connection, limit: int) -> list[str]:
 
 
 def _binary_owners(conn: sqlite3.Connection, path: str, names: Iterable[str]) -> set[str]:
-    """The pages that own a binary: its companions, and the pages whose body links name it.
+    """The pages that own a binary: its companions, and the pages whose body links name it, from the graph's index or
+    from the text of a page without graph rows (`_text_claims`).
 
     The index includes plain body links alongside embeds. Conservatively inherit from both."""
     from .. import originals
@@ -1859,6 +1956,11 @@ def _binary_owners(conn: sqlite3.Connection, path: str, names: Iterable[str]) ->
         f"SELECT DISTINCT source_path FROM {links} WHERE body_link = 1 "
         "AND lookup_key IN (SELECT value FROM json_each(?))",
         (json.dumps(sorted(names)),),
+    ))
+    owners.update(page for (page,) in conn.execute(
+        "SELECT i.key FROM json_each(?) j CROSS JOIN sensitivity_claims c ON c.lookup_key = j.value AND c.reverse = 0 "
+        "JOIN sensitivity_items i ON i.item_id = c.stater WHERE i.retired = 0",
+        (json.dumps([TEXT_KEY + name for name in sorted(names)]),),
     ))
     return owners
 
@@ -2327,20 +2429,46 @@ def _recheck_one(batch: _Batch, item: int, cls: str) -> None:
     batch.changed.update(lost)
 
 
-def page_debt(conn: sqlite3.Connection, limit: int) -> list[str]:
-    """The pages that a derivation without the page step left behind, oldest key first."""
+def page_debt(conn: sqlite3.Connection, limit: int, after: str = "") -> list[str]:
+    """The pages that a derivation without the page step left behind, oldest key first, from the key `after` on."""
     return [row[0] for row in conn.execute(
-        f"SELECT key FROM {OWED} WHERE key < '/' UNION ALL SELECT key FROM {OWED} WHERE key >= '0' "
-        "ORDER BY key LIMIT ?", (limit,),
+        f"SELECT key FROM {OWED} WHERE key > ?1 AND key < '/' UNION ALL "
+        f"SELECT key FROM {OWED} WHERE key > ?1 AND key >= '0' ORDER BY key LIMIT ?2", (after, limit),
     )]
+
+
+def _derive_owed(
+    tx: sqlite3.Connection, root: Path, limit: int, over: Callable[[], bool], failed: list[Exception], *,
+    rules: ClaimRules, held: frozenset[str],
+) -> tuple[int, int]:
+    """Derive at most `limit` owed pages, each alone (`_derive_alone`), and at least one: it ends when it is `over`.
+
+    A page keeps its debt when its file cannot be read, and the next page goes on. It also keeps it when storage fails,
+    which waits in `failed` and ends the part. Returns how many pages it derived, and how many files it could not read.
+    """
+    source = _owed_page_source(tx, root)
+    derived = unread = 0
+    after, before = "", len(failed)
+    while derived < limit and len(failed) == before and not (derived and over()):
+        if not (owed := page_debt(tx, 1, after)):
+            break
+        (after,) = owed
+        with _on_its_own(tx, failed):
+            read = _derive_alone(tx, root, after, source, rules=rules, held=held)
+            derived += read
+            unread += not read
+    return derived, unread
 
 
 def rebuild(tx: sqlite3.Connection, root: Path, *, temp: bool = False) -> None:
     """Derive the lineage of every page and binary, queue Records rows, and set the readiness mark.
 
-    Migration and a claim-rules change run it. Retired names stay: they are durable store data. `temp` says that the
-    tables are private copies (`create_schema`), which carry no naming proof.
+    Its pages are those of the registry pass (`rederive.page_domain`), so also the files that an index holds and the
+    store does not own. Migration and a claim-rules change run it. Retired names stay: they are durable store data.
+    `temp` says that the tables are private copies (`create_schema`), which carry no naming proof.
     """
+    from . import rederive
+
     for table in TABLES:
         tx.execute(f"DELETE FROM {table}")  # noqa: S608 - closed table names
     tx.execute(f"DELETE FROM {OWED} WHERE key < '/' OR key >= '0'")
@@ -2348,16 +2476,17 @@ def rebuild(tx: sqlite3.Connection, root: Path, *, temp: bool = False) -> None:
         prove_name_rule(tx)
     rules = claim_rules(root)
     held = frozenset(sensitivity_classes.held_keys(root))
-    # The lexical catalogue also holds files that the store does not own. A file of a collection's folder is in neither
-    # table; stored lineage has an item for it once a commit refreshed it.
-    known = "SELECT path FROM store_pages UNION SELECT path FROM pages"
-    if temp:
-        known += " UNION SELECT key FROM main.sensitivity_items WHERE retired = 0 AND key NOT LIKE '/%'"
-    paths = [row[0] for row in tx.execute(f"{known} ORDER BY path")]
+    paths = [row[0] for row in tx.execute(f"{rederive.page_domain(tx)} ORDER BY path")]
     source = _owed_page_source(tx, root)
     # Chunks bound the bytes held at once; a claim between chunks resolves when its target takes its names.
     for start in range(0, len(paths), _REBUILD_PAGES):
-        derive_pages(tx, root, paths[start:start + _REBUILD_PAGES], source, rules=rules, held=held)
+        chunk = paths[start:start + _REBUILD_PAGES]
+        raised: list[Exception] = []
+        with _on_its_own(tx, raised):
+            derive_pages(tx, root, chunk, source, rules=rules, held=held)
+        if raised:
+            for path in chunk:  # The page that raised fails alone.
+                _derive_alone(tx, root, path, source, rules=rules, held=held)
     owe_every_binary(tx)
     while binaries := _binary_debt(tx, _REBUILD_PAGES):
         _derive_binaries(tx, binaries)
@@ -2455,18 +2584,22 @@ def _name_items(batch: _Batch, after: int | None, over: Callable[[], bool]) -> i
 
     The relations of a page without graph rows are in its text, which this pass does not read. Such a page gets a debt
     row, so the ticks after the pass derive it, and filtering reads refuse until they have. So does the item that an
-    earlier release left at the old path of a page that moved, and an indexed file to which a migration gave no item.
+    earlier release left at the old path of a page that moved, and a page of the registry pass without an item, such as
+    a file that a migration of an earlier release left out. No other page owes anything, and no page that this rule
+    derived already (`_text_claims`), so a pass that starts again adds no debt.
 
     An item takes its names after the claims that wait for them have their edges. When the part is `over` between those,
     the item stays the next one, and the claims without an edge show what is left.
     """
+    from . import rederive
+
     tx = batch.tx
     items = tx.execute(
         "SELECT item_id, key, retired FROM sensitivity_items WHERE item_id > ? ORDER BY item_id LIMIT ?",
         (after or 0, NAME_ITEMS),
     ).fetchall()
     if items and after is None:
-        tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT path FROM pages p "
+        tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT path FROM ({rederive.page_domain(tx)}) p "
                    "WHERE NOT EXISTS (SELECT 1 FROM sensitivity_items i WHERE i.key = p.path)")
     after = after or 0
     for item, key, retired in items:
@@ -2482,8 +2615,12 @@ def _name_items(batch: _Batch, after: int | None, over: Callable[[], bool]) -> i
             names = set().union(*map(_names_of_path, held))
             for target, reverse in dict.fromkeys((target, reverse) for (_, reverse), target in stated.items()):
                 _claim(claims, target, reverse=bool(reverse))
-            if not retired and not key.startswith("/") and _lacks_graph_rows(tx, key):
-                tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) VALUES (?)", (key,))
+            if not retired and not key.startswith("/") and (TEXT_KEY, 0) not in stated:
+                tx.execute(
+                    f"INSERT OR IGNORE INTO {OWED}(key) SELECT ?1 WHERE NOT EXISTS("
+                    "SELECT 1 FROM graph_dependency_coverage WHERE source_path = ?1) AND "
+                    "(?2 OR NOT EXISTS(SELECT 1 FROM store_pages WHERE path = ?1))", (key, _is_markdown(key)),
+                )
         while _cite_waiting(batch, [(name, item) for name in names - held], NAME_CLAIMS):
             if over():
                 return after
@@ -2701,9 +2838,11 @@ def settle(
 ) -> str:
     """Run one bounded lineage batch on the store thread, then use any remaining budget for rechecks.
 
-    A part of the naming pass also ends at `deadline`, or once `stop` is true, such as when a request waits. In any
-    other batch each part fails alone (`_on_its_own`), and the batch raises once it has stored the others. Removals and
-    rechecks read what the parts before them derive, so they wait until none of those fails.
+    A part of the naming pass and the owed pages also end at `deadline`, or once `stop` is true, such as when a request
+    waits; a batch derives at least one page. In any batch but one of the naming pass each part fails alone
+    (`_on_its_own`), and the batch raises once it has stored the others. Removals and rechecks read what the parts
+    before them derive, so they wait until none of those fails and every owed file could be read. A batch that finds
+    only files that it cannot read raises as well, so the store thread tries them again later and does not spin.
 
     A claim-rules change that no registry pass will reach, such as a release that changes the pack's
     inheriting relations, asks the registry pass for one; it derives every page again and sets the mark.
@@ -2720,10 +2859,13 @@ def settle(
     # Without a class scope no release decision reads lineage, so the batch keeps every kept decision; with one,
     # classes may spread to rows of any collection, and the batch drops them all.
     current = policy.load(root)
+
+    def over() -> bool:
+        return (deadline is not None and time.monotonic() >= deadline) or (stop is not None and stop())
+
     with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
         if _name_rule_due(tx):
-            _name_again(tx, lambda: (deadline is not None and time.monotonic() >= deadline)
-                        or (stop is not None and stop()))
+            _name_again(tx, over)
             return rederive.ADVANCED
         rules = claim_rules(root)
         removals = _removals_waiting(tx)
@@ -2738,10 +2880,8 @@ def settle(
         budget = TICK_ITEMS
         with _on_its_own(tx, failed):
             budget -= _spread_removals(tx, budget)
-        if pages := page_debt(tx, budget):
-            with _on_its_own(tx, failed):
-                derive_pages(tx, root, pages, _owed_page_source(tx, root), rules=rules, held=held)
-                budget -= len(pages)
+        derived, unread = _derive_owed(tx, root, budget, over, failed, rules=rules, held=held)
+        budget = 0 if derived and over() else budget - derived
         if budget > 0 and (binaries := _binary_debt(tx, budget)):
             with _on_its_own(tx, failed):
                 _derive_binaries(tx, binaries)
@@ -2754,7 +2894,7 @@ def settle(
                     derive_rows(tx, root, rows, rules=rules, held=held, known=known)
                     budget -= len(rows)
         resolved = 0
-        if budget > 0 and not failed:
+        if budget > 0 and not failed and not unread:
             with _on_its_own(tx, failed):
                 if _removals_waiting(tx):
                     resolved = _resolve_removals(tx, _plan_removals(tx, root, budget).batch)
@@ -2764,6 +2904,8 @@ def settle(
                     recheck(tx, budget)
         advanced = _due(tx) or bool(resolved and _removals_waiting(tx))
         waiting = _removals_waiting(tx)
+        if unread and budget == TICK_ITEMS:
+            failed.append(OSError(f"{unread} files that owe their sensitivity are there and cannot be read"))
     if failed:
         raise ExceptionGroup("parts of a sensitivity lineage batch failed; the others are stored", failed)
     return rederive.ADVANCED if advanced else rederive.WAITING if waiting else rederive.DONE
@@ -2962,7 +3104,8 @@ def unsettled(conn: sqlite3.Connection, digest: str | None) -> str | None:
 #: Binaries' companion candidates are structural, so a missing optional companion gives the owner no repair.
 _NAMES_NOTHING = (
     "SELECT c.stater, c.target FROM sensitivity_claims c JOIN sensitivity_items i ON i.item_id = c.stater "
-    f"WHERE i.key < '{BINARY_KEY}' OR i.key >= '{BINARY_KEY[:-1]}0' GROUP BY c.stater, c.reverse, c.target "
+    f"WHERE (i.key < '{BINARY_KEY}' OR i.key >= '{BINARY_KEY[:-1]}0') AND c.target != '' "
+    "GROUP BY c.stater, c.reverse, c.target "
     "HAVING NOT MAX(EXISTS(SELECT 1 FROM sensitivity_names n WHERE n.lookup_key = c.lookup_key) "
     f"OR EXISTS(SELECT 1 FROM {RETIRED} r WHERE r.lookup_key = c.lookup_key AND r.reverse = 0))"
 )

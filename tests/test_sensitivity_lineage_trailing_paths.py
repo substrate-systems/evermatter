@@ -720,7 +720,7 @@ def test_the_naming_proof_needs_every_trigger(stored, writer):  # noqa: F811
     triggers = [name for (name,) in writer.connection.execute(
         "SELECT name FROM sqlite_master WHERE type = 'trigger' AND name LIKE 'sensitivity_name_rule_%'",
     )]
-    assert len(triggers) == 3
+    assert len(triggers) == 4
     for name in triggers:
         with writer.handle.transaction() as tx:
             tx.execute(f"DROP TRIGGER {name}")

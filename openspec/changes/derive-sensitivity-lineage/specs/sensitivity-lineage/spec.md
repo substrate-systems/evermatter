@@ -137,7 +137,7 @@ When a stored item that holds a class is removed, the store SHALL keep its class
 
 ### Requirement: A new naming rule adds names to every item
 
-A change of the naming rule SHALL give each stored item, retired name and pending removal the trailing paths of each path that it has or had, and the rule's keys of each claim that it keeps. It SHALL remove no name, derive only the pages without graph rows, and leave an unproven item unproven. It SHALL cut no title, except in a vault whose managed root is the vault root, where a name with a slash does not show whether it is a path.
+A change of the naming rule SHALL give each stored item, retired name and pending removal the trailing paths of each path that it has or had, and the rule's keys of each claim that it keeps. It SHALL remove no name, derive only the pages without graph rows or an item that the rule has not derived yet, and leave an unproven item unproven. It SHALL cut no title, except in a vault whose managed root is the vault root, where a name with a slash does not show whether it is a path.
 
 #### Scenario: An existing store holds a removed page when the naming rule changes
 
@@ -258,7 +258,7 @@ When a removal's claims may still bring a class that stored lineage lacks, the s
 
 ### Requirement: Lineage follows every change
 
-A page derivation SHALL update the lineage of each page it derives or removes, and give a new class to every transitive citer, in its own transaction. A page without graph rows SHALL take its claims from its text. A moved page SHALL keep its item. A trigger SHALL record debt when a Records write changes a value that the row's lineage reads. The store thread SHALL derive the pending lineage. At every committed snapshot, every citer SHALL hold every class its target holds.
+A page derivation SHALL update the lineage of each page it derives or removes, and give a new class to every transitive citer, in one transaction. A page without graph rows SHALL take its claims, and the files that it embeds, from its text. A moved page SHALL keep its item. A trigger SHALL record debt when a Records write changes a value that a row's lineage reads. The store thread SHALL derive pending lineage. At every committed snapshot, each citer SHALL hold every class its target holds.
 
 #### Scenario: A build without the page step leaves debt
 
@@ -276,6 +276,11 @@ A page derivation SHALL update the lineage of each page it derives or removes, a
 - **WHEN** the page goes to the trash, or it is a Markdown file that the store does not own
 - **THEN** it holds the label's class, and a note that cites it is withheld from a caller from whom the class is withheld
 
+#### Scenario: A page without graph rows embeds a file
+
+- **WHEN** a labelled page that embeds a file goes to the trash, or is a Markdown file that the store does not own
+- **THEN** the file holds the label's class until the page is deleted or no longer names it
+
 #### Scenario: The owner takes the label off a moved page
 
 - **WHEN** a labelled page moved, also to the trash and back, and the owner then takes its label off
@@ -285,6 +290,23 @@ A page derivation SHALL update the lineage of each page it derives or removes, a
 
 - **WHEN** the owner revises a collection's manifest without changing its floor, its projects, its inheriting link fields or its shared view page
 - **THEN** no row of the collection owes a lineage proof, and a later restricted update of a row proves it in its own transaction, however many revisions passed since its last proof
+
+### Requirement: A page that cannot be derived stops no other page
+
+A page whose file is there and cannot be read SHALL keep its item and its debt until the store can read it. A page whose derivation raises an error of its own SHALL count as unknown until it changes. Every other page SHALL be derived. A storage error SHALL leave the debt of the page in place.
+
+#### Scenario: A file cannot be read
+
+- **GIVEN** a labelled Markdown file that the store does not own, and a note that cites it
+- **WHEN** the system refuses to read the file while the store derives it
+- **THEN** each filtering read under a class policy refuses with the retry outcome, and the owner reads as before
+- **AND** once the file can be read again, the note is withheld from a caller from whom the class is withheld
+
+#### Scenario: The derivation of one page raises
+
+- **WHEN** a store-thread tick or a migration derives pages that owe their lineage, and one of them raises an error of its own
+- **THEN** that page and its citers are withheld as unknown, every other page is derived, and filtering reads no longer refuse
+- **AND** the next change of the page derives it again
 
 ### Requirement: Restricted row writes check derived lineage
 
@@ -414,7 +436,7 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 
 ### Requirement: A store proves that its lineage follows the release's naming rule
 
-A store without the naming proof SHALL name every item again. A transaction SHALL end when its time is over or a request waits, between two items or two groups of one item's citers, and the next SHALL go on there. The pass SHALL NOT wait for an overlay file. When a release with another naming rule derives an item, or keeps the names of a removed one, that transaction SHALL delete the proof, even if it does not know it. A change of the claim rules SHALL make the store derive every page again.
+A store without the naming proof SHALL name every item again. A transaction SHALL end when its time is over or a request waits, between two items or two groups of one item's citers, and the next SHALL go on there. The pass SHALL NOT wait for an overlay file. When a release with another naming rule derives or removes an item, or retires a name, that transaction SHALL delete the proof, even if it does not know it. A change of the claim rules SHALL make the store derive every page again.
 
 #### Scenario: A release changes only the naming rule
 
@@ -431,7 +453,7 @@ A store without the naming proof SHALL name every item again. A transaction SHAL
 
 #### Scenario: A migration finds an indexed file that the store does not own
 
-- **WHEN** a vault with a labelled Markdown file outside the store's own pages, whose index rows are current, migrates to the store
+- **WHEN** a vault with a labelled Markdown file outside the store's own pages, also in a collection's folder, whose index rows are current, migrates to the store
 - **THEN** a note that cites the file holds the label's class
 
 #### Scenario: Many pages cite one item by a trailing path

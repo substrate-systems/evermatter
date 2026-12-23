@@ -7,6 +7,8 @@ OpenSpec derive-sensitivity-lineage, "Lineage follows every change". The policy 
 
 from __future__ import annotations
 
+import logging
+import sqlite3
 from contextlib import contextmanager
 
 import pytest
@@ -32,7 +34,7 @@ from test_sensitivity_lineage import (
     settle_once,
     withheld_from_external,
 )
-from test_sensitivity_lineage_trailing_paths import OUTSIDE, finish_upgrade, move, named
+from test_sensitivity_lineage_trailing_paths import OUTSIDE, SCAN, finish_upgrade, move, named, record_scan
 from test_sensitivity_lineage_unindexed_bodies import not_indexed
 from test_vault_store_migration import build_indexes, migrate_apply, vault  # noqa: F401
 from test_vault_store_read_write import stored, writer  # noqa: F401
@@ -40,7 +42,7 @@ from test_vault_store_readers import restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, kbdir, layout, semantic_units, sensitivity_classes
+from evermatter import commands, kbdir, layout, semantic_units, sensitivity_classes, vault as vault_files
 from evermatter.governance import store
 from evermatter.governance.principal import request_scope
 from evermatter.vault_store import derivation, projector, sensitivity_lineage, write
@@ -206,15 +208,17 @@ def test_a_file_that_the_store_does_not_own_keeps_the_classes_that_its_text_give
     assert withheld_from_external(served, [DIGEST, OPEN]) == {DIGEST}
 
 
-def test_a_migration_derives_the_indexed_files_that_the_store_does_not_own(vault):  # noqa: F811
+@pytest.mark.parametrize("path", OUTSIDE)
+def test_a_migration_derives_the_indexed_files_that_the_store_does_not_own(vault, path):  # noqa: F811
     """Defect: the migration derived the pages of the store alone. No later sweep reads a file again whose index rows
-    match it, so the page that cites the labelled file is served for good."""
+    match it, so the page that cites the labelled file is served for good. Search indexes the text of the first file,
+    and only the identity index holds the second one."""
     restrict_external(vault, HEALTH)
-    for path, body in {
-        OUTSIDE[0]: LABELLED, DIGEST: cites("Visit Digest", OUTSIDE[0].removesuffix(".md")), OPEN: PLAIN,
+    for file, body in {
+        path: LABELLED, DIGEST: cites("Visit Digest", path.removesuffix(".md")), OPEN: PLAIN,
     }.items():
-        (vault / path).parent.mkdir(parents=True, exist_ok=True)
-        (vault / path).write_bytes(body)
+        (vault / file).parent.mkdir(parents=True, exist_ok=True)
+        (vault / file).write_bytes(body)
     build_indexes(vault)
     assert migrate_apply(vault) == 0
     assert withheld_from_external(vault, [DIGEST, OPEN]) == {DIGEST}
@@ -236,7 +240,7 @@ def release_without_graphless_text(monkeypatch):
 
     with monkeypatch.context() as earlier:
         earlier.setattr(sensitivity_lineage, "NAME_RULE", 2)
-        earlier.setattr(sensitivity_lineage, "_lacks_graph_rows", lambda *_arguments: False)
+        earlier.setattr(sensitivity_lineage, "_text_alone", lambda *_arguments: False)
         earlier.setattr(sensitivity_lineage, "derive_pages", derive_pages)
         yield
 
@@ -298,7 +302,8 @@ def test_an_update_derives_the_stored_pages_of_this_kind_again(served, writer, m
         # A migration of the earlier release derived no file that the store does not own.
         with writer.handle.transaction() as tx:
             batch = sensitivity_lineage._Batch(tx)
-            sensitivity_lineage._forget(batch, item_at(writer, OUTSIDE[0]))
+            for path in OUTSIDE:
+                sensitivity_lineage._forget(batch, item_at(writer, path))
             sensitivity_lineage._finish(batch)
 
     # The store thread stops after each batch. Until the last page has its classes, every filtering read asks to wait.
@@ -312,13 +317,246 @@ def test_an_update_derives_the_stored_pages_of_this_kind_again(served, writer, m
         owed.append(sensitivity_lineage.page_debt(writer.connection, 100))
     most = max(owed, key=len)
     assert {trashed, *OUTSIDE} <= set(most), "the pages whose relations no graph row holds"
-    assert not {CLINIC, DIGEST, REVIEW, OPEN} & set(most), "the graph holds the relations of every other page"
+    assert not {CLINIC, DIGEST, REVIEW, OPEN} & set(most), "the graph holds the relations of these pages"
+    generated = {path for (path,) in writer.connection.execute("SELECT path FROM store_pages WHERE path NOT LIKE '%.md'")}
+    assert generated and not generated & set(most), "a page that is no Markdown states no relation"
     left = [*range(len(most), 0, -2), 0]
     assert [len(pages) for pages in owed[-len(left):]] == left, "each batch reads two pages"
 
     settle_lineage(served, writer)
     assert withheld_from_external(served, [DIGEST, REVIEW, OPEN]) == {DIGEST, REVIEW}
     reads_as_fresh(served)
+
+    # An earlier release writes lineage after a revert, so the pass starts again. This release derived all these pages.
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE sensitivity_items SET content = content WHERE key = ?", (OPEN,))
+    assert not named(writer)
+    while not named(writer):
+        settle_once(served, writer)
+        assert sensitivity_lineage.page_debt(writer.connection, 100) == []
+    assert withheld_from_external(served, [DIGEST, REVIEW, OPEN]) == {DIGEST, REVIEW}
+
+
+def test_an_update_after_a_revert_derives_again_what_the_older_release_removed(served, writer, monkeypatch):  # noqa: F811
+    """Defect: the update owes the files that the store does not own. The older release finds their debt after a revert,
+    reads the store alone and removes their items. It writes nothing else for an item without a class, so the store
+    kept the naming proof, and a class that the files gain later reached no page that cites them."""
+    restrict_external(served, HEALTH)
+    citers = [DIGEST, REVIEW]
+    commit(writer, {
+        CLINIC: UNLABELLED, OPEN: PLAIN,
+        **{citer: cites("Visit", path.removesuffix(".md")) for citer, path in zip(citers, OUTSIDE, strict=True)},
+    })
+    for path in OUTSIDE:
+        save_outside(served, writer, path)
+    settled(served, writer)
+    with writer.handle.transaction() as tx:
+        tx.executemany(f"INSERT INTO {sensitivity_lineage.OWED}(key) VALUES (?)", [(path,) for path in OUTSIDE])
+    with monkeypatch.context() as older:
+        older.setattr(sensitivity_lineage, "NAME_RULE", 0)
+        older.setattr(sensitivity_lineage, "_name_rule_due", lambda _conn: False)
+        older.setattr(sensitivity_lineage, "_text_alone", lambda *_arguments: False)
+        older.setattr(sensitivity_lineage, "_owed_page_source",
+                      lambda tx, root: sensitivity_lineage.stored_page_source(tx))
+        settle_lineage(served, writer)
+        assert [item_at(writer, path) for path in OUTSIDE] == [None, None]
+
+    assert finish_upgrade(served, writer) == 0
+    commit(writer, {CLINIC: LABELLED})
+    settled(served, writer)
+    assert withheld_from_external(served, [*citers, OPEN]) == set(citers)
+
+
+@contextmanager
+def unreadable(monkeypatch, *paths):
+    """Each file of `paths` is there, and the system refuses to read it."""
+    read_file = vault_files.read_disk_bytes_without_pinning
+
+    def refuse(path):
+        if any(path.as_posix().endswith(f"/{name}") for name in paths):
+            raise PermissionError(13, "Permission denied", str(path))
+        return read_file(path)
+
+    with monkeypatch.context() as blocked:
+        blocked.setattr(vault_files, "read_disk_bytes_without_pinning", refuse)
+        yield
+
+
+@pytest.mark.parametrize("found_by", ["a save", "a tick"])
+def test_a_file_that_cannot_be_read_is_not_taken_for_a_removed_one(served, writer, monkeypatch, found_by):  # noqa: F811
+    """Defect: the item of a file goes when the file cannot be read, so the page that cites it is served. Reads wait for
+    the file, a batch derives the other pages, and a file that is really gone leaves no item."""
+    restrict_external(served, HEALTH)
+    kept, other = sorted(OUTSIDE)
+    commit(writer, {CLINIC: LABELLED, DIGEST: cites("Visit Digest", kept.removesuffix(".md")), OPEN: PLAIN})
+    for path in OUTSIDE:
+        save_outside(served, writer, path)
+    settled(served, writer)
+    item = item_at(writer, kept)
+    with unreadable(monkeypatch, kept):
+        if found_by == "a save":
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "outside refresh", refresh=(kept,)))
+            derivation.drain(served, writer)
+        with writer.handle.transaction() as tx:
+            tx.executemany(f"INSERT OR IGNORE INTO {sensitivity_lineage.OWED}(key) VALUES (?)", [
+                (path,) for path in ((other,) if found_by == "a save" else (kept, other))
+            ])
+        settle_once(served, writer)
+        assert sensitivity_lineage.page_debt(writer.connection, 9) == [kept], "the other page does not wait"
+        with pytest.raises(ExceptionGroup) as raised:  # The store thread tries again later.
+            settle_once(served, writer)
+        assert kept not in repr(raised.value), "the log names no path"
+        assert item_at(writer, kept) == item
+        with pytest.raises(store.LineageUnsettled):
+            withheld_from_external(served, [DIGEST])
+    settle_lineage(served, writer)
+    assert withheld_from_external(served, [DIGEST, OPEN]) == {DIGEST}
+
+    (served / kept).unlink()
+    write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "outside refresh", refresh=(kept,)))
+    settled(served, writer)
+    assert item_at(writer, kept) is None
+    assert withheld_from_external(served, [DIGEST, OPEN]) == {DIGEST}, "as after every delete"
+
+
+def owe_the_trash(bound):
+    with bound.handle.transaction() as tx:
+        tx.execute(f"INSERT INTO {sensitivity_lineage.OWED}(key) SELECT path FROM store_pages WHERE path LIKE '%/_trash/%'")
+
+
+def in_the_trash(number):
+    return f"Knowledge Base/_trash/2026-12-01/walk-{number}.md"
+
+
+@contextmanager
+def derivation_fails_at(monkeypatch, path, error):
+    derive = sensitivity_lineage._derive_page
+
+    def derive_page(batch, rules, held, page, body):
+        if page == path:
+            derive(batch, rules, held, page, body)
+            raise error
+        derive(batch, rules, held, page, body)
+
+    with monkeypatch.context() as broken:
+        broken.setattr(sensitivity_lineage, "_derive_page", derive_page)
+        yield
+
+
+def test_a_page_whose_derivation_raises_fails_alone(served, writer, monkeypatch, caplog):  # noqa: F811
+    """Defect: one page raises. The debt of every page in its batch stays for ever, so every filtering read refuses."""
+    restrict_external(served, HEALTH)
+    broken = in_the_trash(3)
+    commit(writer, {
+        **{in_the_trash(number): PLAIN for number in range(6)},
+        DIGEST: cites("Visit Digest", broken.removesuffix(".md")), OPEN: PLAIN,
+    })
+    settled(served, writer)
+    owe_the_trash(writer)
+    with derivation_fails_at(monkeypatch, broken, RuntimeError(f"no parse of {broken}")), caplog.at_level(logging.INFO):
+        settle_lineage(served, writer)
+    assert sensitivity_lineage.page_debt(writer.connection, 9) == []
+    assert classes(served, broken) == (sensitivity_classes.UNKNOWN,)
+    assert withheld_from_external(served, [DIGEST, OPEN]) == {DIGEST}
+    said = [record.getMessage() for record in caplog.records if record.name == sensitivity_lineage.log.name]
+    assert len(said) == 1 and "RuntimeError" in said[0] and "walk-3" not in caplog.text
+
+    commit(writer, {broken: note("title: Harbour Walk\ntype: note\n", "The pier was closed.\n")})
+    settled(served, writer)
+    assert withheld_from_external(served, [DIGEST, OPEN]) == set()
+
+
+def test_a_page_keeps_its_debt_when_storage_fails(served, writer, monkeypatch):  # noqa: F811
+    """A full disk says nothing about the page. The pages before it stay derived, and reads refuse until it is."""
+    restrict_external(served, HEALTH)
+    broken = in_the_trash(3)
+    commit(writer, {**{in_the_trash(number): PLAIN for number in range(6)}, OPEN: PLAIN})
+    settled(served, writer)
+    owe_the_trash(writer)
+    with derivation_fails_at(monkeypatch, broken, sqlite3.OperationalError("database or disk is full")):
+        for _ in range(2):
+            with pytest.raises(ExceptionGroup):
+                settle_once(served, writer)
+        assert sensitivity_lineage.page_debt(writer.connection, 9) == [in_the_trash(number) for number in (3, 4, 5)]
+        with pytest.raises(store.LineageUnsettled):
+            withheld_from_external(served, [OPEN])
+    settle_lineage(served, writer)
+    assert classes(served, broken) == ()
+    assert withheld_from_external(served, [OPEN]) == set()
+
+
+def test_a_migration_goes_on_past_a_page_whose_derivation_raises(vault, monkeypatch):  # noqa: F811
+    """The migration derives many pages at once. A page that raises there must not stop it."""
+    restrict_external(vault, HEALTH)
+    for path, body in {CLINIC: PLAIN, DIGEST: cites("Visit Digest", "Notes/Clinic Visit"), OPEN: PLAIN}.items():
+        (vault / path).parent.mkdir(parents=True, exist_ok=True)
+        (vault / path).write_bytes(body)
+    build_indexes(vault)
+    with derivation_fails_at(monkeypatch, CLINIC, RuntimeError("one page")):
+        assert migrate_apply(vault) == 0
+    assert withheld_from_external(vault, [CLINIC, DIGEST, OPEN]) == {CLINIC, DIGEST}
+
+
+@pytest.mark.parametrize("ends", [{"deadline": 0.0}, {"stop": lambda: True}], ids=["out of time", "a request waits"])
+def test_a_batch_of_owed_pages_ends_by_time_and_derives_at_least_one(served, writer, ends):  # noqa: F811
+    """Defect: a batch reads up to `TICK_ITEMS` pages in one transaction, also when each one is large."""
+    commit(writer, {in_the_trash(number): PLAIN for number in range(4)})
+    settled(served, writer)
+    owe_the_trash(writer)
+    for left in (3, 2, 1, 0):
+        sensitivity_lineage.settle(served, writer, **ends)
+        assert len(sensitivity_lineage.page_debt(writer.connection, 9)) == left
+
+
+@pytest.mark.parametrize("place", ["the trash", *OUTSIDE])
+@pytest.mark.parametrize("before_the_update", [False, True])
+def test_a_file_keeps_the_class_of_a_page_without_graph_rows_that_embeds_it(
+    served, writer, monkeypatch, place, before_the_update,  # noqa: F811
+):
+    """Defect: no graph row says that a page in the trash, or a file that the store does not own, embeds the scan. The
+    scan then holds no class, and so does the page that cites it."""
+    restrict_external(served, HEALTH)
+    labelled = note(f"title: Clinic Visit\ntype: note\n{HEALTH}\n", f"![[{SCAN}]]\n")
+    record_scan(served, writer)
+
+    def embed():
+        commit(writer, {DIGEST: cites("Visit Digest", SCAN), OPEN: PLAIN})
+        if place != "the trash":
+            (served / place).parent.mkdir(parents=True, exist_ok=True)
+            (served / place).write_bytes(labelled)
+            write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "outside refresh", refresh=(place,)))
+            settled(served, writer)
+            return place
+        commit(writer, {CLINIC: labelled})
+        settled(served, writer)
+        write_files(served, writer)
+        trashed = to_trash(served, writer, CLINIC)
+        settled(served, writer)
+        return trashed
+
+    if before_the_update:
+        with release_without_graphless_text(monkeypatch):
+            page = embed()
+            assert finish_upgrade(served, writer) == 0
+            assert sensitivity_lineage.file_classes(served, SCAN) == ()
+        assert finish_upgrade(served, writer) == 0
+    else:
+        page = embed()
+    assert sensitivity_lineage.file_classes(served, SCAN) == ("health",)
+    assert withheld_from_external(served, [DIGEST, OPEN]) == {DIGEST}
+    assert sensitivity_lineage.claims_naming_nothing(writer.connection, 9) == []
+    reads_as_fresh(served)
+
+    # The file follows the text of the page.
+    plain = labelled.replace(f"![[{SCAN}]]".encode(), b"No scan.")
+    if place == "the trash":
+        commit(writer, {page: plain})
+    else:
+        (served / place).write_bytes(plain)
+        write.commit(writer, write.StoreChange(write.Origin.GOVERNED, "outside refresh", refresh=(place,)))
+    settled(served, writer)
+    assert sensitivity_lineage.file_classes(served, SCAN) == ()
+    assert withheld_from_external(served, [DIGEST, OPEN]) == set()
 
 
 def test_a_file_that_a_relayout_moves_before_the_update_read_it_is_read(served, writer, monkeypatch):  # noqa: F811
