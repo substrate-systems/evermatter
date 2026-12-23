@@ -849,7 +849,8 @@ class _Call(NamedTuple):
 
 
 class _Starts(NamedTuple):
-    """What one row says of the hook's fetches at the start of a chat."""
+    """What one row of the hook says of the fetches at the start of a chat. A row that says nothing of one still
+    tells the time, and with it which fetches nobody will tell of any more."""
 
     at: float
     implementation: str
@@ -924,7 +925,7 @@ def _judged_call(row: dict, at: float, deep_digests: frozenset[str]) -> _Call | 
 
 
 def _start_fetches(row: dict, at: float) -> _Starts | None:
-    """What a row says of the fetches at the start of a chat; None when it says nothing of one."""
+    """What a row says of the fetches at the start of a chat; None for a row that no hook wrote."""
     note = row.get("hook_fetch")
     if not isinstance(note, dict):
         return None
@@ -933,8 +934,6 @@ def _start_fetches(row: dict, at: float) -> _Starts | None:
         (end["id"], end["outcome"] == "arrived", end["ms"], at - end["ago_s"])
         for end in note.get("told") or () if end["for"] == "start"
     )
-    if own is None and not told:
-        return None
     return _Starts(
         at, str(row.get("implementation") or "python"), row.get("release"), row.get("startup") is True, own, told
     )

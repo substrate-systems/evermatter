@@ -11,6 +11,7 @@ import io
 import json
 import re
 import time
+import uuid
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -201,7 +202,9 @@ def _recall(client: TestClient, body: dict, *, key: str = KEY, route: str = "rec
 
 def test_a_recall_over_rest_leaves_the_row_that_a_tool_call_leaves(service) -> None:
     """Failure: nobody can see how long the hook's fetches took, or the row holds what the person wrote."""
-    fetch = {SESSION_HEADER: "1", HEADER: f"start.{10:016x},prompt.{9:016x}.gave_up.800.30"}
+    correlation = str(uuid.uuid4())  # the service's outer layer gives each request one that brings none
+    fetch = {SESSION_HEADER: "1", HEADER: f"start.{10:016x},prompt.{9:016x}.gave_up.800.30",
+             "x-evermatter-request-id": correlation}
     began = time.perf_counter()
     assert _recall(service, {"turn": "", "client": "claude-code"}, **fetch).status_code == 200
     waited = (time.perf_counter() - began) * 1000
@@ -212,7 +215,7 @@ def test_a_recall_over_rest_leaves_the_row_that_a_tool_call_leaves(service) -> N
         "activate_context", "recall_context", "rest", "ok")
     assert 0 < hooked["total_ms"] <= waited
     assert (hooked["implementation"], hooked["client_name"]) == ("python", "claude-code")
-    assert hooked["release"] and hooked["request_id"] != agent["request_id"]
+    assert hooked["release"] and hooked["request_id"] == correlation
     assert any(span["name"].startswith("command.") for span in hooked["spans"])
     assert hooked["hook_fetch"] == {"for": "start", "id": f"{10:016x}", "told": [
         {"for": "prompt", "id": f"{9:016x}", "outcome": "gave_up", "ms": 800, "ago_s": 30}]}
@@ -256,7 +259,7 @@ def test_a_row_that_finds_no_room_leaves_the_mark_of_a_gap(service, monkeypatch)
     monkeypatch.setattr(authorization_transport, "submit_exact_observation", lambda observation: False)
     row = server_rest._RecallRow(SimpleNamespace(headers={}), "recall_context")
     row.submit(outcome="ok", duration_ms=40.0, request_id="r1")
-    assert call_ledger.gap_marker_path().exists()
+    assert call_ledger.last_append_failure() is not None
 
 
 def test_the_judge_hears_from_the_hook_that_a_chat_started_without_its_context(run, service, monkeypatch) -> None:

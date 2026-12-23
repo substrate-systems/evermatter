@@ -425,8 +425,8 @@ def test_a_recall_over_rest_is_no_client_of_the_census(ledger_dir: Path) -> None
 
     check = doctor._check_mcp_clients()
 
-    assert check.message.startswith("1 tool call(s) in the last 24 hours: ")
-    assert "hook-client" not in check.message
+    assert check.message.startswith("1 tool call(s) since ")
+    assert "live-client" in check.message and "hook-client" not in check.message
 
 
 def test_the_census_reads_the_archived_ledger_to_reach_the_start_of_the_day(ledger_dir: Path) -> None:
