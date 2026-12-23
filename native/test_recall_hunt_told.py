@@ -31,6 +31,7 @@ from evermatter import init, kbdir, lexstore, read_engine_client, readiness
 from evermatter.collection_store import capability, connection
 
 counted: dict = {}
+asked: list[str] = []
 
 
 def told_words() -> list[str]:
@@ -46,12 +47,15 @@ def test_what_stands_behind_a_difference(engine, tmp_path, monkeypatch, packets,
     seed = int(os.environ["EVERMATTER_HUNT_SEED"])
     monkeypatch.setattr(init, "NEW_VAULT_LAYOUT", kbdir.Layout.ROOT)
     real_statistics = lexstore.LexicalStore._admitted_corpus_statistics
+    real_ranked = lexstore.LexicalStore._bm25_query
+    real_carried = lexstore.LexicalStore.carry_term_statistics
     real_compared = hunted.compared
 
     def statistics(self, conn, scope, admitted):
         entry, generation = real_statistics(self, conn, scope, admitted)
-        rows = dict(conn.execute("SELECT p.path, fts.stemmed FROM fts JOIN pages p ON p.rowid = fts.rowid WHERE p.in_kb = 1"))
-        every = {path for (path,) in conn.execute("SELECT path FROM pages WHERE in_kb = 1")}
+        pages = lexstore.lexical_source(conn, "pages")
+        rows = dict(conn.execute(f"SELECT p.path, fts.stemmed FROM fts CROSS JOIN {pages} p ON p.rowid = fts.rowid WHERE p.in_kb = 1"))
+        every = {path for (path,) in conn.execute(f"SELECT p.path FROM {pages} p WHERE p.in_kb = 1")}
         raw = {path for path in rows if path.split("/")[0] in ("Sources", "Evidence")}
         frequency = Counter(word for path, text in rows.items() if path in admitted for word in set(text.split()))
         theirs = dict(entry.statistics.document_frequency)
@@ -69,8 +73,20 @@ def test_what_stands_behind_a_difference(engine, tmp_path, monkeypatch, packets,
         })
         return entry, generation
 
+    def ranked(self, conn, tokens, k, scope, *args, **options):
+        found = real_ranked(self, conn, tokens, k, scope, *args, **options)
+        kept = {name: value for name, value in options.items() if name in ("min_matched_terms", "corroboration_groups", "exclude_navigation")}
+        asked.append(f"{' '.join(tokens)[:120]} {kept} {len(found)}: " + ", ".join(f"{path} {score:.4f}" for path, score in found)[:700])
+        return found
+
+    def carried(self, stems, **options):
+        found = real_carried(self, stems, **options)
+        asked.append(f"carried {stems[:20]}: {found.value[0] if found.value else found}, {found.value[1] if found.value else ''}")
+        return found
+
     async def compared(client, engine_client, root, packets, args):  # noqa: F811
         counted.clear()
+        asked.clear()
         packet, served, took = await real_compared(client, engine_client, root, packets, args)
         if served is None:
             return packet, served, took
@@ -92,7 +108,7 @@ def test_what_stands_behind_a_difference(engine, tmp_path, monkeypatch, packets,
             print("  a new engine:", fresh.status, fresh.reason, "like Python" if fresh.status == "served" and not difference(
                 packet, at_one_time(packet, fresh.reply)) else "like the old engine" if fresh.status == "served" and not difference(
                 served.reply, at_one_time(served.reply, fresh.reply)) else "like none", flush=True)
-            for line in told_words():
+            for line in [*told_words(), *dict.fromkeys(asked)]:
                 print("  " + line[:900], flush=True)
             lines = [line for line in found.splitlines() if line[:1] in "+-" and any(
                 name in line for name in ("source_ref", "overflow", "rare", "retrieval", '"title"', "links_omitted", '"reason"'))]
@@ -101,6 +117,8 @@ def test_what_stands_behind_a_difference(engine, tmp_path, monkeypatch, packets,
 
     told = {"behind": 0, "store": None}
     monkeypatch.setattr(lexstore.LexicalStore, "_admitted_corpus_statistics", statistics)
+    monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", ranked)
+    monkeypatch.setattr(lexstore.LexicalStore, "carry_term_statistics", carried)
     monkeypatch.setattr(hunted, "compared", compared)
     with store_vault(tmp_path, monkeypatch, coordinator_url) as root:
         monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
