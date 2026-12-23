@@ -15,8 +15,8 @@
 **Goals**
 - A search can include related categories on request, in one search, with exact hits first and a reason on every other hit.
 - A short category search tells the agent which nearby words the vault uses.
-- The category limit is a guard, not a vocabulary rule, and the owner sets it.
-- Nothing stored changes. Every request that exists today keeps its reply, except the two named in D10 and D12.
+- The category limit is a guard, not a vocabulary rule; the owner sets it for the store, and every page derives under the same value.
+- Nothing stored changes except the derived unit rows, which derive again through the existing path when the category limit changes (D11). Every request that exists today keeps its reply, except the two named in D10 and D12.
 
 **Non-goals**
 - No ties ship until the proof in D13 says so.
@@ -149,19 +149,24 @@ Rejected:
 - **Suggestions from the category registry instead of unit rows.** A registered word that no statement carries is no help, and an unregistered word in use would be missed.
 - **A paid or newly loaded model for meaning.** Not justified for a hint; spelling and ties work without it.
 
-### D11. The category limit: a fixed ceiling and an owner setting
+### D11. The category limit: one store value that the page binding carries
 
-- **Parse ceiling.** `parse_categories` reads up to a fixed ceiling of 64 categories per statement, a grammar bound in code like the label length. A line over it stays ordinary Markdown, as a line over 8 does today. It replaces `MAX_CATEGORIES = 8`.
-- **Save limit.** A save refuses a statement that it adds or changes when it carries more categories than the owner's `categories_per_statement` setting, with `too_many_categories`, naming the statement's count, the limit and that the owner sets the limit in `memory_settings`. The default is 32, so normal use never meets it; the setting accepts whole numbers from 1 to 64. It is stored in its own small owner-scoped file in the vault state directory, as `time_zone` is, and `reset` returns it to the default.
-- **Stored statements are unaffected.** The setting never changes derived state: a statement already stored keeps its categories, identity and rows whatever the setting, and a save that leaves such a statement unchanged is not refused for it. Only the line the save adds or changes is checked.
-- **What starts to parse differently.** Raising the ceiling from 8 to 64 turns a stored line with 9 to 64 valid categories into a unit when its page is next read. No save could write such a line, because validation refused it; only a hand edit could. No rederive pass is started for it. The proof in D13 counts such lines read-only; if any exist, their pages are re-read through the ordinary per-page reindex.
-- **Rust.** Python and Rust read the same two values: the ceiling is a constant in both, and Python hands the Rust side the owner's limit with the vocabulary it already hands it. A parity case covers a line of 9 categories, a line at the ceiling, one over it, and a save over the limit. This part merges only after 1 January, in step with the Rust side.
+A line's categories decide whether it is a unit at all: a line with 9 categories saved under a limit of 8 is stored as no unit. So the limit is part of the grammar. A store whose pages were derived under one limit and read under another would answer differently for a page saved before a change than for one saved after it. Changing the limit is therefore a parser change for the whole store, and every page derives again.
+
+- **One value.** `semantic_units.MAX_CATEGORIES` becomes the store's effective limit, read from one place. The parser and the save use the same value, as they use 8 today: a line over it stays ordinary Markdown when read, and a save that writes one is refused with `too_many_categories`, naming the statement's count and the limit. There is no separate parse ceiling and save limit, because two values would let a stored line be a unit on one read path and not on another.
+- **Where it lives: the store, not the owner.** The value lives in a small vault file of its own, `_Schema/unit-limits.yaml` (`schema_version: 1`, `max_categories: <n>`), not in a per-owner `memory_settings` file. It changes derived rows for every reader of the store, it must travel with the vault to every machine, backup and export that derives its pages, and it must be one value for every principal, so a per-owner or machine-local file is the wrong home. Without the file the value is the shipped default, 32, high enough that normal use never meets it. Allowed values are whole numbers from 1 to 64.
+- **How it is set.** `memory_settings` shows the value and changes it as `categories_per_statement`, because that is where an owner looks for a setting. Only a caller with owner write authority may change it. The change is written to the vault file with a reason, a snapshot of the replaced bytes and a `log.md` entry, as a registry save is, and the reply says that every page derives again. `reset` removes the file.
+- **What makes the store derive again: the page binding.** Every page binds the semantic-language binding, today `"<schema_version>:<content_hash>"`, and a page whose bound value differs from the current one is parsed again (`semantic_contract.py`). The binding gains a suffix carrying the limit whenever the limit is not 8: `"<schema_version>:<content_hash>:c<n>"`. A limit of 8 keeps today's bytes, so an older store derived under 8 is current under 8. Any other limit changes every page's binding once, and the existing re-derive path parses each page again, as a category save does today. Every site that builds the binding string calls one function that adds the suffix. The file's own content hash, which save guards compare, does not change.
+- **Upgrade.** The shipped default moves from 8 to 32, so the first start of this release re-derives every page of every store once, through the same path. That is the cost of making the default high; keeping 8 as the default would avoid it and keep the arbitrary limit the owner asked to remove.
+- **Lowering never drops a stored unit.** A change to a lower value is refused while any current statement carries more categories than the new value; the refusal names how many statements on how many pages do, read from the existing unit rows. Raising is always allowed, and after it a stored line of 9 categories becomes a unit when its page derives again.
+- **Rust.** The read engine's unit state (`read_engine_unit_state.state`, on the Rust owner's branch) already hands `max_categories` from `semantic_units.MAX_CATEGORIES` to Rust beside the vocabulary. That stays the only source Rust reads: it carries the store's effective value, the setting included. A Rust save checks that its frame states the same value as the store and refuses otherwise. Rust builds the same binding suffix. A parity case covers a 9-category line under 8 (no unit), the same line after a raise to 32 (a unit, in both engines, with the same binding), and a save over the limit. This part merges after 1 January in the release where Rust moves too.
 
 Rejected:
-- **The setting as the parse bound.** The derived units of a page would depend on a setting, so lowering it would drop stored units, and the parser would stop being a function of the page alone.
-- **The setting in the semantic-language registry.** An unknown root field there breaks rollback (D1), and its hash is bound by every page.
-- **A bumped structural format and a full rederive.** The constraints forbid new parser versions, and the only lines affected are hand-written ones that the proof counts.
-- **Keeping 8.** Arbitrary, and met by careful authors, not only by runaway agents.
+- **Save-only limit with a fixed parse ceiling.** Pages saved before and after a change would hold different rows for the same text until each page happened to be parsed again.
+- **Folding the value into the vocabulary digest.** Pages do not bind it, so no page would derive again.
+- **A field in `_Schema/semantic-language-registry.yaml`.** It would change the bound hash, but the file refuses unknown fields, so an older release would reject the whole file after a rollback.
+- **A parser or structural format number.** `STRUCTURAL_FORMAT` describes retained parser facts independent of vocabulary; bumping it is a new parser version, which the constraints forbid, and it would fire once rather than on every change of the value.
+- **A per-owner `memory_settings` file.** The value is a property of the store's derived rows, not of one owner's preferences.
 
 ### D12. The save tools list the categories
 
@@ -176,20 +181,22 @@ An acceptance run, not a CI test:
 - The vault is opened read-only (`vault-read-only-mode`). Candidate ties are given to the harness in a scratch overlay outside the vault; nothing is written to the vault.
 - For each question, exact, widened and plain search (the question as text, no category filter) run with the same limit and paging to the end. No paid model is used.
 - For each candidate tie, count the right and wrong lines it adds over exact search across all questions. A tie stays only if it adds more right lines than wrong ones. If widening as a whole adds more wrong lines than right, the shipped list stays empty and tie work stops there.
-- The run also reports, for questions with fewer than three exact matches, how many near categories hold a right line, and counts stored lines with 9 to 64 categories (D11).
+- The run also reports, for questions with fewer than three exact matches, how many near categories hold a right line.
 - Results are recorded privately with the questions; the repository holds only the harness and the decision.
 
 ### D14. Rust parity and merge
 
-The change merges after 1 January, in the programme's one pull request. Until the Rust port takes over category search, Python serves every reply this change alters. The Rust side later redoes the tier order, the reasons, the tier counts and the near categories, with one parity case per changed reply, and moves its parse ceiling and save limit in the same release as Python.
+The change merges after 1 January, in the programme's one pull request. Until the Rust port takes over category search, Python serves every reply this change alters. The Rust side later redoes the tier order, the reasons, the tier counts and the near categories, with one parity case per changed reply, and moves its category limit and binding suffix in the same release as Python (D11).
+
+The next page for ordinary search (a text search with no unit filter) is a separate step of the programme. It changes page 1, its token and its first line, so Python and Rust change it in the same release. This change does not depend on it: widening and near categories ride only on the complete list of a unit filter search.
 
 ## Risks / Trade-offs
 
 - A widened search reads the whole eligible list of more categories. Its cost is the complete list's cost over a larger set, bounded by 64 categories.
 - The grouped count runs on short category searches only and is cached; a large vault with many categories pays it once per change of unit rows.
 - Meaning closeness depends on whether a model is warm, so the same short search can suggest more words on a warm process. The `why` names the source, so the agent sees why.
-- An owner can lower `categories_per_statement` below what their pages hold; those statements stay, and only edits that change them must comply.
+- Every change of the category limit, and the first start of this release, re-derives every page of the store once.
 
 ## Migration
 
-None. Nothing stored changes. The two packs ship, and an empty tie overlay is the same as none. After a rollback, an older release does not read `_Schema/category-ties.yaml` or `_Schema/category-tie-kinds.yaml`, and every search is exact again.
+No stored data is rewritten by hand. The two packs ship, and an empty tie overlay is the same as none. The first start of this release derives every page again under the limit of 32 (D11). After a rollback, an older release does not read `_Schema/category-ties.yaml`, `_Schema/category-tie-kinds.yaml` or `_Schema/unit-limits.yaml`: every search is exact again, and pages whose binding carries a limit suffix derive again under 8, because their bound value no longer matches.
