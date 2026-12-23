@@ -1738,8 +1738,12 @@ def test_a_relayout_a_revert_and_a_relayout_leave_the_vault_as_one_that_never_mo
     assert _facts(vault, paths) == never_moved
     _relayout_flags(vault, tmp_path, capsys)
     assert _facts(vault, [moved[path] for path in paths]) == moved_once
-    # The store renders a collection's history again, so its links need no edit and name pages that exist.
-    links = re.findall(r"^- \[\[(.+)\]\]$", (vault / "Records/Publications/_history.md").read_text(), re.M)
+    # The store renders a collection's history again, so its links need no edit and name pages that exist. The first
+    # collection keeps a page for each item, and the second keeps one log.
+    links = [
+        link for folder in ("Publications", "Health/X3") for page in (vault / "Records" / folder).glob("_history.md")
+        for link in re.findall(r"^- \[\[(.+)\]\]$", page.read_text(), re.M)
+    ]
     assert links and all((vault / link).is_file() for link in links), links
 
 
