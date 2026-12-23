@@ -1206,8 +1206,14 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
     "replace_memory": (CustodyRow((_SAVES_NOW,), _custody(
         "update", "old_path", binding="predecessor", guard=(_guard("old_path", "checked"),),
     )),),
-    # A correction replaces the Source it names, under the hash its caller read; any other capture adds one.
+    # A correction replaces the Source it names, under the hash its caller read; any other capture adds one. An owner-only
+    # capture finds an earlier copy only by a key that it carries (`client_artifacts._earlier_source`).
     "capture_source": (
+        CustodyRow((
+            _literal("correction", None, True), _literal("raw_protection", True), _literal("adoption", None, True),
+            _literal("import_identity", None, True), _literal("derivative", None, True),
+            _literal("source_identity", None, True),
+        ), _custody("create", "title", "url", "source_identity")),
         CustodyRow((_literal("correction", None, True),), _custody(
             "create", "title", "url", "source_identity", finds_copies=True)),
         CustodyRow((), _custody("update", "correction.supersedes", binding="source_correction", guard=(

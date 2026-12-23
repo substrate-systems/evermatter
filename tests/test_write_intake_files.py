@@ -707,6 +707,78 @@ def test_a_redeem_that_puts_a_text_in_place_of_a_file_that_was_never_fetched_kee
     assert (_kept_row(vault, ref)["state"], _kept_row(vault, ref)["arguments"]) == ("failed", before)
 
 
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+@pytest.mark.parametrize("way", ["reply-lost", "process-died"])
+@pytest.mark.parametrize("fewer", [False, True], ids=["every-file", "one-file-dropped"])
+def test_an_owner_only_source_that_lost_its_reply_closes_its_row_only_when_it_sent_every_file(
+    vault: Path, cards: _Cards, monkeypatch, way: str, fewer: bool,
+) -> None:
+    """Defect: it never answers from an earlier copy, but its row stayed, and the next redeem stored a second copy."""
+    cards.sent["options"] = {"raw_protection": True}
+    ref = cards.keep(1, 2)
+    before, pinned = _kept_row(vault, ref)["arguments"], _pinned_files(vault)
+    overrides = {"files": json.loads(before)["files"][:1]} if fewer else {}
+
+    if way == "process-died":
+        # In this process, because a redeem of another login has another key and the sweep closes nothing by it.
+        with monkeypatch.context() as dies:
+            dies.setattr(writer_lease.IdempotencyStore, "_exact_evidence", lambda *_args: False)
+            dies.setattr(write_intake_redeem, "_finish", lambda *_args, **_kwargs: None)
+            _lose_the_next_reply(dies)
+            _mcp_call(cards.mcp, "manage_memory", {
+                "operation": "review.redeem_save",
+                "arguments": {"ref": ref, **({"overrides": overrides} if overrides else {})}})
+        assert _kept_row(vault, ref)["state"] == "redeeming"
+        with monkeypatch.context() as gone:
+            gone.setattr(writer_lease.IdempotencyStore, "process_gone", lambda *_args: True)
+            write_intake_sweep.sweep(vault)
+    else:
+        _lose_the_next_reply(monkeypatch)
+        assert cards.redeem(ref, **overrides)["redeemed"] == {"ref": ref, "state": "failed" if fewer else "applied"}
+
+    row = _kept_row(vault, ref)
+    if fewer:
+        assert (row["state"], row["arguments"]) == ("failed", before) and len(cards.copies()) == 1
+        assert _pinned_files(vault) == pinned and len(pinned) == 2
+        assert "file list" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
+        return
+    assert (row["state"], row["arguments"]) == ("applied", None) and _pinned_files(vault) == []
+    assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"} and len(cards.copies()) == 2
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+@pytest.mark.parametrize("then", ["sweep", "redeem"])
+def test_an_owner_only_source_sent_again_that_lost_its_reply_closes_its_row(
+    vault: Path, cards: _Cards, monkeypatch, tmp_path: Path, then: str,
+) -> None:
+    """Defect: the row stayed, and its redeem stored a second copy of each file."""
+    monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "session:meadow")
+    cards.sent["options"] = {"raw_protection": True}
+    cards.send_links(monkeypatch, tmp_path)
+    ref = cards.keep_unfetched(monkeypatch, 1, 2)
+    with monkeypatch.context() as lost:
+        lost.setattr(writer_lease.IdempotencyStore, "_exact_evidence", lambda *_args: False)
+        _lose_the_next_reply(lost)
+        assert "error" in _mcp_call(cards.mcp, cards.tool, cards.call) and len(cards.copies()) == 2
+
+    if then == "sweep":
+        write_intake_sweep.sweep(vault)
+    else:
+        assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"}
+
+    assert (_kept_row(vault, ref)["state"], len(cards.copies())) == ("applied", 2)
+
+
+@pytest.mark.parametrize(("carried", "finds"), [
+    ({}, True), ({"raw_protection": False}, True), ({"raw_protection": True}, False),
+    ({"raw_protection": True, "import_identity": "photo-1"}, True),
+    ({"raw_protection": True, "adoption": {"key": "card-1"}}, True),
+], ids=["ordinary", "not-owner-only", "owner-only", "with-an-import-id", "with-an-adoption-key"])
+def test_an_owner_only_source_finds_an_earlier_copy_only_by_a_key_that_it_carries(carried: dict, finds: bool) -> None:
+    custody = commands.save_custody(_command("capture_source"), {"title": "Card", **carried})
+    assert custody is not None and custody.effect == "create" and custody.finds_copies is finds
+
+
 @_BOTH_LANES
 @pytest.mark.parametrize("then", ["sweep", "redeem"])
 def test_a_file_save_sent_again_that_lost_its_reply_keeps_its_row(

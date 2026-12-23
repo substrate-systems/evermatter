@@ -1274,15 +1274,16 @@ def _unproved_files(vault_root: Path, intake_id: str, found: Any) -> dict[str, A
     from .mutation_terminal import answers_for_its_files
 
     with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
-        row = conn.execute("SELECT file_states FROM intake WHERE id = ? AND arguments IS NOT NULL",
-                           (intake_id,)).fetchone()
+        row = conn.execute("SELECT file_states, redeem_key, generation, principal FROM intake "
+                           "WHERE id = ? AND arguments IS NOT NULL", (intake_id,)).fetchone()
         if row is None:
             return None
         sent, can_leave_out = write_intake_kept.files_sent(conn, intake_id)
     if can_leave_out and not answers_for_its_files(found):
         return _lost_reply()
     if not isinstance(found, Mapping):
-        return None
+        # A redeem with overrides may have left out a file, and no reply is there to show it.
+        return None if not sent or _redeemed_as_kept(vault_root, intake_id, row) else _without_a_file(None)
     # A file that was never fetched has no bytes to compare, so it counts.
     files = [file for file in found.get("files") or ()
              if isinstance(file, Mapping) and file.get("outcome") != "unselected"]
@@ -1290,6 +1291,19 @@ def _unproved_files(vault_root: Path, intake_id: str, found: Any) -> dict[str, A
     whole = (len(files) >= sent and kept is not None
              and write_intake_pins.all_bytes(kept) <= {f"sha256:{file.get('hash')}" for file in files})
     return None if whole else _without_a_file(None)
+
+
+def _redeemed_as_kept(vault_root: Path, intake_id: str, row: Mapping[str, Any]) -> bool:
+    """Whether the row's claim is that of a redeem without overrides, which sent every file of the kept save."""
+    from . import write_intake, writer_lease
+    from .governance.principal import request_scope
+
+    login = write_intake.restore_principal(json.loads(row["principal"]))
+    # The claim's name holds the login that redeemed, so another login's redeem reads as one with overrides.
+    with request_scope(login):
+        return row["redeem_key"] == writer_lease.explicit_claim_key(
+            Path(vault_root), idempotency_key(write_intake.ref_for(intake_id), None, row["generation"]),
+            login.audience_id)
 
 
 def _swept_unknown() -> _Ending:
