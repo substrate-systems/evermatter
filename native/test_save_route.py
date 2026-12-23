@@ -257,7 +257,7 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
     page, text = service.pages[1], f"The invented winch waited in the queue and the worker stopped {stops}."
     _on_core(service, page, EVERMATTER_BUSY_INTAKE_AFTER_SECONDS="2")
     service.until(lambda: not {"queued", "applying"} & {*service.run(QUEUE)}, 60)
-    before, worker = _made(service)["core"], service.pid("worker")
+    before, worker = _made(service), service.pid("worker")
     leases = Path(service.environment["EVERMATTER_WRITER_LEASE_STATE_DIR"])
     with VaultMutationCoordinator(leases, service.root / "vault").lock_path.open("rb+") as boundary:
         fcntl.flock(boundary, fcntl.LOCK_EX)
@@ -273,7 +273,7 @@ def test_a_queued_save_is_made_once_by_the_core(service: Service, stops: str) ->
     service.until(lambda: service.run(QUEUE)[-1] not in ("queued", "applying"), 120)
     assert service.run(QUEUE)[-1] == "applied"
     if stops == "nowhere":
-        assert _made(service)["core"] == before + 1
+        assert _made(service) - before == Counter(core=1)
     assert _times(service, page, text) == 1
 
 
@@ -314,9 +314,10 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     _on_core(service, page)
     made = _observe(service, page, "The invented tiller creaked.", key="tiller-creaked")
     summary = {"subject": "Tiller care", "summary": "Oiled the invented tiller", "worked_on": ["Opened the oil"]}
-    before = _made(service, "save_episode")["core"]
-    episode = service.mcp("save_episode", summary, service.owner)["episode"]
-    assert _made(service, "save_episode")["core"] == before + 1
+    before = _made(service, "save_episode")
+    episode = service.mcp("save_episode", summary, service.owner)
+    assert "episode" in episode, (episode, service.tail())
+    assert _made(service, "save_episode") - before == Counter(core=1)
     moor("red", new_collection={"natural_key": ["buoy"]})  # Python's, with the store to itself, so the core closes
     moor("green")
     assert _made(service, "add_record") == Counter(args_unported=1, core=1)
