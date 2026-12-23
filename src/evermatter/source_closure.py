@@ -431,11 +431,8 @@ def enforce_source_closure(
 
 
 def skipped_warnings(plan: SourceClosurePlan) -> list[str]:
-    """One warning when the plan skipped a cited Source's back-reference, with no path in it.
-
-    A restricted caller's response drops any warning that embeds a vault path in prose, because
-    the egress filter cannot tell a readable path from a withheld one inside a sentence.
-    """
+    """One warning when the plan skipped a cited Source's back-reference, with no path in it: the caller sent the
+    paths, and a restricted caller would read the marker in place of most of them."""
     if not plan.skipped_backrefs:
         return []
     count = len(plan.skipped_backrefs)

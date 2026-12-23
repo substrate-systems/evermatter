@@ -105,12 +105,12 @@ def _call(world, who, name: str, arguments: dict[str, Any]) -> Any:
 
 def _repeats(question: tuple[str, dict[str, Any]], place: str, guesses: set[str]) -> bool:
     """Whether the answer may name one of `guesses` at `place`: the question is about that very path, or the place is the
-    field that repeats the argument or the sentence that an operation wrote itself."""
+    field that repeats the argument, a warning about it or the sentence that an operation wrote itself."""
     _name, arguments = question
     if guesses & {arguments.get("path"), arguments.get("id")}:
         return True
     sent = {name for name, value in arguments.items() if guesses & set(value if isinstance(value, list) else [str(value)])}
-    return bool(sent) and (place in ("/message", "/outcome") or place.lstrip("/").partition("[")[0] in sent)
+    return bool(sent) and (place.partition("[")[0] in ("/message", "/outcome", "/warnings") or place.lstrip("/").partition("[")[0] in sent)
 
 
 def _with_a_guess_beside(asked: list[tuple[str, dict[str, Any]]]) -> list[tuple[str, dict[str, Any]]]:
@@ -161,6 +161,8 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
               for operation, words in (("resolve-relation", {"query": "supports"}), ("resolve-entity", {"query": "Mara Quillon"}))
               for argument in ("path", "target") for guess in (PAGE, FILE, INNER)]
     asked += [("review_memory", {"mode": mode, "sources": [guess]}) for mode in ("attention", "upkeep") for guess in (PAGE, INNER)]
+    # A warning says that the source was skipped.
+    asked += [(name, {"sources": [guess]}) for name in ("propose_compilation", "compile_source") for guess in (PAGE, INNER)]
     return asked
 
 
