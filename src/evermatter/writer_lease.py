@@ -9418,8 +9418,11 @@ class LeaseManager:
             resend_commit.already_stored = already_stored
         if (redeeming is not None and key is not None and redeeming.claim == key
                 and redeeming.vault_root == receipt_vault_root):
+            from . import write_intake_pins
+
             redeeming.effect = effect
             redeeming.already_stored = already_stored
+            redeeming.stored = write_intake_pins.all_bytes(write_intake_pins.stored_contents())
             redeeming.left_out = left_out
         if not worker_terminal:
             return present(result)

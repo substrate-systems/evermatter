@@ -221,10 +221,14 @@ def files_sent(arguments: Mapping[str, Any], declared: FileParameters) -> list[A
     return [item for item in files if isinstance(item, Mapping) and str(item.get(_FILE_ID)).strip() == selected]
 
 
-def names_every_pin(arguments: Mapping[str, Any], ids: Iterable[str], declared: FileParameters) -> bool:
-    """Whether `arguments` send every pinned file of `ids`."""
+def sends_every_pin(arguments: Mapping[str, Any], vault_root: Path, file_states: str | None, stored: frozenset[str],
+                    declared: FileParameters) -> bool:
+    """Whether `arguments` send every pinned file of a kept row, by its handle or by its bytes, which are in `stored`."""
     sent = {item.get(_REFERENCE) for item in files_sent(arguments, declared) if isinstance(item, Mapping)}
-    return all(SCHEME + pin_id in sent for pin_id in ids)
+    if not (left := {SCHEME + pin_id for pin_id in pinned_ids(file_states)} - sent):
+        return True
+    kept = kept_contents(vault_root, file_states)
+    return kept is not None and all(stored.issuperset(kept[handle]) for handle in left)
 
 
 def identity(arguments: Mapping[str, Any], declared: FileParameters) -> dict[str, Any] | None:
@@ -246,6 +250,11 @@ Contents = Mapping[str, list[str]]
 def stored_contents() -> Contents:
     """The bytes of the files that the save whose exit runs now stored, or found stored already."""
     return _contents(stored())
+
+
+def all_bytes(contents: Contents) -> frozenset[str]:
+    """The bytes of every file of `contents`, whatever its reference."""
+    return frozenset(data for named in contents.values() for data in named)
 
 
 def _contents(files: Iterable[Waiting | Stored]) -> Contents:

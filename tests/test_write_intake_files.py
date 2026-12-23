@@ -563,6 +563,62 @@ def test_a_kept_save_that_stores_one_file_and_leaves_out_the_text_of_another_sta
 
 
 @_BOTH_LANES
+@pytest.mark.parametrize("way", ["answered", "process-died"])
+def test_a_redeem_that_stores_one_file_and_drops_another_keeps_the_row(vault: Path, cards: _Cards, way: str) -> None:
+    """Defect: the redeem wrote something, so its row closed, and the only copy of the file that it did not send went."""
+    ref = cards.keep(1, 2)
+    before, pinned = _kept_row(vault, ref)["arguments"], _pinned_files(vault)
+    fewer = {"files": json.loads(before)["files"][:1]}
+
+    if way == "process-died":
+        _redeem_and_die(vault, "terminal_persisted", ref, fewer)
+        write_intake_sweep.sweep(vault)
+    else:
+        reply = cards.redeem(ref, **fewer)
+        assert reply["summary"]["stored"] == 1 and reply["redeemed"] == {"ref": ref, "state": "failed"}
+        assert "file list" in reply["next_action"], reply
+
+    row = _kept_row(vault, ref)
+    assert (row["state"], row["arguments"]) == ("failed", before)
+    assert _pinned_files(vault) == pinned and len(pinned) == 2 and len(cards.copies()) == 1
+    assert "file list" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
+    assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _pinned_files(vault) == [] and len(cards.copies()) == 2
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("landed", [False, True], ids=["new", "stored-before"])
+def test_a_redeem_that_selects_one_of_the_kept_files_keeps_the_row(vault: Path, cards: _Cards, landed: bool) -> None:
+    """An adoption stores only the file that it selects, so the other kept file is not sent."""
+    if landed:
+        cards.land(1)
+    ref = cards.keep(1, 2)
+    before, pinned = _kept_row(vault, ref)["arguments"], _pinned_files(vault)
+    chosen = json.loads(before)["files"][0]["file_id"]
+
+    reply = cards.redeem(ref, options={
+        "adoption": {"key": "card-1", "trigger": "handed_over", "selected_file_id": chosen}})
+
+    assert reply["redeemed"] == {"ref": ref, "state": "kept" if landed else "failed"}
+    assert (_kept_row(vault, ref)["arguments"], _pinned_files(vault)) == (before, pinned) and len(pinned) == 2
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("landed", [(), (1, 2)], ids=["new", "stored-before"])
+def test_a_redeem_that_sends_the_kept_files_as_new_uploads_closes_the_row(
+    vault: Path, cards: _Cards, landed: tuple[int, ...],
+) -> None:
+    for number in landed:
+        cards.land(number)
+    ref = cards.keep(1, 2)
+
+    reply = cards.redeem(ref, files=[cards.upload(2), cards.upload(1)])
+
+    assert reply["summary"]["stored"] == 2 - len(landed) and reply["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _pinned_files(vault) == [] and len(cards.copies()) == 2
+
+
+@_BOTH_LANES
 @_EITHER_WAY
 def test_a_kept_hand_over_that_selects_one_of_two_files_closes_when_the_vault_holds_that_one(
     vault: Path, cards: _Cards, again: bool,

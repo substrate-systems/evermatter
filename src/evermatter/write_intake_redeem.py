@@ -89,6 +89,10 @@ class Running:
     already_stored: int | None = None
     #: Whether the reply names input that the vault does not hold (`mutation_terminal.input_not_recorded`).
     left_out: bool = False
+    #: The bytes of the files that the merged call stored or found stored (`write_intake_pins.stored_contents`).
+    stored: frozenset[str] = frozenset()
+    #: Whether the merged call left out a file that the row keeps (`_sent_every_file`).
+    unsent: bool = False
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -214,6 +218,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         raise _kept(error, intake_id, taken, overrides) from None
     same_row = held is None or held.same_row
     running = Running(Path(vault_root).resolve(), intake_id, claim, get_ident(), claim)
+    declared = write_intake_pins.parameters(command.name, "leaf", None)
     if not same_row:
         # A replay of this key can only return a different target's outcome.
         key = f"other-target:{key}"
@@ -273,7 +278,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             _finish(vault_root, intake_id, running.claim, restore=taken.state,
                     request_claim=running.request_claim)
     wrote_nothing = running.effect is writer_lease.WriteEffect.NO_WRITE
-    if same_row and _stored_before(running, taken, command, leaf, original_leaf):
+    running.unsent = same_row and not _sent_every_file(running, taken, leaf, original_leaf, declared)
+    if same_row and not running.unsent and running.already_stored == len(write_intake_pins.files_sent(leaf, declared)):
         # The vault already had its copy, so the save is done and its input has nothing left to send.
         result = {**result, "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
         outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
@@ -287,8 +293,10 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             return {**_with_closing(result, running), "redeemed": {"ref": ref, "state": taken.state}}
         return result
     whole = running.effect is writer_lease.WriteEffect.COMPLETE
-    if running.effect is writer_lease.WriteEffect.PARTIAL or (whole and running.left_out):
+    if running.effect is writer_lease.WriteEffect.PARTIAL or (whole and (running.left_out or running.unsent)):
         incomplete = incomplete_save(leaf, result)
+        if whole and running.unsent:
+            incomplete = _without_a_file(incomplete)
         if incomplete is not None and "unapplied" in incomplete and _overrides_the_batch(taken.arguments, overrides):
             # `unapplied` and the per-row outcomes index the call that the overrides produced, not the input this row keeps.
             incomplete = {**incomplete, "remediation": f"{incomplete['remediation']} The positions count the rows or "
@@ -319,17 +327,12 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     return result
 
 
-def _stored_before(running: Running, taken: _Taken, command: Any, leaf: Mapping[str, Any],
-                   original: Mapping[str, Any] | None) -> bool:
-    """Whether the redeem wrote nothing because the vault held the whole kept save already.
-
-    Every file that it sent must be stored with its own bytes, and it must have sent every file that the row keeps:
-    an override can replace the list.
-    """
-    declared = write_intake_pins.parameters(command.name, "leaf", None)
-    sent = len(write_intake_pins.files_sent(leaf, declared))
-    return (running.already_stored == sent >= len(write_intake_pins.files_sent(original or {}, declared))
-            and write_intake_pins.names_every_pin(leaf, taken.pins, declared))
+def _sent_every_file(running: Running, taken: _Taken, leaf: Mapping[str, Any], original: Mapping[str, Any] | None,
+                     declared: write_intake_pins.FileParameters) -> bool:
+    """Whether the redeem sent every file that the row keeps: an override can replace the list, or select one of it."""
+    sent, kept = (len(write_intake_pins.files_sent(call, declared)) for call in (leaf, original or {}))
+    return sent >= kept and write_intake_pins.sends_every_pin(
+        leaf, running.vault_root, taken.file_states, running.stored, declared)
 
 
 def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, Any]) -> ReplayOrigin | None:
@@ -747,6 +750,26 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any]
             "remediation": f"Put what is missing in a note that cites that page. {_closing_step()}"}
 
 
+def _send_every_file() -> str:
+    """What to do with a kept save that still holds a file which the redeem did not send."""
+    from . import write_intake_kept
+
+    unwanted = ", or dismiss it if that file is not wanted" if write_intake_kept.person_parts_on() else ""
+    return ("The kept save still holds a file that this redeem did not store. Redeem it again without an override that "
+            f"replaces its file list or selects one file{unwanted}.")
+
+
+def _without_a_file(incomplete: Mapping[str, Any] | None) -> dict[str, Any]:
+    """The failure of a redeem that left out a kept file. The next redeem names again what else is missing."""
+    from . import write_intake
+
+    message = "the redeem does not show that the vault holds every file of the kept save"
+    if incomplete is not None:
+        message = f"{incomplete['message']}; {message}"
+    return {"code": write_intake.INCOMPLETE_SAVE, "committed": True, **(incomplete or {}), "message": message,
+            "remediation": _send_every_file()}
+
+
 def _closing_step() -> str:
     """What to do with a kept save once the vault holds all of it. A memory that takes no dismissal yet names none."""
     from . import write_intake_kept
@@ -758,6 +781,8 @@ def _closing_step() -> str:
 def _with_closing(result: Mapping[str, Any], running: Running) -> dict[str, Any]:
     """The reply whose next step names what was not saved, with what to do with the kept save after it."""
     step = result.get("next_action")
+    if running.unsent:
+        return {**result, "next_action": " ".join(filter(None, (step, _send_every_file())))}
     return {**result, **({"next_action": f"{step} {_closing_step()}"} if running.left_out and step else {})}
 
 
@@ -1169,6 +1194,8 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
     from . import write_intake
 
     ref = write_intake.ref_for(intake_id)
+    if stands == "applied" and (incomplete := _unproved_files(vault_root, intake_id, found)) is not None:
+        return write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None
     if stands == "applied":
         outcome: dict[str, Any] = {"swept": True, "committed": True}
         if isinstance(found, Mapping):
@@ -1184,6 +1211,21 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
         if incomplete is not None:
             return write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None
     return None
+
+
+def _unproved_files(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
+    """The failure of a landed redeem whose stored reply does not show that the vault holds the whole kept save."""
+    from . import write_intake
+
+    with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
+        row = conn.execute("SELECT arguments, file_states FROM intake WHERE id = ?", (intake_id,)).fetchone()
+    if row is None or row["arguments"] is None:
+        return None
+    if not isinstance(found, Mapping):
+        return None
+    kept = write_intake_pins.kept_contents(vault_root, row["file_states"])
+    shown = {f"sha256:{file.get('hash')}" for file in found.get("files") or () if isinstance(file, Mapping)}
+    return None if kept is not None and write_intake_pins.all_bytes(kept) <= shown else _without_a_file(None)
 
 
 def _swept_unknown() -> _Ending:
