@@ -5,7 +5,7 @@
 - [x] 1.3 Define the fixed list behind the new check number and its format number, and prove that an added column or another value form keeps an old removal valid.
 - [x] 1.4 Add the schema step: store version number and compatibility ids. No history trigger changes for good.
 - [x] 1.5 Teach every history check (cold, from a watermark, inspect, published copy) to accept a named event or description under its newest removal, and to check every neighbour event against the stored numbers.
-- [ ] 1.6 Decide and record whether the schema step needs an entry in `infra/contracts/upgrade-barriers-v1.json`, as `CONTRIBUTING.md` requires: it needs none (Migration Plan, step 1).
+- [x] 1.6 Decide and record whether the schema step needs an entry in `infra/contracts/upgrade-barriers-v1.json`, as `CONTRIBUTING.md` requires: it needs none (Migration Plan, step 1).
 - [ ] 1.7 Get two independent reviews and release with no visible change.
 
 ## 2. Piece 1: find
