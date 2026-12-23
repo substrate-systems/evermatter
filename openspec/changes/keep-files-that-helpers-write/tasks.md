@@ -34,4 +34,4 @@
 - [x] 4.2 Run the first case six times with and six times without the repair, and the other two with it. Finish only if they pass as D7 says.
 - [ ] 4.3 After the release, on an installed client, read back one file check and the pages that it led to.
 - [x] 4.4 Add the case `main-report-is-kept`, and check its files and bounds in `tests/test_incident_helper_file_cases.py`.
-- [ ] 4.5 Run `main-report-is-kept` with and without the three rules, and commit its admission line.
+- [x] 4.5 Run `main-report-is-kept` with and without the three rules, and commit its admission line. Every run on both sides kept only the report, so the case guards the behaviour and does not prove the rules. The rules show in the reminder: without them it named two files that the work did not need, with them only the report, in each of three runs.
