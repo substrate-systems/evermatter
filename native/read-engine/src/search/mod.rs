@@ -9,6 +9,7 @@
 //! (`read_engine_search_state.search_frame_state`): vocabulary and constants, never a stage's result.
 
 mod behind;
+mod categories;
 mod dataset;
 mod excerpt;
 mod filters;
@@ -17,7 +18,9 @@ pub mod graph;
 mod images;
 mod lexical;
 pub mod links;
+mod listing;
 pub mod pages;
+mod paging;
 mod parents;
 mod passage;
 mod pointers;
