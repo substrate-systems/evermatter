@@ -147,17 +147,20 @@ def test_memory_falls_back_to_the_highest_current_reading_when_the_kernel_has_no
     assert peaks["memory_peak_bytes"] == 700 and "current" in peaks["memory_peak_source"]
 
 
-def test_non_reclaimable_memory_counts_shared_memory_and_leaves_out_what_the_kernel_can_reclaim(tmp_path):
+def test_a_sample_tells_memory_by_kind_and_leaves_what_the_kernel_can_reclaim_out_of_the_non_reclaimable_figure(tmp_path):
     # The memory-limit set takes its limits from this figure, so page cache in it would lift a limit that must kill.
     (tmp_path / "memory.stat").write_text("anon 1000\nfile 90000\nshmem 200\nslab_reclaimable 5000\nslab_unreclaimable 30\n"
                                           "kernel_stack 4\npagetables 5\nsock 1\n")
-    (tmp_path / "memory.events").write_text("low 0\nhigh 0\nmax 7\noom 0\noom_kill 0\n")
+    (tmp_path / "memory.events").write_text("low 0\nhigh 0\nmax 7\noom 2\noom_kill 1\n")
     script = large_import.SAMPLE_SCRIPT.replace("cg = '/sys/fs/cgroup/'", f"cg = {str(tmp_path) + '/'!r}")
 
     sample = json.loads(subprocess.run([sys.executable, "-c", script], capture_output=True, text=True, check=True).stdout)
     peaks = cp.reduce_samples([sample])
 
     assert peaks["unreclaimable_peak_bytes"] == 1240 and peaks["memory_limit_hits"] == 7
+    assert sample["memory_kills"] == 1
+    assert sample["memory_kinds"] == {"anon": 1000, "file": 90000, "shmem": 200, "slab_reclaimable": 5000,
+                                      "slab_unreclaimable": 30, "kernel_stack": 4, "pagetables": 5, "sock": 1}
 
 
 def test_a_build_killed_at_its_memory_limit_shows_the_limit_and_the_kill_on_its_pod():
@@ -204,9 +207,12 @@ def test_the_missed_build_is_counted_from_cellctls_own_log_line_and_only_since_t
     assert cp.count_lines(text, began, "0123456789abcdef", "no finished catalogue build", "(cut-short)") == 0
 
 
-def test_every_scenario_set_starts_with_the_build_that_the_others_measure_against_and_has_a_release_for_each():
+def test_every_scenario_set_upgrades_first_with_the_build_that_the_others_measure_against_and_has_a_release_for_each():
     for names in cp.SCENARIO_SETS.values():
-        assert names[0] == "completed_build" and len(names) <= len(cp.RELEASES) and set(names) <= set(cp.SCENARIOS)
+        assert next(name for name in names if name != "serving_alone") == "completed_build"
+        assert len(names) <= len(cp.RELEASES) and set(names) <= set(cp.SCENARIOS)
+    # The large vault is read alone before any build runs beside it.
+    assert cp.SCENARIO_SETS["vault-size"][0] == "serving_alone"
 
 
 # Logs as a cloud cell does: the product's redaction and JSON formatter, two adoption and route events and a
@@ -374,12 +380,296 @@ def test_a_settled_cell_passes_an_unpublished_release_is_not_judged_and_an_unrea
 RECEIPT = {"queued_write": {"ref": "evermatter://queued-write/1", "status": "accepted"}}
 
 
+CELL, CANARY = "0123456789abcdef", "fedcba9876543210"
+OOM = {"reason": "OOMKilled", "exitCode": 137, "finishedAt": "2026-01-01T10:00:00Z"}
+
+
+def _serving_pod(cell: str = CELL, *, restarts: int = 0, state: dict | None = None, last: dict | None = None,
+                 phase: str = "Running", stopping: bool = False, uid: str = "") -> dict:
+    status = {"name": "exomem", "ready": True, "restartCount": restarts, "state": state or {"running": {}},
+              "lastState": {"terminated": last} if last else {}}
+    return {"kind": "Pod", "metadata": {"name": "cell-0", "namespace": cp.namespace_name(cell), "uid": uid or f"uid-{cell}", "labels": {},
+                                        **({"deletionTimestamp": "2026-01-01T10:00:00Z"} if stopping else {})},
+            "spec": {"containers": [{"name": "exomem"}]}, "status": {"phase": phase, "containerStatuses": [status]}}
+
+
+READING = {"memory_current": 700, "memory_peak": 900, "memory_limit": 1000, "memory_unreclaimable": 500, "memory_limit_hits": 3,
+           "memory_kills": 0, "memory_kinds": {"anon": 400, "file": 200}, "ready": {"repair": {"phase": "idle"}}, "threads": [1, 2]}
+
+
+def _read_ok(*_args, **_kwargs) -> SimpleNamespace:
+    return SimpleNamespace(returncode=0, stdout=json.dumps(READING), stderr="")
+
+
 def _run(name: str = "completed_build", **ctx) -> cp.Run:
-    context = SimpleNamespace(b=SimpleNamespace(cell_id="0123456789abcdef"), **ctx)
+    context = SimpleNamespace(a=SimpleNamespace(cell_id=CANARY), b=SimpleNamespace(cell_id=CELL), **{
+        "kube_json": lambda *_args: {"items": []}, **ctx})
     settings = SimpleNamespace(idle_minutes=1, force_minutes=1)
     plan = SimpleNamespace(settings=settings, scaled=float, notes=12000, scenarios="memory-limit",
                            images=("cell:2", "cell:3", "cell:4"))
     return cp.Run(context, plan, {"checks": {}}, name)
+
+
+@pytest.mark.parametrize("pod, ends", [
+    (_serving_pod(), 0),
+    (_serving_pod(phase="Pending", state={"waiting": {"reason": "ContainerCreating"}}), 0),
+    (_serving_pod(restarts=1, last=OOM), 1),
+    (_serving_pod(state={"terminated": OOM}), 1),
+    (_serving_pod(restarts=1, state={"waiting": {"reason": "CrashLoopBackOff"}}, last=OOM), 2),
+    (_serving_pod(state={"terminated": OOM}, stopping=True), 0),
+    (_serving_pod(restarts=1, last=OOM, state={"terminated": OOM}, stopping=True), 1),
+], ids=["serving", "starting", "restarted", "ended-now", "waiting-to-restart-again", "planned-stop", "died-before-its-planned-stop"])
+def test_an_end_of_the_serving_container_counts_once_and_not_when_the_stop_was_planned(pod, ends):
+    assert cp.serving_health(pod)["ends"] == ends
+
+
+def test_an_evicted_pod_counts_as_an_end_and_a_build_or_seeding_pod_is_not_a_serving_pod():
+    evicted = _serving_pod()
+    evicted["status"] = {"phase": "Failed", "reason": "Evicted"}
+    build, helper = _serving_pod(), _serving_pod()
+    build["metadata"]["labels"] = BUILD_LABELS
+    helper["spec"]["containers"] = [{"name": "helper"}]
+
+    assert cp.serving_health(evicted)["ends"] == 1
+    assert cp.serving_pods([evicted, build, helper]) == [evicted]
+
+
+def _cells(pods: list[dict], **ctx) -> tuple[cp.Cells, list[dict]]:
+    kept: list[dict] = []
+    context = _run(kube_json=lambda *_args: {"items": pods}, **{"exec_in": _read_ok, **ctx}).ctx
+    return cp.Cells(context, SimpleNamespace(sample=kept.append)), kept
+
+
+def test_each_sample_keeps_both_cells_restarts_and_memory_by_kind_and_the_receipt_keeps_the_highest():
+    pods = [_serving_pod(CANARY, restarts=2, last=OOM), _serving_pod(), _serving_pod("a" * 16)]
+    cells, kept = _cells(pods)
+
+    assert cells.baseline() == {"canary": 2, "scenario-cell": 0}
+    cells.look()
+    cells.look()  # not due yet, so it reads nothing
+
+    assert [(row["role"], row["restarts"], row["last_termination_reason"], row["last_exit_code"]) for row in kept] == [
+        ("canary", 2, "OOMKilled", 137), ("scenario-cell", 0, None, None)]
+    assert all(row["cgroup"]["memory_kinds"] == {"anon": 400, "file": 200} and row["cgroup"]["ready"] and
+               "threads" not in row["cgroup"] for row in kept)
+    summary = cp.serving_summary(cells.rows)[1]
+    assert (summary["memory_current_bytes"], summary["memory_peak_bytes"], summary["memory_kinds_highest_bytes"]) == (
+        700, 900, {"anon": 400, "file": 200})
+
+
+def test_a_failed_reading_leaves_memory_unknown_and_still_tells_the_restarts():
+    cells, kept = _cells([_serving_pod(restarts=1, last=OOM)], exec_in=lambda *_args, **_kwargs: SimpleNamespace(
+        returncode=1, stdout="", stderr="container not found"))
+    with pytest.raises(cp.ServingDeath):
+        cells.look()
+
+    assert kept[0]["cgroup"] is None and kept[0]["unread"] and kept[0]["restarts"] == 1
+    assert cp.serving_summary(cells.rows)[0]["memory_peak_bytes"] is None
+
+
+@pytest.mark.parametrize("meets", ["touch", "poll", "row-wait"])
+def test_an_end_outside_a_planned_stop_is_raised_with_its_reason_wherever_the_scenario_meets_it(monkeypatch, meets):
+    """A touch takes a refused request as a busy cell, so a death that it meets must not read as one more refusal."""
+
+    _no_pause(monkeypatch)
+    pods = [_serving_pod(CANARY), _serving_pod()]
+
+    async def row(_cell_id):
+        return {"observed_state": "running", "ready": False}
+
+    async def rollout():
+        return {}
+
+    run = _run(kube_json=lambda *_args: {"items": pods}, cell=row, rollout=rollout, runtime_pod=lambda _cell_id: pods[1],
+               exec_in=lambda *args, **_kwargs: SimpleNamespace(returncode=137, stdout="", stderr=""))
+    run.cells.look()
+    pods[1] = _serving_pod(restarts=1, last=OOM)
+    run.cells.looked_at = None if meets != "touch" else run.cells.looked_at  # a failed read looks at once, due or not
+    steps = {"touch": lambda: run.touch(), "poll": lambda: asyncio.run(run.poll()),
+             "row-wait": lambda: asyncio.run(run.wait_row(CELL, lambda _row: False, timeout=60, description="the cell"))}
+
+    with pytest.raises(cp.ServingDeath, match="scenario-cell.*OOMKilled, exit code 137"):
+        steps[meets]()
+    assert not issubclass(cp.ServingDeath, StepFailure)
+    run.cells.look(force=True)  # one end fails one scenario, not every later one too
+
+
+def test_a_failure_that_a_serving_containers_end_caused_names_that_end_first(monkeypatch):
+    _no_pause(monkeypatch)
+    run = _run(kube_json=lambda *_args: {"items": [_serving_pod(restarts=1, last=OOM)]}, exec_in=_read_ok)
+
+    said = asyncio.run(cp._cause(run, StepFailure("the build never started")))
+
+    assert said.startswith("the scenario-cell's serving container ended") and said.endswith("the build never started")
+    assert asyncio.run(cp._cause(run, StepFailure("another failure"))) == "another failure"
+
+
+def test_a_planned_restart_is_followed_by_one_ordinary_request():
+    # cellctl reads no idle age from a process that has had no request, so without one only the forced boundary upgrades it.
+    run, touches = _run(), []
+    run.record["image"] = "cell:2"
+
+    async def watch(_done, **_kwargs):
+        return "ready"
+
+    run.watch, run.touch = watch, lambda: touches.append("request") or True
+
+    assert asyncio.run(cp._wait_ready_on_target(run)) == "ready"
+    assert touches == ["request"] and run.record["requests_after_restart"] == ["answered"]
+
+
+def _alone(monkeypatch) -> tuple[cp.Run, list[str]]:
+    """The ten-minute reading with a clock that only its pauses move."""
+
+    now, did = [0.0], []
+
+    async def pause(seconds: float) -> None:
+        now[0] += seconds
+
+    async def nothing(*_args, **_kwargs) -> None: ...
+
+    monkeypatch.setattr(cp.asyncio, "sleep", pause)
+    monkeypatch.setattr(cp, "time", SimpleNamespace(monotonic=lambda: now[0]))
+    run = _run("serving_alone")
+    run.settle, run.park_window, run.facts = nothing, lambda: None, lambda _what: {"vault": {"notes": 1}}
+    run.touch = lambda: did.append("search") or True
+    return run, did
+
+
+def test_the_reading_alone_lasts_ten_minutes_with_searches_and_edits_and_publishes_nothing(monkeypatch):
+    run, did = _alone(monkeypatch)
+
+    async def save_edit(_run, _phrase, _token, _saved):
+        did.append("edit")
+        if did.count("edit") == 2:
+            raise StepFailure("the edit exited 1")  # one refused call is a reading, and the ten minutes go on
+        return True, ""
+
+    monkeypatch.setattr(cp, "_save_edit", save_edit)
+    asyncio.run(cp._serving_alone(run, {}))
+
+    assert run.record["alone"]["seconds"] >= cp.ALONE_SECONDS - cp.POLL_SECONDS
+    assert (did.count("search"), did.count("edit")) == (10, 4)
+    assert run.checks == {"every_search_answered": True, "every_edit_written": False} and "image" not in run.record
+
+
+def test_a_container_that_ends_during_the_reading_alone_ends_the_reading(monkeypatch):
+    run, did = _alone(monkeypatch)
+
+    async def save_edit(*_args):
+        return True, ""
+
+    pods = [_serving_pod()]
+    run.ctx.kube_json, run.ctx.exec_in = lambda *_args: {"items": pods}, _read_ok
+    monkeypatch.setattr(cp, "_save_edit", save_edit)
+    run.touch = lambda: did.append("search") or (len(did) == 3 and pods.__setitem__(0, _serving_pod(restarts=1, last=OOM))) or True
+
+    with pytest.raises(cp.ServingDeath, match="OOMKilled"):
+        asyncio.run(cp._serving_alone(run, {}))
+    assert len(did) == 3
+
+
+@pytest.mark.parametrize("dies", [False, True], ids=["searchable", "dies-while-it-builds"])
+def test_the_notes_are_written_to_the_stopped_cell_by_the_restores_helper_and_the_cell_then_starts_on_them(monkeypatch, dies):
+    """The helper's manifest is the shipped renderer's own, so this also fails when that renderer changes its contract."""
+
+    _no_pause(monkeypatch)
+    order: list[str] = []
+    cell = {"observed_state": "running", "ready": True, "hold_kind": None}
+    held = iter([0, 7, 12000])
+    restarted = []
+
+    async def fetchrow(_sql, _cell_id, was, wanted):
+        assert cell["observed_state"] == was
+        order.append(wanted)
+        cell.update(observed_state=wanted, ready=wanted == "running")
+        return {"cell_id": CELL}
+
+    async def read_cell(_cell_id):
+        return dict(cell)
+
+    async def nothing(*_args, **_kwargs):
+        return "token"
+
+    def kubectl(*args, input_text=None, **_kwargs):
+        if args[0] == "apply":
+            pod = json.loads(input_text)
+            assert pod["spec"]["containers"][0]["image"] == image and pod["metadata"]["name"] == cp.SEED_POD
+            assert pod["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"] == "cell-data"
+        if args[0] == "exec":
+            assert args[-4:-2] == ("12000", "/data/vault/Notes/Catalogue r1") and cell["observed_state"] == "stopped"
+        order.append({"apply": "helper", "exec": "write", "delete": "helper gone"}.get(args[0], args[0]))
+        return SimpleNamespace(returncode=0, stdout='{"notes": 12000, "bytes": 1}\n', stderr="")
+
+    def kube_json(*args):
+        if args[1] == "statefulset":
+            return {"spec": {"template": {"spec": {"containers": [{"name": "exomem", "image": image}]}}}}
+        return {"items": [_serving_pod(restarts=1, last=OOM) if restarted else _serving_pod()]}
+
+    def exec_in(_namespace, _pod, *command, **_kwargs):
+        script, args = command[2], command[3:]
+        if script == cp.NOTES_ROOT:
+            answer = "/data/vault/Notes"
+        elif script == cp.MCP_PROBE:
+            order.append("search")
+            if dies:
+                restarted.append(True)
+                return SimpleNamespace(returncode=137, stdout="", stderr="")
+            answer = {"is_error": False, "result": {"found": args[0]}}
+        elif script == cp.HELD_PAGES:
+            answer = next(held)
+        else:
+            answer = READING
+        return SimpleNamespace(returncode=0, stdout=json.dumps(answer), stderr="")
+
+    image = "registry/cell@sha256:" + "a" * 64
+    monkeypatch.setattr(cp.substrate_mod, "seed_invite", nothing)
+    ctx = _run(fetchrow=fetchrow, cell=read_cell, kubectl=kubectl, kube_json=kube_json, exec_in=exec_in, identify=nothing,
+               runtime_pod=lambda _cell_id: _serving_pod(), substrate=None, browser=SimpleNamespace(redeem_invite=nothing),
+               stack=SimpleNamespace(run_id="r1")).ctx
+    ctx.b.email, record = "tenant-b@example.com", {}
+    provision = cp._provision(ctx, _run().plan, record, cp.Cells(ctx))
+
+    if dies:
+        with pytest.raises(cp.ServingDeath, match="OOMKilled"):
+            asyncio.run(provision)
+        assert order.count("search") == 1
+        return
+    assert asyncio.run(provision) == "Catalogue r1"
+    assert order == ["stopped", "helper", "wait", "write", "helper gone", "running", "search", "search", "search"]
+    assert record["fixture"]["written_while"] == "stopped" and record["fixture"]["pages_held"] == 12000
+
+
+def test_the_seeding_script_writes_the_notes_with_the_sentinel_in_the_first(tmp_path):
+    folder = tmp_path / "Notes" / "Fixture"
+    done = subprocess.run([sys.executable, "-I", "-c", cp.SEED, "3", str(folder), "sentinel-1", "2"], capture_output=True, text=True,
+                          check=True)
+
+    assert json.loads(done.stdout)["notes"] == 3 == len(list(folder.glob("*.md")))
+    assert [path.name for path in folder.glob("*.md") if "sentinel-1" in path.read_text()] == ["note-00000.md"]
+
+
+def test_a_failure_keeps_both_cells_current_and_previous_logs_their_repair_events_and_the_kernels_log(monkeypatch, tmp_path):
+    asked = []
+
+    def kubectl(*args, **_kwargs):
+        asked.append(args)
+        return SimpleNamespace(returncode=0, stdout="line\n", stderr="")
+
+    monkeypatch.setattr(cp, "kernel_log", lambda: SimpleNamespace(stdout="Memory cgroup out of memory\n", stderr=""))
+    events = [{"event": "lexical_repair_started"}]
+    ctx = _run(kubectl=kubectl, kube_json=lambda *_args: {"items": [_serving_pod()]}, stack=SimpleNamespace(workdir=tmp_path),
+               exec_in=lambda *args, **_kwargs: SimpleNamespace(returncode=0, stdout=json.dumps(events))).ctx
+    diagnostics = cp.Diagnostics(ctx)
+
+    written = diagnostics.capture_failure("completed_build-failure", cp.Cells(ctx, diagnostics))
+
+    logs = {(args[2], "--previous" in args) for args in asked if args[0] == "logs"}
+    assert logs == {(cp.namespace_name(cell), previous) for cell in (CELL, CANARY) for previous in (True, False)}
+    assert all((diagnostics.root / name).is_file() for name in written)
+    assert "Memory cgroup" in (diagnostics.root / "completed_build-failure-runner-dmesg.txt").read_text()
+    found = json.loads((diagnostics.root / "completed_build-failure-catalogue-events.json").read_text())
+    assert found == {"canary": "unread: no serving pod", "scenario-cell": events}
 
 
 def _no_pause(monkeypatch) -> None:
@@ -477,8 +767,9 @@ def test_a_build_that_cannot_be_sized_stops_before_it_publishes_its_release(monk
     assert began == []
 
 
-@pytest.mark.parametrize("window_works", [True, False], ids=["the-cell-takes-the-release", "the-cell-cannot"])
-def test_a_scenario_that_stops_early_does_not_leave_its_release_to_the_next(monkeypatch, window_works):
+@pytest.mark.parametrize("window_works, dies", [(True, None), (False, None), (True, "completed_build"), (True, "killed_build")],
+                         ids=["the-cell-takes-the-release", "the-cell-cannot", "its-serving-container-ended", "one-ends-after-a-pass"])
+def test_a_scenario_that_stops_early_does_not_leave_its_release_to_the_next(monkeypatch, window_works, dies):
     """The stage publishes one release per scenario, and the next scenario starts from a cell that runs the last one."""
 
     cell = {"observed_state": "running", "ready": True, "hold_kind": None, "observed_image": "cell:1"}
@@ -490,7 +781,7 @@ def test_a_scenario_that_stops_early_does_not_leave_its_release_to_the_next(monk
     async def rollout():
         return {"paused": False}
 
-    async def wait_cell(_cell_id, done, **_kwargs):
+    async def wait_row(_run, _cell_id, done, **_kwargs):
         if not done(cell):
             raise StepFailure("the cell did not take the release")
 
@@ -502,19 +793,25 @@ def test_a_scenario_that_stops_early_does_not_leave_its_release_to_the_next(monk
     async def stops_early(run, _shared):
         order.append(run.name)
         run.record["image"] = run.plan.images[run.index]
-        raise StepFailure("an early stop")
+        raise cp.ServingDeath("an early stop") if dies == run.name else StepFailure("an early stop")
+
+    pods: list[dict] = []
 
     async def passes(run, _shared):
         order.append(run.name)
+        if dies == run.name:  # after the scenario's own last look
+            pods.append(_serving_pod(restarts=1, last=OOM))
         run.record["image"] = cell["observed_image"] = run.plan.images[run.index]
 
-    async def provision(_ctx, _plan, _record):
+    async def provision(_ctx, _plan, _record, _cells):
         return "Fixture"
 
     class NoDiagnostics:
         def __init__(self, _ctx) -> None: ...
         def follow_cellctl(self) -> None: ...
+        def sample(self, _row) -> None: ...
         def capture(self, *_args) -> list[str]: return []
+        def capture_failure(self, label, _cells) -> list[str]: return order.append(label) or [label]
         def stop(self) -> dict: return {}
 
     _no_pause(monkeypatch)
@@ -525,10 +822,12 @@ def test_a_scenario_that_stops_early_does_not_leave_its_release_to_the_next(monk
     monkeypatch.setattr(cp, "_configuration", lambda _ctx, _plan: {
         "cellctl_environment": {cp.RESOURCES_ENV: "{}"}, "build_profile": {}})
     monkeypatch.setattr(cp.Run, "open_window", open_window)
+    monkeypatch.setattr(cp.Run, "wait_row", wait_row)
+    monkeypatch.setattr(cp.Run, "touch", lambda run: order.append(f"request for {run.name}") or True)
     monkeypatch.setattr(cp, "SCENARIOS", {"completed_build": (stops_early, 1), "near_limit_build": (passes, 1),
                                           "killed_build": (passes, 1)})
     read = SimpleNamespace(returncode=0, stdout='{"metadata": {}}')
-    ctx = _run(cell=read_cell, rollout=rollout, wait_cell=wait_cell, kubectl=lambda *args, **kwargs: read,
+    ctx = _run(cell=read_cell, rollout=rollout, kube_json=lambda *_args: {"items": pods}, exec_in=_read_ok, kubectl=lambda *args, **kwargs: read,
                report=SimpleNamespace(overlays=[], stages={"catalogue_prewarm": {}})).ctx
 
     with pytest.raises(StepFailure, match="an early stop"):
@@ -536,10 +835,15 @@ def test_a_scenario_that_stops_early_does_not_leave_its_release_to_the_next(monk
 
     scenarios = ctx.report.stages["catalogue_prewarm"]["evidence"]["scenarios"]
     first = scenarios["completed_build"]
-    assert order[:2] == ["completed_build", "window for completed_build"]
+    # The evidence is read before the recovery replaces the pod, whose previous log says why its container ended.
+    assert order[:3] == ["completed_build", "completed_build-failure", "window for completed_build"]
+    assert (first["state"], first["failure"], first["failure_diagnostics"]) == ("FAILED", "an early stop", ["completed_build-failure"])
     if window_works:
+        assert order[3] == "request for completed_build"
         assert first["recovery"]["outcome"] == "recovered" and not first["gate_after"]["failed"]
-        assert [scenarios[name]["state"] for name in ("near_limit_build", "killed_build")] == ["PASS", "PASS"]
+        late = dies == "killed_build"
+        assert [scenarios[name]["state"] for name in ("near_limit_build", "killed_build")] == ["PASS", "FAILED" if late else "PASS"]
+        assert ("OOMKilled" in scenarios["killed_build"].get("failure", "")) is late is ("killed_build-late-failure" in order)
     else:
         assert first["recovery"]["outcome"] == "failed" and "cell_on_the_released_image" in first["gate_after"]["failed"]
         assert [scenarios[name]["state"] for name in ("near_limit_build", "killed_build")] == ["BLOCKED", "BLOCKED"]
