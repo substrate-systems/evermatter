@@ -45,6 +45,11 @@ CASES: tuple[Case, ...] = (
             Row(_DELIVERIES, {"item": "canvas", "date": "2026-03-16", "quantity": 1}),)),
         _rows("Sail lofts"), _rows(_DELIVERIES),
     )),
+    # Python keeps these names for itself, so a collection that had one would take no row that names it.
+    Case("add_record/new_collection_reserved_names", (
+        _first("Pier types", ["buoy"], {"buoy": "north", "type": "wooden"}, expect="RESERVED_RECORD_FIELD"),
+        _first("Pier versions", ["buoy"], {"buoy": "north", "schema_version": 3}, expect="RESERVED_RECORD_FIELD"),
+    )),
     Case("add_record/new_collection_meanwhile_page", (
         _first("Anchor yards", ["yard"], {"yard": "east"}, meanwhile=(_page("Anchor yard notes", 0xE2),)), _rows("Anchor yards"),
     )),

@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::{
-    append, chain, is_plain, is_reason, object, planned, stated, tables, timeline, transition, values, Asker, Rules, MAX_ROWS,
+    append, chain, is_plain, is_reason, object, planned, revise, stated, tables, timeline, transition, values, Asker, Rules, MAX_ROWS,
 };
 use crate::calendar;
 use crate::derive::pyjson::{dumps, COMPACT, COMPACT_SORTED, DEFAULT, UNICODE};
@@ -278,10 +278,12 @@ impl Draft {
             }
         }
         require(fields.len() <= facts.bounds.fields, ArgsUnported)?;
+        let reserved = stated::<revise::Rules>(request, "fields")?.reserved;
         for (at, (name, _)) in fields.iter().enumerate() {
             let folded = casefold(name);
             let is_twin = fields[..at].iter().any(|(other, _)| casefold(other) == folded);
-            require(is_field(name) && !is_twin && !rules.excluded.contains(&folded), ArgsUnported)?;
+            let is_kept = rules.excluded.contains(&folded) || reserved.contains(name);
+            require(is_field(name) && !is_twin && !is_kept, ArgsUnported)?;
         }
         let specs = fields.iter().map(|(name, kind)| {
             let spec = json!({"type": type_name(*kind)?, "required": natural_key.contains(name)});

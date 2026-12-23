@@ -41,13 +41,13 @@ const LEFT: [(&str, &str); 3] =
 /// `state.fields` of the frame (`save_state_fields.py`).
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Rules {
+pub struct Rules {
     /// Whether the owner's settings let a save add a field that nobody confirmed.
     automatic: bool,
     /// The most fields that a collection may then have.
     most: usize,
     /// The names that the store gives to parts of a row that are no field.
-    reserved: Vec<String>,
+    pub reserved: Vec<String>,
 }
 
 /// `state.plans`, as far as the hierarchy of the stored items is judged by it.

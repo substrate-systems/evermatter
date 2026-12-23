@@ -6,6 +6,7 @@
 //! stored in its place or why it was stored as written.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
 use std::path::PathBuf;
 
 use rusqlite::{params, Connection, OptionalExtension};
@@ -16,13 +17,15 @@ use super::Save;
 use crate::derive::inputs::{is_markdown, Layout};
 use crate::derive::resolve::{Found, Names};
 use crate::derive::unicode::{require_assigned, strip, Version};
+use crate::edge::text::fields::claim;
 use crate::json::J;
 use crate::links::{emitted, unschemed, SCHEMES};
 use crate::loose::{title_of_bytes, Title};
+use crate::model::PageRef;
 use crate::note::links::repr;
 use crate::note::{back, require};
 use crate::protocol::Reason::{CollectionShape, DerivationBehind, NameUnresolved, RegistrySkew};
-use crate::read::{canonical_uuid, in_step};
+use crate::read::canonical_uuid;
 use crate::records::{Kind, Spec};
 use crate::save::Refusal;
 
@@ -243,11 +246,12 @@ impl Links {
                 Ok(Named::Nothing)
             }
             [path] => {
-                // Python takes the page's id from its file, which another program may have changed or taken away.
-                let stored = "SELECT sha256 FROM store_pages WHERE path=?";
-                let stored: Option<String> = store.query_row(stored, [path], |row| row.get(0)).optional()?;
-                require(stored.is_some_and(|sha256| in_step(&self.vault.join(path), &sha256)), NameUnresolved)?;
                 let id = identity(store, path)?.ok_or_else(|| back(CollectionShape))?;
+                // Python takes the id from the page's file, which another program may have changed or taken away. The
+                // file of a collection's page may be behind the store, with the same id.
+                let page = PageRef::new(path.clone()).ok_or_else(|| back(CollectionShape))?;
+                let file = fs::read(self.vault.join(path)).map_err(|_| back(NameUnresolved))?;
+                require(claim(&page, &file).is_ok_and(|held| held == id), NameUnresolved)?;
                 Ok(Named::Page(format!("{}{}{id}", SCHEMES[0], PAGE.0)))
             }
             _ => Ok(Named::Several(found)),

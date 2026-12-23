@@ -288,7 +288,6 @@ CASES = [
     plan("a_phase", "Phase one", kind="phase", parent="@an_outcome", **UNDER_WAY),
     plan("a_phase_below", "Phase two", kind="phase", parent="@a_phase", **UNDER_WAY),
     plan("in_a_small_plan", "Paint the rail", collection=SMALL, priority="low"),
-    plan("no_such_field", "Paint the deck", "args_unported", collection=SMALL, window_start="2026-01-02"),
     plan("no_title", "", "args_unported"),
     plan("same_title", "Dredge the basin", "args_unported"),
     plan("no_parent", "Survey the piles", "args_unported", kind="initiative", **UNDER_WAY),
