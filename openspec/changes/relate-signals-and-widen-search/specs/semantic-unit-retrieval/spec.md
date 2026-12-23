@@ -129,8 +129,8 @@ A widened search SHALL return no `near_categories`, whatever its total, because 
 - **THEN** the reply carries no `near_categories` and its first line names no nearby category
 
 ### Requirement: A Category List Is Never Widened
-A request that sets both `widen_categories` and `list_categories` SHALL be refused with INVALID_ARGUMENT before any search runs, and the refusal SHALL name both fixes: leave out `widen_categories`, or leave out `list_categories` to search the tied categories too.
+A request that names `options.categories` and sets both `widen_categories` and `list_categories` SHALL be refused with INVALID_ARGUMENT before any search runs (without `options.categories`, the refusal that `widen_categories` needs categories comes first), and the refusal SHALL name both fixes: leave out `widen_categories`, or leave out `list_categories` to search the tied categories too.
 
 #### Scenario: Both options are refused
-- **WHEN** a request sets `widen_categories` true and `list_categories` true
+- **WHEN** a request names `goal` in `options.categories` and sets `widen_categories` true and `list_categories` true
 - **THEN** it is refused with INVALID_ARGUMENT naming both fixes, and no search runs
