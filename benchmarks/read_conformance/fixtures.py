@@ -313,7 +313,8 @@ CROWDED: Step = _note(
 
 
 # More categories than one search covers: each of these is in use once and tied to `finding` as a kind of it, so a widened
-# search of `finding` leaves some ties out and a list of the categories in use leaves the least used uncounted.
+# search of `finding` leaves some ties out and a list of the categories in use leaves the least used uncounted. A note
+# embeds a picture kept as evidence, so a cut page of a search shows the picture, and a scope serves the owner's read view.
 _MANY = tuple(f"k{number:03d}" for number in range(65))
 MANY_CATEGORIES: Sequence[Step] = (
     _note(
@@ -327,6 +328,22 @@ MANY_CATEGORIES: Sequence[Step] = (
     _inspected_ties(),
     _saved_ties({f"{key}-finding": {"attributes": {"review": "accepted"}} for key in _MANY},
                 "Invented acceptances for the conformance fixtures."),
+    ("save_evidence", {"scope": "quay", "category": "photos", "name": "gull-on-the-quay.jpg",
+                       "text": "Invented placeholder for a gull photo.", "description": "A gull on the invented quay."}),
+    _note("Gull watch", "Gull watch notes.\n\n![[Evidence/quay/photos/gull-on-the-quay.jpg]]\n\n## Observations\n"
+          "- [finding] A gull sat on the quay", links=True),
+    # One scope that serves the owner's read view, so a case can select that view.
+    ("manage_memory", {"operation": "governance.propose", "arguments": {
+        "intent": "Serve the owner's read view from the insight pages",
+        "documents": {"scopes/owner-view.yaml": (
+            'governance_version: 1\nid: 01ARZ3NDEKTSV4RRFFQ69G5FC1\nname: Owner view\npaths: ["Insights/**"]\n'
+            "serves_view: owner_memory\n"
+        )},
+        "selector_paths": ["Insights/**"], "duration": "standing",
+    }}),
+    ("manage_memory", lambda replies: {"operation": "governance.commit", "arguments": {
+        "proposal_id": replies[-1]["diagnostics"]["proposal_id"],
+    }}),
 )
 
 
@@ -349,7 +366,7 @@ FIXTURES: dict[str, Fixture] = {
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
     # The pages of `open` without its records, a tie between two categories, and a list asked before the last save.
     "signals": Fixture(lambda at: (*OPEN_PAGES, *TIED, CROWDED, *EARLIER_SEARCHES, *JUST_SAVED), STORE),
-    # One page whose categories and ties are more than a search covers.
+    # One page whose categories and ties are more than a search covers, a note with a picture, and a read view.
     "many-categories": Fixture(lambda at: MANY_CATEGORIES, STORE),
 }
 

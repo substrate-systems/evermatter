@@ -158,15 +158,16 @@ class Engine:
         self._client.reopen_store(GRANT_EPOCH)
         return self
 
-    def ask(self, op: str, leaf: dict[str, Any]) -> Answer:
-        """The engine's answer to the owner, the only caller whose reads the door gives to an engine."""
+    def ask(self, op: str, leaf: dict[str, Any], *, view: str | None = None) -> Answer:
+        """The engine's answer to the owner, the only caller whose reads the door gives to an engine, under the read
+        view that the case selects, if any."""
         asking = threading.get_ident()
 
         def client() -> read_engine_client.ReadEngineClient | None:
             """The engine for this thread alone: the store's own thread would grant it the store under another epoch."""
             return self._client if threading.get_ident() == asking else None
 
-        with (principal.request_scope(principal.owner_principal(surface="mcp")),
+        with (principal.request_scope(principal.owner_principal(surface="mcp").with_read_view(view)),
               capabilities.active_surface(_PUBLIC),
               command_surface.rendering_scope(read_door_serve._tool(_COMMANDS[op].name)),  # noqa: SLF001
               mock.patch.object(read_engine_client, "client", client)):

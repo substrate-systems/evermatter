@@ -96,6 +96,13 @@ async def _continued(door: Any, case: Case, built: Sequence[tuple[str, Any, Any]
     return replace(case, args={**asked, "more": token})
 
 
+def _view(case: Case) -> str | None:
+    """The read view that the case's request metadata selects, which the engine is asked under too."""
+    from evermatter.governance import read_view
+
+    return (case.meta or {}).get(read_view.META_KEY)
+
+
 async def _serve_case(
     door: Any, engine: Any, recorder: Any, vault: Path, store: Path, case: Case,
 ) -> dict[str, Any]:
@@ -119,11 +126,11 @@ async def _serve_case(
     elif not store.exists():
         row["engine"] = NO_STORE
     else:
-        row["engine"] = engine.ask(case.op, leaf).wire()
+        row["engine"] = engine.ask(case.op, leaf, view=_view(case)).wire()
     recorder.delta()
     started = time.perf_counter()
     try:
-        outcome = await asyncio.wait_for(door.call(tool, arguments), PYTHON_CALL_SECONDS)
+        outcome = await asyncio.wait_for(door.call(tool, arguments, meta=case.meta), PYTHON_CALL_SECONDS)
         row["python"] = {**outcome.envelope(), "intents": recorder.delta()}
     except Exception as error:  # noqa: BLE001 - a case the oracle cannot serve is a visible outcome, not a crash
         row["python"] = {"crash": f"{type(error).__name__}: {str(error)[:300]}", "intents": recorder.delta()}

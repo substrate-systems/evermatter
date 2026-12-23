@@ -25,7 +25,7 @@ from read_conformance import (
     serve,
     volatile,
 )
-from read_conformance.child import _carried_out, _continued
+from read_conformance.child import _carried_out, _continued, _view
 
 from evermatter import read_door_serve, state_paths
 from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
@@ -74,6 +74,17 @@ def test_the_public_cases_load_and_every_case_names_a_fixture_and_an_operation()
     loaded = cases.load(cli.PUBLIC_CASES)
     assert {case.op for case in loaded} == set(cases.OPS)
     assert {case.fixture for case in loaded} <= set(fixtures.FIXTURES)
+
+
+def test_a_case_sends_its_request_metadata_to_python_and_its_read_view_to_the_engine() -> None:
+    """Catches a read view case that only Python answers under its view, so the engine is compared on another read."""
+    meta = {"io.exomem/read_view": "owner_memory"}
+    case = cases.parse(json.dumps({"id": "v", "op": "search", "args": {"query": "gull"}, "fixture": "open", "meta": meta}), 1)
+    assert case.meta == meta and case.row()["meta"] == meta
+    assert _view(case) == "owner_memory"
+    assert _view(cases.parse(json.dumps({"id": "w", "op": "search", "args": {}, "fixture": "open"}), 1)) is None
+    with pytest.raises(cases.CaseError, match="meta must be an object"):
+        cases.parse(json.dumps({"id": "x", "op": "search", "args": {}, "fixture": "open", "meta": "owner_memory"}), 1)
 
 
 def test_a_case_of_the_root_vault_is_asked_of_the_nested_one_by_the_paths_that_it_has_there() -> None:
