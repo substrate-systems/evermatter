@@ -137,7 +137,7 @@ When a stored item that holds a class is removed, the store SHALL keep its class
 
 ### Requirement: A new naming rule adds names to every item
 
-A change of the naming rule SHALL give each stored item, retired name and pending removal the trailing paths of each path that it has or had. It SHALL remove no name, derive no item, and leave an item that is not proven unproven. It SHALL cut no title, except in a vault whose managed root is the vault root, where a name with a slash does not show whether it is a path.
+A change of the naming rule SHALL give each stored item, retired name and pending removal the trailing paths of each path that it has or had, and the rule's keys of each claim that it keeps. It SHALL remove no name, derive no item, and leave an unproven item unproven. It SHALL cut no title, except in a vault whose managed root is the vault root, where a name with a slash does not show whether it is a path.
 
 #### Scenario: An existing store holds a removed page when the naming rule changes
 
@@ -145,6 +145,11 @@ A change of the naming rule SHALL give each stored item, retired name and pendin
 - **THEN** a note that cites `[[Autumn/visit]]` holds the label's class once lineage is settled
 - **AND** a note that cites `[[ip]]` gains no class from the removed page titled `TCP/IP`
 - **AND** every retired name that the store held before stays
+
+#### Scenario: A removed page had named another page by a link that ends in the suffix
+
+- **WHEN** an earlier release removed a labelled page whose `superseded_by` or symmetric relation gives `[[Spring/visit.MD]]` or `[[Spring/visit.md.md]]`, and a release that adds trailing paths opens the store
+- **THEN** the page at `Clinic/Spring/visit.md` holds the label's class once lineage is settled
 
 #### Scenario: A stored page left its path before the naming rule changed
 
@@ -168,7 +173,7 @@ A change of the naming rule SHALL give each stored item, retired name and pendin
 
 - **GIVEN** a note that cites `[[Knowledge Base/Notes/index]]`, an open page at that path, and a labelled page at `Knowledge Base/Projects/X/Notes/index.md`
 - **WHEN** a release that adds trailing paths opens the store
-- **THEN** the note can hold the label's class until it is next derived, and not after that
+- **THEN** the note and the pages that cite it can hold the label's class until the note is next derived, and not after that
 
 ### Requirement: A pending removal resolves once what its claims name is final
 
@@ -383,13 +388,18 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 
 ### Requirement: A store proves that its lineage follows the release's naming rule
 
-A store without the naming proof SHALL name every item again in bounded transactions, and SHALL go on where it stopped. It SHALL NOT wait for an overlay file when only the naming rule changed. When a release with another naming rule derives an item, or keeps the names of a removed one, the store SHALL lose the proof in the same transaction, also when that release does not know the proof. A change of the claim rules SHALL make the store derive every page again.
+A store without the naming proof SHALL name every item again. A transaction SHALL end when its time slice is over, between two items or two groups of one item's citers, and the next SHALL go on there. The pass SHALL NOT wait for an overlay file. When a release with another naming rule derives an item, or keeps the names of a removed one, that transaction SHALL delete the proof, also when that release does not know it. A change of the claim rules SHALL make the store derive every page again.
 
 #### Scenario: A release changes only the naming rule
 
 - **WHEN** a release that changes only the naming rule opens an existing store
 - **THEN** each filtering read under a class policy refuses with the retry outcome until every item has its names, and the owner reads as before
 - **AND** the store starts no registry pass for the change, and names its items once
+
+#### Scenario: Many pages cite one item by a trailing path
+
+- **WHEN** the pass reaches a labelled page that more pages cite by a trailing path than one time slice allows
+- **THEN** the next transactions go on with the pages that are left, and each of them holds the class when the pass ends, also when the labelled page is removed in between
 
 #### Scenario: An earlier release writes in the middle of the pass
 
