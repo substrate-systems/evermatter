@@ -104,8 +104,9 @@ door leaves the turn as it was.
 
 File check (Claude Code, `balanced` and `maximal`; `_FileCheck`). At every Stop the hook also reads what the
 main and the helper transcripts gained. Files that a finished helper or the reply names, and nothing proves
-kept, are named in one reminder, at most twice each, whatever else the turn saved. The check runs after the two
-others are decided and only until a fixed time, and the next Stop goes on where it ended.
+kept, are named in one reminder, at most twice each, whatever else the turn saved. A file older than the session
+does not count, nor does a path in a code block of the reply or a file beside one that only the reply names. The
+check runs after the two others are decided and only until a fixed time, and the next Stop goes on where it ended.
 
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
@@ -130,6 +131,7 @@ import os
 import re
 import shlex
 import stat
+import struct
 import sys
 import threading
 import time
@@ -644,20 +646,24 @@ def _nested(value: object) -> Iterator[object]:
             waiting.extend(reversed(value.values() if isinstance(value, dict) else value))
 
 
+#: Where a JSON object with a key can start. A script or a style sheet is full of other braces.
+_OBJECT_START = re.compile(r'\{\s*"')
+
+
 def _reply_objects(result: object) -> Iterator[dict]:
     """Every JSON object in a tool result, also one that a shell printed between other text."""
     for value in _nested(result):
         if isinstance(value, dict):
             yield value
         elif isinstance(value, str) and any(mark in value for mark in _PROOF_MARKS):
-            at = value.find("{")
-            while at >= 0:
+            decoder, start = json.JSONDecoder(), _OBJECT_START.search(value)
+            while start:
                 try:
-                    found, end = json.JSONDecoder().raw_decode(value, at)
+                    found, end = decoder.raw_decode(value, start.start())
                     yield from _reply_objects(found)
                 except (ValueError, RecursionError):
-                    end = at + 1
-                at = value.find("{", end)
+                    end = start.start() + 1
+                start = _OBJECT_START.search(value, end)
 
 
 def _issued_tickets(reply: object) -> set[str]:
@@ -1656,7 +1662,7 @@ FILE_CHECK = (
     "[Evermatter file check] Files written for this work and not proven kept: {files}. All of them: {place}. "
     "Keep each one that the work rests on, as saving_without_asking says: upload_files, eight per call, as source, or "
     "evidence for proof. Then send them as the evermatter skill's references/upload-block.md says: pasted text or a "
-    "ticket alone keeps no file. Skip scratch, program code and files the user already had. Keep outside pages and "
+    "ticket alone keeps no file. Skip scratch, program code, secrets and files the user already had. Keep outside pages and "
     "papers that a conclusion cites too: save_source with the url. Tell the user which files could not be kept."
 )
 #: Seconds after the process started. A look ends at the first, and at the second the hook answers without it: a client
@@ -1673,6 +1679,35 @@ def _path_words(text: str) -> Iterator[str]:
             word = re.sub(r":\d+(-\d+)?$", "", word.strip().rstrip(".:"))
             if "." in word or "/" in word or os.sep in word:
                 yield word
+
+
+def _without_fences(text: str) -> str:
+    """A Markdown text without its fenced code blocks: what stands there is shown. An open one runs to the end."""
+    fence, kept = "", []
+    for line in text.split("\n"):
+        mark = re.match(r" {0,3}(`{3,}(?=[^`]*$)|~{3,})", line)  # a backtick later in the line makes it inline code
+        if not fence and not mark:
+            kept.append(line)
+        elif not fence:
+            fence = mark[1]
+        elif mark and mark[1].startswith(fence) and line.strip() == mark[1]:
+            fence = ""
+    return "\n".join(kept)
+
+
+def _created(path: str, info: os.stat_result) -> float:
+    """When a file was created, or 0 when the platform or its file system does not say. It can raise."""
+    if sys.platform == "win32":  # `st_ctime` is the creation time there before Python 3.12
+        return getattr(info, "st_birthtime", info.st_ctime)
+    if sys.platform != "linux":
+        return getattr(info, "st_birthtime", 0.0)
+    import ctypes  # only here: most Stops look at no file
+
+    found = ctypes.create_string_buffer(256)  # struct statx: its mask is at byte 0, the creation time at byte 80
+    # AT_FDCWD, AT_SYMLINK_NOFOLLOW and STATX_BTIME. The mask of the answer says whether the time is there.
+    failed = ctypes.CDLL(None).statx(-100, os.fsencode(path), 0x100, ctypes.c_uint(0x800), found)
+    mask, seconds, nanoseconds = struct.unpack_from("=I76xqI", found)
+    return seconds + nanoseconds / 1e9 if not failed and mask & 0x800 else 0.0
 
 
 def _local_path(base: str, word: str) -> str:
@@ -1712,7 +1747,9 @@ class _FileCheck:
         with suppress(FileNotFoundError):
             self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
             *rows, self.memory = json.loads(self.stored)
-        self.files = {row["path"]: row for row in rows}
+        self.files, self.began = {row["path"]: row for row in rows}, 0.0  # 0: unknown, so no file is older
+        with suppress(Exception), open(transcript, "rb") as stream:
+            self.began = _row_time(next(row for row in _rows(stream) if "timestamp" in row))
 
     def look(self, data: dict) -> bool:
         """Take in what is new. False while more can follow: a helper runs, or the time ended before all was listed."""
@@ -1763,11 +1800,13 @@ class _FileCheck:
                     break
                 blocks = _content_blocks(row["message"])
                 last, said = row, [*([block.get("text"), block.get("input")] for block in blocks), *said]
-        texts = [text for text in _nested(reply or said) if isinstance(text, str)]
+        texts, main = [text for text in _nested(reply or said) if isinstance(text, str)], path == self.transcript
+        if main:  # a helper often lists its files in a fence
+            texts = map(_without_fences, texts)
         words = list(islice(dict.fromkeys(word for text in texts for word in _path_words(text)), _LOOK_NAMES))
         if words:
             self.memory["reports"].append({"cwd": last.get("cwd") or first["cwd"], "since": _row_time(first),
-                                           "words": words, "folders": [], "bare": []})
+                                           "words": words, "folders": [], "bare": [], "main": main})
 
     def _read(self, path: Path) -> None:
         """Note the proofs in the rows that a transcript gained."""
@@ -1795,7 +1834,7 @@ class _FileCheck:
                 self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
 
     def _list(self) -> None:
-        """List the files that the reports name, then the files of their type beside them."""
+        """List the files that the reports name, then the files of their type beside those that a helper names."""
         roots = {os.sep, os.path.expanduser("~"), os.environ.get("TMPDIR") or "/tmp", os.environ.get("TEMP") or "/tmp"}
         roots, reports, folders = {*map(os.path.abspath, roots)}, self.memory["reports"], self.memory["folders"]
         while reports:
@@ -1811,7 +1850,7 @@ class _FileCheck:
                     report["folders"].append(folder)
                     if self._changed(path, since):
                         self._add(path, since)
-                        if folder not in roots:
+                        if folder not in roots and not report.get("main"):  # absent in an older hook's memory
                             types, extension = folders.setdefault(folder, {}), os.path.splitext(name)[1]
                             types[extension] = min(since, types.get(extension, since))
                 elif path and os.path.basename(word) == word:
@@ -1845,7 +1884,12 @@ class _FileCheck:
                 self.apart[folder] = self.transcript.parent in (real, *real.parents) or any(
                     os.path.exists(up / ".git") or up.name.startswith(".") for up in (real, *real.parents))
             if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= _FILE_MAX_BYTES and info.st_mtime >= since:
-                return 0.0 if self.apart[folder] or os.path.basename(path).startswith(".") else info.st_mtime
+                if self.apart[folder] or os.path.basename(path).startswith("."):
+                    return 0.0
+                with suppress(Exception):  # whatever goes wrong in this call, the file counts
+                    if 0 < _created(path, info) < self.began:
+                        return 0.0  # an older file that this session only changed
+                return info.st_mtime
         return 0.0
 
     def _digest(self) -> None:

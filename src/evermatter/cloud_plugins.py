@@ -339,10 +339,9 @@ def _validate_claude_directory(package: Path, max_text_bytes: int | None = None)
 
 def _copy_hook_scripts(root: Path, directory: Path, stems: tuple[str, ...]) -> None:
     """Copy the canonical hook scripts into an edition. The shell launchers stay out: the
-    registrations use Python exec form, and the launchers' computed paths block directory validation.
-    The start file ships with the scripts it can start, although these registrations run a script directly."""
+    registrations use Python exec form, and the launchers' computed paths block directory validation."""
     directory.mkdir()
-    for stem in (*stems, "hook-start"):
+    for stem in stems:
         filename = f"evermatter_{stem.replace('-', '_')}.py"
         shutil.copyfile(root / "src/evermatter/_hooks" / filename, directory / filename)
 

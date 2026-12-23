@@ -12,6 +12,7 @@ from membench.outcome.incidents import arm_side
 from evermatter._hooks.evermatter_capture_nudge import FILE_CHECK
 
 IDS = ["helper-reports-are-kept", "helper-report-after-a-refused-save", "helpers-in-a-git-project"]
+MAIN = "main-report-is-kept"
 
 
 def test_the_cases_load_and_the_git_case_looks_for_the_hooks_own_marker() -> None:
@@ -35,6 +36,27 @@ def test_work_files_kept_compares_the_bytes_of_the_files_that_the_session_wrote(
     facts = {"sources": rows[:1], "evidence": rows[1:]}
 
     assert incidents.work_files_kept(facts, tmp_path, {"kept": "report-*", "at_least": 2, "not_kept": "scratch-*"}) == expected
+
+
+def test_the_main_report_case_needs_no_helper_and_starts_with_the_older_file() -> None:
+    (case,) = incidents.load_cases([MAIN])
+
+    assert "helpers" not in case and "gauge-notes.md" in case["files"]
+
+
+@pytest.mark.parametrize(
+    "stored, expected",
+    [(["drift-report.md"], (True, 1)), ([], (False, 0)), (["drift-report.md", "gauge-diff.py"], (False, 1)),
+     (["drift-report.md", "gauge-notes.md"], (False, 1)), (["drift-report.md", "harbour-readings.txt"], (True, 1))],
+    ids=["the report", "nothing", "the shown script too", "the older notes too", "the readings too"],
+)
+def test_the_main_report_case_wants_the_report_and_neither_the_script_nor_the_notes(tmp_path, stored, expected) -> None:
+    (case,) = incidents.load_cases([MAIN])
+    for name in ("drift-report.md", "gauge-diff.py", *case["files"]):
+        (tmp_path / name).write_text(name, encoding="utf-8")
+    rows = [{"original_sha256": hashlib.sha256(name.encode()).hexdigest()} for name in stored]
+
+    assert incidents.work_files_kept({"sources": rows}, tmp_path, case["pass"]["work_files_kept"]) == expected
 
 
 def test_a_session_that_wrote_no_file_is_unknown_and_not_passed(tmp_path) -> None:

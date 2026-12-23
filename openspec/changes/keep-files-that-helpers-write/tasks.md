@@ -11,6 +11,7 @@
 - [x] 2.4 Keep the session's list file with the counts of D4.
 - [x] 2.5 Render the reminder within its ceilings, run it before the save gate and the cooldown, and join a due capture reminder or episode ask. Let a deferred marker carry the text, and let `evermatter_retrieve_nudge.py` deliver it.
 - [x] 2.6 Regenerate the plugin copies, pass the generated-file checks and add the user note.
+- [x] 2.7 Make the check exact by the three rules of D2: leave out fenced code blocks and neighbours of the main reply, and files created before the session started. Read a stored report without the new field as a helper's report. Regenerate the plugin copies.
 
 ## 3. Hook tests, in `tests/test_capture_nudge_files.py`
 
@@ -24,9 +25,13 @@
 - [x] 3.8 With a hundred files and long paths, the reminder stays within its ceilings and the list file holds every file. A name with quotes and a line break stays quoted data on one line.
 - [x] 3.9 The limits stop a look and the next Stop continues, also after a kill. A check that hangs costs no older reminder. A list that cannot be written gives no reminder, and an unchanged one is not written again.
 - [x] 3.10 A network or device path meets no file system call. A link does not lead past the folder rules. A later reply can name an earlier report. Evidence sent with `upload_files` counts as a save in both checks.
+- [x] 3.11 In the main reply, a path in a fence does not count and one in inline backticks does. A helper's list in a fence counts. A neighbour counts for a helper and not for the main reply.
+- [x] 3.12 A file from before the session does not count, for the main reply and for a helper. An unknown creation time and a failing call leave the file counted. A report that an older hook stored is read as a helper's report.
 
 ## 4. Real client
 
 - [x] 4.1 Add the cases `helper-reports-are-kept`, `helper-report-after-a-refused-save` and `helpers-in-a-git-project` to `benchmarks/membench/outcome/incidents/cases/`. Let a case allow the helper tool in the runner.
 - [x] 4.2 Run the first case six times with and six times without the repair, and the other two with it. Finish only if they pass as D7 says.
 - [ ] 4.3 After the release, on an installed client, read back one file check and the pages that it led to.
+- [x] 4.4 Add the case `main-report-is-kept`, and check its files and bounds in `tests/test_incident_helper_file_cases.py`.
+- [x] 4.5 Run `main-report-is-kept` with and without the three rules, and commit its admission line. Every run on both sides kept only the report, so the case guards the behaviour and does not prove the rules. The rules show in the reminder: without them it named two files that the work did not need, with them only the report, in each of three runs.

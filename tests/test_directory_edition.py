@@ -17,6 +17,7 @@ from evermatter import (
     table_calls,
     upload_block,
 )
+from evermatter.governance import capture_redaction
 
 ROOT = Path(__file__).resolve().parents[1]
 EDITION = ROOT / "plugins/cloud/generated/claude"
@@ -37,6 +38,14 @@ def test_the_reference_that_server_replies_name_says_how_a_file_is_kept_without_
     # The gateway puts the Home link in the browser route; `open_import` holds an import that is not finished.
     assert "link in `open_import`" not in text + flat("references/importing.md")
     assert not any(upload_block.holds_block(path.read_text(encoding="utf-8")) for path in EDITION.rglob("*.md"))
+
+
+def test_the_file_reference_promises_no_more_removal_than_a_save_does() -> None:
+    kept = "password: tide-lamp-42"
+    assert capture_redaction.redact(kept) == capture_redaction.Redaction(kept, ())
+    words = " ".join(directory_edition.FILE_ROUTES.split())
+    assert "Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route." in words
+    assert "it keeps a short password as written" in words
 
 
 @pytest.mark.parametrize("name", [

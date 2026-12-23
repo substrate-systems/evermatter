@@ -50,7 +50,7 @@ On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look
 
 ### Requirement: The file check counts files by structure
 
-A file that a report names SHALL count when it is regular, not empty and within the size limit, changed after that helper or, for the main reply, the session started, and really lies outside hidden folders and git working trees. A file beside it with the same extension SHALL count under the same tests. The hook SHALL NOT look at a network or device path, and SHALL NOT use a list of topic words or file types.
+A file that a report names SHALL count when it is regular, not empty and within the size limit, changed after that helper or, for the main reply, the session started, and really lies outside hidden folders and git working trees. A file beside one that a helper names, with the same extension, SHALL count under the same tests. The hook SHALL NOT look at a network or device path, and SHALL NOT use a list of topic words or file types.
 
 #### Scenario: A report names one file of several
 
@@ -81,6 +81,50 @@ A file that a report names SHALL count when it is regular, not empty and within 
 
 - **WHEN** a helper's report names a file that last changed before the helper started
 - **THEN** the hook does not name it
+
+### Requirement: The file check leaves out shown, neighbouring and older files
+
+For the main reply, only the files that it names SHALL count, and a path inside a fenced code block SHALL NOT count. A helper's report SHALL be read whole. In every report, a file that was created before the session started SHALL NOT count. A file whose creation time is unknown or cannot be read SHALL count.
+
+#### Scenario: The main reply names one file of several
+
+- **WHEN** the main conversation names a report that it wrote, and another changed file of the same type lies beside it that no report names
+- **THEN** the hook names the report and not the other file
+
+#### Scenario: The main reply gives a bare name and its folder
+
+- **WHEN** the main reply gives the bare name of a report and, elsewhere in the text, the folder that holds it
+- **THEN** the hook names that report
+
+#### Scenario: The main reply only shows a file
+
+- **WHEN** the main reply holds a path inside a fenced code block and nowhere else
+- **THEN** the hook does not name that file
+
+#### Scenario: The main reply names a file in inline backticks
+
+- **WHEN** the main reply holds the path of a report in inline backticks
+- **THEN** the hook names that report
+
+#### Scenario: A helper lists its files in a fence
+
+- **WHEN** a helper's report lists the files that it wrote inside a fenced code block
+- **THEN** the hook names those files
+
+#### Scenario: The session added to an older file
+
+- **WHEN** the main reply or a helper's report names a file that was created before the session started and changed during it
+- **THEN** the hook does not name it
+
+#### Scenario: The creation time is unknown
+
+- **WHEN** a report names a file that changed during the work, and its creation time is missing or the call for it fails
+- **THEN** the hook names it
+
+#### Scenario: A report was stored by an older hook
+
+- **WHEN** the session's list holds a waiting report that does not say whether it is the main reply
+- **THEN** the hook reads it as a helper's report
 
 ### Requirement: The file check is one short reminder with a full list
 

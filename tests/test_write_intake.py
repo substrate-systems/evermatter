@@ -297,6 +297,15 @@ def test_a_queued_note_that_needs_a_vocabulary_decision_fails_with_its_text_and_
     assert [item["ref"] for item in write_intake.read(vault)["items"]] == [ref]
 
 
+def test_a_save_whose_new_term_was_put_off_is_not_told_to_use_choices_that_its_answer_lacks() -> None:
+    refusal = write_intake._awaits_vocabulary_decision({
+        "mutated": False, "vocabulary_decision": "deferred",
+        "vocabulary_preparation": {"family": "domain", "requested": "kilns"},
+    })
+    assert "was put off" in refusal["message"]
+    assert "candidates" not in refusal["remediation"] and "evidence_fingerprint" not in refusal["remediation"]
+
+
 def test_a_stop_during_a_replay_that_waits_on_a_busy_boundary_ends_promptly_and_loses_nothing(
     vault: Path, managers, drainer
 ) -> None:
