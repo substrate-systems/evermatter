@@ -56,6 +56,7 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "create_note": ("inputs", "note", "new_page"),
     "edit_note": ("inputs", "note", "new_page"),
     "save_episode": ("inputs", "source"),
+    "save_source": ("inputs", "source"),
     "add_record": ("record",),
     "edit_record": ("record",),
     "add_plan_item": ("record", "plans"),
@@ -67,6 +68,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "remember": ("create_note",),
     "edit_memory": ("edit_note",),
     "episode_memory": ("save_episode",),
+    "capture_source": ("save_source",),
     "record_memory": ("add_record", "edit_record"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
 }
