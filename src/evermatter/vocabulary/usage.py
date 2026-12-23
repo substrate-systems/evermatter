@@ -247,20 +247,8 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
     return _guarded(vault_root, source, read)
 
 
-def categories(vault_root: Path, snapshot: Snapshot, *, unregistered: bool = False) -> Usage:
-    """Semantic units per category, from the graph's unit nodes; a unit counts once under each of its categories.
-
-    Only registered keys count unless `unregistered`, which keeps every resolved key that a unit carries and
-    that is a valid category key: an open category is valid without an entry. A heading label that the category
-    parser refuses, such as a dated log line, is a stored label and never a category a search can name.
-    """
-    from ..semantic_units import canonicalize_category
-
-    def openly_valid(key: str) -> bool:
-        try:
-            return canonicalize_category(key) == key
-        except ValueError:
-            return False
+def categories(vault_root: Path, snapshot: Snapshot) -> Usage:
+    """Semantic units per category, from the graph's unit nodes; a unit counts once under each of its categories."""
 
     def read() -> Usage:
         labels = (
@@ -291,7 +279,7 @@ def categories(vault_root: Path, snapshot: Snapshot, *, unregistered: bool = Fal
             if others:
                 keys.update(canonical(label) for label in json.loads(others))
             for key in keys:
-                if key is not None and (key in snapshot.entries or (unregistered and openly_valid(key))):
+                if key is not None and key in snapshot.entries:
                     counts[key] = counts.get(key, 0) + count
         return Usage(
             True,
@@ -303,36 +291,71 @@ def categories(vault_root: Path, snapshot: Snapshot, *, unregistered: bool = Fal
     return _guarded(vault_root, "graph semantic units", read)
 
 
-#: The categories in use, per vault: `(root, graph rows' identity, registry digest) -> Usage`.
+#: Why the categories in use are unknown when the request's clock stopped the store's read.
+STORE_DEADLINE = "catalogue_deadline"
+
+#: The categories in use, per vault: `root -> ((store identity, registry digest), Usage)`.
 _IN_USE: dict[str, tuple[tuple[object, ...], Usage]] = {}
 _IN_USE_LOCK = threading.Lock()
 
 
-def categories_in_use(vault_root: Path, snapshot: Snapshot) -> Usage:
-    """`categories(unregistered=True)`, read once per state of the graph rows that it counts.
+def categories_in_use(vault_root: Path, snapshot: Snapshot, *, scope: str = "kb") -> Usage:
+    """The categories that the statements of `scope` carry, with their units, from the lexical store's units.
 
-    The key is the store revision in store mode, and otherwise the graph sidecar's own generation, which a
-    background drain advances after the catalogue (`epistemic_graph.cache_token`), with the registry digest
-    that resolves aliases. A graph whose identity is unknown is read every time; a cached answer is the
-    answer a fresh read gives, so the cache changes no entry.
+    It reads the same unit rows that a search counts, within the caller's released parents, so it needs no graph
+    and answers on a process's first search. A unit counts once under each key that its categories resolve to.
+    Only keys that the category parser accepts count: a stored label such as a dated log heading is never a
+    category a search can name. A rich unit whose primary is only its heading, with no category written, counts
+    under its later categories alone, unless the registry registers that heading as a category. The answer is
+    kept per vault on the store snapshot's revision, the scope, the released parents and the registry digest; a
+    kept answer is the answer a fresh read gives. Unavailable for a caller who may not see whole-vault counts and
+    while the store cannot serve the read.
     """
-    from .. import epistemic_graph
+    from .. import lexstore
+    from ..semantic_units import canonicalize_category
 
+    source = "store semantic units"
     reason = restricted(vault_root)
     if reason is not None:
-        return _unavailable(reason, "graph semantic units")
+        return _unavailable(reason, source)
     root = str(Path(vault_root).resolve())
-    token = epistemic_graph.cache_token(Path(vault_root), prove=epistemic_graph.SINGLE_FLIGHT)
-    key = None if token is None or token == epistemic_graph.UNPROVEN_TOKEN else (token, snapshot.effective_digest)
-    if key is not None:
-        with _IN_USE_LOCK:
-            held = _IN_USE.get(root)
-        if held is not None and held[0] == key:
-            return held[1]
-    found = categories(vault_root, snapshot, unregistered=True)
-    if key is not None and found.available:
-        with _IN_USE_LOCK:
-            _IN_USE[root] = (key, found)
+    with _IN_USE_LOCK:
+        held = _IN_USE.get(root)
+    digest = snapshot.effective_digest
+    held_identity = held[0][0] if held is not None and held[0][1] == digest else None
+    try:
+        result = lexstore.get_store(Path(vault_root)).unit_category_labels(scope, held=held_identity)
+    except Exception:  # noqa: BLE001 — a store fault is reported as unavailable, never raised
+        return _unavailable("catalogue_unavailable", source)
+    if not result.readiness.complete or result.value is None:
+        return _unavailable(f"catalogue_{result.readiness.status}", source)
+    identity, rows = result.value
+    if rows is None and held is not None:
+        return held[1]
+    resolve = snapshot.typed.resolve_category
+
+    def key_of(label: str) -> str | None:
+        key = resolve(label).resolved
+        if key is None:
+            return None
+        if key in snapshot.entries:
+            return key
+        try:
+            return key if canonicalize_category(key) == key else None
+        except ValueError:
+            return None
+
+    counts: dict[str, int] = {}
+    for primary, titled, others, units in rows or ():
+        first = key_of(primary)
+        keys = {first} if first is not None and (not titled or first in snapshot.entries) else set()
+        if others:
+            keys.update(key for label in json.loads(others) if (key := key_of(str(label))) is not None)
+        for key in keys:
+            counts[key] = counts.get(key, 0) + units
+    found = Usage(True, MappingProxyType(counts), source=source)
+    with _IN_USE_LOCK:
+        _IN_USE[root] = ((identity, digest), found)
     return found
 
 

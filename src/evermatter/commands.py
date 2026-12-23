@@ -7876,7 +7876,7 @@ def op_ask_memory(
         settled = (
             {"user_summary": _CATEGORY_LIST_NOT_COUNTABLE}
             if result_level == "passage"
-            else _category_list_pool(vault_root, categories)
+            else _category_list_pool(vault_root, categories, scope)
         )
         if isinstance(settled, dict):
             return settled
@@ -8005,11 +8005,13 @@ _CATEGORY_LIST_NOT_COUNTABLE = (
 )
 
 
-def _category_list_pool(vault_root: Path, categories: list[str] | None) -> tuple[list[str], int] | dict[str, Any]:
+def _category_list_pool(
+    vault_root: Path, categories: list[str] | None, scope: str,
+) -> tuple[list[str], int] | dict[str, Any]:
     """The categories a `list_categories` search counts and how many in use lie beyond them, or its whole reply.
 
-    Named categories are counted as named. Otherwise the `category_counts.POOL_CAP` most used categories in use
-    are counted, read once per state of the graph rows (`usage.categories_in_use`).
+    Named categories are counted as named. Otherwise the `category_counts.POOL_CAP` most used categories that
+    the statements of `scope` carry are counted (`category_counts.in_use`).
     """
     from .cli_ops import OpError
     from .vocabulary import registry as vocabulary_registry
@@ -8037,10 +8039,10 @@ def _category_list_pool(vault_root: Path, categories: list[str] | None) -> tuple
                 "Name categories that start with a letter, or leave categories out to count the most used ones.",
             )
         return named, 0
-    in_use = vocabulary_usage.categories_in_use(vault_root, snapshot)
-    if not in_use.available:
-        # A first search after a start may find the graph still loading; nothing is known of the pool.
-        return _category_list_missing(category_counts_module.UNAVAILABLE, None, None)
+    in_use = category_counts_module.in_use(vault_root, snapshot, scope)
+    if in_use.counts is None:
+        # Nothing is known of the pool.
+        return _category_list_missing(in_use.missing or category_counts_module.UNAVAILABLE, None, None)
     if not in_use.counts:
         return _category_list_counted([], 0)
     return category_counts_module.list_pool(in_use.counts)
@@ -8265,7 +8267,6 @@ def _count_categories(
     clock (`category_counts.clock`).
     """
     from .vocabulary import registry as vocabulary_registry
-    from .vocabulary import usage as vocabulary_usage
 
     categories = find_request.get("categories")
     if counting.listing:
@@ -8282,14 +8283,9 @@ def _count_categories(
     asked = tuple(dict.fromkeys(
         resolved for raw in categories if (resolved := snapshot.typed.resolve_category(str(raw)).resolved)
     ))
-    with category_counts_module.clock() as budget:
-        if budget is not None and budget.remaining() <= 0:
-            counting.missing = category_counts_module.SKIPPED_FOR_TIME
-            return
-        in_use = vocabulary_usage.categories_in_use(vault_root, snapshot)
-    if not in_use.available:
-        # A first search after a start may find the graph still loading.
-        counting.missing = category_counts_module.UNAVAILABLE
+    in_use = category_counts_module.in_use(vault_root, snapshot, str(find_request.get("scope") or "kb"))
+    if in_use.counts is None:
+        counting.missing = in_use.missing
         return
     pool = category_counts_module.candidates(asked, in_use.counts)
     if not pool:

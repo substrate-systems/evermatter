@@ -6,7 +6,8 @@ names. Each candidate is one store count (`Store`) on the read that the request'
 (`unit_listing`) makes, with only its category clauses changed: the same scope, filters, parents and
 released parents, so a count is never fewer than the matches the request could return with that category.
 A request whose list the store does not count, such as one with query text, gets candidates without counts.
-All counting runs on a clock of at most `COUNT_SECONDS` that leaves the reply its delivery reserve.
+The categories in use are the ones that the store's statements carry (`usage.categories_in_use`), so a
+process's first search can name them. All counting runs on a clock of at most `COUNT_SECONDS` that leaves the reply its delivery reserve.
 
 The rules are fixed and read no model, so another engine can give the same bytes: candidates by close
 spelling (`close`), then by vault-wide use; each counted within the request; sorted by source, count
@@ -261,6 +262,31 @@ def clock() -> Iterator[request_budget.RequestBudget | None]:
         return
     with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS), request_budget.capped(COUNT_SECONDS):
         yield request_budget.current()
+
+
+@dataclass(frozen=True)
+class InUse:
+    """The categories in use with their units, or why they are not known (`SKIPPED_FOR_TIME`, `UNAVAILABLE`)."""
+
+    counts: Mapping[str, int] | None = None
+    missing: str | None = None
+
+
+def in_use(vault_root: Any, snapshot: Any, scope: str) -> InUse:
+    """The categories that the statements of the search's `scope` carry, read on the counts' `clock`."""
+    from .find import SearchDeadlineReached
+    from .vocabulary import usage
+
+    with clock() as budget:
+        if budget is not None and budget.remaining() <= 0:
+            return InUse(missing=SKIPPED_FOR_TIME)
+        try:
+            found = usage.categories_in_use(vault_root, snapshot, scope="vault" if scope == "vault" else "kb")
+        except (SearchDeadlineReached, request_budget.ReadBudgetExhausted):
+            return InUse(missing=SKIPPED_FOR_TIME)
+    if not found.available:
+        return InUse(missing=SKIPPED_FOR_TIME if found.reason == usage.STORE_DEADLINE else UNAVAILABLE)
+    return InUse(counts=found.counts)
 
 
 def count(store: Store | None, wanted: Sequence[str]) -> Outcome:

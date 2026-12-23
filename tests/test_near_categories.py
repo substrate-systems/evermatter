@@ -60,8 +60,9 @@ def _statements(category: str, count: int, label: str) -> list[str]:
     return [f"- [{category}] {label} statement {index} ^{label}{index}" for index in range(count)]
 
 
-def _vault(tmp_path: Path, pages: dict[str, tuple[str, int, str | None]]) -> Path:
-    """A vault of pages named by key, each `(category, statements, project)`; the graph rows are built."""
+def _vault(tmp_path: Path, pages: dict[str, tuple[str, int, str | None]], *, graph: bool = True) -> Path:
+    """A vault of pages named by key, each `(category, statements, project)`; the graph rows are built unless
+    `graph` is false."""
     from conftest import initialize_vault_state_offline
 
     vault = tmp_path / "vault"
@@ -69,18 +70,19 @@ def _vault(tmp_path: Path, pages: dict[str, tuple[str, int, str | None]]) -> Pat
     initialize_vault_state_offline(vault, source="near categories fixture")
     for day, (name, (category, count, project)) in enumerate(sorted(pages.items()), start=1):
         _page(vault, name, _statements(category, count, name.replace("-", "")), project=project, day=day)
-    _refresh(vault)
+    _refresh(vault, graph=graph)
     return vault
 
 
-def _refresh(vault: Path) -> None:
+def _refresh(vault: Path, *, graph: bool = True) -> None:
     paths = sorted(vault.rglob("*.md"))
     entries = [(str(path), freshness.stat_signature(path)) for path in paths]
     freshness.seed(vault, "kb", entries)
     freshness.seed(vault, "vault", entries)
     lexstore.ensure_fresh(vault)
-    with library_scope():
-        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    if graph:
+        with library_scope():
+            epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
     find_module.clear_cache()
 
 
@@ -210,35 +212,37 @@ def test_a_count_past_one_page_of_the_complete_list_counts_every_unit(tmp_path: 
 def test_the_categories_in_use_are_read_once_until_a_write(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches a graph read on every short search, and a cached list that outlives a write."""
-    from evermatter.vocabulary import usage
-
+    """Catches a read of every unit on every short search, and a cached list that outlives a write."""
     vault = _goal_vault(tmp_path)
-    reads: list[str] = []
-    real_rows = usage._graph_rows
+    reads: list[bool] = []
+    real_labels = lexstore.LexicalStore.unit_category_labels
 
-    def counted_rows(*args: Any, **kwargs: Any) -> Any:
-        reads.append(args[1])
-        return real_rows(*args, **kwargs)
+    def counted_labels(self: Any, *args: Any, **kwargs: Any) -> Any:
+        result = real_labels(self, *args, **kwargs)
+        reads.append(result.value is not None and result.value[1] is not None)
+        return result
 
-    monkeypatch.setattr(usage, "_graph_rows", counted_rows)
+    monkeypatch.setattr(lexstore.LexicalStore, "unit_category_labels", counted_labels)
 
     first = _search(vault, query="", categories=["goal"])
     second = _search(vault, query="", categories=["goal"])
-    assert len(reads) == 1
+    assert reads == [True, False]
     assert first["near_categories"] == second["near_categories"]
 
     _page(vault, "more-shop-goals", _statements("shop_goal", 2, "moreshopgoals"), day=20)
     _refresh(vault)
     third = _search(vault, query="", categories=["goal"])
 
-    assert len(reads) == 2
+    assert reads == [True, False, True]
     assert third["near_categories"][0] == {"category": "shop_goal", "count": 5, "why": "spelled like goal"}
 
 
 @needs_fts5
-def test_registered_only_usage_counts_are_unchanged(tmp_path: Path) -> None:
-    """Catches the unregistered mode leaking into the registry's own usage counts."""
+def test_the_categories_in_use_keep_open_keys_and_leave_the_registered_usage_counts_unchanged(
+    tmp_path: Path,
+) -> None:
+    """Catches an open category missing from the categories in use, or the registry's own usage counts
+    gaining it."""
     from evermatter import semantic_language_registry
     from evermatter.vocabulary import registry, usage
 
@@ -247,10 +251,76 @@ def test_registered_only_usage_counts_are_unchanged(tmp_path: Path) -> None:
 
     with library_scope():
         registered = usage.categories(vault, snapshot)
-        in_use = usage.categories(vault, snapshot, unregistered=True)
+        in_use = usage.categories_in_use(vault, snapshot)
 
     assert dict(registered.counts) == {"decision": 2}
     assert dict(in_use.counts) == {"aim": 4, "decision": 2}
+
+
+@needs_fts5
+def test_a_fresh_process_names_near_categories_on_its_first_search(tmp_path: Path) -> None:
+    """Catches a first search after a start that says the near categories are unavailable because the graph
+    is not proven yet: the vault here has no graph at all, and the search runs in a new process."""
+    import os
+    import subprocess
+    import sys
+
+    vault = _vault(tmp_path, {
+        "aims": ("aim", 12, None), "shop-goals": ("shop_goal", 3, None), "rules": ("rule", 4, None),
+    }, graph=False)
+    first_search = (
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        "from evermatter import commands\n"
+        "reply = commands.op_ask_memory(Path(sys.argv[1]), query='', categories=['goal'], scope='kb-only',"
+        " mode='keyword', graph=False)\n"
+        "print(json.dumps([reply['user_summary'], reply.get('near_categories'), reply.get('diagnostics')]))\n"
+    )
+
+    run = subprocess.run(
+        [sys.executable, "-c", first_search, str(vault)],
+        capture_output=True, text=True, env=dict(os.environ), timeout=120, check=True,
+    )
+
+    summary, near, diagnostics = json.loads(run.stdout.strip().splitlines()[-1])
+    assert summary == "Found no matches. Categories in use near goal: shop_goal (3), aim (12), rule (4)."
+    assert near[0] == {"category": "shop_goal", "count": 3, "why": "spelled like goal"}
+    assert diagnostics is None
+
+
+def _scaffold_vault(tmp_path: Path) -> Path:
+    """The goal vault whose notes keep their statements under an `Observations` heading, with an index page
+    of count and activity headings, as the scaffold writes them."""
+    vault = _goal_vault(tmp_path)
+    for index in range(3):
+        _page(vault, f"observed-{index}", [
+            "## Observations", "", f"- [aim] observed aim {index} ^observedaim{index}",
+        ], day=10 + index)
+    _page(vault, "index", [
+        "## By type", "", "- Notes: 6", "", "## Counts", "", "- Notes: 6", "",
+        "## Recent activity", "", "- 2026-06-30 note | Added the observed notes.",
+    ], day=20)
+    _refresh(vault)
+    return vault
+
+
+@needs_fts5
+def test_a_vault_with_scaffold_headings_never_offers_them_as_categories(tmp_path: Path) -> None:
+    """Catches heading labels that no statement carries, such as `observations` once per note with that
+    heading, coming back as near categories and in the list."""
+    vault = _scaffold_vault(tmp_path)
+
+    near = _search(vault, query="", categories=["goal"])
+    listed = _search(vault, query="", list_categories=True)
+
+    assert near["near_categories"] == [
+        {"category": "shop_goal", "count": 3, "why": "spelled like goal"},
+        {"category": "aim", "count": 15, "why": "often used"},
+        {"category": "rule", "count": 4, "why": "often used"},
+    ]
+    assert listed["categories_in_use"] == [
+        {"category": "aim", "count": 15}, {"category": "rule", "count": 4}, {"category": "shop_goal", "count": 3},
+    ]
 
 
 @needs_fts5
@@ -509,7 +579,7 @@ def test_a_list_stopped_part_way_says_how_many_categories_were_not_counted(
 def test_a_list_whose_in_use_categories_cannot_be_read_says_nothing_is_known(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches unknown numbers reported as 0 when the graph cannot say which categories are in use."""
+    """Catches unknown numbers reported as 0 when the store cannot say which categories are in use."""
     from evermatter.vocabulary import usage
 
     vault = _shop_vault(tmp_path)

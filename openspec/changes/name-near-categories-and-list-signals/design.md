@@ -3,7 +3,7 @@
 ## Context
 
 - **Exact search and the complete list.** `options.categories` matches any of a unit's categories exactly, after alias resolution. Where the complete list runs, an owner's exact-plan unit search reads the whole eligible list before it cuts a page, and the reply carries `total` (`unit_listing.py`). Restricted callers, the governed projected path, page searches and searches with relation, person or dimension checks keep their ordinary page.
-- **Categories in use.** `vocabulary/usage.py` `categories()` counts units per category from the graph's unit rows: the primary category and each further one, resolved through aliases. It keeps only registered keys (`key in snapshot.entries`), counts the whole vault, and has no cache.
+- **Categories in use.** `vocabulary/usage.py` `categories()` counts units per category from the graph's unit rows: the primary category and each further one, resolved through aliases. It keeps only registered keys (`key in snapshot.entries`), counts the whole vault, and has no cache. The store's `semantic_units` rows, which the complete list counts, hold the same labels without the graph.
 - **The save tool text.** Commit `6168c179b7` on `feat/units-subjects-and-time` adds `_CATEGORY_HELP` in `public_tools.py` and uses it as the `category` description of `AddObservation` and `EditNote`. Task 2.4 of `connect-units-to-subjects-sources-and-time` on that branch asks for a rerun of the two-category capture cases. Those are the cases that task 5.3 of the archived `type-units-with-several-categories` ran: one statement needing two categories and single-category controls.
 - **Rust (unverified here, from the programme's brief).** The Rust search hands every request with a category option back to Python.
 
@@ -32,7 +32,9 @@ Rejected:
 ### D2. Which categories, counted how
 
 1. **Candidates.**
-   - `usage.categories()` gains a mode that keeps unregistered keys, because open categories are valid unregistered and the owner's word may be one. It keeps only keys that pass the category parser (`canonicalize_category`), so a stored heading label that no search can name, such as a dated log heading, never joins the candidates.
+   - The categories in use are the categories that statements carry, read from the store's unit rows, the same table that the counts read, within the caller's released parents in the search's scope (`usage.categories_in_use`). They need no graph, so a process's first search can name them. A unit counts once under each key that its categories resolve to.
+   - Unregistered keys stay, because open categories are valid unregistered and the owner's word may be one. Only keys that pass the category parser (`canonicalize_category`) count, so a stored heading label that no search can name, such as a dated log heading, never joins the candidates.
+   - A heading is not a statement's category. A rich unit with no category written takes its heading as its primary, which then equals its kind; that primary counts only when the registry registers it as a category, so `## Observations` or `## Counts` in every note never joins the candidates. A rich unit whose written category is exactly its own heading's key reads the same way and counts under its later categories alone.
    - The candidates are the categories within close spelling of an asked category, plus the 16 most used in the vault by that read's count, then key.
    - Ties come first if the tie change ships.
    - An asked category is never a candidate. The pool is cut at 64 by source, vault count, then key, the bound of a shortcut list.
@@ -49,9 +51,9 @@ Rejected:
 5. **Time and cache.**
    - The read of the categories in use and the counts run on a clock of their own: at most 1.5 seconds (`COUNT_SECONDS`), ending `DELIVERY_RESERVE_SECONDS` before the request's deadline (`request_budget.leaving` then `capped`). A call that binds no budget, as REST and the command line do, gets a clock of 1.5 seconds (`bound_to`). The clock is checked before each count.
    - When the clock runs out before any count, the reply carries no `near_categories`, and diagnostics say `near_categories_skipped_for_time`. When it runs out part way, the counted candidates keep their counts, the rest follow with `count` null, and the first line and diagnostics say so.
-   - A first search after a process starts can find the graph rows still loading. That search gets no `near_categories` and `near_categories_unavailable` in diagnostics; a later search counts.
+   - When the store cannot serve the read of the categories in use, the search gets no `near_categories` and `near_categories_unavailable` in diagnostics. That happens only while the store itself cannot answer the search's own read, such as while it is still being built, so a first search that the store answers also names its near categories.
    - A count that the store cannot plan, or a registry it cannot read, leaves the counts out as unavailable and never fails the search.
-   - The list of categories in use is cached per process, keyed on the store revision (store mode) or, outside the store, the generation of the graph rows that `usage.categories` reads (they are filled by a background drain and can lag the catalogue revision), so repeated short searches without a write read it once.
+   - The list of categories in use is cached per process, keyed on the store snapshot's revision, the scope, the released parents and the registry digest. The read takes the revision on the same snapshot first and reads no unit when it is unchanged, so repeated short searches without a write read the units once.
    - The scoped counts are never cached, because they depend on the request. A cached search keeps the means to count with its entry, valid while the entry is current.
    - The cache changes no entry. A parity case runs within the budget.
 
@@ -59,7 +61,8 @@ Rejected:
 - **Vault-wide counts.** A project-scoped search would promise lines it cannot return.
 - **A union search paged through the complete list.** The first build counted by reading every unit of the union a page at a time. Its cost grew with the vault for each request, it could spend the time the reply needs, and it had no bound where no budget was bound.
 - **Registered categories only.** A registered word that no statement carries is no help, and an unregistered word in use would be missed.
-- **A new table of category counts.** The graph rows hold the counts already.
+- **A new table of category counts.** The store's unit rows hold the counts already.
+- **The graph's unit rows.** The first build read the categories in use there. A process's first search found them unproven and named nothing, and they hold a heading's label as a unit category once per note that has the heading.
 
 ### D3. Closeness in meaning is a later step
 
@@ -86,12 +89,12 @@ Two replies to requests that exist today change. Both merge after 1 January.
 
 Both runs are small and failure-first. They stay within the metered-spend rule and are recorded in the pull request without vault content.
 - **The capture rerun.** Run the two-category capture cases of task 5.3 of `type-units-with-several-categories` on the base commit, then with the text of D4. Pass: the case that needs two categories gets two keys, primary first, and the single-category controls get no second key.
-- **The search-again probe.** In a test vault with `aim` and `shop_goal` statements and no `goal` statement, an agent is asked for the owner's goals. On the base commit, record what the agent does. Pass: with `near_categories`, the agent searches again with a named category and reports its lines.
+- **The search-again probe.** In a test vault with `aim` and `shop_goal` statements and no `goal` statement, an agent is asked for the owner's goals. On the base commit, record what the agent does. Pass: with `near_categories`, the agent searches again with a named category and reports its lines. Each run starts a fresh server process, so its first search is the one that must name the near categories, and the vault's notes keep their statements under scaffold headings, none of which may come back as a near category.
 
 ### D7. A list of the categories in use
 
 `search_memory` gains `list_categories: true` in `options`. The reply carries `categories_in_use` instead of hits: each counted category that the units matching the request carry, with its count.
-- **Candidates.** The list counts the 64 most used categories in use, by vault count then key, from the same cached `usage.categories_in_use()` that D2 reads. A request that also names `categories` counts those, as named, instead.
+- **Candidates.** The list counts the 64 most used categories in use, by vault count then key, from the same cached categories that statements carry that D2 reads (`usage.categories_in_use()`). A request that also names `categories` counts those, as named, instead.
 - **Counts.** Each candidate gets the same store count as in D2, one per candidate within the request's own filters, scope and caller, at most 64. The list runs its search over the named candidates, an exact plan, so it counts a request with only a scope. More than 64 named categories are refused with `INVALID_ARGUMENT` instead of being cut, and a request whose named categories are all invalid names is refused saying so.
 - **Order and size.** Entries sort by count descending, then key, and a zero count is left out. `categories_beyond_pool` says how many categories in use lie beyond the 64, and the first line says to name them in `categories` to count them. The list does not page, so a `more` value with `list_categories` is refused with `INVALID_ARGUMENT`, naming that fix.
 - **Where it runs.**

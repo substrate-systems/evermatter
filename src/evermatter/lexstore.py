@@ -15414,6 +15414,49 @@ class LexicalStore:
         )
         return result.value if result.readiness.complete and not lagging else None
 
+    def unit_category_labels(
+        self, scope: str, *, held: tuple | None = None,
+    ) -> CatalogQueryResult[tuple[tuple, list[tuple[str, bool, str | None, int]] | None]]:
+        """The category labels that the stored units of `scope` carry, within the caller's released parents.
+
+        Each row is `(primary label, titled, labels of categories 2 and later as a JSON array or None, units)`.
+        `titled` marks a rich unit whose primary equals its kind: with no category written, a rich unit's primary
+        falls back to its heading, which is then its kind (`semantic_units._selected_category`). The value is
+        `(identity, rows)`, where the identity is the snapshot's revision with the scope and the released parents;
+        rows are None when the identity equals `held`, so a caller that holds that identity's rows reads no unit.
+        """
+        if not _catalog_usable():
+            return CatalogQueryResult(None, CatalogReadiness("unsupported", False, backend()))
+
+        def read(conn: sqlite3.Connection) -> tuple[tuple, list[tuple[str, bool, str | None, int]] | None]:
+            if not conn.in_transaction:
+                conn.execute("BEGIN")
+            _admitted, released = self._caller_parents(conn, scope, None, None)
+            identity = (self._snapshot_generation(conn), scope, released)
+            if held is not None and identity == held:
+                return identity, None
+            col = "in_vault" if scope == "vault" else "in_kb"
+            bounds, params = _released_bound(None, released)
+            extra = (
+                f"SELECT parent_path, occurrence_key, json_group_array(category_key) AS labels "
+                f"FROM {lexical_source(conn, UNIT_CATEGORIES)} GROUP BY parent_path, occurrence_key"
+                if _holds_extra_categories(conn)
+                else "SELECT NULL AS parent_path, NULL AS occurrence_key, NULL AS labels WHERE 0"
+            )
+            rows = conn.execute(
+                f"WITH extra AS ({extra}) "
+                "SELECT u.category, u.form = 'rich' AND u.category = u.kind, "
+                f"e.labels, COUNT(*) FROM {lexical_source(conn, 'semantic_units')} u "
+                "LEFT JOIN extra e ON e.parent_path = u.parent_path AND e.occurrence_key = u.unit_ref "
+                f"WHERE {' AND '.join([f'u.{col} = 1', *bounds])} GROUP BY 1, 2, 3",
+                params,
+            ).fetchall()
+            return identity, [(str(primary), bool(titled), labels, int(count)) for primary, titled, labels, count in rows]
+
+        return self._serve_from_ready_catalog_result(
+            scope, None, read, "lexical unit-category read declined (%s)", allow_delta=False,
+        )
+
     def heading_unit_counts(
         self, forms: Iterable[str], *, example_limit: int = 0,
     ) -> dict[str, HeadingUnitCount] | None:

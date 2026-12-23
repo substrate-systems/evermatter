@@ -12,7 +12,7 @@ When an exact search through `options.categories`, where the complete list runs,
 - **THEN** its reply carries no `near_categories`
 
 ### Requirement: Near Category Counts Fall Within The Request
-A near category's `count` SHALL be the store count of the units the same request, with its filters, scope and caller, would match for that category, one per candidate. Where the store cannot count the request exactly, as with query text, `count` SHALL be null and the first line SHALL say so. A zero count SHALL be left out. Candidates SHALL be categories that current statements carry, registered or not. An asked category SHALL NOT be a near category.
+A near category's `count` SHALL be the store count of the units the same request, with its filters, scope and caller, would match for that category, one per candidate. Where the store cannot count the request exactly, as with query text, `count` SHALL be null and the first line SHALL say so. A zero count SHALL be left out. An asked category SHALL NOT be a near category.
 
 #### Scenario: A project-scoped search promises only its own lines
 - **WHEN** `aim` has 12 statements in the vault, 2 of them in project `shop`, and a search for `goal` scoped to `shop` finds nothing
@@ -22,9 +22,20 @@ A near category's `count` SHALL be the store count of the units the same request
 - **WHEN** a search for `goal` with the query text `statement` finds nothing
 - **THEN** `near_categories` names the candidates with `count` null, and the first line says they were not counted
 
+### Requirement: Near Categories Come From The Categories Statements Carry
+Candidates SHALL be categories that current statements carry, registered or not, read from the store's units within the caller's released parents and without the graph. A heading SHALL NOT count as a category unless the registry registers it.
+
 #### Scenario: A heading label no search can name is not a candidate
 - **WHEN** a page holds a dated log heading whose label the category parser refuses
 - **THEN** that label is never a near category and never in `categories_in_use`, and the search does not fail
+
+#### Scenario: A scaffold heading is not a candidate
+- **WHEN** every note keeps its statements under `## Observations`, an index page has `## Counts`, and a search for `goal` finds nothing
+- **THEN** neither `observations` nor `counts` is a near category or in `categories_in_use`
+
+#### Scenario: A first search after a start names near categories
+- **WHEN** a fresh process's first search for `goal` finds nothing in a vault whose graph is not built
+- **THEN** its reply names the near categories with their counts
 
 #### Scenario: A registered word nobody uses is not suggested
 - **WHEN** the vault registers `ambition` but no current statement carries it, and a search for `goal` finds nothing
