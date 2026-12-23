@@ -393,7 +393,8 @@ class _Cutting:
             chosen = self._again(short=True)
         elif not _points_nowhere(released, trimmed):
             chosen = dict(released)
-            if released.get("state") == _SKILLS and trimmed.get("skills") != self.packet.get("skills"):
+            skills, held = self.packet.get("skills"), trimmed.get("skills")
+            if released.get("state") == _SKILLS and held != skills and _known_skills(skills) > len(held.get("turn_items") or ()):
                 chosen["say"] = chosen["say"].replace(read_next_action.SKILLS_LISTED, _SKILLS_SOME, 1)
         else:
             try:
@@ -565,11 +566,15 @@ def _refs(value: Any) -> list[str]:
     return [ref for item in value for ref in _refs(item)] if isinstance(value, list) else []
 
 
+def _known_skills(block: Mapping[str, Any]) -> int:
+    """How many skills and collections the catalogue lists, names or counts."""
+    names = block.get("names") if isinstance(block.get("names"), Mapping) else {}
+    return len(block.get("items") or ()) + sum(len(group or ()) for group in names.values()) + int(block.get("omitted") or 0)
+
+
 def _own_block(block: Mapping[str, Any], own: list[dict[str, Any]]) -> dict[str, Any]:
     """The skills block with the turn's own items, and the rest as a count with the calls that list or find them."""
-    names = block.get("names") if isinstance(block.get("names"), Mapping) else {}
-    known = len(block.get("items") or ()) + sum(len(group or ()) for group in names.values()) + int(block.get("omitted") or 0)
-    rest = known - len(own)
+    rest = _known_skills(block) - len(own)
     note = [str(block["note"])] if block.get("note") else []
     if rest > 0:
         whole = capabilities.active_call_text("activate_context", {"turn": "<turn>", "response_detail": "full"})

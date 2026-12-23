@@ -221,6 +221,23 @@ def test_the_skill_that_fits_the_turn_survives_the_general_list(vault: Path, rep
     assert reply["task_context"]["candidates"]
 
 
+def test_the_step_to_the_skills_names_no_missing_ones_when_the_reply_holds_them_all(vault: Path, reply_text) -> None:
+    packet = _small()
+    fitting = [_skill(f"Vase price {n}", "Prices a commissioned vase for the spring fair.") for n in range(3)]
+    packet["skills"] = {**packet["skills"], "items": fitting, "names": {}, "omitted": 0}
+    whole = len(reply_text(copy.deepcopy(packet), max_chars=8000))
+    seen = set()
+    for size in range(2500, whole, 200):
+        reply = json.loads(reply_text(copy.deepcopy(packet), max_chars=size))
+        skills, move = reply.get("skills") or {}, reply["next_action"]
+        if move.get("state") != "skill_check":
+            continue
+        listed = len(skills.get("turn_items") or skills.get("items") or ())
+        assert ("only some" in move["say"]) is (listed < 3) is ("not listed" in skills.get("note", "")), size
+        seen.add(listed)
+    assert 3 in seen
+
+
 def _without_own_skills(packet: dict[str, Any]) -> dict[str, Any]:
     """The same packet for a memory whose skills and collections share no word with the turn."""
     skills = packet["skills"]
