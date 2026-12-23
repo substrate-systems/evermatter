@@ -6,8 +6,8 @@ and else the page's full new path. It never gets a trailing part of the path, wh
 resolution by position can place, so every reader of a link finds the page. A link text that ends in a file extension other than `.md` names a file by its
 full name, so it resolves against the files that are not Markdown by the same rule, and its new text
 comes from the same link-form rule over those files after the move.
-A frontmatter link written as a path always gets the new full path: the page graph reads a
-frontmatter link as written and resolves no short name there.
+A frontmatter link written as a path always gets the new full path: a read that has no index of
+page names at hand takes a frontmatter link as the path that it writes.
 A link that it leaves unresolved or ambiguous keeps its bytes and is counted. Each planned text
 is then resolved again under Obsidian's rule over the vault as it will be, and a text that does
 not reach its page is reported as a plan failure with what the rule made of it. Pages are
