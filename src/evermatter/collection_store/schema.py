@@ -58,7 +58,10 @@ ID_CLAIMS_SCHEMA_VERSION = 23
 DATE_INDEX_SCHEMA_VERSION = 24
 #: The schema that adds each plan row's commitment, owner and deferral to that index; its number lives only here too.
 FOLLOW_UP_INDEX_SCHEMA_VERSION = 25
-SCHEMA_VERSION = FOLLOW_UP_INDEX_SCHEMA_VERSION
+#: The schema whose history can hold a removal event (``removals``). It changes no table and no trigger; its
+#: number makes a program that cannot check such an event refuse the store. The number lives only here too.
+REMOVAL_EVENTS_SCHEMA_VERSION = 26
+SCHEMA_VERSION = REMOVAL_EVENTS_SCHEMA_VERSION
 #: The first schema with the store-mode tables, ``VAULT_STORE_TABLES``.
 VAULT_STORE_SCHEMA_VERSION = 15
 #: The last schema that changed a table that a store-mode page read reads: 16 gave pages their mtime. A store

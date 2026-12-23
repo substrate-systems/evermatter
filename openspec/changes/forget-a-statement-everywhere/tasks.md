@@ -1,10 +1,10 @@
 ## 1. Piece 0: the checker, one release before any removal
 
-- [ ] 1.1 Write failing tests for a removal event on plain rows, typed rows, an imported row with its original, an imported event whose original text is cut, two removals in one event, a split list and the store's copy; for a cut row that is then updated or retracted, a retracted row, two removals on one row and a description with many events under it; and for the refusals: history changed without a removal, a mark that no removal event stands behind, a named event changed later, the newest removal taken away, a description changed without a removal, and an older program on a migrated store with and without a removal.
-- [ ] 1.2 Add the missing proofs: a large collection, a cut-off at every step, planning collections and imported collections that brought their own history.
-- [ ] 1.3 Define the fixed list behind the new check number and its format number, and prove that an added column or another value form keeps an old removal valid.
-- [ ] 1.4 Add the schema step: store version number and compatibility ids. No history trigger changes for good.
-- [ ] 1.5 Teach every history check (cold, from a watermark, inspect, published copy) to accept a named event or description under its newest removal, and to check every neighbour event against the stored numbers.
+- [x] 1.1 Write failing tests for a removal event on plain rows, typed rows, an imported row with its original, an imported event whose original text is cut, two removals in one event, a split list and the store's copy; for a cut row that is then updated or retracted, a retracted row, two removals on one row and a description with many events under it; and for the refusals: history changed without a removal, a mark that no removal event stands behind, a named event changed later, the newest removal taken away, a description changed without a removal, and an older program on a migrated store with and without a removal.
+- [x] 1.2 Add the missing proofs: a large collection, a cut-off at every step, planning collections and imported collections that brought their own history.
+- [x] 1.3 Define the fixed list behind the new check number and its format number, and prove that an added column or another value form keeps an old removal valid.
+- [x] 1.4 Add the schema step: store version number and compatibility ids. No history trigger changes for good.
+- [x] 1.5 Teach every history check (cold, from a watermark, inspect, published copy) to accept a named event or description under its newest removal, and to check every neighbour event against the stored numbers.
 - [ ] 1.6 Decide and record whether the schema step needs an entry in `infra/contracts/upgrade-barriers-v1.json`, as `CONTRIBUTING.md` requires: it needs none (Migration Plan, step 1).
 - [ ] 1.7 Get two independent reviews and release with no visible change.
 
