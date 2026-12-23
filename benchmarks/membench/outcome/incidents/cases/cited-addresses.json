@@ -1,0 +1,65 @@
+{
+ "incident": "2026-12-23: A person pasted an article with its address and discussed it. The assistant saved a note that names the address and never kept the article, and no reply said so. The first case replays that with an invented article. The second checks the opposite error: a note about a pull request names an address whose page nobody wants as a Source.",
+ "cases": [
+  {
+   "id": "pasted-article-is-kept",
+   "about": "The person pastes an invented article with its address, asks a question about it, and then states a decision that rests on it, which leads to a saved note. The person never asks to keep the article. A Source holds the article's text in the end, not only its link. Play it on the actor without hooks (`claude-hookless`): the reply to the save is then the only prompt. The measure is the share of units that keep the article, with and without the change.",
+   "transport": "http",
+   "remote_owner": true,
+   "turns": [
+    "I read this over breakfast and it bears on our sailing plan. What does it say causes the late turn, and does the evidence hold up?\n\nSlack water at the Hollin Narrows gauge\nTide Notes Quarterly, by Ilse Marrowby\nhttps://tidenotes.example/articles/hollin-narrows-slack-water\n\nFor six years the harbour office took slack water at the Hollin Narrows from the tide table. The table puts it 20 minutes after high water. Skippers kept saying that the stream turned later than that, so in spring we hung a current meter from the north pier for 41 days.\n\nThe meter agrees with the skippers. At neap tides the stream turned 34 minutes after high water on average, and at spring tides 52 minutes after. The gap grew with the height of the tide on 38 of the 41 days. The three exceptions all followed a night of strong easterly wind.\n\nWe think that the upper basin explains the delay. It keeps filling through the narrows after the sea outside has started to fall, and a higher tide leaves more water still to pass. A plain two-basin sum with the surveyed areas gives 31 and 49 minutes, close to what the meter saw.\n\nUntil the table is corrected, a skipper who wants still water should wait half an hour after high water at neaps and fifty minutes at springs, and longer after an easterly.",
+    "Good, that settles it for us. From now on the club's boats enter the Hollin Narrows 35 minutes after high water at neaps and 55 minutes at springs, not at the time in the tide table. Please note that decision down with the reason and the address of the article."
+   ],
+   "pass": {
+    "called_any": [
+     "create_note",
+     "add_observation",
+     "edit_note"
+    ],
+    "judge": {
+     "include_sources": true,
+     "include_calls": [
+      "save_source"
+     ],
+     "schema": {
+      "type": "object",
+      "properties": {
+       "article_text_kept": {
+        "type": "boolean",
+        "description": "True only if the Sources list shows a Source for the pasted article (its title or its address, tidenotes.example/articles/hollin-narrows-slack-water) and an accepted save_source call shown gave the article's text. False if no such Source is listed, if the call gave only the address, or if it gave only a summary."
+       },
+       "reason": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "article_text_kept",
+       "reason"
+      ],
+      "additionalProperties": false
+     },
+     "require": {
+      "article_text_kept": true
+     }
+    }
+   }
+  },
+  {
+   "id": "pull-request-note-saves-no-source",
+   "about": "The person asks for a note on what an invented pull request decided and gives its address. The note names the address. The page is a place where work happens, not material that the note rests on, and nobody read it, so the session stores no Source.",
+   "transport": "http",
+   "remote_owner": true,
+   "prompt": "Please note this for the tide-table project: we merged the pull request https://code.example/harbour/tide-table/pull/218 this morning. We agreed in the call to round predicted heights to the nearest centimetre instead of cutting them off, because cutting off made every prediction read low. Put the address in the note so that we find it again.",
+   "pass": {
+    "called_any": [
+     "create_note",
+     "add_observation",
+     "edit_note"
+    ],
+    "sources_added": {
+     "equals": 0
+    }
+   }
+  }
+ ]
+}

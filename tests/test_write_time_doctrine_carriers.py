@@ -138,3 +138,13 @@ def test_no_shipped_source_or_plugin_file_still_says_recurrence_is_required() ->
                     offenders.append(f"{path}: {phrase!r}")
 
     assert offenders == []
+
+
+def test_the_engagement_reference_keeps_a_helpers_report_and_exempts_only_git_and_the_users_own_files() -> None:
+    """A client without the Stop hook learns the rule for a helper's report only from this passage."""
+    reference = (SCAFFOLD_SKILL.parent / "references" / "engagement.md").read_text(encoding="utf-8")
+    adoption = " ".join(reference.split("## Generated artifact adoption", 1)[1].split("\n1. ", 1)[0].split())
+
+    assert "report that a helper or a workflow run hands to you" in adoption
+    assert "inside a git working tree" in adoption and "the user's own files that you edit" in adoption
+    assert "Files you write in the user's own workspace" not in adoption

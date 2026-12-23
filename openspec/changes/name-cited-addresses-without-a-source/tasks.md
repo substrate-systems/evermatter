@@ -1,12 +1,12 @@
-Merge this change only after 2026-12-31, because it changes a reply text and a served skill text.
+The merge of this change waits until the port of the save replies to the other engine is settled, because it changes a reply text.
 
 ## 1. Build
 
-- [ ] 1.1 Measure the lookup of eight addresses and the parse of a long note on a large invented vault. Apply the limit of D2 to decide where the step runs.
+- [x] 1.1 Measure the lookup of eight addresses and the parse of a long note on a large invented vault. Apply the limit of D2 to decide where the step runs. Result: D2 bounds the largest case, and the step stays in the save.
 - [ ] 1.2 In a new `src/evermatter/cited_addresses.py`, take the added addresses of a write, skip those of D3, look up the rest, and keep the memory of D4.
 - [ ] 1.3 Call it after the commit in `src/evermatter/semantic_writes.py`, beside the structure suggestion. A fault there leaves the write and its reply unchanged.
 - [ ] 1.4 Carry `unsaved_addresses` through `src/evermatter/mutation_terminal.py` at the default detail, within its ceilings.
-- [ ] 1.5 Change the adoption passage of `src/evermatter/_scaffold/_Schema/references/engagement.md` as D5 says.
+- [x] 1.5 Change the adoption passage of `src/evermatter/_scaffold/_Schema/references/engagement.md` as D5 says.
 - [ ] 1.6 Regenerate the plugin copies and the files that describe replies, and add the user note.
 
 ## 2. Tests, in `tests/test_cited_addresses.py`
@@ -19,5 +19,5 @@ Merge this change only after 2026-12-31, because it changes a reply text and a s
 
 ## 3. Real client
 
-- [ ] 3.1 Add the cases `pasted-article-is-kept` and `pull-request-note-saves-no-source` to `benchmarks/membench/outcome/incidents/cases/`.
+- [x] 3.1 Add the cases `pasted-article-is-kept` and `pull-request-note-saves-no-source` to `benchmarks/membench/outcome/incidents/cases/`. They get their admission lines from the runs of 3.2; until then `tests/test_incident_replay_set.py` names them as not admitted.
 - [ ] 3.2 Run both with and without this change. Finish only if more runs keep the article and no run stores the pull request as a Source.

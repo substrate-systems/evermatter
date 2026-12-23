@@ -31,7 +31,13 @@ A queued save gets no line, because its reply leaves before the commit. A Source
 
 A write whose added text has no `://` costs one string search. Otherwise the service parses the added text and makes at most eight indexed reads, after the commit and without a lock. A time limit of 50 ms ends it, and then the reply names only what is already found. If the index cannot answer, the reply names nothing. It never starts or awaits a rebuild for this line.
 
-Task 1.1 measures the lookup on a large invented vault before the build. If the 95th percentile of the whole step exceeds 20 ms there, the step moves to the existing deferred advisory work, and the line then appears only where a client reads that result.
+The step stays in the save, because the reply is the only place where most clients read the line. Its cost is bounded instead:
+
+- An ordinary save, with up to three added addresses and 3,000 words, takes at most 20 ms at the 95th percentile on a large invented vault.
+- At most eight added addresses are looked up, in one shared read of the index. More are left out, and the reply does not claim that they were checked.
+- A page over 10,000 words is not parsed, and the reply then names no address.
+
+Rejected: the deferred advisory work, because its result reaches few clients.
 
 ### D3. Addresses that are not sources
 

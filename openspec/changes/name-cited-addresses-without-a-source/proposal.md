@@ -9,7 +9,7 @@ The skill also still says that a file in the user's workspace needs no adoption.
 - **The reply to a saved note names cited addresses that no Source holds**, at most three, and says how to keep the text. Nothing is refused or blocked. An address is not named twice for a page, and a host whose addresses never become Sources goes quiet.
 - **The engagement reference says that a helper's report is kept**, and limits its workspace exception to git working trees and the user's own files.
 
-This change alters a reply text and a served skill text, so it merges only after 2026-12-31.
+This change alters a reply text, so its merge waits until the port of the save replies to the other engine is settled.
 
 ## Overlap with active changes
 
