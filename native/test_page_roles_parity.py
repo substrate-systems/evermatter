@@ -186,6 +186,18 @@ OTHER_SKILLS = {
     "short": ("", "First [[Skills/watch/SKILL]].", "skills"),
 }
 
+#: Skills that are sources too, which a read shows a part of: a long text with a step in its first window and one in its
+#: last, and a picture with readings.
+LOGGED, CHARTED = f"{SKILLS}/quay-log/SKILL.md", f"{SKILLS}/quay-chart/SKILL.md"
+LONG_SKILL = {
+    LOGGED: "---\nname: quay  log\ndescription: Keep the log.\ntype: source\n---\n\n# Harbour log\n\n## Extracted text\n\n"
+            f"First [[{WATCH}]].\n" + "A line of text.\n" * (LONG // 16 + 1) + f"Then [[{STEPS}]].\n",
+}
+PHOTO_SKILL = {
+    CHARTED: (PHOTO.format("tesseract", "completed").replace("---\n", "---\nname: quay chart\ndescription: Read the chart.\n", 1)
+              + BLOCK + f"\nFirst [[{WATCH}]].\n" + READ_TEXT, None, True),
+}
+
 KIT, INNER, OLD_ID = f"{SKILLS}/kit", f"{SKILLS}/kit/inner", "00000000-0000-4000-8000-0000000000b3"
 KIT_PAGES = {
     f"{KIT}/SKILL.md": "---\nname: kit\ndescription: Keep the kit.\n---\n\nRead `references/table.md`.\n",
@@ -398,18 +410,21 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
             both, refused = readers(client, engine_client, vault_root)
-            pages = {**WINDOWED, **LEFT, FITTING: FITTED, TIMED: SPOKEN, **{rel: text for rel, (text, _, _) in PHOTOS.items()}}
+            windowed, photos = {**WINDOWED, **LONG_SKILL}, {**PHOTOS, **PHOTO_SKILL}
+            pages = {**windowed, **LEFT, FITTING: FITTED, TIMED: SPOKEN, **{rel: text for rel, (text, _, _) in photos.items()},
+                     WATCH: SKILLED[WATCH], STEPS: SKILLED[STEPS]}
             for rel, text in pages.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
             for rel in pages:
                 await derived(vault_root, rel)
-            for rel in (*WINDOWED, FITTING):
+            for rel in (*windowed, FITTING):
                 same_reply(*await both(rel, **WHOLE), f"the file of {rel}")
                 oracle, served = await both(rel)
                 same_reply(oracle, served, rel)
-                assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in WINDOWED else (False, True)), rel
+                assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in windowed else (False, True)), rel
             # From window to window as a caller goes through a long text, and from inside one.
-            for rel in WINDOWED:
+            steps = []
+            for rel in windowed:
                 offset, seen = 0, 0
                 while offset is not None:
                     for start in (offset, offset + 3):
@@ -417,14 +432,16 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
                         same_reply(oracle, served, f"{rel} from {start}")
                         if start == offset:
                             following, seen = oracle["window"]["next_offset"], seen + 1
+                            steps += [(rel, skill["name"]) for skill in oracle.get("skill", {}).get("skills", ())]
                     offset = following
                 assert seen > 1, rel
                 await refused(rel, "args_unported", options={"offset": 10 * LONG})
+            assert steps == [(LOGGED, "watch"), (LOGGED, "steps")], "a window names the steps that it shows"
             same_reply(*await both(FITTING, options={"offset": 0}), "a text that fits, from its start")
             await refused(FITTING, "args_unported", options={"offset": 7})
             await refused(TIMED, "page_unported", options={"offset": 0})
             same_reply(*await both(TIMED), "a transcript")
-            for rel, (_, found, cut) in PHOTOS.items():
+            for rel, (_, found, cut) in photos.items():
                 same_reply(*await both(rel, **WHOLE), f"the file of {rel}")
                 for extra in ({}, HEADER):
                     oracle, served = await both(rel, **extra)
@@ -434,7 +451,13 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
             for rel in LEFT:
                 await refused(rel, "page_unported")
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
-            await refused(next(iter(WINDOWED)), "page_unported", part="units")
+            first = next(iter(WINDOWED))
+            await refused(first, "page_unported", part="units")
+            # These replies take the page's name from its file, which an edit by hand changes before the store knows it.
+            before = [(await both(first, **extra))[0] for extra in ({}, HEADER)]
+            await asyncio.to_thread((vault_root / first).write_text, WINDOWED[first] + "By hand.\n", encoding="utf-8")
+            for extra, reply in zip(({}, HEADER), before, strict=True):
+                assert (await refused(first, "derivation_behind", **extra))["id"] != reply["id"], extra
 
     asyncio.run(scenario())
 
@@ -527,6 +550,13 @@ def test_the_files_of_a_skill_are_listed_as_python_lists_them(vault_root, engine
             many = await listed(MANY)
             assert (many["files_omitted"], "files_omitted_exact" in many) == (3, False)
             assert (await listed(VAST))["files_omitted_exact"] is False
+            # A read that has no more time ends in a large folder too: at a look at the clock for each of its files.
+            looks = engine[1].with_name("looks")
+            await asyncio.to_thread(looks.write_text, str(skill_files.SCAN_MAX))
+            await listed(KIT)
+            late = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": f"{VAST}/SKILL.md"})
+            assert (late.status, late.reason, late.reply) == ("not_served", "deadline", None)
+            await asyncio.to_thread(looks.unlink)
 
             # Python follows no link and lists no file with two names, so what it shows here is its own to decide.
             link = vault_root / KIT / "link.txt"

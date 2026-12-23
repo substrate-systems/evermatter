@@ -1667,11 +1667,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let frontmatter = ("frontmatter".to_owned(), page.frontmatter.to_json());
     let mtime = ("mtime".to_owned(), J::Float(page.mtime));
     let mut fields;
-    if let Some(cut) = cut {
-        fields = written_name(&page, None, reference.as_deref(), state)?;
+    if let Some(cut) = &cut {
+        fields = written_name(&page, skill.as_deref(), reference.as_deref(), state)?;
         fields.extend([frontmatter, ("body".to_owned(), J::Str(shown.body)), mtime]);
         fields.extend(named);
-        fields.extend(cut.fields);
+        fields.extend(cut.fields.iter().cloned());
     } else {
         // Python takes the title from the reply, so a heading with a link gives it as shown.
         let title = display_title(&page.path, skill.as_deref(), Some(&page.frontmatter), &shown.body)?;
@@ -1698,7 +1698,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     if skill.is_some() {
         skill::starts_on(&state.skills, &page.frontmatter)?;
-        let skills = linked_skills(&reader, &page, &mut records)?;
+        let skills = linked_skills(&reader, &page, body, &mut records)?;
         let files = folder_files(&reader, &page, &mut records)?;
         fields.push(("skill".to_owned(), skill::block(&state.skills, Some((skills, files)))));
     }
@@ -1737,11 +1737,11 @@ fn skill_of(page: &Page, state: &State) -> Result<Option<String>, Reason> {
     skill::name(&page.frontmatter)
 }
 
-/// The skills that a skill links by their paths, in its order (`skill_block.linked_batch`), and a record of each. Python
-/// asks its resolver for a link by title and for a page that is not there.
-fn linked_skills(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Result<Vec<J>, Reason> {
+/// The skills that `body`, what a read shows of a skill, links by their paths, in its order (`skill_block.linked_batch`),
+/// and a record of each. Python asks its resolver for a link by title and for a page that is not there.
+fn linked_skills(reader: &Reader, page: &Page, body: &str, records: &mut Vec<Record>) -> Result<Vec<J>, Reason> {
     let state = reader.state;
-    let mut links = shown::targets(&page.body)?;
+    let mut links = shown::targets(body)?;
     links.retain(|link| skill::may_be_linked(link));
     let mut seen = BTreeSet::new();
     links.retain(|link| seen.insert(*link));
@@ -1795,7 +1795,7 @@ fn folder_files(reader: &Reader, page: &Page, records: &mut Vec<Record>) -> Resu
     };
     let listed = skill_files::list(
         &state.skills.files, Path::new(&state.vault.root), &page.path, &reader.below(folder)?,
-        &|name| plain_file(name, state), &head,
+        &|name| plain_file(name, state), &head, &|| reader.control.stop_reason(),
     )?;
     for (path, revision) in listed.files {
         if reserved(&path, &format!("{below}/{}", &path[folder.len() + 1..]), state) {

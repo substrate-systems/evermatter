@@ -48,12 +48,16 @@ pub type Plain<'a> = &'a dyn Fn(&str) -> bool;
 /// The first bytes of a stored page.
 pub type Head<'a> = &'a dyn Fn(&str, usize) -> Result<Vec<u8>, Reason>;
 
+/// The reason to stop now, if any.
+pub type Stop<'a> = &'a dyn Fn() -> Option<Reason>;
+
 struct Walk<'a> {
     root: &'a Path,
     folder: &'a str,
     stored: &'a BTreeMap<String, Stored>,
     relations: &'a str,
     plain: Plain<'a>,
+    stop: Stop<'a>,
     files: BTreeMap<String, i64>,
     folders: BTreeSet<String>,
 }
@@ -76,6 +80,7 @@ impl Walk<'_> {
         };
         let (mut any, mut only_pages) = (false, true);
         for entry in entries {
+            (self.stop)().map_or(Ok(()), Err)?;
             let entry = entry.map_err(|_| Reason::VaultLayout)?;
             let name = entry.file_name();
             let name = name.to_str().ok_or(Reason::PageUnported)?;
@@ -119,12 +124,11 @@ impl Walk<'_> {
 /// The files below the folder of the skill at `page`. `stored` holds the pages of the store below that folder, by their
 /// path relative to it.
 pub fn list(
-    rules: &Rules, root: &Path, page: &str, stored: &BTreeMap<String, Stored>, plain: Plain,
-    head: Head,
+    rules: &Rules, root: &Path, page: &str, stored: &BTreeMap<String, Stored>, plain: Plain, head: Head, stop: Stop,
 ) -> Result<Listed, Reason> {
     let folder = page.rsplit_once('/').map_or("", |(folder, _)| folder);
     let mut walk = Walk {
-        root, folder, stored, relations: &rules.relations, plain, files: BTreeMap::new(), folders: BTreeSet::new(),
+        root, folder, stored, relations: &rules.relations, plain, stop, files: BTreeMap::new(), folders: BTreeSet::new(),
     };
     walk.enter("", true)?;
     for (path, page) in stored {
