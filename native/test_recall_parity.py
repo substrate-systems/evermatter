@@ -443,6 +443,8 @@ def same_parts(
                     await asyncio.sleep(0.1)
                 else:
                     raise AssertionError(recall_migration.status(vault_root))
+                # The vectors that a migration makes carry no stamp until the service's next pass over them.
+                await embedded(vault_root)
             await asyncio.to_thread(indexed, vault_root)
             for _ in range(100):
                 warm = (await recall(client, {"turn": "warm up"}))["packet"]
@@ -486,7 +488,7 @@ def same_parts(
                 if found := difference(packet, at_one_time(packet, served.reply)):
                     wrong.append(f"{turn!r} {read or ''}\n{found}")
             assert not wrong, "\n".join(wrong)[:9000]
-            assert refused == dict.fromkeys(carried, "not_ported")
+            assert refused == dict.fromkeys(carried, "not_ported"), [(turn[:40], why) for turn, why in refused.items()]
             assert reached, [packet.get("turn_slice") for packet in compared]
 
     readiness.reset()

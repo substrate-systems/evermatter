@@ -184,7 +184,6 @@ impl Engine {
             "id": id, "op": "status", "status": "ok",
             "store": self.store_state(),
             "resident": self.resident.report(),
-            // Recall is refused while a part of its packet is missing.
             "connections": self.connections.load(Ordering::Acquire),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
             "asks": counters.asks.report(),
@@ -210,27 +209,38 @@ impl Engine {
             .saturating_sub(REPLY_GRACE_MS);
         let deadline = received + Duration::from_millis(window_ms);
         let client = Client::new(line, &request, deadline);
-        let mut reply = match admit(&request, deadline, &self.resident) {
-            _ if window_ms == 0 => Reply::refused(Some(request.id.clone()), Reason::Deadline, None),
-            Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
-            Ok(admitted) => {
-                match self.store.begin(&request.store, deadline, Some(line.fd())) {
-                    // The window drops at the end of this arm, before the reply is written.
-                    Ok(mut window) => {
-                        let revision = window.revision;
-                        run(&request, &admitted, &mut window, &self.resident, &client)
-                            .unwrap_or_else(|reason| Reply::refused(Some(request.id.clone()), reason, revision))
-                    }
-                    Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
-                }
-            }
+        let mut reply = if window_ms == 0 {
+            Reply::refused(Some(request.id.clone()), Reason::Deadline, None)
+        } else {
+            self.attempt(&request, deadline, &client, line)
         };
+        // The first request of an engine finds nothing in memory, and one that began beside a commit reads an older state
+        // than another already did. A second look in a window of its own answers both.
+        if reply.reason == Some(Reason::Warming) && self.resident.settled(deadline) {
+            reply = self.attempt(&request, deadline, &client, line);
+        }
         reply.timings = Timings {
             wall_ms: received.elapsed().as_secs_f64() * 1000.0,
             cpu_ms: (thread_cpu_ms() - cpu_started).max(0.0),
         };
         self.count(&reply, client.asked());
         reply
+    }
+
+    fn attempt(&self, request: &Request, deadline: Instant, client: &Client, line: &Line) -> Reply {
+        let refused = |reason, revision| Reply::refused(Some(request.id.clone()), reason, revision);
+        let admitted = match admit(request, deadline, &self.resident) {
+            Ok(admitted) => admitted,
+            Err(reason) => return refused(reason, None),
+        };
+        // The window drops here, before the reply is written.
+        match self.store.begin(&request.store, deadline, Some(line.fd())) {
+            Ok(mut window) => {
+                let revision = window.revision;
+                run(request, &admitted, &mut window, &self.resident, client).unwrap_or_else(|reason| refused(reason, revision))
+            }
+            Err(reason) => refused(reason, None),
+        }
     }
 }
 

@@ -318,15 +318,26 @@ pub fn serve(
 ) -> Result<Reply, Reason> {
     let Admitted { read: state, search, query, cue, vector, pictured } = admitted;
     let control = window.control();
+    // Whatever is missing loads beside the rest, so that one refusal warms all of it.
+    let mut cold = false;
     let pictures = match &search.images {
         None => None,
-        Some(images) => pictures(window, request, resident, images, &control)?,
+        Some(images) => match pictures(window, request, resident, images, &control) {
+            Err(Reason::Warming) => {
+                cold = true;
+                None
+            }
+            found => found?,
+        },
     };
     if pictures.is_some() && pictured.is_none() {
-        // The rows load beside the encoder, so that one refusal warms both.
         let encoder = search.images.as_ref().and_then(|images| images.encoder.as_ref()).ok_or(Reason::ImageLane)?;
-        resident.encoder(encoder)?;
-        return Err(Reason::Warming);
+        if let Err(reason) = resident.encoder(encoder) {
+            if reason != Reason::Warming {
+                return Err(reason);
+            }
+        }
+        cold = true;
     }
     if let Some(vectors) = &search.vectors {
         let sidecar = Path::new(&vectors.sidecar.file);
@@ -353,14 +364,14 @@ pub fn serve(
     let pages = search.pages(&reader);
     let depth = search.ranking.depth(query.pool);
     let (sidecar, lane) = match &search.vectors {
+        None if cold => return Err(Reason::Warming),
         None => (None, Lane::default()),
         Some(vectors) => {
             let name = Path::new(&vectors.sidecar.file);
             let sidecar = window.opened(name)?;
-            // Asked for before the encoder is known to be there, so that both load at once.
             let width = vectors.sidecar.width(sidecar)?;
             let matrix = resident.pages(sidecar, &request.store, name, width, &control)?;
-            let vector = vector.as_ref().ok_or(Reason::Warming)?;
+            let vector = vector.as_ref().filter(|_| !cold).ok_or(Reason::Warming)?;
             let withheld = vectors.sidecar.withheld(conn, sidecar, &control)?;
             let most = depth * semantic::ROWS_PER_PAGE;
             let near =

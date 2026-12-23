@@ -304,17 +304,24 @@ pub fn serve(
     search::current(&reader, search)?;
     frame.schema.unmoved(&reader)?;
     let pages = search.pages(&reader);
+    let mut cold = false;
     // Without a turn there is nothing to encode.
     let meaning = match vectors.filter(|_| !asked.turn.is_empty()) {
         None => None,
         Some((vectors, name)) => {
             let sidecar = window.opened(name)?;
             let width = vectors.sidecar.width(sidecar)?;
-            // Both load at once.
-            let encoder = resident.encoder(&vectors.encoder);
-            let matrix = resident.pages(sidecar, &request.store, name, width, &control)?;
-            let fingerprint = vectors.sidecar.fingerprint();
-            Some(Meaning::new(encoder?, matrix, sidecar, fingerprint, &asked.turn, &frame.leads))
+            // Both load at once, and beside what the parts keep.
+            match (resident.encoder(&vectors.encoder), resident.pages(sidecar, &request.store, name, width, &control)) {
+                (Err(reason), _) | (_, Err(reason)) if reason != Reason::Warming => return Err(reason),
+                (Ok(encoder), Ok(matrix)) => {
+                    Some(Meaning::new(encoder, matrix, sidecar, &vectors.sidecar, &asked.turn, &frame.leads))
+                }
+                _ => {
+                    cold = true;
+                    None
+                }
+            }
         }
     };
     let anchors = anchors::anchors(activation, &frame.anchors)?;
@@ -348,6 +355,12 @@ pub fn serve(
         store: &request.store,
         control: &control,
     };
+    for (_, part) in parts {
+        part.warm(&recall)?;
+    }
+    if cold {
+        return Err(Reason::Warming);
+    }
     let mut draft = Draft::new(asked.limit);
     parts::run(parts, &recall, &mut draft)?;
     let (reply, records, intents) = draft.packet();

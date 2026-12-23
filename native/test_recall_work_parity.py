@@ -29,6 +29,7 @@ from test_read_page_parity import (  # noqa: E402
 from test_recall_parity import (  # noqa: E402, F401
     LEDGER,
     coordinator_url,
+    engine_recall,
     ledger,
     packets,
     register,
@@ -38,9 +39,11 @@ from test_working_set_carry import _ORDINARY_NOTES, _ORDINARY_PROSE  # noqa: E40
 
 from evermatter import (  # noqa: E402
     bm25,
+    capabilities,
     collection_claims,
     due_state,
     page_citations,
+    read_engine_client,
     read_engine_recall_work,
     record_governance,
     semantic_contract,
@@ -368,6 +371,11 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
     # Where little room is left, a lead has its count alone, and where less is left, not even that.
     assert (None, 0) in told and told & {(2, 0), (6, 0)}, (told, [packet.get("budget") for packet in served])
     assert not any("cited_by_state" in lead for lead in cited)
+    # Without a published corpus Python says for each lead that it could not look, so the recall is Python's.
+    semantic_contract.evict_corpus_context(vault_root)
+    with capabilities.active_surface(packets[-1]["surface"]), request_scope(packets[-1]["principal"]):
+        alone = engine_recall(read_engine_client.ReadEngineClient(engine[1]), vault_root, {"turn": "lantern oil mix"})
+    assert (alone.status, alone.reason) == ("not_served", "citations")
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

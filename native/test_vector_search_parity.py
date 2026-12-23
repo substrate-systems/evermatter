@@ -276,10 +276,8 @@ async def embedded(root: Path) -> None:
 
 async def warmed(client, engine_client, root: Path) -> None:
     """Both load what they keep in memory with the first search after a change of the pictures' vectors or after a
-    start, and the engine leaves that search to Python."""
+    start. A vault as small as this one loads while that search waits, unless the machine is busy."""
     await python_search(client, {"query": "kelp"})
-    first = await asyncio.to_thread(engine_search, engine_client, root, {"query": "kelp"})
-    assert (first.status, first.reason) == ("not_served", "warming")
     for _ in range(300):
         first = await asyncio.to_thread(engine_search, engine_client, root, {"query": "kelp"})
         if first.reason != "warming":

@@ -12,6 +12,7 @@ use crate::encoder::Encoder;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::resident::matrix::{exact, product, Matrix, ROUNDING};
+use crate::resident::proof::Sidecar;
 use crate::search::pages::Pages;
 use crate::search::query::space;
 use crate::search::ties::NEAR;
@@ -71,8 +72,8 @@ pub struct Meaning<'a> {
     encoder: Arc<Encoder>,
     pub matrix: Arc<Matrix>,
     sidecar: &'a Connection,
-    /// The fingerprint of the vectors that the encoder makes.
-    fingerprint: &'a str,
+    /// What the sidecar says of its vectors.
+    named: &'a Sidecar,
     turn: &'a str,
     /// How many tokens of the turn its vector reads.
     tokens: usize,
@@ -86,12 +87,12 @@ impl<'a> Meaning<'a> {
         encoder: Arc<Encoder>,
         matrix: Arc<Matrix>,
         sidecar: &'a Connection,
-        fingerprint: &'a str,
+        named: &'a Sidecar,
         turn: &'a str,
         rules: &'a Rules,
     ) -> Meaning<'a> {
         let (vector, scores) = (OnceCell::new(), OnceCell::new());
-        Meaning { encoder, matrix, sidecar, fingerprint, turn, tokens: rules.band.turn_tokens, vector, scores }
+        Meaning { encoder, matrix, sidecar, named, turn, tokens: rules.band.turn_tokens, vector, scores }
     }
 
     /// The same reading of another text than the turn.
@@ -124,6 +125,11 @@ impl<'a> Meaning<'a> {
     /// Whether a part has read the turn's vector already (`working_set_runtime.remembered_turn_vector`).
     pub fn encoded(&self) -> bool {
         self.vector.get().is_some()
+    }
+
+    /// The pages whose rows the store does not vouch for now. A profile is not selected by such rows, and leads are.
+    pub fn withheld(&self, reader: &Reader) -> Result<HashSet<String>, Reason> {
+        self.named.withheld(reader.conn, self.sidecar, reader.control)
     }
 
     /// The best score of a page's rows, None for a page without vectors (`PageScorer.best_scores`).
@@ -457,7 +463,7 @@ impl Basis<'_> {
             .prepare_cached("SELECT value FROM index_meta WHERE key = 'activation_encoder_fingerprint'")
             .and_then(|mut statement| statement.query_row([], |row| row.get(0)).optional())
             .map_err(&fail)?;
-        if stored.as_deref() != Some(meaning.fingerprint) {
+        if stored.as_deref() != Some(meaning.named.fingerprint()) {
             return Ok((none(), "absent"));
         }
         // Python does not encode the turn for fewer anchors than tell chance.

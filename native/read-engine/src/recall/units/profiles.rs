@@ -274,7 +274,8 @@ impl Profiles {
         let mut by_meaning: HashMap<&str, f64> = HashMap::new();
         // The worker selects with the vector that an earlier part made, and makes none for this one.
         if let Some(meaning) = recall.meaning.as_ref().filter(|meaning| meaning.encoded()) {
-            for page in pages {
+            let withheld = meaning.withheld(recall.reader)?;
+            for page in pages.iter().filter(|page| !withheld.contains(&page.path)) {
                 let Some(score) = meaning.best(&page.path, recall.reader.control)? else { continue };
                 let score = f64::from(score);
                 let from_half = ((score * 1000.0).rem_euclid(1.0) - 0.5).abs() / 1000.0;

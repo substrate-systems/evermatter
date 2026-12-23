@@ -21,7 +21,7 @@ use crate::recall::parts::{self, Draft, Part};
 use crate::recall::reach::{names, placed, select, Budget, Reach};
 use crate::recall::state::States;
 use crate::recall::text::bare;
-use crate::recall::{pyjson, tokens, Recall};
+use crate::recall::{pyjson, tokens, Corpora, Recall};
 use crate::records::header_value;
 use crate::search::query::space;
 use crate::search::rank::{calendar_day, fuse};
@@ -136,6 +136,10 @@ struct Named {
 }
 
 impl Part for Task {
+    fn warm(&self, recall: &Recall) -> Result<(), Reason> {
+        if recall.asked.turn.is_empty() { Ok(()) } else { self.corpora(recall, |_| Ok(())) }
+    }
+
     fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         let Recall { reader, pages, world, search, .. } = recall;
         let rules = &self.rules;
@@ -379,9 +383,16 @@ impl Task {
         found.ok_or(Reason::VectorLane)
     }
 
+    /// What `read` makes of the words that the engine keeps.
+    fn corpora<T>(&self, recall: &Recall, read: impl FnOnce(&Corpora) -> Result<T, Reason>) -> Result<T, Reason> {
+        let Recall { reader, world, search, .. } = recall;
+        let methods = methods::Rules { vocabulary: search.units().clone(), methods: self.methods.clone() };
+        recall.resident.words(reader.conn, recall.store, world, &Arc::new(methods), recall.control, read)
+    }
+
     /// What the words of a query find. One more page than is read tells that there are others.
     fn worded(&self, recall: &Recall, text: &str, depth: usize) -> Result<Worded, Reason> {
-        let Recall { reader, language, world, search, .. } = recall;
+        let Recall { language, .. } = recall;
         let rules = &self.rules;
         let reach = recall.frame.leads.reach();
         let mut said = tokens::tokens_of(text)?;
@@ -400,8 +411,7 @@ impl Task {
             }
             Ok(stems)
         };
-        let methods = methods::Rules { vocabulary: search.units().clone(), methods: self.methods.clone() };
-        recall.resident.words(reader.conn, recall.store, world, &Arc::new(methods), recall.control, |held| {
+        self.corpora(recall, |held| {
             let said = rarest(&|stem| held.pages.frequency(stem), held.pages.len())?;
             let words = held.pages.best(&said, depth + 1, |path| !reach.lists(path), Ord::cmp);
             let mut methods = Vec::new();

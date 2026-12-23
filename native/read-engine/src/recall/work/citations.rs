@@ -1,5 +1,6 @@
 //! The rows and plan items that cite the pages which lead a turn (`commands._cite_packet_leads`).
 
+use serde::Deserialize;
 use serde_json::Value;
 
 use crate::citations::Citations;
@@ -8,7 +9,7 @@ use crate::protocol::Reason;
 use crate::read::canonical_uuid;
 use crate::recall::asked::Asked;
 use crate::recall::handed::Ledgers;
-use crate::recall::parts::{Draft, Part};
+use crate::recall::parts::{self, Draft, Part};
 use crate::recall::{pyjson, Recall};
 
 /// `page_citations.RECALL_HITS` and `RECALL_CITATIONS`.
@@ -19,10 +20,16 @@ const KEPT: [&str; 4] = ["ref", "label", "collection_title", "field"];
 /// The reference of a page (`memory_refs`).
 const PAGE: &str = "evermatter://memory/";
 
-struct Cited;
+/// `read_engine_recall_work._citations`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cited {
+    /// Whether the worker holds a corpus that tells which page an identity names. Python gives no number without one.
+    corpus: bool,
+}
 
-pub fn admit(_: &Asked, _: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
-    Ok(Box::new(Cited))
+pub fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
+    Ok(Box::new(parts::rules::<Cited>(sent)?))
 }
 
 /// The id of the page that a lead of the turn slice serves.
@@ -63,6 +70,9 @@ impl Part for Cited {
         };
         if ids.iter().all(Option::is_none) {
             return Ok(());
+        }
+        if !self.corpus {
+            return Err(Reason::Citations);
         }
         let citations = Citations::open(recall.reader.conn, recall.control)?;
         for (at, id) in ids.iter().enumerate() {

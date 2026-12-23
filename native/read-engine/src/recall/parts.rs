@@ -98,6 +98,12 @@ const PLACES: &[&str] = &[
 
 /// One admitted part. It holds what its rules and the request's arguments decide before any store work.
 pub trait Part {
+    /// Ask for what the part reads from the engine's memory. Every part asks before the first one runs, so that one
+    /// refusal starts every load.
+    fn warm(&self, _recall: &Recall) -> Result<(), Reason> {
+        Ok(())
+    }
+
     /// The characters that this part holds back before the packet is made, so that the map cannot take them. The parts
     /// hold back in their order, and `Draft::reserved` has what those before this one took.
     fn reserve(&self, _recall: &Recall, _draft: &mut Draft) -> Result<i64, Reason> {

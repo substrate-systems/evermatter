@@ -231,8 +231,17 @@ def registry_digests(root: Path) -> dict[str, str]:
     return {name: generation[name] for name in ("roles_hash", "conventions_hash")}
 
 
+def _citations(root: Path, _args: Mapping[str, Any]) -> dict[str, bool]:
+    """Whether the worker holds the corpus that says which page an identity names. Without one Python says
+    ``unavailable`` for each lead (`page_citations._visible_targets`), so it serves the recall."""
+    from . import record_governance
+
+    return {"corpus": record_governance._LinkProjector.create(root, None, cold_index="never").index_available()}  # noqa: SLF001
+
+
 #: The rules of each part, by the part's name in the engine: the frame's ``state.recall.parts``.
 PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
+    "citations": _citations,
     "task_context": _task_context,
     "recurrence": _recurrence,
     "skills": _skills,

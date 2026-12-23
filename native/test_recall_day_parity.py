@@ -47,6 +47,7 @@ from evermatter import (
     commands,
     due_state,
     due_state_queue,
+    find,
     measurement_units,
     page_fields,
     prominence,
@@ -62,7 +63,7 @@ from evermatter import (
     working_set_runtime,
     writer_lease,
 )
-from evermatter.collection_store import capability, connection, date_index, schema
+from evermatter.collection_store import capability, connection, date_index, runtime, schema
 from evermatter.governance.principal import (
     library_scope,
     owner_principal,
@@ -429,6 +430,25 @@ def _row_collections(root: Path) -> None:
             _write(root, "record_memory", action="append", collection=collection, item=item)
 
 
+def _indexes_follow(monkeypatch) -> None:
+    """Two indexes in the worker's memory can be behind after a commit, until a build in the background ends. Without
+    the page names Python's recall leaves the linking line out and does not say so, and without the corpus it calls
+    the citations unavailable. The engine reads both from the store."""
+    names, corpus = find.borrow_query_resolver, semantic_contract.borrow_link_snapshot
+
+    def follow_names(root, visible=None, *, schedule_rebuild=True):
+        held = names(root, visible, schedule_rebuild=schedule_rebuild)
+        return held if held is not None or not schedule_rebuild else find.await_query_resolver_build(root, 60)
+
+    def follow_corpus(root, *, declined=None):
+        if corpus(root)[0] is None and not runtime.on_store_thread(root):
+            semantic_contract.build_corpus_context(root)
+        return corpus(root, declined=declined)
+
+    monkeypatch.setattr(find, "borrow_query_resolver", follow_names)
+    monkeypatch.setattr(semantic_contract, "borrow_link_snapshot", follow_corpus)
+
+
 class _Readings(list):
     """Turns that reach Records collections by name and by a link, in much and in little room. Before the later ones a
     row changes, the vault narrows what a recall reads, and a unit leaves the vocabulary."""
@@ -458,7 +478,6 @@ class _Readings(list):
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         _known(self.root)
-        semantic_contract.build_corpus_context(self.root)
         yield from self.first
         _write(self.root, "record_memory", action="append", collection=TIDES,
                item={"label": "T-new", "station": "[[Station 1]]", "day": "2030-02-20", "height": 7})
@@ -487,6 +506,7 @@ def test_the_rows_of_a_reached_collection_are_pythons(vault_root, engine, tmp_pa
     collection that a link reaches and the reply leaves out, and a cut that does not say what it left out."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a link is read by what the corpus holds
+    _indexes_follow(monkeypatch)
 
     async def filled() -> None:
         async with serving():
@@ -499,7 +519,7 @@ def test_the_rows_of_a_reached_collection_are_pythons(vault_root, engine, tmp_pa
     monkeypatch.setattr(time_zone_setting, "current", lambda _root: zone)
     pages = {
         "Knowledge Base/Notes/Insights/Mooring Plan.md": (
-            "---\ntype: insight\nstatus: active\n---\n\n# Mooring Plan\n\nSee [[Tide Log]], [[Rope Stock/_collection]], "
+            "---\ntype: insight\nstatus: active\n---\n\n# Mooring Plan\n\nSee [[Tide Log]], [[Records/Rope Stock/_collection]], "
             "[[Records/Harbour Checks/_collection|the checks]] and [[Nowhere at all]].\n"),
         "Knowledge Base/Entities/Organizations/Breakwater Crew.md": (
             "---\ntype: entity\nentity_type: organization\nstatus: active\n---\n\n# Breakwater Crew\n\n## Summary\n\n"

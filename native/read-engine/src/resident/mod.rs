@@ -1,7 +1,8 @@
 //! What the engine keeps in memory between requests: the query encoders and the rows of the vector sidecars.
 //!
 //! Both take seconds to load, so a request that finds one missing starts the load on a thread of its own and
-//! refuses; Python answers until it is there. Everything here together stays within the memory grant.
+//! refuses; Python answers until it is there. A small vault's load ends while the request can wait for it. Everything
+//! here together stays within the memory grant.
 
 pub mod matrix;
 pub mod pictures;
@@ -9,7 +10,7 @@ pub mod proof;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
@@ -26,6 +27,10 @@ use pictures::Pictures;
 const RESERVE: u64 = 128 << 20;
 /// The longest a load may read. A sidecar that takes longer is not one to serve from memory.
 const LOAD: Duration = Duration::from_secs(180);
+/// A request waits for loads of so many bytes together, and for so long. More does not load in that time, and then
+/// waiting would only delay Python's answer.
+const QUICK: u64 = 32 << 20;
+const PATIENCE: Duration = Duration::from_millis(250);
 
 /// One resident thing: what it was asked for with, and where it stands.
 struct Slot<K, V> {
@@ -67,6 +72,11 @@ impl<K: PartialEq, V> Slot<K, V> {
         };
     }
 
+    /// How many bytes it is loading.
+    fn loading(&self) -> Option<u64> {
+        matches!(self.state, State::Loading).then_some(self.bytes)
+    }
+
     fn report(&self) -> Value {
         let state = match &self.state {
             State::Absent => "absent",
@@ -91,6 +101,13 @@ impl Held {
     fn bytes(&self) -> u64 {
         self.encoder.bytes + self.picture_encoder.bytes + self.pages.bytes + self.pictures.bytes + self.words.bytes
     }
+
+    /// How many bytes are loading. None when nothing is.
+    fn loading(&self) -> Option<u64> {
+        let encoders = [self.encoder.loading(), self.picture_encoder.loading()];
+        let rows = [self.pages.loading(), self.pictures.loading(), self.words.loading()];
+        encoders.into_iter().chain(rows).flatten().reduce(|one, other| one + other)
+    }
 }
 
 /// Which of the resident things a function is about.
@@ -104,11 +121,13 @@ pub struct Resident {
     store: Arc<Store>,
     grant: Option<u64>,
     held: Mutex<Held>,
+    /// A load has ended.
+    ended: Condvar,
 }
 
 impl Resident {
     pub fn new(store: Arc<Store>, grant: Option<u64>) -> Arc<Resident> {
-        Arc::new(Resident { store, grant, held: Mutex::default() })
+        Arc::new(Resident { store, grant, held: Mutex::default(), ended: Condvar::new() })
     }
 
     fn lock(&self) -> MutexGuard<'_, Held> {
@@ -124,6 +143,20 @@ impl Resident {
             "picture_vectors": held.pictures.report(),
             "task_words": held.words.report(),
         })
+    }
+
+    /// Wait until nothing loads. False when that takes longer than a request may wait.
+    pub fn settled(&self, deadline: Instant) -> bool {
+        let until = deadline.min(Instant::now() + PATIENCE);
+        let mut held = self.lock();
+        while let Some(bytes) = held.loading() {
+            let left = until.saturating_duration_since(Instant::now());
+            if bytes > QUICK || left.is_zero() {
+                return false;
+            }
+            held = self.ended.wait_timeout(held, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        }
+        true
     }
 
     /// The encoder with these settings, once it is loaded.
@@ -305,7 +338,36 @@ impl Resident {
             let started = Instant::now();
             let found = open(&resident);
             which(&mut resident.lock()).end(&key, found, started);
+            resident.ended.notify_all();
         });
         Reason::Warming
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    /// A request that does not wait for a small load is lost, and one that waits for a large load only comes late.
+    #[test]
+    fn a_request_waits_for_a_small_load_and_not_for_a_large_one() {
+        let settled = |resident: &Resident| resident.settled(Instant::now() + Duration::from_secs(60));
+        for (bytes, waits) in [(QUICK, true), (QUICK + 1, false)] {
+            let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
+            assert!(settled(&resident), "nothing loads");
+            let (end, wait) = channel::<()>();
+            let started = resident.start(PAGES, PathBuf::from("rows"), bytes, move |_| {
+                let _ = wait.recv();
+                Err(Reason::VectorLane)
+            });
+            assert_eq!(started, Reason::Warming);
+            let asked = Instant::now();
+            assert!(!settled(&resident), "the load goes on");
+            assert_eq!(asked.elapsed() >= PATIENCE, waits);
+            drop(end);
+            assert!((0..200).any(|_| settled(&resident) || { std::thread::sleep(PATIENCE / 10); false }));
+        }
     }
 }
