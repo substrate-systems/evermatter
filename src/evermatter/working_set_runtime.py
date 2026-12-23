@@ -3339,6 +3339,9 @@ def serve(
             },
         )
 
+    if index_stale:
+        index.leave_out_gone_pages()
+
     def evidence_changed() -> dict | None:
         if evidence_token is None or index.token() == evidence_token:
             return None

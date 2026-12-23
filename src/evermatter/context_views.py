@@ -408,6 +408,8 @@ class Row:
     lifecycle_class: str | None
     activity: str
     collection_profile: str = ""
+    #: The page's signature when the catalogue read this row; empty for a row with no page of its own.
+    signature: str = ""
 
     def item(self) -> dict[str, Any]:
         item: dict[str, Any] = {
@@ -532,6 +534,7 @@ def _row(entry: context_catalogue.Entry, topics: tuple[str, ...], activity: str)
         lifecycle_class=entry.lifecycle_class,
         activity=activity,
         collection_profile=entry.collection_profile,
+        signature=entry.source_signature if entry.entry_id == entry.path else "",
     )
 
 
@@ -675,6 +678,51 @@ def _world_rows(
     return _World(tuple(rows), topic_activity)
 
 
+#: Changed pages that one request reads again for their current text. The next request reads the next ones.
+READ_AGAIN_MAX = 32
+
+
+def _moved_rows(prepared: _Prepared, rows: Iterable[Row], now: Mapping[str, str]) -> dict[str, Row | None]:
+    """The rows that the vault has left behind, by entry id: each as it reads now, or None when nothing may name it.
+
+    `now` is each page's current signature. A page that is gone, moved away, or has retired since leaves the rows. A
+    changed one is read again, and past `READ_AGAIN_MAX` it keeps its title and loses its description. A changed
+    page keeps the topics it had: the background pass joins them again.
+    """
+    behind = [row for row in rows if row.signature and context_catalogue.page_part(row.signature) != now[row.path]]
+    if not behind:
+        return {}
+    catalogue = prepared.catalogue
+    assert catalogue is not None
+    there = [row.path for row in behind if now[row.path]][:READ_AGAIN_MAX]
+    current, dropped = catalogue.read_again(there) if there else ({}, frozenset())
+    moved: dict[str, Row | None] = {}
+    for row in behind:
+        if not now[row.path] or row.path in dropped:
+            moved[row.entry_id] = None
+        elif (entry := current.get(row.path)) is None:
+            moved[row.entry_id] = replace(row, description="", description_origin=context_catalogue.ORIGIN_NONE)
+        elif row.kind == KIND_COLLECTION:
+            moved[row.entry_id] = replace(
+                row, title=entry.title, description=entry.description, description_origin=entry.description_origin,
+                signature=entry.source_signature,
+            )
+        else:
+            read = _row(entry, row.topics, entry.activity or row.activity)
+            moved[row.entry_id] = read if _carryable(read) or not _carryable(row) else None
+    return moved
+
+
+def _with_moved(rows: Iterable[Row], moved: Mapping[str, Row | None]) -> tuple[Row, ...]:
+    return tuple(now for row in rows if (now := moved.get(row.entry_id, row)) is not None)
+
+
+def _standing_rows(prepared: _Prepared, rows: Sequence[Row]) -> tuple[Row, ...]:
+    """`rows` without what the vault no longer says, for a view whose catalogue trails the vault."""
+    now = working_set_index.page_signatures(prepared.root, (row.path for row in rows if row.signature))
+    return _with_moved(rows, _moved_rows(prepared, rows, now))
+
+
 def _view_rows(target: ViewTarget, key: str, world: _World, registries: _Registries | None) -> list[Row]:
     if target.kind == VIEW_MAP:
         topics = (
@@ -778,6 +826,9 @@ def _compile(prepared: _Prepared, *, timings: find_types.FindTimings | None = No
     assert catalogue is not None  # `_usable` returned None
     world = _world(catalogue, caller)
     rows = _view_rows(prepared.target, prepared.key, world, prepared.registries)
+    stale = _lagging(prepared)
+    if stale:
+        rows = list(_standing_rows(prepared, rows))
     if not rows and prepared.target.kind == VIEW_TOPIC:
         # A domain with nothing this caller can see reads as one that does not exist. The map and
         # the unfiled map always exist, so an empty one is served, empty.
@@ -802,8 +853,6 @@ def _compile(prepared: _Prepared, *, timings: find_types.FindTimings | None = No
         digest.update(row.digest().encode("ascii"))
         if states is not None:
             digest.update(_digest(json.dumps(states.get(row.entry_id), sort_keys=True)).encode("ascii"))
-    pending = catalogue.pending()
-    stale = prepared.unlisted or any(caller.sees(path) for path in pending)
     graph = None if caller.restricted else catalogue.graph_state()
     return View(prepared.ref, READY, digest.hexdigest(), stale, tuple(rows), graph, states, state_available)
 
@@ -907,10 +956,11 @@ def _compile_profile(prepared: _Prepared) -> View:
         members = _ordered(row for row in world.rows if _names_anchor(row, prepared.key))
     else:
         members = _ordered(row for row in world.rows if prepared.key in row.topics)
+    stale = _lagging(prepared)
+    if stale:
+        members = list(_standing_rows(prepared, members))
     if not members:
         raise not_found()
-    pending = catalogue.pending()
-    stale = prepared.unlisted or any(caller.sees(path) for path in pending)
     basis = lifecycle_statuses.Basis(root)
     registry = context_roles.load_roles(root)
     conventions = activation_conventions.load_conventions(root)
@@ -1106,6 +1156,8 @@ class _OwnerMap:
     #: What the build was made from: the activation index generation and the freshness key of its request.
     index_generation: Any
     freshness_key: str
+    #: The signature, when its state was read, of each page that a held state quotes.
+    state_pages: Mapping[str, str]
 
     def speaking(self, replaced: source_corrections.Silence) -> _OwnerMap:
         """This build without the Sources replaced since: a stale serve may lack a page, and never names an old one.
@@ -1123,6 +1175,34 @@ class _OwnerMap:
         }
         return replace(self, rows=rows, states=states, world=replace(self.world, rows=world, replaced=replaced))
 
+    def standing(self, prepared: _Prepared) -> _OwnerMap:
+        """This build without what the vault no longer says of the pages it can name.
+
+        A stale serve may lack a page or its newest text for as long as the background pass takes. It never names a
+        page that is gone, and never quotes text that a page has lost. The check reads the signature of every page
+        that the map may list or quote a state from, at once, and then only the pages that changed. The other pages of
+        the world are checked when a turn reaches them (`_slice_rows`).
+        """
+        paths = [row.path for row in self.rows if row.signature]
+        now = working_set_index.page_signatures(prepared.root, (*paths, *self.state_pages))
+        moved = _moved_rows(prepared, self.rows, now)
+        lost = {path for path, signature in self.state_pages.items() if now[path] != signature}
+        if not moved and not lost:
+            return self
+        states = {
+            entry_id: state for entry_id, state in self.states.items()
+            if entry_id not in moved and (state is None or state.get("path") not in lost)
+        }
+        rows = _with_moved(self.rows, moved)
+        # Topics first, then the pages by newest activity, as `_view_rows` orders the map.
+        rows = (
+            *(row for row in rows if row.kind == KIND_TOPIC), *_ordered(row for row in rows if row.kind != KIND_TOPIC)
+        )
+        return replace(
+            self, rows=rows, states=states, world=replace(self.world, rows=_with_moved(self.world.rows, moved)),
+            state_pages={path: signature for path, signature in self.state_pages.items() if path not in lost},
+        )
+
 
 def _owner_map(
     prepared: _Prepared, world: _World, timings: find_types.FindTimings | None, *, index_generation: Any,
@@ -1133,7 +1213,7 @@ def _owner_map(
     with find_types.timing_span(timings, "working_set.map_rows"):
         rows = tuple(_view_rows(prepared.target, prepared.key, world, prepared.registries))
     graph = None if caller.restricted else catalogue.graph_state()
-    return _OwnerMap(rows, world, {}, graph, index_generation, freshness_key)
+    return _OwnerMap(rows, world, {}, graph, index_generation, freshness_key, {})
 
 
 def _lagging(prepared: _Prepared) -> bool:
@@ -1252,8 +1332,12 @@ def _publish(family: tuple[Any, ...], exact: tuple[Any, ...], owner: _OwnerMap) 
             _OWNER_MAPS.popitem(last=False)
 
 
-def _with_states(owner: _OwnerMap, read: Mapping[str, dict[str, Any] | None]) -> _OwnerMap:
-    return replace(owner, states={**owner.states, **read}) if read else owner
+def _with_states(root: Path, owner: _OwnerMap, read: Mapping[str, dict[str, Any] | None]) -> _OwnerMap:
+    if not read:
+        return owner
+    quoted = (str(state["path"]) for state in read.values() if state is not None and state.get("path"))
+    pages = working_set_index.page_signatures(root, quoted)
+    return replace(owner, states={**owner.states, **read}, state_pages={**owner.state_pages, **pages})
 
 
 def _served_map(
@@ -1302,21 +1386,27 @@ def _served_map(
                 owner = _owner_map(
                     prepared, world, timings, index_generation=index_generation, freshness_key=freshness_key
                 )
+        behind = stale or _lagging(prepared)
+        if behind:
+            with find_types.timing_span(timings, "working_set.map_standing"):
+                owner = owner.standing(prepared)
         graph = owner.graph if stale else (None if caller.restricted else catalogue.graph_state())
         with find_types.timing_span(timings, "working_set.map_stale" if stale else "working_set.map_select"):
             compiled, read = _select(
-                owner, prepared, map_chars, stale=stale or _lagging(prepared), graph=graph, timings=timings,
+                owner, prepared, map_chars, stale=behind, graph=graph, timings=timings,
                 source="cache" if hit or stale else "computed",
             )
-    if family is not None and exact is not None and not stale:
-        if hit:
-            # More states were read at this budget: publish a copy that holds them, unless the entry has moved on.
-            if read:
+    if family is not None and exact is not None:
+        if held is not None and (hit or stale):
+            # More states were read, or pages that moved were read again: publish a copy that holds them, unless the
+            # entry has moved on. It stays under the key it was built for, so a stale build is still rebuilt.
+            if read or owner is not held[1]:
+                learned = (held[0], _with_states(prepared.root, owner, read))
                 with _OWNER_MAPS_LOCK:
                     if _OWNER_MAPS.get(family) is held:
-                        _OWNER_MAPS[family] = (exact, _with_states(owner, read))
+                        _OWNER_MAPS[family] = learned
         elif compiled.view.state_available and catalogue.token() == exact[0]:
-            _publish(family, exact, _with_states(owner, read))
+            _publish(family, exact, _with_states(prepared.root, owner, read))
     if deferring and not hit:
         _schedule_refresh(prepared.root, caller, purpose, freshness_key, map_chars, family)
     return compiled, owner if stale else None
@@ -1486,7 +1576,7 @@ def _refresh_owner_map(
         # A losing build cannot publish rows from an obsolete catalogue state.
         if not compiled.view.state_available or catalogue.token() != exact[0]:
             return False
-        _publish(family, exact, _with_states(owner, read))
+        _publish(family, exact, _with_states(root, owner, read))
         return True
     finally:
         if catalogue is not None:
@@ -1922,8 +2012,8 @@ def _activation_packet(
             nonlocal slice_block, standing_block
             # Preserve the complete guarded slice; tasks use only its actual remainder.
             slice_block = _turn_slice(
-                prepared, leads_once, world=compiled.world, limit=packet["budget"]["limit_chars"],
-                reserve=reserve, timings=timings,
+                prepared, leads_once, world=compiled.world, stale=compiled.view.stale,
+                limit=packet["budget"]["limit_chars"], reserve=reserve, timings=timings,
             )
             if standing_rules is not None:
                 # Here, inside the hold that keeps discovery's reserve, so a deadline that cuts discovery still serves
@@ -2245,8 +2335,8 @@ def _slice_reserve(max_chars: int) -> int:
 
 
 def _turn_slice(
-    prepared: _Prepared, turn_leads: Callable[[CallerView], TurnLeads], *, world: _World | None, limit: int, reserve: int,
-    timings: find_types.FindTimings | None,
+    prepared: _Prepared, turn_leads: Callable[[CallerView], TurnLeads], *, world: _World | None, stale: bool, limit: int,
+    reserve: int, timings: find_types.FindTimings | None,
 ) -> dict[str, Any]:
     """The turn slice for this caller, in the `reserve` that the map left. It never raises and never touches the map."""
     state, chosen, overflow, evidence = UNAVAILABLE, [], 0, ()
@@ -2260,7 +2350,7 @@ def _turn_slice(
         if state == READY:
             with find_types.timing_span(timings, "working_set.turn_slice"):
                 # A lead has the same membership, project activity and thread head as in the caller's full map view.
-                rows, extras = _slice_rows(prepared, leads, world)
+                rows, extras = _slice_rows(prepared, leads, world, stale=stale)
                 if rows:
                     chosen, overflow = _slice_within(prepared, rows, extras, states, reserve - 1 - len(SLICE_DESCRIPTION))
                 # No admitted lead is an empty turn; leads with no room for one whole line are a skipped slice.
@@ -2297,12 +2387,13 @@ def _turn_slice(
 
 
 def _slice_rows(
-    prepared: _Prepared, leads: TurnLeads, world: _World | None,
+    prepared: _Prepared, leads: TurnLeads, world: _World | None, *, stale: bool,
 ) -> tuple[tuple[Row, ...], dict[str, dict[str, Any]]]:
     """The caller's rows for the leads, in lead order, with how each was reached.
 
     A lead names a catalogue entry by its id or its ref. A lead the caller may not see, or that names no
-    entry, has no row, and its text is never read: display text comes from admitted entries alone.
+    entry, has no row, and its text is never read: display text comes from admitted entries alone. While the map is
+    `stale`, so may the leads and the world be, and each row is checked against its page first.
     """
     catalogue, caller = prepared.catalogue, prepared.caller
     assert catalogue is not None  # `_usable` returned None
@@ -2321,7 +2412,7 @@ def _slice_rows(
             if lead.origin != working_set_conversation.ORIGIN_TURN:
                 # A cue the user did not speak says so, as an anchors packet's `origin` does.
                 extras[row.entry_id]["origin"] = lead.origin
-    return tuple(rows), extras
+    return _standing_rows(prepared, rows) if stale else tuple(rows), extras
 
 
 def _slice_within(

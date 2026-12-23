@@ -147,6 +147,8 @@ class TaskEntry:
     #: A thread revision's thread and its place in it (`Entry.thread_key`, `Entry.thread_order`); empty for any other kind.
     thread_key: str = ""
     thread_order: str = ""
+    #: The page's signature when the catalogue read it (`Entry.source_signature`).
+    source_signature: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -502,7 +504,7 @@ class ContextCatalogue:
         if conn is None:
             return ()
         return tuple(TaskEntry(*row) for row in conn.execute(
-            "SELECT entry_id, anchor_kind, path, ref, title, status, kind, thread_key, thread_order"
+            "SELECT entry_id, anchor_kind, path, ref, title, status, kind, thread_key, thread_order, source_signature"
             " FROM entries ORDER BY entry_id",
         ))
 
@@ -617,6 +619,30 @@ class ContextCatalogue:
                     str(skill_mode), None if lifecycle_class is None else str(lifecycle_class),
                 ))
         return rows
+
+    def read_again(self, paths: Iterable[str]) -> tuple[dict[str, Entry], frozenset[str]]:
+        """The named pages' entries as a fold would write them now, and those that are no entry any more.
+
+        A request that serves rows from before a write asks here for the text of the pages that the write changed. It
+        stores nothing: the background fold brings the rows forward. A page in neither answer could not be read now.
+        The entry of a collection's manifest holds what the page itself says, its title and description: its status and
+        profile come from the collection set, which only the whole fold reads.
+        """
+        conn = self._connect()
+        named = sorted(set(paths))
+        if conn is None or not named:
+            return {}, frozenset()
+        fold = _Fold(self.vault_root, conn, only=named)
+        if fold.page_anchor_kinds is None:
+            return {}, frozenset()  # what each page is cannot be read, so an anchor would come back as a note
+        pages = set(fold.only or ())
+        wanted = fold._eligible(pages, None)  # noqa: SLF001 - the fold of this module
+        for rel in sorted(wanted):
+            fold._fold_path(rel)  # noqa: SLF001
+        for rel in named:
+            if rel not in pages and (page := _read_page(self.vault_root / rel, self.vault_root)) is not None:
+                fold.new[rel] = fold._page_entry(rel, page, (KIND_COLLECTION, ""), fold._signature(rel))  # noqa: SLF001
+        return fold.new, frozenset((pages - wanted) | fold.removed)
 
     def profile_ids(self) -> list[str]:
         """Only the entries of a profile note type, without loading declarations."""
@@ -1624,6 +1650,11 @@ class _Fold:
 #: Still 1 under the bounded YAML merge reader: the only rows it would refuse are headers past its
 #: merge budget, and the skills extension re-reads every served header through that reader anyway.
 FOLD_BASIS = 1
+
+
+def page_part(signature: str) -> str:
+    """The page's own part of an entry's signature: a collection's joins its manifest's in front of it."""
+    return signature.rpartition("|")[2]
 
 
 def _built_basis() -> str:

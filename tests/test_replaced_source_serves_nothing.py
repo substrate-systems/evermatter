@@ -477,6 +477,24 @@ def test_a_replaced_session_takes_no_place_in_the_recent_work(vault, source_sche
 
 
 @FILE_MODE
+def test_a_session_that_left_the_vault_takes_no_place_in_the_recent_work(vault, source_schema, vault_backend):
+    """Catches the recent work of a request that reads the index and the profile from before the file went away."""
+    gone, kept = (
+        _save(vault, source_schema, title=title, content=BODY).path for title in (f"Odile joins the {FORGOTTEN}", "Sled care")
+    )
+    now = time.time_ns()
+    touched = working_set_heat.seed_events({gone: now, kept: now - 3_600_000_000_000})
+    profile = working_set_heat.build_profile(sorted(touched, key=lambda event: event.ts_ns))
+
+    def recent() -> list[str]:
+        return [entry["path"] for entry in working_set._recent_context(vault, rows=(), profile=profile, limit=2)]
+
+    assert recent() == [gone, kept], "control: both sessions are recent work"
+    (vault / gone).unlink()
+    assert recent() == [kept]
+
+
+@FILE_MODE
 def test_the_replacement_of_a_named_state_page_holds_the_state(vault, source_schema, vault_backend):
     """Catches a page whose state goes silent because the page that it names for it was replaced."""
     old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)

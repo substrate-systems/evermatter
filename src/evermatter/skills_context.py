@@ -12,8 +12,8 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -156,6 +156,16 @@ def _visible(caller: Any, entries: Collection[Any], pending: Collection[str]) ->
     return [entry for entry in entries if entry.path and entry.path not in pending and caller.sees(entry.path)]
 
 
+def _standing(root: Path, entries: Sequence[Any]) -> list[Any]:
+    """The collections whose manifest the vault still has. One that changed since the catalogue read it keeps its name
+    and loses its description, until the background fold reads the new one."""
+    now = working_set_index.page_signatures(root, (entry.path for entry in entries))
+    return [
+        entry if same else replace(entry, description="") for entry in entries
+        if (same := context_catalogue.page_part(entry.source_signature) == now[entry.path]) or now[entry.path]
+    ]
+
+
 def live_skills(
     caller: Any, catalogue: Any, pending: Collection[str] | None = None, *,
     offer: Callable[[str], bool] = vault_skills.offered_to_model,
@@ -291,7 +301,7 @@ def compile_listing(
         # the rows: listing the rest as `ready` would say that skill does not exist.
         behind = behind or any(vault_skills.names_skill_file(path) for path in pending)
         skills = live_skills(caller, catalogue, pending)
-        collections = _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending)
+        collections = _standing(root, _visible(caller, catalogue.entries_by_id(_records_manifest_paths(root)), pending))
     finally:
         if own_catalogue:
             catalogue.close()

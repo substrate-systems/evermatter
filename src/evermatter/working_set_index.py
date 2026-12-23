@@ -1167,6 +1167,33 @@ def _source_signature(path: Path, stored: tuple[Any, ...] | None = None) -> str:
     return f"{int(stat.st_mtime_ns)}:{int(stat.st_size)}"
 
 
+def page_signatures(vault_root: Path, paths: Iterable[str]) -> dict[str, str]:
+    """Each page's signature now, as the index and the context catalogue key it; empty for a page that the vault no longer has.
+
+    One read answers for all the pages that the store holds, at the request's own snapshot. A page that a file answers
+    for costs one stat.
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    wanted = list(dict.fromkeys(paths))
+    served: Mapping[str, bool] = {}
+    metas: Mapping[str, Any] = {}
+    if wanted and find_corpus.store_serves(root):
+        served = read.serves_many(root, wanted)
+        with read.snapshot(root) as view:
+            metas = view.page_metas(rel for rel in wanted if served[rel])
+    out: dict[str, str] = {}
+    for rel in wanted:
+        if served.get(rel):
+            meta = metas.get(rel)
+            stored = None if meta is None else find_corpus._stored_signature(meta)  # noqa: SLF001 - the store's page signature
+            out[rel] = "" if stored is None else _source_signature(root / rel, stored)
+        else:
+            out[rel] = _source_signature(root / rel)
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class _PageEntry:
     """What one walked page contributes to a build, derived from its bytes,
@@ -2842,6 +2869,7 @@ class WorkingSetIndex:
         self.vault_root = Path(vault_root)
         self._path: Path | None = None
         self._conn: sqlite3.Connection | None = None
+        self._gone: frozenset[str] = frozenset()
 
     # -- lifecycle ---------------------------------------------------------- #
 
@@ -3263,8 +3291,23 @@ class WorkingSetIndex:
         except sqlite3.Error:
             return None
 
+    def leave_out_gone_pages(self) -> None:
+        """From here on, `anchors` of this reader lists no page that the vault no longer has.
+
+        A request may read an index that the background build has yet to bring to the vault: a deleted or moved page
+        still has its rows there. One read at the request's own snapshot checks the page of every row.
+        """
+        paths = [row.path for row in self._anchor_rows() if row.anchor_id == row.path]
+        now = page_signatures(self.vault_root, paths)
+        self._gone = frozenset(path for path in paths if not now[path])
+
     def anchors(self) -> tuple[AnchorRow, ...]:
-        """Every anchor row, copy-on-write cached on the sidecar's write token."""
+        """Every anchor row, without the pages that `leave_out_gone_pages` found gone."""
+        rows = self._anchor_rows()
+        return tuple(row for row in rows if row.path not in self._gone) if self._gone else rows
+
+    def _anchor_rows(self) -> tuple[AnchorRow, ...]:
+        """Every stored anchor row, copy-on-write cached on the sidecar's write token."""
         conn = self._connect()
         if conn is None:
             return ()
