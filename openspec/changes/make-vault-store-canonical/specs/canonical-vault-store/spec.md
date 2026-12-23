@@ -630,7 +630,7 @@ A store-mode vault SHALL import a collection that still lives in files through t
 - **THEN** it refuses and names `collections migrate`
 
 ### Requirement: A change to the schema overlay settles the registry state in the background
-In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
+In store mode, a commit that changes a source of the schema overlay (a page under `_Schema/` or the access policy file) SHALL record its revision and return without deriving every page again. A background job SHALL then derive the stored pages again, one bounded transaction per batch, and SHALL record the overlay revision that the derived rows reflect. Status SHALL report `rebuilding` with the target revision while the rows reflect an older overlay, `current` when they reflect the latest, and `unknown` when no record says or the record of the last overlay change cannot be read, and SHALL count the overlay paths that wait for the projector or a hold. No batch of the job SHALL take the vault's mutation boundary, and a batch SHALL run only while no derivation intent is due. A batch and its cursor SHALL commit together, so a kill leaves the rows behind the store and never ahead of it, and the next start SHALL resume at the cursor. The job SHALL run on the store thread's scheduler and SHALL add no thread. The same job SHALL give a store that an older build set up the derived tables that this build adds: until it has created them and derived every page that they need, status SHALL report `unknown` with `owner_schema` as `behind`, and a reader of rows that the store does not hold yet SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` and SHALL NOT answer as if no row matched. The job SHALL record the tables it creates, so a rollback drops them.
 
 #### Scenario: A policy change returns before its rows and the job then settles them
 - **WHEN** a commit changes the access policy of a store-mode vault
@@ -650,6 +650,26 @@ In store mode, a commit that changes a source of the schema overlay (a page unde
 - **WHEN** this build opens a store-mode vault whose store an older build set up without the inbound-link tables
 - **THEN** status reports `unknown` with `owner_schema` as `behind`, and `list_inbound_links` and the inbound check of a move or delete refuse with `VAULT_STORE_DERIVED_BEHIND` until the job finishes, between its batches as well, instead of an empty or partial list
 - **AND** after the job finishes, status reports `current`, the tables equal a fresh derivation, and a rollback drops them
+
+### Requirement: A new owner version derives only the pages it declares
+An owner version SHALL declare, by a statement over stored rows, the pages whose graph rows alone it changes, or else change any page. The job SHALL derive the declared pages alone while each version since the store's recorded one declares them and every other derived row is current, checked again in each batch. Otherwise it SHALL derive every page from the first one. It SHALL record the version only after the last page of its pass.
+
+#### Scenario: A declared version costs its own pages
+- **WHEN** a build opens a current store of the version before, and its own version declares its pages
+- **THEN** the job derives the graph rows of those pages alone, and every derived table equals a pass over every page
+- **AND** the job leaves the record of settled sensitivity lineage as it stood, so claim rules that changed meanwhile still get a pass over every page
+
+#### Scenario: A version without a declaration derives every page
+- **WHEN** one version since the recorded one declares no pages, or the job creates a derived table
+- **THEN** the job derives every row of every page
+
+#### Scenario: A pass over every page goes on over the declared pages
+- **WHEN** a build finds the cursor of its own version's pass over every page in a store that qualifies
+- **THEN** it goes on after that cursor with the declared pages alone
+
+#### Scenario: A pass over the declared pages is no proof for a pass over every page
+- **WHEN** the parser, the overlay or the lineage falls behind during a pass over the declared pages, or a build that knows no such pass reads its cursor
+- **THEN** the pass over every page starts at the first page
 
 ### Requirement: Store-mode graph and link reads answer at the request's snapshot
 In store mode, every reader of graph rows SHALL read the store's rows through the request's one snapshot, and SHALL NOT open the file-built graph sidecar, prove its readiness or schedule a rebuild. The snapshot revision and the registry state SHALL be the whole readiness model. Each derivation SHALL write the inbound-link rows of the pages its commit gave bytes to or removed by the scan rule of file mode's inbound-link index, so `list_inbound_links`, the inbound check of a move or delete, and the commit's guard on the linking pages answer by one rule. A page that only the store holds SHALL count as a linking page and as a link target, whether or not its file exists. While the registry job runs or its state is unknown, a graph or link reader SHALL serve its snapshot's rows with the registry notice, except that a link reader SHALL refuse with `VAULT_STORE_DERIVED_BEHIND` while the store's owner-object version is behind this build's. For the same page bytes, a store-mode graph or link reader SHALL match file mode's page-derived answers for the owner and for a restricted caller. Stored relationships extend those answers in store mode after Stage 2 activates. For inbound links, an inbound list SHALL hold the same links, which store mode lists in path order and file mode in the order of its walk. A typed link to a page path that the store holds no page at SHALL derive as unresolved, even while a removed page's file waits for the projector.

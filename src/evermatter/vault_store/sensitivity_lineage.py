@@ -2539,8 +2539,16 @@ def prove_name_rule(tx: sqlite3.Connection) -> None:
 
 def _name_rule_due(conn: sqlite3.Connection) -> bool:
     """Whether the naming pass has work in a store whose first lineage pass has ended."""
-    ready = conn.execute("SELECT 1 FROM store_meta WHERE key = ? AND value = '1'", (READY,)).fetchone()
-    return ready is not None and _name_position(conn) is not None
+    return _marked_ready(conn) and _name_position(conn) is not None
+
+
+def _marked_ready(conn: sqlite3.Connection) -> bool:
+    return conn.execute("SELECT 1 FROM store_meta WHERE key = ? AND value = '1'", (READY,)).fetchone() is not None
+
+
+def ready(conn: sqlite3.Connection) -> bool:
+    """Whether a whole pass has derived the lineage of every page (`mark_ready`) and its tables still stand."""
+    return owner_tables_present(conn) and _marked_ready(conn)
 
 
 def mark_ready(tx: sqlite3.Connection, digest: str) -> None:

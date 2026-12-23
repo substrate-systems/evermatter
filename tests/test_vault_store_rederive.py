@@ -1029,7 +1029,7 @@ def test_a_batch_that_stops_for_a_request_resumes_after_its_last_page_and_derive
         if outcomes[-1] != rederive.ADVANCED:
             break
 
-    assert len(derived[0]) == 1 and outcomes[0] == rederive.ADVANCED, "the first batch stopped after one page"
+    assert len(derived[0]) == rederive.PIECE_PAGES and outcomes[0] == rederive.ADVANCED, "it stopped after one piece"
     assert outcomes[-1] == rederive.DONE
     assert [rel for piece in derived for rel in piece] == pages
     assert mode.status(stored)["registry"] == rederive.CURRENT
@@ -1058,7 +1058,8 @@ def test_each_piece_of_a_batch_derives_from_the_catalogue_that_the_pieces_before
     # The pass derives the unowned page from its file, which is gone. One batch selects every page.
     (stored / gone).unlink()
     monkeypatch.setattr(rederive, "BATCH_PAGES", 1000)
-    monkeypatch.setattr(rederive, "_pages_that_fit", lambda writer, seconds: 1)
+    monkeypatch.setattr(rederive, "PIECE_PAGES", 1)
+    monkeypatch.setattr(rederive, "_pages_that_fit", lambda writer, seconds, *, graph_only: 1)
     derived = []
     rederive_pages = derive.rederive_pages
 
@@ -1088,7 +1089,7 @@ def test_a_parser_batch_that_stops_early_counts_only_the_pages_it_derived(stored
     assert rederive.settle(stored, writer, deadline=time.monotonic() + 60, stop=lambda: True) == rederive.ADVANCED
 
     progress = read.parser_pass_now(stored)
-    assert progress.pages_done == 1 < progress.pages_total
+    assert progress.pages_done == rederive.PIECE_PAGES < progress.pages_total
 
 
 def _settle_and_die(environment, root, nth):
