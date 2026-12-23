@@ -380,6 +380,7 @@ def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans
         answers = {action: str(ask(action)) for action in ("preview", "status")}
     assert {action: "arbour" in answer for action, answer in answers.items()} == {"preview": False, "status": False}
     assert egress.UNAVAILABLE_REFERENCE in answers["preview"]
+    assert f"'note_type': '{note_type}'" in answers["preview"]  # The caller may read the place, so the step shows.
 
     # The plan is stale now: its blockers, and the refusal to apply it, tell about the same place.
     with library_scope():
@@ -482,18 +483,32 @@ def test_a_stored_step_on_a_page_the_caller_may_read_stays_whole(root_vault: Pat
     assert (step["args"]["path"], step["args"]["operation"]["old_string"]) == (page, "restart order")
 
 
-def test_the_undo_of_a_plan_shows_nothing_of_a_page_the_caller_cannot_see(root_vault: Path) -> None:
-    """The answer to a proposed undo holds the whole plan of the undo, with the text to put back."""
+def test_the_undo_of_a_link_correction_shows_no_line_of_a_page_the_caller_cannot_see(root_vault: Path) -> None:
+    """The answer to a proposed undo holds the whole plan of the undo, with the lines to put back."""
     with library_scope():
-        _page, plan = _planned_edit(root_vault)
-        _apply(root_vault, plan)
+        moved = _write(root_vault, "Quay runbook", note_type="insight")
+        with (root_vault / _write(root_vault, "Harbour budget", note_type="insight")).open("a", encoding="utf-8") as page:
+            page.write(f"\nThe zebra lantern costs more than [[{moved.removesuffix('.md')}]].\n")
+        plan = curation.propose(root_vault, {"version": 1, "title": "Rename", "steps": [
+            {"step_id": "move", "kind": "move", "args": {
+                "old_path": moved, "new_path": "Insights/Pier runbook.md"}},
+            {"step_id": "repoint", "kind": "repoint-links", "args": {}}]})
+        done = curation.apply(
+            root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"], why="Approved.",
+            expected_plan_fingerprint=plan["plan_fingerprint"])
+        while done["phase"] == "executing":
+            done = curation.resume(root_vault, run_id=plan["run_id"], plan_id=plan["plan_id"])
+        whole = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
     find.clear_cache()
-    _withhold_from_external(root_vault, "Insights/**")
-    # The dispatcher's own check leaves this out too, so ask the module that builds the answer.
+    _withhold_from_external(root_vault, HIDDEN)
+
+    # The dispatcher's own check leaves out most of it too, so ask the module that builds the answer.
     with request_scope(RESTRICTED_WRITER):
         undo = curation.propose_compensation(root_vault, run_id=plan["run_id"])["plan"]
-    assert [set(step) for step in undo["steps"]] == [{"step_id", "kind", "args"}]
-    assert not any(word in str([undo["steps"], undo["binding_manifest"]]).lower() for word in NAME + TEXT)
+    assert "zebra lantern" in str(whole["steps"])
+    assert "zebra lantern" not in str([undo["steps"], undo["binding_manifest"]])
+    assert [step["kind"] for step in undo["steps"]] == ["unrepoint-links", "unmove"]
+    assert undo["steps"][1] == whole["steps"][1]
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])

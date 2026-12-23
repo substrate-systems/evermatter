@@ -7985,13 +7985,11 @@ def whole_page_test(vault_root: Path) -> Callable[[str], bool] | None:
     see every page. Another page with the same name does not count. A path with no file is judged by its place."""
     if not caller_restricted(vault_root):
         return None
-    keep = restricted_release_filter(vault_root)
 
     def test(path: str) -> bool:
-        if keep is not None and not keep(path):
-            return False
-        return not (vault_root / path).is_file() or path in full_release_among(
-            vault_root, [path], require_unstripped=True)
+        if (vault_root / path).is_file():
+            return path in full_release_among(vault_root, [path], require_unstripped=True)
+        return release_level_for_path_only(vault_root, path) >= LEVEL_FULL
 
     return test
 

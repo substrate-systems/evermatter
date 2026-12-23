@@ -3522,7 +3522,8 @@ def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str]
         except (collections.CollectionError, connection.CollectionStoreError, connection.CollectionStoreUnavailable):  # A store that cannot decide shows nothing.
             return False
     before, after = item.get("effect_before") or (), item.get("effect_after") or ()
-    empty = {row["path"] for row in before if row.get("absent") is True}
+    empty = {row["path"] for row in before if row.get("absent") is True} | (
+        {row["path"] for row in after} - {row["path"] for row in before})
     if item.get("expected_absent"):
         empty.add(item["path"])
     if committed:
