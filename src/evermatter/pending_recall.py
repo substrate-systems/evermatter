@@ -49,7 +49,7 @@ import threading
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from collections.abc import Set as AbstractSet
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Final
 
@@ -147,9 +147,15 @@ class PendingOverlay:
     snapshot_generation: int
     rows: Mapping[str, PendingRow]
     paths: frozenset[str] = frozenset()
+    #: `PendingVisibilitySnapshot.after_hashes` of the snapshot that gave `paths`.
+    after_hashes: Mapping[str, str | None] = field(default_factory=dict)
+    #: Every path that waits. `paths` leaves out the pages that `releasing` released; this set keeps them.
+    #: Evidence that does not come from the word index (vectors, images, graph edges) must respect this set.
+    waiting: frozenset[str] = frozenset()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "paths", self.paths | self.rows.keys())
+        object.__setattr__(self, "waiting", self.waiting or self.paths)
 
     @property
     def servable(self) -> bool:
@@ -183,6 +189,33 @@ class PendingOverlay:
     def shadow_set(self, rel_paths: AbstractSet[str]) -> frozenset[str]:
         """`shadow` for a whole path set: one set difference, not a Python loop."""
         return frozenset(rel_paths - self.paths)
+
+    def shadow_waiting(self, rel_paths: Iterable[str]) -> list[str]:
+        """`shadow` for evidence that does not come from the word index: a released page is dropped too."""
+        waiting = self.waiting
+        return [rel_path for rel_path in rel_paths if rel_path not in waiting]
+
+    def unproven_pages(self) -> tuple[str, ...]:
+        """The waiting pages that this overlay holds no body for: the only ones that `releasing` can release."""
+        return tuple(
+            path for path, after_hash in self.after_hashes.items()
+            if after_hash is not None and path not in self.rows
+        )
+
+    def releasing(self, indexed: Mapping[str, str | None]) -> PendingOverlay:
+        """This overlay for the word lanes: without the pages whose exact current text the word index holds.
+
+        `indexed` holds the content hash that the request's own catalogue view stores for each path. A page is
+        released when that hash equals the after hash of the page's newest save, so an older waiting save never
+        vouches for it, and a path without a hash stays suppressed. The caller still compares the file with the
+        same view before a hit leaves. A release grants nothing: each admission check still applies.
+        """
+        released = {
+            path for path in self.unproven_pages() if indexed.get(path) == self.after_hashes[path]
+        }
+        if not released:
+            return self
+        return replace(self, paths=frozenset(self.paths - released), waiting=self.waiting)
 
     def page(self, rel_path: str) -> ParsedPage | None:
         """The proven current page for a covered identity; None for a tombstone."""
@@ -234,6 +267,7 @@ class _VaultState:
     paths: frozenset[str]
     batches: tuple[object, ...]
     hydrated_at: float
+    after_hashes: Mapping[str, str | None]
     #: A footprint-only fallback holds no proven bodies. The next request owes one
     #: re-hydration, which the proven-body memo keeps cheap.
     footprint_only: bool = False
@@ -797,7 +831,7 @@ def overlay(vault_root: Path) -> PendingOverlay:
             outcome=state.outcome,
             failure_code=None if state.outcome == "ready" else "pending_visibility_incomplete",
             snapshot_generation=state.snapshot_generation,
-            rows=dict(state.rows), paths=state.paths,
+            rows=dict(state.rows), paths=state.paths, after_hashes=state.after_hashes,
         )
     try:
         snapshot = derived_receipts.snapshot_pending_visibility(
@@ -812,6 +846,7 @@ def overlay(vault_root: Path) -> PendingOverlay:
         ):
             # One fresh metadata transaction replaces all body proof. Repeating
             # hydration under sustained writes charges the same bodies again.
+            # Its after hashes replace the first ones too: a save can lie between.
             snapshot = derived_receipts.snapshot_pending_visibility(
                 root, limit=PENDING_HYDRATION_LIMIT, footprint_only=True
             )
@@ -835,13 +870,13 @@ def overlay(vault_root: Path) -> PendingOverlay:
             outcome="degraded" if degraded else "ready",
             rows=projection.rows, paths=snapshot.paths,
             batches=tuple(snapshot.batches), hydrated_at=time.monotonic(),
-            footprint_only=footprint_only,
+            after_hashes=snapshot.after_hashes, footprint_only=footprint_only,
         )
     return PendingOverlay(
         outcome="degraded" if degraded else "ready",
         failure_code="pending_visibility_incomplete" if degraded else None,
         snapshot_generation=snapshot.snapshot_generation,
-        rows=dict(projection.rows), paths=snapshot.paths,
+        rows=dict(projection.rows), paths=snapshot.paths, after_hashes=snapshot.after_hashes,
     )
 
 

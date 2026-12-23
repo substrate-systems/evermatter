@@ -1,20 +1,13 @@
 """Search and the pages that still wait for indexing, above the hydration limit.
 
-Above `pending_recall.PENDING_HYDRATION_LIMIT` search hides every waiting page. It does so even
-for a page whose exact current text the word index already holds.
+Above `pending_recall.PENDING_HYDRATION_LIMIT` a request reads no waiting page, so it cannot serve one
+from the saved text.
 
-FOUR TESTS IN THIS FILE FAIL UNTIL THE FIX, and none is skipped or marked `xfail`. Each
-failure message starts with `FAILS UNTIL THE FIX`:
-
-- `test_a_waiting_page_with_its_current_text_indexed_is_found`
-- `test_a_moved_waiting_page_is_found_at_its_new_path`
-- `test_a_waiting_page_is_found_while_the_index_checkpoint_stands_still`
-- `test_a_page_with_two_waiting_saves_is_found_by_its_newest_text`
-
-The fix is group 5 of the OpenSpec change `keep-recall-available-during-pending-recovery`. The
-other tests pass today. They state what the fix must not break: search never serves a waiting page
-from an older text, a deleted page, a page's old path, a page that the caller may not see, or a replaced
-Source.
+A waiting page is released to the word lanes when the word index holds the text of its newest save
+(OpenSpec change `keep-recall-available-during-pending-recovery`). Vectors, images and graph edges
+give it no evidence while it waits. The tests also state what a release must not do: search never serves
+a waiting page from an older text, a deleted page, a page's old path, a page that the caller may not see,
+or a replaced Source.
 """
 
 from __future__ import annotations
@@ -45,10 +38,6 @@ pytestmark = [
     pytest.mark.usefixtures("managed_runtime"),
 ]
 
-FAILS_UNTIL_FIX = (
-    "FAILS UNTIL THE FIX (keep-recall-available-during-pending-recovery, group 5): "
-    "search hides a waiting page although the word index holds its exact current text"
-)
 REL = "Knowledge Base/Notes/harbour.md"
 GENERATION = "generation-burst"
 
@@ -106,7 +95,7 @@ def _search(vault: Path, query: str, mode: str = "keyword") -> list[str]:
 
 
 def test_a_waiting_page_with_its_current_text_indexed_is_found(tmp_path: Path) -> None:
-    """Fails until the fix. Uses the shipped limit."""
+    """Uses the shipped limit."""
     delta._seed_corpus(tmp_path)
     delta._prime(tmp_path)
     text = _text("The lighthouse keeper wrote zetaharbour in the log.")
@@ -121,13 +110,13 @@ def test_a_waiting_page_with_its_current_text_indexed_is_found(tmp_path: Path) -
     assert _indexed_hash(tmp_path, REL) == delta._digest(text)
     assert _search(tmp_path, "ordinary operations"), "pages that do not wait stay searchable"
     found = {mode: _search(tmp_path, "zetaharbour", mode) for mode in ("keyword", "hybrid")}
-    assert found == {"keyword": [REL], "hybrid": [REL]}, FAILS_UNTIL_FIX
+    assert found == {"keyword": [REL], "hybrid": [REL]}
 
 
 def test_a_waiting_page_is_found_while_the_index_checkpoint_stands_still(
     tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Fails until the fix. During a whole-catalogue pass the checkpoint is old and the row is exact."""
+    """During a whole-catalogue pass the checkpoint is old and the row is exact."""
     monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", lambda *_args, **_kwargs: None)
     delta._seed_corpus(tmp_path)
     delta._prime(tmp_path)
@@ -146,7 +135,7 @@ def test_a_waiting_page_is_found_while_the_index_checkpoint_stands_still(
     _overflow(tmp_path)
     found = _search(tmp_path, "nustandstill")
     assert lags()
-    assert found == [REL], FAILS_UNTIL_FIX
+    assert found == [REL]
 
 
 @pytest.mark.parametrize("mode", ["keyword", "hybrid"])
@@ -202,9 +191,8 @@ def test_a_moved_waiting_page_is_not_served_at_its_old_path(tmp_path: Path, low_
 
 
 def test_a_moved_waiting_page_is_found_at_its_new_path(tmp_path: Path, low_limit: None) -> None:
-    """Fails until the fix."""
     target = _moved(tmp_path)
-    assert _search(tmp_path, "iotamoved") == [target], FAILS_UNTIL_FIX
+    assert _search(tmp_path, "iotamoved") == [target]
 
 
 def _two_versions(vault: Path) -> str:
@@ -229,12 +217,105 @@ def test_an_older_waiting_version_does_not_vouch_for_the_index(tmp_path: Path, l
 
 
 def test_a_page_with_two_waiting_saves_is_found_by_its_newest_text(tmp_path: Path, low_limit: None) -> None:
-    """Fails until the fix. The newest save, the index and the file agree, so the older save does not matter."""
+    """The newest save, the index and the file agree, so the older save does not matter."""
     second = _two_versions(tmp_path)
     _index(tmp_path, REL, second)
     assert _waiting(tmp_path, REL) == 2
     assert _search(tmp_path, "kappafirst") == []
-    assert _search(tmp_path, "kappasecond") == [REL], FAILS_UNTIL_FIX
+    assert _search(tmp_path, "kappasecond") == [REL]
+
+
+def test_the_newest_save_is_the_one_that_the_store_wrote_last(tmp_path: Path, low_limit: None) -> None:
+    """The saves share one creation time and their batch ids sort the other way, so only the store order tells."""
+    def newest() -> list[str | None]:
+        reads = [
+            derived_receipts.snapshot_pending_visibility(tmp_path, **options)
+            for options in ({"limit": 10_000}, {"limit": 1}, {"limit": 10_000, "footprint_only": True})
+        ]
+        assert [read.outcome for read in reads] == ["complete", "overflow", "complete"]
+        assert all(read.after_hashes.keys() == read.paths for read in reads)
+        return [read.after_hashes[REL] for read in reads]
+
+    second = _two_versions(tmp_path)
+    assert newest() == [delta._digest(second)] * 3
+    _publish(tmp_path, "batch-0-deletion", (REL, second, None))
+    assert newest() == [None] * 3
+
+
+def test_a_lost_fence_takes_the_hashes_of_its_own_snapshot(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A save lands while the bodies load. The first snapshot's hash would vouch for the text before it."""
+    first, second = _text("The tug tows sigmafirst."), _text("The tug tows sigmasecond.", day=2)
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-z-first", (REL, None, first))
+    pending_recall.reset()
+    current, saved = derived_receipts.pending_visibility_snapshot_is_current, []
+
+    def save_between(*args, **kwargs) -> bool:
+        if not saved:
+            saved.append(True)
+            _publish(tmp_path, "batch-a-second", (REL, first, second))
+        return current(*args, **kwargs)
+
+    monkeypatch.setattr(derived_receipts, "pending_visibility_snapshot_is_current", save_between)
+    overlay = pending_recall.overlay(tmp_path)
+
+    assert saved and overlay.outcome == "degraded" and not overlay.rows
+    assert overlay.releasing({REL: delta._digest(first)}).covers(REL)
+    released = overlay.releasing({REL: delta._digest(second)})
+    assert not released.covers(REL) and REL in released.waiting
+
+
+def test_an_inflected_word_finds_a_waiting_page_in_hybrid_search(tmp_path: Path, low_limit: None) -> None:
+    """Only the stemmed word lane matches, so this fails when that lane still hides released pages."""
+    text = _text("The barge was moored beside the granary.")
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-stem", (REL, None, text))
+    _index(tmp_path, REL, text)
+    _overflow(tmp_path)
+    assert _search(tmp_path, "mooring", "hybrid") == [REL]
+
+
+def test_filters_and_browse_read_the_row_of_a_waiting_page(tmp_path: Path, low_limit: None) -> None:
+    def browse(**options) -> list[str]:
+        pending_recall.reset()
+        find_module.reset_page_and_result_caches()
+        hits = find_module.find(tmp_path, query="", scope="kb-only", mode="keyword", limit=50, **options)
+        return [hit.path for hit in hits]
+
+    old = _text("The slipway is open.").replace("---\n", "---\ntags: [dredged]\n", 1)
+    new = _text("The slipway is closed.", day=2).replace("---\n", "---\ntags: [silted]\n", 1)
+    delta._seed_corpus(tmp_path)
+    delta._write(tmp_path, REL, old)
+    delta._prime(tmp_path)
+    _publish(tmp_path, "batch-tags", (REL, old, new))
+    _overflow(tmp_path)
+    # The row still holds the old tags.
+    assert browse(tags=["dredged"]) == browse(tags=["silted"]) == []
+    assert REL not in browse()
+
+    _index(tmp_path, REL, new)
+    assert browse(tags=["silted"]) == [REL]
+    assert browse(tags=["dredged"]) == []
+    assert REL in browse()
+
+
+def test_a_reply_stays_incomplete_when_every_waiting_page_is_released(tmp_path: Path, low_limit: None) -> None:
+    """Search by meaning can still miss the pages, and a kept reply would outlive the release."""
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    _overflow(tmp_path)
+    store = lexstore.get_store(tmp_path)
+    assert store.upsert_paths([tmp_path / rel for rel in pending_recall.overlay(tmp_path).paths]) is True
+    find_module.reset_page_and_result_caches()
+
+    degraded: list[str] = []
+    assert len(delta._keyword(tmp_path, "waiting page", degraded=degraded)) == 3
+    assert find_module._PENDING_VISIBILITY_COMPONENT in degraded
+    assert not find_module._FIND_CACHE
 
 
 def test_a_file_edited_after_its_save_is_not_served_from_the_index(tmp_path: Path, low_limit: None) -> None:

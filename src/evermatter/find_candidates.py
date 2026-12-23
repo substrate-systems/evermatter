@@ -516,6 +516,7 @@ def collect_candidates(
     query_vector_provider: Callable[[], Any] | None = None,
     prepared_queries: PreparedQueryInputs | None = None,
     shadow: Callable[[list[str]], list[str]] | None = None,
+    shadow_waiting: Callable[[list[str]], list[str]] | None = None,
     status_basis: Any = None,
     type_basis: Any = None,
     ranking_metadata: Callable[[set[str]], Mapping[str, RankingInputs | None]] | None = None,
@@ -528,7 +529,9 @@ def collect_candidates(
     every lane this collector builds itself, at its source, before rank lookups,
     frame collapsing, eligibility, graph seeding, fusion and every lane cap
     consume it. The keyword lane is excluded because it arrives from the
-    caller's own provider already shadowed. Default None is a strict no-op.
+    caller's own provider already shadowed. `shadow_waiting` is the same for the
+    vector, image and graph lanes: it also removes the waiting pages that only the
+    word index is proven to hold. Default None is a strict no-op for both.
 
     `filtered` says `eligible_paths` holds the caller's own filters, so the pool
     reaches their whole eligible set. Admission alone never deepens it: every
@@ -724,8 +727,8 @@ def collect_candidates(
                     if level is None:
                         return None
                     allowed = set(paths) & semantic_paths
-                    if shadow is not None:
-                        allowed &= set(shadow(sorted(allowed)))
+                    if shadow_waiting is not None:
+                        allowed &= set(shadow_waiting(sorted(allowed)))
                     best = idx.best_chunks(query_vec, allowed, floor="named_pages") if allowed else {}
                     return None if best is None else ListedScores(level, best)
 
@@ -1028,6 +1031,9 @@ def collect_candidates(
                 repair=lexical_repair,
                 k=candidate_k * 3,
             )
+    if shadow_waiting is not None:
+        vector_ranking = shadow_waiting(vector_ranking)
+        clip_ranking = shadow_waiting(clip_ranking)
     if shadow is not None:
         # Before anything downstream reads a lane: a shadowed identity must not
         # seed the graph lane, reach the parent-hint seam, occupy a bounded lane
@@ -1037,8 +1043,6 @@ def collect_candidates(
         # own `keyword_match_paths` provider, which has already suppressed the
         # identities the caller shadows AND merged back the generations only it
         # can attest. Shadowing it again here would delete that attestation.
-        vector_ranking = shadow(vector_ranking)
-        clip_ranking = shadow(clip_ranking)
         bm25_ranking = shadow(bm25_ranking)
     raw_rankings = (vector_ranking, clip_ranking, bm25_ranking, keyword_ranking)
     admitted_raw_paths = set().union(*raw_rankings) & recall_paths
@@ -1500,8 +1504,9 @@ def collect_candidates(
                 config.clip_media_restricted_weight if lane == "clip" else weight
                 for lane, weight in zip(LANE_ORDER, weights, strict=True)
             )
+        if shadow_waiting is not None:
+            graph_ranking = shadow_waiting(graph_ranking)
         if shadow is not None:
-            graph_ranking = shadow(graph_ranking)
             temporal_ranking = shadow(temporal_ranking)
         lane_rankings = [
             vector_ranking,

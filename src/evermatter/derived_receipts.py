@@ -13,8 +13,8 @@ import os
 import sqlite3
 import threading
 import time
-from collections.abc import Callable, Collection, Sequence
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Collection, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Final, Literal
@@ -383,6 +383,10 @@ class PendingVisibilitySnapshot:
     batches: tuple[PendingVisibilityBatch, ...]
     failure_code: str | None = None
     paths: frozenset[str] = frozenset()
+    #: For each path, the after hash of its newest active save among the rows read, or None when that save
+    #: deletes the page. The store sequence (`derived_batches.rowid`) says which save is the newest: two
+    #: saves can carry the same creation time.
+    after_hashes: Mapping[str, str | None] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if self.outcome not in _PENDING_SNAPSHOT_OUTCOMES:
@@ -402,6 +406,8 @@ class PendingVisibilitySnapshot:
             object.__setattr__(self, "paths", self.paths | {
                 row.rel_path for batch in self.batches for row in batch.rows
             })
+        if not self.after_hashes.keys() <= self.paths:
+            raise ValueError("a pending after hash names a path outside the footprint")
         for path in self.paths:
             _safe_rel_path(path, label="pending visibility rel_path")
 
@@ -1905,7 +1911,8 @@ def snapshot_pending_visibility(
 ) -> PendingVisibilitySnapshot:
     """Read validated custody paths and bounded receipts in one transaction.
 
-    Overflow limits receipt hydration, never path suppression. Targeted worker
+    Overflow limits receipt hydration, never path suppression, and never the
+    after hash of each path's newest save. Targeted worker
     reads include every active row of each selected batch for exact retirement.
     """
     if limit <= 0:
@@ -1942,7 +1949,7 @@ def snapshot_pending_visibility(
             "WHERE c.batch_id = r.batch_id AND c.revision = r.component_revision), "
             "b.schema_version, b.mutation_attempt_digest, b.checkpoint_id, b.state, b.created_at, "
             "(SELECT count(*) FROM derived_batch_components AS c WHERE c.batch_id = r.batch_id "
-            f"AND c.component NOT IN ({_ADDED_COMPONENTS_SQL})) "
+            f"AND c.component NOT IN ({_ADDED_COMPONENTS_SQL})), b.rowid "
             "FROM pending_recall_rows AS r "
             "LEFT JOIN derived_batches AS b ON b.batch_id = r.batch_id "
             "LEFT JOIN derived_batch_paths AS p "
@@ -1959,10 +1966,11 @@ def snapshot_pending_visibility(
         order = "r.rel_path, r.batch_id" if selected is None else "r.batch_id, r.rel_path"
         rows = connection.execute(query + "ORDER BY " + order, parameters).fetchall()
         grouped: dict[str, list[PendingVisibilityRow]] = {}
+        newest: dict[str, tuple[int, str | None]] = {}
         for (batch_id_value, rel_path, revision, canonical_generation, state,
              receipt_generation, receipt_path, before_hash, after_hash, stable_ref,
              revision_exists, schema_version, attempt_digest, checkpoint, batch_state,
-             prepared_at, components) in rows:
+             prepared_at, components, sequence) in rows:
             batch_id = _bounded(
                 batch_id_value,
                 label="batch_id",
@@ -1990,7 +1998,10 @@ def snapshot_pending_visibility(
                 rel_path=receipt_path, before_hash=before_hash, after_hash=after_hash,
                 stable_memory_ref=stable_ref,
             )
+            if rel_path not in newest or newest[rel_path][0] < sequence:
+                newest[rel_path] = (sequence, after_hash)
         paths = frozenset(row.rel_path for values in grouped.values() for row in values)
+        after_hashes = {path: after_hash for path, (_sequence, after_hash) in newest.items()}
         if len(rows) > limit or footprint_only:
             connection.commit()
             overflow = len(rows) > limit
@@ -2000,6 +2011,7 @@ def snapshot_pending_visibility(
                 batches=(),
                 failure_code="pending_visibility_overflow" if overflow else None,
                 paths=paths,
+                after_hashes=after_hashes,
             )
         batches: list[PendingVisibilityBatch] = []
         for batch_id in sorted(grouped):
@@ -2019,6 +2031,7 @@ def snapshot_pending_visibility(
             snapshot_generation=generation,
             batches=tuple(batches),
             paths=paths,
+            after_hashes=after_hashes,
         )
     except (KeyError, OSError, RuntimeError, TypeError, ValueError, sqlite3.Error):
         if connection is not None:

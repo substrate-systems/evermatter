@@ -1123,6 +1123,7 @@ class _EmptyPendingCoverage:
     empty = True
     rows: dict[str, Any] = {}
     paths: frozenset[str] = frozenset()
+    waiting: frozenset[str] = frozenset()
 
     @staticmethod
     def covers(_rel_path: str) -> bool:
@@ -1308,13 +1309,9 @@ def _cached_selection_hits(vault_root: Path, hits: list[Any], pending: Any) -> l
     return selected
 
 
-def _without_shadowed(by_path: dict, pending: Any) -> dict:
-    """Drop per-path persistent-lane evidence a pending identity shadows."""
-    return {
-        rel_path: value
-        for rel_path, value in by_path.items()
-        if not pending.covers(rel_path)
-    }
+def _without_shadowed(by_path: dict, shadowed: AbstractSet[str]) -> dict:
+    """Drop per-path persistent-lane evidence for the pages that a pending identity shadows."""
+    return {rel_path: value for rel_path, value in by_path.items() if rel_path not in shadowed}
 
 
 def _merge_pending_walk(
@@ -1598,6 +1595,19 @@ def _request_pending_coverage(vault_root: Path, *, managed: bool, timings: FindT
                 )
             pending = _EMPTY_PENDING_COVERAGE
         return pending
+
+
+def _released_to_words(pending: Any, view: Any | None, timings: FindTimings | None) -> Any:
+    """`pending` without the waiting pages whose exact current text the request's own catalogue view holds.
+
+    The proof reads two stored hashes and no page (`PendingOverlay.releasing`). A request without a retained
+    view has no proof, so it keeps every waiting page suppressed.
+    """
+    if view is None or pending.ready:
+        return pending
+    with _span(timings, "pending_visibility", source=find_types.SOURCE_INDEX):
+        view.capture_page_hashes(pending.unproven_pages())
+        return pending.releasing(view.page_hashes)
 
 
 def _with_catalog_scope(function):
@@ -2072,6 +2082,10 @@ def find(
         _pending_coverage if _pending_coverage is not None
         else _request_pending_coverage(vault_root, managed=managed_runtime, timings=timings)
     )
+    if not _cache_probe:
+        # From here `pending` suppresses what the word index cannot answer for. Vectors, images and
+        # graph evidence, the notice and the caches read `pending.waiting`, which holds every waiting page.
+        pending = _released_to_words(pending, catalog_view, timings)
     # Admission is part of resolving the projection, and used to be the one
     # material region between two spans: measured at request level it looked
     # like unattributed time. Folding it into `recall_projection` reports it
@@ -2375,7 +2389,7 @@ def find(
             if (incomplete or lagging) and _RECALL_PROJECTION_STALE_COMPONENT not in degraded:
                 degraded.append(_RECALL_PROJECTION_STALE_COMPONENT)
 
-    pending_active = not pending.empty or not pending.ready
+    pending_active = bool(pending.waiting) or not pending.ready
     if pending_active:
         # Disclose pending omissions through the existing envelope. Appending
         # to `degraded` also keeps
@@ -8284,6 +8298,7 @@ def _find_semantic(
             query_vector_provider=query_vector_provider,
             prepared_queries=prepared_queries,
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
+            shadow_waiting=(pending.shadow_waiting if pending is not None and pending.waiting else None),
         )
     except lexstore.CatalogUnavailable as error:
         # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
@@ -8365,19 +8380,22 @@ def _find_semantic(
     graph_provenance_by_path = bundle.graph_provenance_by_path
     usage_map = bundle.usage_map
 
-    if pending is not None and not pending.empty:
+    if pending is not None and pending.waiting:
         # The lane rankings themselves were shadowed at their source, before
         # fusion and every lane cap. What remains here are the per-path evidence
         # maps, which are tallied outside those lists -- graph in-degree is
         # counted for every neighbour edge, for instance -- and which describe
-        # the generation the persistent sidecars still hold.
-        chunk_text_by_path = _without_shadowed(chunk_text_by_path, pending)
-        vector_score_by_path = _without_shadowed(vector_score_by_path, pending)
-        clip_score_by_path = _without_shadowed(clip_score_by_path, pending)
-        clip_frame_ts_by_path = _without_shadowed(clip_frame_ts_by_path, pending)
-        frame_attribution = _without_shadowed(frame_attribution, pending)
-        graph_in_degree_by_path = _without_shadowed(graph_in_degree_by_path, pending)
-        graph_provenance_by_path = _without_shadowed(graph_provenance_by_path, pending)
+        # the generation the persistent sidecars still hold. So they stay out for a
+        # released page too: only the word index is proven to hold its text. The frame
+        # that stands for a page can come from the word index, so that map keeps it.
+        waiting = pending.waiting
+        chunk_text_by_path = _without_shadowed(chunk_text_by_path, waiting)
+        vector_score_by_path = _without_shadowed(vector_score_by_path, waiting)
+        clip_score_by_path = _without_shadowed(clip_score_by_path, waiting)
+        clip_frame_ts_by_path = _without_shadowed(clip_frame_ts_by_path, waiting)
+        frame_attribution = _without_shadowed(frame_attribution, pending.paths)
+        graph_in_degree_by_path = _without_shadowed(graph_in_degree_by_path, waiting)
+        graph_provenance_by_path = _without_shadowed(graph_provenance_by_path, waiting)
 
     # Pre-compute per-mode rank lookups so we can tag each Hit's signals.
     vector_rank_by_path = {p: i + 1 for i, p in enumerate(vector_ranking)}
