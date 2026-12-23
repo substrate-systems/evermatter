@@ -35,7 +35,7 @@ directory independently.
 | `writes.jsonl`           | One record per note/add/replace write.                          |
 | `reads.jsonl`            | One record per `get()` read.                                     |
 | `mutations.jsonl`        | One record per mutation attempt or refusal a caller saw (the mutation journal). |
-| `ledger.jsonl`           | One record per **MCP tool call** — the call ledger (below).       |
+| `ledger.jsonl`           | One record per **MCP tool call** and per recall over REST — the call ledger (below). |
 | `ledger-archive/`        | The call ledger's rotated segments, content-addressed.           |
 | `ledger.gap`             | Empty; its mtime marks the latest call whose row failed to append. |
 | `latency-judge.json`     | The latency judge's counters and the last ledger sequence it read. |
@@ -231,13 +231,22 @@ it with `evermatter logs verify`.
 `caller_principal_hash`, `principal_kind`, `tool`, `arg_names`, `args`,
 `target_paths`, `outcome`, `error_code`, `duration_ms`, `total_ms`,
 `request_bytes`, `truncated`, `access`, `item_count`, `implementation`,
-`release`, and, when the request says, `protocol_version` and
-`client_extensions`.
+`release`, and, when the request says, `protocol_version`,
+`client_extensions` and `hook_fetch`.
 
 - **`implementation` / `release`** say what served the call: `python`, `core`, or
   `fallback` when the core refused and Python served, and the running release.
   A row also carries `startup` within ten minutes of the process's start, `deep`
   for a deep search, and `probe` for the service's own probe client.
+- **A recall over REST** (`transport` is `rest`) leaves a row too, once its key passed.
+  It has no handshake, so it carries no session and no client version. No other REST
+  call has a row.
+- **`hook_fetch`** marks a recall that the retrieve hook made. `for` is `start` (the start
+  of a chat), `prompt`, `switch` (the agent entered another repository), `level` (only the
+  saved involvement level) or `unknown` (a hook of an older release). `id` is random.
+  `told` says how earlier fetches of that hook ended, because only the hook knows it:
+  `outcome` is `arrived`, `gave_up` or `failed`, `ms` the time that the hook waited, and
+  `ago_s` the seconds since then. The row never holds text of the turn.
 
 - **Latency, on every call — read, write, success, refusal.** `duration_ms` is
   the tool leaf, the number the prose trace and `evermatter_tool_duration_ms` have
@@ -841,8 +850,9 @@ Python served are judged apart. The calls of one kind form blocks of 60:
 
 - 5 slow calls among the first 20, or 8 among 60, confirm a miss when the slow
   calls span at least ten minutes. A new block then starts.
-- A block passes when it is full and has fewer than 8 slow calls. It lasts at most
-  14 days, or until it is full while a miss stands.
+- A block passes when it is full and has at most 3 slow calls, so its p95 is within the
+  limit. A full block with 4 to 7 slow calls neither passes nor confirms a miss. A block
+  lasts at most 14 days, or until it is full while a miss stands.
 - Calls within ten minutes of a start form their own blocks. A call that failed
   or was refused within the limit does not count.
 - The time that a refused call waited at the core counts as part of that call.
@@ -905,7 +915,17 @@ is of another version, the service notes that at its first pass after a start, a
 14 days what is gone. Never delete the file to clear an item. Where only stdio servers
 run there is no file, so `doctor` says that no service judges calls here and shows the
 last 14 days.
-Calls that arrive over REST or the CLI have no ledger row and are not judged.
+
+The fetches of the retrieve hook come over REST and have names of their own under
+`activate_context`. `chat start fetch` and `prompt fetch` are judged by their time in the
+service. `chat start arrival` is judged by what the hook saw: at least 95% of the
+fetches at the start of a chat must arrive before the hook gives up. A fetch that did not
+arrive counts there as a slow call does. The hook tells the end of a fetch with its next
+one, from the file `fetch_ends` beside its other state. A fetch without a word for two
+days counts as unknown, never as arrived, and a block with more than 3 slow or unknown
+calls does not pass. `doctor` gives the share of the known ones and how many are unknown.
+Other recalls over REST have a row and are not judged. Other REST calls and the CLI have
+no row.
 
 ## Recall availability
 

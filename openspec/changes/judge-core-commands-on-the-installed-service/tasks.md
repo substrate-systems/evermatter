@@ -12,6 +12,14 @@
   - Proof: a test for a missing, an unreadable and an older file, and one for a first start that says nothing. Another runs the doctor twice where only stdio servers ran.
 - [x] 1.7 Give each name its own line in each text, and its own `close-item` target.
   - Proof: one test over every name of the surface, and one for two commands with one public name.
+- [x] 1.8 Say `met` only of a full block whose p95 is within the bar.
+  - Proof: one test compares the state with the p95 of the same 60 calls, for 1, 3, 4, 6 and 7 slow ones.
+- [x] 1.9 Write a row for each recall over REST, with the hook's fetch and without text of the turn.
+  - Proof: `tests/test_hook_fetch_rows.py` calls the real REST door: a fetch of the hook, another recall, a refused one, one with a wrong key, and one that the core handed back.
+- [x] 1.10 Let the hook tell with its next fetch how the earlier ones ended.
+  - Proof: the same file runs the shipped hook against a loopback service that answers, that never answers, and that refuses. It damages and fills the hook's file.
+- [x] 1.11 Judge the hook's fetches, and the share at the start of a chat that arrived in time.
+  - Proof: `tests/test_latency_judge.py` has one test each for the share at both sides of 95%, for unknown ends, an older hook, an end that is told twice or before its row, and an item that opens and closes. One test in `tests/test_hook_fetch_rows.py` goes the whole way from the hook to the count.
 
 ## 2. Closure
 
