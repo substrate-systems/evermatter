@@ -93,15 +93,25 @@ pub(super) fn repr(text: &str) -> Result<String, Refusal> {
     Ok(out)
 }
 
-/// How many pages the links of a text name, counted by their spelling.
-pub fn targets(text: &str) -> usize {
+/// How many pages the links of a text name, counted by their spelling: all of them, and those outside the lines
+/// `related`, which state a relation.
+pub fn targets(text: &str, related: &HashSet<usize>) -> [usize; 2] {
     let chars: Vec<char> = text.chars().collect();
-    let name = |link: Link| {
+    let (mut names, mut line, mut at) = ([(); 2].map(|()| HashSet::new()), 1, 0);
+    for link in masked_links(&chars) {
         let inner: String = chars[link.span.0 + 2..link.span.1 - 2].iter().collect();
-        strip(inner.split(['|', '#']).next().unwrap_or_default()).to_owned()
-    };
-    let names: HashSet<String> = masked_links(&chars).into_iter().map(name).collect();
-    names.iter().filter(|name| !name.is_empty()).count()
+        let name = strip(inner.split(['|', '#']).next().unwrap_or_default()).to_owned();
+        line += chars[at..link.span.0].iter().filter(|c| **c == '\n').count();
+        at = link.span.0;
+        if name.is_empty() {
+            continue;
+        }
+        if !related.contains(&line) {
+            names[1].insert(name.clone());
+        }
+        names[0].insert(name);
+    }
+    names.map(|names| names.len())
 }
 
 /// The most targets of one page that Python looks at. Past it the answer depends on which ones it takes.

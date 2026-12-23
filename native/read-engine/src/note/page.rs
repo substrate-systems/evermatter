@@ -61,7 +61,7 @@ pub fn relates(page: &Page) -> bool {
 }
 
 /// Whether a line of the page's prose, or a row under one of its units, relates it to another page.
-pub fn relates_in_prose(page: &Page) -> bool {
+fn relates_in_prose(page: &Page) -> bool {
     page.reading.semantics.as_ref().map(|semantics| &semantics.units).is_none_or(|units| {
         !units.notes.is_empty()
             || units.canonical_section_present

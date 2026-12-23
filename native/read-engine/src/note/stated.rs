@@ -8,7 +8,7 @@ use rusqlite::Connection;
 
 use super::entity::joins;
 use super::names::referred;
-use super::page::{kind, links_in, reference, stored, targets, with, Side};
+use super::page::{kind, links_in, reference, stored, targets, with, Named, Side};
 use super::relations::{told, Direction, Fact, Others, Reached, Said, CORE, FILE, INELIGIBLE, MANIFEST};
 use super::rules::Rules;
 use super::terminal::name;
@@ -17,9 +17,10 @@ use crate::derive::edges::{normalized, FRONTMATTER, MARKDOWN_RELATION, SEMANTIC_
 use crate::derive::inputs::{self, Inputs, Meaning};
 use crate::derive::interpret::recognised;
 use crate::derive::page::{Page, STORED_MEMORY};
-use crate::derive::pyjson::{dumps, UNICODE_COMPACT_SORTED};
+use crate::derive::pyjson::{dumps, SORTED, UNICODE_COMPACT_SORTED};
 use crate::derive::resolve::{name_key, Found, Names};
 use crate::derive::unicode::strip;
+use crate::derive::units::Units;
 use crate::json::J;
 use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
 use crate::save::Refusal;
@@ -30,6 +31,8 @@ const UNRESOLVED: &str = "unresolved_target";
 const AMBIGUOUS: &str = "ambiguous_target";
 const SELF: &str = "self_target";
 
+/// What an id in the header of a page is to Python.
+const ID_KIND: &str = "exomem_id";
 /// The status of a relation at a place where its registry does not allow it.
 const OUTSIDE: &str = "scope_violation";
 
@@ -65,6 +68,11 @@ impl Row {
         self.origin != FRONTMATTER
     }
 
+    /// Whether a unit of the page states it, and not the page itself.
+    pub fn is_of_unit(&self) -> bool {
+        self.unit.is_some()
+    }
+
     /// Whether it leaves the page or a unit with a name of its own: what else states it is another after an edit.
     pub fn has_lasting_ends(&self) -> bool {
         self.kind == FILE || self.anchor.is_some()
@@ -90,7 +98,7 @@ impl Row {
         let text = |value: Option<&str>| value.map_or(J::Null, J::str);
         let unit = self.unit.as_ref().map(|name| reference(STORED_MEMORY, &by.id, Some(name)));
         let bound = J::obj([
-            ("authored_identity_kind", J::str("exomem_id")),
+            ("authored_identity_kind", J::str(ID_KIND)),
             ("authored_identity", J::str(&by.id)),
             ("origin", J::str(self.origin)),
             ("relation", J::Str(normalized(&self.label))),
@@ -105,11 +113,8 @@ impl Row {
     }
 }
 
-/// Every relation that the text of the page states, and whether Python finds no fault in how it states them.
-pub fn rows(page: &Page, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
-    let (relations, mut is_sound, mut rows) = (&page.inputs.relations, true, Vec::new());
-    let found = &page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?.units;
-    let row = |origin, label: &str, target: &str| Row {
+fn row(origin: &'static str, label: &str, target: &str) -> Row {
+    Row {
         origin,
         label: label.to_owned(),
         target: target.to_owned(),
@@ -119,7 +124,32 @@ pub fn rows(page: &Page, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
         kind: FILE.to_owned(),
         is_reverse: false,
         occurrence: 0,
-    };
+    }
+}
+
+/// Every relation that the text of the page states, and whether Python finds no fault in how it states them.
+pub fn rows(page: &Page, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
+    let found = &page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?.units;
+    let (mut rows, is_sound) = in_prose(found, page.inputs, rules)?;
+    for (field, relation, direction) in &page.inputs.relations.fields {
+        for target in page.field(field).map(targets).unwrap_or_default() {
+            let is_reverse = *direction == inputs::Direction::Reverse;
+            rows.push(Row { anchor: Some(field.clone()), is_reverse, ..row(FRONTMATTER, relation, &target) });
+        }
+    }
+    let mut seen = HashMap::new();
+    for row in &mut rows {
+        let place = (row.origin, normalized(&row.label), row.target.clone(), row.anchor.clone(), row.unit.clone());
+        let count = seen.entry(place).or_insert(0);
+        *count += 1;
+        row.occurrence = *count;
+    }
+    Ok((rows, is_sound))
+}
+
+/// The same of the lines of a text alone, whose relations have no number yet.
+pub fn in_prose(found: &Units, inputs: &Inputs, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
+    let (relations, mut is_sound, mut rows) = (&inputs.relations, true, Vec::new());
     for note in &found.notes {
         let Some(label) = note.raw_kind.as_ref().filter(|raw| !note.canonical || **raw == note.kind) else {
             is_sound = false;
@@ -138,8 +168,8 @@ pub fn rows(page: &Page, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
         let target = links_in(&note.raw).last().map_or(note.target.as_str(), |link| *link);
         rows.push(Row { line: Some(note.line), ..row(origin, label, target) });
     }
-    for unit in recognised(found, &page.inputs.headings).into_iter().filter(|unit| !unit.relations.is_empty()) {
-        let kind = kind(unit, page.inputs, rules).ok_or_else(|| back(PageUnported))?;
+    for unit in recognised(found, &inputs.headings).into_iter().filter(|unit| !unit.relations.is_empty()) {
+        let kind = kind(unit, inputs, rules).ok_or_else(|| back(PageUnported))?;
         for entry in &unit.relations {
             if !entry.has_colon || entry.target.is_empty() {
                 is_sound = false;
@@ -154,19 +184,6 @@ pub fn rows(page: &Page, rules: &Rules) -> Result<(Vec<Row>, bool), Refusal> {
                 ..row(SEMANTIC_RELATION, label, &entry.target)
             });
         }
-    }
-    for (field, relation, direction) in &relations.fields {
-        for target in page.field(field).map(targets).unwrap_or_default() {
-            let is_reverse = *direction == inputs::Direction::Reverse;
-            rows.push(Row { anchor: Some(field.clone()), is_reverse, ..row(FRONTMATTER, relation, &target) });
-        }
-    }
-    let mut seen = HashMap::new();
-    for row in &mut rows {
-        let place = (row.origin, normalized(&row.label), row.target.clone(), row.anchor.clone(), row.unit.clone());
-        let count = seen.entry(place).or_insert(0);
-        *count += 1;
-        row.occurrence = *count;
     }
     Ok((rows, is_sound))
 }
@@ -271,19 +288,25 @@ pub fn stated(
     Ok(found)
 }
 
-/// What the page `by` states of `note`, once for each end that the note is.
-fn said(
-    note: &Side,
-    by: &Side,
-    row: &Row,
+/// Both ends of a relation that a text states.
+struct Ends<'e> {
+    leads: Leads,
+    /// The page at the other end, and the unit that the text names there.
+    other: Option<&'e Side>,
+    unit: Option<&'e Named>,
+    /// The end that states it, and the one that it names: a path, and the reference of what is there.
+    here: (&'e str, Option<String>),
+    there: (&'e str, Option<String>),
+}
+
+fn ends<'e>(
+    note: &'e Side,
+    by: &'e Side,
+    (row, words): (&Row, &Words<'e>),
     names: &Names,
-    others: &mut Others,
-    found: &mut Vec<Said>,
-) -> Result<(), Refusal> {
-    let (inputs, rules) = (others.inputs, others.rules);
-    let (meaning, words) = (row.meaning(inputs, rules)?, Words::of(&row.target));
-    let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(PageUnported))?;
-    let leads = leads(&words, &by.path, names, inputs)?;
+    others: &'e mut Others,
+) -> Result<Ends<'e>, Refusal> {
+    let leads = leads(words, &by.path, names, others.inputs)?;
     // Python's two readers of a link differ on these.
     let is_exact = |name: &str| !name.is_empty() && strip(name) == name;
     require(words.fragment.map_or(!words.page.is_empty(), is_exact), PageUnported)?;
@@ -298,7 +321,6 @@ fn said(
         (Some(other), Some(name)) => other.at(name)?,
         _ => None,
     };
-    let here = (by.path.as_str(), Some(by.reference(row.unit.as_deref())));
     let there = match other {
         None => (words.page, None),
         Some(other) if words.fragment.is_some() => {
@@ -306,6 +328,75 @@ fn said(
         }
         Some(other) => (other.path.as_str(), Some(other.reference(None))),
     };
+    Ok(Ends { leads, other, unit, here: (&by.path, Some(by.reference(row.unit.as_deref()))), there })
+}
+
+/// The relations that a new note adds to the vault, as the record of its save keeps them
+/// (`relation_census.operation_provenance`). One that Python refuses, or that it asks about first, goes back
+/// (`relation_barrier.evaluate`).
+pub fn gained(own: &[Row], note: &Side, names: &Names, others: &mut Others) -> Result<Vec<J>, Refusal> {
+    let (inputs, rules) = (others.inputs, others.rules);
+    let mut told: Vec<&Row> = own.iter().filter(|row| row.is_compared()).collect();
+    told.sort_by_cached_key(|row| row.identity(note));
+    let (mut gained, mut seen) = (Vec::new(), HashMap::new());
+    require(told.is_empty() || rules.entity_ends.is_some(), PageUnported)?;
+    for row in told {
+        let canonical = &row.meaning(inputs, rules)?.canonical;
+        let relation = rules.relations.get(canonical).ok_or_else(|| back(PageUnported))?;
+        require(relation.is_addable, ArgsUnported)?;
+        // Nothing proves that a unit without a name is the same one after a later save.
+        if !row.has_lasting_ends() {
+            continue;
+        }
+        let words = Words::of(&row.target);
+        let Ends { other, here, there, .. } = ends(note, note, (row, &words), names, others)?;
+        let from = here.1.unwrap_or_default();
+        let to = there.1.unwrap_or_else(|| {
+            let page = other.map_or_else(|| there.0.to_owned(), |other| format!("{ID_KIND}:{}", other.id));
+            words.fragment.map_or(page.clone(), |name| format!("{page}#{name}"))
+        });
+        let count = seen.entry((row.anchor.clone(), row.kind.clone(), to.clone(), canonical)).or_insert(0);
+        *count += 1;
+        let mut place: Vec<J> = [from.as_str(), &to, canonical, CORE].map(J::str).into();
+        place.push(J::Int(*count));
+        let role = |side: &Side| (!side.role.is_empty()).then(|| side.kind.is_entity());
+        let class = role(note).zip(other.and_then(role)).map(|is_entity| match is_entity {
+            (true, true) => "entity_to_entity",
+            (false, true) => "note_to_entity",
+            (true, false) => "entity_to_note",
+            (false, false) => "note_to_note",
+        });
+        gained.push(J::obj([
+            ("endpoint_class", class.map_or(J::Null, J::str)),
+            ("generic", J::Bool(relation.is_generic)),
+            ("identity", J::Str(hex_digest(dumps(&J::Arr(place), SORTED).as_bytes()))),
+            ("origin", J::str(row.origin)),
+            ("reason", J::Null),
+            ("reason_recorded", J::Bool(false)),
+            ("registry_instance", J::str(CORE)),
+            ("relation", J::str(canonical)),
+            ("source", J::str(&from)),
+            ("source_path", J::str(here.0)),
+            ("target", J::str(&to)),
+            ("target_path", J::str(there.0)),
+        ]));
+    }
+    Ok(gained)
+}
+
+/// What the page `by` states of `note`, once for each end that the note is.
+fn said(
+    note: &Side,
+    by: &Side,
+    row: &Row,
+    names: &Names,
+    others: &mut Others,
+    found: &mut Vec<Said>,
+) -> Result<(), Refusal> {
+    let (store, inputs, rules) = (others.store, others.inputs, others.rules);
+    let (meaning, words) = (row.meaning(inputs, rules)?, Words::of(&row.target));
+    let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(PageUnported))?;
+    let Ends { leads, other, unit, here, there } = ends(note, by, (row, &words), names, others)?;
     let mut reasons: Vec<String> = Vec::new();
     let mut is_link = false;
     if let Leads::Astray(_, reason) = &leads {
@@ -315,7 +406,7 @@ fn said(
         let (source, target) = if row.is_reverse { (other, by) } else { (by, other) };
         // A page that writes an edge outside the ends of its relation gets a finding.
         if let (Some(ends), true) = (&relation.endpoints, by.path == note.path) {
-            joins(others.store, rules, &meaning.canonical, (ends, relation.symmetric), source, target)?;
+            joins(store, rules, &meaning.canonical, (ends, relation.symmetric), source, target)?;
         }
         let is_mutual = rules.replacement.relations.contains(&meaning.canonical)
             && names_successor(target, &source.path, names, inputs)?;

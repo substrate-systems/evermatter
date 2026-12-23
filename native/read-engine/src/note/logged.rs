@@ -1,5 +1,4 @@
-//! The record of a save below its line in the log (`relation_census.operation_provenance`), of a save that adds no
-//! relation.
+//! The record of a save below its line in the log (`relation_census.operation_provenance`).
 
 use super::existing::Held;
 use super::page::is_reviewed;
@@ -27,8 +26,9 @@ pub struct Record<'a> {
 }
 
 impl Record<'_> {
-    /// `stated` are the relations that the text states, which an edit of it leaves as they were.
-    pub fn block(&self, stated: &[Row]) -> String {
+    /// `stated` are the relations that the text states, which an edit of it leaves as they were. `gained` are those
+    /// that the vault did not have before.
+    pub fn block(&self, stated: &[Row], gained: Vec<J>) -> String {
         // Python compares the relations of the text before the save, where there is one, with those after it.
         let sides = if self.before.is_some() { 2 } else { 1 };
         let compared = stated.iter().filter(|row| row.is_compared());
@@ -38,7 +38,7 @@ impl Record<'_> {
         let before = self.before.map_or(J::Null, J::str);
         let id = J::Arr(vec![J::str(self.token), before.clone(), J::str(self.after)]);
         let record = J::obj([
-            ("added_edges", J::Arr(Vec::new())),
+            ("added_edges", J::Arr(gained)),
             ("after_hash", J::str(self.after)),
             ("before_hash", before),
             ("identity_coverage", J::obj([
@@ -84,5 +84,5 @@ pub fn edited(
         at,
         placement: None,
     };
-    Ok(record.block(&rows(after, rules)?.0))
+    Ok(record.block(&rows(after, rules)?.0, Vec::new()))
 }

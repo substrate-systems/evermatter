@@ -1,7 +1,8 @@
 //! What Python stores as the result of a committed `create_note` (`note._build_write_feedback`,
 //! `mutation_terminal.committed_terminal`).
 
-use super::relations::Cited;
+use super::draft::NamedIn;
+use super::relations::{Cited, Direction};
 use super::review::{CONNECTIVITY, QUALIFYING, REVIEWED_NONE, TYPED, UNREVIEWED};
 use super::rules::NewType;
 use super::terminal::{none, object, text, texts, Note, Route};
@@ -24,9 +25,11 @@ const CITE: &str = "cite the `Sources/` page this drew from in `sources:` — ea
 const RELATE: &str = "review relation debt with `connect_memory(operation='suggest-relations')`";
 const NOTHING: &str = "no immediate structural follow-up";
 
-/// Why the new note may stand without a relation of its own.
+/// What connects the new note to the vault, or why it may stand alone.
 #[derive(Clone, Copy)]
 pub enum Ground<'a> {
+    /// These relations do, with what they say of the note.
+    Related(&'static str, &'a [(Direction, J)]),
     /// Its prose links to this many pages.
     Linked(usize),
     /// The caller says why, and the receipt keeps it.
@@ -44,8 +47,7 @@ pub struct Saved<'a> {
     pub warnings: Vec<String>,
     /// What it tells of the links in the text.
     pub unresolved: &'a [String],
-    /// How many pages the text names.
-    pub targets: usize,
+    pub named_in: &'a NamedIn,
     /// The pages that the note cites, and what the answer says of each.
     pub cited: &'a [Cited],
     pub rejected: Vec<J>,
@@ -71,7 +73,7 @@ impl Saved<'_> {
                 side.note_type
             ));
         }
-        if self.has_reason && matches!(self.ground, Ground::Linked(_)) {
+        if self.has_reason && !matches!(self.ground, Ground::Reviewed { .. }) {
             warnings.push(UNREVIEWED.to_owned());
         }
         let leaf = object(vec![
@@ -89,8 +91,8 @@ impl Saved<'_> {
     fn creation(&self, route: &Route) -> Result<J, Refusal> {
         let (side, contract) = (self.note.side, self.contract()?);
         let (kind, receipt) = match self.ground {
-            Ground::Linked(_) => (QUALIFYING, None),
             Ground::Reviewed { receipt, .. } => (REVIEWED_NONE, Some(receipt)),
+            _ => (QUALIFYING, None),
         };
         let draft = object(vec![
             ("draft_id", J::str(&side.id)),
@@ -121,22 +123,33 @@ impl Saved<'_> {
 
     /// `ContractResult.as_dict`, which this command answers whole.
     fn contract(&self) -> Result<J, Refusal> {
-        let (kind, signal, pages, reason, receipt) = match self.ground {
-            Ground::Linked(pages) => (QUALIFYING, CONNECTIVITY, pages, None, None),
-            Ground::Reviewed { reason, receipt } => (REVIEWED_NONE, TYPED, 0, Some(reason), Some(receipt)),
+        let (mut directions, mut facts, mut review) = (Vec::new(), Vec::new(), (None, None));
+        let (kind, signal) = match self.ground {
+            Ground::Related(signal, found) => {
+                (directions, facts) = found.iter().cloned().unzip();
+                (QUALIFYING, signal)
+            }
+            Ground::Linked(pages) => {
+                directions = vec![Direction::Outbound; pages];
+                (QUALIFYING, CONNECTIVITY)
+            }
+            Ground::Reviewed { reason, receipt } => {
+                review = (Some(reason), Some(receipt));
+                (REVIEWED_NONE, TYPED)
+            }
         };
-        let findings = if pages > 0 { J::Arr(vec![self.note.untyped()]) } else { none() };
+        let findings = if signal == CONNECTIVITY { J::Arr(vec![self.note.untyped()]) } else { none() };
         let disposition = object(vec![
             ("kind", J::str(kind)),
             ("satisfied", J::Bool(true)),
             ("current", J::Bool(true)),
-            ("qualifying_directions", J::Arr(vec![J::str("outbound"); pages])),
-            ("qualifying_facts", none()),
+            ("qualifying_directions", J::Arr(directions.iter().map(|direction| J::str(direction.name())).collect())),
+            ("qualifying_facts", J::Arr(facts)),
             ("rejected_facts", J::Arr(self.rejected.clone())),
             ("actions", none()),
             ("qualifying_signal", J::str(signal)),
-            ("review_reason", text(reason)),
-            ("review_reference", text(receipt)),
+            ("review_reason", text(review.0)),
+            ("review_reference", text(review.1)),
             ("review_renewed", J::Bool(false)),
         ]);
         let mut contract = self.note.contract("create", findings.clone(), findings)?;
@@ -145,7 +158,7 @@ impl Saved<'_> {
         Ok(object(contract))
     }
 
-    /// `note._build_write_feedback` of a note without a relation of its own.
+    /// `note._build_write_feedback`.
     fn feedback(&self) -> J {
         let mut kinds: Vec<(String, i64)> = Vec::new();
         for unit in self.note.units.iter().filter(|unit| unit.form == Form::Rich) {
@@ -155,12 +168,12 @@ impl Saved<'_> {
             }
         }
         let count = |count: usize| J::Int(count as i64);
-        let (cited, targets) = (self.cited.len(), self.targets);
+        let (cited, NamedIn { related, targets }) = (self.cited.len(), self.named_in);
         // The type, the status and the name of a new page never spare it a link, and its tags were looked at.
-        let is_alone = targets == 0;
+        let is_alone = *related == [0, 0] && targets[1] == 0;
         let mut next = Vec::new();
         next.extend((!self.unresolved.is_empty()).then_some(RESOLVE));
-        next.extend((cited == 0).then_some(if is_alone { CONNECT } else { CITE }));
+        next.extend((cited == 0).then_some(if targets[0] == 0 { CONNECT } else { CITE }));
         next.extend(is_alone.then_some(RELATE));
         if next.is_empty() {
             next.push(NOTHING);
@@ -183,15 +196,15 @@ impl Saved<'_> {
                 ("semantic_compilation", self.readings()),
             ])),
             ("links", object(vec![
-                ("body_wikilinks", count(targets)),
-                ("generic_wikilinks", count(targets)),
+                ("body_wikilinks", count(targets[0])),
+                ("generic_wikilinks", count(targets[1])),
                 ("source_wikilinks", count(cited)),
                 ("unresolved_count", count(self.unresolved.len())),
                 ("unresolved", texts(self.unresolved)),
             ])),
             ("relations", object(vec![
-                ("typed_note", J::Int(0)),
-                ("typed_block", J::Int(0)),
+                ("typed_note", count(related[0])),
+                ("typed_block", count(related[1])),
                 ("count_basis", J::str(COUNT_BASIS)),
                 ("errors", none()),
                 ("relation_debt", J::Bool(is_alone)),

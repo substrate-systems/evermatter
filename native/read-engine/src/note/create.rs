@@ -35,7 +35,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let new = rules.new.as_ref().ok_or_else(|| back(VaultLayout))?;
     let draft = draft(&vault, new, store, given, args::created(&request.args, rules, new)?)?;
     let units = units_in(&draft.reading, inputs)?;
+    let (signal, facts) = &draft.connecting;
     let ground = match &draft.call.reason {
+        _ if !facts.is_empty() => Ground::Related(*signal, facts),
         Some(reason) if draft.linked == 0 => Ground::Reviewed { reason, receipt: &draft.receipt_path },
         _ => Ground::Linked(draft.linked),
     };
@@ -49,7 +51,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         at: &draft.at,
         placement: Some("type_default"),
     };
-    let mut writes = activity(store, &vault, &draft, &given.day, record.block(&[]))?;
+    let mut writes = activity(store, &vault, &draft, &given.day, record.block(&draft.told, draft.gained.clone()))?;
     let receipt = draft.receipt(&ground);
     let (mut cited, mut gains) = (Vec::new(), Vec::new());
     for (source, base, gain) in draft.sources {
@@ -73,7 +75,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         made: call.made,
         warnings: call.warning.iter().chain(&named.warning).cloned().collect(),
         unresolved: &draft.unresolved,
-        targets: draft.targets,
+        named_in: &draft.named_in,
         cited: &cited,
         rejected: draft.rejected,
         ground,

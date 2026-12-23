@@ -625,6 +625,12 @@ CASES: tuple[Case, ...] = (
                 linked=True),
         _read(_TIDE), _read("Tide and rota"),
     )),
+    Case("create_note/related", (  # the text states what connects the page: to a page, twice to one and to none
+        _create("Tide before rota", f"The tide sets the rota.\n\n## Observations\n- [finding] The tide sets it #harbor\n\n"
+                f"## Relations\n- supports [[{_TIDE}]]\n- depends_on [[{_ROSTER}]]\n- depends_on [[{_ROSTER}]]\n"
+                "- refines [[A page nobody wrote]]", linked=True),
+        _read(_TIDE), _read("Tide before rota"), _edit("Tide before rota", "set_tags", tags=["harbor"]),
+    )),
     Case("create_note/pattern", (
         _create("Storm lashing pattern", "Lash twice.\n\n## Observations\n- [finding] Two lashings held #harbor", type="pattern"),
     )),

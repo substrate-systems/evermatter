@@ -62,6 +62,10 @@ impl Kind {
             _ => Kind::Note,
         }
     }
+
+    pub fn is_entity(&self) -> bool {
+        matches!(self, Kind::Entity(_))
+    }
 }
 
 /// How a page stands to one end of a relation, the worst answer first.

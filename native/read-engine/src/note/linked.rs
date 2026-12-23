@@ -55,7 +55,7 @@ pub fn is_asked(args: &Value) -> bool {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules, given) = (&*vault.inputs, &*vault.rules, &request.given);
+    let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     let wire = Wire::deserialize(&request.args).map_err(|_| back(ArgsUnported))?;
     require(wire.preview != Some(true) && is_told(&wire.why, rules), ArgsUnported)?; // a preview commits nothing
     let asked = match (wire.unit, wire.span) {

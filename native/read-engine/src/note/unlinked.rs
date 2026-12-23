@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::args::{self, has_plain_lines, is_plain, Detail};
-use super::claim::{byte, Act, Asked, Claim, Old};
+use super::claim::{byte, Act, Asked, Claim};
 use super::existing::{Edit, Held, Sides};
 use super::names::{settled, waiting, Resolver};
 use super::page::Side;
@@ -56,7 +56,7 @@ pub fn is_asked(args: &Value) -> bool {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules, given) = (&*vault.inputs, &*vault.rules, &request.given);
+    let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     let wire = Wire::deserialize(&request.args).map_err(|_| back(ArgsUnported))?;
     require(wire.preview != Some(true) && is_told(&wire.why, rules), ArgsUnported)?; // there is no preview
     require(!strip(&wire.observation).is_empty(), ArgsUnported)?;

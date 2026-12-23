@@ -133,7 +133,7 @@ fn asked<T>(made: Result<T, Refusal>) -> Result<T, Refusal> {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules) = (&*vault.inputs, &*vault.rules);
+    let (inputs, rules) = (&*vault.inputs, &vault.rules);
     request.agrees(rules.fields.is_some(), "the state does not say which fields a save may set")?;
     let kept = rules.fields.as_ref().ok_or_else(|| back(ArgsUnported))?;
     let call = read(&request.args, rules, kept)?;

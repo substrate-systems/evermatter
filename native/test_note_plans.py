@@ -475,7 +475,7 @@ CALLS[CREATE] = {
         page("No reason", why=None, back="page_unported"),
         page("Names a cooperative", "Of [[Marlowe Co-op]] and [[Marlowe Tide Cooperative]]."),
         page("Names a collection", "Of [[mooring inspections]].", back="page_unported"),
-        page("Relates pier", f"Body.\n\n## Relations\n- supports [[{TIDE}]]", why=None, back="page_unported"),
+        page("Relates pier", f"Body.\n\n## Relations\n- supports [[{TIDE}]]", why=None),
     ],
     # A cited source learns which page was written from it. A page without a reason may rest on one.
     "cited": [
@@ -493,6 +493,30 @@ CALLS[CREATE] = {
         page("Lost citation", sources=["Nothing there"], back="name_unresolved"),
         page("Cites a note", sources=[TIDE], back="page_unported"),
         page("Links its source", "Drawn from [[Keeper's letter]].", sources=["Keeper's letter"]),
+    ],
+    # A new page whose text states relations: the record of the save names each one that the vault did not have, and the
+    # page needs no reason when one of them connects it. Without one, its links do, or its reason.
+    "relates": [
+        letter("Second letter"),
+        page("Kept pier", units=UNIT + " ^kept"),
+        page("Bound pier", f"Seen from the pier.\n\n## Relations\n- supports [[{TIDE}]]\n- supports [[{TIDE}|again]]\n"
+             "- refines [[Kept pier#kept]]\n- refines [[Kept pier#lost]]\n- depends_on [[No such page]]", why=None),
+        page("Bound twice", f"Beside [[{FOG}]].\n\n## Relations\n- supports [[{TIDE}]]\n- supports [[{TIDE}]]"),
+        page("Of the coop", f"Seen from the pier.\n\n## Relations\n- about_entity [[{COOP}]]", why=None),
+        page("Of a letter", f"Beside [[{FOG}]].\n\n## Relations\n- derived_from [[Second letter]]\n"
+             "- cites [[Second letter]]", why=None),
+        page("Of a letter alone", "Seen.\n\n## Relations\n- derived_from [[Second letter]]"),
+        page("Of nothing", "Seen.\n\n## Relations\n- supports [[No such page]]"),
+        page("Of itself", "Seen.\n\n## Relations\n- contradicts [[Of itself]]"),
+        page("In its prose", f"Seen.\n\n- supports: [[{TIDE}]], and [[Kept pier]]\n- see [[Kept pier]]", why=None),
+        page("In a unit", "Seen from the pier.", why=None, units="\n\n## Decision\n- category: requirement\n"
+             f"- relations: depends_on: [[{TIDE}]], refines: [[Kept pier#kept|the bell]]\n\nKeep the quay lit"),
+        page("In a named unit", "Seen from the pier.", why=None, units="\n\n## Decision ^quay\n- category: requirement\n"
+             f"- relations: depends_on: [[{TIDE}]], depends_on: [[{TIDE}]]\n\nKeep the quay lit"),
+        page("Loosely", f"Seen.\n\n## Relations\n- relates_to [[{TIDE}]]", back="args_unported"),
+        page("As a link", f"Seen.\n\n## Relations\n- links_to [[{TIDE}]]", back="args_unported"),
+        page("As a mention", f"Seen.\n\n## Relations\n- mentions [[{TIDE}]]", back="args_unported"),
+        page("In its own word", f"Seen.\n\n## Relations\n- answers [[{TIDE}]]", back="page_unported"),
     ],
     # A page that a collection claims as a whole gets a proposal to file it, which Python words.
     "routes": [
