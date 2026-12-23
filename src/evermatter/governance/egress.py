@@ -7943,8 +7943,9 @@ def _read_by_view(location: tuple[Any, ...], *, own_rows: bool) -> bool:
     return location[-1] == "frontmatter" or _holds_rows(location, own_rows=own_rows)
 
 
-def _unseen_places(answer: Any, gate: _ArtifactReferenceGate) -> set[str]:
-    """The paths by which an answer names its own items, less those that a file answers which the caller may see."""
+def _unseen_places(answer: Any, gate: _ArtifactReferenceGate) -> list[str]:
+    """The paths by which an answer names its own items, less those that a file answers which the caller may see. The
+    longest comes first, because one can hold another."""
     found: set[str] = set()
 
     def walk(value: Any, place: tuple[Any, ...]) -> None:
@@ -7958,7 +7959,37 @@ def _unseen_places(answer: Any, gate: _ArtifactReferenceGate) -> set[str]:
             found.add(value)
 
     walk(answer, ())
-    return found
+    return sorted(found, key=len, reverse=True)
+
+
+def _without_places(value: Any, places: Sequence[str], gate: _ArtifactReferenceGate) -> Any:
+    """`value` with the marker over each of `places`, wherever a text repeats one. The path of a file that the caller
+    may see can hold such a path as its end, so it stays."""
+    if not places:
+        return value
+    if isinstance(value, str):
+        if _names_a_file(value, place=True) is not None and not gate.hides_whole_path(value, place=True):
+            return value
+        for path in places:
+            value = value.replace(path, UNAVAILABLE_REFERENCE)
+        return value
+    if isinstance(value, Mapping):
+        return {_without_places(key, places, gate): _without_places(item, places, gate) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_without_places(item, places, gate) for item in value]
+    return value
+
+
+def _unseen_plan_places(vault_root: Path, run_id: Any, gate: _ArtifactReferenceGate) -> list[str]:
+    """The paths of a stored plan that no file answers which the caller may see. A refusal of a step can repeat one."""
+    from .. import curation
+
+    try:
+        plan = curation.CurationStore(vault_root).load_plan(run_id)
+    except (curation.CurationError, OSError, ValueError, TypeError):
+        return []
+    return _unseen_places([plan["binding_manifest"], [{"paths": [
+        value for name, value in step["args"].items() if name.endswith("path")]} for step in plan["steps"]]], gate)
 
 
 def _with_unseen_paths_marked(
@@ -7988,20 +8019,10 @@ def _with_unseen_paths_marked(
     if not isinstance(result, (Mapping, list, tuple)) or not gate.judges_view():
         return result
 
-    unseen = sorted(_unseen_places(result, gate), key=len, reverse=True) if stored_plan else ()
+    unseen = _unseen_places(result, gate) if stored_plan else []
 
     def without_unseen(value: Any) -> Any:
-        if not unseen:
-            return value
-        if isinstance(value, str):
-            for path in unseen:
-                value = value.replace(path, UNAVAILABLE_REFERENCE)
-            return value
-        if isinstance(value, Mapping):
-            return {without_unseen(key): without_unseen(item) for key, item in value.items()}
-        if isinstance(value, (list, tuple)):
-            return [without_unseen(item) for item in value]
-        return value
+        return _without_places(value, unseen, gate)
 
     def hides(text: Any) -> bool:
         if not isinstance(text, str) or (path := _names_a_file(text)) is None or _kb_stripped(path) != path:
@@ -8999,10 +9020,13 @@ def postfilter_error(
         with decide_without_receipt(vault_root):  # The command recorded its own decision on the page that it refused.
             named = [path for path in named if gate._seen((path,))]
         gate.read_pages(named)
+    planned = _unseen_plan_places(vault_root, (request_kwargs or {}).get("run_id"), gate) if (
+        gate.judges_view() and _answers_from_stored_plan(command_name, request_kwargs)) else []
     blocked = False
 
     def _clean(value: Any) -> Any:
         nonlocal blocked
+        value = _without_places(value, planned, gate)
         # The same fixed labels as `postfilter`, aggregated across values.
         with call_spans.span("egress.artifact_gate"):
             cleaned = gate.gate_payload(value, scan_strings=True)
