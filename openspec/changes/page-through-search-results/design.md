@@ -125,7 +125,7 @@ A reply shape is a first-line form, a `next_action` state or a set of keys of a 
 | List page, continued | "Showing matches A to B of T.", `offset` | `unit-list-continued-page` |
 | List page, list changed | "... of up to T. The memory changed since the first page, so a match saved or edited since then may be missing.", `list_changed` key, `more_results` | `unit-list-changed` |
 | List page, list changed, the last | the same line, `next_action` state `list_changed`, no `continuation` | `unit-list-changed-last-page` |
-| List page, continued and empty | "No matches left after the first N.", no `next_action` | no case yet |
+| List page, continued and empty | "No matches left after the first N.", no `next_action`; when matches left between pages, the memory-changed sentence and `list_changed` come first | no case yet |
 | Widened list, whole | "Found N matches: E exact, R related.", `tiers`, `related_reason` on a related hit | `widened-tiers` |
 | Widened list page one, cut | "Found N of T matches: E exact, R related." | `widened-first-page-cut` |
 | Widened list page, in the related tier | "Showing matches A to B of T: E exact, R related." | `widened-related-page` |
