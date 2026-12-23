@@ -79,6 +79,7 @@ from .mutation_terminal import (
     LeafWarning,
     ResponseDetail,
     _CanonicalRequestReplay,
+    answers_for_its_files,
     as_replay,
     committed_terminal,
     files_already_stored,
@@ -4305,16 +4306,19 @@ class IdempotencyStore:
             return None
         return project_terminal(completed)
 
-    def landed(self, claims: Sequence[str]) -> dict[str, float]:
-        """When each of `claims` that has landed whole did so; the others are left out. Raises as `standings` does.
+    def landed(self, claims: Sequence[str]) -> dict[str, tuple[float, bool]]:
+        """When each of `claims` that has landed whole did so, and whether its kept answer has the rows of its files
+        (`answers_for_its_files`); the others are left out. Raises as `standings` does.
 
         A claim that is retained past its retry window still proves its landing: nothing runs again on this answer. A
         commit whose head was reported late counts from that report: a call refused before it would have replayed it.
         """
-        return {claim: since for claim, (stands, since) in self.standings(claims).items() if stands == "applied"}
+        return {claim: (since, answered) for claim, (stands, since, answered) in self.standings(claims).items()
+                if stands == "applied"}
 
-    def standings(self, claims: Sequence[str]) -> dict[str, tuple[str, float]]:
-        """How each of `claims` (`_claim_name`) stands (`_claim_standing`), and since when; one that is gone is left out.
+    def standings(self, claims: Sequence[str]) -> dict[str, tuple[str, float, bool]]:
+        """How each of `claims` (`_claim_name`) stands (`_claim_standing`), since when, and whether its kept answer has
+        the rows of its files (`answers_for_its_files`); one that is gone is left out.
 
         Raises where the claims cannot be read, as `_foreground_rows` says.
         """
@@ -4326,8 +4330,9 @@ class IdempotencyStore:
             "FROM mutations WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(wanted)),),
             subject="the landed saves",
         )
-        return {wanted[key][0]: (self._claim_standing(tuple(row), None)[0], row[3])
+        read = {wanted[key][0]: (*self._claim_standing(tuple(row), None), row[3])
                 for key, *row in rows if row[0] == wanted[key][1]}
+        return {claim: (stands, since, answers_for_its_files(found)) for claim, (stands, found, since) in read.items()}
 
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
         """Whether a queued save's attempt under this replay identity left a retained refusal.

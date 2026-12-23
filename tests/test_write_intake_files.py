@@ -11,6 +11,7 @@ import json
 import sqlite3
 import threading
 import time
+import uuid
 import zipfile
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -37,10 +38,12 @@ from evermatter import (
     agent_refusal,
     cli_ops,
     client_artifacts,
+    command_surface,
     commands,
     evidence_reuse,
     held_uploads,
     local_ingress,
+    mutation_terminal,
     private_state,
     source_imports,
     upload_handoff,
@@ -106,7 +109,7 @@ def _kept_row(vault: Path, ref: str) -> sqlite3.Row:
     with sqlite3.connect(write_intake.store_path(vault)) as conn:
         conn.row_factory = sqlite3.Row
         return conn.execute(
-            "SELECT state, arguments, pinned_bytes FROM intake WHERE id = ?",
+            "SELECT state, arguments, pinned_bytes, file_states FROM intake WHERE id = ?",
             (ref.removeprefix(write_intake.REF_PREFIX),),
         ).fetchone()
 
@@ -405,6 +408,32 @@ class _Cards:
         assert "error" not in reply, reply
         return reply
 
+    def send_links(self, monkeypatch, directory: Path) -> None:
+        """Send each photo as a link from now on."""
+
+        def fetch(file, budget, **_options) -> client_artifacts.StagedArtifact:
+            data = _PHOTO + bytes([int(file["file_id"])])
+            staged = directory / f"{uuid.uuid4().hex}.png"
+            staged.write_bytes(data)
+            budget.consume(len(data))
+            return client_artifacts.StagedArtifact(
+                file["file_id"], staged, len(data), hashlib.sha256(data).hexdigest(), "image/png", file["file_name"])
+
+        monkeypatch.setattr(client_artifacts, "stage_direct_artifact", fetch)
+        self.upload = lambda number: {"file_id": str(number), "file_name": f"card-{number}.png",
+                                      "download_url": f"https://files.invalid/card-{number}.png"}
+
+    def keep_unfetched(self, monkeypatch, *numbers: int, **words: str) -> str:
+        """A save that is refused as busy before it fetches a file; returns the ref of its kept row."""
+        def busy(*_args, **_kwargs):
+            raise OpError("MUTATION_BUSY", "the vault is busy", "Retry shortly.", details={"committed": False})
+
+        with monkeypatch.context() as patch:
+            patch.setattr(client_artifacts, "_transcriptions_by_file", busy)
+            ref = self.save(*numbers, **words)["error"]["kept"]["ref"]
+        assert _kept_row(self.vault, ref)["file_states"] is None
+        return ref
+
     def copies(self) -> list[Path]:
         return sorted(path for path, data in _vault_files(self.vault).items() if data.startswith(_PHOTO))
 
@@ -599,6 +628,57 @@ def test_a_redeem_that_stores_one_file_and_drops_another_keeps_the_row(vault: Pa
 
 
 @_BOTH_LANES
+@pytest.mark.parametrize("then", ["sweep", "redeem"])
+def test_a_file_save_sent_again_that_lost_its_reply_keeps_its_row(
+    vault: Path, cards: _Cards, monkeypatch, tmp_path: Path, then: str,
+) -> None:
+    """Defect: the save stored one file, left out the text of another and lost its reply, and its claim closed the row."""
+    monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "session:meadow")
+    cards.land(1)
+    cards.send_links(monkeypatch, tmp_path)
+    ref = cards.keep_unfetched(monkeypatch, 1, 2, text="Card text.")
+    before = _kept_row(vault, ref)["arguments"]
+    with monkeypatch.context() as lost:
+        lost.setattr(writer_lease.IdempotencyStore, "_exact_evidence", lambda *_args: False)
+        _lose_the_next_reply(lost)
+        assert "error" in _mcp_call(cards.mcp, cards.tool, cards.call) and len(cards.copies()) == 2
+
+    if then == "sweep":
+        write_intake_sweep.sweep(vault)
+    else:
+        reply = cards.redeem(ref)
+        assert "transcription" in reply["next_action"] and reply["redeemed"] == {"ref": ref, "state": "kept"}, reply
+
+    assert (_kept_row(vault, ref)["state"], _kept_row(vault, ref)["arguments"]) == ("kept", before)
+    assert len(cards.copies()) == 2
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("then", ["sweep", "redeem"])
+def test_a_file_save_sent_again_whose_claim_holds_its_reply_closes_its_row_later(
+    vault: Path, cards: _Cards, monkeypatch, tmp_path: Path, then: str,
+) -> None:
+    monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "session:meadow")
+    cards.send_links(monkeypatch, tmp_path)
+    ref = cards.keep_unfetched(monkeypatch, 1, 2, text="Card text.")
+
+    def past_its_bound(*_args, **_kwargs):
+        raise TimeoutError
+
+    with monkeypatch.context() as slow:
+        slow.setattr(write_intake_kept, "_transaction", past_its_bound)
+        assert "error" not in _mcp_call(cards.mcp, cards.tool, cards.call)
+    assert _kept_row(vault, ref)["state"] == "kept"
+
+    if then == "sweep":
+        write_intake_sweep.sweep(vault)
+    else:
+        assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"}
+
+    assert (_kept_row(vault, ref)["state"], len(cards.copies())) == ("applied", 2)
+
+
+@_BOTH_LANES
 @pytest.mark.parametrize("landed", [False, True], ids=["new", "stored-before"])
 def test_a_redeem_that_selects_one_of_the_kept_files_keeps_the_row(vault: Path, cards: _Cards, landed: bool) -> None:
     """An adoption stores only the file that it selects, so the other kept file is not sent."""
@@ -652,6 +732,13 @@ def test_a_redeem_whose_lost_reply_could_name_a_text_as_left_out_keeps_the_row(
     row = _kept_row(vault, ref)
     assert (row["state"], row["arguments"]) == ("failed", before) and len(cards.copies()) == 2
     assert _pinned_files(vault) == pinned and len(pinned) == 2
+
+
+@pytest.mark.parametrize(("answer", "says"), [
+    ({"outcome": "replayed"}, False), ({"outcome": "replayed", "fields_not_applied": []}, True),
+], ids=["page-not-compared", "page-compared"])
+def test_a_replayed_hand_over_says_what_it_left_out_only_where_its_page_was_compared(answer: dict, says: bool) -> None:
+    assert mutation_terminal.says_what_it_left_out({"files": [answer, {"outcome": "unselected"}]}) is says
 
 
 @pytest.mark.parametrize("cards", ["save_source"], indirect=True)

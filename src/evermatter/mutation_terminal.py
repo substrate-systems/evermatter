@@ -777,16 +777,25 @@ def says_what_it_left_out(result: Mapping[str, Any]) -> bool:
     """Whether the kept answer of a save that can find an earlier copy shows what `input_not_recorded` would name.
 
     A shortened outcome drops those names, and an answer that gives only its receipt never had them. Each still
-    counts where it shows that the save wrote everything new.
+    counts where it shows that the save wrote everything new. A replayed hand-over without `fields_not_applied` rests
+    on a page that was not compared with this call.
     """
     files = result.get("files")
     if isinstance(files, (list, tuple)):
-        return not result.get("details_omitted") or not any(
-            isinstance(row, Mapping) and (row.get("state") == "already_stored" or row.get("outcome") == "replayed")
-            for row in files)
+        shortened = result.get("details_omitted")
+        return not any(row.get("state") == "already_stored" and shortened
+                       or row.get("outcome") == "replayed" and (shortened or "fields_not_applied" not in row)
+                       for row in files if isinstance(row, Mapping))
     if matched_earlier_capture(result) or result.get("state") == "already_stored":
         return "fields_not_applied" in result
     return result.get("mutated") is True and result.get("reply_recorded") is not False
+
+
+def answers_for_its_files(result: Any) -> bool:
+    """Whether the answer of a save of files has their rows and shows what it left out of each. One that was rebuilt
+    from the commit alone has no rows."""
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    return isinstance(leaf, Mapping) and bool(leaf.get("files")) and says_what_it_left_out(leaf)
 
 
 def not_recorded_step(leaf_result: Any) -> str | None:
