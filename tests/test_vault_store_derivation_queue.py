@@ -9,6 +9,7 @@ generated vault in store mode, with the store thread's writer bound.
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
 import sqlite3
 import threading
@@ -244,6 +245,22 @@ def test_an_entity_receipt_completes_before_its_name_walk(stored, writer, monkey
     with closing(connection.open_reader(connection.store_path(stored))) as reader:
         assert derivation.figures(reader)["name_changes_pending"] == 0
     assert store_rows(stored, MENTIONS) == [(21,)]
+
+
+def test_a_drain_with_work_logs_its_time_and_a_drain_without_work_logs_nothing(stored, writer, monkeypatch, caplog):  # noqa: F811
+    name_amber_in_notes(writer, 2)
+    derivation.drain(stored, writer)
+    caplog.set_level(logging.INFO, logger=derivation.log.name)
+    derivation.drain(stored, writer)
+    assert not [record for record in caplog.records if record.name == derivation.log.name]
+
+    queue_amber(writer, monkeypatch)
+    derivation.drain(stored, writer)
+
+    (line,) = [record for record in caplog.records if record.name == derivation.log.name]
+    batches, took, fold = line.args
+    assert batches >= 1 and 0.0 <= fold <= took
+    assert "Amber" not in line.getMessage() and str(stored) not in line.getMessage()
 
 
 def test_an_entity_reports_its_mention_list_pending_until_its_name_walk_ends(stored, writer, monkeypatch):  # noqa: F811
