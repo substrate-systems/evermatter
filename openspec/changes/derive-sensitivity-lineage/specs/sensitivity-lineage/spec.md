@@ -323,7 +323,7 @@ Under a class policy, an item whose effective classes the store cannot prove at 
 
 ### Requirement: A read refuses while lineage is unsettled
 
-Under a class policy, a filtering read SHALL refuse with the retry outcome and serve no partial result while the store cannot prove lineage for the vault: the store has no lineage tables, a page debt row remains, the readiness mark is absent, the claim-rules digest differs, or the pending items exceed the overlay bound. So a release that changes the claim rules SHALL make these reads refuse until the store has derived every page again. A release that changes only the naming rule SHALL derive lineage alone, and SHALL NOT wait for a queued or held overlay file. A write's reply filter SHALL withhold every item instead of refusing.
+Under a class policy, a filtering read SHALL refuse with the retry outcome and serve no partial result while the store cannot prove lineage for the vault: the store has no lineage tables, a page debt row remains, the readiness mark is absent, the store lacks the proof that its lineage follows the release's naming rule, the claim-rules digest differs, or the pending items exceed the overlay bound. So a release that changes the claim rules SHALL make these reads refuse until the store has derived every page again. A release that changes only the naming rule SHALL derive lineage alone, and SHALL NOT wait for a queued or held overlay file. When a release with another naming rule derives an item, or keeps the names of a removed one, the store SHALL lose that proof in the same transaction. This SHALL hold for a release that does not know the proof. A store without the proof SHALL derive all its lineage again. A write's reply filter SHALL withhold every item instead of refusing.
 
 #### Scenario: A body edit to a hub adds no refusal
 
@@ -335,6 +335,31 @@ Under a class policy, a filtering read SHALL refuse with the retry outcome and s
 - **WHEN** a release that changes only the naming rule opens an existing store
 - **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived, and the owner reads as before
 - **AND** the store starts no registry pass for the change, and derives its lineage once
+
+#### Scenario: An earlier release ends the pass that a newer release began
+
+- **GIVEN** a release that adds trailing paths stopped in the middle of its lineage pass
+- **WHEN** an earlier release derives the rest by its own names, and the newer release opens the store again
+- **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived again
+- **AND** after that a page that cites a labelled page, an embedded file or a removed labelled page by a trailing path holds the class
+
+#### Scenario: An earlier release writes lineage after a finished pass
+
+- **GIVEN** a release that adds trailing paths ended its lineage pass
+- **AND** an earlier release then saved a labelled page that embeds `![[Scans/chart.png]]`, and removed another labelled page and an embedded file
+- **WHEN** the newer release opens the store again
+- **THEN** each filtering read under a class policy refuses with the retry outcome until every page is derived again
+- **AND** after that a page that cites any of these pages or files by a trailing path holds the class
+
+#### Scenario: An earlier release removes a page before it derives the page
+
+- **WHEN** an earlier release saves a labelled page and removes it before the page is derived, and the newer release opens the store again
+- **THEN** a page that cites the removed page by a trailing path holds the class once lineage is settled
+
+#### Scenario: The current release writes lineage
+
+- **WHEN** the release that proved the naming rule saves, moves or removes an item, or the owner assesses a retired name
+- **THEN** the store keeps the proof and starts no lineage pass for the write
 
 #### Scenario: A registry edit that leaves the claim rules equal
 

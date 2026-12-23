@@ -482,6 +482,7 @@ def test_the_naming_proof_needs_every_trigger(stored, writer):  # noqa: F811
 def test_a_batch_that_ends_early_leaves_no_naming_proof(stored, writer, monkeypatch):  # noqa: F811
     """Defect: a batch fails after it wrote an item, its caller commits, and the store still proves the rule."""
     commit(writer, {SPRING: LABELLED})
+    assert naming_proof(writer) == str(sensitivity_lineage.NAME_RULE)
 
     def fail(*_arguments, **_named):
         raise RuntimeError("the batch ends early")

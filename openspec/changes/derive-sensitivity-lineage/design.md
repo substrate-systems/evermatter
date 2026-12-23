@@ -48,7 +48,7 @@ Five tables sit outside the owner object: `sensitivity_retired`, `sensitivity_re
 
 A revision that changes a collection's inheriting link fields or its shared view page owes every row of that collection outside the triggers, in its own transaction.
 
-`store_meta` holds a pages stamp, one rows stamp per collection, the claim-rules digest and a readiness mark.
+`store_meta` holds a pages stamp, one rows stamp per collection, the claim-rules digest, a readiness mark and the naming proof (D7).
 
 Lineage holds every registered class, whatever the policy, so a simulate under a prospective policy is exact and a new class scope needs no build. The store keeps lineage in every store vault, with or without a class scope. A lineage that the store built only when a class scope first appears could not recover the retired names of labelled pages deleted before then, so that scope would release their citers.
 
@@ -144,14 +144,27 @@ The transaction that changes an item's effective classes adds the page's path an
 
 ### D7. Unsettled lineage refuses, and a write's reply withholds
 
-A filtering read under a class policy refuses with the retry outcome when the store has no lineage tables, page derivation debt remains, the readiness mark is absent, the claim-rules digest differs, or the request overlay exceeds its bound. The overlay follows stored and retired names. It also checks recently written row identities and view names before their edges exist. Pending changes widen the overlay when they could add a class, claim or name. Body edits that keep those facts use the existing edges. The overlay reads every pending page together, so the number of statements that it runs does not grow with the number of pending pages. The overlay counts both pending and failed page derivations toward the 256-page cap before loading bodies. Above it a filtering read cannot prove a safe release. Ordinary link checks still allow the owner to repair failed pages.
+A filtering read under a class policy refuses with the retry outcome when the store has no lineage tables, page derivation debt remains, the readiness mark is absent, the naming proof is missing, the claim-rules digest differs, or the request overlay exceeds its bound. The overlay follows stored and retired names. It also checks recently written row identities and view names before their edges exist. Pending changes widen the overlay when they could add a class, claim or name. Body edits that keep those facts use the existing edges. The overlay reads every pending page together, so the number of statements that it runs does not grow with the number of pending pages. The overlay counts both pending and failed page derivations toward the 256-page cap before loading bodies. Above it a filtering read cannot prove a safe release. Ordinary link checks still allow the owner to repair failed pages.
 
-A release that changes the claim-rules digest therefore stops every filtering read under a class policy until the store has derived every page again. In that window a restricted Records write can answer with the retry outcome too (D4). The release takes one of two passes:
+A release that changes the naming rule or the claim-rules digest therefore stops every filtering read under a class policy until the store has derived every page again. In that window a restricted Records write can answer with the retry outcome too (D4). The release takes one of two passes:
 
 - Only the naming rule changed: the lineage tick owes every page a new proof and derives 64 items per transaction from the stored bytes and graph rows. It writes no index or graph row and waits for no overlay file.
 - The inheriting relations, their aliases or the bound fields changed: the registry pass derives every page in full. It waits while an overlay file is queued, or held for a person, so a held file keeps the reads refusing until the person decides.
 
 Every row and, after a new naming rule, every binary then owes a proof. Reads go on refusing while more than 2,048 rows, binaries or items under waiting retired names are left. Below that bound the overlay withholds them.
+
+The naming proof is a `store_meta` key that holds the number of the naming rule. It states that every stored item and every retired name follows that rule, or owes a derivation under it. The lineage pass owes the items, names the retired names again and sets the key, all in its first transaction. So the debt rows show what is unfinished, and the key shows by which rule they must be cleared.
+
+An older release knows neither the key nor the rule, and it clears debt rows by its own rule. So three database triggers delete the key, and they also fire under an older release:
+
+- An update of `content` on `sensitivity_items`. Each release writes this column whenever it derives the names and claims of an item.
+- An insert into `sensitivity_retired`, and an insert into `sensitivity_removals`. A release that deletes an item before it derived it writes only these rows.
+
+A release that knows the rule reads the key when a lineage batch opens. It writes the key back when the batch ends, in the same transaction, and only if the key was there. A crash or a batch that ends early therefore leaves the key missing, never present. A missing key makes filtering reads refuse, and the lineage tick starts the whole pass again.
+
+The proof needs the key and all three triggers. A collection copy leaves out the triggers of the owner tables, and an older release that migrates the store again creates those tables without the trigger. Both can keep the key. The triggers are not recorded with the owner objects: a store-mode rollback keeps two of their tables, and a later migration refuses a store that still holds a recorded object.
+
+Two other marks were rejected. The claim-rules digest cannot carry the naming rule: a pass writes it when it starts, and an older release that clears the debt leaves it equal. A row in `sensitivity_owed` fails under the older tick. That tick clears the row as a page that is gone, or never clears it and runs without end.
 
 A pass that rewrites only names was considered and rejected. A stored claim keeps only the first authored text for each key, so only the page's bytes show which keys a claim loses under the new rule.
 
@@ -185,9 +198,11 @@ The hosted store-load drill (task 6.2) decides the first three choices below. It
 
 The owner version bump runs the owner pass once per store vault. The pass derives every page and binary, queues a debt row for every Records row, and sets the readiness mark at once, while every row still owes its proof. Until the store thread drains that debt, a vault with more than 2,048 owed rows refuses each filtering read under a class policy with the retry outcome ("more saved rows wait for lineage than one read can check"). Before the pass creates the lineage tables, and in that window, every restricted Records write that leaves a row in its collection, an import batch included, also answers with the retry outcome (D4). Once the tick derives them, a collection that holds a row with unknown classes refuses restricted writes with `ROW_SOURCES_UNKNOWN` until the owner repairs or retracts that row. A vault with fewer owed rows withholds each of them from filtering callers until the row tick derives it, and a restricted write to a collection that holds one retries until then. Behaviour changes only when an owner adds a class scope, with one exception: in a v2 vault, an exact approval of a registry save that is still pending at the upgrade stops matching (D8), and the owner approves the request again. Undo: the owner removes the class scope. After a code revert, the older build reads `sensitivity` as an unknown selector field and blocks the policy; its derivations leave debt rows that a roll-forward clears.
 
-A release that changes only the naming rule needs no owner pass. Each store runs the lineage pass of D7 when it first opens under the release; saves that wait for derivation go first. Until every page is derived, every filtering read under a class policy refuses with the retry outcome, and restricted Records writes can. The length grows with the number of pages, and nobody has measured it yet. A release that also changes the inheriting relations runs the registry pass instead, which is longer and can wait for a person.
+A release that changes only the naming rule needs no owner pass. A store without the naming proof runs the lineage pass of D7 when it opens under the release; saves that wait for derivation go first. Until every page is derived, every filtering read under a class policy refuses with the retry outcome, and restricted Records writes can. The length grows with the number of pages, and nobody has measured it yet. A release that also changes the inheriting relations runs the registry pass instead, which is longer and can wait for a person.
 
-Undo costs another window. After a code revert, the older build finds a digest that it does not know and runs its registry pass, and reads refuse until that ends. A roll-forward runs the lineage pass again. Roll forward only after the older build's pass has ended. Before that, the digest still names the newer rule, so the newer build serves reads while items that the older build derived lack their trailing paths. Its registry pass starts again and names the pages, but a row or a file that the older build derived gets its names only at its next change. The retired names that the newer rule added stay after a revert, which only restricts.
+Undo: revert the code. The older build finds the digest equal, so it starts no registry pass. It drains the lineage debt that the newer build left, and until then reads refuse or withhold as described in D7. The names that the newer rule added to retired names stay, which only restricts. A release that also changes the inheriting relations takes longer to undo. The older build then drains all lineage debt first and runs its registry pass after that. That pass waits while an overlay file is held for a person, and reads refuse until it ends.
+
+A roll-forward is safe at any time, also while the older build still drains its debt. If the older build wrote any lineage, the naming proof is gone. The newer build then refuses these reads and runs the whole lineage pass again. One loss stays: when the older build gives an item no class and removes it, it keeps no name of that item. A page that cites the removed item then gets no class from it.
 
 ## Delivery
 
