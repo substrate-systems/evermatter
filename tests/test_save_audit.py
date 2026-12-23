@@ -97,12 +97,12 @@ def spoil(writer, *statements: tuple[str, tuple[str, ...]]) -> None:  # noqa: F8
             assert tx.execute(statement, arguments).rowcount != 0, statement
 
 
-def exported(writer, path: str) -> None:  # noqa: F811
-    """What the projector records after it wrote the file of ``path``: from then on the stored page has the file's time."""
+def exported(writer, path: str, *, later_ns: int) -> None:  # noqa: F811
+    """What the projector records once the file of ``path`` holds the page: the stored page then has the file's time."""
     with writer.handle.transaction(collection_free=True) as tx:
         (sha256, size, at, revision), = tx.execute(
             "SELECT sha256, size, mtime_ns, revision FROM store_pages WHERE path = ?", (path,)).fetchall()
-        projector.record_file(tx, path, sha256, size, at + 5_000_000, revision)
+        projector.record_file(tx, path, sha256, size, at + later_ns, revision)
 
 
 def held(root: Path) -> dict[str, str]:
@@ -114,8 +114,9 @@ def held(root: Path) -> dict[str, str]:
     }
 
 
-def figures(checked: int, *, unchecked: dict[str, int] | None = None, **classes: int) -> dict:
-    return {"checked": checked, "different": int(bool(classes)), "classes": classes, "unchecked": unchecked or {}}
+def figures(checked: int, *, unchecked: dict[str, int] | None = None, times: int = 0, **classes: int) -> dict:
+    return {"checked": checked, "different": int(bool(classes)), "classes": classes, "unchecked": unchecked or {},
+            "unjudged": {"pages.mtime_ns": times} if times else {}}
 
 
 def audited(root: Path) -> dict:
@@ -139,13 +140,13 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     commit(writer, "a later save of Python", OMEGA, body("Omega log", "The keeper logs hail."))
     commit(writer, "a save of Python", SIGMA, body("Sigma log", "The harbour master reads [[Gamma log]]."))
     derivation.drain(stored, writer)
-    exported(writer, GAMMA)
+    exported(writer, GAMMA, later_ns=5_000_000)
     sound = audited(stored)
     print(json.dumps(sound, indent=1))
     later = {"changed_since": 1}
     assert sound["commands"] == {
         "add_observation": {"text": figures(2), "rows": figures(1, unchecked=later)},
-        "create_note": {"text": figures(2), "rows": figures(2)}, "edit_note": {"text": figures(1), "rows": figures(1)},
+        "create_note": {"text": figures(2), "rows": figures(2, times=1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
         "save_source": {"text": figures(0, unchecked=later), "rows": figures(0, unchecked=later)},
     }
     assert sound["python"]["rows"]["checked"] and not sound["python"]["rows"]["different"]
@@ -155,7 +156,6 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     spoil(writer,
           ("UPDATE pages SET title = 'Other' WHERE path = ?", (GAMMA,)),
           ("DELETE FROM inbound_links WHERE source_path = ?", (ALPHA,)),
-          ("UPDATE pages SET mtime_ns = mtime_ns - 1 WHERE path = ?", (ALPHA,)),
           ("UPDATE store_meta SET value = ? WHERE key = ?", ("0" * 64, schema.META_STORE_HEAD_HASH)),
           ("UPDATE store_pages SET body = CAST(replace(CAST(body AS TEXT), 'rain', 'fog') AS BLOB) WHERE path = ?", (DELTA,)))
     before = held(stored)
@@ -164,11 +164,23 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     assert (made["state"], made["chain"]["chain"]) == (save_audit.DIFFERENT, "broken")
     found = {command: {check: set(checks[check]["classes"]) for check in checks} for command, checks in made["commands"].items()}
     assert found["create_note"] == {"text": set(), "rows": {"pages.title:value"}}
-    assert found["add_observation"] == {"text": set(), "rows": {"inbound_links:missing", "pages.mtime_ns:value"}}
+    assert found["add_observation"] == {"text": set(), "rows": {"inbound_links:missing"}}
     assert found["edit_note"]["text"] == {"unproved"}
     assert made["python"]["rows"] == sound["python"]["rows"]
     assert held(stored) == before
     assert not list(connection.store_path(stored).with_name(save_audit.STORE_DIRNAME).glob("scratch-*"))
+
+
+@pytest.mark.parametrize("later_ns", [5_000_000, -5_000_000], ids=["a new file", "the file of the same bytes"])
+def test_the_time_of_a_page_is_counted_and_blamed_on_no_writer(stored, writer, later_ns):  # noqa: F811
+    """Catches an audit that calls the core's pages different in a value that differs in a store which Python alone saved.
+    There, no save of the core exists: the page's row keeps the time of its save, and the stored page has the file's."""
+    commit(writer, "a save of Python", ALPHA, body("Alpha", "The keeper logs the tide."))
+    derivation.drain(stored, writer)
+    exported(writer, ALPHA, later_ns=later_ns)
+    made = audited(stored)
+    assert (made["state"], made["commands"]) == (save_audit.NO_SAVES, {})
+    assert (made["python"]["rows"]["different"], made["python"]["rows"]["unjudged"]) == (0, {"pages.mtime_ns": 1})
 
 
 def test_a_saved_row_is_judged_by_its_receipt_and_its_reply(stored, writer):  # noqa: F811
@@ -256,7 +268,7 @@ def test_an_audit_that_must_end_says_why_and_counts_what_it_did_not_reach(stored
     made = report.record()
     assert made["state"] == save_audit.INCOMPLETE
     assert made["commands"]["edit_note"]["rows"] == {
-        "checked": 1, "different": 0, "classes": {}, "unchecked": {"stopped_memory": 2}}
+        "checked": 1, "different": 0, "classes": {}, "unchecked": {"stopped_memory": 2}, "unjudged": {}}
 
 
 def _kept(root: Path, at: float, *, stopped: str | None = None, classes: dict[str, int] | None = None) -> dict:

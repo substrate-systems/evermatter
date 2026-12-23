@@ -29,6 +29,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import (
+    __version__,
     metrics,
     mode,
     public_surface,
@@ -160,13 +161,16 @@ class Route:
         from . import save_state
 
         self.root = vault_root
-        self.client = save_protocol.SaveClient(socket)
+        # An engine that an upgrade left running saves by the rules of its own release.
+        self.client = save_protocol.SaveClient(socket, release=__version__)
         self._kept = save_state.Kept(vault_root)
         #: Held while the core gets its grant and while it is closed, so that no grant outlives an exclusive window.
         self._turn = threading.Lock()
         self._stale = threading.Event()
         #: The time-outs since the core's last save. From `_SILENCES` on, no save waits for it.
         self._silent = 0
+        #: Whether a thread waits for the core to answer again, and the lock that both change under.
+        self._resting, self._hearing = False, threading.Lock()
         threading.Thread(target=self._keep_fresh, name="save-core-state", daemon=True).start()
 
     # -- the door's side -------------------------------------------------------------------------------------------
@@ -227,13 +231,15 @@ class Route:
         A core that hangs costs each save its whole wait until the manager replaces it. So after a few of them the
         saves stay here, until the core, or the one in its place, answers again.
         """
-        if reason is None:
-            self._silent = 0
-        elif reason == "engine_timeout":
-            self._silent = silent = self._silent + 1
-            if silent == _SILENCES:
-                logger.warning("the save core does not answer, so the saves stay here until it does")
-                threading.Thread(target=self._await_core, name="save-core-rest", daemon=True).start()
+        with self._hearing:
+            if reason is None:
+                self._silent = 0
+            elif reason == "engine_timeout":
+                self._silent += 1
+                if self._silent >= _SILENCES and not self._resting:
+                    logger.warning("the save core does not answer, so the saves stay here until it does")
+                    threading.Thread(target=self._await_core, name="save-core-rest", daemon=True).start()
+                    self._resting = True
 
     def _await_core(self) -> None:
         while True:
@@ -242,7 +248,8 @@ class Route:
                 read_engine_client.probe(self.client.socket_path)
             except (read_engine_client.EngineFailure, OSError):
                 continue
-            self._silent = 0
+            with self._hearing:
+                self._silent, self._resting = 0, False
             return
 
     def state(self, owners: tuple[str, ...], asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
@@ -317,10 +324,11 @@ def run(
         terminal = _save(manager, Path(injected[0]).resolve(), public, wire, token, key=key, public_key=public_key)
         return terminal["leaf_result"], terminal
     except _Passed as passed:
-        reason = str(passed)
-        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": reason})
-    # The claim may hold the token, so the commit here has to say `saved` for it. An earlier token has its own binding.
-    with save_settle.serving(None if reason == "claimed_before" else token):
+        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+    # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for it:
+    # over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was saved.
+    held = key is not None and manager.idempotency.holds(key, token)
+    with save_settle.serving(token if held else None):
         return command.leaf(*injected, **arguments), None
 
 

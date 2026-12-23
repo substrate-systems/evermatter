@@ -88,7 +88,7 @@ pub fn rows(page: &Page, subject: &Subject, video: Option<Inherited>, catalogue:
     let policy = &page.inputs.policy;
     let mut generation = None;
     let mut classes = BTreeSet::new();
-    if policy.scopes.iter().any(|scope| !scope.sensitivity.is_empty()) {
+    if policy.selects_a_class() {
         let (held, at) = catalogue.classes(page.path, &page.source_hash)?;
         (classes, generation) = (held, Some(at));
     }
@@ -123,6 +123,11 @@ pub fn rows(page: &Page, subject: &Subject, video: Option<Inherited>, catalogue:
 }
 
 impl Policy {
+    /// Whether a scope takes the pages of a sensitivity class.
+    pub fn selects_a_class(&self) -> bool {
+        self.scopes.iter().any(|scope| !scope.sensitivity.is_empty())
+    }
+
     /// The scopes that a page passes on. A class reaches a frame through its own claim on the video instead.
     pub fn without_classes(&self, path: &str, subject: &Subject, layout: &Layout) -> Option<BTreeSet<String>> {
         let scopes = self.scopes_of(path, subject, &BTreeSet::new(), layout)?;

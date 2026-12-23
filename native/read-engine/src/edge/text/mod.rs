@@ -9,6 +9,7 @@ pub mod observation;
 pub mod prepared;
 pub mod recap;
 pub mod shared;
+pub mod superseded;
 
 /// A page's exact bytes. Only this folder makes one, so no other module can put text into a page.
 #[derive(Clone, Debug, PartialEq, Eq)]

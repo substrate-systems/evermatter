@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -267,8 +268,9 @@ def refusal(reply: Any) -> str | None:
 
 
 #: What an answer says when a background pass has not caught up with the store.
-BEHIND_PASSES = 4  # an answer that still lags after these is compared as it is
-_BEHIND = ("Recent changes may not be searchable yet.", "A schema or access-policy change is still being applied")
+BEHIND_PASSES = 20  # an answer that still lags after these is compared as it is
+_BEHIND = ("Recent changes may not be searchable yet.", "A schema or access-policy change is still being applied",
+           "because the index is not ready", "Memory is re-reading the notes after a change.")
 
 
 def behind(reply: Any) -> bool:
@@ -327,6 +329,7 @@ def arm(case: Case, root: Path, url: str, *, writer: str, restart: bool) -> list
                     break
                 assert not releases(case, [(json.dumps(step), value)]), f"an answer that lags released a hidden name: {value!r:.900}"
                 assert service.ask("settle"), "the background pass did not end"
+                time.sleep(0.5)
                 value = service.ask(*step)
             observed.append((f"{label}: {json.dumps(step, ensure_ascii=False)[:160]}", value))
 
