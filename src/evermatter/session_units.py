@@ -247,6 +247,16 @@ def current(admitted: Iterable[working_set.LaneItem], basis: lifecycle_statuses.
     return now
 
 
+def line_of(item: working_set.LaneItem, review_due: str | None) -> dict[str, Any]:
+    """One admitted unit as a served line."""
+    line: dict[str, Any] = {"ref": item.ref, "text": item.text}
+    if item.categories:
+        line["categories"] = list(item.categories)
+    if review_due:
+        line["review_due"] = review_due
+    return line
+
+
 def serve(
     admitted: Iterable[working_set.LaneItem], basis: lifecycle_statuses.Basis, *,
     cost: Callable[[dict[str, Any]], int], limit: int, today: date,
@@ -256,11 +266,7 @@ def serve(
     served = Served(expired=now.expired, boundaries=now.boundaries)
     used = 0
     for item, review_due in now.items:
-        line: dict[str, Any] = {"ref": item.ref, "text": item.text}
-        if item.categories:
-            line["categories"] = list(item.categories)
-        if review_due:
-            line["review_due"] = review_due
+        line = line_of(item, review_due)
         line_cost = cost(line) + 1
         if not item.text or used + line_cost > limit:
             served.omitted += 1
