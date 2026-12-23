@@ -212,6 +212,31 @@ def test_a_record_key_redeem_whose_keep_read_no_version_is_held_to_the_filled_id
     assert _rows(vault) == [("applied", 1, 0)]
 
 
+def test_a_kept_record_edit_is_not_redeemed_as_a_retraction(vault: Path, monkeypatch) -> None:
+    """Defect: overrides that name the row's other action ran the kept change of one field as a retraction of the
+    whole row, and marked the kept save as applied."""
+    setup_ledger_collection(vault)
+    mcp = _mcp(monkeypatch)
+    added = _add_ledger_row(mcp)
+    with request_scope(local_owner_principal(surface="mcp")), pytest.raises((ValueError, OpError)):
+        writer_lease.invoke_command(
+            _command("record_memory"), vault, implicit_idempotency_scope="principal:grouped", action="update",
+            collection=LEDGER_COLLECTION_PATH, item_id=added["id"], changes={"word_count": 60},
+            why="Correct the count", effective_at="not a date")
+    before = _ledger_rows(mcp)
+    with sqlite3.connect(write_intake.store_path(vault)) as conn:
+        ((row, form),) = conn.execute("SELECT id, argument_form FROM intake").fetchall()
+    assert form == "leaf"
+
+    reply = _mcp_call(mcp, "manage_memory", _redeem(
+        write_intake.ref_for(row), {"action": "retract", "changes": None, "effective_at": None}))
+
+    assert "Overrides must keep the original collection edit operation" in reply["error"]["message"], reply
+    assert _ledger_rows(mcp) == before
+    ((state, _attempts, input_kept),) = _rows(vault)
+    assert (state, input_kept) == ("kept", 1)
+
+
 def _inbox_item(mcp) -> tuple[dict, str]:
     """One plan item with the shipped defaults: its add reply, and its plan id."""
     added = _mcp_call(mcp, "add_plan_item", {

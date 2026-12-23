@@ -43,12 +43,13 @@ def supports(custody: operation_entries.Custody | None) -> bool:
 def same_edit(original: operation_entries.Custody | None, merged: operation_entries.Custody | None) -> bool:
     """Whether a redeem's merged call edits what its kept call edited, under the same guard.
 
-    The arguments that carry the new values may differ: a status move and a field change of one
-    row are both edits of that row, held to the same version.
+    The argument that carries the new values may differ: a status move and a field change of one
+    plan item are both edits of that row, held to the same version. The argument that removes fields
+    may not: a record retraction has none, and it takes back the row that a kept update changes.
     """
     if original is None or merged is None:
         return original is merged
-    return replace(original, values=None, deletes=None) == replace(merged, values=None, deletes=None)
+    return replace(original, values=None) == replace(merged, values=None)
 
 
 def _name(guard: operation_entries.GuardPath) -> str:
