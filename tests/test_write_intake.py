@@ -6132,6 +6132,61 @@ def test_a_senders_exact_read_of_its_receipt_survives_a_login_check_slower_than_
     assert write_intake.read(vault, ref=ref, principal=sender)["queued_write"]["ref"] == ref
 
 
+def test_a_list_read_survives_a_login_check_slower_than_the_short_read_allowance(vault, monkeypatch):
+    """Defect: on a loaded host the review of saves refused a valid login, so an agent that a reply had sent there
+    for the name of a failed save could not say which one it was."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    check_seconds = 0.4
+    assert write_intake_access._ISSUER_RELEASE_SECONDS < check_seconds < write_intake_access._ISSUER_ADMISSION_SECONDS
+
+    def slow_login_state(_who, **_kwargs):
+        time.sleep(check_seconds)
+        return auth_sessions.OriginLogin.VALID
+
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", slow_login_state)
+    key = "a" * 32
+    with write_intake._write(vault, create=True) as database:
+        assert write_intake_access.ensure_index(database)
+        database.execute(
+            "INSERT INTO intake (id, command, principal, arguments, state, accepted_at, "
+            "updated_at, next_attempt_at) VALUES (?, 'remember', ?, '{}', 'failed', 1, 1, 1)",
+            (key, json.dumps(write_intake.principal_record(sender))),
+        )
+
+    with write_intake.receipt_delivery() as delivery:
+        page = write_intake.read(vault, principal=sender)
+        assert delivery.check_release(sender, has_unsettled=False)
+
+    assert [item["ref"] for item in page["items"]] == [write_intake.ref_for(key)]
+
+
+@pytest.mark.parametrize(("state", "code"), [
+    (auth_sessions.OriginLogin.UNREADABLE, "QUEUED_WRITE_STATUS_UNAVAILABLE"),
+    (auth_sessions.OriginLogin.NOT_VALID, None),
+])
+def test_a_list_that_cannot_leave_says_whether_to_send_the_read_again(vault, monkeypatch, state, code):
+    """Defect: a last login check that ran out of time withheld the list as a changed authorization. The list stays
+    withheld in both states; only a login that was refused is called refused."""
+    from evermatter.governance.authorization_request import AuthorizationContextUnavailable
+
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    current = auth_sessions.OriginLogin.VALID
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda *_args, **_kwargs: current)
+    with write_intake.receipt_delivery() as delivery:
+        write_intake.read(vault, principal=sender)
+        current = state
+        with pytest.raises(OpError if code else AuthorizationContextUnavailable) as withheld:
+            delivery.check_release(sender, has_unsettled=False)
+
+    if code:
+        assert withheld.value.code == code
+        assert "committed" not in withheld.value.details
+
+
 @pytest.mark.anyio
 async def test_an_exact_lookup_round_holds_every_issuer_check_at_the_save_allowance(monkeypatch):
     """The round that serves an exact receipt read cuts off at one fixed time, so it must fit each of its issuer
@@ -8041,14 +8096,14 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
                 assert response.status_code == 200, response.text
                 return response.json()["result"]
 
-            async def settle_during_outage(arguments):
+            async def settle_during_outage(arguments, tool="decide_review_item"):
                 nonlocal unreadable, withhold_next
                 await auth_sessions._validation_cache_io(cache.get, bearer)
                 withhold_next = True
                 with monkeypatch.context() as issuer_outage:
                     issuer_outage.setattr(authority, "_stale_grace_seconds", 60.0)
                     issuer_outage.setattr(authority, "_validate_authoritatively", validate_during_network_outage)
-                    blocked = await call(arguments, tool="decide_review_item")
+                    blocked = await call(arguments, tool=tool)
                     assert unreadable and await authority.validate(bearer) is not None
                 unreadable = False
                 return blocked
@@ -8197,6 +8252,11 @@ def test_http_receipt_delivery_rechecks_authority_before_releasing_or_naming_a_f
             recalled = await call({"turn": "What changed in the rollout plan?"}, tool="activate_context")
             assert not recalled["isError"], recalled.get("content")
             assert [save["ref"] for save in recalled["structuredContent"]["unsettled_writes"]["saves"]] == [ref]
+
+            listed = await settle_during_outage({"mode": "queued-write"}, tool="review_memory")
+            # The list is withheld, and its refusal speaks of a read: nothing to check for a change.
+            assert listed["structuredContent"]["error"]["code"] == "QUEUED_WRITE_STATUS_UNAVAILABLE"
+            assert ref not in str(listed) and "Not confirmed" not in str(listed)
 
             settle = {"review_item": ref, "decision": "settle", "outcome": "landed",
                       "why": "An independent check found the save in the note."}

@@ -4431,6 +4431,11 @@ class ReceiptDelivery:
         return self.receipt or self.unsettled is not None or self.notice_without_names is not None
 
     @property
+    def lists_receipts(self) -> bool:
+        """Whether the reply is a read of the saves list or its counts, whatever else its tool can do."""
+        return self.read_reservation is not None
+
+    @property
     def uses_bounded_issuer(self) -> bool:
         return self.admission or self.read_reservation is not None
 
@@ -4462,6 +4467,9 @@ class ReceiptDelivery:
                 state = write_intake_access.release_state(principal, notice=notice)
             if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
                 raise _ReceiptCountsUnavailable
+            if self.lists_receipts and state is auth_sessions.OriginLogin.UNREADABLE:
+                # The check ran out of time: nothing shows that the login changed, so the read may be sent again.
+                raise status_unavailable()
             if state is not auth_sessions.OriginLogin.VALID:
                 if self.receipt:
                     from .governance.authorization_request import AuthorizationContextUnavailable
@@ -5672,7 +5680,8 @@ def _receipt_list_reader(
             yield conn
         _check_login(principal, record_delivery=True)
         return
-    reserved = write_intake_access.reserve_receipt_reader(principal)
+    # Counts that go unread are only left out of a status, so a status does not wait for a slow check.
+    reserved = write_intake_access.reserve_receipt_reader(principal, patient=not counts)
     if reserved is None:
         raise _scoped_retry_unavailable()
     keep = False

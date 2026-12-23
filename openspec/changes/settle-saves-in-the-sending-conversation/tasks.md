@@ -17,6 +17,7 @@
 
 - [x] 2.5 After the first source-checkout runs of 4.1: when every counted save is past its window, say on the count line and in the recall sentence that it may come from another conversation and when to tell the person, list each save's title in the queued-write review, and word the notice with the tools of the serving surface (`src/evermatter/write_intake_notice.py`, `src/evermatter/write_intake.py`, `src/evermatter/server.py`).
 - [x] 2.6 Keep what is past its window out of a reply's `user_summary`, list in the queued-write review the registration's failed and kept saves that a lookup by reference reaches, and title a record or plan save by its item (`src/evermatter/write_intake.py`).
+- [x] 2.7 Give each login check of a list read the allowance of a lookup by reference, answer a last check that ran out of time as retryable, and word a refused list read as a read (`src/evermatter/write_intake_access.py`, `src/evermatter/write_intake.py`, `src/evermatter/governance/authorization_transport.py`). Tests in `tests/test_write_intake.py`.
 
 ## 3. Tests
 
@@ -27,7 +28,7 @@
 
 ## 4. Real-model proof and installed checks
 
-- [ ] 4.0 Run the existing journey case `dismiss-corrected-saves-and-saved-follow-up-together` with the window shortened so its wrap-up turn falls outside it. It must still pass its dismissal-link grade: after the window the reply carries the count, the route and the gather offer. Add to that run a cloud login's recall after the window: it shows the count and the route, and the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) then names every failure.
+- [ ] 4.0 Run the existing journey case `dismiss-corrected-saves-and-saved-follow-up-together` with the window shortened so its wrap-up turn falls outside it. It must still pass its dismissal-link grade: after the window the reply carries the count, the route and the gather offer. Add to that run a cloud login's recall after the window: it shows the count and the route, a cloud login's save after the window has the agent tell the person of the old failure, and the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) then names every failure.
 - [ ] 4.1 Proof budget: no metered spend; the runs use a subscription actor. Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch; admit each new case at three draws. Two conversations share a vault and the first sends a save that fails. Inside the window the first conversation's next reply names it. After the window a second conversation's unrelated question gets no mention of it (oracle: the answer text and the tool calls), a second conversation that saves something else tells the person of it without being asked, and a question about memory health gets the count and the review route.
 - [ ] 4.2 Installed release: the same two-conversation check through Claude Code against the installed HTTP server.
 - [ ] 4.3 Run the strict gate before and after archive.

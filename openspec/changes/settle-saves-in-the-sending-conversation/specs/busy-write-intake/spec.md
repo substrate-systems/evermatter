@@ -160,6 +160,20 @@ An agent repeats `user_summary` as it stands, so a recall or save reply SHALL ad
 - **WHEN** the block holds a failure past its window and a save inside its window or not confirmed
 - **THEN** `user_summary` takes the sentences about the newer save and none about the older one
 
+### Requirement: A slow login check does not close the review of saves
+
+Each login check of a queued-write list read SHALL get the allowance that a lookup by reference gets. When the last check before delivery runs out of time, the service SHALL withhold the list and answer with the retryable status refusal. It SHALL report changed authorization only for a login that was refused, and SHALL word the refusal of a list read as a read.
+
+#### Scenario: A loaded host still lists the saves
+
+- **WHEN** a valid login lists its saves and each login check outlasts the short allowance but not the longer one
+- **THEN** the list is returned
+
+#### Scenario: A check that runs out of time releases nothing
+
+- **WHEN** the last login check of a list read cannot finish
+- **THEN** the reply names no save and says that the read may be sent again
+
 ### Requirement: A record or plan save is titled by its item
 
 The stored title of a save SHALL be the save's own title. A save that adds a record or a plan item, and has none, SHALL take its item's non-empty `title`, else `name`, with the collection's name in brackets. Any other save SHALL take the file name of its target, or the folder's name for a collection's manifest file. A caller without stored details SHALL get no title.
@@ -171,8 +185,13 @@ The stored title of a save SHALL be the save's own title. A save that adds a rec
 
 #### Scenario: A row without a title is named by its collection
 
-- **WHEN** such a save's item carries neither and its target is a collection's manifest file
+- **WHEN** a save that adds an item gives it neither and its target is a collection's manifest file
 - **THEN** its stored title is the collection's folder name, never the manifest file name
+
+#### Scenario: A save that names nothing stays untitled
+
+- **WHEN** a save has no title, no item title and no target
+- **THEN** it stores no title, and a title that an earlier release stored does not change
 
 #### Scenario: A rename is not named by the title it sets
 
