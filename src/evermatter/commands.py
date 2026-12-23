@@ -19614,6 +19614,10 @@ def declared_refusal_before_queueing(
     """
     from . import request_budget
 
+    # Until the private-path inventory is built, each check that reads a page would wait for that build, and a page
+    # that it cannot prove would count as missing. The save queues now, and its replay gives the refusal.
+    if reserved_paths_module.identity_inventory_warming(vault_root):
+        return None
     budget = request_budget.RequestBudget(seconds=_DECLARED_REFUSAL_SECONDS)
     leaf_arguments, _ = mutation_terminal_module.split_response_detail(arguments)
     target = _TARGET_REFUSALS.get(command.name)

@@ -1078,6 +1078,16 @@ A redeemed save, or the same save sent again, SHALL close its kept row as applie
 - **WHEN** a redeem that found every file stored already is sent again
 - **THEN** it gives the same answer and writes nothing
 
+### Requirement: A save during the start-up warm-up queues without the check of its values
+
+While a managed service still builds its inventory of private paths, a save that is about to queue SHALL queue at once. The checks before queueing that read the vault SHALL NOT run, because they would wait for that build and could count a page as missing that they cannot prove. The save's replay gives any refusal, and a refused save stays kept.
+
+#### Scenario: An edit is sent while the inventory is still being built
+
+- **WHEN** the agent edits a page by its file path right after the service started
+- **THEN** the reply says that the edit is queued, without a wait for the inventory
+- **AND** the edit is applied once the inventory is ready
+
 ### Requirement: A redeem sends every kept file before its row closes
 
 A redeem SHALL have sent every file that the row keeps before the row closes, whether or not it wrote something. A kept file counts as sent under its own handle or as a new upload of the same bytes. A file that an adoption does not select is not sent.
