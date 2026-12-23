@@ -10,8 +10,8 @@ A large import makes more pages wait than one request can hydrate. Every waiting
 
 - Replace whole-request refusal for healthy, incomplete pending work with path-scoped suppression and an explicit coverage warning.
 - Keep proven pending pages available, and suppress persistent evidence for every pending identity that nothing proves.
-- Serve a waiting page from the word index when the index provably holds exactly the text that was saved. Its evidence in every other index stays suppressed.
-- Write the row of a filed page soon after filing missed the index's write barrier, also after the last batch of an import.
+- Serve a waiting page from the word index when the index provably holds exactly the text of the page's newest save. Its evidence in every other index stays suppressed.
+- Write the row of a filed page soon after filing missed the index's write barrier, also after the last batch of an import, and the row of a Source that filing changed again.
 - Retain one admitted catalogue during selection so ordinary publication cannot cancel a coherent read.
 - Treat the hydration limit as a body limit; use the existing custody rows for a complete path footprint during larger bursts.
 - Recover ready and stranded custody through the existing bounded service worker, including paths superseded outside governed writes.

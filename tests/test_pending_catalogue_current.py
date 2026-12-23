@@ -3,12 +3,13 @@
 Above `pending_recall.PENDING_HYDRATION_LIMIT` search hides every waiting page. It does so even
 for a page whose exact current text the word index already holds.
 
-THREE TESTS IN THIS FILE FAIL UNTIL THE FIX, and none is skipped or marked `xfail`. Each
+FOUR TESTS IN THIS FILE FAIL UNTIL THE FIX, and none is skipped or marked `xfail`. Each
 failure message starts with `FAILS UNTIL THE FIX`:
 
 - `test_a_waiting_page_with_its_current_text_indexed_is_found`
 - `test_a_moved_waiting_page_is_found_at_its_new_path`
 - `test_a_waiting_page_is_found_while_the_index_checkpoint_stands_still`
+- `test_a_page_with_two_waiting_saves_is_found_by_its_newest_text`
 
 The fix is group 5 of the OpenSpec change `keep-recall-available-during-pending-recovery`. The
 other tests pass today. They state what the fix must not break: search never serves a waiting page
@@ -207,14 +208,14 @@ def test_a_moved_waiting_page_is_found_at_its_new_path(tmp_path: Path, low_limit
 
 
 def _two_versions(vault: Path) -> str:
-    """Two saves of one page wait; the word index holds the first of them."""
+    """Two saves of one page wait; the word index holds the first of them. The batch ids sort the other way."""
     first = _text("The pilot boat uses kappafirst fuel.")
     second = _text("The pilot boat uses kappasecond fuel.", day=2)
     delta._seed_corpus(vault)
     delta._prime(vault)
-    _publish(vault, "batch-first", (REL, None, first))
+    _publish(vault, "batch-z-first", (REL, None, first))
     _index(vault, REL, first)
-    _publish(vault, "batch-second", (REL, first, second))
+    _publish(vault, "batch-a-second", (REL, first, second))
     _overflow(vault)
     assert _waiting(vault, REL) == 2
     return second
@@ -227,13 +228,13 @@ def test_an_older_waiting_version_does_not_vouch_for_the_index(tmp_path: Path, l
     assert _search(tmp_path, "pilot boat") == []
 
 
-def test_a_page_whose_waiting_saves_differ_stays_hidden(tmp_path: Path, low_limit: None) -> None:
-    """The index holds the newest text, but two different hashes wait, and that is no proof."""
+def test_a_page_with_two_waiting_saves_is_found_by_its_newest_text(tmp_path: Path, low_limit: None) -> None:
+    """Fails until the fix. The newest save, the index and the file agree, so the older save does not matter."""
     second = _two_versions(tmp_path)
     _index(tmp_path, REL, second)
     assert _waiting(tmp_path, REL) == 2
     assert _search(tmp_path, "kappafirst") == []
-    assert _search(tmp_path, "kappasecond") == []
+    assert _search(tmp_path, "kappasecond") == [REL], FAILS_UNTIL_FIX
 
 
 def test_a_file_edited_after_its_save_is_not_served_from_the_index(tmp_path: Path, low_limit: None) -> None:

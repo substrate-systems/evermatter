@@ -139,7 +139,7 @@ Pending content hydration SHALL remain bounded. A legitimate pending burst beyon
 
 ### Requirement: A waiting page is served when the word index provably holds its exact current text
 
-Recall SHALL release a waiting page to its word lanes when every active custody row of the page carries the same non-null after hash and the request's retained catalogue view holds that hash as the page's content hash. The catalogue SHALL write that hash in the transaction that writes the page's word rows, from the same bytes. A released hit SHALL still match the bytes on disk. Without that proof the page SHALL stay suppressed; a time, a size or a generation SHALL NOT replace the hash.
+Recall SHALL release a waiting page to its word lanes when the after hash of its newest active save is not null and equals the page's content hash in the request's retained catalogue view. Older waiting saves SHALL NOT count. The catalogue SHALL write its hash in the transaction that writes the page's word rows, from the same bytes. A released hit SHALL still match the bytes on disk. Without that proof the page SHALL stay suppressed; a time, a size or a generation SHALL NOT replace the hash.
 
 #### Scenario: An imported page is found while the import still indexes
 
@@ -155,7 +155,12 @@ Recall SHALL release a waiting page to its word lanes when every active custody 
 
 - **WHEN** the word index holds the text of the older of two waiting saves with different texts
 - **THEN** recall does not return the page
-- **AND** it returns the page for a word of the newest text once the word index holds that text and no waiting save has another hash
+
+#### Scenario: The newest of two waiting saves is indexed
+
+- **WHEN** two saves of a page with different texts wait, and the word index and the file hold the text of the newer one
+- **THEN** recall returns the page for a word of the newer text
+- **AND** it does not return the page for a word that only the older text holds
 
 #### Scenario: A page was deleted or moved
 
@@ -200,7 +205,7 @@ Only words, titles, substrings, lexical units, filters, catalogue browse and the
 #### Scenario: A released hit has no proven reference
 
 - **WHEN** recall returns a released page whose reference mapping is not proven
-- **THEN** the hit carries the page's path and no `ref`
+- **THEN** the hit carries the page's path and no `ref`, and a hit on one of its units keeps its `unit_ref`
 - **AND** a read by that path returns the page
 
 ### Requirement: A release weakens no privacy rule

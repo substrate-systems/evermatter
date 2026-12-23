@@ -57,13 +57,13 @@ Above the hydration limit the overlay carries no page, so search hides every wai
 - `derived_batch_paths.after_hash` is the hash of the bytes that a save intends to leave. The save writes it with its receipt, in the receipt transaction, before it changes the file.
 - `pages.content_hash` is the hash of the bytes that the word index parsed. `lexstore.write_page_rows` writes it in the transaction that also writes the page's word, title, substring and unit rows and its eligibility columns, all from one parse.
 
-A waiting path without a hydrated page is **released** when every active custody row of the path has the same non-null `after_hash`, and the request's retained catalogue view holds that value as the path's `content_hash`. Hydration then compares the bytes on disk with the same view, so a file that changed after the save is dropped too. The receipt, the index and the disk must agree before a hit leaves the server. A page that the overlay hydrated keeps the overlay's page.
+A waiting path without a hydrated page is **released** when the `after_hash` of its newest active save is not null, and the request's retained catalogue view holds that value as the path's `content_hash`. Hydration then compares the bytes on disk with the same view, so a file that changed after the save is dropped too. The newest save, the index and the disk must agree before a hit leaves the server. A page that the overlay hydrated keeps the overlay's page.
 
-"Every active row" matters when a page has several waiting saves. The index can equal an older save, and an older save must not vouch for a newer one. A page that is saved again and again, such as a log page, therefore stays hidden while its saves differ, as today.
+**Several waiting saves.** The newest save decides. It is the active save with the highest store sequence (`derived_batches.rowid`), the order that supersession already uses; a creation time is no order, because two saves can carry the same one. Older waiting saves do not matter: when the index and the file hold the newest text, the row is exact, whatever an older save intended. When the index equals only an older save, the page stays hidden, because an older save must not vouch for a newer one. A page that is saved again and again, such as a log page, is therefore found as soon as the index holds its newest text.
 
-**Missing proof.** The path stays suppressed as today when it is a deletion (null `after_hash`), has no index row, has a null or different `content_hash`, has saves with different hashes, or has unreadable custody, or when the request has no retained view. Nothing falls back to the time, size or generation of a file.
+**Missing proof.** The path stays suppressed as today when its newest save is a deletion (null `after_hash`), when it has no index row, a null or different `content_hash` or unreadable custody, or when the request has no retained view. Nothing falls back to the time, size or generation of a file.
 
-**Lost fence.** When body hydration loses its fence, `overlay()` takes a second, path-only snapshot. This happens below the limit too. The after hashes then come from that second snapshot, which reads them in the same transaction as its paths. The hashes of the first snapshot are not used, because a save can lie between the two.
+**Lost fence.** When body hydration loses its fence, `overlay()` takes a second, path-only snapshot. This happens below the limit too. The after hashes then come from that second snapshot, which reads them and their order in the same transaction as its paths. The hashes of the first snapshot are not used, because a save can lie between the two.
 
 **One narrowed copy.** `find` keeps the full overlay and makes one copy whose paths leave out the released pages. A consumer gets one of the two. The full overlay is the default: a consumer that asks `pending_recall.overlay()` itself never sees a release.
 
@@ -73,7 +73,7 @@ A waiting path without a hydrated page is **released** when every active custody
 | Hydration of a hit (`_resolve_page`, the keyword reader), temporal order, parent hints | narrowed | The full overlay answers "covered, no page" and drops the hit. With the narrowed copy the page is read from disk and compared with the view. |
 | Lexical units, filters and browse over the catalogue | narrowed | Same transaction. |
 | The caller's published verdicts | narrowed | Only pages that are not released are decided again (see Privacy). |
-| Page vectors and unit vectors | full | Their rows can hold an older text. The lanes subtract the full footprint from the paths that they may search, before they take the best rows. One stale unit otherwise empties the unit lane, and old vectors take places. |
+| Page vectors and unit vectors | full | Their rows can hold an older text. The lanes subtract the full footprint from the paths that they may search, before they take the best rows. One stale unit otherwise empties the unit lane, and old vectors take places. This includes `score_listed` in `find_candidates.py`, which scores a given list of pages by their vectors. |
 | Image vectors | full | As above. |
 | Graph: seeds, edges, link counts and provenance | full | An edge can come from an older text. A released page neither starts nor receives graph evidence. |
 | Score maps, chunk text and excerpts that come from vectors | full | They describe the vector row and not the page. |
@@ -83,7 +83,7 @@ A waiting path without a hydrated page is **released** when every active custody
 
 In hybrid search a released page gets its rank from the word lanes alone. It can be found by its words before it can be found by its meaning.
 
-**A hit without a `ref`.** The reference index can still hold the page's old identity, so the reference projection gives a waiting page no `ref`. A released hit therefore carries its path and no `ref`. The path is the handle: a read by path opens the page. Taking the `ref` from the page itself would not help. It proves no uniqueness, and a lookup by `ref` answers "temporarily unavailable" for every page while more pages wait than one hydration holds, which this delivery does not change. Until then the agent can read and quote the page, but it cannot name it where only a `ref` is accepted.
+**A hit without a `ref`.** The reference index can still hold the page's old identity, so the reference projection gives a waiting page no `ref`. A released hit therefore carries its path and no `ref`. The path is the handle: a read by path opens the page. Taking the `ref` from the page itself would not help. It proves no uniqueness, and a lookup by `ref` answers "temporarily unavailable" for every page while more pages wait than one hydration holds, which this delivery does not change. Until then the agent can read and quote the page, but it cannot name it where only a `ref` is accepted. A hit on a unit keeps its `unit_ref`, which comes from the unit's own row; task 5.7 checks that the output filter leaves it on the hit.
 
 **Order.** The request reads custody first and opens the view second. A save that lands between the two is not in the footprint. The view then holds either the older text, which the comparison with the disk drops, or the new text, which is current.
 
@@ -122,9 +122,11 @@ A request reads the rows of its view, whatever the stored checkpoint says. Durin
 2. The page is queued for the repair worker, which is busy until the build ends.
 3. The derived worker writes the row when it reaches the page's batch, which is at the end of a long queue.
 
-So the last batch of an import has a gap. It is rare by estimate, because a build holds the barrier only while it replays and publishes. **Repair:** each pass of the derived worker calls `retry_payload_commits` once, before it takes the vault boundary. The call returns at once when nothing is owed. The worker runs in the process that filed, and it keeps passing while batches wait. After a restart the list of owed pages is gone, and the catch-up at the start covers them.
+So the last batch of an import has a gap. It is rare by estimate, because a build holds the barrier only while it replays and publishes. **Repair:** the loop of the derived worker calls `retry_payload_commits` before each pass. The call comes before the loop reads the clock for the pass (`current = time.time()` in `DerivedDrain._run`), so its wait takes nothing from the 30 seconds in which a pass may start work, and it holds no vault boundary. It waits for the write barrier for five seconds at most, in attempts of one second at most. The worker's stop signal ends the wait between two attempts. What is still owed waits for the next pass. The call returns at once when nothing is owed. The worker runs in the process that filed, and it keeps passing while batches wait. After a restart the list of owed pages is gone, and the catch-up at the start covers them.
 
-Alternatives: let filing wait longer, which holds the import call open and still has an end; let the running build replay the owed pages, which adds a second replay path inside the build.
+Alternatives: let filing wait longer, which holds the import call open and still has an end; let the running build replay the owed pages, which adds a second replay path inside the build; retry inside the pass, where a wait of 30 seconds uses up the time in which the pass may start work.
+
+**When filing changes a Source that it filed before.** A file whose bytes the vault already holds gets no page of its own. Filing adds the file's path to the Source that holds the bytes (`_settle_on_stored`). That Source then has a second save and a new content hash, while the hash of its payload stays the same. `record_payload_commit` compares payload hashes, so it leaves such a row alone, and filing does not pass it that Source. When the short inline write of the row misses the barrier, the row keeps the older text, and a page that was found is hidden again. **Repair:** `_apply_payload_commits` writes the row of each page whose file has another SHA-256 than its `pages.content_hash`. Filing also passes it each Source that gained a path, also when the batch files no new page. Equal content hashes mean equal payload hashes, so the duplicate lookup loses nothing.
 
 **What rests on proof and what on estimate.**
 
@@ -132,7 +134,8 @@ Alternatives: let filing wait longer, which holds the import call open and still
 | --- | --- |
 | A page that does not wait is found while the whole build runs | Test, passes today |
 | A waiting page with an exact row is found, also while the checkpoint stands still | Tests that fail until group 5 is built |
-| Filing gets the barrier within its 30 seconds on a loaded cell, or a worker pass writes the row soon after | Estimate. The rehearsal's census counts the late rows |
+| Filing gets the barrier within its 30 seconds on a loaded cell, or the worker writes the row soon after | Estimate. Each reading of the rehearsal's census counts the late rows |
+| A Source that gains a second path stays found | Estimate until task 5.7 |
 | Each filed text file is found within five minutes among 21,000 files | Estimate until the rehearsal passes |
 | No restart, and pages without usable vectors become fewer | Estimate until the rehearsal passes |
 | The comparison is cheap enough for each search | Estimate until task 5.5 |
@@ -252,7 +255,7 @@ The former protects data and authorization; the latter avoids making unrelated r
 ## Risks / Trade-offs
 
 - Large active footprints use memory and metadata time. Check their query plan against substantial retired history and measure active backlog cost.
-- A wrong release would show an outdated page. Three equal hashes are required, and the tests in `tests/test_pending_catalogue_current.py` cover an older text, a deletion, a move, two waiting saves, a later edit, a private page and a replaced Source.
+- A wrong release would show an outdated page. The newest save, the index and the file must hold the same hash, and the tests in `tests/test_pending_catalogue_current.py` cover an older text, a deletion, a move, two waiting saves, a later edit, a private page and a replaced Source.
 - Two footprints can be confused. The full one is the default, the table above names each consumer, and one test for each group of consumers holds an older text in the other index.
 - An omitted pending page reduces answer completeness. Disclose the omission and keep partial answers out of shared caches.
 - Missing reference identity can hide a duplicate. Preserve typed unavailability for exact identifier operations that need a uniqueness proof.
@@ -266,11 +269,11 @@ This delivery has three parts. They can be built side by side, because no two of
 
 | Part | Tasks | Files | Code | Tests |
 | --- | --- | --- | --- | --- |
-| Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py` | 240 | 420 |
+| Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py`, `lexstore.py`, `adoption_run.py` | 280 | 460 |
 | Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` | 5 | 20 |
 | Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` | 480 | 380 |
 
-Together this is about 730 lines of code and 820 lines of tests. The first slice of the release is 5.1 and 5.2: they turn the three failing tests green. The full rehearsal run (5.4 of `scale-agent-led-imports`) needs all three parts.
+Together this is about 770 lines of code and 860 lines of tests. The first slice of the release is 5.1 and 5.2: they turn the four failing tests green. The full rehearsal run (5.4 of `scale-agent-led-imports`) needs all three parts.
 
 ## Later parts
 
@@ -289,7 +292,7 @@ The repair keeps, with each round, the pages that were settled when its target w
 
 ### Finish a started batch in its pass, and check its files once
 
-**Starts when** the number of pages without usable vectors does not fall in the rehearsal. It is then built before the release, because a page with active custody counts as not covered.
+**Starts when** the number of pages without usable vectors does not fall in the rehearsal. It is then built before the release, because a page with active custody counts as not covered. Expect this: with the repeated work below, the first full run will probably fail this one rule, and this part then comes before the release. It is not built in advance, because the run also shows how many pages the hour gains and so whether this repair is enough.
 
 One fan-out writes all indexes of a batch, and the batch's components then complete one by one. Three habits repeat work while a long queue waits:
 
