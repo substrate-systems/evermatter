@@ -147,6 +147,15 @@ def _slot(root: Path) -> Iterator[tuple[read_gate.Window, read_gate.Lease]]:
         _slots.release()
 
 
+def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
+    """Whether the worker refuses to hand out the whole file of this reply (`egress._attach_raw_content`). It scans the
+    file as it is stored, which the engine states apart where the reply shows the file's links by title."""
+    from .governance import scrubber
+
+    content = answer.reply.get("content")
+    return isinstance(content, str) and scrubber.scrub_text(answer.records[0].get("fragment") or content)[1]
+
+
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
            arguments: dict[str, Any]) -> dict[str, Any]:
     from . import call_ledger, published_admission
@@ -188,10 +197,15 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             if not answer.records and not records:
                 # Nothing names what the reply holds, so nothing here could decide its release.
                 raise Pass("unrecorded")
-            if result != answer.reply and (
-                    answer.reply.get("truncated") is True or arguments.get("action") == "find_title"):
+            if not records and _refuses_file(answer):
+                # The worker marks the page as one that it withholds.
+                attempt.kept_back = {
+                    read_door.mark({"kind": read_door.WITHHELD, "path": answer.reply["path"]}): "withheld $.content"}
+                raise Pass("scrubbed")
+            if result != answer.reply and (answer.reply.get("truncated") is True
+                                           or arguments.get("action") == "find_title" or "content" in answer.reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
-                # releases the rows of a title by another rule than this filter's.
+                # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.
                 raise Pass("scrubbed")
             result = {**coverage, **result}
             if _reply_bytes(result) > read_door.REPLY_BYTES:

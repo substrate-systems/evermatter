@@ -163,7 +163,7 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
                 while any([await asyncio.to_thread(underived, vault_root, page) for page in (WORKS, PILOTS, TIDE_TABLE, PLAN)]):
                     await asyncio.sleep(0.05)
             for page in (WORKS, PILOTS, TIDE_TABLE, PLAN, manifest_ref):
-                for option in (None, "frontmatter_only"):
+                for option in (None, "frontmatter_only", "include_raw"):
                     args = {"page": page, **({"options": {option: True}} if option else {})}
                     oracle = await python_read(client, args)
                     served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)

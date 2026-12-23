@@ -9,6 +9,7 @@ its bytes and rows are those of any other page, and only a receipt beside the st
 from __future__ import annotations
 
 import asyncio
+import string
 from pathlib import Path
 
 import pytest
@@ -17,6 +18,7 @@ from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     HEADER,
+    INSIGHTS,
     LINKS,
     ODD,
     call,
@@ -33,13 +35,17 @@ from evermatter import (
     extraction_parts,
     page_ids,
     preserve,
+    read_door_serve,
     read_engine_client,
     skill_files,
     source_corrections,
 )
 from evermatter import server as server_module
+from evermatter.governance import egress, scrubber
 
 pytestmark = pytest.mark.timeout(400)
+#: The whole file beside the text.
+WHOLE = {"options": {"include_raw": True}}
 
 SOURCES = "Knowledge Base/Sources/Documents"
 #: ODD without the number that no version can bind, and with the backlink that no version counts.
@@ -195,6 +201,48 @@ KIT_FILES = {
     "strays/copy.md": b"# Spare copy\n", "scripts/copy.md": b"# Spare copy\n",
     ".hidden.txt": b"no\n", ".cache/x.txt": b"no\n", "_attachments/x.txt": b"no\n", "inner/tool.sh": b"no\n",
 }
+
+
+def surveyed(text: str, header: str = "") -> str:
+    return f"---\ntype: insight\n{header}---\n\n# Quay survey\n\n{text}\n"
+
+
+#: Made-up secrets, in parts so that no scanner of the repository takes one for real: one of a known form, one that only
+#: its characters give away, that one with a coded character, and the lines around a private key.
+KNOWN, BARE = "AKIA" + "Q" * 16, (string.ascii_letters + string.digits)[-40:]
+CODED = f"{BARE[:20]}%{ord(BARE[20]):02X}{BARE[21:]}"
+FRAME = "-----{} PRIVATE" + " KEY-----"
+#: Files with a secret or with what looks like one, and what Python does with the whole file.
+HOLDING = {
+    **{f"{spec.name} in the text": (surveyed(f"See {spec.samples[0]} there."), "refused")
+       for spec in scrubber.CREDENTIAL_PATTERNS},
+    "a bare token": (surveyed(BARE), "refused"),
+    "with a percent sign in the text": (surveyed(f"See %41{KNOWN[1:]} there."), "refused"),
+    "in a value of the header": (surveyed("Dry.", f"kept: {KNOWN}\n"), "refused"),
+    # Only the whole file shows these: no field of the reply holds the secret and what makes it one.
+    "in a comment of the header": (surveyed("Dry.", f"kept: a # {KNOWN}\n"), "refused"),
+    "behind its label in the header": (surveyed("Dry.", f"api_key: {BARE[:20]}\n"), "refused"),
+    "in the name of a linked page": (surveyed(f"See [[{INSIGHTS}/{BARE}]] there."), "refused"),
+    "from the header into the text": (
+        surveyed(FRAME.format("END"), f"kept: '{FRAME.format('BEGIN')}'\n"), "refused"),
+    # And only a field shows these: Python masks the field, and the file goes out beside it.
+    "over two lines of the header": (surveyed("Dry.", f'kept: "{KNOWN[:9]}\\\n  {KNOWN[9:]}"\n'), "scrubbed"),
+    "with an escape in the header": (surveyed("Dry.", f'kept: "\\u0041{KNOWN[1:]}"\n'), "scrubbed"),
+    "in a text that reads as an address": (f"---\ntype: insight\n---\nsee:{CODED}\n", "scrubbed"),
+    "in the title of a linked page": (surveyed(f"See [[{INSIGHTS}/Quay key]] there."), "scrubbed"),
+    # What only looks like one.
+    "a label alone": (surveyed("Password and token: ask at the quay.", "api_key: quay\n"), "served"),
+    "a hash and an id": (surveyed(f"{'ab' * 32} and 00000000-0000-4000-8000-0000000000d1"), "served"),
+    "a token in two parts": (surveyed(f"{BARE[:20]}-{BARE[20:]}"), "served"),
+    "a coded token in the text": (surveyed(f"see:{CODED}"), "served"),
+    "a secret over two lines of the text": (surveyed(f"{KNOWN[:9]}\n{KNOWN[9:]}"), "served"),
+    "a mask": (surveyed(f"token={scrubber.NOTICE}"), "served"),
+}
+#: The pages that those link to, which a reply shows by their titles.
+NAMED = {f"{INSIGHTS}/{BARE}.md": "---\ntype: insight\n---\n\n# Quay letters\n",
+         f"{INSIGHTS}/Quay key.md": f"---\ntype: insight\n---\n\n# {KNOWN}\n"}
+#: A file without a header can itself read as an address.
+ADDRESS = f"{SKILLS}/address/SKILL.md"
 #: Folders with more files than the field lists, and with more than Python looks at.
 MANY, VAST = f"{SKILLS}/many", f"{SKILLS}/vast"
 
@@ -239,6 +287,9 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 replies[rel], served = await both(rel)
                 same_reply(replies[rel], served, rel)
                 same_reply(*await both(rel, **HEADER), rel)
+                oracle, served = await both(rel, **WHOLE)
+                same_reply(oracle, served, f"the file of {rel}")
+                assert oracle["content"].endswith(oracle["body"]), rel
             versioned = [rel.rsplit("/", 1)[-1] for rel, reply in replies.items() if "evidence_version" in reply]
             assert versioned == [
                 "watch.mp4.md", "quay.png.md", "plain.md", "bound.md", "extracted.md", "letter.md", "moorings.v2.txt.md"]
@@ -303,6 +354,40 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
     asyncio.run(scenario())
 
 
+def test_a_whole_file_leaves_the_door_only_as_python_sends_it(vault_root, engine):  # noqa: F811
+    """A masked copy that goes out as the whole file loses text at the next edit, and the file itself gives the secret
+    away. Python scans the file's text, and the door has the engine's reply alone."""
+    engine_client = opened(engine)
+    pages = {f"{INSIGHTS}/Survey {at}.md": (name, *case) for at, (name, case) in enumerate(HOLDING.items())}
+    pages[ADDRESS] = ("a file that reads as an address", f"see:{CODED}\n\n# No header\n", "refused")
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            both, _ = readers(client, engine_client, vault_root)
+            texts = {**NAMED, **{rel: text for rel, (_, text, _) in pages.items()}}
+            for rel, text in texts.items():
+                await asyncio.to_thread(save, vault_root, rel, text)
+            for rel in texts:
+                await derived(vault_root, rel)
+            python, door = {}, {}
+            for rel, (name, _, _) in pages.items():
+                oracle, served = await both(rel, **WHOLE)
+                assert (served.status, served.reason) == ("served", None), name
+                assert ("error" in oracle) != ("content" in oracle) and "content" in served.reply, name
+                if "error" in oracle:
+                    assert oracle["error"]["code"] == "SECRET_BLOCKED", (name, oracle)
+                    python[name] = "refused"
+                else:
+                    python[name] = "served" if oracle == served.reply else "scrubbed"
+                released = await asyncio.to_thread(egress.postfilter, "read_memory", served.reply, vault_root)
+                refused = read_door_serve._refuses_file(served)  # noqa: SLF001
+                door[name] = "refused" if refused else "served" if released == served.reply else "scrubbed"
+            assert python == {name: what for name, _, what in pages.values()}
+            assert door == python
+
+    asyncio.run(scenario())
+
+
 def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # noqa: F811
     """Text left out without a word reads as all there is, and a hash beside it would let an edit delete the rest."""
     engine_client = opened(engine)
@@ -316,10 +401,12 @@ def test_a_page_that_python_shows_a_part_of_reads_alike(vault_root, engine):  # 
             for rel in pages:
                 await derived(vault_root, rel)
             for rel in (*WINDOWED, FITTING):
+                same_reply(*await both(rel, **WHOLE), f"the file of {rel}")
                 oracle, served = await both(rel)
                 same_reply(oracle, served, rel)
                 assert ("window" in oracle, "content_hash" in oracle) == ((True, False) if rel in WINDOWED else (False, True)), rel
             for rel, (_, found, cut) in PHOTOS.items():
+                same_reply(*await both(rel, **WHOLE), f"the file of {rel}")
                 for extra in ({}, HEADER):
                     oracle, served = await both(rel, **extra)
                     same_reply(oracle, served, f"{rel} {extra}")
@@ -357,6 +444,7 @@ def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
                 for name in (rel.removeprefix("Knowledge Base/").removesuffix(".md"), replies[rel]["id"]):
                     same_reply(*await both(name), f"{rel} as {name}")
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
+                same_reply(*await both(rel, **WHOLE), f"the file of {rel}")
             assert [reply["title"] for reply in replies.values()] == [
                 "tide log", "The night watch", "A draft", "No header", "steps"]
             assert ["skill" in reply for reply in replies.values()] == [True, True, False, False, True]

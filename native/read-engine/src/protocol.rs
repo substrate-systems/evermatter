@@ -283,6 +283,7 @@ pub struct Record {
     pub path: String,
     pub unit: String,
     pub revision: i64,
+    /// The text to decide by, where the reply shows it otherwise.
     pub fragment: String,
 }
 

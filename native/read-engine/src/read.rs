@@ -91,6 +91,8 @@ pub struct State {
 #[derive(Debug, PartialEq, Eq)]
 enum Part {
     Text,
+    /// The text, and beside it all that the page's file holds.
+    Raw,
     /// The frontmatter alone.
     Header,
     /// The text, and the page's units.
@@ -473,7 +475,8 @@ fn arguments(args: &Value) -> Result<(String, Part), Reason> {
             asked = match (option.as_str(), value) {
                 ("unit_ref", Value::String(reference)) => Part::Unit(reference.to_owned()),
                 ("frontmatter_only", Value::Bool(true)) => Part::Header,
-                ("frontmatter_only", Value::Bool(false)) => Part::Text,
+                ("include_raw", Value::Bool(true)) => Part::Raw,
+                ("frontmatter_only" | "include_raw", Value::Bool(false)) => Part::Text,
                 _ => return Err(Reason::ArgsUnported),
             };
         }
@@ -838,6 +841,8 @@ struct Page {
     revision: i64,
     /// Whether the page has a header. One without it reads as an empty mapping.
     headed: bool,
+    /// What the file holds before its body.
+    head: String,
     frontmatter: Y,
     body: String,
 }
@@ -892,13 +897,14 @@ impl Page {
             return Err(Reason::PageUnported);
         }
         let headed = text.starts_with("---");
-        let (frontmatter, body) = if headed {
+        let (head, frontmatter, body) = if headed {
             let (header, body) = split_frontmatter(&text).ok_or(Reason::PageUnported)?;
+            let head = text.strip_suffix(body).ok_or(Reason::PageUnported)?.to_owned();
             let read = yaml::parse_while(header, Mode::Frontmatter, &|| !control.late())
                 .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?;
-            (read, body.to_owned())
+            (head, read, body.to_owned())
         } else {
-            (Y::Map(Vec::new()), text)
+            (String::new(), Y::Map(Vec::new()), text)
         };
         Ok(Page {
             path,
@@ -906,6 +912,7 @@ impl Page {
             mtime,
             revision,
             headed,
+            head,
             frontmatter,
             body,
         })
@@ -1530,7 +1537,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
-    let cut = if header_only { None } else { state.sources.cut(&page, raw)? };
+    let whole = admitted.part == Part::Raw;
+    let cut = if header_only || whole { None } else { state.sources.cut(&page, raw)? };
     let ocr = state.sources.ocr_told(&page.frontmatter);
     if (cut.is_some() && admitted.part != Part::Text) || (ocr.is_some() && matches!(admitted.part, Part::Unit(_))) {
         return Err(Reason::PageUnported);
@@ -1577,7 +1585,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     }
     let memory_ref = memory_ref(reference.as_deref(), state);
     let units = match &state.units {
-        Some(vocabulary) if admitted.part != Part::Text => {
+        Some(vocabulary) if matches!(admitted.part, Part::Units | Part::Unit(_)) => {
             // Python lists the units of a waiting page from its text.
             if !derived {
                 return Err(Reason::DerivationBehind);
@@ -1615,6 +1623,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let titled = state.surface.links_by_title && !raw;
     let body = cut.as_ref().map_or(&page.body, |cut| &cut.body);
     let (shown, listed) = shown_text(&reader, admitted, body, titled, units.as_ref())?;
+    // Python scans the whole file as it is stored, before it shows the links by title. The door scans what stands here.
+    let stored = if whole && shown.body != page.body { format!("{}{}", page.head, page.body) } else { String::new() };
     control.stop_reason().map_or(Ok(()), Err)?;
     let named = memory_ref.as_ref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref)));
     let frontmatter = ("frontmatter".to_owned(), page.frontmatter.to_json());
@@ -1631,6 +1641,8 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         let id = page_id(reference.as_deref(), &page.path, &page.sha256);
         fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
         fields.extend(named);
+        // The file with its links shown as in the body, which ends it.
+        let content = whole.then(|| ("content".to_owned(), J::Str(format!("{}{}", page.head, shown.body))));
         fields.extend([
             ("path".to_owned(), J::str(&page.path)),
             frontmatter,
@@ -1638,6 +1650,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             ("content_hash".to_owned(), J::str(&page.sha256)),
             mtime,
         ]);
+        fields.extend(content);
         fields.extend(evidence_version(&page).filter(|_| raw));
     }
     fields.extend(listed.map(|units| ("units".to_owned(), units)));
@@ -1653,7 +1666,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         fields.push(("skill".to_owned(), skill::block(&state.skills, Some((skills, files)))));
     }
     fields.extend(ocr);
-    Ok(served(request, &page, memory_ref, fields, records, false, revision))
+    let mut reply = served(request, &page, memory_ref, fields, records, false, revision);
+    reply.records[0].fragment = stored;
+    Ok(reply)
 }
 
 /// A file's bytes and `st_mtime`, when nothing changed it while it was read.
@@ -2035,18 +2050,20 @@ mod tests {
     }
 
     #[test]
-    fn only_a_stated_frontmatter_only_asks_for_the_frontmatter() {
+    fn only_a_stated_option_changes_what_a_read_shows() {
         let read = |args: Value| arguments(&args);
         for (options, part) in [
             (serde_json::json!(null), Part::Text),
             (serde_json::json!({}), Part::Text),
             (serde_json::json!({"frontmatter_only": false}), Part::Text),
             (serde_json::json!({"frontmatter_only": true}), Part::Header),
+            (serde_json::json!({"include_raw": false}), Part::Text),
+            (serde_json::json!({"include_raw": true}), Part::Raw),
         ] {
             assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Ok(("a".into(), part)));
         }
         for options in [
-            serde_json::json!({"include_raw": true}),
+            serde_json::json!({"include_raw": true, "frontmatter_only": false}),
             serde_json::json!({"frontmatter_only": "true"}),
             serde_json::json!({"frontmatter_only": true, "links": true}),
             serde_json::json!({"for_edit": true}),
@@ -2166,6 +2183,7 @@ mod tests {
             mtime: 0.0,
             revision: 1,
             headed: true,
+            head: String::new(),
             frontmatter: yaml::parse(frontmatter, Mode::Frontmatter).unwrap(),
             body: body.into(),
         }
