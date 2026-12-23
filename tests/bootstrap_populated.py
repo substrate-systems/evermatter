@@ -8,7 +8,8 @@ The blocks and what bounds them in the core and sections:
 
 - `due_state`: built here from more rows than `due_state.TOP_LIMIT` with long refs and
   every category present; the core serves a counts summary of at most 300 bytes.
-- `latency`: every watched (tool, deep) pair breaches for the calling client.
+- `latency`: every watched (tool, deep) pair breaches for the calling client, and every
+  sub-second command has an open item, the longest name first.
   Compact and session rows carry the advisory fields; full and diagnostics rows
   retain `DOMINANT_SPANS` spans. The core carries only `LATENCY_POINTER`.
 - custom entity types: nothing in the code caps their count, so `CUSTOM_ENTITY_TYPES` is
@@ -113,6 +114,21 @@ def maximal_due_state() -> dict:
     return block
 
 
+def _maximal_items() -> list[dict]:
+    """An open item for every sub-second command, deep and plain, each figure at its widest."""
+    rows = []
+    for command in sorted(latency_watch.sub_second_commands(), key=len, reverse=True):
+        for deep in (False, True):
+            row = {
+                "command": command, "public": command, "deep": deep, "startup": True,
+                "implementation": "fallback", "longest_stage": "recall.working_set.catalogue.graph",
+                "work_ms": 99_999, "waiting_ms": 99_999, "last_good_release": "9999.99.99",
+                "calls": latency_watch.BLOCK_CALLS, "slow": latency_watch.BLOCK_CALLS, "limit_ms": 5000,
+            }
+            rows.append(row | {"verdict": "miss", "says": latency_watch._says(row, True)})
+    return rows
+
+
 def maximal_latency(*, full: bool = False) -> list[dict]:
     watch = latency_watch.reset(started_at=0.0, clock=lambda: 1_000_000.0)
     names = [f"recall.stage.span-name-{index}" for index in range(latency_watch.DOMINANT_SPANS + 3)]
@@ -127,7 +143,9 @@ def maximal_latency(*, full: bool = False) -> list[dict]:
                     spans=[{"name": name, "ms": 10_000.0 + index} for index, name in enumerate(names)],
                     at=999_990.0,
                 )
-    rows = latency_watch.bootstrap_block("claude-code", now=1_000_000.0, full=full)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(latency_watch, "open_items", _maximal_items)
+        rows = latency_watch.bootstrap_block("claude-code", now=1_000_000.0, full=full)
     latency_watch.reset()
     assert rows
     return rows

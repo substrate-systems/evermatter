@@ -311,7 +311,7 @@ def create_new(session, manager, manifest_path, manifest_text, *, why, request_i
                                     # A new intent: a cutover failure recorded earlier belongs to an earlier create.
                                     runtime.create_failure = None
                             if runtime is not None and intent is not None and not routine:
-                                runtime._admitted_token = None
+                                runtime.withdraw_admission()
                     if owed is not None:
                         # The renewer reports the new head while this request finishes, so its reply can confirm.
                         manager.request_store_renewal()
@@ -1533,7 +1533,8 @@ def _settle(session, runtime, token, facts, staged, action, reason, check, *, un
         # writer stays open for the next read (D15).
         if action == "adopt" and not gate.enter_context(
                 reader_gate.gate_for(runtime.path).closed_for_copy(
-                    takeover.SETTLE_DRAIN_SECONDS, refusal=connection.settling_busy)):
+                    takeover.SETTLE_DRAIN_SECONDS, refusal=connection.settling_busy,
+                    door=runtime.door_transition())):
             return takeover.OUTLASTED, "the live store is still open"
         if not runtime.retire_idle_handle(drain_seconds=max(0.0, until - time.monotonic())):
             return takeover.OUTLASTED, "the live store is still borrowed"
@@ -1638,7 +1639,7 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
     # A routine create in an admitted tenure never comes here: `_finish_routine` and the store thread's
     # `cut_over_local` finish it and keep the tenure (design D1). Here the tenure is not admitted.
     with manager._report_lock:
-        runtime._admitted_token = None
+        runtime.withdraw_admission()
     fence = fence_client.collection_store_fence()
     supersedes = intent.get("supersedes")
     # A supersede moves the fence from the unadmitted store it binds, so like a first cut it revokes the token.
@@ -1685,7 +1686,7 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
                 if error.code != "COLLECTION_STORE_MARKER_CONFLICT":
                     raise
                 with manager._report_lock:
-                    runtime._admitted_token = None
+                    runtime.withdraw_admission()
                 return {**recovered, "status": "pending", "reason": error.code}
             if intent["kind"] == authority.CREATE:
                 # A migration publishes no view: its imported files are already current.
@@ -1710,7 +1711,7 @@ def _resume_locked(session, fence_client, *, preparation_token=None, on_admit=No
             return result
         except BaseException:
             with manager._report_lock:
-                runtime._admitted_token = None
+                runtime.withdraw_admission()
             raise
 
 
@@ -2294,7 +2295,7 @@ def _upgrade_marker(session, writer, token):
     upgraded = authority.upgraded_marker(session.root, writer.connection, marker)
     state_migration.record_collection_store_compatibility(session.root, authority_check=lambda: session.require(token))
     with session.manager._report_lock:
-        session.manager._collection_store._admitted_token = None
+        session.manager._collection_store.withdraw_admission()
     _replace_marker(session, token, raw, json.dumps(upgraded, sort_keys=True, separators=(",", ":")).encode())
     return True
 

@@ -133,6 +133,9 @@ class DoctorCheck:
     message: str
     remediation: str | None = None
     details: dict | None = None
+    #: False for a fault that a restart does not cause and a newer release may fix. The check still
+    #: shows `fail`; the report's `success`, which the upgrade and restart preflights read, ignores it.
+    blocks_start: bool = True
 
     def as_dict(self) -> dict:
         data = {
@@ -143,6 +146,8 @@ class DoctorCheck:
         }
         if self.details is not None:
             data["details"] = self.details
+        if not self.blocks_start:
+            data["blocks_start"] = False
         return data
 
 
@@ -153,7 +158,7 @@ class DoctorReport:
 
     @property
     def success(self) -> bool:
-        return not any(c.status == "fail" for c in self.checks)
+        return not any(c.status == "fail" and c.blocks_start for c in self.checks)
 
     def as_dict(self) -> dict:
         return {
@@ -170,6 +175,7 @@ def _check(
     remediation: str | None = None,
     *,
     details: dict | None = None,
+    blocks_start: bool = True,
 ) -> DoctorCheck:
     return DoctorCheck(
         id=id_,
@@ -177,6 +183,7 @@ def _check(
         message=message,
         remediation=remediation,
         details=details,
+        blocks_start=blocks_start,
     )
 
 
@@ -4062,7 +4069,7 @@ def _check_remote_probes() -> list[DoctorCheck]:
 
 
 def _check_latency() -> DoctorCheck:
-    """Independent ledger, activation-log and retained-ring latency evidence."""
+    """The judge's verdicts, then independent ledger, activation-log and retained-ring evidence."""
     from . import call_ledger, latency_watch, query_log
 
     details: dict[str, object] = {"contract_revision": latency_watch.contract_revision()}
@@ -4090,6 +4097,13 @@ def _check_latency() -> DoctorCheck:
             sources[name] = {"population": "retained", "observation_failures": live.failures}
         except Exception:  # noqa: BLE001 - one failed source cannot hide another
             sources[name] = {"population": "unavailable", "observation_failures": 1}
+    try:
+        core = latency_watch.judged_verdicts(now=now)
+    except Exception:  # noqa: BLE001 - an unreadable judge is one more unavailable source
+        core = []
+        sources["latency-judge"] = {"failed_reads": 1, "population": "unavailable"}
+    details["core"] = core
+    core_text = latency_watch.core_summary(core) if core else "The sub-second commands could not be judged."
     details["sources"] = sources
     # Caller identities stay internal to the watch for bootstrap isolation.
     details["rows"] = [{key: value for key, value in row.items() if key != "client"} for row in rows]
@@ -4101,8 +4115,13 @@ def _check_latency() -> DoctorCheck:
     incomplete = details["contract_revision"] is None or any(source.get("failed_reads") or source.get("malformed_rows")
                      or source.get("unknown_window_rows") or source.get("observation_failures")
                      for source in sources.values())
-    if warnings:
-        return _check("latency", "warn", "; ".join(warnings),
+    if any(row["verdict"] == "miss" for row in core):
+        return _check("latency", "fail", "; ".join([core_text, *warnings]),
+                      "Fix the slow command, or go back to the release named here. The item closes by itself "
+                      "after a block of its calls without a miss.",
+                      details=details, blocks_start=False)
+    if warnings or any(row["verdict"] == "not met yet" and "slow" in row for row in core):
+        return _check("latency", "warn", "; ".join([*warnings, core_text]),
                       "Read the independent source coverage and dominant spans in docs/observability.md.",
                       details=details)
     message = "No observed latency breach; acceptance is not measured."
@@ -4112,7 +4131,7 @@ def _check_latency() -> DoctorCheck:
         message += " Some populations have insufficient samples."
     if incomplete:
         message += " Source coverage is incomplete or unavailable."
-    return _check("latency", "warn" if incomplete else "pass", message, details=details)
+    return _check("latency", "warn" if incomplete else "pass", f"{message} {core_text}", details=details)
 
 
 #: The census window, the most rows one doctor run reads for it, and the most
@@ -4955,7 +4974,8 @@ def render_human(report: DoctorReport) -> str:
         lines.append("")
         lines.append(status.upper())
         for check in rows:
-            lines.append(f"- {check.id}: {check.message}")
+            note = " (does not block an upgrade or restart)" if status == "fail" and not check.blocks_start else ""
+            lines.append(f"- {check.id}: {check.message}{note}")
             if check.remediation:
                 lines.append(f"  fix: {check.remediation}")
     return "\n".join(lines)

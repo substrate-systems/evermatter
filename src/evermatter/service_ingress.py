@@ -25,6 +25,7 @@ from typing import Any
 import httpx
 
 from . import wire_headers
+from .read_door_ingress import DoorReply, DoorUpstream, held_body
 
 ASGIMessage = dict[str, Any]
 Receive = Callable[[], Awaitable[ASGIMessage]]
@@ -281,6 +282,14 @@ async def _reply(send: Send, status: int, body: bytes, content_type: bytes) -> N
     await send({"type": "http.response.body", "body": body})
 
 
+async def _send_whole(send: Send, reply: DoorReply) -> None:
+    try:
+        await send({"type": "http.response.start", "status": reply.status, "headers": _headers(reply.headers)})
+        await send({"type": "http.response.body", "body": reply.body})
+    except Exception:  # noqa: BLE001 - downstream is gone
+        pass
+
+
 def _jsonrpc_error(request_id: object, message: str, data: dict | None = None) -> bytes:
     error: dict[str, object] = {"code": -32000, "message": message}
     if data is not None:
@@ -347,6 +356,8 @@ class ServiceIngress:
         self, limits: IngressLimits | None = None, *, ingress_key: str | None = None
     ) -> None:
         self.limits = limits or IngressLimits()
+        #: The read door, when this service runs one. It is offered a request before the worker is.
+        self.door: DoorUpstream | None = None
         # The stamp is written under both spellings; the worker-side guards
         # strip a caller's copies of either before it is applied.
         self._local_stamp: tuple[tuple[bytes, bytes], ...] = (
@@ -453,6 +464,8 @@ class ServiceIngress:
         await asyncio.gather(
             *self._active, *(s.task for s in streams if s.task), return_exceptions=True
         )
+        if self.door is not None:
+            await self.door.aclose()
 
     async def __call__(self, scope: ASGIMessage, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
@@ -595,6 +608,16 @@ class ServiceIngress:
                 headers.append((b"forwarded", b"for=unknown"))
         elif scope.get(LOCAL_INGRESS_SCOPE_KEY) is True:
             headers.extend(self._local_stamp)
+        if self.door is not None and self.door.wants(scope):
+            if body is None:
+                body, receive = await held_body(receive)
+            if body is not None and self.door.wants(scope, body):
+                answer = await self.door.offer(scope, target, headers, body)
+                if isinstance(answer, DoorReply):
+                    await _send_whole(send, answer)
+                    return
+                # The door passed, so the worker answers. It receives this request for the first time.
+                headers.append(answer)
         body_complete = asyncio.Event()
         if body is not None:
             body_complete.set()

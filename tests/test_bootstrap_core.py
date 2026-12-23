@@ -24,6 +24,7 @@ from evermatter import (
     bootstrap_core,
     capabilities,
     commands,
+    latency_watch,
     mutation_terminal,
     prominence,
     request_budget,
@@ -84,7 +85,9 @@ SECTION_BYTE_CEILINGS = {
     "epistemics": 5_800,
     # Raised from 2,200 to 2,450 for the `store` block's `vault_id` and read-only fields
     # (name-the-serving-vault): a store id adds 38 bytes and a read-only vault about 50.
-    "diagnostics_reading": 2_450,
+    # Raised from 2,450 to 3,000 for the open core-command items (keep-core-commands-under-their-bar):
+    # the oldest one's sentence, a count and four more names, at every command slow (2,731 bytes).
+    "diagnostics_reading": 3_000,
 }
 
 #: `cloud` is the reduced surface an Evermatter Cloud cell serves: the product surface
@@ -502,8 +505,10 @@ def test_the_vault_derived_blocks_are_bounded_in_the_core(monkeypatch, surface):
     assert listed["more"].startswith("+")
     assert len(_text(core["due_state"])) <= 300
     assert core["due_state"]["list"] == "section=epistemics"
-    assert core["latency"] == bootstrap_core.LATENCY_POINTER
-    assert len(_text({"latency": core["latency"]})) <= 60
+    # With every sub-second command slow, the core still names one and counts the rest.
+    assert core["latency"].startswith("slow: ")
+    assert core["latency"].endswith("; section=diagnostics_reading")
+    assert len(_text({"latency": core["latency"]})) <= 100
 
 
 @pytest.mark.parametrize("surface", SURFACES)
@@ -530,7 +535,9 @@ def test_the_sections_and_session_serve_due_state_and_the_latency_advisory(monke
 @pytest.mark.parametrize("profile", ("full", "diagnostics"))
 def test_full_profiles_retain_every_dominant_span_and_coverage(monkeypatch, surface, profile):
     payload = _bootstrap(monkeypatch, "maximal", surface, populated=True, profile=profile)
-    for row in payload["latency"]:
+    items = [row for row in payload["latency"] if "says" in row]
+    assert len(items) == 2 * len(latency_watch.sub_second_commands())
+    for row in payload["latency"][len(items):]:
         spans = row["dominant_spans"]
         assert len(spans) == 5
         assert spans[0] == {"name": "recall.stage.span-name-7", "ms": 250_175, "calls": 25}

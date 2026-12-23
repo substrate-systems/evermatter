@@ -1,0 +1,335 @@
+//! `recall_context` for the vault's owner, answered from one snapshot of the store and of the two sidecars that index
+//! what exists: the activation index (`working_set_index.py`) and the context catalogue (`context_catalogue.py`).
+//!
+//! Python is the oracle: `commands.op_activate_context` in its maps mode. Each module here cites the function that it
+//! follows. The worker computes the frame's `state.recall` with its own registries
+//! (`read_engine_recall_state.recall_frame_state`): vocabulary and constants, never a stage's result.
+//!
+//! The packet is made of parts (`parts.rs`). While one is missing, `admit` refuses every recall before any work, and
+//! `report` names it in the engine's status.
+
+mod anaphora;
+mod anchors;
+mod asked;
+mod band;
+mod catalogue;
+mod conversation;
+mod day;
+mod handed;
+mod leads;
+mod map;
+mod moment;
+mod parts;
+mod pyjson;
+mod reach;
+mod resolve;
+mod slice;
+mod state;
+mod text;
+mod tokens;
+mod turn;
+mod units;
+mod work;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::Arc;
+
+use rusqlite::Connection;
+use serde::Deserialize;
+use serde_json::Value;
+
+use crate::json::J;
+use crate::protocol::{Reason, Record, Reply, Request, Status, StoreRef, Timings};
+use crate::read::{self, Reader};
+use crate::resident::Resident;
+use crate::search;
+use crate::search::pages::Pages;
+use crate::store::{Control, Window, STORE_FILE};
+
+use anchors::Anchors;
+use asked::{Asked, Bounds, Host};
+pub use catalogue::World;
+use catalogue::{Row, COLLECTION};
+use conversation::Conversation;
+use handed::Stands;
+use leads::{Basis, Meaning};
+use map::State;
+use parts::{missing, Draft, Parts};
+use resolve::Names;
+use slice::Leads;
+use state::States;
+use turn::Language;
+
+pub use parts::report;
+pub use work::{Corpora, Stand, WordRules};
+
+/// The `recall` part of a request's `state`, as `read_engine_recall_state.recall_frame_state` builds it.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Frame {
+    files: Files,
+    stamp: Stamp,
+    /// The language of a turn, as the JSON text of `turn::Sent`: it is read once, not with each frame.
+    language: String,
+    placement: catalogue::Placement,
+    map: map::Spelling,
+    slice: slice::Spelling,
+    anchors: anchors::Shape,
+    states: state::Rules,
+    leads: leads::Rules,
+    room: Bounds,
+    conversation: Conversation,
+    host: Host,
+    /// The rules of the other parts, by the part's name.
+    #[serde(default)]
+    parts: HashMap<String, Value>,
+    #[serde(default)]
+    trial: Option<Trial>,
+    /// Whether the worker encodes a turn with the encoder of its pages.
+    shares_encoder: bool,
+}
+
+/// The parts that a parity test asks for alone while others are missing. The worker never sends one.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Trial {
+    parts: Vec<String>,
+    /// The characters that each part held back in Python's packet, by the part's name.
+    reserves: HashMap<String, i64>,
+    /// The characters that Python's packet had taken before a part ran, by the part's name.
+    used: HashMap<String, i64>,
+    stands: Stands,
+}
+
+/// The names of the two sidecars.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Files {
+    activation: String,
+    catalogue: String,
+}
+
+/// What the worker's stamp of the recall corpus holds besides the store's own rows (`FreshnessSnapshot`).
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Stamp {
+    parser: String,
+    policy: String,
+    access: String,
+}
+
+impl Stamp {
+    /// `working_set_runtime._key_text(snapshot.projection_key("kb"))`: a sidecar with this stamp has folded in
+    /// every page of this snapshot.
+    fn written(&self, reader: &Reader, revision: i64) -> Result<String, Reason> {
+        let (pages, rows): (i64, Option<String>) = reader
+            .conn
+            .query_row(
+                "SELECT COUNT(*), (SELECT value FROM meta WHERE key = 'frequency_revision') FROM pages WHERE in_kb = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(reader.fail(Reason::StoreError))?;
+        let rows = rows.as_deref().unwrap_or("None");
+        let Stamp { parser, policy, access } = self;
+        Ok(format!("({pages}, {revision}, 'store:{revision}:{rows}:parser:{parser}'):{policy}:{access}"))
+    }
+}
+
+/// What a recall reads of one snapshot.
+struct Recall<'a> {
+    asked: &'a Asked,
+    frame: &'a Frame,
+    reader: &'a Reader<'a>,
+    pages: &'a Pages<'a>,
+    search: &'a search::State,
+    activation: &'a Connection,
+    catalogue: &'a Connection,
+    language: Arc<Language>,
+    anchors: Arc<Anchors>,
+    world: Arc<World>,
+    /// The state of the corpus that this snapshot has, as the reply and the sidecars write it (`FreshnessSnapshot`).
+    stamp: String,
+    graph: String,
+    meaning: Option<Meaning<'a>>,
+    resident: &'a Arc<Resident>,
+    store: &'a StoreRef,
+    control: &'a Control,
+}
+
+impl Recall<'_> {
+    /// The characters that the packet's own parts may take, beside what is held back for the others.
+    fn room(&self, draft: &Draft) -> i64 {
+        draft.limit - self.frame.room.next_action - draft.reserved
+    }
+
+    /// The current state of an anchor or a collection.
+    fn state(&self, row: &Row) -> Result<Option<State>, Reason> {
+        let states = States { reader: self.reader, pages: self.pages, rules: &self.frame.states };
+        self.anchors.get(&row.id).map_or(Ok(None), |anchor| states.of(anchor))
+    }
+
+    /// What the turn reached.
+    fn leads(&self) -> Result<Leads, Reason> {
+        let turn = self.language.analyse(&self.asked.turn)?;
+        let names = Names::of(&self.anchors, &self.language, self.frame.leads.resolution());
+        let basis = Basis {
+            reader: self.reader,
+            pages: self.pages,
+            anchors: &self.anchors,
+            activation: self.activation,
+            names: &names,
+            language: &self.language,
+            rules: &self.frame.leads,
+            meaning: self.meaning.as_ref(),
+            conversation: &self.frame.conversation,
+            refresh: self.asked.refresh,
+        };
+        basis.leads(&self.asked.turn, &turn)
+    }
+
+    /// The words that the parts rank by: the turn's, and those of the focus that its caller gave it.
+    fn said(&self) -> String {
+        format!("{}\n{}", self.asked.turn, self.frame.conversation.focus)
+    }
+
+    /// The generation of the collection that a manifest describes, as a read of its rows reports it.
+    fn generation(&self, manifest: &str) -> Result<i64, Reason> {
+        self.reader
+            .conn
+            .prepare_cached("SELECT generation FROM collections WHERE manifest_path = ?")
+            .and_then(|mut statement| statement.query_row([manifest], |row| row.get(0)))
+            .map_err(self.reader.fail(Reason::StoreError))
+    }
+
+    /// Record a served line, and the page that its state names, so that the door decides the release of both.
+    fn serves(&self, draft: &mut Draft, row: &Row, state: Option<&State>, line: String) -> Result<(), Reason> {
+        // A topic is a name of the vault's vocabulary, not a page.
+        if row.path.is_empty() {
+            return Ok(());
+        }
+        // A collection's manifest has no revision among the pages.
+        let revision = if row.kind == COLLECTION { self.generation(&row.path)? } else { self.pages.revision(&row.path)? };
+        if let Some(path) = state.and_then(|state| state.path.as_ref()).filter(|path| **path != row.path) {
+            draft.records.push(Record {
+                path: path.clone(),
+                unit: path.clone(),
+                revision: self.pages.revision(path)?,
+                fragment: line.clone(),
+            });
+        }
+        draft.records.push(Record { path: row.path.clone(), unit: row.reference.clone(), revision, fragment: line });
+        Ok(())
+    }
+}
+
+/// A recall the engine may serve once its window opens.
+pub struct Admitted {
+    read: read::State,
+    search: search::State,
+    frame: Frame,
+    asked: Asked,
+    parts: Parts,
+}
+
+/// The decisions that read no store. They run before the window opens.
+pub fn admit(request: &Request) -> Result<Admitted, Reason> {
+    let sent = request.state.get("recall").ok_or(Reason::BadFrame)?;
+    if sent.get("trial").is_none() && !missing().is_empty() {
+        return Err(Reason::NotPorted);
+    }
+    let (read, search) = search::open(request)?;
+    let frame: Frame = serde_json::from_value(sent.clone()).map_err(|_| Reason::BadFrame)?;
+    if search.vectors.is_some() && !frame.shares_encoder {
+        return Err(Reason::VectorLane);
+    }
+    let asked = Asked::parse(&request.args, &frame.room, &frame.host)?;
+    let parts = parts::admit(&asked, &frame.parts, frame.trial.as_ref())?;
+    Ok(Admitted { read, search, frame, asked, parts })
+}
+
+pub fn serve(
+    request: &Request,
+    admitted: &Admitted,
+    window: &mut Window,
+    resident: &Arc<Resident>,
+) -> Result<Reply, Reason> {
+    let Admitted { read: state, search, frame, asked, parts } = admitted;
+    let control = window.control();
+    let vectors = search.vectors.as_ref().map(|vectors| (vectors, Path::new(&vectors.sidecar.file)));
+    let sidecars = [Path::new(&frame.files.activation), Path::new(&frame.files.catalogue)];
+    // The snapshots of the sidecars come before the store's, so their stamps show a page that changed after them.
+    for name in sidecars.into_iter().chain(vectors.map(|(_, name)| name)) {
+        if !window.granted(name) {
+            return Err(Reason::DerivationBehind);
+        }
+        window.read(name)?;
+    }
+    read::recall_settled(window, state, &control)?;
+    window.read(Path::new(STORE_FILE))?;
+    let window = &*window;
+    let [activation, catalogue] = sidecars.map(|name| window.opened(name));
+    let (activation, catalogue) = (activation?, catalogue?);
+    let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
+    search::current(&reader, search)?;
+    let pages = search.pages(&reader);
+    let meaning = match vectors {
+        None => None,
+        Some((vectors, name)) => {
+            let sidecar = window.opened(name)?;
+            let width = vectors.sidecar.width(sidecar)?;
+            // Both load at once.
+            let encoder = resident.encoder(&vectors.encoder);
+            let matrix = resident.pages(sidecar, &request.store, name, width, &control)?;
+            let fingerprint = vectors.sidecar.fingerprint();
+            Some(Meaning::new(encoder?, matrix, sidecar, fingerprint, &asked.turn, &frame.leads))
+        }
+    };
+    let anchors = anchors::anchors(activation, &frame.anchors)?;
+    if anchors.rows.is_empty() {
+        return Err(Reason::DerivationBehind);
+    }
+    // The revision that Python's snapshot has: a page's commit moves it, unlike the `commit_seq` of the collections.
+    let revision: i64 = reader
+        .conn
+        .query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))
+        .map_err(reader.fail(Reason::StoreError))?;
+    let stamp = frame.stamp.written(&reader, revision)?;
+    let replaced = pages.replaced()?;
+    let current = catalogue::Current { freshness_key: &stamp, activation_token: &anchors.written_token() };
+    let recall = Recall {
+        asked,
+        frame,
+        reader: &reader,
+        pages: &pages,
+        search,
+        activation,
+        catalogue,
+        language: turn::language(&frame.language)?,
+        world: catalogue::world(catalogue, &frame.placement, &current, &replaced)?,
+        stamp,
+        graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
+        anchors,
+        meaning,
+        resident,
+        store: &request.store,
+        control: &control,
+    };
+    let mut draft = Draft::new(asked.limit);
+    let told = parts::run(parts, &recall, &mut draft, frame.trial.as_ref())?;
+    let (mut reply, records, intents) = draft.packet();
+    if let (J::Obj(packet), Some(told)) = (&mut reply, told) {
+        packet.push(("trial".to_owned(), told));
+    }
+    Ok(Reply {
+        id: Some(request.id.clone()),
+        status: Status::Served,
+        reason: None,
+        reply,
+        records,
+        intents,
+        revision: Some(revision),
+        timings: Timings::default(),
+    })
+}

@@ -462,11 +462,13 @@ def mark(name: str) -> None:
         pass
 
 
-def record_span_since(name: str, mark_name: str) -> None:
+def record_span_since(name: str, mark_name: str, *, thread_cpu_from_ns: int | None = None) -> None:
     """Record the interval from `mark_name` to now as span `name`.
 
     A no-op when the mark was never stamped: the mark's own site is soft, so a
     missing mark means that path did not run, not that this one should guess.
+    A caller whose mark and close are on one thread passes its `time.thread_time_ns()` at the mark,
+    and the span then says how much of the interval that thread spent on the CPU.
     """
     try:
         token = MCP_CALL_TOKEN.get()
@@ -477,9 +479,10 @@ def record_span_since(name: str, mark_name: str) -> None:
             started = (entry or {}).get("marks", {}).get(str(mark_name)[:NAME_MAX_CHARS])
         if started is None:
             return
-        record_span(
-            name, (time.monotonic() - float(started)) * 1000.0, past_deadline_fields(float(started))
-        )
+        fields = past_deadline_fields(float(started))
+        if thread_cpu_from_ns is not None:
+            fields[THREAD_CPU_US] = (time.thread_time_ns() - thread_cpu_from_ns) // 1000
+        record_span(name, (time.monotonic() - float(started)) * 1000.0, fields)
     except Exception:  # noqa: BLE001 - instrumentation must never break a call
         pass
 

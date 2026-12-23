@@ -31,7 +31,14 @@ from functools import wraps
 from pathlib import Path
 from typing import NamedTuple
 
-from .. import call_spans, foreground_priority, mutation_lock, request_budget, state_paths
+from .. import (
+    call_spans,
+    foreground_priority,
+    mutation_lock,
+    read_gate,
+    request_budget,
+    state_paths,
+)
 from . import connection, legacy_originals, reader_gate, replica, schema
 
 logger = logging.getLogger(__name__)
@@ -587,6 +594,8 @@ class CollectionStoreRuntime:
         # The (code, reason) of a routine create's last failed cutover, which its collection refuses with
         # until a cutover succeeds (`admission.create_refusal`).
         self.create_failure = None
+        # Before this worker opens the store, so no door window of the last one admits a release (D12 correction 3).
+        read_gate.reset(self.root)
         if not (_bootstrap and not self.path.exists()):
             # Only a producer adopting a copied vault starts before its live store exists.
             initial = self.sample_head()
@@ -599,7 +608,17 @@ class CollectionStoreRuntime:
     def record_acquisition(self, record):
         if self._acquisition is None or self._acquisition.fencing_token != record.fencing_token:
             self._acquisition = record
-            self._admitted_token = None
+            self.withdraw_admission()
+
+    def withdraw_admission(self):
+        """Every un-admission: the read door's gate gets a new epoch, closed, so no window opened before admits."""
+        self._admitted_token = None
+        read_gate.reset(self.root)
+
+    def readmit(self, token):
+        """Give back the admission a step withdrew and then did not need to replace."""
+        self._admitted_token = token
+        read_gate.publish(self.root, self.door_state())
 
     def rebind(self, identity):
         """Serve ``identity``, the ``(store_id, instance_id)`` an owner step made live under the boundary.
@@ -611,6 +630,7 @@ class CollectionStoreRuntime:
         with self.manager._report_lock:
             self._identity = identity
             self._takeover = self._refused = None
+            read_gate.publish(self.root, self.door_state())
 
     def admission_recorded(self, token):
         """Whether ``record_admission(token)`` would change nothing, as for a tenure that kept its admission."""
@@ -623,6 +643,20 @@ class CollectionStoreRuntime:
         self._handed_off = False
         if self._publisher is None:
             self._publisher = _Publisher(self)
+        read_gate.publish(self.root, self.door_state())
+
+    def door_state(self):
+        """``(store_id, instance_id, fencing_token)`` that a read door may serve under, or None while it may not."""
+        manager = self.manager
+        token = manager._fencing_token if manager.config.enabled else 0
+        admitted = token is not None and (not self._bootstrap or self._admitted_token == token)
+        if not admitted or self._identity is None or manager._store_released or manager._store_closed:
+            return None
+        return (*self._identity, token)
+
+    def door_transition(self):
+        """This runtime's transition on the read door's gate: every step that waits on release pins takes one."""
+        return read_gate.transition(self.root, self.door_state)
 
     def publication_held(self, reason):
         """An admission whose publication kept entries hold: the replica stays pending and the publisher retries."""
@@ -721,12 +755,20 @@ class CollectionStoreRuntime:
         if handle is not None:
             if self.manager._store_release_pins or handle.connection.in_transaction:
                 return False
-            # Quiescent close and the reader pool are the only cross-thread handle operations. The pool
-            # has its own lock and lends one reader to one borrower at a time; close leaves a lent
-            # reader to close when its lend ends.
-            self._handle = None
-            self._writer_token = None
-            handle.close()
+            # No bound here: a caller that waits for the door's windows holds its own transition around this one.
+            door = self.door_transition()
+            try:
+                door.begin(time.monotonic())
+                door.ready()
+                door.bump()
+                # Quiescent close and the reader pool are the only cross-thread handle operations. The pool
+                # has its own lock and lends one reader to one borrower at a time; close leaves a lent
+                # reader to close when its lend ends.
+                self._handle = None
+                self._writer_token = None
+                handle.close()
+            finally:
+                door.end()
             # The commit's resident resolver belongs to the writer that held the store, and so do the kept page cuts:
             # a store that another writer replaces may repeat the revisions that key them.
             from ..governance import admitted_view
@@ -746,6 +788,7 @@ class CollectionStoreRuntime:
         """
         manager = self.manager
         until = time.monotonic() + drain_seconds
+        door = self.door_transition()
         if drain_seconds:
             with manager._store_condition:
                 self._retire_drain_until, self._retire_drain_cause = until, drain_cause
@@ -756,16 +799,18 @@ class CollectionStoreRuntime:
                         # Nothing to close, so skip `_report_lock`: a store renewal holds it across its coordinator
                         # call, and a create under the vault boundary retires here after it asks for one (D11).
                         return True
+                door.begin(until)
                 # The report lock comes before the manager lock, so the wait holds neither.
                 with manager._report_lock, manager._lock:
                     if (not (manager._store_borrowers or manager._store_handoff)
-                            and self._retire_handle()):
+                            and door.ready() and self._retire_handle()):
                         return True
                 with manager._store_condition:
                     if (left := until - time.monotonic()) <= 0:
                         return False
                     manager._store_condition.wait(min(0.05, left))
         finally:
+            door.end()
             if drain_seconds:
                 with manager._store_condition:
                     self._retire_drain_until = self._retire_drain_cause = None
@@ -4119,7 +4164,8 @@ class StoreServer:
                     # written with it open. A truncating attempt follows the passive copy of the last turn, so it
                     # copies only the frames past the oldest snapshot's mark and the commits since.
                     with reader_gate.gate_for(runtime.path).checkpoint(
-                            due=retry_due, refusal=connection.copying_busy) as truncating:
+                            due=retry_due, refusal=connection.copying_busy,
+                            door=runtime.door_transition()) as truncating:
                         finished, self._wal_pending = writer.handle.checkpoint_frames(passive=not truncating)
                     metrics.set_gauge("evermatter_store_wal_frames_last_copy", self._wal_pending)
                     if truncating:

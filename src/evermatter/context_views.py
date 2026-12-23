@@ -2220,6 +2220,13 @@ def _slice_reserve(max_chars: int) -> int:
     return reserve if reserve - 1 - len(SLICE_DESCRIPTION) >= len(shortest) + 1 else 0
 
 
+def _slice_empty_description() -> str:
+    return (
+        "Map and slice cover compiled material only. "
+        f"{capabilities.active_call_text('search_memory', {})} reaches captured Sources; an empty slice is not proof of absence."
+    )
+
+
 def _turn_slice(
     prepared: _Prepared, turn_leads: Callable[[CallerView], TurnLeads], *, world: _World | None, limit: int, reserve: int,
     timings: find_types.FindTimings | None,
@@ -2251,10 +2258,7 @@ def _turn_slice(
         if overflow:
             block["overflow"] = overflow
     if state == SLICE_EMPTY:
-        block["description"] = (
-            "Map and slice cover compiled material only. "
-            f"{capabilities.active_call_text('search_memory', {})} reaches captured Sources; an empty slice is not proof of absence."
-        )
+        block["description"] = _slice_empty_description()
         if len(block["description"]) + 1 > reserve:
             block.pop("description")
             block["state"] = state = SLICE_SKIPPED

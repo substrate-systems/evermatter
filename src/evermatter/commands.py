@@ -2647,15 +2647,17 @@ def op_bootstrap(
             core_payload["due_state"] = _filter_bootstrap_payload(
                 core_payload["due_state"], active_descriptor
             )
-    # Compact sections and session carry the calling client's retained-ring advisory;
-    # the core carries only a pointer. The bootstrap contract fixes the full-detail
-    # profiles below; session already normalizes to compact.
+    # Compact sections and session carry the open core-command items and the calling client's
+    # retained-ring advisory; the core carries the items in words, else only a pointer. The
+    # bootstrap contract fixes the full-detail profiles below; session already normalizes to compact.
     latency_block = _bootstrap_latency_block(full=profile in ("full", "diagnostics"))
     if latency_block is not None and core_payload is not None:
         compact_payload = {**compact_payload, "latency": latency_block}
-        # The core carries the fact, not the figures: a client that has gone slow
-        # learns it and where the detail is, at no cost while the service is healthy.
-        core_payload["latency"] = bootstrap_core_module.LATENCY_POINTER
+        # An item says itself; a breach carries the fact and where the figures are. A healthy
+        # service pays nothing.
+        from .latency_watch import core_line
+
+        core_payload["latency"] = core_line(latency_block, bootstrap_core_module.LATENCY_POINTER)
     if section is not None:
         result = bootstrap_core_module.section_payload(compact_payload, section)
     elif session_unavailable is not None:
@@ -2723,7 +2725,7 @@ def _attach_owner_page(vault_root: Path, packet: dict) -> None:
 
 
 def _bootstrap_latency_block(*, full: bool = False) -> list[dict] | None:
-    """The calling client's recall-latency breaches, from the in-process watch only."""
+    """The open core-command items and the calling client's recall breaches, from memory only."""
     try:
         from . import latency_watch
         from .command_surface import mcp_caller_identity

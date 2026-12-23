@@ -276,6 +276,7 @@ class LocalRuntimeActivation:
         self.vault_backup: threading.Thread | None = None
         self.upload_session_sweeper: threading.Thread | None = None
         self.claim_sweeper: threading.Thread | None = None
+        self.latency_judge: threading.Thread | None = None
         self.graph_cleanup_attempted = False
         # Set when this process builds an HTTP app, the only thing that serves
         # `/upload/sessions`; a stdio server never resumes their commits.
@@ -357,6 +358,7 @@ class LocalRuntimeActivation:
         # last minutes after an upgrade. A busy save is queued only while the drainer runs.
         self._start_component("write intake", self._start_write_intake)
         self._start_component("dead-claim sweep", self._start_claim_sweep)
+        self._start_component("latency judge", self._start_latency_judge)
         self._start_component("derived drain", self._start_derived_drain)
         if self._shutdown.is_set():
             self._stop_background_workers()
@@ -760,7 +762,7 @@ class LocalRuntimeActivation:
 
         for thread in (
             self.retrieval_warmup, self.recall_seed_follower, self.matrix_warmup, self.recall_reembed,
-            self.upload_session_sweeper, self.claim_sweeper,
+            self.upload_session_sweeper, self.claim_sweeper, self.latency_judge,
         ):
             if isinstance(thread, threading.Thread) and thread is not threading.current_thread():
                 thread.join()
@@ -832,6 +834,18 @@ class LocalRuntimeActivation:
         from . import write_intake
 
         self.write_intake = write_intake.start(vault_root)
+
+    def _start_latency_judge(self, vault_root: Path) -> None:
+        """Judge the sub-second commands from the call ledger, in the serving HTTP runtime only."""
+        if not self.serves_upload_sessions:
+            return
+        from . import latency_watch
+
+        judge = threading.Thread(
+            target=latency_watch.run_judge, args=(self._shutdown,), name="latency-judge", daemon=True
+        )
+        judge.start()
+        self.latency_judge = judge
 
     def _start_claim_sweep(self, vault_root: Path) -> None:
         """Keep the input of a keyed save whose process died mid-call.

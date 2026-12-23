@@ -1254,8 +1254,9 @@ def bind_vault(
                 invocation_writes_outside_writer,
             )
             from .governance.egress import SelectorCoverageError
-            from .writer_lease import invoke_command
+            from .read_door import command_dispatcher, in_door
 
+            invoke_command = command_dispatcher()
             try:
                 invocation_read_only = invocation_is_read_only(command, kwargs)
             except SelectorCoverageError:
@@ -1301,6 +1302,7 @@ def bind_vault(
                 for refreshed in (False, True):
                     try:
                         call_spans.mark("command.leaf_start")
+                        leaf_cpu_ns = time.thread_time_ns()
                         result = invoke_command(
                             command,
                             *injected,
@@ -1321,8 +1323,11 @@ def bind_vault(
                         break
                     finally:
                         # A refusal can spend the whole request in the dispatcher too.
-                        call_spans.record_span_since("command.leaf", "command.leaf_start")
+                        call_spans.record_span_since(
+                            "command.leaf", "command.leaf_start", thread_cpu_from_ns=leaf_cpu_ns
+                        )
                         call_spans.mark("command.leaf_done")
+                        done_cpu_ns = time.thread_time_ns()
                 from .governance import scrubber as governance_scrubber
 
                 if governance_scrubber._issuance_projection_context(result) is not None:
@@ -1352,7 +1357,9 @@ def bind_vault(
                             observation.capture(result)
                     except Exception:  # noqa: BLE001 - telemetry must not change the response
                         pass
-                if isinstance(result, dict):
+                # The read door's reply is the engine's, which already speaks this surface's names.
+                rendered_here = isinstance(result, dict) and not in_door()
+                if rendered_here:
                     if (
                         serves_no_rendered()
                         and kwargs.get("output_format") is None
@@ -1364,7 +1371,7 @@ def bind_vault(
                     if not (serves_no_rendered() and "projection" in result):
                         # A flat Records page holds exact values. A stored object can look like an authored route.
                         result = capabilities.project_call_routes(result, strict=False)
-                if getattr(command, "names_pages", False) and isinstance(result, dict):
+                if getattr(command, "names_pages", False) and rendered_here:
                     from . import page_names
 
                     # After the dispatcher's release, so the filter judged the paths it names.
@@ -1386,7 +1393,9 @@ def bind_vault(
                 result = with_service_notice(result)
                 result = with_disk_warning(result, tool_name, principal, injected[0])
                 result = with_update_notice(result, injected[0])
-                call_spans.record_span_since("command.postfilter", "command.leaf_done")
+                call_spans.record_span_since(
+                    "command.postfilter", "command.leaf_done", thread_cpu_from_ns=done_cpu_ns
+                )
                 _log_tool_success(
                     tool=tool_name,
                     duration_ms=round((time.perf_counter() - t0) * 1000, 2),

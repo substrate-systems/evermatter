@@ -3,20 +3,26 @@
 The bounded content-free ring and disk readers share one summarizer. Bars come
 from the packaged contract; retained or unreadable traffic is never a census.
 Observation failures cannot change the request that produced them.
+
+The installed judge (`Judge`) is the durable half: it replays the call ledger into
+one verdict for each sub-second command, and keeps a miss open until it ends.
 """
 
 from __future__ import annotations
 
 import collections
+import json
 import logging
 import math
+import os
 import threading
 import time
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from .request_latency_contract import LatencyBar, LatencyContract, load_contract
 
@@ -567,6 +573,20 @@ class SourceRead(list[Sample]):
         }
 
 
+def _row_time(row: dict) -> float | None:
+    try:
+        return datetime.fromisoformat(str(row.get("ts_utc"))).timestamp()
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
+def _row_deep(row: dict, deep_digests: frozenset[str]) -> bool:
+    """The row's `deep` flag; a row from before the flag holds only the argument's digest."""
+    args = row.get("args")
+    shape = args.get("deep") if isinstance(args, dict) else None
+    return row.get("deep") is True or isinstance(shape, dict) and shape.get("sha256") in deep_digests
+
+
 def _row_sample(
     row: Any, *, deep_digests: frozenset[str], activation: bool = False
 ) -> Sample | None:
@@ -575,20 +595,14 @@ def _row_sample(
     tool = "activate_context" if activation else row.get("tool")
     if not isinstance(tool, str):
         return None
-    try:
-        from datetime import datetime
-
-        at = datetime.fromisoformat(str(row.get("ts_utc"))).timestamp()
-    except (TypeError, ValueError, OverflowError):
+    at = _row_time(row)
+    if at is None:
         return None
-    args = row.get("args")
-    deep_shape = args.get("deep") if isinstance(args, dict) else None
-    deep = isinstance(deep_shape, dict) and deep_shape.get("sha256") in deep_digests
     return make_sample(
         at=at,
         tool=tool,
         client=row.get("client") if activation else row.get("client_name"),
-        deep=deep,
+        deep=_row_deep(row, deep_digests),
         total_ms=row.get("duration_ms") if activation else row.get("total_ms"),
         spans=row.get("spans"),
         surface="activation" if activation else "mcp",
@@ -602,8 +616,6 @@ def _row_sample(
 def _read_sources(
     paths: Iterable[Path], *, now: float, window_seconds: float | None, activation: bool = False
 ) -> SourceRead:
-    import json
-
     out = SourceRead()
     deep_digests = _deep_argument_digests()
     window = window_seconds or WINDOW_SECONDS
@@ -677,8 +689,6 @@ def archive_generations_newest_first(archive_dir: Path | None) -> list[Path]:
     the first row of a segment is enough to place it: the same rule
     `obs_cli._ledger_archive_generations` applies for `evermatter logs`.
     """
-    import json
-
     if archive_dir is None:
         return []
     if not archive_dir.exists():
@@ -739,6 +749,448 @@ def holds() -> Watch:
     return _HOLDS
 
 
+# ------------------------------------------------------------------- the installed judge
+#
+# Each sub-second command is judged from its real calls in the call ledger (change
+# `keep-core-commands-under-their-bar`, design D3 and D4). A key is the internal command, the public
+# name, the deep flag and whether the core refused the call. A key's calls form blocks. A block that
+# confirms a miss opens the key's one item, and a block that ends without one closes it. All state is
+# a replay of ledger rows, so a restart loses nothing and a lost state file is rebuilt from the ledger.
+
+JUDGE_BAR_ID = "core-live"
+JUDGE_DEEP_BAR_ID = "core-live-deep"
+#: The contract bar whose operations are the sub-second class. No other list holds a command's class.
+CLASS_BAR_ID = "programme-public-warm"
+#: D3's block rule. The judge's bar gives the limit, the fewest calls that make a verdict and the
+#: longest a block lasts.
+BLOCK_CALLS = 60
+EARLY_CALLS = 20
+EARLY_SLOW = 5
+BLOCK_SLOW = 8
+SLOW_SPREAD_SECONDS = 600.0
+#: Full blocks in a row without a miss before the alert of a command that Python serves arms (D4).
+ARM_BLOCKS = 3
+JUDGE_INTERVAL_SECONDS = 60.0
+JUDGE_STATE_FILENAME = "latency-judge.json"
+_STATE_VERSION = 1
+#: Spans that hold the whole call, its whole body or an unnamed remainder, so none names a stage of it.
+_NOT_STAGES = ("command.leaf", "command.body", "spans.overflow")
+#: The spans whose thread CPU is the call's work. The rest of its wall time is waiting.
+_WORK_SPANS = ("command.leaf", "command.postfilter")
+_SERVED_BY = {  # nosemgrep: ep-word-dict -- the closed `implementation` values of a ledger row, in words.
+    "python": "served by Python",
+    "core": "served by the core",
+    "fallback": "served by Python after the core refused",
+}
+# nosemgrep: ep-word-set -- the closed fields of an open item that the bootstrap block carries.
+_ITEM_FIELDS = (
+    "deep", "implementation", "calls", "slow", "longest_stage", "work_ms", "waiting_ms",
+    "last_good_release", "says",
+)
+
+
+#: The slow commands that the compact advisory names after the one it says.
+NAMED_ITEMS = 4
+
+
+def _named(item: dict) -> str:
+    return item["command"] + (" (deep)" if item["deep"] else "")
+
+
+class _Call(NamedTuple):
+    at: float
+    command: str
+    public: str
+    deep: bool
+    implementation: str
+    release: str | None
+    startup: bool
+    total_ms: float
+    cpu_ms: float | None
+    stages: tuple[tuple[str, float], ...]
+
+
+@lru_cache(maxsize=1)
+def sub_second_commands() -> frozenset[str]:
+    bar = _bar(CLASS_BAR_ID)
+    return frozenset(bar.operations if bar else ())
+
+
+def _judged_call(row: dict, at: float, deep_digests: frozenset[str]) -> _Call | None:
+    """A ledger row as the judge counts it; None for a row outside the sub-second class or a probe's."""
+    from .public_surface import PASSTHROUGH_COMMANDS
+    from .recall_canary import CANARY_CLIENT_NAME
+
+    command, total, bar = row.get("tool"), _timing(row.get("total_ms")), _bar(JUDGE_BAR_ID)
+    if (
+        total is None
+        or bar is None
+        or not isinstance(command, str)
+        or command not in sub_second_commands()
+        or row.get("outcome") not in bar.outcome_inclusion
+        or row.get("probe")
+        or row.get("client_name") == CANARY_CLIENT_NAME
+    ):
+        return None
+    spans = [span for span in row.get("spans") or () if isinstance(span, dict)]
+    cpu = {
+        span.get("name"): _timing(span["fields"].get("thread_cpu_us"))
+        for span in spans
+        if span.get("name") in _WORK_SPANS and isinstance(span.get("fields"), dict)
+    }
+    return _Call(
+        at=at,
+        command=command,
+        public=str(row.get("rendering") or PASSTHROUGH_COMMANDS.get(command, command)),
+        deep=_row_deep(row, deep_digests),
+        implementation=str(row.get("implementation") or "python"),
+        release=row.get("release"),
+        startup=row.get("startup") is True,
+        total_ms=total,
+        cpu_ms=(
+            sum(cpu.get(name) or 0 for name in _WORK_SPANS) / 1000
+            if cpu.get("command.leaf") is not None
+            else None
+        ),
+        stages=_top_spans(span for span in spans if span.get("name") not in _NOT_STAGES),
+    )
+
+
+def _limit_ms(command: str, deep: bool) -> float:
+    deep_bar = _bar(JUDGE_DEEP_BAR_ID)
+    if deep and deep_bar and deep_bar.covers(command, True):
+        return deep_bar.threshold_ms
+    return _bar(JUDGE_BAR_ID).threshold_ms
+
+
+def _rows_from_end(path: Path, chunk: int = 65_536) -> Iterator[tuple[int, float, dict]]:
+    """A ledger file's rows, last first, read only as far back as the caller takes them."""
+    with path.open("rb") as handle:
+        position = handle.seek(0, os.SEEK_END)
+        partial = b""
+        while position:
+            step = min(chunk, position)
+            position -= step
+            handle.seek(position)
+            lines = (handle.read(step) + partial).split(b"\n")
+            # The first piece may be the end of a line that starts in the chunk before.
+            partial = lines.pop(0) if position else b""
+            for line in reversed(lines):
+                try:
+                    row = json.loads(line)
+                    yield int(row["sequence"]), datetime.fromisoformat(row["ts_utc"]).timestamp(), row
+                except (ValueError, TypeError, KeyError, OverflowError):
+                    continue
+
+
+def _calls_after(
+    path: Path, archive_dir: Path, after: int, oldest: float
+) -> tuple[int, list[_Call]]:
+    """The judged calls of the rows past sequence `after`, oldest first, and the newest sequence."""
+
+    def files() -> Iterator[Path]:
+        yield path
+        # Listed once the live file is read, so a rotation during the read leaves no gap.
+        yield from archive_generations_newest_first(archive_dir)
+
+    digests = _deep_argument_digests()
+    top, floor, calls = 0, math.inf, []
+    for file in files():
+        for sequence, at, row in _rows_from_end(file):
+            if sequence >= floor:  # that rotation moved rows which this read already has
+                continue
+            floor, top = sequence, top or sequence
+            if sequence <= after or at < oldest:
+                return top, calls[::-1]
+            if (call := _judged_call(row, at, digests)) is not None:
+                calls.append(call)
+    return top, calls[::-1]
+
+
+def _armed(state: dict) -> bool:
+    """Whether a miss of this key opens an item: the core from its switch, Python once it has held its bar."""
+    return state["implementation"] != "python" or state["held"]
+
+
+def _passed(state: dict, phase: str, block: dict) -> None:
+    """A block that ended without a confirmed miss ends the miss of its phase."""
+    state["misses"].pop(phase, None)
+    if phase != "steady":
+        return
+    # A burst inside ten minutes confirms no miss, and it did not meet the bar either.
+    if block["early"] < EARLY_SLOW and block["slow"] < BLOCK_SLOW:
+        state["good"] = {"release": block["release"], "at": block["until"]}
+    if block["calls"] >= BLOCK_CALLS:
+        state["streak"] += 1
+        if state["streak"] >= ARM_BLOCKS and state["implementation"] == "python":
+            state["held"] = True
+
+
+def _miss(block: dict) -> dict:
+    timed, stages = block["timed"], block["stages"]
+    return {
+        "calls": block["calls"],
+        "slow": block["slow"],
+        "longest_stage": max(stages, key=stages.get) if stages else None,
+        "work_ms": round(block["cpu_ms"] / timed) if timed else None,
+        "waiting_ms": round(block["wait_ms"] / timed) if timed else None,
+    }
+
+
+def _says(row: dict, met_before: bool) -> str:
+    """An open item in words, for the doctor and for an agent that talks to a person."""
+    name = row["public"] + (" (deep)" if row["deep"] else "")
+    when = " just after a start" if row["startup"] else ""
+    detail = [_SERVED_BY.get(row["implementation"], row["implementation"])]
+    if row["longest_stage"]:
+        detail.append(f"longest stage {row['longest_stage']}")
+    if row["work_ms"] is not None:
+        detail.append(
+            f"slow calls average {row['work_ms'] / 1000:.1f} s working and "
+            f"{row['waiting_ms'] / 1000:.1f} s waiting"
+        )
+    if release := row["last_good_release"]:
+        good = f"It last met the limit on release {release}."
+    elif met_before:
+        good = "It met the limit before rows recorded their release."
+    else:
+        good = "No release has met the limit here yet."
+    return (
+        f"{name} is slow here{when}: {row['slow']} of {row['calls']} calls took "
+        f"{row['limit_ms'] / 1000:g} s or more ({', '.join(detail)}). {good}"
+    )
+
+
+class Judge:
+    """Each sub-second command's verdict, replayed from the call ledger."""
+
+    def __init__(self, state: dict | None = None) -> None:
+        state = state or {}
+        self.sequence: int = state.get("sequence", 0)
+        self.keys: dict[str, dict] = state.get("keys", {})
+        self._lock = threading.Lock()
+
+    @classmethod
+    def load(cls, path: Path) -> Judge:
+        """The stored state, or an empty one, which the ledger then fills."""
+        try:
+            state = json.loads(path.read_bytes())
+            if state["version"] == _STATE_VERSION:
+                return cls(state)
+        except (OSError, ValueError, TypeError, KeyError):
+            pass
+        return cls()
+
+    def save(self, path: Path) -> None:
+        from .call_ledger import write_whole
+
+        with self._lock:
+            state = {"version": _STATE_VERSION, "sequence": self.sequence, "keys": self.keys}
+            data = json.dumps(state).encode()
+        write_whole(path, data)
+
+    def catch_up(self, *, now: float | None = None) -> bool:
+        """Count the ledger rows past the last one read; True when there were any.
+
+        A first read goes back no further than a block can last."""
+        from . import call_ledger
+
+        now = time.time() if now is None else now
+        path, bar = call_ledger.ledger_path(), _bar(JUDGE_BAR_ID)
+        if bar is None or not path.exists():
+            return False
+        newest = next(_rows_from_end(path), None)
+        if newest is None or newest[0] == self.sequence:
+            return False
+        # A ledger that starts over numbers from one again, so all of it is new.
+        after = self.sequence if newest[0] > self.sequence else 0
+        top, calls = _calls_after(path, call_ledger.archive_dir(), after, now - bar.window_seconds)
+        with self._lock:
+            for call in calls:
+                self._count(call)
+            self.sequence = top
+        return True
+
+    def _count(self, call: _Call) -> None:
+        bar = _bar(JUDGE_BAR_ID)
+        key = json.dumps([call.command, call.public, call.deep, call.implementation == "fallback"])
+        state = self.keys.get(key)
+        if state is None:
+            state = self.keys[key] = {
+                "command": call.command, "public": call.public, "deep": call.deep,
+                "implementation": call.implementation, "held": False, "streak": 0,
+                "judged_at": None, "opened_at": None, "good": None, "blocks": {}, "misses": {},
+            }
+        if state["implementation"] != call.implementation:
+            # The other implementation's open blocks say nothing about this one. A miss stays.
+            state.update(implementation=call.implementation, blocks={}, streak=0)
+        phase = "start" if call.startup else "steady"
+        block = state["blocks"].pop(phase, None)
+        if block and call.at - block["since"] > bar.window_seconds:
+            if block["calls"] >= bar.min_samples:
+                _passed(state, phase, block)
+            block = None
+        block = block or {
+            "since": call.at, "calls": 0, "slow": 0, "early": 0, "first_slow": None,
+            "cpu_ms": 0.0, "wait_ms": 0.0, "timed": 0, "stages": {},
+        }
+        block.update(calls=block["calls"] + 1, until=call.at, release=call.release)
+        confirmed = False
+        if call.total_ms >= _limit_ms(call.command, call.deep):
+            block["slow"] += 1
+            block["early"] += block["calls"] <= EARLY_CALLS
+            if block["first_slow"] is None:
+                block["first_slow"] = call.at
+            if call.cpu_ms is not None:
+                block["timed"] += 1
+                block["cpu_ms"] += call.cpu_ms
+                block["wait_ms"] += max(call.total_ms - call.cpu_ms, 0.0)
+            for name, ms in call.stages:
+                block["stages"][name] = block["stages"].get(name, 0.0) + ms
+            confirmed = (
+                block["early"] >= EARLY_SLOW or block["slow"] >= BLOCK_SLOW
+            ) and call.at - block["first_slow"] >= SLOW_SPREAD_SECONDS
+        if confirmed or block["calls"] >= bar.min_samples:
+            state["judged_at"] = call.at
+        if confirmed:
+            state["misses"][phase] = _miss(block)
+            if phase == "steady":
+                state["streak"] = 0
+        elif block["calls"] >= BLOCK_CALLS:
+            _passed(state, phase, block)
+        else:
+            state["blocks"][phase] = block
+        if not state["misses"]:
+            state["opened_at"] = None
+        elif state["opened_at"] is None and _armed(state):
+            state["opened_at"] = call.at
+
+    def verdicts(self, *, now: float | None = None) -> list[dict[str, Any]]:
+        """One row for each judged key, and one for each sub-second command without calls.
+
+        A verdict is `miss` (an open item), `met`, `not met yet` (no alert until the command has held
+        its bar here) or `unknown` (too few calls lately, or no ledger)."""
+        from .call_ledger import enabled
+        from .commands import PRODUCT_COMMANDS
+
+        now = time.time() if now is None else now
+        bar, ledger = _bar(JUDGE_BAR_ID), enabled()
+        rows: list[dict[str, Any]] = []
+        with self._lock:
+            states = sorted(self.keys.values(), key=lambda state: (state["opened_at"] or now, state["public"]))
+            for state in states:
+                if bar is None or state["command"] not in sub_second_commands():
+                    continue
+                if not ledger:
+                    verdict = "unknown"
+                elif state["opened_at"] is not None:
+                    verdict = "miss"
+                elif state["judged_at"] is None or now - state["judged_at"] > bar.window_seconds:
+                    verdict = "unknown"
+                else:
+                    verdict = "met" if _armed(state) and not state["misses"] else "not met yet"
+                row = {
+                    "command": state["command"], "public": state["public"], "deep": state["deep"],
+                    "implementation": state["implementation"], "verdict": verdict,
+                    "last_good_release": (state["good"] or {}).get("release"),
+                }
+                miss = state["misses"].get("steady") or state["misses"].get("start")
+                if miss and verdict != "unknown":
+                    row |= miss | {
+                        "startup": "steady" not in state["misses"],
+                        "limit_ms": _limit_ms(state["command"], state["deep"]),
+                    }
+                    if verdict == "miss":
+                        row["says"] = _says(row, state["good"] is not None)
+                rows.append(row)
+        # The class also lists public names; only the commands themselves are waiting for calls.
+        called = {row["command"] for row in rows}
+        idle = sub_second_commands() & {command.name for command in PRODUCT_COMMANDS}
+        rows.extend({"command": command, "verdict": "unknown"} for command in sorted(idle - called))
+        return rows
+
+
+def judged_verdicts(*, now: float) -> list[dict[str, Any]]:
+    """The doctor's view: the stored judge brought up to date with the ledger, and not stored back."""
+    from . import call_ledger
+
+    judge = Judge.load(call_ledger.ledger_dir() / JUDGE_STATE_FILENAME)
+    if call_ledger.enabled():
+        judge.catch_up(now=now)
+    return judge.verdicts(now=now)
+
+
+def core_summary(rows: list[dict[str, Any]]) -> str:
+    """The verdict rows in words: each open item, each command not met yet with slow calls, the counts."""
+    from .call_ledger import enabled
+
+    if not enabled():
+        return (
+            "The call ledger is off, so no sub-second command is judged here; "
+            "only the pull request check protects them."
+        )
+    parts = [row["says"] for row in rows if "says" in row]
+    behind = [
+        f"{row['public']}{' (deep)' if row['deep'] else ''} ({row['slow']} of {row['calls']} calls slow)"
+        for row in rows
+        if row["verdict"] == "not met yet" and "slow" in row
+    ]
+    if behind:
+        parts.append(f"Not met yet: {', '.join(behind)}.")
+    # A command has the worst verdict of its keys.
+    # nosemgrep: ep-word-set -- the closed verdicts of `Judge.verdicts`, from least to most severe.
+    order = ("unknown", "met", "not met yet", "miss")
+    commands: dict[str, int] = {}
+    for row in rows:
+        commands[row["command"]] = max(commands.get(row["command"], 0), order.index(row["verdict"]))
+    counts = collections.Counter(order[index] for index in commands.values())
+    unknown = ", and only the pull request check protects the unknown ones" if counts["unknown"] else ""
+    parts.append(
+        f"Sub-second commands: {counts['miss']} slow, {counts['met']} met, "
+        f"{counts['not met yet']} not met yet, {counts['unknown']} unknown{unknown}."
+    )
+    return " ".join(parts)
+
+
+#: The serving process's judge, once its thread has read the stored state.
+_JUDGE: Judge | None = None
+
+
+def run_judge(stop: threading.Event) -> None:
+    """The service's judge thread: read the new ledger rows, store the state, and wait."""
+    global _JUDGE
+    from . import call_ledger
+
+    path = call_ledger.ledger_dir() / JUDGE_STATE_FILENAME
+    # The stored items are told at once; the first pass over the ledger may take a while.
+    _JUDGE = judge = Judge.load(path)
+    while True:
+        try:
+            if call_ledger.enabled() and judge.catch_up():
+                judge.save(path)
+        except Exception:  # noqa: BLE001 - the judge is advisory; the next pass reads the same rows
+            log.warning("latency judge pass failed", exc_info=True)
+        if stop.wait(JUDGE_INTERVAL_SECONDS):
+            return
+
+
+def open_items() -> list[dict[str, Any]]:
+    """The open items, from memory. A process without a judge thread has none to tell."""
+    if _JUDGE is None:
+        return []
+    return [row for row in _JUDGE.verdicts() if row["verdict"] == "miss"]
+
+
+def core_line(block: list[dict[str, Any]], breach_pointer: str) -> str:
+    """What the always-served bootstrap core says: the first slow command and how many more, else where
+    the breach detail is. It names, and the section says: the core has a hard byte ceiling."""
+    item = next((row for row in block if "says" in row), None)
+    if item is None:
+        return breach_pointer
+    more = f" +{item['others']}" if item["others"] else ""
+    return f"slow: {_named(item)}{more}; section=diagnostics_reading"
+
+
 def observe(**kwargs: Any) -> None:
     """Module entry point used beside the ledger write. Never raises."""
     try:
@@ -750,17 +1202,30 @@ def observe(**kwargs: Any) -> None:
 def bootstrap_block(
     client: str | None, *, now: float | None = None, full: bool = False
 ) -> list[dict[str, Any]] | None:
-    """One client's retained-ring advisory, or full detail; None when nothing breaches."""
+    """The judge's open items, which every client is told, then this client's own recall breaches;
+    None when there are neither. The full profiles list every item; the others say the oldest one and
+    name the next few, so the advisory does not grow with the number of slow commands."""
     try:
+        items = [
+            {"command": row["public"], **{key: row[key] for key in _ITEM_FIELDS}}
+            for row in open_items()
+        ]
         rows = _WATCH.breaches(client=client, now=now)
     except Exception:  # noqa: BLE001 - a watch failure never breaks a bootstrap
         return None
-    if not rows:
+    if not rows and not items:
         return None
     if full:
-        return [{key: value for key, value in row.items() if key != "client"} for row in rows]
+        return items + [{key: value for key, value in row.items() if key != "client"} for row in rows]
+    if items:
+        first = items[0]
+        others = [name for name in dict.fromkeys(map(_named, items)) if name != _named(first)]
+        items = [{
+            "command": first["command"], "deep": first["deep"], "says": first["says"],
+            "others": len(others), "also_slow": others[:NAMED_ITEMS],
+        }]
     # Advisory fields are closed protocol fields in the agent-bootstrap contract.
-    return [
+    return items + [
         {key: row[key] for key in (
             "tool", "deep", "samples", "p50_ms", "p90_ms", "ceiling_ms",
             "bar_id", "contract_revision", "source",
@@ -771,7 +1236,8 @@ def bootstrap_block(
 
 def reset(*, started_at: float | None = None, clock=time.time) -> Watch:
     """Replace the process watch (tests, and a service that re-seeds its clock)."""
-    global _WATCH
+    global _WATCH, _JUDGE
+    _JUDGE = None
     _WATCH = Watch(started_at=started_at, clock=clock)
     return _WATCH
 

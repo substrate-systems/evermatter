@@ -17,12 +17,12 @@ We log ONLY paths + the per-hit `signals` dict, never excerpts or bodies — tha
 the bloat trap.
 
 Everything here is best-effort: any failure is swallowed so logging can NEVER
-break a tool call. No-op when `EVERMATTER_DISABLE_EMBEDDINGS` (so the test suite stays
-clean), `EVERMATTER_DISABLE_QUERY_LOG` (an explicit ops opt-out) is set, or
-`privacy_log.content_private_logging_enabled()` is true (hosted or cloud
-cell mode, design D1.2) -- checked here, in code, so a hosted or cloud cell
-never journals query text or note paths even if the manifest forgets to set
-the disable env vars.
+break a tool call. No-op when `EVERMATTER_DISABLE_QUERY_LOG` (an explicit opt-out; the
+test suite sets it) is set, or `privacy_log.content_private_logging_enabled()` is true
+(hosted or cloud cell mode, design D1.2) -- checked here, in code, so a hosted or cloud
+cell never journals query text or note paths even if the manifest forgets to set the
+disable env vars. A lexical-only install (`EVERMATTER_DISABLE_EMBEDDINGS`) journals like
+any other: the embeddings switch decides which models load, never whether a read is logged.
 
 Additive correlation fields (`request_id`, `ts_utc`, `outcome`, `error_code`,
 `duration_ms`) ride alongside the original fields on every record — `ts`
@@ -102,11 +102,7 @@ def _target(default_path: Path, filename: str) -> Path:
 def _disabled() -> bool:
     from .privacy_log import content_private_logging_enabled
 
-    return bool(
-        os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS")
-        or os.environ.get("EVERMATTER_DISABLE_QUERY_LOG")
-        or content_private_logging_enabled()
-    )
+    return bool(os.environ.get("EVERMATTER_DISABLE_QUERY_LOG") or content_private_logging_enabled())
 
 
 def _jsonl_max_bytes() -> int:
