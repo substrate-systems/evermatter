@@ -263,6 +263,15 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
                      **({"saved_before": taken.saved} if taken.saved else {})}
+            if _can_leave_out(custody, leaf, declared):
+                incomplete = _lost_reply()
+                if not _sent_every_file(running, taken, leaf, original_leaf, declared):
+                    incomplete = _without_a_file(incomplete)
+                _finish(vault_root, intake_id, claim,
+                        (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None), committed=True)
+                return {**reply, "next_action": incomplete["remediation"],
+                        "user_summary": "Saved, but its reply was lost, so this answer cannot say whether every text and "
+                        "field of it went in.", "redeemed": {"ref": ref, "state": write_intake.FAILED}}
             _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, reply), committed=True,
                     origin=_resend_origin(command, injected, resend_leaf))
             return reply
@@ -333,6 +342,12 @@ def _sent_every_file(running: Running, taken: _Taken, leaf: Mapping[str, Any], o
     sent, kept = (len(write_intake_pins.files_sent(call, declared)) for call in (leaf, original or {}))
     return sent >= kept and write_intake_pins.sends_every_pin(
         leaf, running.vault_root, taken.file_states, running.stored, declared)
+
+
+def _can_leave_out(custody: Any, leaf: Mapping[str, Any], declared: write_intake_pins.FileParameters) -> bool:
+    """Whether a save that landed can have left a text or field out: a page that is there already answers for one of its
+    files. A save that wrote its text found no earlier copy of that text."""
+    return bool(custody is not None and custody.finds_copies and write_intake_pins.files_sent(leaf, declared))
 
 
 def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, Any]) -> ReplayOrigin | None:
@@ -748,6 +763,16 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any]
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
             "message": f"the save landed without its {', '.join(names)}, which the earlier page of a file does not hold",
             "remediation": f"Put what is missing in a note that cites that page. {_closing_step()}"}
+
+
+def _lost_reply() -> dict[str, Any]:
+    """The failure of a save of files that landed and lost its reply, which alone could name what it left out."""
+    from . import write_intake
+
+    return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
+            "message": "the save landed and its reply was lost, so nothing shows whether a file that was there already "
+                       "has the texts and fields of this save",
+            "remediation": f"Read the page of each file, and put what it lacks in a note that cites it. {_closing_step()}"}
 
 
 def _send_every_file() -> str:
@@ -1215,17 +1240,28 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
 
 def _unproved_files(vault_root: Path, intake_id: str, found: Any) -> dict[str, Any] | None:
     """The failure of a landed redeem whose stored reply does not show that the vault holds the whole kept save."""
-    from . import write_intake
+    from . import commands, write_intake, write_intake_kept
+    from .command_surface import resolve_command
 
     with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
-        row = conn.execute("SELECT arguments, file_states FROM intake WHERE id = ?", (intake_id,)).fetchone()
+        row = conn.execute("SELECT command, arguments, argument_form, surface, file_states FROM intake WHERE id = ?",
+                           (intake_id,)).fetchone()
     if row is None or row["arguments"] is None:
         return None
-    if not isinstance(found, Mapping):
+    if isinstance(found, Mapping):
+        kept = write_intake_pins.kept_contents(vault_root, row["file_states"])
+        shown = {f"sha256:{file.get('hash')}" for file in found.get("files") or () if isinstance(file, Mapping)}
+        return None if kept is not None and write_intake_pins.all_bytes(kept) <= shown else _without_a_file(None)
+    declared = write_intake_pins.parameters(row["command"], "leaf", None)
+    if not declared.handles:
+        return None  # this command stores no file
+    leaf = write_intake_kept._leaf_of(  # noqa: SLF001 - as the redeem reads the row
+        row["command"], json.loads(row["arguments"]), row["argument_form"] or "leaf",
+        (json.loads(row["surface"]) if row["surface"] else {}).get("tool"))
+    command = resolve_command(row["command"], commands.PRODUCT_COMMANDS)
+    if leaf is None or command is None:
         return None
-    kept = write_intake_pins.kept_contents(vault_root, row["file_states"])
-    shown = {f"sha256:{file.get('hash')}" for file in found.get("files") or () if isinstance(file, Mapping)}
-    return None if kept is not None and write_intake_pins.all_bytes(kept) <= shown else _without_a_file(None)
+    return _lost_reply() if _can_leave_out(commands.save_custody(command, leaf), leaf, declared) else None
 
 
 def _swept_unknown() -> _Ending:

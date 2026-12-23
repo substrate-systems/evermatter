@@ -48,6 +48,7 @@ from evermatter import (
     write_intake_kept,
     write_intake_pins,
     write_intake_sweep,
+    writer_lease,
 )
 from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope, local_owner_principal
@@ -562,6 +563,17 @@ def test_a_kept_save_that_stores_one_file_and_leaves_out_the_text_of_another_sta
     assert error["code"] == "SAVE_INCOMPLETE" and "transcription" in error["message"], error
 
 
+def _lose_the_next_reply(monkeypatch) -> None:
+    """The next save commits, and the store then fails to record its result."""
+    persist = writer_lease.IdempotencyStore._persist_canonically_committed  # noqa: SLF001
+
+    def lose_the_terminal(self, *args, **kwargs):
+        monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", persist)
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(writer_lease.IdempotencyStore, "_persist_canonically_committed", lose_the_terminal)
+
+
 @_BOTH_LANES
 @pytest.mark.parametrize("way", ["answered", "process-died"])
 def test_a_redeem_that_stores_one_file_and_drops_another_keeps_the_row(vault: Path, cards: _Cards, way: str) -> None:
@@ -616,6 +628,42 @@ def test_a_redeem_that_sends_the_kept_files_as_new_uploads_closes_the_row(
 
     assert reply["summary"]["stored"] == 2 - len(landed) and reply["redeemed"] == {"ref": ref, "state": "applied"}
     assert _pinned_files(vault) == [] and len(cards.copies()) == 2
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("way", ["reply-lost", "process-died"])
+def test_a_redeem_whose_lost_reply_could_name_a_text_as_left_out_keeps_the_row(
+    vault: Path, cards: _Cards, monkeypatch, way: str,
+) -> None:
+    """Defect: the redeem stored one file, left out the text of another and lost its reply, and its row closed."""
+    cards.land(1)
+    ref = cards.keep(1, 2, text="Card text.")
+    before, pinned = _kept_row(vault, ref)["arguments"], _pinned_files(vault)
+
+    if way == "process-died":
+        _redeem_and_die(vault, "commit_receipt_written", ref, {})
+    else:
+        _lose_the_next_reply(monkeypatch)
+        reply = cards.redeem(ref)
+        assert reply["committed"] is True and reply["redeemed"] == {"ref": ref, "state": "failed"}, reply
+        assert "reply was lost" in reply["user_summary"] and "note" in reply["next_action"], reply
+    write_intake_sweep.sweep(vault)
+
+    row = _kept_row(vault, ref)
+    assert (row["state"], row["arguments"]) == ("failed", before) and len(cards.copies()) == 2
+    assert _pinned_files(vault) == pinned and len(pinned) == 2
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+def test_a_redeem_of_a_text_that_lost_its_reply_closes_the_row(vault: Path, cards: _Cards, monkeypatch) -> None:
+    """A capture that wrote its text had no earlier copy, so nothing was left out."""
+    text = {**cards.sent, "title": "Tide note", "content": "High water at the pier is at noon.\n"}
+    with _Hold(cards.holder, vault):
+        ref = _mcp_call(cards.mcp, "save_source", text)["error"]["kept"]["ref"]
+    _lose_the_next_reply(monkeypatch)
+
+    assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _kept_row(vault, ref)["arguments"] is None
 
 
 @_BOTH_LANES
