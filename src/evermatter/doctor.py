@@ -1539,6 +1539,14 @@ def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
             "The store keeps no sensitivity lineage yet, so connectors under the policy's class scopes are refused.",
             "Restart the service on this build; the store derives lineage when it starts.",
         )
+    if found["names_waiting"]:
+        return _check(
+            "governance.sensitivity", "warn",
+            "An update is still checking which pages and files a shortened link names. Connectors under the policy's "
+            "class scopes are refused until it has finished.",
+            "Leave the service running, then run doctor again.",
+            details=found,
+        )
     if found["missing_count"]:
         shown = "; ".join(f"{entry['item']} ({', '.join(entry['classes'])})" for entry in found["missing"])
         return _check(
@@ -1552,7 +1560,9 @@ def _check_sensitivity_lineage(vault_root: Path | None) -> DoctorCheck | None:
             "governance.sensitivity", "warn",
             f"{found['extra_count']} item(s) hold a sensitivity class that a fresh derivation does not give them, "
             "and no recheck is waiting to remove it.",
-            "Report this as a defect. These items are withheld more than they need to be; nothing is disclosed.",
+            "These items are withheld more than they need to be; nothing is disclosed. An update can leave such a "
+            "class on a page that cites another page by its full path, and on the items linked to that page. It goes "
+            "when that page is saved again. Report it as a defect if no such page is linked to the item.",
             details=found,
         )
     waiting = f"; {found['behind']} item(s) wait for the store thread" if found["behind"] else ""

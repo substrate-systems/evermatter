@@ -1157,11 +1157,11 @@ def _trash_companion(
 def _make_json_safe(obj):
     """Convert a frontmatter dict into something json.dumps can handle.
 
-    YAML loads date/datetime as native types; JSON doesn't serialize those
-    without a custom encoder. We coerce to ISO strings recursively.
+    YAML loads date/datetime as native types, also as the key of a mapping; JSON doesn't
+    serialize those without a custom encoder. We coerce to ISO strings recursively.
     """
     if isinstance(obj, dict):
-        return {k: _make_json_safe(v) for k, v in obj.items()}
+        return {str(_make_json_safe(k)): _make_json_safe(v) for k, v in obj.items()}
     if isinstance(obj, list):
         return [_make_json_safe(v) for v in obj]
     if isinstance(obj, (dt.date, dt.datetime)):
