@@ -338,8 +338,8 @@ def test_many_files_with_long_names_stay_one_short_reminder(session: Session) ->
 
     reminder = session.stop()
 
-    assert len(capture.FILE_CHECK.format(files="", place="").encode()) <= 480
-    assert len(reminder.encode()) <= 480 + 1_400
+    assert len(capture.FILE_CHECK.format(files="", place="").encode()) <= 540
+    assert len(reminder.encode()) <= 540 + 1_400
     assert reminder.count(": 25 (") == 3 and "1 more folders" in reminder
     assert len(json.loads(session.list.read_text("utf-8"))) == 4 * 25 + 1
 

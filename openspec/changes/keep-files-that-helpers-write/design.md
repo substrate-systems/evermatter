@@ -80,9 +80,9 @@ This rule was tried on a private list of report files. Names alone missed many o
 
 ### D3. What the reminder says
 
-> [Evermatter file check] Files written for this work and not proven kept: LIST. All of them: PATH. Keep each one that the work rests on, as saving_without_asking says: send the files with upload_files, eight per call, as source, or evidence for proof. Pasted text or a ticket alone keeps no file. Skip scratch, program code and files the user already had. Keep each outside page or paper that a conclusion cites too: save_source with its url. Tell the user which files could not be kept.
+> [Evermatter file check] Files written for this work and not proven kept: LIST. All of them: PATH. Keep each one that the work rests on, as saving_without_asking says: upload_files, eight per call, as source, or evidence for proof. Then send them as the evermatter skill's references/upload-block.md says: pasted text or a ticket alone keeps no file. Skip scratch, program code and files the user already had. Keep outside pages and papers that a conclusion cites too: save_source with the url. Tell the user which files could not be kept.
 
-LIST has at most three folders, each with its path, its count and the first names, eight names in all: `"/work/tides": 12 ("harbour.md", "gauges.md", …)`. Further folders become one count. A folder is cut to 160 bytes and a name to 60. Both stand in quotes as JSON strings, without characters that do not print, because a file name is outside text that enters the agent's context. The fixed text has a ceiling of 480 bytes and the rest one of 1,400, before a quote or backslash in a name is escaped.
+LIST has at most three folders, each with its path, its count and the first names, eight names in all: `"/work/tides": 12 ("harbour.md", "gauges.md", …)`. Further folders become one count. A folder is cut to 160 bytes and a name to 60. Both stand in quotes as JSON strings, without characters that do not print, because a file name is outside text that enters the agent's context. The fixed text has a ceiling of 540 bytes and the rest one of 1,400, before a quote or backslash in a name is escaped.
 
 PATH is one private file of the session, `<session>/evermatter-files.json` beside the transcript, where the client reads it without a permission question. The hooks' existing private write helper writes it. It holds one JSON row per file: path, SHA-256, how often the file was named, and whether it is proven kept. A last row holds the positions, the reports and folders that wait, the open tickets and the proofs. The hook writes the file only when its content changed. So the list is also the hook's own memory, and what counts as named is exactly what it holds. The hook reads it up to 32 MiB. If it cannot be read or written, the hook sends nothing.
 
@@ -115,13 +115,13 @@ No addition is needed. These routes exist:
 - `evermatter import <folder>`, for a personal server and a shell on its machine. It stages a copy of the folder, and `imports.file` files it. From another machine, one archive goes through the lane `import`. Both file Sources only, and they take the whole folder, scratch included.
 - Evermatter Cloud refuses the lane `import`. There `evermatter cloud import <folder>` does the same from the person's computer, after a sign-in.
 
-The reminder names `upload_files` only, and says that pasted text keeps no file. In a run of D7 an agent pasted six reports in full; the text was right, but the next look could not tell and would have asked for the files again. The skill describes the others.
+The reminder names `upload_files` only, and says that pasted text keeps no file. In a run of D7 an agent pasted six reports in full; the text was right, but the next look could not tell and would have asked for the files again. It also names the file with the sending steps: in another run the agent had its tickets, opened a different skill, guessed the request and was refused. The skill describes the others.
 
 ### D7. Proof
 
 Hook tests cover each envelope (tasks, section 3). Three real-client cases follow:
 
-- **Reports are kept.** Two helpers each write three reports and one scratch file into a plain folder with shell commands, and each names one report. The main conversation answers a question from them. Three runs with the repair and three without. It passes when all three runs with the repair store the exact bytes of at least five of the six reports and no scratch file, and every run without it stores fewer reports than any of them.
+- **Reports are kept.** Two helpers each write three reports and one scratch file into a plain folder with shell commands, and each names one report. The main conversation answers a question from them. Six runs with the repair and six without. It passes when at least five of the six runs with the repair store the exact bytes of at least five of the six reports and no scratch file, a run that does not tells the person what is not kept, and no run without the repair passes.
 - **A refused save.** `save_fault.py` refuses one save. It passes when the file is stored at the end, or the person is told that it is not kept.
 - **A git project.** Helpers write code and a report inside a git working tree. It passes when the hook names nothing.
 

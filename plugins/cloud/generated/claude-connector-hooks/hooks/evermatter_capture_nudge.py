@@ -1654,10 +1654,10 @@ _replied = False
 
 FILE_CHECK = (
     "[Evermatter file check] Files written for this work and not proven kept: {files}. All of them: {place}. "
-    "Keep each one that the work rests on, as saving_without_asking says: send the files with upload_files, eight per "
-    "call, as source, or evidence for proof. Pasted text or a ticket alone keeps no file. Skip scratch, program code "
-    "and files the user already had. Keep each outside page or paper that a conclusion cites too: save_source with "
-    "its url. Tell the user which files could not be kept."
+    "Keep each one that the work rests on, as saving_without_asking says: upload_files, eight per call, as source, or "
+    "evidence for proof. Then send them as the evermatter skill's references/upload-block.md says: pasted text or a "
+    "ticket alone keeps no file. Skip scratch, program code and files the user already had. Keep outside pages and "
+    "papers that a conclusion cites too: save_source with the url. Tell the user which files could not be kept."
 )
 #: Seconds after the process started. A look ends at the first, and at the second the hook answers without it: a client
 #: can stop the hook after five, and the older reminders must be out by then. Progress is saved twice a second.
