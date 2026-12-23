@@ -8,10 +8,12 @@ import sqlite3
 from pathlib import Path
 
 import pytest
+from test_vault_store_readers import restrict_external
 
 from evermatter import doctor as doctor_module
-from evermatter import layout, layout_report
+from evermatter import held_operation, layout, layout_report
 from evermatter.__main__ import main
+from evermatter.governance import lifecycle
 
 KB = "Knowledge Base"
 RECORD = f"_Schema/{layout.RECORD_NAME}"
@@ -124,6 +126,69 @@ def test_an_unmanaged_entry_that_holds_a_product_name_is_reported_with_its_fix(v
     assert status["owned_unmanaged"] == ["_trash"]
     assert "'_trash'" in status["remedy"] and "Reference" not in status["remedy"]
     assert check.status == "warn"
+
+
+def test_each_file_in_the_folder_that_the_vault_was_moved_out_of_is_listed_with_what_to_do(
+    vault: Path, capsys, monkeypatch
+) -> None:
+    """Everybody but the owner lost such a file from view. Telling the owner to move a deleted page to its new place
+    would bring the page back for every reader."""
+    for entry in list((vault / KB).iterdir()):
+        shutil.move(entry, vault / entry.name)
+    _write(vault, ".exomem/schema/SKILL.md", "---\nname: exomem\n---\n")
+    _write(vault, RECORD, "layout: root\n")
+    old = f"{KB}/Notes/Insights"
+    moves = (
+        "schema_version: 1\nrelayouts:\n  one:\n    reverted: false\n    rows:\n"
+        f"      - {{exomem_id: null, old_path: {old}/gone.md, new_path: Insights/Gone page.md}}\n"
+    )
+    _write(vault, "_Schema/relayout-record.yaml", moves)
+    layout.bind(vault)
+    restrict_external(vault, 'paths: ["Insights/**"]')
+    _write(vault, "Insights/deleted.md", "# Deleted\n")
+    lifecycle.begin_deletion(vault, source_rel="Insights/deleted.md", trash_rel="_trash/deleted.md")
+    (vault / "Insights/deleted.md").unlink()
+    for name in ("deleted", "free", "gone", "taken"):
+        _write(vault, f"{old}/{name}.md", f"# {name}\n")
+    _write(vault, "Insights/taken.md", "# Taken\n")
+
+    former = _status(vault, capsys)["former_folder"]
+    check = _doctor_layout_check(vault)
+
+    assert (former["name"], former["withheld"], former["files"]) == (KB, True, 4)
+    assert {item["path"]: item["repair"] for item in former["sample"]} == {
+        f"{old}/deleted.md": f"{old}/deleted.md was deleted. If you do not want this copy, move it out of the vault.",
+        f"{old}/free.md": (
+            f"Move {old}/free.md to Insights/free.md. If you made its folder yourself, leave the file there."
+        ),
+        f"{old}/gone.md": (
+            f"The relayout moved {old}/gone.md to Insights/Gone page.md, where it is no longer: it was deleted or moved "
+            f"again. If you do not want the copy at {old}/gone.md, move it out of the vault."
+        ),
+        f"{old}/taken.md": (
+            f"Insights/taken.md already exists. Keep there what you need of {old}/taken.md, then move {old}/taken.md out "
+            "of the vault."
+        ),
+    }
+    assert check.status == "warn"
+    assert f"4 files lie in {KB}/" in check.message
+    assert f"Move {old}/free.md to Insights/free.md." in check.remediation
+    assert "Do not delete such a file with Evermatter" in check.remediation
+    assert held_operation.REMOVE_THE_PAGE_TOO in check.remediation
+
+    # The setting names another folder since the move, so nothing withholds the files in the real one.
+    monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Sources")
+    report = layout_report.report(vault)
+    assert report["former_folder"]["moved_from"] == KB and not layout_report.settled(report)
+    assert f"Set EVERMATTER_KB_DIRNAME to {KB} again" in report["remedy"]
+
+    # The product uses this folder's name at the root, so nothing tells an old place from a new one, and that is said.
+    _write(vault, "_Schema/relayout-record.yaml", moves.replace(KB, "Sources"))
+    report = layout_report.report(vault)
+    assert report["former_folder"] == {
+        "name": "Sources", "withheld": False, "files": 0, "sample": [], "moved_from": None,
+    }
+    assert "moved this vault out of Sources/, and Evermatter also uses that folder name" in report["outcome"]
 
 
 def test_an_unsafe_registry_leaves_the_unmanaged_check_unknown_and_the_remedy_names_the_file(

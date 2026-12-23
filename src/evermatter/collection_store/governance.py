@@ -285,8 +285,7 @@ def content_available(path, identity, access_rules, access_blocked, tombstones):
 def write_withheld(access_rules, path):
     """The write floor: a read-only access rule or an append-only top folder refuses a change at ``path``."""
     relative = access._kb_relative(path)
-    return (access._matches(access_rules["readonly"], relative)
-            or relative.split("/", 1)[0].casefold() in {value.casefold() for value in access.append_only_areas()})
+    return access._matches(access_rules["readonly"], relative) or access.in_append_only_area(relative)
 
 
 @dataclass(frozen=True, slots=True)
@@ -3969,8 +3968,8 @@ class OperationAuthorization:
         except (*_PROJECTION_RELEASE_ERRORS, OpError):
             return {}
         admit = connector_boundary.scopes_filter(self.root, self.who)
-        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
-        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        # A floor or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.floored(path) and not ownership.relevant(path)]
         deadline = runtime.current_deadline()
         answers: dict[str, bool] = {}
         for start in range(0, len(plain), store_read.KEYS_PER_QUERY):
