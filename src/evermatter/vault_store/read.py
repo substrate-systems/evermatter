@@ -1493,7 +1493,8 @@ def request_snapshot(
     for each page, and the pages of one request may then belong to different revisions. Here the
     request reads one revision. A vault that is not in store mode binds only its mode answer
     (``mode.read_mode_scope``), so a file-mode request pays one read of the mode records and no stat
-    at each chokepoint; the scope nests, and an inner one joins the outer.
+    at each chokepoint; the scope nests, and an inner one joins the outer. In both modes the request
+    also reads once which Sources a correction replaced (``source_corrections.one_request``).
 
     A write acknowledges once its page commits, and the store thread derives the page's rows after
     that (``derivation``). So the request door of a read (``catch_up``, the dispatcher's read-only
@@ -1504,8 +1505,10 @@ def request_snapshot(
     ``holder`` names the request (a tool's name) for the snapshots that it opens: they stay open for
     the whole request, and a long one keeps every later commit in the WAL.
     """
+    from .. import source_corrections
+
     root = Path(vault_root)
-    with mode.read_mode_scope(root) as stored:
+    with mode.read_mode_scope(root) as stored, source_corrections.one_request():
         if _REQUEST.get() is None and stored:
             with ExitStack() as scope:
                 if holder is not None:

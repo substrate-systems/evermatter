@@ -12701,9 +12701,12 @@ def render_title_links(
     holds none of the characters a link cannot carry, and `[[Title]]` written back resolves, by the
     same order and stem priority as a write (`normalize_wikilink`), to that same page. A duplicate
     title, a title that is another page's filename stem, and a withheld page therefore stay as
-    stored, and a withheld page's title is never read. Skips code, fences and origin carriers, as
-    a write does. The cost is one pass over the body and in-memory lookups.
+    stored, and a withheld page's title is never read. So does a link to a Source that a correction
+    replaced: its title can hold what the replacement leaves out. Skips code, fences and origin
+    carriers, as a write does. The cost is one pass over the body and in-memory lookups.
     """
+    from . import source_corrections
+
     admitted: dict[str, bool] = {}
 
     def keep(path: str) -> bool:
@@ -12723,13 +12726,17 @@ def render_title_links(
         return None if warning else candidate
 
     shown_by_target: dict[str, str | None] = {}
+    replaced = functools.cache(lambda: source_corrections.silence(vault_root))
 
     def shown(target: str) -> str | None:
         if target not in shown_by_target:
             shown_by_target[target] = None
             candidate = resolve(target)
             title = candidate.display_title if candidate is not None else None
-            if candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title):
+            if (
+                candidate is not None and title and _LINK_TITLE_REFUSED.isdisjoint(title)
+                and not replaced().covers(candidate.path)
+            ):
                 link = f"[[{title}]]"
                 # A writer reads the link through the same masking, so it must come out whole.
                 whole = [found.group(0) for found in _rewritable_wikilinks(link)] == [link]

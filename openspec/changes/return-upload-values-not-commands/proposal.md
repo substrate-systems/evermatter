@@ -46,6 +46,7 @@ Deferred to the next batch: a browser page that sends in parts, for clients with
 - `local-client-ingress`: the refused-part report belongs to the block.
 - `cloud-transfer-tools`: the status and import views return values and a Home URL, never an argument list.
 - `cloud-plugin-distribution`: the upload block ships as skill text, and every Claude edition passes the mutable-install lint.
+- `skill-loading`: the listed Claude edition holds its rules itself and has no compact fallback.
 
 ## Depends on
 

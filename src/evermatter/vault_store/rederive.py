@@ -65,8 +65,9 @@ SCOPE_ROWS = "vault_store_scope_rows"
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
 #: version 9 retains referrers that lose a binding or use a moved unit alias, version 10 keeps block-name
 #: conflicts, version 11 adds the stored scope sets of page visibility, version 12 adds the durable
-#: name-mention walks, version 13 adds canonicity rows, version 14 adds sensitivity lineage, and version 15 adds
-#: the extra-category rows of the lexical catalogue and the graph.
+#: name-mention walks, version 13 adds canonicity rows, version 14 adds sensitivity lineage, version 15 adds
+#: the extra-category rows of the lexical catalogue and the graph, and version 16 ends each frontmatter link's
+#: edge at the page that the link names.
 OWNER_SCHEMA = "vault_store_owner_schema"
 # These generations are the closed introduction versions of the owners' derived projections.
 INBOUND_LINKS_OWNER_VERSION = 1
@@ -88,7 +89,8 @@ NAME_MENTIONS_OWNER_VERSION = 12
 CANONICITY_OWNER_VERSION = 13
 SENSITIVITY_LINEAGE_OWNER_VERSION = 14
 UNIT_CATEGORIES_OWNER_VERSION = 15
-OWNER_SCHEMA_VERSION = UNIT_CATEGORIES_OWNER_VERSION
+FRONTMATTER_LINKS_OWNER_VERSION = 16
+OWNER_SCHEMA_VERSION = FRONTMATTER_LINKS_OWNER_VERSION
 #: The oldest owner schema that answers may read while a pass builds the newer owner objects. Each newer object's
 #: readers must withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven
 #: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
@@ -100,7 +102,9 @@ SERVING_OWNER_FLOOR = CANONICITY_OWNER_VERSION
 # `graph_unit_categories`. Each reader treats an absent table as "no unit holds a second category". The parser bump
 # re-derives every parent too, and until its pass reaches a parent that parent's rows are unproven, so the
 # parser-pass rules withhold that parent rather than serve its unfilled rows as "no extra category".
-SERVING_CHECKED_THROUGH = UNIT_CATEGORIES_OWNER_VERSION
+# Checked at 16: it adds no object. A page that the pass has not reached keeps the edge that ends at the path its
+# frontmatter link writes, and no dependency row names that link, so a reader gets the answer of the version before.
+SERVING_CHECKED_THROUGH = FRONTMATTER_LINKS_OWNER_VERSION
 # A parser input change needs new rows, but no owner DDL or collection-schema barrier.
 PARSER_VERSION = "vault_store_parser_version"
 # An admission change can require new facts without changing parser inputs.

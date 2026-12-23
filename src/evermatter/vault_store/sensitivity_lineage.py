@@ -3608,7 +3608,7 @@ def file_classes(root: Path, path: str) -> tuple[str, ...] | None:
 
 
 def _file_classes(root: Path, path: str, memo: dict | None) -> tuple[str, ...] | None:
-    from .. import originals
+    from .. import epistemic_graph, originals
     from ..governance import trusted_views
     from . import mode, read
 
@@ -3638,8 +3638,9 @@ def _file_classes(root: Path, path: str, memo: dict | None) -> tuple[str, ...] |
                     found.refuse()
                 return None
             linking = [row[0] for row in conn.execute(
-                f"SELECT DISTINCT source_path FROM {trusted_views.source(conn, 'graph_dependencies')} "
-                "WHERE lookup_key IN (SELECT value FROM json_each(?))",
+                f"SELECT DISTINCT source_path FROM {trusted_views.source(conn, 'graph_dependencies')} d "
+                "WHERE lookup_key IN (SELECT value FROM json_each(?)) "
+                f"AND {epistemic_graph.outside_frontmatter_sql(conn, 'd')}",
                 (json.dumps(names),),
             )]
             owners = list(dict.fromkeys((*companions, *linking)))

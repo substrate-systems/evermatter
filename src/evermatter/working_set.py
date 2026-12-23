@@ -52,6 +52,7 @@ from . import (
     recap_folder,
     request_budget,
     semantic_units,
+    source_corrections,
     working_set_conversation,
     working_set_currency,
     working_set_heat,
@@ -1822,7 +1823,8 @@ def task_candidates(
         scores = None if dense is None or not dense[1] else recall_recording.Reading(dense[0], **dense[1])
 
         def admitted(paths: Sequence[str]) -> set[str]:
-            seen = [path for path in paths if legs.sees is None or legs.sees(path)]
+            speaking = source_corrections.silence(vault_root).without(paths)
+            seen = [path for path in paths if path in speaking and (legs.sees is None or legs.sees(path))]
             return _released(legs, seen, stage=recall_recording.STAGE)
 
         with find_types.timing_span(timings, recall_recording.STAGE):
@@ -2028,12 +2030,14 @@ def released_link_targets(
     `resolver` must be borrowed, never None (see `_connection_context`); with none, nothing is released.
     With `sees_all` (a caller with no release filter) a link to no page releases its own text: no page is withheld
     from that caller, so the name cannot be one. For any other caller a missing page may be one it may not see, and
-    showing the name only when no such page exists would tell it the page exists.
+    showing the name only when no such page exists would tell it the page exists. A Source that a correction
+    replaced has no name to show to anyone.
     """
     if resolver is None:
         return None
     from . import vault as vault_module
 
+    replaced = source_corrections.silence(vault_root)
     targets: set[str] = set()
     for match in vault_module.iter_body_wikilinks(text):
         _norm, _warning, candidate = vault_module._normalize_wikilink(
@@ -2041,7 +2045,7 @@ def released_link_targets(
         )
         if candidate is None and sees_all:
             continue
-        if candidate is None or not seen(candidate.path):
+        if candidate is None or replaced.covers(candidate.path) or not seen(candidate.path):
             return None
         targets.add(candidate.path)
     return frozenset(targets)
@@ -2498,6 +2502,13 @@ def _released(legs: _AdmissionLegs, paths: Sequence[str], *, stage: str = "worki
     return released
 
 
+def _speaking_entries(vault_root: Path, catalogue: Any) -> Sequence[Any]:
+    """The catalogue's task entries without the Sources that a correction replaced."""
+    entries = catalogue.task_entries()
+    replaced = source_corrections.silence(vault_root)
+    return [entry for entry in entries if not replaced.covers(entry.path)] if replaced else entries
+
+
 def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _AdmissionLegs | None = None) -> list[Any]:
     """The catalogue entries the caller may be offered as task context, in catalogue order.
 
@@ -2508,7 +2519,7 @@ def _task_entries(vault_root: Path, catalogue: Any, caller: Any, *, legs: _Admis
 
     legs = legs if legs is not None else _admission_legs(vault_root, caller)
     admitted = []
-    for position, entry in enumerate(catalogue.task_entries()):
+    for position, entry in enumerate(_speaking_entries(vault_root, catalogue)):
         if position and not position % request_budget.CHECKPOINT_EVERY:
             budget_checkpoint("working_set.task_context_entries")
         if entry.path and context_views._admits(entry, legs.sees):
@@ -3339,7 +3350,7 @@ def _graph_lane(
     catalogue = context_catalogue.ContextCatalogue(Path(vault_root))
     by_path = {
         entry.path: entry
-        for entry in catalogue.task_entries()
+        for entry in _speaking_entries(vault_root, catalogue)
         if entry.path
         and context_views._admits(entry, visible)
         and (indexable is None or indexable(entry.path))
@@ -3625,7 +3636,7 @@ def _is_current_page(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     text = str(rel_path or "")
-    if not text.endswith(".md"):
+    if not text.endswith(".md") or source_corrections.silence(vault_root).covers(text):
         return False
     try:
         from . import find_corpus
@@ -7104,6 +7115,7 @@ def _recent_context(
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
+    replaced = source_corrections.silence(root)
     by_path: dict[str, Any] = {}
     for row in rows:
         path = str(getattr(row, "path", "") or "")
@@ -7128,7 +7140,7 @@ def _recent_context(
     for contact in contacts:
         if contact.reason == "episode":
             # A recap page's only contact is its own `episode_page` event.
-            if _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
+            if not replaced.covers(contact.path) and _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
                 episode_times[contact.path] = contact.ts_ns
             continue
         if min(taken.values()) >= limit:
@@ -7157,11 +7169,12 @@ def _recent_context(
     # retired status or a `superseded_by` pointer, read from the request's
     # own page cache for the offered pages only (at most three sources of
     # `limit` each, and the episodes), which the statement below reads next
-    # anyway. A captured session is raw material and has no lifecycle to read.
+    # anyway. A captured session is raw material and has no lifecycle to read,
+    # but a correction can replace one.
     offered = {
         rel: why
         for rel, why in offered.items()
-        if why == "captured" or _is_current_page(root, rel, status_basis=status_basis)
+        if not replaced.covers(rel) and (why == "captured" or _is_current_page(root, rel, status_basis=status_basis))
     }
     unranked = len(contacts)
 
