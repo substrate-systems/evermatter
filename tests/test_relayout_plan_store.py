@@ -2008,40 +2008,41 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     read_memory = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     late, text = f"{KB}/Notes/Late.md", _page_text("Late", "Saved on a device that was offline.")
 
-    def external_reads(path: str) -> bool:
-        with request_scope(EXTERNAL):
-            try:
-                writer_lease.invoke_command(read_memory, root, path=path)
-            except ValueError as refused:
-                assert str(refused).startswith("NOT_FOUND"), refused
-                return False
-        return True
+    def readers(path: str) -> list[str]:
+        found = []
+        for name, scope in (("owner", library_scope()), ("external", request_scope(EXTERNAL))):
+            with scope:
+                try:
+                    writer_lease.invoke_command(read_memory, root, path=path)
+                except ValueError as refused:
+                    assert str(refused).startswith("NOT_FOUND"), refused
+                else:
+                    found.append(name)
+        return found
 
     def take_in() -> None:
         (root / late).parent.mkdir(parents=True, exist_ok=True)
         (root / late).write_bytes(text)
         _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(
-            write.Origin.OUTSIDE_EDITOR, "Read the page that a device brought back", refresh=(late,),
+            write.Origin.OUTSIDE_EDITOR, "Read the page that a device brought back", puts=(write.PagePut(late, text),),
         )))
 
     walk.run(walk.command("--apply"))
     take_in()
-    assert not external_reads(late) and external_reads("Alpha.md")
-    with library_scope():
-        assert writer_lease.invoke_command(read_memory, root, path=late)["path"] == late
+    assert (readers(late), readers("Alpha.md")) == (["owner"], ["owner", "external"])
     report = layout_report.report(root)
     assert report["former_folder"]["sample"] == [{"path": late, "repair": f"Move {late} to Late.md."}]
     assert not layout_report.settled(report)
 
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
-    assert (root / late).read_bytes() == text and external_reads(late)
+    assert (root / late).read_bytes() == text and readers(late) == ["owner", "external"]
     assert layout_report.settled(layout_report.report(root))
 
     # The next move takes the page to its new place, and its old place proves nothing again.
     walk.run(walk.command("--apply"))
-    assert external_reads("Late.md")
+    assert readers("Late.md") == ["owner", "external"]
     take_in()
-    assert not external_reads(late)
+    assert readers(late) == ["owner"]
 
 
 @pytest.mark.timeout(230)
