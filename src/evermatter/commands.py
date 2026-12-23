@@ -3447,8 +3447,6 @@ def op_find(
         with find_module._span(timings, "release_gate"):
             release = egress_module.annotate_hits(vault_root, hits, limit=limit, purpose=purpose)
             hits = release.hits
-            for withheld_path in release.withheld_paths:
-                read_door_module.left_to_record(read_door_module.WITHHELD, path=withheld_path)
             # Per reader, on the released copies only, never on a cached candidate. Each pointer passes
             # its own release check, so a refused picture drops alone and the hit keeps its content.
             try:
@@ -7909,11 +7907,10 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         else hit
         for hit in envelope.pop("hits", ())
     ]
-    partial = _search_notice(envelope)
-    if partial:
-        read_door_module.left_to_record(read_door_module.CUT_SEARCH)
     # A store-mode vault's registry notice (``op_find``) says another thing: both sentences stay.
-    notice = " ".join(sentence for sentence in (partial, envelope.pop("notice", None)) if sentence) or None
+    notice = " ".join(
+        sentence for sentence in (_search_notice(envelope), envelope.pop("notice", None)) if sentence
+    ) or None
     dimension_check = envelope.get("dimension_check")
     # Read before the internals leave the envelope: stored pages are still being re-read during a parser pass.
     during_parser_pass = PARSER_PASS_LANE in (envelope.get("degraded") or ())

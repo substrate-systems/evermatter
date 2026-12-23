@@ -665,14 +665,11 @@ def _access_frame(root: Path) -> dict[str, Any]:
     return {"file": str(access.access_config_path(root)), "harmless": list(stamp) if harmless else None}
 
 
-def read_frame_state(
-    vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp", units: bool = False,
-) -> dict[str, Any]:
+def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = "mcp") -> dict[str, Any]:
     """The frame's ``state.read``: the configuration and constants a page read decides by.
 
     Each value comes from the function or constant the worker's own read uses, so the two cannot drift
-    apart; ``native/read-engine/src/read.rs`` names what it does with each. ``units`` adds the vocabulary of a
-    read that asks for the units of a page (``read_engine_unit_state.wanted``).
+    apart; ``native/read-engine/src/read.rs`` names what it does with each.
     """
     import hashlib
     from importlib import resources
@@ -688,9 +685,7 @@ def read_frame_state(
         picture_terms,
         preserve,
         procedure_approval,
-        read_engine_unit_state,
         reserved_paths,
-        scene_frames,
         semantic_index,
         sensing,
         session_emission,
@@ -756,7 +751,6 @@ def read_frame_state(
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
-            "beside": [extraction_parts.FOLDER_SUFFIX, scene_frames.FRAMES_DIR_SUFFIX],
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
         },
@@ -772,7 +766,6 @@ def read_frame_state(
             "names": sorted(vault.VAULT_SCAN_SKIP_DIRS),
             "prefixes": list(vault.VAULT_SCAN_SKIP_DIR_PREFIXES),
         },
-        "units": read_engine_unit_state.state(root) if units else None,
     }
 
 

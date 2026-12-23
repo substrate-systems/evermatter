@@ -240,7 +240,9 @@ function Test-McpEndpoint {
     throw "$url did not return the expected OAuth 401 (last status: $lastStatus)."
 }
 
-function Install-ReleaseVenv {
+function Initialize-ReleaseVenv {
+    # Everything here can download, so it runs while the old service still serves.
+    #
     # Prefer the venv this box is ALREADY installed against. Re-running the
     # installer to upgrade must land in the same place, and the directory name is
     # whatever the original -ServiceRoot said -- 'exomem-service-ha' on this box,
@@ -257,11 +259,21 @@ function Install-ReleaseVenv {
     }
     if (-not (Test-Path $root)) { New-Item -ItemType Directory -Path $root | Out-Null }
     $venvPython = Join-Path $root ".venv\Scripts\python.exe"
-    if (-not (Test-Path $venvPython)) {
+    $fetched = $false
+    if (Test-Path $venvPython) {
+        $fetched = Save-EvermatterServicePython -Python $venvPython
+    } else {
         Write-Host "Creating release service venv at $root\.venv..."
         New-EvermatterServiceVenv -Path (Join-Path $root ".venv")
     }
+    return @{ Python = $venvPython; PythonFetched = $fetched }
+}
 
+function Install-ReleaseVenv {
+    param([hashtable]$Venv)
+
+    $venvPython = $Venv.Python
+    if ($Venv.PythonFetched) { Move-EvermatterServiceVenv -Python $venvPython }
     Install-EvermatterPackage -Python $venvPython -Profile $Profile -PackageVersion $PackageVersion
     Repair-TorchCuda -Python $venvPython -Profile $Profile -CudaTorch $CudaTorch
     return $venvPython
@@ -279,6 +291,7 @@ if (-not $vault) {
 $bindingPath = Join-Path $repoRoot ".env"
 $pinnedStateRoot = Resolve-EvermatterDotenvStateRootBinding -AppDirectory $repoRoot
 Assert-EvermatterHostedStateRootUnambiguous -AppDirectory $repoRoot
+if ($Release) { $releaseVenv = Initialize-ReleaseVenv }
 if ($existingService) {
     $existingAppDirectory = Get-EvermatterServiceAppDirectory -ServiceName $ServiceName
     if (-not $existingAppDirectory -or [System.IO.Path]::GetFullPath($existingAppDirectory) -ne [System.IO.Path]::GetFullPath($repoRoot)) {
@@ -340,7 +353,7 @@ if ($existingTransition) {
 }
 
 if ($Release) {
-    $python = Install-ReleaseVenv
+    $python = Install-ReleaseVenv -Venv $releaseVenv
     # Wheel-backed service venv: `resolve_log_dir()` resolves an unset
     # EVERMATTER_LOG_DIR to the decided machine-wide logs folder there (not a checkout).
     # `Get-EvermatterMachineDir` owns the same machine-wide decision and fallback root as the Python readers.

@@ -68,6 +68,7 @@ from . import (
     lifecycle_statuses,
     procedure_approval,
     request_budget,
+    source_corrections,
     view_lag,
     working_set,
     working_set_conversation,
@@ -3217,6 +3218,7 @@ def _run_slot(root: Path) -> None:
                         _BUILD_RECORD.waiting(root, job=label)
                         shown = label
                     _SLOT_WAKE.wait(remaining)  # a trigger or `stop_builds` wakes it sooner
+            outcome = "failed"
             try:
                 # A bulk pass: its walks yield to a request in flight, never under a lock one waits on.
                 with foreground_priority.bulk(stop=stop):
@@ -3233,15 +3235,23 @@ def _run_slot(root: Path) -> None:
                     else:
                         entry.job()
                 _BUILD_RECORD.succeeded(root, job=label)
+                outcome = "done"
                 if entry.job is None:
                     _follow_index_build(root)
             except foreground_priority.BulkCancelled:
                 _BUILD_RECORD.ended(root)
+                outcome = "cancelled"
             except Exception as error:  # noqa: BLE001 - the optional stage stays soft-failing
                 _BUILD_RECORD.failed(root, error, job=label)
                 log.warning("%s background build failed", label, exc_info=True)
+            ended = time.monotonic()
             with _CACHE_LOCK:
-                _JOB_ENDS.setdefault(root, {})[label] = time.monotonic()
+                _JOB_ENDS.setdefault(root, {})[label] = ended
+            # What a save waits for before a recall reads it from this job. The gap bounds the number of lines.
+            log.info(
+                "background build of the %s: waited %.2f s, ran %.2f s, %s",
+                label, taken - entry.since, ended - taken, outcome,
+            )
     except BaseException:
         # While this thread is registered no trigger starts another, so the slot is still its own to free.
         with _CACHE_LOCK:
@@ -3522,6 +3532,8 @@ def serve(
         working_set.band_audience_allowed(root),
         quote_access,
         leads_only,
+        # A correction can land without a change that any part above counts.
+        source_corrections.silence(root),
     )
     with _CACHE_LOCK:
         cached = _PACKET_CACHE.get(cache_identity) if cacheable else None

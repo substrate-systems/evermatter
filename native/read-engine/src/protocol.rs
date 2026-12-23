@@ -64,20 +64,6 @@ pub enum Reason {
     NameUnresolved,
     /// The citations of the page are ones that the port does not render, or are not ready.
     Citations,
-    /// The worker ranks by embeddings in a way that the engine does not carry.
-    VectorLane,
-    /// The worker ranks pictures by what they show.
-    ImageLane,
-    /// A record of a small dataset holds what the query asks for, or its index waits for Python.
-    DatasetValues,
-    /// The engine is still loading a model or the vectors that the request ranks by.
-    Warming,
-    /// What the request ranks by does not fit the memory that the worker granted.
-    MemoryGrant,
-    /// The worker may rerank this search.
-    Reranker,
-    /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
-    ProjectionBehind,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -110,13 +96,6 @@ impl Reason {
             Reason::Surface => "surface",
             Reason::ArgsUnported => "args_unported",
             Reason::FileMode => "file_mode",
-            Reason::VectorLane => "vector_lane",
-            Reason::ImageLane => "image_lane",
-            Reason::DatasetValues => "dataset_values",
-            Reason::Warming => "warming",
-            Reason::MemoryGrant => "memory_grant",
-            Reason::Reranker => "reranker",
-            Reason::ProjectionBehind => "projection_behind",
             Reason::VaultLayout => "vault_layout",
             Reason::HeldFs => "held_fs",
             Reason::Governance => "governance",
@@ -190,7 +169,7 @@ impl FileIdentity {
 }
 
 /// The store a request reads, as the worker pinned it when it granted the window.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct StoreRef {
     pub root: PathBuf,
     pub store_id: String,
@@ -202,7 +181,7 @@ pub struct StoreRef {
 }
 
 /// The files of a vault's read gate (`read_gate` in Python).
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Debug, Deserialize)]
 pub struct GateRef {
     pub lock: PathBuf,
     pub state: PathBuf,
@@ -299,15 +278,12 @@ pub struct Request {
 }
 
 /// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct Record {
     pub path: String,
     pub unit: String,
     pub revision: i64,
     pub fragment: String,
-    /// The unit is raw content, such as a dataset's values: the door releases it at the full level or not at all.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub whole: bool,
 }
 
 #[derive(Debug, Default, Serialize)]

@@ -1335,10 +1335,13 @@ def run_lanes(
             purpose=purpose,
         )
     indexable = _store_indexable(root)
+    replaced = source_corrections.silence(root)
 
     def readable(paths: frozenset[str]) -> frozenset[str]:
         """The pages a lane may read: those the reader sees, less any that the live policy
-        excludes in a store-mode vault (`_store_indexable`)."""
+        excludes in a store-mode vault (`_store_indexable`) and any that a correction replaced."""
+        if replaced:
+            paths = replaced.without(paths)
         if visible is None and indexable is None:
             return paths
         return frozenset(
@@ -2430,9 +2433,11 @@ def reach_precedents(
                 keys.extend(sorted(find_corpus.all_projects(frontmatter)))
         if row is not None and getattr(anchor, "kind", "") == "entity":
             already = frozenset(getattr(anchor, "neighbourhood", ()) or ())
+            # A replaced Source takes no place among the conclusions kept.
+            linked = source_corrections.silence(root).without(row.linked_by - already)
             conclusions = _conclusion_pages(
                 root,
-                (path for path in row.linked_by - already if visible is None or visible(path)),
+                (path for path in linked if visible is None or visible(path)),
                 categories=frozenset(definition.categories),
                 visible=visible,
             )
@@ -7140,7 +7145,7 @@ def _recent_context(
     for contact in contacts:
         if contact.reason == "episode":
             # A recap page's only contact is its own `episode_page` event.
-            if not replaced.covers(contact.path) and _recent_reason_for(contact.path, inboxes=inboxes) == "episode":
+            if _recent_reason_for(contact.path, inboxes=inboxes) == "episode" and not replaced.covers(contact.path):
                 episode_times[contact.path] = contact.ts_ns
             continue
         if min(taken.values()) >= limit:
@@ -7155,7 +7160,8 @@ def _recent_context(
         if why not in RECENT_CONTEXT_REASONS:
             continue
         bucket = "activated" if why == "activated" else "edited"
-        if taken[bucket] >= limit:
+        # A replaced Source must not use up a place: enough of them would leave no room for a page that speaks.
+        if taken[bucket] >= limit or replaced.covers(contact.path):
             continue
         taken[bucket] += 1
         offered[contact.path] = why
@@ -7169,12 +7175,11 @@ def _recent_context(
     # retired status or a `superseded_by` pointer, read from the request's
     # own page cache for the offered pages only (at most three sources of
     # `limit` each, and the episodes), which the statement below reads next
-    # anyway. A captured session is raw material and has no lifecycle to read,
-    # but a correction can replace one.
+    # anyway. A captured session is raw material and has no lifecycle to read.
     offered = {
         rel: why
         for rel, why in offered.items()
-        if not replaced.covers(rel) and (why == "captured" or _is_current_page(root, rel, status_basis=status_basis))
+        if why == "captured" or _is_current_page(root, rel, status_basis=status_basis)
     }
     unranked = len(contacts)
 

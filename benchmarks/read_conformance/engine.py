@@ -33,7 +33,6 @@ from evermatter import (
     reply_judge,
     reporting_detail,
     runtime_state,
-    structured_collections,
 )
 from evermatter import vault as vault_module
 from evermatter.collection_store import connection, schema
@@ -50,8 +49,7 @@ SPARE_SECONDS = 5.0
 GRANT_EPOCH = 1
 START_BOUND_SECONDS = 10.0
 STOP_BOUND_SECONDS = 5.0
-# As much as the service tests give one. The engine keeps 128 MiB of it for its connections, and the rest for a search.
-MEMORY_GRANT_BYTES = 256 << 20
+MEMORY_GRANT_BYTES = 64 << 20
 
 
 def revision(store: Path) -> int | None:
@@ -69,18 +67,16 @@ def revision(store: Path) -> int | None:
 def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]]:
     """The values by which Python's ``reply`` can name each page when it leaves the path out.
 
-    That is the index's reference, a collection's identity in the store, as a reference or by itself, the reference of a
-    row of the collection, and each text of the reply with a link that Python resolves to the page.
+    That is the index's reference, a collection's identity in the store, as a reference or by itself, and each text of
+    the reply with a link that Python resolves to the page.
     """
     names = {path: [ref] if ref else [] for path, ref in memory_refs.ReferenceIndex(vault).refs_for_paths(paths).items()}
     with closing(sqlite3.connect(f"file:{connection.store_path(vault)}?mode=ro", uri=True, timeout=5)) as link:
-        collections = {identity: path for path, identity in link.execute("SELECT manifest_path, collection_id FROM collections")
-                       if path in paths}
-    names |= {path: [memory_refs.memory_ref(identity), identity] for identity, path in collections.items()}
+        for path, identity in link.execute("SELECT manifest_path, collection_id FROM collections"):
+            if path in paths:
+                names[path] = [memory_refs.memory_ref(identity), identity]
     resolver = find._get_query_resolver(vault)  # noqa: SLF001
     for text in dict.fromkeys(reply_judge._strings(reply)):  # noqa: SLF001
-        if (row := structured_collections.parse_row_ref(text)) is not None and row[1] in collections:
-            names[collections[row[1]]].append(text)
         for target in find_results.wikilink_targets(text):
             page, unresolved = vault_module.normalize_wikilink(target, vault, resolver=resolver)
             path = f"{page.partition('#')[0]}.md"

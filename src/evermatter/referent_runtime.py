@@ -30,15 +30,11 @@ log = logging.getLogger(__name__)
 _REFERENT_ANCHOR_CAP = 10
 
 
-def enabled() -> bool:
-    return os.environ.get("EVERMATTER_DISABLE_REFERENTS", "").strip().casefold() not in _TRUE
-
-
 def cue_for_find(*, vault_root: Path, query: str, mode: str) -> ReferentCue | None:
     """Return the eligible cue once, before opening the optional stage."""
     if mode not in {"hybrid", "vector"}:
         return None
-    if not enabled():
+    if os.environ.get("EVERMATTER_DISABLE_REFERENTS", "").strip().casefold() in _TRUE:
         return None
     return detect_cue(query, registry=load_entity_types(vault_root))
 
@@ -178,7 +174,7 @@ def resolve_for_find(
     try:
         if mode not in {"hybrid", "vector"}:
             return None
-        if not enabled():
+        if os.environ.get("EVERMATTER_DISABLE_REFERENTS", "").strip().casefold() in _TRUE:
             return None
         type_registry = load_entity_types(vault_root)
         cue = cue or detect_cue(query, registry=type_registry)

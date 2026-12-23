@@ -836,8 +836,9 @@ class PageContext:
                         or any(not self._allows(subject, readers, path) for path in historical_paths)):
                     return None
                 # An item view follows its row through filename maintenance. A summary row's page is its
-                # collection's, because conversion retired the item path. A log keeps the event's path.
-                paths = [original["canonical_path"] if self.layout == "markdown-log" else subject.basis.subject.path]
+                # collection's, because conversion retired the item path. A log row's page is the log where it is
+                # now, because a relayout moves the log away from the event's path.
+                paths = [subject.basis.subject.path]
             elif (not self._allows(self.manifest_subject, readers)
                   or any(not self._allows(self.manifest_subject, readers, path) for path in historical_paths)):
                 return None

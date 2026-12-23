@@ -80,7 +80,7 @@ _UV_SH = """
     echo "uv $*" >> "$FAKE_UV_TRACE"
     echo "Using Python 3.13.11 environment at: fake-venv" >&2
     case " $* " in
-      *" --managed-python "*) exit ${FAKE_UV_VENV_EXIT:-0} ;;
+      *" --managed-python "*) sleep ${FAKE_UV_VENV_SECONDS:-0}; exit ${FAKE_UV_VENV_EXIT:-0} ;;
       *" --dry-run "*)
         echo "Resolved 135 packages in 1.20s" >&2
         if [ -n "$FAKE_UV_TARGET" ]; then
@@ -164,6 +164,17 @@ _DRIVER = """
     Write-Host "DRIVER-COMPLETED"
 """
 
+_PYTHON_DRIVER = """
+    param([string]$Common, [string]$Python)
+    $ErrorActionPreference = "Stop"
+    . $Common
+    $script:EvermatterServicePythonSeconds = [int]$env:FAKE_UV_LIMIT_SECONDS
+    $fetched = Save-EvermatterServicePython -Python $Python
+    Add-Content -LiteralPath $env:FAKE_UV_TRACE -Value "service stopped"
+    if ($fetched) { Move-EvermatterServiceVenv -Python $Python }
+    Write-Host "DRIVER-COMPLETED"
+"""
+
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 
@@ -223,6 +234,7 @@ def _install(
     uv_exit: str = "0",
     dry_run_exit: str = "0",
     package_version: str = "",
+    script: str = _DRIVER,
     **fakes: str,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     python, trace, env = _fixture(tmp_path, installed=installed)
@@ -236,7 +248,7 @@ def _install(
         }
     )
     driver = tmp_path / "driver.ps1"
-    driver.write_text(textwrap.dedent(_DRIVER).lstrip(), encoding="utf-8")
+    driver.write_text(textwrap.dedent(script).lstrip(), encoding="utf-8")
     result = subprocess.run(
         [
             shell,
@@ -293,23 +305,26 @@ def test_install_that_lands_the_target_is_accepted(shell: str, tmp_path: Path) -
 
 
 @pytest.mark.skipif(PWSH is None or os.name == "nt", reason="the stand-in for the old interpreter is a shell script")
-@pytest.mark.parametrize("venv_exit", ["0", "2"])
-def test_an_old_sqlite_moves_the_environment_before_the_install(tmp_path: Path, venv_exit: str) -> None:
-    """An exit code of 3 must not abort the upgrade under the Stop preference, and neither must a uv that has no
-    newer Python. A download into uv's shared directory would change other programs' Python."""
+@pytest.mark.parametrize("uv", ["fetches", "refuses", "hangs"])
+def test_the_service_python_is_fetched_before_the_service_stops(tmp_path: Path, uv: str) -> None:
+    """The move of the stopped environment downloads nothing. An exit code of 3 must not abort the upgrade under the
+    Stop preference, and neither must a uv that has no newer Python or never ends: the service keeps its Python. A
+    download into uv's shared directory would change other programs' Python."""
     (tmp_path / "pyvenv.cfg").write_text("version_info = 3.13\n", encoding="utf-8")
     result, trace = _install(
-        PWSH, tmp_path, installed="0.52.2", resolves_to="0.52.3", actually_installs="0.52.3",
-        FAKE_SQLITE_EXIT="3", FAKE_UV_VENV_EXIT=venv_exit,
+        PWSH, tmp_path, installed="0.52.2", script=_PYTHON_DRIVER,
+        FAKE_SQLITE_EXIT="3", FAKE_UV_VENV_EXIT="2" if uv == "refuses" else "0",
+        FAKE_UV_VENV_SECONDS="60" if uv == "hangs" else "0", FAKE_UV_LIMIT_SECONDS="2" if uv == "hangs" else "60",
     )
 
     assert "DRIVER-COMPLETED" in result.stdout, (result.stdout, result.stderr)
     calls = trace.read_text(encoding="utf-8").splitlines()
-    assert calls[:2] == [
-        f"uv python directory {tmp_path}-python", f"uv venv {tmp_path} --allow-existing --managed-python --python {REQUEST}",
-    ]
-    assert calls[-1].startswith("uv pip install") and sum("python directory" in call for call in calls) == 1
-    assert ("uv self update" in _flat(result)) == (venv_exit == "2")
+    directory, request = f"uv python directory {tmp_path}-python", f"uv venv --managed-python --python {REQUEST}"
+    assert calls[0] == directory and calls[1].startswith(f"{request} ") and str(tmp_path) not in calls[1]
+    moved = [directory, f"{request} --offline --allow-existing {tmp_path}"]
+    assert calls[2:] == ["service stopped", *(moved if uv == "fetches" else [])]
+    assert ("uv self update" in _flat(result)) == (uv != "fetches")
+    assert ("took more than 2 seconds" in _flat(result)) == (uv == "hangs")
 
 
 @pytest.mark.parametrize("shell", SHELLS)

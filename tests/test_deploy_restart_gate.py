@@ -622,6 +622,7 @@ _FRESH_INSTALL_DOCTOR_FAILURE_DRIVER = r"""
         }
         return @()
     }
+    function Initialize-ReleaseVenv { return @{} }
     function Install-ReleaseVenv { return "Invoke-FakeTargetPython" }
     function Get-EvermatterInstalledVersion {
         param([string]$PythonPath)
@@ -1820,6 +1821,19 @@ class TestScriptsAreWired:
         start = body.index("sc.exe start", doctor)
         prove_new_pid = body.index("Assert-EvermatterServiceRestarted", start)
         assert stop < prove_gone < install < migrate < doctor < start < prove_new_pid
+
+    @pytest.mark.parametrize(("script", "fetch", "stop"), [
+        (DEPLOY, "Save-EvermatterServicePython -Python $servicePython", "sc.exe stop"),
+        (UPGRADE, "Save-EvermatterServicePython -Python $ServicePy", "sc.exe stop"),
+        (INSTALL_SERVICE, "$releaseVenv = Initialize-ReleaseVenv", "& $NssmPath stop"),
+    ])
+    def test_a_python_download_never_finds_the_service_stopped(self, script: Path, fetch: str, stop: str) -> None:
+        """A download can hang, and a stopped service answers nobody meanwhile."""
+        body = script.read_text(encoding="utf-8")
+        began = body.index("$script:StateRootTransitionBegan = $true")
+        fetched = body.index(fetch)
+        assert fetched < began and fetched < body.index(stop, body.index("STATE-ROOT MAIN TRANSITION:"))
+        assert "Update-EvermatterServicePython" not in body + COMMON.read_text(encoding="utf-8")
 
     def test_upgrade_disallows_skip_restart_before_any_install(self) -> None:
         body = UPGRADE.read_text(encoding="utf-8")

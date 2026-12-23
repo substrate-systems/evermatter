@@ -14,10 +14,7 @@ use serde_json::{json, Value};
 use crate::frame::{decode_object, read_frame, write_frame, FrameError, MAX_REQUEST_BYTES};
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
-use crate::recall;
 use crate::records;
-use crate::resident::Resident;
-use crate::search;
 use crate::store::{Store, Window};
 
 /// The engine stops its own work this long before the client's budget runs out, so its reply arrives in time.
@@ -35,7 +32,6 @@ struct Counters {
 
 pub struct Engine {
     store: Arc<Store>,
-    resident: Arc<Resident>,
     counters: Mutex<Counters>,
     connections: AtomicUsize,
     memory_grant_bytes: Option<u64>,
@@ -43,10 +39,8 @@ pub struct Engine {
 
 impl Engine {
     pub fn new(memory_grant_bytes: Option<u64>) -> Arc<Engine> {
-        let store = Arc::new(Store::new());
         Arc::new(Engine {
-            resident: Resident::new(store.clone(), memory_grant_bytes),
-            store,
+            store: Arc::new(Store::new()),
             counters: Mutex::new(Counters::default()),
             connections: AtomicUsize::new(0),
             memory_grant_bytes,
@@ -188,9 +182,6 @@ impl Engine {
         json!({
             "id": id, "op": "status", "status": "ok",
             "store": self.store_state(),
-            "resident": self.resident.report(),
-            // Recall is refused while a part of its packet is missing.
-            "recall": recall::report(),
             "connections": self.connections.load(Ordering::Acquire),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
             "memory_grant_bytes": self.memory_grant_bytes,
@@ -214,19 +205,23 @@ impl Engine {
             .saturating_sub(request.guard_reserve_ms)
             .saturating_sub(REPLY_GRACE_MS);
         let deadline = received + Duration::from_millis(window_ms);
-        let mut reply = match admit(&request, deadline, &self.resident) {
-            _ if window_ms == 0 => Reply::refused(Some(request.id.clone()), Reason::Deadline, None),
-            Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
-            Ok(admitted) => {
-                match self.store.begin(&request.store, deadline, Some(door)) {
-                    // The window drops at the end of this arm, before the reply is written.
-                    Ok(mut window) => {
-                        let revision = window.revision;
-                        run(&request, &admitted, &mut window, &self.resident)
-                            .unwrap_or_else(|reason| Reply::refused(Some(request.id.clone()), reason, revision))
+        let admitted = admit(&request, deadline);
+        let mut reply = if window_ms == 0 {
+            Reply::refused(Some(request.id.clone()), Reason::Deadline, None)
+        } else if let Err(reason) = admitted {
+            Reply::refused(Some(request.id.clone()), reason, None)
+        } else {
+            match self.store.begin(&request.store, deadline, Some(door)) {
+                // The window drops at the end of this arm, before the reply is written.
+                Ok(mut window) => {
+                    let revision = window.revision;
+                    let admitted = admitted.ok().flatten();
+                    match run(&request, admitted.as_ref(), &mut window) {
+                        Ok(reply) => reply,
+                        Err(reason) => Reply::refused(Some(request.id.clone()), reason, revision),
                     }
-                    Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
                 }
+                Err(reason) => Reply::refused(Some(request.id.clone()), reason, None),
             }
         };
         reply.timings = Timings {
@@ -238,38 +233,29 @@ impl Engine {
     }
 }
 
-/// An operation whose decisions before any store work are taken.
+/// What an operation decided before any store work.
 enum Admitted {
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
-    Search(search::Admitted),
-    Recall(recall::Admitted),
 }
 
-/// The decisions an operation takes before any store work: a request that is not the owner's, or not a
-/// shape the port renders, refuses here.
-fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
+/// The decisions an operation takes before any store work: a read that is not the owner's, or not a
+/// shape the port renders, refuses here. An unported operation has none and refuses in its window.
+fn admit(request: &Request, deadline: Instant) -> Result<Option<Admitted>, Reason> {
     match request.op {
-        Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
-        Op::Records => records::admit(request).map(|admitted| Admitted::Records(Box::new(admitted))),
-        Op::Search => search::admit(request, resident).map(Admitted::Search),
-        Op::Recall => recall::admit(request).map(Admitted::Recall),
+        Op::Read => read::admit(request, deadline).map(|admitted| Some(Admitted::Read(Box::new(admitted)))),
+        Op::Records => records::admit(request).map(|admitted| Some(Admitted::Records(Box::new(admitted)))),
+        Op::Recall | Op::Search => Ok(None),
     }
 }
 
-/// Serve one admitted operation inside its window.
-fn run(
-    request: &Request,
-    admitted: &Admitted,
-    window: &mut Window,
-    resident: &Arc<Resident>,
-) -> Result<Reply, Reason> {
+/// Serve one operation inside its window. An operation that is not ported refuses once its window is open.
+fn run(request: &Request, admitted: Option<&Admitted>, window: &mut Window) -> Result<Reply, Reason> {
     window.check()?;
     match admitted {
-        Admitted::Read(admitted) => read::serve(request, admitted, window),
-        Admitted::Records(admitted) => records::serve(request, admitted, window),
-        Admitted::Search(admitted) => search::serve(request, admitted, window, resident),
-        Admitted::Recall(admitted) => recall::serve(request, admitted, window, resident),
+        Some(Admitted::Read(admitted)) => read::serve(request, admitted, window),
+        Some(Admitted::Records(admitted)) => records::serve(request, admitted, window),
+        None => Err(Reason::NotPorted),
     }
 }
 
