@@ -431,14 +431,19 @@ def commands_op_ask(vault: Path, *, query: str, limit: int, mode: str = "keyword
 
 @needs_fts5
 @pytest.mark.parametrize("mode", ["hybrid", "vector"])
-def test_a_ranked_search_gives_no_total_and_no_continuation(tmp_path: Path, mode: str) -> None:
-    """Catches a ranked search that reports the whole category as its matches: its order has no
-    key to continue from, so it keeps its ordinary page."""
+def test_a_ranked_search_gives_no_total_and_pages_by_rank(tmp_path: Path, mode: str) -> None:
+    """Catches a ranked search that reports the whole category as its matches, or that cannot reach
+    past its first page: its order has no key to count by, so it continues as a ranked search."""
     vault = _listing_vault(tmp_path, pages=6, units=2)
 
-    reply = commands_op_ask(vault, query="p005", limit=2, mode=mode)
+    first = commands_op_ask(vault, query="listed", limit=2, mode=mode)
+    second = commands_op_ask(vault, query="listed", limit=2, mode=mode, more=first["continuation"])
 
-    assert {"total", "total_exact", "continuation", "offset"}.isdisjoint(reply)
+    assert {"total", "total_exact"}.isdisjoint(first) and {"total", "total_exact"}.isdisjoint(second)
+    assert first["user_summary"] == "Found 2 matches; more may match."
+    assert first["continuation"].startswith("rp1.") and first["next_action"]["state"] == "more_results"
+    assert second["user_summary"].startswith("Found 2 more matches, 3 to 4;")
+    assert set(_labels(first)).isdisjoint(_labels(second))
 
 
 @needs_fts5

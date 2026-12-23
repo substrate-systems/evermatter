@@ -35,7 +35,8 @@ UNDATED = "0000-00-00"
 _VERSION = 1
 _PREFIX = "ul1."
 _MAX_TOKEN_CHARS = 4096
-#: A payload holds a digest, a revision, a position and one key: far below this once inflated.
+#: A payload holds a digest, a revision, a position and one key, or (a ranked page's, in
+#: `ranked_paging`) at most 99 hit digests in under 2 KiB: far below this once inflated.
 _MAX_PAYLOAD_BYTES = 8192
 _DIGEST_CHARS = 16
 
@@ -180,6 +181,24 @@ def not_continuable() -> cli_ops.OpError:
     )
 
 
+def not_returned() -> cli_ops.OpError:
+    """The refusal of a `more` value that is edited, cut short or was never returned by a search."""
+    return _refusal(
+        "more is not a value that search_memory returned.",
+        "Copy the continuation value of the previous reply unchanged into more, "
+        "or leave out more to start from the first page.",
+    )
+
+
+def different_search() -> cli_ops.OpError:
+    """The refusal of a `more` value that another search returned."""
+    return _refusal(
+        "This more value continues a different search.",
+        "Send more with the same query, filters, scope and limit as the search that returned it, "
+        "or leave out more to start this search from the first page.",
+    )
+
+
 def reply_fields(listing: UnitListing | None) -> dict[str, Any]:
     """The reply's `total` and `total_exact`, and `offset`, `continuation` and `list_changed` when they apply."""
     if listing is None or not listing.applied:
@@ -194,7 +213,8 @@ def reply_fields(listing: UnitListing | None) -> dict[str, Any]:
     return fields
 
 
-def _inflate(data: bytes) -> bytes:
+def inflate(data: bytes) -> bytes:
+    """A `more` payload, inflated no further than any minted one: a larger one raises ValueError."""
     inflater = zlib.decompressobj()
     raw = inflater.decompress(data, _MAX_PAYLOAD_BYTES)
     if inflater.unconsumed_tail or not inflater.eof:
@@ -212,7 +232,7 @@ def decode(token: object, request: str) -> Cursor:
         if not isinstance(token, str) or not token.startswith(_PREFIX) or len(token) > _MAX_TOKEN_CHARS:
             raise ValueError
         body = token.removeprefix(_PREFIX).upper()
-        payload = json.loads(_inflate(base64.b32decode(body + "=" * (-len(body) % 8))))
+        payload = json.loads(inflate(base64.b32decode(body + "=" * (-len(body) % 8))))
         after = payload["a"]
         if (payload["v"] != _VERSION or not isinstance(payload["r"], str) or not isinstance(payload["g"], str)
                 or not isinstance(after, list) or len(after) != 4
@@ -224,17 +244,9 @@ def decode(token: object, request: str) -> Cursor:
             after=(after[0], after[1], after[2], after[3]), changed=bool(payload.get("c")),
         )
     except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError, zlib.error):
-        raise _refusal(
-            "more is not a value that search_memory returned.",
-            "Copy the continuation value of the previous reply unchanged into more, "
-            "or leave out more to start from the first page.",
-        ) from None
+        raise not_returned() from None
     if payload["r"] != request:
-        raise _refusal(
-            "This more value continues a different search.",
-            "Send more with the same query, filters, scope and limit as the search that returned it, "
-            "or leave out more to start this search from the first page.",
-        )
+        raise different_search()
     return cursor
 
 

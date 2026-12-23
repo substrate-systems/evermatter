@@ -164,6 +164,7 @@ from . import promotions as promotions_module
 from . import provenance as provenance_module
 from . import public_tools as public_tools_module
 from . import query_data as query_data_module
+from . import ranked_paging as ranked_paging_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
 from . import recall_request as recall_request_module
@@ -3187,28 +3188,42 @@ def op_find(
         # Projected retrieval serves another principal and has no face lane.
         raise face_search.owner_only()
     # search_memory asks an owner's unit filter search for a complete list: its total, and a
-    # `continuation` that pages past the first page. Any other caller keeps its ordinary page.
+    # `continuation` that pages past the first page. Its other searches are ranked: a full page
+    # says more may match and continues through `ranked_paging`. Any other caller keeps its page.
     unit_listing: unit_listing_module.UnitListing | None = None
+    ranked_page: ranked_paging_module.RankedPage | None = None
     if (
         projection_runtime is None
         and unit_listing_module.is_requested()
         and not egress_module.caller_restricted(vault_root, purpose=purpose)
     ):
-        unit_listing = unit_listing_module.for_request(
-            {
-                "query": query, "types": types, "projects": projects, "tags": tags, "speakers": speakers,
-                "file_types": file_types, "exclude_file_types": exclude_file_types,
-                "categories": categories, "kinds": kinds, "source_kinds": source_kinds,
-                "domains": domains, "relations": relations, "relation_of": relation_of,
-                "relation_direction": relation_direction, "filters": filters, "people": people,
-                "result_level": result_level, "limit": limit, "scope": scope, "mode": mode,
-                "prefer_compiled": prefer_compiled, "prefer_source_passages": prefer_source_passages,
-                "prefer_active": prefer_active, "prefer_used": prefer_used,
-                "widen_outside_kb": widen_outside_kb, "purpose": purpose, "temporal": temporal,
-            },
-            limit=limit,
-            continuation=continuation,
-        )
+        listing_request = {
+            "query": query, "types": types, "projects": projects, "tags": tags, "speakers": speakers,
+            "file_types": file_types, "exclude_file_types": exclude_file_types,
+            "categories": categories, "kinds": kinds, "source_kinds": source_kinds,
+            "domains": domains, "relations": relations, "relation_of": relation_of,
+            "relation_direction": relation_direction, "filters": filters, "people": people,
+            "result_level": result_level, "limit": limit, "scope": scope, "mode": mode,
+            "prefer_compiled": prefer_compiled, "prefer_source_passages": prefer_source_passages,
+            "prefer_active": prefer_active, "prefer_used": prefer_used,
+            "widen_outside_kb": widen_outside_kb, "purpose": purpose, "temporal": temporal,
+        }
+        ranked_continuation = continuation if ranked_paging_module.is_token(continuation) else None
+        # search_memory refuses `more` under a read view, so a ranked page there mints none.
+        if principal_module.effective_principal().read_view is None:
+            ranked_page = ranked_paging_module.for_request(
+                ranked_paging_module.request_digest(
+                    listing_request, pack=pack, graph=graph, rerank=rerank,
+                    rerank_max_candidates=rerank_max_candidates,
+                ),
+                limit=limit,
+                continuation=ranked_continuation,
+            )
+        if ranked_continuation is None:
+            # A ranked page's continuation never asks for a complete list.
+            unit_listing = unit_listing_module.for_request(
+                listing_request, limit=limit, continuation=continuation,
+            )
     elif continuation is not None and projection_runtime is None:
         raise projection_runtime_module.ProjectedContinuationUnavailable(
             "INVALID_CONTINUATION: continuation is invalid or expired"
@@ -3377,7 +3392,9 @@ def op_find(
                 # Content admission precedes candidate selection; ordinary policy still
                 # uses its existing annotation pool and final authorization below.
                 _release_policy, _release_active = egress_module.gate_state(vault_root)
-                retrieval_limit = egress_module.pool_limit(limit) if _release_active else limit
+                # A continued ranked page reads the deep ranking it cuts its page from.
+                find_limit = limit if ranked_page is None else ranked_page.find_limit(limit)
+                retrieval_limit = egress_module.pool_limit(find_limit) if _release_active else find_limit
             catalog_proof: dict[str, Any] = {}
             # `purpose` is a per-call leaf parameter, not a surface property: layer it onto the bound
             # principal so the edge view a relation filter or `unit.dimension` reads decides under the
@@ -3408,7 +3425,10 @@ def op_find(
                     mode=mode,
                     graph=graph,
                     rerank=rerank,
-                    rerank_max_candidates=rerank_max_candidates,
+                    rerank_max_candidates=(
+                        rerank_max_candidates if ranked_page is None
+                        else ranked_page.rerank_bound(rerank_max_candidates)
+                    ),
                     # rerank=None uses the mode/device-gated auto policy. Explicit
                     # true/false from the caller always wins over auto.
                     auto_rerank=auto_rerank,
@@ -3432,6 +3452,8 @@ def op_find(
             if unit_listing is not None and unit_listing.cursor is not None and not unit_listing.applied:
                 # Only a search that lists units completely mints a continuation; never serve a first page for one.
                 raise unit_listing_module.not_continuable()
+            if ranked_page is not None and ranked_page.cursor is not None:
+                ranked_page.note_pool(len(hits))
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
         if (
@@ -3467,6 +3489,9 @@ def op_find(
                 if not restricted:  # indexing activity is not for a caller held to content floors
                     degraded.extend(value_lane.warming)
                 failed.extend(value_lane.failed)
+        if ranked_page is not None and ranked_page.cursor is not None:
+            # A continued ranked page: the deep ranking without the hits already shown, cut to one page.
+            hits = ranked_page.page_of(hits)
         # Recheck the selected snapshots before assembly. RAW-admitted searches
         # bypass both shared caches; ordinary policy retains its final gate.
         with find_module._span(timings, "release_gate"):
@@ -3480,6 +3505,13 @@ def op_find(
                 log.warning("picture pointers unavailable", exc_info=True)
         # A stopped keyword scan shortens the result only when release kept fewer hits than the limit.
         find_module.settle_partial_coverage(partial_coverage, hits, limit=limit)
+        if (
+            ranked_page is not None and ranked_page.cursor is None
+            and not (unit_listing is not None and unit_listing.applied)
+            and not (pack or people or dimension_groups or dimension_check or partial_coverage)
+        ):
+            # Page one of a ranked search: a full page may hold more, which the reply says.
+            ranked_page.first_page(hits)
         if dimension_groups:
             # Grouping orders and marks the released hits; the limit has already cut them.
             with find_module._span(timings, "dimension_groups"):
@@ -3675,7 +3707,7 @@ def op_find(
     )
     # An exact dimension scan stopped at its designed bound: no lane failed, and more matches may exist.
     partial_coverage_marker = sorted(set(partial_coverage)) or None
-    listing_fields = unit_listing_module.reply_fields(unit_listing)
+    listing_fields = unit_listing_module.reply_fields(unit_listing) | ranked_paging_module.reply_fields(ranked_page)
     if (
         not listing_fields
         and timings_dict is None
@@ -7988,6 +8020,9 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
         summary, listing_next = _listing_summary(len(hits), envelope)
         if listing_next is not None:
             envelope.setdefault("next_action", listing_next)
+    elif isinstance(envelope.get("more_may_match"), bool):
+        # A ranked page that was cut or continued has no true total: it says what it shows.
+        summary = ranked_paging_module.summary(len(hits), envelope)
     elif hits:
         summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
     elif during_parser_pass:
