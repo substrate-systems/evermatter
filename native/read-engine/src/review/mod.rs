@@ -104,10 +104,7 @@ pub fn apply(stored: Option<&[u8]>, decision: &Decision, rules: &Rules) -> Resul
     if reference.len() != 24 || !reference.bytes().all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')) {
         return Err(Refusal::Reference);
     }
-    let now = match read_iso(&decision.now) {
-        Ok(Some(Iso::Instant(moment))) if moment.offset.is_some() => micros(&moment).ok_or(Refusal::Clock)?,
-        _ => return Err(Refusal::Clock),
-    };
+    let now = clock(&decision.now, rules)?;
     let mut payload = loaded(stored, rules)?;
     let records = object(&mut payload, "records").ok_or(Refusal::StateInvalid)?;
     let id = &decision.review_id;
@@ -296,15 +293,30 @@ fn text(value: &J) -> Option<&str> {
     if let J::Str(text) = value { Some(text) } else { None }
 }
 
+/// The moment of the call, in microseconds since year 1. Python raises for one that leaves the calendar in UTC, and for
+/// one from which retention cannot count its days back.
+fn clock(text: &str, rules: &Rules) -> Result<i64, Refusal> {
+    let now = match read_iso(text) {
+        Ok(Some(Iso::Instant(moment))) if moment.offset.is_some() => micros(&moment).ok_or(Refusal::Clock)?,
+        _ => return Err(Refusal::Clock),
+    };
+    let day = now.div_euclid(MICROSECONDS_PER_DAY);
+    let first = rules.ledger_retention_days.max(rules.snooze_retention_days);
+    if day >= first && Day::from_ordinal(day + 1).is_some() { Ok(now) } else { Err(Refusal::Clock) }
+}
+
 /// `_parse_stamp`, in microseconds since year 1. A naive stamp is in UTC.
 fn stamped(value: Option<&J>) -> Result<Option<i64>, Refusal> {
+    if let Some(J::Float(_) | J::Big(_)) = value {
+        return Err(Refusal::StampSpelling);
+    }
     let Some(text) = value.and_then(spelled) else { return Ok(None) };
     let text = text.replace('Z', "+00:00");
     let moment = match read_iso(&text).map_err(|_| Refusal::StampSpelling)? {
         Some(Iso::Day(date)) => DateTime { date, seconds: 0, micros: 0, offset: None },
         Some(Iso::Instant(moment)) => moment,
-        // Python also reads an offset with a fraction of a second.
-        None if text.matches('.').count() > 1 => return Err(Refusal::StampSpelling),
+        // Python reads more spellings than `read_iso`, and every one of them starts with the digits of a year.
+        None if text.len() >= 4 && text.bytes().take(4).all(|byte| byte.is_ascii_digit()) => return Err(Refusal::StampSpelling),
         None => return Ok(None),
     };
     Ok(micros(&moment))

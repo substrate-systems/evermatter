@@ -106,6 +106,9 @@ pub fn replace(
     change: impl FnOnce(Option<&[u8]>) -> Result<Applied, super::Refusal>,
 ) -> Result<Outcome, Refusal> {
     reached("begun");
+    // SAFETY: SIG_IGN is no handler. Python ignores this signal too, so a write past a limit on file size fails with an
+    // error and is refused. The signal would end the engine and leave its temporary file.
+    unsafe { libc::signal(libc::SIGXFSZ, libc::SIG_IGN) };
     let _state = place.state.hold(Refusal::StateBusy)?;
     reached("locked");
     let domain = place.domain.hold(Refusal::DomainBusy)?;
