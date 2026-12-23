@@ -466,11 +466,8 @@ def same_parts(
 
     async def scenario() -> None:
         async with serving() as client:
-            reply = {}
             for tool, args in steps:
-                if args.get("operation") == "files.delete":  # this vault is nested and the scoreboard's is flat
-                    args = {**args, "arguments": {**args["arguments"], "path": reply["path"]}}
-                reply = await call(client, tool, args)
+                await call(client, tool, args)
             saved = await asyncio.to_thread(seed, vault_root, pages)
             await settled(vault_root, saved, files=files)
             if meaning:
@@ -635,4 +632,4 @@ def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypat
     glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
     alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
     same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
-               steps=fixtures.FIXTURES["open"].steps)
+               steps=fixtures.steps("open", fixtures.NESTED))

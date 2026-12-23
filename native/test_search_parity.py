@@ -544,11 +544,8 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
 
     async def scenario():
         async with serving() as client:
-            reply = {}
-            for tool, args in fixtures.FIXTURES["open"].steps:
-                if args.get("operation") == "files.delete":  # this vault is nested and the scoreboard's is flat
-                    args = {**args, "arguments": {**args["arguments"], "path": reply["path"]}}
-                reply = await call(client, tool, args)
+            for tool, args in fixtures.steps("open", fixtures.NESTED):
+                await call(client, tool, args)
             for tool, args in PAGES:
                 reply = (await client.call_tool(*public_call(tool, args), raise_on_error=False)).structured_content
                 assert "path" in reply, reply
