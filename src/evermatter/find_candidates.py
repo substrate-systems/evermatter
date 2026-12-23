@@ -550,6 +550,7 @@ def collect_candidates(
         recall_migration,
         recall_space,
         runtime_resources,
+        source_corrections,
     )
 
     usage_map: dict[str, float] = {}
@@ -740,7 +741,7 @@ def collect_candidates(
                         listed_scorer = score_listed
                 # Rows that the store does not vouch for answer nothing: that is no proved miss.
                 unproved = bool(incomplete) and not chunk_hits
-                if unproved and degraded_out is not None:
+                if unproved and degraded_out is not None and "embeddings" not in degraded_out:
                     degraded_out.append("embeddings")
                 best_per_file: dict[str, tuple[float, str | ChunkRef]] = {}
                 for fp, _idx, ctext, score in chunk_hits:
@@ -953,16 +954,21 @@ def collect_candidates(
     else:
         try:
             with _span(timings, "bm25"):
-                bm25_hits = bm25_lane(
-                    vault_root,
-                    query,
-                    k=candidate_k,
-                    scope=scope,
-                    freshness=snapshot.for_scope(scope),
-                    allowed_paths=eligible_paths,
-                    admitted_paths=admitted_paths,
-                    repair=lexical_repair,
-                    timings=timings,
+                # The lane counts and ranks what the index holds; a replaced Source gives its place away.
+                bm25_hits = source_corrections.silence(vault_root).refill(
+                    lambda depth: bm25_lane(
+                        vault_root,
+                        query,
+                        k=depth,
+                        scope=scope,
+                        freshness=snapshot.for_scope(scope),
+                        allowed_paths=eligible_paths,
+                        admitted_paths=admitted_paths,
+                        repair=lexical_repair,
+                        timings=timings,
+                    ),
+                    candidate_k,
+                    lambda hit: (hit[0],),
                 )
                 bm25_ranking = [p for p, _ in bm25_hits]
                 bm25_score_by_path = {p: float(score) for p, score in bm25_hits}

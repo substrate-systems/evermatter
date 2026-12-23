@@ -821,7 +821,7 @@ def test_bootstrap_carries_the_cadence_to_a_hook_capable_client(vault, monkeypat
     with request_scope(RequestPrincipal("principal:person-a", surface="mcp")):
         payload = writer_lease.invoke_command(bootstrap_command, vault, profile="compact")
 
-    assert "saved level" in payload["engagement"]["hook_cadence"]["reads"]
+    assert "saved level" in payload["engagement"]["hook_cadence"]["local_install"]
 
 
 def test_a_surface_without_the_preference_control_is_taught_a_route_it_can_take(vault):

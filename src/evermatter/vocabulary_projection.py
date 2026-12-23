@@ -11,6 +11,7 @@ from . import (
     epistemic_graph,
     memory_refs,
     relation_registry,
+    source_corrections,
     vocabulary_provenance,
     vocabulary_review,
 )
@@ -66,7 +67,8 @@ def _read_cursor(continuation: str, *, kind: str, generation: str) -> dict[str, 
     return cursor
 
 
-def _source_rows(connection, path: str, after: str = ""):
+def _source_rows(vault_root: Path, connection, path: str, after: str = ""):
+    leads_on = epistemic_graph.speaking_rows(connection, source_corrections.silence(vault_root), "t.path")
     # Debt (page-type keys): `source` and `evidence` are note-type keys; the note-type `role` states it.
     field, relation = epistemic_graph.declared_sources_binding()
     rows = connection.execute(
@@ -75,7 +77,7 @@ def _source_rows(connection, path: str, after: str = ""):
         "ON t.node_key=e.dst_key "
         "WHERE e.src_key=? AND e.relation_type=? "
         "AND e.source_anchor=? AND t.kind='file' "
-        "AND t.page_type IN ('source', 'evidence') AND t.path > ? ORDER BY t.path LIMIT ?",
+        f"AND t.page_type IN ('source', 'evidence') AND t.path > ?{leads_on} ORDER BY t.path LIMIT ?",
         (epistemic_graph._file_key(path), relation, field, after, SOURCE_PAGE + 1),
     ).fetchall()
     for _, _, source_id, _ in rows[:SOURCE_PAGE]:
@@ -353,7 +355,7 @@ def for_write(vault_root: Path, *, path: str, continuation: str | None = None) -
         note_pair, rows, next_after, neighbour_count = _candidate_rows(
             connection, path, known_types, anchor, after
         )
-        source_rows = _source_rows(connection, path, source_after)
+        source_rows = _source_rows(vault_root, connection, path, source_after)
         # A UUID-shaped value is not a resolved identity when another file has
         # the same value. Probe the identity index, never the reference scanner.
         for row in rows[:EDGE_PAGE]:
