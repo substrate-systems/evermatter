@@ -45,31 +45,36 @@ Editing a profile file directly in the vault SHALL need no preview. The next act
 
 ### Requirement: A profile preview names the lines that already stand
 
-The preview of an observation, an `edit_note` change or a file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps, those in a category of the new line first, each with its id for `edit_note`. Its `next_action` SHALL ask to change a line that already says the same. It SHALL compute no similarity and refuse nothing. A line that the write rewords or replaces SHALL NOT be listed. Moving or embedding a line is not covered.
+The preview of an observation, an `edit_note` change or a file write that puts a new line on an active profile page SHALL list, in `existing_lines`, the live lines that the page keeps in a category of the new line, each with its id. Its `next_action` SHALL ask to change a line that already says the same. It SHALL say nothing of other categories, compute no similarity and refuse nothing. A line that the write rewords or replaces SHALL NOT be listed. Moving or embedding a line is not covered.
 
-#### Scenario: A new line is shown beside the lines of the page
+#### Scenario: A new line is shown beside the lines of its category
 
-- **WHEN** an agent previews a new `goal` line for the games profile, which holds one `requirement` line and then two `goal` lines
-- **THEN** the preview lists the two `goal` lines and then the `requirement` line, each with its id, and its `next_action` asks the agent to change one of them if it already says the same
+- **WHEN** an agent previews a new `goal` line for the games profile, which holds one `requirement` line and two `goal` lines
+- **THEN** the preview lists the two `goal` lines with their ids, and its `next_action` asks the agent to change one of them if it already says the same
+
+#### Scenario: A duplicate under another category is not shown
+
+- **WHEN** an agent previews a new `goal` line, and only a `requirement` line of the page already says the same
+- **THEN** the preview neither lists nor mentions that line, because a longer preview makes agents miss the line that it does list
 
 #### Scenario: An edited line is not listed beside itself
 
 - **WHEN** an agent previews new words for one of the two `goal` lines
-- **THEN** the preview lists the other lines only
+- **THEN** the preview lists only the other one
 
-#### Scenario: A correction lists the other lines
+#### Scenario: A correction lists the other lines of its category
 
 - **WHEN** an agent previews `supersede_observation` for one of the two `goal` lines
-- **THEN** the preview lists the other lines and not the line that is replaced
+- **THEN** the preview lists the other `goal` line and not the line that is replaced
 
 #### Scenario: A replaced body lists the lines that it keeps
 
 - **WHEN** an agent previews a new body that keeps every line of the games profile and adds one `preference` line
-- **THEN** the preview lists the kept lines, the `preference` lines first, and not the new line
+- **THEN** the preview lists the kept `preference` lines, and neither a `goal` line nor the new line
 
 ### Requirement: A profile preview says what its list does not show
 
-The preview SHALL say how many live lines its bound leaves out, and how many lines it could not check because another page may have replaced them or their text has an error. For a page that is not active it SHALL say that the lines are not listed. A line that the caller may not read SHALL be neither listed nor counted.
+The preview SHALL say how many live lines of these categories its bound leaves out, and how many lines it could not check because another page may have replaced them or their text has an error. For a page that is not active it SHALL say that the lines are not listed. A line that the caller may not read SHALL be neither listed nor counted.
 
 #### Scenario: A withheld line leaves no trace
 
@@ -78,7 +83,7 @@ The preview SHALL say how many live lines its bound leaves out, and how many lin
 
 #### Scenario: A long profile is cut and says so
 
-- **WHEN** a profile holds more lines than the bound
+- **WHEN** a profile holds more lines of the category than the bound
 - **THEN** the preview lists whole lines up to the bound and says how many it leaves out
 
 #### Scenario: A line that could not be checked is counted
@@ -89,7 +94,7 @@ The preview SHALL say how many live lines its bound leaves out, and how many lin
 #### Scenario: A preview right after a save calls no checked line unchecked
 
 - **WHEN** an agent adds one line to a profile and then previews another line, one line of the page is replaced on another page, and the lookup of replaced lines succeeds
-- **THEN** the preview lists every other line, leaves the replaced line out, and does not say that lines could not be checked; when the lookup fails, it counts every listed line as not checked
+- **THEN** the preview lists every other line of the category, leaves the replaced line out, and does not say that lines could not be checked; when the lookup fails, it counts every listed line as not checked
 
 #### Scenario: The lines of a draft profile are not listed
 
@@ -98,12 +103,12 @@ The preview SHALL say how many live lines its bound leaves out, and how many lin
 
 ### Requirement: A second profile page for a domain is steered to the first
 
-The preview of a new profile page SHALL name the active profile page that its domain already has, list that page's live lines, those in the draft's categories first, and ask the agent to add or change the line there. It SHALL refuse nothing on this ground, and SHALL NOT name an archived or draft page. When it cannot look the page up, it SHALL say so.
+The preview of a new profile page SHALL name the active profile page that its domain already has, list that page's live lines in the draft's categories, and ask the agent to add or change the line there. It SHALL refuse nothing on this ground, and SHALL NOT name an archived or draft page. When it cannot look the page up, it SHALL say so.
 
 #### Scenario: A second profile page is steered to the first
 
 - **WHEN** an agent previews a new profile page for a domain that has one
-- **THEN** the preview names that page with its lines, and refuses nothing
+- **THEN** the preview names that page with its lines of the same categories, and refuses nothing
 
 #### Scenario: An archived profile is not named
 

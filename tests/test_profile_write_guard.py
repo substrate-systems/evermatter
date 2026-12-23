@@ -293,6 +293,10 @@ SUBTITLES = "Subtitles are always on."
 COOP = "Tactical cooperative play only."
 FINISH = "Finish one game before starting the next."
 TRAVEL = f"{KB}/Notes/Profiles/travel.md"
+SAME_CATEGORY = (
+    "This page already has lines of the same category, in `existing_lines`. If one of them already says this, change "
+    "that line instead of adding another."
+)
 
 
 def _live(vault: Path, path: str, lines: str, kind: str = "profile", status: str = "active", topic: str = "games") -> None:
@@ -312,24 +316,42 @@ def _listed(preview: dict) -> list[str]:
     return [line["text"] for line in preview.get("existing_lines", ())]
 
 
-def test_a_new_profile_line_is_previewed_beside_every_line_of_the_page_its_category_first(pages: Path, mcp) -> None:
+def test_a_new_profile_line_is_previewed_beside_the_lines_of_its_category(pages: Path, mcp, monkeypatch) -> None:
+    from test_context_catalogue import _built
+
     _live(pages, PROFILE, LINES)
+    _built(pages).close()
+    monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 30.0)
 
     preview = _public(
         mcp, "add_observation", note=PROFILE, category="rule", text="One game at a time, to its end.", preview=True,
     )["semantic"]
 
-    # A goal may stand there under another category, so the agent reads those lines too.
-    assert _listed(preview) == [COOP, FINISH, SUBTITLES]
-    assert "in any category, change that line instead of adding another" in preview["next_action"]
-    # What an agent must do before it commits still ends the same field.
-    assert preview["next_action"].endswith(semantic_writes.PROFILE_PREVIEW_NEXT_ACTION)
+    # Each further sentence makes an agent less likely to act on this one, so an ordinary page adds nothing to it but
+    # what an agent must do before it commits.
+    assert _listed(preview) == [COOP, FINISH]
+    assert preview["next_action"] == f"{SAME_CATEGORY} {semantic_writes.PROFILE_PREVIEW_NEXT_ACTION}"
     # The id that names a listed line is the one that edit_note takes.
     changed = _public(
         mcp, "edit_note", note=PROFILE, why="say it better", action="edit_observation",
         observation=preview["existing_lines"][1]["id"], text="Finish each game before the next.", preview=True,
     )["semantic"]
-    assert changed["review_token"] and _listed(changed) == [COOP, SUBTITLES]
+    assert changed["review_token"] and _listed(changed) == [COOP]
+
+
+@pytest.mark.parametrize("status", ["active", "draft"])
+def test_a_preview_says_nothing_of_the_lines_of_other_categories(pages: Path, status: str) -> None:
+    other = "".join(f"- [comfort] Comfort number {number}.\n" for number in range(23))
+    _live(pages, PROFILE, other, status=status)
+
+    preview = _add(pages, "One game at a time.")
+
+    assert "existing_lines" not in preview
+    assert preview["next_action"] == semantic_writes.PROFILE_PREVIEW_NEXT_ACTION
+    # Beside a line of the category, the other ones are not counted as left out either.
+    _live(pages, PROFILE, f"{other}- [rule] {FINISH}\n")
+    beside = _add(pages, "One game at a time.")
+    assert _listed(beside) == [FINISH] and "Left out" not in beside["next_action"]
 
 
 def test_the_line_an_edit_rewords_is_not_listed_as_an_existing_one(pages: Path) -> None:
@@ -337,7 +359,7 @@ def test_the_line_an_edit_rewords_is_not_listed_as_an_existing_one(pages: Path) 
 
     preview = _edit(pages, PROFILE, validate_only=True, old_string="Finish one game", new_string="End each game")
 
-    assert _listed(preview["semantic"]) == [COOP, SUBTITLES]
+    assert _listed(preview["semantic"]) == [COOP]
 
 
 def test_a_replaced_body_lists_the_lines_it_keeps_beside_the_ones_that_are_new_in_it(pages: Path) -> None:
@@ -349,7 +371,7 @@ def test_a_replaced_body_lists_the_lines_it_keeps_beside_the_ones_that_are_new_i
             "expected_hash": vault_module.content_hash(_bytes(pages, PROFILE).decode()),
         })["semantic"]
 
-    assert _listed(replaced(f"{LINES}- [comfort] Large text.\n")) == [SUBTITLES, COOP, FINISH]
+    assert _listed(replaced(f"{LINES}- [comfort] Large text.\n")) == [SUBTITLES]
     # The same lines in another order add none, so the preview has nothing to compare.
     assert "existing_lines" not in replaced("".join(reversed(LINES.splitlines(keepends=True))))
 
@@ -359,11 +381,11 @@ def test_a_superseded_profile_line_is_not_listed(pages: Path) -> None:
     claim = {"operation": "supersede", "unit": "coop", "content": "Any genre, together.", "reason": "the group changed"}
     corrected = commands.op_observe_memory(pages, PROFILE, validate_only=True, **claim)["semantic"]
     # New words can repeat another line of the page, and the line that they replace is no such line.
-    assert _listed(corrected) == [FINISH, SUBTITLES]
+    assert _listed(corrected) == [FINISH]
     commands.op_observe_memory(pages, PROFILE, transition_token=corrected["transition_token"], **claim)
     assert COOP.encode() in _bytes(pages, PROFILE)
 
-    assert _listed(_add(pages, "One game at a time.")) == [FINISH, "Any genre, together.", SUBTITLES]
+    assert _listed(_add(pages, "One game at a time.")) == [FINISH, "Any genre, together."]
 
 
 @pytest.mark.parametrize(
@@ -372,7 +394,7 @@ def test_a_superseded_profile_line_is_not_listed(pages: Path) -> None:
     ids=["by lines", "by characters"],
 )
 def test_a_preview_says_how_many_existing_lines_it_leaves_out(pages: Path, lines: list[str], shown: int, left_out: int) -> None:
-    _live(pages, PROFILE, "".join(f"- [rule] {line.strip()}\n" for line in lines))
+    _live(pages, PROFILE, "".join(f"- [rule] {line.strip()}\n" for line in lines) + f"- [comfort] {SUBTITLES}\n")
 
     preview = _add(pages, "One game at a time.")
 
@@ -390,7 +412,7 @@ def test_a_line_the_caller_may_not_read_is_neither_listed_nor_counted(pages: Pat
     secret = f"{KB}/Notes/Insights/withheld.md"
     _live(pages, secret, "- [rule] Hidden.\n", "insight")
     _live(pages, PROFILE, f"{LINES}- [rule] Follow [[{secret.removesuffix('.md')}]] first.\n")
-    assert len(_listed(_add(pages, "One game at a time."))) == 4
+    assert len(_listed(_add(pages, "One game at a time."))) == 3
     _withhold(pages, secret, ceiling=0)
     # A link in a line is judged by the page that the link index names for it.
     _built(pages).close()
@@ -403,9 +425,9 @@ def test_a_line_the_caller_may_not_read_is_neither_listed_nor_counted(pages: Pat
             operation="edit", validate_only=True,
         ).as_dict()
 
-    assert _listed(preview) == [COOP, FINISH, SUBTITLES]
+    assert _listed(preview) == [COOP, FINISH]
     # This caller's access does not allow the check for replacements, and the count names only the lines it was given.
-    assert "Left out" not in preview["next_action"] and "could not check: 3." in preview["next_action"]
+    assert "Left out" not in preview["next_action"] and "Lines not checked: 2 (" in preview["next_action"]
     assert not any("id" in line for line in preview["existing_lines"])
 
 
@@ -415,13 +437,16 @@ def test_a_line_that_could_not_be_checked_is_not_shown_as_a_checked_one(pages: P
     # The last line has no readable category, so recall never serves it and no list can show it.
     _live(pages, PROFILE, f"{LINES}- [no/category] Local play first.\n")
 
-    # No link index exists yet, so nothing can say whether another page replaced one of the three listed lines.
-    assert "could not check: 4." in _add(pages, "One game at a time.")["next_action"]
+    # No link index exists yet, so nothing can say whether another page replaced one of the two listed lines.
+    assert "Lines not checked: 3 (" in _add(pages, "One game at a time.")["next_action"]
     _built(pages).close()
     preview = _add(pages, "One game at a time.")
 
-    assert _listed(preview) == [COOP, FINISH, SUBTITLES]
-    assert "could not check: 1." in preview["next_action"]
+    assert _listed(preview) == [COOP, FINISH]
+    assert "Lines not checked: 1 (" in preview["next_action"]
+    # Such a line may have the category of the new line, so it is said also when no other line has that category.
+    _live(pages, PROFILE, f"- [comfort] {SUBTITLES}\n- [no/category] Local play first.\n")
+    assert _add(pages, "One game at a time.")["next_action"].startswith("Lines not checked: 1 (")
 
 
 @pytest.mark.parametrize("recall", ["has no time left", "does not ask a bound store"])
@@ -448,8 +473,8 @@ def test_the_preview_right_after_a_save_looks_replaced_lines_up_itself(pages: Pa
     preview = _add(pages, "One game at a time.")
 
     # A line that another page replaced is left out, and the lines that were checked are not called unchecked.
-    assert _listed(preview) == [FINISH, "Play together at the weekend.", SUBTITLES]
-    assert "could not check" not in preview["next_action"]
+    assert _listed(preview) == [FINISH, "Play together at the weekend."]
+    assert "not checked" not in preview["next_action"]
 
 
 def test_a_line_without_an_anchor_that_another_page_replaced_is_left_out_or_counted(pages: Path, monkeypatch) -> None:
@@ -475,18 +500,18 @@ def test_a_line_without_an_anchor_that_another_page_replaced_is_left_out_or_coun
 
     preview = _add(pages, "One game at a time.")
 
-    assert _listed(preview) == [COOP, SUBTITLES] and "could not check" not in preview["next_action"]
+    assert _listed(preview) == [COOP] and "not checked" not in preview["next_action"]
     # When the preview's own lookup has no time either, it says so of every line that it lists.
     monkeypatch.setattr(profile_lines, "REPLACEMENT_SECONDS", 0.0)
     unproven = _add(pages, "One game at a time.")
-    assert _listed(unproven) == [COOP, FINISH, SUBTITLES] and "could not check: 3." in unproven["next_action"]
+    assert _listed(unproven) == [COOP, FINISH] and "Lines not checked: 2 (" in unproven["next_action"]
 
 
 def test_a_preview_of_a_draft_profile_says_that_its_lines_are_not_listed(pages: Path) -> None:
     preview = _add(pages, "One game at a time.")
 
     assert "existing_lines" not in preview
-    assert "This page is not active, so read it before you add a line." in preview["next_action"]
+    assert "This page is not active, so its lines are not listed." in preview["next_action"]
 
 
 def test_the_owner_gets_line_ids_when_a_bound_store_filters_every_caller(pages: Path, monkeypatch) -> None:
@@ -531,9 +556,7 @@ def test_a_second_profile_for_a_domain_names_the_one_it_has(vault: Path, owner_s
     preview = _public(server.build_server(require_auth=False), "create_note", **page, preview=True)
 
     assert '"travel"' in preview["next_action"] and "instead of saving a second page" in preview["next_action"]
-    assert [(line["page"], line["text"]) for line in preview["existing_lines"]] == [
-        (TRAVEL, "Trains over planes."), (TRAVEL, "Window seat."),
-    ]
+    assert [(line["page"], line["text"]) for line in preview["existing_lines"]] == [(TRAVEL, "Trains over planes.")]
 
 
 def _second_profile(vault: Path) -> profile_lines.Existing | None:
@@ -604,7 +627,7 @@ def test_a_restricted_caller_is_told_only_of_the_domain_profile_it_may_read(vaul
 
     assert found is not None and '"travel"' in found.say and "surprise" not in found.say
     assert [line["text"] for line in found.lines] == ["Trains over planes."] and "id" not in found.lines[0]
-    assert "could not check: 1." in found.say
+    assert "Lines not checked: 1 (" in found.say
 
 
 def test_a_connected_agent_removes_a_profile_line_with_the_review_its_preview_returned(pages: Path, mcp) -> None:

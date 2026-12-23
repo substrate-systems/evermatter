@@ -1,8 +1,11 @@
-"""The lines a profile already holds when another one is about to be saved.
+"""The lines a profile already holds in the categories of a line that is about to be saved.
 
 A preview of a profile page names them, so the agent changes the line that already says it instead of adding a
 second one in other words. The agent judges the meaning: this module scores nothing, compares no meaning and
 refuses nothing.
+
+Every further line or sentence makes the agent less likely to act on the first one. So the preview is silent about the
+lines of other categories, although one of them may say the same.
 """
 
 from __future__ import annotations
@@ -50,11 +53,10 @@ MAX_CHARS = 2400
 #: it may take longer than a recall's own lookup (`unit_corrections.REPLACEMENT_SECONDS`).
 REPLACEMENT_SECONDS = 1.0
 
-NOT_LISTED = "Evermatter could not list the lines this page already has. Read the page before you add a line."
-NOT_ACTIVE = "Evermatter lists the lines of an active page only. This page is not active, so read it before you add a line."
-NOT_LOOKED_UP = (
-    "Evermatter could not check whether this domain already has a profile page. Look for one before you save this."
-)
+NOT_LISTED = "Evermatter could not list the lines of this page. Read it first."
+NOT_ACTIVE = "This page is not active, so its lines are not listed. Read it first."
+NOT_LOOKED_UP = "Evermatter could not check whether this domain already has a profile page. Look for one first."
+CHANGE_INSTEAD = "If one of them already says this, change that line instead of adding another."
 
 _Key = tuple[tuple[str, ...], str]
 
@@ -76,19 +78,17 @@ class _Found:
     #: The listed lines that another page may have replaced, and the lines with a parse error, which are not listed.
     unchecked: int
 
-    def __bool__(self) -> bool:
-        return bool(self.lines or self.omitted or self.unchecked)
-
-    def told(self) -> str:
-        """The end of the sentence that says a page has lines: where they are, what to do, and what is not in them."""
-        where = ", in `existing_lines`, the same category first" if self.lines else ""
-        say = f"{where}. If one of them already says this, in any category, change that line instead of adding another."
+    def told(self, page: str, ask: str = "") -> list[str]:
+        """The sentences that say what `page` has, what the agent does about it, and what the list does not show."""
+        say = []
+        if self.lines or self.omitted:
+            say.append(f"{page} lines of the same category{', in `existing_lines`' if self.lines else ''}.")
+            say += [ask] if ask else []
         if self.omitted:
-            say += f" Left out of this list: {self.omitted}. Read the page for the rest."
+            say.append(f"Left out of this list: {self.omitted}.")
         if self.unchecked:
-            say += (
-                f" Lines that Evermatter could not check: {self.unchecked}. Another page may have replaced them, or their "
-                "text has an error."
+            say.append(
+                f"Lines not checked: {self.unchecked} (another page may have replaced them, or their text has an error)."
             )
         return say
 
@@ -105,7 +105,7 @@ def beside_change(
     root: Path, before: semantic_contract.SemanticPageState, after: semantic_contract.SemanticPageState,
     about: semantic_units.SemanticUnit | None = None,
 ) -> Existing | None:
-    """The lines that a change to one profile page keeps, when it puts a line with new words or categories on it.
+    """The lines that a change to one profile page keeps, in the categories of the lines that are new on it.
 
     A line that the change rewords or deletes is not kept, so an update never lists the line it updates. A
     correction leaves the line it replaces on the page, so it names that line in `about`, and it is not listed either.
@@ -113,20 +113,23 @@ def beside_change(
     kept = Counter(map(_key, after.document.units))
     standing = Counter(map(_key, before.document.units))
     added = kept - standing
-    if not added or (kept.keys().isdisjoint(standing) and not after.document.errors):
+    categories = _categories(added)
+    beside = any(not categories.isdisjoint(names) for names, _text in kept.keys() & standing.keys())
+    if not added or not (beside or after.document.errors):
         return None
     try:
-        found = _listed(root, [before.path], _categories(added), after.document, about)
+        found = _listed(root, [before.path], categories, after.document, about)
     except _READ_FAILED:
         log.warning("could not list the profile lines beside a change", exc_info=True)
         return Existing(NOT_LISTED)
     if not found.live:
         return Existing(NOT_ACTIVE)
-    return Existing(f"This page already has lines{found.told()}", found.lines) if found else None
+    say = found.told("This page already has", CHANGE_INSTEAD)
+    return Existing(" ".join(say), found.lines) if say else None
 
 
 def of_domain(root: Path, draft: semantic_contract.SemanticPageState) -> Existing | None:
-    """The live profile page that a new profile's domain already has, with its lines."""
+    """The live profile page that a new profile's domain already has, with its lines in the draft's categories."""
     try:
         caller = context_views.CallerView.current(root)
         if not caller.domains_admitted:
@@ -156,14 +159,15 @@ def of_domain(root: Path, draft: semantic_contract.SemanticPageState) -> Existin
         return Existing(NOT_LOOKED_UP) if pending else None
     names = ", ".join(f'"{Path(path).stem}"' for path in found.live)
     say = f"This domain already has a profile page: {names}. Add or change the line there instead of saving a second page."
-    return Existing(f"{say} It has lines{found.told()}" if found else say, found.lines)
+    return Existing(" ".join([say, *found.told("It has")]), found.lines)
 
 
 def _listed(
-    root: Path, paths: Iterable[str], first: frozenset[str], after: semantic_units.SemanticUnitDocument | None = None,
-    about: semantic_units.SemanticUnit | None = None, *, named: bool = False,
+    root: Path, paths: Iterable[str], categories: frozenset[str],
+    after: semantic_units.SemanticUnitDocument | None = None, about: semantic_units.SemanticUnit | None = None,
+    *, named: bool = False,
 ) -> _Found:
-    """The live lines of the live pages among these that the caller may read, those of the `first` categories first.
+    """The live lines in these categories that the caller may read on the live pages among these.
 
     `after` is the text that a change leaves on its one page, so a line that is not in it is not listed, and `about` is
     the line that the change is about. A line that the caller may not read is neither listed nor counted.
@@ -176,9 +180,9 @@ def _listed(
             live.append(page.path)
         return True
 
-    # `units` makes `admit` read the corrections that a store holds apart from the page text.
     admitted = session_units.admit(
-        root, context_views.CallerView.current(root), paths, serves, lambda unit: True, keep_unproven=True,
+        root, context_views.CallerView.current(root), paths, serves,
+        lambda unit: not categories.isdisjoint(session_units.served_categories(unit)), keep_unproven=True,
     )
     kept = None if after is None else set(map(_key, after.units)) - ({_key(about)} if about else set())
     items = [
@@ -204,7 +208,7 @@ def _listed(
                     nodes[ref] = (
                         epistemic_graph.unit_node_key(path, occurrence, unit.form), (path, state.parent_source_hash),
                     )
-            errors += _with_errors(after or state.document)
+            errors += _with_errors(after or state.document, categories)
         # `admit` leaves this lookup out for every caller of a bound store, and gives it a recall's short time.
         if items and not checked and (replaced := unit_corrections.discover(
             root, (), replacement_nodes=dict(nodes[context_refs.stored(item.ref)] for item in items),
@@ -214,7 +218,7 @@ def _listed(
             checked = True
     lines: list[dict[str, Any]] = []
     used = 0
-    for item in sorted(items, key=lambda item: first.isdisjoint(item.categories)):
+    for item in items:
         if len(lines) == MAX_LINES or used + len(item.text) > MAX_CHARS:
             continue
         used += len(item.text)
@@ -226,9 +230,17 @@ def _listed(
     return _Found(tuple(live), tuple(lines), len(items) - len(lines), errors + (0 if checked else len(items)))
 
 
-def _with_errors(document: semantic_units.SemanticUnitDocument) -> int:
-    """The lines that a parse error keeps out of recall: the units it lands in, and the lines that made no unit."""
+def _with_errors(document: semantic_units.SemanticUnitDocument, categories: frozenset[str]) -> int:
+    """The lines that a parse error keeps out of recall and that can be in these categories.
+
+    They are the units of these categories, or of no readable one, that an error lands in, and the lines that made no
+    unit.
+    """
     within = {line for unit in document.units for line in range(unit.line, unit.end_line + 1)}
-    return sum(map(document.has_errors_in, document.units)) + len(
+    possible = (
+        unit for unit in document.units
+        if not (named := session_units.served_categories(unit)) or not categories.isdisjoint(named)
+    )
+    return sum(map(document.has_errors_in, possible)) + len(
         {error.line for error in document.errors if error.line is not None} - within
     )
