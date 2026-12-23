@@ -5304,8 +5304,9 @@ class StoreServer:
 
         The job is ``vault_store.rederive``: one bounded transaction per tick, resumed from the
         store's own cursor after a restart. A batch holds the thread for about one derivation slice
-        (``derivation.SLICE_SECONDS``) and ends sooner between its pieces when a request waits
-        (``_aside``), so a save sent during a batch waits for one piece, not the whole batch. A
+        (``derivation.SLICE_SECONDS``), or for one piece of up to four pages where that takes longer. It
+        ends sooner between its pieces when a request waits (``_aside``), so a save sent during a batch
+        waits for one piece, not the whole batch. A
         plain read decides first, as the import and derived
         ticks do: a file-mode vault costs one stat of the manifest, and a store-mode vault whose
         rows already reflect the overlay, or that waits for the projector, costs one read. Only a
@@ -5336,7 +5337,7 @@ class StoreServer:
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
                     # The drain's slice, below the intake wait (`write_intake.intake_wait_seconds`) that a save
-                    # waits for this thread: a longer batch makes a save sent during it queue.
+                    # waits for this thread: a longer batch, such as one long piece, makes a save sent during it queue.
                     outcome = rederive.settle(self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS,
                                               stop=self._aside)
                 self._registry_yield_since = None

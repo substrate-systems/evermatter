@@ -7,6 +7,7 @@ set, the target check and the redeem guard read one registry.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import sqlite3
 import threading
@@ -742,3 +743,44 @@ def test_a_row_sent_as_an_object_is_refused_with_the_form_that_names_it_and_kept
     assert error["code"] == "INVALID_ARGUMENT"
     assert "name the row by its id as text" in error["message"]
     assert error["kept"]["ref"].startswith(write_intake.REF_PREFIX)
+
+
+def test_a_creation_cut_short_before_its_table_does_not_stop_later_keeps(vault: Path, monkeypatch) -> None:
+    """The file exists after such a creation, so only its table tells that the store is still to be made."""
+    ensure_schema = kept.ensure_schema
+
+    def cut_short(_conn: sqlite3.Connection) -> None:
+        raise sqlite3.OperationalError("disk I/O error")
+
+    monkeypatch.setattr(kept, "ensure_schema", cut_short)
+    assert kept.keep(vault, _owner_attempt(title="First")).not_kept == "unavailable"
+    assert write_intake.store_path(vault).exists()
+    monkeypatch.setattr(kept, "ensure_schema", ensure_schema)
+
+    keeping = kept.keep(vault, _owner_attempt(title="Second"))
+
+    assert keeping.not_kept is None and keeping.intake_id is not None
+
+
+def test_two_keeps_that_meet_a_store_without_its_table_both_keep_their_input(vault: Path, monkeypatch) -> None:
+    """The slower keep fails on the missing table, and the other has made it before the slower one tries again."""
+    path = write_intake.store_path(vault)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with contextlib.closing(sqlite3.connect(path)) as conn:
+        conn.execute("PRAGMA journal_mode=WAL")
+    write, other = kept._keep, []  # noqa: SLF001
+
+    def slower(*args, **kwargs):
+        monkeypatch.setattr(kept, "_keep", write)
+        try:
+            return write(*args, **kwargs)
+        except sqlite3.OperationalError:
+            other.append(kept.keep(vault, _owner_attempt(title="Other")))
+            raise
+
+    monkeypatch.setattr(kept, "_keep", slower)
+
+    keeping = kept.keep(vault, _owner_attempt(title="Slower"))
+
+    assert [found.not_kept for found in (keeping, *other)] == [None, None]
+    assert keeping.intake_id != other[0].intake_id
