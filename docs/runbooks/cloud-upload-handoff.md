@@ -116,19 +116,25 @@ room bounds a file to about a third of its free bytes:
 | Listed cell | `EVERMATTER_CLOUD_UPLOAD_SESSIONS=1` and `EVERMATTER_UPLOAD_SESSION_MAX_BYTES`. |
 | Ingress | `PathPrefix(/upload/sessions)` with only the trusted-ingress header — no body limit or buffering, the `/upload` rule's shape. |
 
-The served shell lines need curl 7.55 or later on the agent's side, for
-`--suppress-connect-headers` and `-H @file`.
+The upload block that the skill ships needs curl 7.55 or later on the agent's side, for
+`-H @file`. A reply carries the `send` values (`url` and `ticket`) and no
+command: the skill's block sends the file, in one request or in parts.
 
-A listed cell issues session handoffs at once. Every save with `upload` on
-that cell fetches its sender through the gateway at
-`GET /upload/sessions/sender`. A gateway that does not relay that route answers
-404, so the save fails and keeps nothing, even for a small file. Roll out in
-this order:
+A listed cell issues session tickets at once. A line that an earlier release issued fetches the sender
+script through the gateway at `GET /upload/sessions/sender` for up to 900 seconds. This release keeps that
+route, its digest pin and the contract's `sender` entry, and no reply points to them. A follow-up change
+removes them after every cell runs this release. Roll out in this order:
 
-1. Release a gateway that relays `GET /upload/sessions/sender`: substrate-systems/substrate#450 or later. In the Substrate repository, check it with `git merge-base --is-ancestor <merge commit of 450> <image source commit>`.
-2. Set `cellIds` to the canary cell alone and upgrade the chart. cellctl restarts that cell once.
-3. Send a file of at least 1 GiB through an agent, with one interruption, and compare its SHA-256.
-4. Add the other upload cells to `cellIds` and upgrade the chart.
+1. Release a gateway that relays `GET /upload/sessions/sender` and every session route: substrate-systems/substrate#450 or later. In the Substrate repository, check it with `git merge-base --is-ancestor <merge commit of 450> <image source commit>`.
+2. Move the cells to this release, which returns `send` values and no command. A line issued before the move still works, because the sender route stays.
+3. Set `cellIds` to the canary cell alone and upgrade the chart. cellctl restarts that cell once.
+4. Send a file of at least 1 GiB through an agent with the block, with one interruption, and compare its SHA-256.
+5. Add the other upload cells to `cellIds` and upgrade the chart.
+6. After the last cell runs this release, open the follow-up change that removes the sender route, the digest pin and the contract entry on the cell and the gateway together.
+
+Until the fleet runs this release, a current skill that meets a server whose reply has no `send.ticket` tells the
+person that the server needs an update, and an older skill that finds no command in a new reply tells
+the person that the plugin needs an update.
 
 The cell's room bounds a file to about a third of the volume's free bytes,
 less the bytes that other open sessions have still to send, because a file
@@ -151,7 +157,7 @@ Rotate between uploads.
 2. Call `transfer_artifact(operation="upload", lane="source", hold=true, expected_sha256=<digest>)`.
 3. Run `evermatter attach <file> --handoff-file handoff.json --root <dir>`; expect a held file handle.
 4. Call `save_source` with the returned file and the same digest; expect a stored receipt with that hash.
-5. Call `transfer_artifact(operation="download", artifact=<path>)`, run its `next_step` (`uvx evermatter@<release> cloud download -- '<path>'`, which writes to the current folder and refuses to replace an existing file unless given `--overwrite`); expect JSON with `path`, `bytes` and `sha256`, and a file whose SHA-256 matches.
+5. Call `transfer_artifact(operation="download", artifact=<path>)`; expect a `link` and no command. Open the link while signed in and compare the downloaded file's SHA-256 with the reply's.
 
 ## Accepted risk: the read timeout covers every edge route
 
@@ -169,9 +175,10 @@ gateway change, because the gateway must build `upload_url` on another origin.
 Emptying `cloudGateway.uploadSessions.cellIds` turns the gateway's session
 routes off at once. A listed cell keeps its session switch until cellctl
 re-renders it: up to one day with upgrade windows on, and never while a manual
-entry holds it. Until then, every save with `upload` on that cell fails and
-keeps nothing, because the cell still hands out lines that fetch the sender
-through the gateway. Steps 4 to 6 of
+entry holds it. Until then, the block finds no session route on the gateway: it sends a file within
+one request's limit in one request, and a file above the gateway's limit is refused and keeps nothing. A
+save-bound file ends in the "this server cannot take a file this large yet" answer (exit 4); a ticket with a lane
+ends in the gateway's own refusal (exit 1). Steps 4 to 6 of
 [When the session switch stays on a cell](#when-the-session-switch-stays-on-a-cell)
 end that window at once, at the cost of one pod restart outside the window.
 

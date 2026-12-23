@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -55,6 +56,14 @@ STAGE = "working_set.standing_rules"
 STANDING_RULES_ROWS = 512
 CHECKED = session_units.REPLACEMENTS_CHECKED
 UNCHECKED = session_units.REPLACEMENTS_UNCHECKED
+
+
+@dataclass(frozen=True, slots=True)
+class Shortlist:
+    """How much of a large subject one reading opens: the pages it parses, and the rules it needs from them."""
+
+    pages: int
+    rules: int
 
 
 def item_line(item: Mapping[str, Any]) -> str:
@@ -145,6 +154,7 @@ def is_rule(registry: semantic_language_registry.SemanticLanguageRegistry, unit:
 
 def _compile(
     root: Path, caller: Any, *, slice_block: Mapping[str, Any], query: str, snapshot: Any, today: date, about: bool,
+    shortlist: Shortlist | None = None,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]]]:
     """The block, the units it serves (each line's unit and predecessor, then the refs) and the units only counted."""
     if _limit(root) == 0:
@@ -194,6 +204,9 @@ def _compile(
         return _block("unavailable", "failed", about=about), [], []
     hits = list(result.value or ())
     page_dates = {hit.parent_path: hit.parent_updated for hit in hits}
+    cut = shortlist is not None and len(page_dates) > shortlist.pages
+    if shortlist is not None and cut:
+        page_dates = _best_pages(hits, query, shortlist.pages)
     types = note_types.Basis(root)
     admission = session_units.admit(
         root, caller, set(page_dates), lambda page: not positions.framed_elsewhere(page, types),
@@ -247,7 +260,49 @@ def _compile(
     block.update(items=filled.items, overflow_refs=filled.overflow_refs, omitted=filled.omitted)
     if len(hits) > STANDING_RULES_ROWS:
         block.update(state="partial", reason="truncated")
+    elif shortlist is not None and cut and len(filled.items) + len(filled.overflow_refs) + filled.omitted < shortlist.rules:
+        # Too few of the best pages' rules are in force, and a page left unread may hold one.
+        block.update(state="partial", reason="shortlisted")
     return block, filled.served, filled.counted
+
+
+def _best_pages(hits: Sequence[Any], query: str, most: int) -> dict[str, str]:
+    """The dates of the `most` pages whose indexed units rank first for `query`, in the order that `positions.ranked` uses."""
+    wanted = set(working_set_runtime.content_stems(query))
+    ranked = sorted(hits, key=lambda hit: (
+        -len(wanted & set(working_set_runtime.content_stems(hit.content))),
+        positions.newest_first(working_set_currency.own_time(hit.context) or hit.parent_updated),
+    ))
+    best: dict[str, str] = {}
+    for hit in ranked:
+        if len(best) == most:
+            break
+        best.setdefault(hit.parent_path, hit.parent_updated)
+    return best
+
+
+def in_force(
+    root: Path, caller: Any, leads: Mapping[str, str], *, query: str, snapshot: Any, today: date | None = None,
+    shortlist: Shortlist | None = None,
+) -> dict[str, Any]:
+    """The rules in force on the pages `leads` maps (vault path to ref) that this caller may see, ranked for `query`.
+
+    The block a recall serves for its turn, read for pages a save chose instead. It is pinned as `compile_block` pins its
+    block, and the caller serves it only through `guard_block`, as terminal egress does a recall's. It raises what
+    `_compile` raises; the recall's own entry (`compile_block`) is the one that turns a fault into a state. A `shortlist`
+    opens only the pages whose rules rank first, for a caller that shows a few rules and cannot wait for every page. Only
+    a reader from whom nothing is withheld may pass one: the cut ranks rules before each is decided.
+    """
+    slice_block: dict[str, Any] = (
+        {"state": "ready", "items": [{"path": path, "ref": ref} for path, ref in leads.items()]}
+        if leads else {"state": "empty"}
+    )
+    block, served, counted = _compile(
+        root, caller, slice_block=slice_block, query=query, snapshot=snapshot, today=today or date.today(), about=False,
+        shortlist=shortlist,
+    )
+    positions.pin(root, caller, block, served, counted, name=NAME)
+    return block
 
 
 def _prose(block: Mapping[str, Any]) -> int:

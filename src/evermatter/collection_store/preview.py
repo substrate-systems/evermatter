@@ -863,8 +863,18 @@ def bind_row(
     It enters as a query of the collection would, so an absent or withheld collection or row
     refuses alike. None where the generic scan of the leaf's own query must answer: no served
     store, a collection the store does not own, or one the binder cannot read by key. `stale_ok`
-    binds an id whose version has moved on, for a reader that guards no write.
+    binds an id whose version has moved on, for a reader that guards no write. A request that runs
+    beside the store thread binds in a unit of that thread, as its `dispatch` does.
     """
+    from . import source_dependencies
+
+    binding = _BOUND.get()
+    server = source_dependencies.request_server()
+    if (binding is None or not _bound_to(binding, vault_root)) and (
+            server is not None and server.root == Path(vault_root).resolve()):
+        return source_dependencies.store_unit(
+            server, lambda: bind_row(vault_root, collection, item_id, stale_ok=stale_ok, profile=profile),
+            wake_maintenance=False)
     writer = _row_reader(vault_root, collection)
     if writer is None:
         return None
@@ -1035,6 +1045,12 @@ def dispatch(
     if action == "manifest_text":
         current, text = writer.manifest_text(args["collection"])
         return True, (current, text, writer.created_automatically(current.collection_id))
+    if action == "sql_view_draft":
+        from ..query_engine import sql_views
+
+        # The facade's `save_view` sends the revise this drafts; a draft writes nothing.
+        return True, sql_views.draft_save(writer, collection=args["collection"], name=args["name"], sql=args["sql"],
+                                          description=args["description"], production=binding[2])
     if action == "held_values":
         return True, writer.held_values(args["collection"], args["held"], args["name"])
     if action == "edited_values":
@@ -1055,14 +1071,22 @@ def dispatch(
     if action == "query" and "view" in args:
         # A version-1 saved view runs on the query engine, on any facade profile.
         from .. import structured_collections as _collections
-        from ..query_engine import route
+        from ..query_engine import route, sql_views
 
         with writer.read_snapshot():
             # A view resolves against its author's whole manifest and must also hold against the caller's.
             _manifest = writer._collection(args["collection"], facade_profile=profile, action=action)[1]
-            _plan = writer._operation.field_plan(_manifest)
-            view = _collections.resolve_saved_view(
-                _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+            sql_view = sql_views.named(_manifest, args["view"])
+            if sql_view is None:
+                _plan = writer._operation.field_plan(_manifest)
+                view = _collections.resolve_saved_view(
+                    _manifest, args["view"], readable=None if _plan.holds_every_field(_manifest) else _plan.manifest)
+        if sql_view is not None:
+            # A SQL view is a relation of governed SQL, so it runs as the statement that selects all of it.
+            return True, sql_views.run_named(writer, _manifest.collection_id, sql_view, args, production=binding[2])
+        if "limit" in args:
+            # Only a SQL view takes `limit`; a JSON view pages at the limit its own query declares.
+            raise _collections.CollectionError("INVALID_RECORD_ARGUMENTS", _collections.JSON_VIEW_LIMIT)
         definition = view.definition
         raw_view_query = definition.get("query") if isinstance(definition, Mapping) else None
         if isinstance(raw_view_query, Mapping) and "version" in raw_view_query:
@@ -1315,14 +1339,22 @@ def _prepare_row_save(vault_root, binding, profile, action, values, *, released_
 
 
 def row_save_refusal(vault_root, profile, action, values, *, released_manifest) -> collections.CollectionError | None:
-    """Read the first refusal of a row save after resolving its manifest in the same snapshot."""
+    """Read the first refusal of a row save after resolving its manifest in the same snapshot.
+
+    A request that runs beside the store thread, such as one that resumes a held candidate, reads it in a unit of that
+    thread, as its `dispatch` does.
+    """
     from inspect import signature
 
-    from . import record_inputs
+    from . import record_inputs, source_dependencies
 
     binding = _BOUND.get()
     if binding is None or not _bound_to(binding, vault_root):
-        return None
+        server = source_dependencies.request_server()
+        if server is None or server.root != Path(vault_root).resolve():
+            return None
+        return source_dependencies.store_unit(server, lambda: row_save_refusal(
+            vault_root, profile, action, values, released_manifest=released_manifest), wake_maintenance=False)
     save = _prepare_row_save(vault_root, binding, profile, action, values, released_manifest=released_manifest)
     if save is None or isinstance(save, _Replayed):
         return None

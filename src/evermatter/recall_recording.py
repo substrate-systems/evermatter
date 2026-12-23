@@ -171,7 +171,8 @@ def _from_leads(
         page = find_corpus.CACHE.get(vault_root / path, vault_root)
         if page is None or not type_basis.selects(page.page_type, note_types.ranks_as_compiled):
             continue
-        notes.append((path, transcript_passages.cited_paths(epistemic_graph.source_links(page.frontmatter))))
+        listed = epistemic_graph.source_link_paths(vault_root, page.frontmatter)
+        notes.append((path, transcript_passages.cited_paths(listed)))
     wanted = set().union(*(paths for _note, paths in notes)) if notes else set()
     allowed = admitted(sorted(wanted)) if wanted else set()
     kinds = _ordering_rows(vault_root, allowed, fresh, checkpoint) if allowed else {}

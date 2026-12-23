@@ -6,6 +6,7 @@ import json
 import os
 import re
 import stat
+import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
@@ -26,6 +27,7 @@ from . import (
     context_refs,
     find_corpus,
     freshness,
+    measurement_units,
     memory_refs,
     mutation_terminal,
     query_compat,
@@ -76,6 +78,13 @@ _UNKNOWN_COVERAGE = {
         ),
     },
     "incomplete": {"reason": "incomplete"},
+    "not_measured": {
+        "reason": "not_measured",
+        "next_action": (
+            "This listing ran out of time before it compared this collection with pages. Inspect the "
+            "collection on its own to read its coverage."
+        ),
+    },
 }
 MAX_DERIVED_VALUES = 12  # PROVISIONAL
 MIN_CLAIM_TERMS = 2  # PROVISIONAL
@@ -1029,6 +1038,8 @@ egress.register_projector(
         "agent_history",
         "unresolved_links",
         "links_without_page",
+        "units",
+        "unresolved_units",
         "projection",
     ),
 )
@@ -1075,6 +1086,8 @@ egress.register_projector(
         "payload_hash",
         "outcome",
         "audit_correlation",
+        "named_item_hash",
+        "applied_to_current",
         "continuity",
         "acknowledged_gap_codes",
         "gap_fingerprint",
@@ -2211,6 +2224,9 @@ def query_collection_and_links(
                 if links.link_text is not None and (shown := links.link_text.shown_in(
                         (candidate.rows, candidate.aggregate))):
                     candidate = replace(candidate, links_without_page=shown)
+                if measured := measurement_units.shown(root, _measured_names(candidate, readable)):
+                    candidate = replace(candidate, units=measured.get("units", {}),
+                                        unresolved_units=measured.get("unresolved_units", {}))
                 return candidate
 
             if (page := kwargs.get("page")) is not None:
@@ -2405,6 +2421,28 @@ def _returned_link_fields(
         return links
     roots = {str(column).split(".", 1)[0] for column in columns}
     return tuple(name for name in links if name in roots)
+
+
+def _measured_names(
+    result: record_formats.RecordQueryResult, manifest: collections.CollectionManifest
+) -> dict[str, str]:
+    """The names `result` returns that hold a measured field's values, each with the unit key that field declares.
+
+    Rows name their columns. A min, max, sum or average names its own output and keeps the column's unit; a
+    `latest` answer names the fields of its row. A count, a distinct list and a group list name none.
+    """
+    declared = {name: spec.unit for name, spec in manifest.schema.fields.items() if getattr(spec, "unit", None)}
+    if not declared:
+        return {}
+    if result.aggregate is None:
+        return {name: declared[name] for name in result.columns if name in declared}
+    function, _, column = str(result.query.get("aggregate") or "").partition(":")
+    function, column = function.strip(), column.strip()
+    # nosemgrep: ep-word-membership -- the typed grammar's aggregates whose result keeps its column's unit, a closed set.
+    if function in {"min", "max", "sum", "avg"}:
+        return {function: declared[column]} if column in declared else {}
+    row = result.aggregate.get("row") if function == "latest" and isinstance(result.aggregate, Mapping) else None
+    return {name: declared[name] for name in row if name in declared} if isinstance(row, Mapping) else {}
 
 
 def _with_readable_columns(
@@ -2728,6 +2766,8 @@ def observation_coverage(
     unknown = (
         "no_declaration"
         if compared and not manifest.claim_match
+        else "not_measured"
+        if compared and observations.get("measured") is False
         else None
         if readable and (not compared or observations["complete"] is True)
         else "incomplete"
@@ -2931,9 +2971,10 @@ def _presentation_inspection(
 @canonical_read
 def visible_collection_titles(
     vault_root: Path, *, semantic_profile: str, title: str | None = None
-) -> tuple[tuple[tuple[str, str], ...], int]:
+) -> tuple[tuple[tuple[str, str], ...], int, frozenset[str]]:
     """The `(title, manifest_path)` of each collection of this profile whose manifest the caller may see,
-    and how many more such collections live in a store this thread does not serve, so their titles are unknown.
+    how many more such collections live in a store this thread does not serve, so their titles are unknown,
+    and which of the listed paths name a collection whose create or import has not finished.
 
     A title lives only in its manifest (a file's front matter, a store collection's manifest text), so
     the lookup reads the manifests that discovery already reads, one sweep and no census. It asks
@@ -2943,22 +2984,31 @@ def visible_collection_titles(
 
     A caller that looks for one ``title`` may pass it: where the store's title index can say which store
     collections carry it, the others are left out unread. The listed titles then include every visible
-    collection that carries ``title``, and the unserved count is unchanged.
+    collection that carries ``title``, one whose create or import has not finished too, which the inventory
+    leaves out. Only such a lookup lists those.
     """
     root = Path(vault_root)
+    writer = None if title is None else bound_writer(root)
+    proof, unfinished = None, ()
     with authorization_pass(root):
+        if writer is not None:
+            # Only a bound store holds a create or an import; discovery takes the same proof instead of a second.
+            proof = ownership.current(root, conn=writer.connection, private=not production_bound(root))
+            unfinished = writer.discover_unfinished_titled(title, proof, semantic_profile=semantic_profile)
         # A duplicated identity is the refusal of the collection that carries it, not of every title.
         manifests, unreadable = collections.discover_collections_with_errors(
-            root, authorize_path=lambda path: _authorize(root, path),
+            root, authorize_path=lambda path: _authorize(root, path), ownership_proof=proof,
             reject_duplicates=False, semantic_profile=semantic_profile, title=title,
         )
-    titles = tuple((manifest.title, manifest.path) for manifest in manifests
+    titles = tuple((manifest.title, manifest.path) for manifest in (*unfinished, *manifests)
                    if manifest.semantic_profile == semantic_profile)
+    being_made = frozenset(manifest.path for manifest in unfinished)
     # Discovery lists an unserved store collection with one of the notices it names this state by, and only
     # where the caller may learn of it (`store_notice`); a file it could not parse is no store collection.
     unserved = sum(1 for row in unreadable
-                   if is_unserved_notice(row.message) and row.semantic_profile in (None, semantic_profile))
-    return titles, unserved
+                   if is_unserved_notice(row.message) and row.semantic_profile in (None, semantic_profile)
+                   and row.path not in being_made)
+    return titles, unserved, being_made
 
 
 def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) -> tuple[tuple[str, str, str], ...]:
@@ -2975,11 +3025,40 @@ def visible_file_collections(vault_root: Path, proof, *, semantic_profile: str) 
 
 
 @canonical_read(receipt_boundary="record_inspection")
-def released_manifest_paths(vault_root: Path, paths: Iterable[str]) -> tuple[str, ...]:
-    """Those of `paths` whose manifest the caller may see, each recorded as the inventory records the manifests it lists."""
+def released_manifest_paths(
+    vault_root: Path, paths: Iterable[str], *, unfinished: Iterable[str] = (),
+) -> tuple[str, ...]:
+    """Those of `paths` whose manifest the caller may see, each recorded as the inventory records the manifests it lists.
+
+    `unfinished` names collections whose create or import has not finished. Path authorization refuses their files,
+    so discovery's own decision is made again for them, and each one released is recorded too.
+    """
     root = Path(vault_root)
     with authorization_pass(root):
-        return tuple(path for path in paths if _authorize(root, path, receipt=True))
+        released = [path for path in paths if _authorize(root, path, receipt=True)]
+        writer = bound_writer(root)
+        if writer is not None:
+            with writer.read_snapshot():
+                released.extend(path for path in unfinished if _released_unfinished(root, writer, path) is not None)
+    return tuple(released)
+
+
+def _released_unfinished(root: Path, writer, path: str) -> collections.CollectionManifest | None:
+    """The manifest of the unfinished collection at `path` when the caller may see it, its release recorded; else None."""
+    proof = writer.collection_proof()
+    entry = None if proof is None else proof.selected(root, path)
+    if entry is None or entry["collection_id"] in proof.admitted:
+        return None
+    manifest = writer.released_unfinished(entry)
+    if manifest is not None:
+        # The refusal's text filter records the paths that it can decide, and it cannot decide this one.
+        operation = writer._operation
+        egress._outcome_for_decision(
+            root, path, decision=operation.decision(operation.manifest_subject(entry["collection_id"])),
+            policy=operation.policy, audience=operation.who.audience_id, principal=operation.who, outcome="released",
+            purpose=operation.purpose, purpose_is_bound=True, content_hash=manifest.manifest_version.hash,
+        )
+    return manifest
 
 
 @canonical_read
@@ -2996,9 +3075,12 @@ def require_current_title_candidates(
             for path in paths:
                 request_budget.checkpoint()
                 if not _authorize(root, path, receipt=True):
-                    break
-                writer = selected_writer(root, path)
-                if writer is None:
+                    # Path authorization refuses an unfinished collection's files, and `selected_writer` answers it
+                    # with its refusal, so such a candidate is decided here as discovery decided it.
+                    writer, manifest = bound, None if bound is None else _released_unfinished(root, bound, path)
+                    if manifest is None:
+                        break
+                elif (writer := selected_writer(root, path)) is None:
                     manifest = collections.load_manifest(root, path)
                 else:
                     cid = ownership.current(root).selected(root, path)["collection_id"]
@@ -3055,6 +3137,21 @@ def inventory_collections(vault_root: Path, *, semantic_profile: str = "records"
         return _inventory_collections(root, semantic_profile=semantic_profile)
 
 
+def _observation_allowance() -> Callable[[], bool] | None:
+    """When the inventory's page comparison must stop, or None for a read with no deadline.
+
+    The comparison is the one step of an inventory whose cost grows with the observations, and
+    the listing still has every collection's counts to read after it. So it may spend half of
+    what the read has left when it starts; a step that ran to the deadline itself would leave
+    the listing nothing to answer with.
+    """
+    check = request_budget.nearest_checkpoint()
+    if check is None:
+        return None
+    stop_at = time.monotonic() + check.remaining() / 2
+    return lambda: time.monotonic() >= stop_at
+
+
 def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, Any]:
     """Read every inventory path under the caller's single authorization pass."""
     from .governance import artifact_census
@@ -3096,6 +3193,7 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         observations = due_state._collection_observation_coverages(
             root, (str(manifest.path) for manifest, _ in released), authorize_path=authorize,
             manifests={str(manifest.path): manifest for manifest, _ in released},
+            out_of_time=_observation_allowance(),
         )
     inventory, selections = [], []
     accounted: set[str] = set()
@@ -3204,6 +3302,17 @@ def _inventory_collections(root: Path, *, semantic_profile: str) -> dict[str, An
         },
         "contract_route": {"tool": describe_route["tool"], "arguments": describe_route["args"]},
     }
+    unmeasured = [
+        manifest.collection_id for manifest, _ in released
+        if observations[str(manifest.path)].get("measured") is False
+        and manifest.semantic_profile == collection_profiles.RECORDS_PROFILE.name
+        and manifest.claim_match  # Without one no page is compared, so no time was needed (`observation_coverage`).
+    ]
+    if unmeasured:
+        # Their `unreflected` is null like any unknown count; this names why, and the read that measures them.
+        payload["coverage_not_measured"] = {
+            "collection_ids": unmeasured, "next_action": _UNKNOWN_COVERAGE["not_measured"]["next_action"],
+        }
     if semantic_profile == "planning" and not inventory and not unreadable:
         payload["next_action"] = _first_planning_collection_route()
     if selections:
@@ -3737,6 +3846,7 @@ def project_query_result(
         or not set(result.unresolved_links) <= set(_link_fields(manifest, result.query))
         or not isinstance(result.links_without_page, tuple)
         or not all(type(text) is str for text in result.links_without_page)
+        or not all(_is_name_map(names) for names in (result.units, result.unresolved_units))
         or (
             isinstance(result.continuation, str)
             and not record_formats.validate_continuation(
@@ -3794,6 +3904,8 @@ def project_query_result(
         view=dict(result.view) if isinstance(result.view, Mapping) else None,
         unresolved_links=result.unresolved_links,
         links_without_page=result.links_without_page,
+        units=dict(result.units),
+        unresolved_units=dict(result.unresolved_units),
         page=result.page,
     )
     rendered = None
@@ -3827,6 +3939,8 @@ def project_query_result(
             **({"unresolved_links": list(typed.unresolved_links)} if typed.unresolved_links else {}),
             **({"links_without_page": links_without_page(typed.links_without_page)}
                if typed.links_without_page else {}),
+            **({"units": dict(typed.units)} if typed.units else {}),
+            **({"unresolved_units": dict(typed.unresolved_units)} if typed.unresolved_units else {}),
             **({"rendered": rendered} if rendered is not None else {}),
             **({} if typed.page is None else {"projection": _page_projection(typed.page)}),
         }
@@ -3840,6 +3954,11 @@ def project_query_result(
     elif invocation is not None:
         invocation.pop(_PENDING_FRAGMENT, None)
     return released
+
+
+def _is_name_map(value: Any) -> bool:
+    """Whether `value` maps returned names to text, as the unit notes of a reply do."""
+    return isinstance(value, Mapping) and all(type(key) is str and type(text) is str for key, text in value.items())
 
 
 def _cursor_query(

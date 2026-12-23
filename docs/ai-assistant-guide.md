@@ -370,6 +370,7 @@ content-read smoke-tested before their new digest is marked verified.
 | --- | --- | --- |
 | Claude Code | Local MCP via setup or manual config | Evermatter skill, optional hooks |
 | Codex CLI | `codex mcp add ...` | `AGENTS.md`, optional hooks, `read_instructions()` fallback |
+| Antigravity with Evermatter Cloud | The `antigravity` plugin | An always-on rule and skills; at `maximal`, a hook that asks for an episode record |
 | ChatGPT or hosted chat clients | Remote MCP/connector when supported | Custom instructions plus `read_instructions()` |
 | claude.ai web/mobile | Remote connector | Custom instructions plus `read_instructions()` |
 | Cursor, Windsurf, Gemini, generic MCP clients | Stdio or remote MCP config | `read_instructions()` at session start |
@@ -482,6 +483,31 @@ Codex reads repository instructions from `AGENTS.md`. Put the instruction block
 there, or keep an equivalent policy. Restart Codex sessions after changing MCP
 or hook config.
 
+## Antigravity with Evermatter Cloud
+
+For an Evermatter Cloud account, install the `antigravity` plugin. It needs Antigravity CLI 1.5.22
+or App 2.38 or newer, because older clients do not send the root conversation key that the hooks use.
+The plugin carries the Cloud MCP server with eager tool definitions, the skills, an always-on rule and
+two hooks. Antigravity's own sign-in on the server needs no key.
+
+1. Remove any older Evermatter entry from your MCP server settings, and delete `~/.gemini/config/rules/evermatter.md` if you made it.
+2. Download `evermatter-antigravity.zip` from the newest release and unpack it into an empty folder named `evermatter`.
+3. In the CLI, run `agy plugin install <folder>`. In the App, copy the folder into `~/.gemini/config/plugins/`.
+4. Open the MCP server list, select `evermatter` and choose Authenticate.
+
+The always-on rule, `rules/AGENTS.md`, makes the assistant read your saved involvement level from
+`read_instructions` before its first recall or save in a conversation, and recall and save nothing
+unasked until it has the level. A tool-result hook, which also runs for subagents, learns the level and
+records which saves landed. A Stop hook acts only in the root conversation, and only when a turn ends
+with no tool call while the agent is idle. At `maximal` it asks for an episode record
+after a few typed turns without one. Below `maximal` the hooks ask for nothing, because they cannot see
+a commit, a push or a file handed over; saving then rests on the rule, the skill and the server's
+instructions. The hooks keep bounded state in `~/.gemini/evermatter-hooks`
+and call `python3` with a relative path, so use macOS, Linux or WSL. To update, run
+`agy plugin uninstall evermatter` and install the newest archive. On an older client, create
+`~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front matter, put the text of
+`rules/AGENTS.md` from the archive under it and do not install the plugin.
+
 ## Generic stdio MCP clients
 
 Use the standard stdio config shape:
@@ -512,11 +538,15 @@ Hosted clients usually cannot use local filesystem hooks or load the repo's
 Claude Code skill. To set one up:
 
 1. Connect Evermatter through the remote MCP or connector support the client offers.
-2. Paste the skills instruction below into the account-level or project-level custom instructions, then the learning instruction after it.
+2. Paste the skills instruction below into the account-level or project-level custom instructions, then the decision instruction where the field has room (ChatGPT's has none), then the learning instruction.
 3. If the client has no loaded Evermatter skill, add the instruction block above after them.
 
 ```text
 My Evermatter keeps skills: my written procedures for tasks I repeat, such as writing a message in my name, so that you do them my way. When Evermatter has listed a skill in this conversation whose description fits what I ask, on this turn or an earlier one, read it and follow it before you write anything I will see. If you cannot read it, tell me before you go on.
+```
+
+```text
+I record my decisions in Evermatter so that you do not have to ask me again. Before you ask me to choose, present a plan, move the work to a new phase or stop, recall what Evermatter holds on that decision. When one of my decisions settles a routine choice that can be undone, and I have not said I am reconsidering it, apply it and tell me which decision you applied and its date. When what you plan goes against one, tell me before you act. Always ask me about spending money, changing production systems, steps that cannot be undone and anything made public.
 ```
 
 ```text

@@ -807,6 +807,9 @@ def prepare_field_value(root: Path, path: str, front: dict[str, Any], field: str
     except (kind_move.KindMoveError, sensitivity_classes.SensitivityError) as error:
         raise SetFrontmatterError(error.code, error.reason) from error
     value = governed_value(field, value, page_type=front.get("type"), page=(root, path, front))
+    from .query_engine import sql_views
+
+    value = sql_views.kept_field(root, path, front, field, value)
     if field == TOPICS_FIELD:
         try:
             value, plan, warnings = vocabulary_resolution.plan_topic_registrations(root, value)

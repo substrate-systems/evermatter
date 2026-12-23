@@ -626,7 +626,8 @@ def rollback_route(vault_root):
         _ProducerSession.bind(session, manager)
         _bind_fence_client(session, fence_client)
         session.runtime(retire=False)
-        with closing(connection.open_reader(session.path)) as reader:
+        # As in _require_no_pending_migration: open_store below migrates a store that an earlier release wrote.
+        with closing(connection.open_head_reader(session.path)) as reader:
             pending = authority.pending_create(reader)
         if pending is None:
             opened = open_store(session, manager, fence_client=fence_client)
@@ -747,7 +748,8 @@ def _route_step(root):
         return "adopt-replica", owner.adopt_replica_preview(root, recorded=_coordinator_head())
     adopt = owner.adopt_local_preview(root, recorded=_coordinator_head())
     if adopt["preview"]["state"] == "in_sync":
-        with closing(connection.open_reader(connection.store_path(root))) as local:
+        with closing(connection.open_reader(connection.store_path(root),
+                                            oldest=schema.OWNER_PREVIEW_SCHEMA_VERSION)) as local:
             reconcile = owner.reconcile_plan(root, local)[0]
         if reconcile["preview"]["sources"]:
             return "reconcile", reconcile
@@ -1164,7 +1166,8 @@ def _require_no_pending_migration(root):
     """Refuse an owner step on a store an unfinished migration or export owns, at its preview as at its apply."""
     path = connection.store_path(root)
     if path.exists():
-        with closing(connection.open_reader(path)) as reader:
+        # The head reader reads the pending intent of a store that an earlier release wrote, before it migrates.
+        with closing(connection.open_head_reader(path)) as reader:
             intent = authority.pending_create(reader)
         if intent is not None and intent["kind"] == authority.MIGRATE:
             raise migration_pending(intent)

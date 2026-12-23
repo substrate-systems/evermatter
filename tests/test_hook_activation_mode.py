@@ -726,10 +726,10 @@ def test_installer_refuses_unsafe_selected_state_before_deployment(monkeypatch, 
     target.write_text("synthetic-target-unchanged")
     cache = home / ".cache"
     if unsafe == "writable-home":
-        home.chmod(0o770)
+        home.chmod(0o777)
     elif unsafe == "writable-cache":
         cache.mkdir(mode=0o700)
-        cache.chmod(0o770)
+        cache.chmod(0o777)
     elif unsafe == "linked-cache":
         cache.symlink_to(tmp_path, target_is_directory=True)
     else:
@@ -890,7 +890,7 @@ def test_non_mcp_installs_keep_restart_gate(tmp_path, monkeypatch, mode):
 @pytest.mark.parametrize("reason", [capture.REMINDER_SHORT, capture.EPISODE_ASK, capture.COVERAGE_ASK])
 def test_all_mcp_capture_reasons_guard_live_capabilities(monkeypatch, capsys, reason):
     monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
-    monkeypatch.setattr(capture, "_episode_ask", lambda *args: reason)
+    monkeypatch.setattr(capture, "_episode_ask", lambda *args, **kwargs: reason)
     monkeypatch.setattr(
         capture.sys,
         "stdin",
@@ -919,10 +919,10 @@ def test_runtime_writers_refuse_unsafe_state_chain(monkeypatch, tmp_path, module
     target.mkdir(mode=0o700)
     cache = home / ".cache"
     if unsafe == "writable-home":
-        home.chmod(0o770)
+        home.chmod(0o777)
     elif unsafe == "writable-cache":
         cache.mkdir(mode=0o700)
-        cache.chmod(0o770)
+        cache.chmod(0o777)
     else:
         cache.symlink_to(target, target_is_directory=True)
     monkeypatch.setenv("EVERMATTER_HOOK_HOME", str(home))
@@ -949,7 +949,7 @@ def test_explicit_health_reports_unsafe_selected_state_home(tmp_path):
         activation_mode="mcp",
     )
     home.mkdir(mode=0o700)
-    home.chmod(0o770)
+    home.chmod(0o777)
     report = installer.check_hooks(
         clients=("codex",),
         hook_dir=stage / "hooks",
@@ -975,7 +975,7 @@ def test_activation_tokens_refuse_unsafe_state_chain(monkeypatch, tmp_path, unsa
     path.chmod(0o600)
     ancestor = home / ".cache" / "exomem-continuation"
     if unsafe == "writable-ancestor":
-        ancestor.chmod(0o770)
+        ancestor.chmod(0o777)
     elif unsafe == "linked-ancestor":
         moved = tmp_path / "redirect"
         ancestor.rename(moved)
@@ -1003,7 +1003,7 @@ def test_installer_preflights_existing_continuation_chain_without_writes(tmp_pat
     root = home / ".cache" / "exomem-continuation" / "codex"
     root.mkdir(parents=True, mode=0o700)
     if unsafe == "writable":
-        root.chmod(0o770)
+        root.chmod(0o777)
     else:
         moved = tmp_path / "redirect"
         root.rename(moved)
@@ -1105,3 +1105,15 @@ def test_another_mode_removes_a_fetch_entry(tmp_path, event, flag, client):
     installer.install_hook(hook_dir=hooks, settings_path=settings, client=client, activation_mode="working-set")
 
     assert _fetch_entries(settings, event, flag) == []
+
+
+def test_the_session_start_entry_outlasts_its_own_budget(tmp_path):
+    """A hook entry timed out before the fetch's own budget would end the call with no answer either way."""
+    settings, hooks = tmp_path / "profile" / "settings.json", tmp_path / "hooks"
+    installer.install_hook(hook_dir=hooks, settings_path=settings, client="claude", activation_mode="mcp")
+
+    ((_, start),) = _fetch_entries(settings, "SessionStart", "--session-start")
+    assert start["timeout"] > retrieve.SESSION_START_BUDGET_SECONDS
+    assert installer.check_hooks(
+        clients=("claude",), hook_dir=hooks, settings_path=settings, activation_mode="mcp"
+    )["success"]

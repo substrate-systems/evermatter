@@ -131,8 +131,8 @@ jobs:
       # Six shards AND a 3400s cap, because sharding alone does not fix this.
       # Fifty percent more shards bought six percent of runtime, so most of a
       # Windows shard here is not test execution that splits. The cap has to
-      # clear measured runtime rather than a prediction from the Linux-recorded
-      # durations file.
+      # clear measured runtime rather than a prediction from the test times
+      # that CI records on Linux.
       #
       # Measured once the cap stopped truncating them, all six shards ran to
       # completion at 1950s, 2575s, 2698s, 2788s, 2886s and 2896s. 3400s is
@@ -163,7 +163,6 @@ jobs:
           --splits=6
           --group=${{ matrix.shard }}
           --splitting-algorithm=least_duration
-          --durations-path=.test_durations.json
           --session-timeout=3400
           --durations=50
           --durations-min=1

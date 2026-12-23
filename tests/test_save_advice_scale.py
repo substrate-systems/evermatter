@@ -20,7 +20,7 @@ from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import stored  # noqa: F401
 from test_vault_store_served import claimed_work, store_thread
 
-from evermatter import collection_claims, due_state, record_formats
+from evermatter import collection_claims, due_state, record_formats, semantic_writes
 from evermatter.collection_store import governance, runtime
 from evermatter.collection_store.preview import bound_writer
 from evermatter.collection_store.writer import CollectionWriter
@@ -145,3 +145,23 @@ def test_routing_a_save_decides_each_kind_of_row_once(census, monkeypatch, princ
     titles = census_target.natural_key_values
     assert collection_claims.normalize_text(SHOWN) in titles
     assert (collection_claims.normalize_text(WITHHELD) in titles) is (principal is OWNER)
+
+
+def test_routing_a_page_decides_the_rows_of_only_the_collections_it_can_belong_to(census, monkeypatch):
+    """A collection that declares nothing the page holds is never named, so its rows cost the page's save nothing."""
+    root, work, _shown_key, _withheld_key = census
+    server = runtime._SERVERS[root.resolve()]
+
+    def route(facets):
+        with counted(monkeypatch, CollectionWriter, "released_item_keys", lambda args: args[1]) as decided:
+            routed = semantic_writes._records_routing_from_terms(root, ["quokka"], facets)
+        return routed, dict(decided)
+
+    with request_scope(OWNER):
+        cid = server.call(lambda: bound_writer(root)._projection_manifest(work).collection_id, read_only=True)
+        every = len(server.call(lambda: due_state.routing_targets(root, projected=True), read_only=True))
+        elsewhere, none = server.call(lambda: route({"category": ["recipe"]}), read_only=True)
+        routed, one = server.call(lambda: route({"category": ["finding"]}), read_only=True)
+
+    assert every >= 1 and elsewhere is None and none == {}
+    assert routed["collection"] == work and one == {cid: 1}

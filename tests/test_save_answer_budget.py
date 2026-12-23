@@ -325,6 +325,8 @@ def test_a_resend_waits_for_the_earlier_claim_until_the_ceiling_then_answers_not
     """Defect: the resend waited the claim's own 5 s, past the ceiling, before it learned there was a receipt."""
     caller, retry = test_write_intake._remote_owner(tmp_path, monkeypatch)  # noqa: SLF001
     first, release, replies = _first_claim_held(vault, managers, caller, retry, monkeypatch)
+    resends: list[bool] = []
+    monkeypatch.setattr(write_intake, "note_resend", lambda: resends.append(True))
     try:
         started = time.monotonic()
         receipt = _send(_command("observe_memory"), vault, _PENDING_SAVE, principal=caller, scope=retry)
@@ -333,6 +335,7 @@ def test_a_resend_waits_for_the_earlier_claim_until_the_ceiling_then_answers_not
         release.set()
         first.join(10)
 
+    assert resends  # so its reply lists no earlier choices, which could be this save's own
     assert 1.4 <= elapsed < 3.0  # the ceiling C of 1.5 s from entry, with room for a loaded machine
     assert receipt["user_summary"].startswith("Not confirmed yet:")
     ref = receipt["queued_write"]["ref"]

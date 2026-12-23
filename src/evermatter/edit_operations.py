@@ -274,6 +274,8 @@ def _legacy_operation(legacy: dict[str, Any]) -> dict[str, Any]:
     if len(modes) > 1:
         raise ValueError(
             "INVALID_EDIT: ambiguous legacy edit modes: " + ", ".join(modes)
+            + "; the fields sent select more than one: " + ", ".join(f"`{name}`" for name in sorted(legacy))
+            + ". Send the fields of one mode"
         )
     if not modes:
         raise ValueError(
@@ -306,7 +308,9 @@ def _resolve_edit_operation(
     unknown = set(raw) - _TOP_LEVEL_EDIT_FIELDS - LEGACY_EDIT_FIELDS
     if unknown:
         raise ValueError(
-            "INVALID_EDIT: unknown top-level field(s): " + ", ".join(sorted(unknown))
+            "INVALID_EDIT: unknown top-level field(s): " + ", ".join(f"`{name}`" for name in sorted(unknown))
+            + "; this call takes " + ", ".join(f"`{name}`" for name in sorted(_TOP_LEVEL_EDIT_FIELDS))
+            + " and, inside `operation`, the fields of its `kind`"
         )
 
     # Taken out before the mode analysis below: a shared modifier selects no mode,

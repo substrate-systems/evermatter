@@ -12,10 +12,11 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 import sqlite3
 import time
 from collections.abc import Mapping
-from contextlib import nullcontext, suppress
+from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -135,7 +136,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         write_intake_kept,
         writer_lease,
     )
-    from .governance.principal import current_principal, request_scope
+    from .governance.principal import effective_principal, request_scope
 
     if overrides is not None and not isinstance(overrides, Mapping):
         raise OpError(
@@ -152,7 +153,9 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             f"redeem-save takes a ref of the form {write_intake.REF_PREFIX}<id>",
             "Pass the kept save's ref from the reply that kept it.",
         )
-    principal = current_principal()
+    write_intake.touched(intake_id)
+    # Never `current_principal()`: an unbound call would read as None, which `access` admits as the owner.
+    principal = effective_principal()
     principal_scope = getattr(principal, "audience_id", None)
     key = idempotency_key(ref, overrides)
     # The row records the claim that its merged call takes, so a sweep can tell whose claim it is.
@@ -193,7 +196,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
                 # The resend index already holds the canonical key for these binders.
                 target = taken.target
             kept = write_intake_guard.Kept(
-                ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {},
+                ref, taken.title, taken.attempts, target, taken.guard, original_leaf or {}, taken.superseded,
             )
             held = write_intake_guard.hold(vault_root, custody, leaf, kept)
             leaf = held.leaf
@@ -222,8 +225,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     try:
         # The merged call runs as the caller whose ownership and claim this redeem checked, and it
         # resolves this row's pinned files, and no others, past the scope check.
-        caller = request_scope(principal) if principal is not None else nullcontext()
-        with caller, write_intake_pins.redeeming(taken.scope, taken.pins):
+        with request_scope(principal), write_intake_pins.redeeming(taken.scope, taken.pins):
             result = writer_lease.invoke_command(
                 command,
                 *injected,
@@ -348,6 +350,7 @@ class _Taken:
         self.title = row["title"]
         self.read_first = bool(row["read_first"])
         self.target = (row["target_collection"], row["target_item"])
+        self.superseded = row["superseded_at"] is not None
         target = json.loads(row["resolved_target"]) if row["resolved_target"] else None
         self.resolved_target = (target[0], target[1]) if (
             isinstance(target, list) and len(target) == 2 and all(isinstance(part, str) for part in target)
@@ -438,7 +441,7 @@ def _take(
                 row = conn.execute(
                     "SELECT state, command, arguments, argument_form, surface, attempt_count, "
                     "redeem_key, redeem_fill, outcome, kept_custody, owner_attempt, target_collection, "
-                    "target_item, resolved_target, "
+                    "target_item, resolved_target, superseded_at, "
                     f"scope, file_states, resolved_guard, {title} AS title, {write_intake_kept.unknown_columns(conn)}"
                     # A superseded unknown save keeps its unknown code in the `kept` state: no redeem runs it either.
                     f"({unresolved} OR error_code IS '{write_intake_kept.OUTCOME_UNKNOWN}') AS unresolved "
@@ -590,27 +593,52 @@ def _uncommitted(error: Exception) -> bool:
 
 
 _GENERIC_OVERRIDE_REFUSAL = "The save was refused. Correct the input and send your overrides again."
-def _override_fields(taken: _Taken, overrides: Mapping[str, Any]) -> list[str]:
+# A key is named back only when it has a field name's shape: a key that carries other text is counted, never stored.
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
+
+
+def _override_fields(taken: _Taken, overrides: Mapping[str, Any]) -> tuple[list[str], list[str]]:
+    """The override keys that are fields of the kept save's tool, and those that are not.
+
+    Both lists are empty when the tool's fields cannot be read.
+    """
     from . import commands
     from .command_surface import resolve_command
     from .public_tools import TOOLS
 
     if taken.form == "wire":
         tool = TOOLS.get(taken.tool or "")
-        return sorted(overrides.keys() & tool.model.model_fields.keys()) if tool is not None else []
-    command = resolve_command(taken.command, commands.product_commands_for("mcp"))
-    return sorted(param.name for param in command.params if param.name in overrides) if command is not None else []
+        names = set(tool.model.model_fields) if tool is not None else None
+    else:
+        command = resolve_command(taken.command, commands.product_commands_for("mcp"))
+        names = {param.name for param in command.params} if command is not None else None
+    if names is None:
+        return [], []
+    keys = {str(key) for key in overrides}
+    return sorted(keys & names), sorted(keys - names)
 
 
-def _override_refusal(code: str, fields: list[str] | None = None) -> _Ending:
+def _override_refusal(
+    code: str, fields: list[str] | None = None, unknown: list[str] | None = None, tool: str | None = None,
+) -> _Ending:
     """Record the refusal code and declared field names. Validator prose can contain transformed values."""
-    from . import write_intake_kept
+    from . import cli_ops, write_intake_kept
 
     stored: dict[str, Any] = {"code": code, "message": _GENERIC_OVERRIDE_REFUSAL}
     if fields:
         stored["overrides_fields"] = fields
         stored["message"] = f"The save was refused. Check these override fields: {', '.join(fields)}."
         stored["remediation"] = "Send the corrected overrides again."
+    elif unknown and tool:
+        named = [key for key in unknown if _FIELD_NAME.fullmatch(key)]
+        others = len(unknown) - len(named)
+        parts = [f"`{key}`" for key in named] + ([f"{others} other key{'s' if others != 1 else ''}"] if others else [])
+        verb = "is" if len(unknown) == 1 else "are"
+        stored["overrides_unknown"] = named
+        stored["message"] = f"The save was refused: {', '.join(parts)} {verb} not a field of {tool}."
+        stored["remediation"] = cli_ops.remediation_for(code) or (
+            f"Send the overrides again under the field names that {tool} takes."
+        )
     stored[write_intake_kept.OVERRIDES_NOT_KEPT] = True
     return write_intake_kept.KEPT, code, stored, None
 
@@ -625,8 +653,10 @@ def _returned(error: Exception, taken: _Taken | None = None, overrides: Any = No
     refusal = cli_ops.public_refusal(error) or {"code": "OP_ERROR"}
     code = str(refusal.get("code") or "OP_ERROR")
     if overrides:
-        fields = _override_fields(taken, overrides) if taken is not None and isinstance(overrides, Mapping) else []
-        return _override_refusal(code, fields)
+        if taken is None or not isinstance(overrides, Mapping):
+            return _override_refusal(code)
+        fields, unknown = _override_fields(taken, overrides)
+        return _override_refusal(code, fields, unknown, taken.tool if taken.form == "wire" else taken.command)
     stored: dict[str, Any] = {
         name: refusal[name]
         for name in ("code", "message", "remediation")
@@ -647,7 +677,6 @@ def _wrote_nothing() -> _Ending:
 def _unknown_reply(error: Exception, taken: _Taken) -> Exception:
     """The refusal of a redeem whose outcome is now unknown. It advises no retry: a second redeem is refused."""
     from .write_intake_settle import unknown_step
-
     from .writer_lease import _HeadUnreported
 
     if not isinstance(error, OpError):

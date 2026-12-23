@@ -12,7 +12,7 @@ from test_cloud_upload_bridge import LOGIN_A, LOGIN_B, _mcp_origin, _run, _tool
 from test_cloud_upload_bridge import cell as cell  # noqa: F401 - the fixture, by name
 from test_write_intake_redeem import _redeem
 
-from evermatter import write_intake, write_intake_settle, writer_lease
+from evermatter import write_intake, write_intake_kept, write_intake_settle, writer_lease
 from evermatter.cli_ops import OpError
 
 
@@ -160,5 +160,47 @@ def test_cloud_outcome_unknown_asks_for_one_check_and_refuses_owner_decisions(ce
             assert conn.execute("SELECT state, arguments IS NOT NULL, prepared_decision FROM intake").fetchall() == [
                 ("failed", 1, None),
             ]
+
+    _run(app, scenario)
+
+
+def test_cloud_names_a_kept_save_for_its_window_then_counts_it_with_the_route_that_lists_it(cell):
+    """Defect: a refused save stayed named in every later reply of the login, so a recall hours later carried the
+    first conversation's titles instead of a count and the way to the full list."""
+    key, app, vault = cell
+    setup_ledger_collection(vault)
+
+    async def scenario(client):
+        async def call(tool, arguments):
+            return await _tool(client, tool, arguments, _mcp_origin(key, LOGIN_A))
+
+        refs = []
+        for slug in ("first", "second"):
+            refused = await call("add_record", {
+                "collection": LEDGER_COLLECTION_PATH, "item": ledger_item(slug=slug, word_count="many"),
+                "why": "Log an entry", "hold": False})
+            refs.append(refused["error"]["kept"]["ref"])
+
+        def move_failures(seconds_ago: float) -> None:
+            # A kept save is told when its grace ends, so its window starts then.
+            with sqlite3.connect(write_intake.store_path(vault)) as conn:
+                failed_at = time.time() - seconds_ago - write_intake_kept.GRACE_SECONDS
+                conn.execute("UPDATE intake SET finished_at = ?, updated_at = ?, told_at = ?", (failed_at,) * 3)
+
+        recall = {"turn": "Did the earlier record save land?"}
+        move_failures(300)
+        inside = (await call("activate_context", recall))["unsettled_writes"]
+        assert {save["ref"] for save in inside["saves"]} == set(refs)
+
+        move_failures(4 * 3600)
+        reply = await call("activate_context", recall)
+        after = reply["unsettled_writes"]
+        # Counted exactly, named nowhere, with the one route that lists them.
+        assert (after["saves"], after["kept"]) == ([], 2)
+        assert "review.queued_write" in after["summary"] and "review.queued_write" not in reply.get("user_summary", "")
+        assert not any(ref in str(reply) for ref in refs)
+        listing = await call("review_memory", {"mode": "queued-write"})
+        assert {item["ref"] for item in listing["items"]} == set(refs)
+        assert all(item["error"]["code"] for item in listing["items"])
 
     _run(app, scenario)

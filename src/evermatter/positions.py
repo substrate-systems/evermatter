@@ -317,12 +317,12 @@ def ranked(
         item = entry[0]
         text = f"{item.title}\n{item.text}" if with_title else item.text
         shared = len(wanted & set(working_set_runtime.content_stems(text)))
-        return (-shared, _descending(item.updated or page_dates.get(item.path, "")), -order[item.ref])
+        return (-shared, newest_first(item.updated or page_dates.get(item.path, "")), -order[item.ref])
 
     return sorted(current, key=key)
 
 
-def _descending(day: str) -> tuple[int, ...]:
+def newest_first(day: str) -> tuple[int, ...]:
     """An ISO date as a key that sorts the newest first and an undated unit last."""
     digits = [int(part) for part in day[:10].split("-") if part.isdigit()] if day else []
     return tuple(-part for part in digits) if len(digits) == 3 else (1,)

@@ -26,7 +26,6 @@ import logging
 import mimetypes
 import os
 import re
-import shlex
 import time
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import ExitStack, nullcontext, suppress
@@ -120,6 +119,7 @@ from . import episode_memory as episode_memory_module
 from . import episode_nudge as episode_nudge_module
 from . import episode_workflow as episode_workflow_module
 from . import epistemic_graph as epistemic_graph_module
+from . import evidence_title as evidence_title_module
 from . import evolution as evolution_module
 from . import find as find_module
 from . import find_corpus as find_corpus_module
@@ -2423,7 +2423,7 @@ def op_bootstrap(
                     if profile != "compact"
                     else {}
                 ),
-                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, otherwise run its `next_step`, which fetches the exact original over the owner's sign-in",
+                "cloud": "no blob; the reply carries a signed-in `link` for the person when it has one, and otherwise says it has no link to give; it carries no command",
             },
         },
         "performance_profiles": {
@@ -2542,16 +2542,16 @@ def op_bootstrap(
             {
                 "goal": "preserve a local client's file",
                 "call": (
-                    "run `evermatter attach <file>`, then pass its printed `file` handle in "
-                    "preserve_artifacts(files=[...]); `--lane source` for capture_source"
+                    "transfer_artifact(operation='upload', lane='evidence', hold=true, expected_sha256='<sha256>'), "
+                    "send the file with the skill's upload block, then pass the returned `file` handle in "
+                    "preserve_artifacts(files=[...]); lane 'source' for capture_source"
                 ),
             },
             {
                 "goal": "preserve binaries when the client cannot supply file handles",
                 "call": (
                     "transfer_artifact(operation='upload', lane='source', hold=true, "
-                    "expected_sha256='<sha256>'), then `evermatter attach <file> --handoff-file "
-                    "<json> --root <dir>` or the same multipart POST to upload_url, then "
+                    "expected_sha256='<sha256>'), then send the file with the skill's upload block, then "
                     "capture_source(files=[<returned file>], expected_sha256=...); "
                     "success requires its receipt"
                 ),
@@ -3573,19 +3573,10 @@ def op_find(
                 refs = ref_index.refs_for_paths(
                     [str(hit.get("path") or "") for hit in hit_dicts]
                 )
-            basis = note_types.Basis(vault_root)
-            source_refs: dict[str, str] = {}
             for hit in hit_dicts:
                 ref = refs.get(str(hit.get("path") or ""))
                 if ref:
                     hit["ref"] = ref
-                    if basis.selects(hit.get("type"), note_types.captured_source):
-                        source_refs[str(hit["path"])] = ref
-            # One receipt lookup per Source hit, so a reader of a stale Source learns its successor.
-            successors = source_corrections.corrected_by(vault_root, source_refs) if source_refs else {}
-            for hit in hit_dicts:
-                if successor := successors.get(str(hit.get("path") or "")):
-                    hit["corrected_by"] = successor
         if retrieval_trace is not None:
             retrieval_explain_module.attach_hit_explanations(retrieval_trace, hit_dicts)
         # Notices occupy only the slots the over-fetch pool could not backfill.
@@ -3820,7 +3811,6 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         capture_date_source=hit.get("capture_date_source"),
         label=hit.get("label"),
         ref=hit.get("ref"),
-        corrected_by=hit.get("corrected_by"),
     )
     return {"id": path, "title": title, "url": _citation_url(path), "metadata": metadata}
 
@@ -4212,6 +4202,9 @@ def op_graph_context(
         # A memory ref is resolved over the pages this caller may see for the purpose it declares.
         with principal_module.declared_purpose_scope(purpose):
             path = _resolve_memory_identifier(vault_root, path)
+            # A corrected Source is answered by its replacement; one that nobody may read stays a page without seeds.
+            with suppress(source_corrections.SourceCorrectionUnavailable):
+                path = source_corrections.speaking_path(vault_root, path)
     with governed_reads(vault_root, purpose=purpose) as restricted_store:
         context = epistemic_graph_module.graph_context(
             vault_root,
@@ -5395,17 +5388,31 @@ def op_edit(
         )
         if on
     ]
+    # A refusal names each field as the typed tool that serves the call spells it (`row` for `row_key`).
+    from .capabilities import active_field as _f
+
     if len(active) > 1:
-        raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(active)}")
+        raise ValueError(f"INVALID_EDIT: one edit mode at a time; got {', '.join(f'`{_f(n)}`' for n in active)}")
     if retire_units is not None and (not isinstance(retire_units, list) or any(
         not isinstance(reference, str) or not reference for reference in retire_units
     )):
         raise ValueError("INVALID_EDIT: retire_units must list exact unit references")
     if retire_units and (row_key is not None or field is not None):
-        raise ValueError("INVALID_EDIT: retire_units applies to body edits")
+        raise ValueError(
+            "INVALID_EDIT: `retire_units` goes with an edit of the body; "
+            f"send it without `{_f('row_key') if row_key is not None else _f('field')}`"
+        )
     retired = tuple(retire_units or ())
-    if revision is not None and (new_body is not None or tags is not None or old_string is not None or heading is not None):
-        raise ValueError("INVALID_EDIT: a revert restores a whole revision; send it without other edits")
+    other_edits = [
+        name for name, given in (
+            ("new_body", new_body), ("tags", tags), ("old_string", old_string), ("heading", heading),
+        ) if given is not None
+    ]
+    if revision is not None and other_edits:
+        raise ValueError(
+            f"INVALID_EDIT: `{_f('revision')}` restores a whole revision; send it without "
+            + ", ".join(f"`{_f(name)}`" for name in other_edits)
+        )
     try:
         if revision is not None:
             result = edit_module.revert(
@@ -5437,7 +5444,7 @@ def op_edit(
             )
         elif row_key is not None:
             if take is None:
-                raise ValueError("INVALID_EDIT: row_key mode requires `take`")
+                raise ValueError(f"INVALID_EDIT: `{_f('row_key')}` needs `{_f('take')}`, the new text of that row")
             result = set_take_module.set_take(
                 vault_root,
                 path=path,
@@ -5522,6 +5529,16 @@ def op_edit(
             msg += f" (candidates: {e.candidates})"
         raise ValueError(msg) from e
     payload = result.as_dict()
+    if field is not None:
+        # A field edit reads the field back as a page read would show it, before and after: the value it wrote holds
+        # each saved SQL view it carried forward as stored.
+        from .query_engine import sql_views
+
+        for key in ("old_value", "new_value"):
+            if key in payload:
+                payload[key] = sql_views.released_field(
+                    vault_root, payload.get("path") or path, field, payload[key], principal_module.effective_principal()
+                )
     if field is not None and working_set_index_module.LEARNED_ALIASES_FIELD in patch_fields:
         _warn_on_skipped_learned_aliases(
             vault_root, patch_fields[working_set_index_module.LEARNED_ALIASES_FIELD], payload
@@ -6052,6 +6069,8 @@ def op_preserve(
     description: str | None = None,
     raw_protection: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Capture a TEXT artifact to Evidence/<scope>/<category>/.
 
@@ -6077,6 +6096,8 @@ def op_preserve(
             is written alongside the artifact with frontmatter and the
             description under `## Description`.
         sensitivity: Optional sensitivity classes the page records; the text is kept in full either way.
+        title: Optional page title; else the first sentence of `description`, else `Evidence: <filename>`.
+        domain: Optional subject domain; the page's `topics` hold its registered key.
 
     Returns:
         {path, sidecar_path, warnings}.
@@ -6092,6 +6113,8 @@ def op_preserve(
     )
     content, description, raw_protection, sensitivity = text.content, text.description, text.raw_protection, text.sensitivity
     digest, redaction_warnings = text.digest, text.warnings
+    # A text save is one file: the title is the caller's, else the caption's first sentence.
+    page_title = evidence_title_module.capture_title(title, description)
     # The same lookup the batch command uses, under this command's mutation hold, which also covers the write
     # below: Evidence is append-only, so the same bytes in any family are one fact, and reporting the copy that is
     # already there, with the requested family added to its page, beats adding a second copy that no later
@@ -6100,7 +6123,7 @@ def op_preserve(
 
     held = evidence_reuse.reuse(
         vault_root, scope=scope, category=category, sha256=digest, protected=raw_protection,
-        filename=filename, description=description, sensitivity=sensitivity,
+        filename=filename, description=description, sensitivity=sensitivity, title=title, domain=domain,
     )
     duplicate = held.duplicate
     if duplicate is not None:
@@ -6136,6 +6159,8 @@ def op_preserve(
             description=description,
             raw_protection=raw_protection,
             sensitivity=sensitivity,
+            title=page_title,
+            domain=domain,
         )
     except preserve_module.PreserveError as e:
         raise ValueError(_leaf_error_message(e)) from e
@@ -7343,6 +7368,9 @@ def op_list_inbound_links(
                 vault_root, target_norm, visible=visible, governed=restricted,
             )
             payload = result.as_dict()
+            if replaced := source_corrections.silence(vault_root):
+                payload["inbound"] = [row for row in payload["inbound"] if not replaced.covers(row["path"])]
+                payload["count"] = len(payload["inbound"])
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
@@ -7692,6 +7720,18 @@ def op_ask_memory(
             # The citations are decided under the purpose the search declared, as its hits were.
             with principal_module.declared_purpose_scope(purpose):
                 _cite_search_hits(vault_root, result["hits"])
+            # A listing without a query asks for the project's pages, not for matches a filter could hide.
+            if projects and query.strip() and continuation is None and not deep:
+                unfiled = _unfiled_matches_notice(vault_root, {
+                    "query": query, "types": types, "tags": tags, "speakers": speakers, "file_types": file_types,
+                    "exclude_file_types": exclude_file_types, "categories": categories, "kinds": kinds,
+                    "source_kinds": source_kinds, "domains": domains, "relations": relations,
+                    "relation_of": relation_of, "relation_direction": relation_direction, "filters": filters,
+                    "people": people, "result_level": result_level, "limit": limit, "scope": scope,
+                    "widen_outside_kb": widen_outside_kb, "purpose": purpose, "temporal": temporal,
+                }, exact=mode == "keyword")
+                if unfiled:
+                    result["notice"] = " ".join(sentence for sentence in (result.get("notice"), unfiled) if sentence)
             read_next_action.attach(result, search=True)
     return recall_timing_module.completed(result, trace)
 
@@ -7752,6 +7792,39 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
     if envelope.get("dimension_check") or envelope.get("partial_coverage"):
         return _SEARCH_NOTICE_DIMENSION
     return None
+
+
+def _unfiled_matches_notice(vault_root: Path, request: Mapping[str, Any], *, exact: bool) -> str | None:
+    """The sentence that says how many matches a project filter left out only because they belong to no project.
+
+    A page without a project key never passes a project filter. The same search, without that filter and kept to
+    such pages, counts them, by the keyword reading alone and to the search's own limit: the count is exact only
+    for a keyword search that the limit did not cut, and otherwise a floor. Only a caller from whom nothing is
+    withheld gets a count, as `working_set.read_connections` gives its marks; any other caller learns that more
+    may exist. None when nothing is left out.
+    """
+    action = "search without the project filter to see them."
+    if egress_module.caller_restricted(vault_root, purpose=request.get("purpose")):
+        return f"More matches may belong to no project; {action}"
+    unfiled = {"page.project": {"$exists": False}}
+    filters = request.get("filters")
+    try:
+        # The probe's hits are counted, never shown, so they must not read as a search in the query log.
+        with query_log.unlogged():
+            probe = op_find(
+                vault_root, **{**request, "filters": {"$and": [filters, unfiled]} if filters else unfiled},
+                mode="keyword", graph=False, rerank=False, detail="compact",
+            )
+    except Exception:  # noqa: BLE001 - the count is advisory: a failed count says only that more may exist
+        log.debug("search: unfiled match count unavailable", exc_info=True)
+        return f"More matches may belong to no project; {action}"
+    hits = probe if isinstance(probe, list) else list(probe.get("hits") or ()) if isinstance(probe, Mapping) else []
+    count = len(hits)
+    if not count:
+        return None
+    if exact and count < int(request.get("limit") or 0):
+        return f"{count} more {'match belongs' if count == 1 else 'matches belong'} to no project; {action}"
+    return f"At least {count} more {'match belongs' if count == 1 else 'matches belong'} to no project; {action}"
 
 
 def _packet_leads(packet: dict[str, Any]) -> list[dict[str, Any]]:
@@ -7946,7 +8019,7 @@ def op_activate_context(
     repository: str | None = None,
     repositories: _TouchedRepositories = None,
 ) -> dict:
-    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. records holds the newest rows it reached; for a header without rows, run its call.
+    """Recall what memory holds for the user's request; call it before answering about their own life or work. user_summary says what was found and limits what was not checked. Open leads with read_page. Before you ask the person to choose, present a plan, change phase or stop, recall with that decision as the turn. Apply and cite a standing decision that settles a routine choice, say so before acting against one, and always ask about money, production, irreversible or public steps. records holds the newest rows it reached; for a header without rows, run its call.
 
     Args:
         turn: The current request to find context for, not the conversation.
@@ -8915,11 +8988,14 @@ def _op_activate_context_body(
                 # No `timings` here: the snapshot would report its projection as
                 # a child of this span, and the table's stages must stay flat so
                 # they sum to no more than the total.
-                snapshot = find_module.FreshnessSnapshot(
-                    vault_root, require_live_recall=require_live_recall
-                )
-                freshness_key = snapshot.projection_key("kb")
-                lexical_freshness = snapshot.for_scope("kb")
+                # A store-mode projection reads catalogue rows that one request fills and others wait for; as in
+                # a search, the wait and the read end at this request's deadline (`lexstore._bounded_fill`).
+                with find_module.reading_within_budget():
+                    snapshot = find_module.FreshnessSnapshot(
+                        vault_root, require_live_recall=require_live_recall
+                    )
+                    freshness_key = snapshot.projection_key("kb")
+                    lexical_freshness = snapshot.for_scope("kb")
             except find_module.RetrievalIndexWarming as exc:
                 # A managed identity mismatch fails fast into the same typed
                 # warming/unavailable outcome a cold catalogue gets below — never a
@@ -8929,6 +9005,10 @@ def _op_activate_context_body(
                 if exc.status == "warming":
                     build_record_module.note_warming(build_record_module.WAITING_ON_RECALL_REGISTRY, site=exc.site)
                     return _abstain(working_set_runtime_module.WARMING)
+                if isinstance(exc, find_module.SearchDeadlineReached):
+                    # The deadline stopped the projection's read: the budget cut this stage, nothing is broken.
+                    request_budget_module.note_truncated("working_set.freshness")
+                    return _abstain(working_set_runtime_module.UNAVAILABLE, budget_caused=True)
                 return _abstain(working_set_runtime_module.UNAVAILABLE)
             except Exception:  # noqa: BLE001 - unavailable freshness never grants disclosure
                 # Abstain right here rather than continuing in a half-state:
@@ -10026,17 +10106,18 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
         return vault.render_title_links(text, vault_root, resolver=resolver, visible=visible).text
 
     shown_result = dict(result)
-    if isinstance(body, str):
-        shown_result["body"] = shown(body)
-        # `include_raw` also returns the whole file; its body ends the file, so it reads like `body`.
-        content = result.get("content")
-        if isinstance(content, str) and content.endswith(body):
-            shown_result["content"] = content[: len(content) - len(body)] + shown_result["body"]
-    if isinstance(units, list):
-        shown_result["units"] = [
-            {**unit, "text": shown(unit["text"])} if isinstance(unit, dict) and isinstance(unit.get("text"), str) else unit
-            for unit in units
-        ]
+    with source_corrections.one_request():
+        if isinstance(body, str):
+            shown_result["body"] = shown(body)
+            # `include_raw` also returns the whole file; its body ends the file, so it reads like `body`.
+            content = result.get("content")
+            if isinstance(content, str) and content.endswith(body):
+                shown_result["content"] = content[: len(content) - len(body)] + shown_result["body"]
+        if isinstance(units, list):
+            shown_result["units"] = [
+                {**unit, "text": shown(unit["text"])} if isinstance(unit, dict) and isinstance(unit.get("text"), str) else unit
+                for unit in units
+            ]
     return shown_result
 
 
@@ -10357,7 +10438,7 @@ def op_observe_memory(
         `after_hash` as the next `expected_hash`.
     """
     raw_path = str(path or "").strip()
-    if (outside := _observation_absolute_path_refusal(raw_path)) is not None:
+    if (outside := _observation_path_refusal(raw_path)) is not None:
         raise outside
 
     refusal = observe_memory_module.argument_refusal({
@@ -10640,7 +10721,7 @@ _DECLARED_UPLOAD_FILE: dict[str, str] = {"file_id": "declared-upload"}
 def _upload_declaration(upload: object) -> dict:
     """The `{path[, filename]}` declaration a save's `upload` field takes, checked at issue.
 
-    The served line runs in the caller's shell, which the server cannot see, so only an absolute path names one
+    The upload block runs in the caller's shell, which the server cannot see, so only an absolute path names one
     file there: `~`, `$` and a relative path would resolve against whatever that shell holds.
     """
     from . import held_uploads
@@ -10719,8 +10800,8 @@ def op_capture_source(
     """Save Source text or original files.
 
     Never retype originals: use files, or transfer_artifact(upload, lane=source,
-    hold=true, expected_sha256=...) then evermatter attach --handoff-file or the same
-    POST on HTTP MCP. A Cloud cell without transfer_artifact needs handles. Over stdio,
+    hold=true, expected_sha256=...) then send the file with the skill's upload block.
+    A Cloud cell without transfer_artifact needs handles. Over stdio,
     send a text file's whole text in content; a binary file cannot be kept there.
     source_kind is required.
 
@@ -10755,8 +10836,8 @@ def op_capture_source(
             files it. The Source records it as its `discussion` pointer.
         derivative: With one attached image, copy the derivative that an image view returned for a region or tile.
         transcriptions: With files, {file_id, text} for a file whose text you already hold.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
-            moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
+        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
+            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, content,
             passages, adoption and transcriptions.
         fetch_link: Derived: url with no content, files or options. Evermatter fetches the link and saves what it finds.
     """
@@ -11479,6 +11560,8 @@ def op_preserve_evidence(
     description: str | None = None,
     raw_protection: bool = False,
     sensitivity: Sequence[str] | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Preserve text as append-only proof.
 
@@ -11494,6 +11577,8 @@ def op_preserve_evidence(
         description: Sidecar description.
         raw_protection: Keep the original owner-only until a whole-artifact release.
         sensitivity: Sensitivity classes you judge it to carry, such as identity, health or financial. Keep it in full.
+        title: One line, at most <MAX_TITLE_CHARS> characters, that says what it is; else the first sentence of the description.
+        domain: The subject domain, an open key such as meals; it lands in the page's topics.
     """
     return op_preserve(
         vault_root,
@@ -11504,6 +11589,8 @@ def op_preserve_evidence(
         description=description,
         raw_protection=raw_protection,
         sensitivity=sensitivity,
+        title=title,
+        domain=domain,
     )
 
 
@@ -11519,10 +11606,12 @@ def op_preserve_artifacts(
     description: str | None = None,
     sensitivity: Sequence[str] | None = None,
     upload: dict | None = None,
+    title: str | None = None,
+    domain: str | None = None,
 ) -> dict:
     """Preserve client file handles as append-only Evidence.
 
-    Attachments or single-use evermatter attach handles; else a held transfer_artifact
+    Attachments or single-use upload handles; else a held transfer_artifact
     upload. Keep the original, not only a transcription. No model-visible base64.
     Per handle: stored, already_stored (exact bytes present; no write), or failed.
     Lost replies replay on retry.
@@ -11535,9 +11624,12 @@ def op_preserve_artifacts(
         archive: Keep a held zip as members; path is an import source_ref.
         description: One caption for every file, kept on each new original's page.
         sensitivity: Sensitivity classes for every file, kept on each new original's page; the bytes stay whole.
-        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's send line
-            moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
+        upload: Keep one file on your disk in one call: {path[, filename]}, path absolute. The reply's `send` values
+            go to the skill's upload block, which moves it once; the file is saved with these arguments as it arrives. Excludes files, adoption,
             archive and transcriptions.
+        title: The page title for a one-file call, one line of at most <MAX_TITLE_CHARS> characters; else the first
+            sentence of the description. Several files keep their file names.
+        domain: The subject domain, an open key such as meals; each new original's page holds it in topics.
     """
     from . import client_artifacts
     from . import due_state as due_state_module
@@ -11556,6 +11648,18 @@ def op_preserve_artifacts(
             if reason is not None:
                 raise ValueError(f"INVALID_PRESERVE: {reason}")
         _content, caption, _text, warnings = preserve_module.redact_capture_text(description=description)
+        # The hold keeps the title as it keeps the caption, so neither holds a card number or a credential.
+        title, title_warnings = preserve_module.redacted_title(title) if title else (title, [])
+        warnings = [*warnings, *title_warnings]
+        # Refused at issue, as the arrival would refuse it, so a refused call never leaves a claim behind.
+        evidence_title_module.capture_title(title, caption)
+        try:
+            _topics, _registration, domain_warnings = preserve_module.resolve_domain(vault_root, domain)
+        except preserve_module.PreserveError as e:
+            raise ValueError(_leaf_error_message(e)) from e
+        # A near miss is named here: the agent rarely sees the reply that the file's arrival gets.
+        # A new key registers only when the file arrives, so this reply does not say that it is registered.
+        warnings = [*warnings, *(line for line in domain_warnings if not line.startswith("NEW_DOMAIN:"))]
         checked_sensitivity = _checked_sensitivity(vault_root, sensitivity)
         if type(raw_protection) is not bool:
             raise ValueError("INVALID_PRESERVE: raw_protection must be true or false")
@@ -11571,6 +11675,8 @@ def op_preserve_artifacts(
             save={"command": "preserve_artifacts",
                   "arguments": {"scope": scope, "category": category,
                                 **({"description": caption} if caption else {}),
+                                **({"title": title} if title else {}),
+                                **({"domain": domain} if domain else {}),
                                 **({"sensitivity": checked_sensitivity} if checked_sensitivity else {}),
                                 **({"raw_protection": True} if raw_protection else {})}})
         if warnings:
@@ -11591,6 +11697,8 @@ def op_preserve_artifacts(
             archive=archive,
             description=description,
             sensitivity=sensitivity,
+            title=title,
+            domain=domain,
         )
     _note_committed_artifact_targets(result)
     # No batch deltas: Evidence blobs author no predictions, questions,
@@ -11601,37 +11709,40 @@ def op_preserve_artifacts(
     return _carrying_batch_advisories(vault_root, result)
 
 
+# The title bound lives in `evidence_title`; the tool text reads it so it never states another bound.
+for _titled in (op_preserve_evidence, op_preserve_artifacts):
+    _titled.__doc__ = (_titled.__doc__ or "").replace("<MAX_TITLE_CHARS>", str(evidence_title_module.MAX_TITLE_CHARS))
+del _titled
+
+
 #: The most pages one download call takes; the public tool's schema states the same bound.
 _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 
 def _download_outcome(handoffs: list[dict]) -> str:
     """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
-    from . import command_surface
-
     ready = [h for h in handoffs if "error" not in h]
     refused = [str(h["page"]) for h in handoffs if "error" in h and "not_tried" not in h]
     later = [str(h["page"]) for h in handoffs if "not_tried" in h]
-    context = command_surface.gateway_client_context()
     lines = [f"{len(ready)} of {len(handoffs)} files ready" + (
         f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
     if later:
         lines.append(f"{len(later)} not tried yet for lack of time; ask for {', '.join(later)} again.")
     for h in ready:
         found = h.get("artifact") or {}
-        if h.get("link") and context != prominence_module.CODING_CONTEXT:
-            # A person taps the link; a coding agent gets the command it can run itself.
+        if h.get("link"):
+            # The link is the one way to the bytes on Cloud: it carries no command for the agent to run.
             lines.append(
                 f"Open this link while signed in to Evermatter to download "
                 f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
                 "If it asks you to sign in, sign in; if the download does not start, open the link again.")
             continue
-        if h.get("next_step"):
-            how = "downloads with the Evermatter command-line client on a computer with network"
-        elif "https" in (h.get("deliveries") or {}):
+        if "https" in (h.get("deliveries") or {}):
             how = "opens from its link on your own device"
-        else:
+        elif "deliveries" in h:
             how = "is readable here"
+        else:
+            how = "can be opened in the person's own client; this server offers no link for it"
         lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
                      f"SHA-256 {found.get('sha256')}).")
     return " ".join(lines)
@@ -11653,7 +11764,7 @@ def op_transfer_artifact(
 ) -> dict:
     """Prepare a file transfer, cancel owned waiting uploads or read one ticket's status.
 
-    Upload: hold=true, expected_sha256; use evermatter attach --handoff-file or POST upload_url.
+    Upload: hold=true, expected_sha256; send the file with the skill's upload block.
     Capture its handle. Download: supply artifact or artifacts; use MCP or HTTPS delivery.
     Cancel: supply uploads, with each held reference from the same authenticated session.
     Status: supply the upload- name a destination ticket's reply carried; only the session the
@@ -11844,24 +11955,27 @@ def op_transfer_artifact(
             raise ValueError("INVALID_MODE: an Evermatter Cloud cell supports hold=true uploads and original downloads")
         from urllib.parse import quote
 
-        from . import artifact_recovery, cloud_origin, command_surface, package_skills
+        from . import artifact_recovery, cloud_origin, command_surface
 
-        # A person gets the signed-in route's link, which grants nothing without their own
-        # session; the agent fetches the bytes itself over its own sign-in, and no bearer
-        # link or native resource ever leaves the cell.
+        # A person gets the signed-in route's link, which grants nothing without their own session. The reply
+        # names no command: the agent has no route to the bytes on Cloud, and no bearer link or native
+        # resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",
             "committed": False,
             "artifact": found,
-            "next_step": f"uvx evermatter@{package_skills.release_version()} cloud download -- "
-                         + shlex.quote(found["path"]),
         }
         app_origin = command_surface.gateway_app_origin()
         # A cell registers its gateway-proved /download only with uploads on; without it the link would be dead.
         if app_origin is not None and cloud_origin.upload_enabled():
             reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
                              f"?path={quote(found['path'], safe='')}")
+            reply["outcome"] = (f"The original {found['path']} is kept. The person downloads it through `link` "
+                                "while signed in.")
+        else:
+            reply["outcome"] = (f"The original {found['path']} is kept. The person can open it in their own client; "
+                                "this server offers no download link for it.")
         return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:
@@ -12695,19 +12809,16 @@ def op_read_media(
         return _show_media_preview(vault_root, path)
     if media == "image":
         from . import cloud_cell
+        from .cli_ops import OpError
 
         if cloud_cell.cloud_mode_enabled() and not _cloud_images_selected():
             asked = ([path] if path else []) + list(paths or [])
-            # One asked path of shell-safe characters gives the command to run as is. Any other path stays
-            # out of the command, because no quoting parses the same in a POSIX shell and in PowerShell.
-            # The character set is a format check on the path, not a reading of its meaning.
-            single = asked[0] if len(asked) == 1 else None
-            safe = single is not None and re.fullmatch(r"[A-Za-z0-9._/-]+", single) is not None
-            shown = single if safe else "<path>"
-            named = f" (replace `<path>` with `{single}`)" if single is not None and not safe else ""
-            raise ValueError(
-                "IMAGE_VIEW_UNAVAILABLE: images are not shown here yet. Download the original with "
-                f"`evermatter cloud download -- {shown}`{named}, or ask the operator to turn images on."
+            # The refusal names no command: the paths ride as data, and the person opens the original themselves.
+            raise OpError(
+                "IMAGE_VIEW_UNAVAILABLE",
+                "images are not shown here yet. The person can open the original in their own client, "
+                "or the operator can turn images on.",
+                details={"path": asked[0]} if len(asked) == 1 else {"paths": asked},
             )
         return _show_images(
             vault_root, path=path, paths=paths, max_side=max_side, region=region, rotate=rotate, tile=tile,
@@ -14869,11 +14980,11 @@ def op_observe_transfer(
 
     It only reads. It never returns file contents or a link to a single file.
 
-    1. import_handoff: the open import (one at a time) and the ways to send files. With a shell,
-       run `evermatter cloud import <folder>`; it needs the age tool installed and a browser
-       sign-in, and takes a folder or a zip file. Without a shell, use the Home link in a desktop
-       browser: folders only, in one page visit; phones cannot upload folders. Files attached in
-       a chat or on a phone go through save_evidence or save_source.
+    1. import_handoff: the open import (one at a time) and the ways to send files, as ordered
+       routes. A cli route takes a folder or a zip file with the skill's Cloud import steps; it
+       needs a shell, the age tool and a browser sign-in. A browser route uses the Home link in
+       a desktop browser: folders only, in one page visit; phones cannot upload folders. Files
+       attached in a chat or on a phone go through save_evidence or save_source.
     2. status: the latest import, or the one import_id names, and the export. Check again until
        the import reads done.
     3. To file an import, call manage_memory with imports.file on the path that status gives as
@@ -14883,7 +14994,7 @@ def op_observe_transfer(
        it stops because space ran out, wait until space is free.
     4. Go through what was not filed with the person, and discard it with transfer_memory.
     Finishing removes the staged copy of each checked file; the rest stay until discarded. When
-    an export is ready, status gives a Home link and a command to download it.
+    an export is ready, status gives the Home link that downloads it.
 
     Args:
         action: status (default) or import_handoff.
@@ -14911,7 +15022,7 @@ def op_transfer_memory(
     export_request: packs your memory, pauses your assistants while it packs and
     replaces any ready export. Call it without confirm for the effects and a fresh
     export_id; ask the owner; then repeat with confirm=true and that export_id
-    (the same id is safe to retry). Download from Home or `evermatter cloud export`.
+    (the same id is safe to retry). Download from Home.
 
     Args:
         action: import_cancel, import_discard or export_request.
@@ -17427,6 +17538,7 @@ def op_record_memory(
         "history",
         "refresh_source",
         "deliver_list",
+        "save_view",
     ],
     collection: str | None = None,
     title: str | None = None,
@@ -17458,6 +17570,7 @@ def op_record_memory(
     body: str | None = None,
     delivery: _OptionalArtifactDelivery = None,
     changes: dict[str, Any] | None = None,
+    delete_fields: list[str] | None = None,
     expected_item_version: str | None = None,
     refresh_presentation: bool | None = None,
     held: str | None = None,
@@ -17471,11 +17584,15 @@ def op_record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: _NewFieldNames = None,
+    references: dict[str, str] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
     connection: dict[str, Any] | None = None,
+    name: str | None = None,
+    sql: str | None = None,
+    description: str | None = None,
     schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Read or update observed state; Planning uses plan_memory; originals use Sources/Evidence.
@@ -17489,6 +17606,7 @@ def op_record_memory(
         title: The full title as stored, for find_title. Omit collection to search eligible Records collections.
         manifest_text: Manifest for validate/create/revise.
         expand_child: Exact declared child container.
+        delete_fields: Update only: declared field names to remove from the row; a required field cannot be removed.
         refresh_presentation: Rebuild managed Markdown with guards.
         item_key: Row UUID; on query, that row with its body; append uses the natural key.
         expected_container_hash: Current snapshot for guarded writes.
@@ -17506,13 +17624,17 @@ def op_record_memory(
         query: v1 query object; grammar via describe.
         item_id: Update or retract: the row `id` a query returned; stands for item_key and both guards, read under the writer lease. History: names the row at any version.
         natural_key: History only: the natural-key field values, e.g. {"asset_tag": "L-17"}; finds a retracted row too. History takes exactly one of item_key, item_id, natural_key.
-        automatic: Create only: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named.
-        new_collection: Append only, {"natural_key": [item fields]}: a title that names no collection is created from the row under the automatic bounds, then the row is appended.
+        automatic: Create: true for a minimal collection you start under silent proactive_capture; refused with the failed bound named. save_view: true for a view saved unasked; outside silent capture refused with the view to propose.
+        new_collection: Append only, {"natural_key": [item fields], "references"?: {field: collection title or ref}}: a title that names no collection is created from the row under the automatic bounds, then the row is appended. A {value, unit} value types its field as a number in that unit.
         new_fields: Append or update: names in item/changes, or in the held candidate that `held` resumes, the collection does not declare; under silent proactive_capture they are added, typed from the values, then the row is written.
+        references: With new_fields: {added field: collection title or ref}; the added field refers to that existing collection.
         effective_at: Append, update or bulk_upsert on a store collection: when the values took effect, a date or an RFC 3339 instant with offset, no later than the write; omitted, the write time (basis `written`). A row's own effective_at wins on bulk_upsert.
         corrects: Update only: the transition_id of the write whose point this update replaces.
         timeline: Query only, store collections: one field's spans of values over effective time, {field, value?, at? or from?/to?, changes?}.
         connection: refresh_source {provider, account?}: fetch new items into the connected collection; account once. deliver_list {provider, destination?, description?} with title and rows.
+        name: save_view: the view's name, an identifier of at most 64 characters; statements read it as "<name>@ref:<collection id>".
+        sql: save_view: one SQL SELECT naming each relation as ref:<id> and each view as "<view>@ref:<id>"; compiled under your admission.
+        description: save_view: what the view reports, in one sentence.
         schedule: refresh_source only: {every: "1h"} also refreshes on a schedule, at least 15m; {} takes the default; "off" stops it; resend to resume a paused one.
     """
     result = record_memory_module.record_memory(
@@ -17548,6 +17670,7 @@ def op_record_memory(
         body=body,
         delivery=delivery,
         changes=changes,
+        delete_fields=delete_fields,
         expected_item_version=expected_item_version,
         refresh_presentation=refresh_presentation,
         held=held,
@@ -17561,11 +17684,15 @@ def op_record_memory(
         automatic=automatic,
         new_collection=new_collection,
         new_fields=new_fields,
+        references=references,
         natural_key=natural_key,
         effective_at=effective_at,
         corrects=corrects,
         timeline=timeline,
         connection=connection,
+        name=name,
+        sql=sql,
+        description=description,
         schedule=schedule,
     )
     if action == "query" and isinstance(result, dict):
@@ -18424,8 +18551,11 @@ def save_custody(command: Command, arguments: Mapping[str, Any]) -> operation_en
     return operations.custody(action, arguments)
 
 
-def _observation_absolute_path_refusal(raw_path: str) -> ValueError | None:
-    """The refusal for an `observe_memory` path that names a place outside the KB, from the spelling alone."""
+def _observation_path_refusal(raw_path: str) -> ValueError | None:
+    """The refusal for an `observe_memory` path that names a place outside the KB, or a reference that names
+    no page, from the spelling alone."""
+    if (not_a_note := page_names_module.non_page_reference_refusal(raw_path)) is not None:
+        return not_a_note
     if (
         raw_path.startswith(("/", "\\"))
         or Path(raw_path).is_absolute()
@@ -18456,7 +18586,7 @@ def _arguments_with_defaults(operation: Callable[..., Any], arguments: Mapping[s
 
 def _observation_argument_refusal(vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     arguments = _arguments_with_defaults(op_observe_memory, arguments)
-    if (outside := _observation_absolute_path_refusal(str(arguments.get("path") or "").strip())) is not None:
+    if (outside := _observation_path_refusal(str(arguments.get("path") or "").strip())) is not None:
         return outside
     error = observe_memory_module.argument_refusal(arguments, vault_root=vault_root)
     if error is None:
@@ -18523,7 +18653,7 @@ def _new_note_refusal(
             return note_module.type_field_refusal(
                 note_type, definition, project=leaf["project"], domain=leaf["domain"], medium=leaf["medium"],
                 started=leaf["started"], duration=leaf["duration"], severity=leaf["severity"],
-                pattern_type=leaf["pattern_type"],
+                pattern_type=leaf["pattern_type"], projects=leaf.get("projects"),
             )
 
         def profile() -> Any:
@@ -18977,6 +19107,13 @@ _ARGUMENT_REFUSALS: Mapping[str, Callable[[Path, Mapping[str, Any]], Exception |
 })
 
 
+#: The commands whose leaf resolves each argument of a page role through `page_names.resolve_page`, which refuses
+#: a reference that names no page before it reads anything. So a busy save of one is refused the same way at the call.
+_PAGE_ARGUMENT_COMMANDS = frozenset({"edit_memory", "replace_memory", "connect_memory"})  # nosemgrep: ep-word-dict -- registered command names.
+#: The `PathRole.value_kind` values that hold one page name; a list or a unit reference is checked by its own leaf.
+_ONE_PAGE_VALUE_KINDS = frozenset({"path", "path-or-ref"})
+
+
 def refusal_before_queueing(command: Command, vault_root: Path, arguments: Mapping[str, Any]) -> Exception | None:
     """The refusal that a busy save's arguments alone are certain to get, or None.
 
@@ -19015,6 +19152,12 @@ def refusal_before_waiting(command: Command, vault_root: Path, arguments: Mappin
             rules.validate(arguments.get(operations.selector), fields)
         except Exception as error:  # noqa: BLE001 - the command's own refusal, whatever its type
             return error
+    if command.name in _PAGE_ARGUMENT_COMMANDS:
+        for role in command.path_roles:
+            if role.value_kind in _ONE_PAGE_VALUE_KINDS and (
+                refusal := page_names_module.non_page_reference_refusal(arguments.get(role.argument))
+            ) is not None:
+                return refusal
     if (check := _ARGUMENT_REFUSALS.get(command.name)) is not None:
         try:
             return check(vault_root, arguments)
@@ -19355,9 +19498,10 @@ def _unknown_collection_title_refusal(profile: str) -> Callable[[Path, Mapping[s
     path that is no manifest path.
 
     The commit resolves the collection before it reads anything else of the save, and refuses a title that names no
-    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`), and a path that ends in no
-    manifest name with the same code (`collection_refs.unmanifested_path_refusal`). A save that names its
-    collection by reference or id, or by a manifest path, costs nothing here. A save that starts a collection or adds
+    collection with `INVALID_COLLECTION_PATH` (`collection_refs.unknown_title_refusal`), a path that ends in no
+    manifest name with the same code, and a manifest path that names no file with `COLLECTION_NOT_FOUND`
+    (`collection_refs.unmanifested_path_refusal`). A save that names its collection by reference or id, or by a
+    manifest path that a file holds, costs nothing here. A save that starts a collection or adds
     fields, and an edit by `item_id`, whose binder answers first, are left to the replay. The refusal stands only while
     no save open at the mark, accepted since it or in flight may bring a collection into being
     (`write_intake.collection_titles_given`): for a title, a save that gives another title does not count, and one

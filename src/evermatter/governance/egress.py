@@ -215,6 +215,20 @@ class DisclosureCollector:
         self.outcomes[:] = [outcome for outcome in self.outcomes if outcome.value.get("decision") not in released]
         self.path_outcomes = {outcome for outcome in self.path_outcomes if outcome[1] not in released}
 
+    def adopt(self, earlier: DisclosureCollector) -> None:
+        """Take the decisions of an earlier boundary of this command that nothing emitted, before this one decides any.
+
+        For a command that decides in two steps with other work between them, which must stay out of its receipt: a
+        save's reading before the save runs, and its reply after.
+        """
+        if earlier.vault_root != self.vault_root or earlier.command_name != self.command_name or earlier.sink:
+            raise RuntimeError("a disclosure boundary can adopt only an unemitted boundary of its own vault and command")
+        self.outcomes[:0] = earlier.outcomes
+        self.path_outcomes |= earlier.path_outcomes
+        self.credential_redactions += earlier.credential_redactions
+        self.credential_principal = self.credential_principal or earlier.credential_principal
+        self.credential_purpose = self.credential_purpose or earlier.credential_purpose
+
 
 def _published_paths(entries: Any, field_name: str) -> set[str] | None:
     if not isinstance(entries, list):
@@ -4114,23 +4128,25 @@ def annotate_hits(
     shared `_FIND_CACHE`.
     """
     vault_root = Path(vault_root)
-    policy = policy_module.load(vault_root)
-    who = principal if principal is not None else effective_principal()
-    declared_purpose = _declared_purpose(vault_root, who, purpose)
+    with call_spans.span("release.policy"):
+        policy = policy_module.load(vault_root)
+        who = principal if principal is not None else effective_principal()
+        declared_purpose = _declared_purpose(vault_root, who, purpose)
     effective_limit = len(hits) if limit is None else limit
     # Read once for every hit, as `policy` is: proving the set current stats
     # every tombstone and event file, and the plane does not move during one pass.
-    tombstones = lifecycle.tombstoned_paths(vault_root)
+    with call_spans.span("release.floor"):
+        tombstones = lifecycle.tombstoned_paths(vault_root)
 
-    def floored(path: str) -> bool:
-        return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
+        def floored(path: str) -> bool:
+            return lifecycle.is_tombstoned_in(tombstones, path) or not content_permits(vault_root, path, who)
 
-    tombstoned = frozenset(path for hit in hits if (path := _hit_path(hit)) and floored(path))
-    if tombstoned:
-        hits = [hit for hit in hits if _hit_path(hit) not in tombstoned]
-    # The pool is decided below and again by the terminal filter: the store decides its pages together.
-    # The pages that hits borrowed from are named with them, so one store request decides both.
-    announce(path for hit in hits for path in (_hit_path(hit), *_borrowed_of(hit)) if path)
+        tombstoned = frozenset(path for hit in hits if (path := _hit_path(hit)) and floored(path))
+        if tombstoned:
+            hits = [hit for hit in hits if _hit_path(hit) not in tombstoned]
+        # The pool is decided below and again by the terminal filter: the store decides its pages together.
+        # The pages that hits borrowed from are named with them, so one store request decides both.
+        announce(path for hit in hits for path in (_hit_path(hit), *_borrowed_of(hit)) if path)
 
     # (1) Open fast path — no governance configured. The pool can still hold
     #     more than `limit` (a restricted caller, a tombstone): cut it here.
@@ -4628,6 +4644,35 @@ class PageVisibility(enum.Enum):
 
 
 _VISIBILITY_UNAVAILABLE_LOGGED = "page_visibility_unavailable_logged"
+#: Outside a store request (a background walk), an outage is logged at most once per this many seconds, with the
+#: count withheld since, so a walk over many pages logs one line, not one per page.
+_UNAVAILABLE_LOG_INTERVAL_SECONDS = 60.0
+_unavailable_log_lock = threading.Lock()
+_unavailable_unlogged = 0
+_unavailable_logged_at: float | None = None
+
+
+def _log_unavailable(vault_root: Path) -> None:
+    """Log a withheld page whose visibility could not be checked: once per store request, else once per interval.
+
+    Without it an outage reads as pages that are simply absent.
+    """
+    global _unavailable_unlogged, _unavailable_logged_at
+    from ..vault_store import read as store_read
+
+    memo = store_read.request_memo(vault_root)
+    if memo is not None:
+        if not memo.get(_VISIBILITY_UNAVAILABLE_LOGGED):
+            memo[_VISIBILITY_UNAVAILABLE_LOGGED] = True
+            log.warning("event=page_visibility outcome=unavailable action=withheld")
+        return
+    with _unavailable_log_lock:
+        _unavailable_unlogged += 1
+        now = time.monotonic()
+        if _unavailable_logged_at is not None and now - _unavailable_logged_at < _UNAVAILABLE_LOG_INTERVAL_SECONDS:
+            return
+        withheld, _unavailable_unlogged, _unavailable_logged_at = _unavailable_unlogged, 0, now
+    log.warning("event=page_visibility outcome=unavailable action=withheld pages=%d", withheld)
 
 
 def quick_page_visible(
@@ -4639,19 +4684,9 @@ def quick_page_visible(
 ) -> bool:
     """`page_visibility` for a caller whose answer cannot say "could not check": only `VISIBLE` is True.
 
-    An unavailable check withholds the page, and the first one in a store request is logged at warning
-    so an outage does not read as pages that are simply absent.
+    An unavailable check withholds the page; `page_visibility` logs it.
     """
-    answer = page_visibility(vault_root, rel_path, principal=principal, purpose=purpose)
-    if answer is PageVisibility.UNAVAILABLE:
-        from ..vault_store import read as store_read
-
-        memo = store_read.request_memo(vault_root)
-        if memo is None or not memo.get(_VISIBILITY_UNAVAILABLE_LOGGED):
-            if memo is not None:
-                memo[_VISIBILITY_UNAVAILABLE_LOGGED] = True
-            log.warning("event=page_visibility outcome=unavailable action=withheld")
-    return answer is PageVisibility.VISIBLE
+    return page_visibility(vault_root, rel_path, principal=principal, purpose=purpose) is PageVisibility.VISIBLE
 
 
 def page_visibility(
@@ -4701,7 +4736,10 @@ def page_visibility(
 
     if not content_permits(vault_root, rel_path, who, on_unavailable=note_unavailable):
         # A floor that could not read its store decided nothing about this page.
-        return PageVisibility.UNAVAILABLE if unavailable else PageVisibility.HIDDEN
+        if not unavailable:
+            return PageVisibility.HIDDEN
+        _log_unavailable(vault_root)
+        return PageVisibility.UNAVAILABLE
     policy, _release_gate_active = gate_state(vault_root, principal=who)
     if _file_policy_empty(vault_root, policy, principal=who):
         return PageVisibility.VISIBLE
@@ -7041,8 +7079,11 @@ def annotate_page(
     only when the terminal secret parser accepts the exact snapshot.
 
     A media sidecar's recorded position is withheld here, after the release decision has validated
-    the page, from every caller who may not download the original it describes.
+    the page, from every caller who may not download the original it describes. So is a saved SQL
+    view's statement, from every caller who could not run it.
     """
+    from ..query_engine import sql_views
+
     released = _annotate_page(
         vault_root,
         page,
@@ -7054,7 +7095,10 @@ def annotate_page(
     )
     if released is None:
         return None
-    return withhold_position(vault_root, released, principal=principal, purpose=purpose)
+    released = withhold_position(vault_root, released, principal=principal, purpose=purpose)
+    return sql_views.released_page(
+        vault_root, released, principal if principal is not None else effective_principal()
+    )
 
 
 def page_withheld_entirely(
@@ -8694,6 +8738,8 @@ _SELECTOR_ADAPTERS: dict[tuple[str, str], dict[str, str]] = {
         # A refresh writes through its own keyed calls; a delivery writes to the provider, not the vault.
         "refresh_source": "mutation",
         "deliver_list": "mutation",
+        # A saved SQL view is written through the ordinary revise.
+        "save_view": "mutation",
     },
     ("episode_memory", "action"): {
         "record": "mutation",
@@ -10268,7 +10314,7 @@ def gate_artifact_references(
                     pass
             try:
                 call_spans.record_span(
-                    "egress.artifact_gate", (time.perf_counter() - started) * 1000.0, fields
+                    "egress.artifact_gate", (time.perf_counter() - started) * 1000.0, fields, covers=True
                 )
             except Exception:  # noqa: BLE001 - observation must preserve the original outcome
                 pass

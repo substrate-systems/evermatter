@@ -15,8 +15,10 @@ from . import (
     capabilities,
     collection_refs,
     kbdir,
+    measurement_units,
     memory_refs,
     operation_entries,
+    page_ids,
     query_data,
     record_currency,
     record_governance,
@@ -77,6 +79,7 @@ def record_memory(
         "history",
         "refresh_source",
         "deliver_list",
+        "save_view",
     ],
     collection: str | None = None,
     title: str | None = None,
@@ -108,6 +111,7 @@ def record_memory(
     body: str | None = None,
     delivery: records.ArtifactDelivery | None = None,
     changes: dict[str, Any] | None = None,
+    delete_fields: list[str] | None = None,
     expected_item_version: str | None = None,
     refresh_presentation: bool | None = None,
     held: str | None = None,
@@ -121,11 +125,15 @@ def record_memory(
     automatic: bool | None = None,
     new_collection: dict[str, Any] | None = None,
     new_fields: list[str] | None = None,
+    references: dict[str, str] | None = None,
     natural_key: dict[str, Any] | None = None,
     effective_at: str | None = None,
     corrects: str | None = None,
     timeline: dict[str, Any] | None = None,
     connection: dict[str, Any] | None = None,
+    name: str | None = None,
+    sql: str | None = None,
+    description: str | None = None,
     schedule: dict[str, Any] | str | None = None,
 ) -> dict[str, Any]:
     """Describe, validate, inspect, create, query, append, bulk_upsert, update, retract, revise, rebaseline, discard or import Records.
@@ -143,7 +151,7 @@ def record_memory(
         manifest_text: Complete proposed manifest text for validate or create.
         why: Concise audit reason for create, append, update, or discard.
         scaffold: Create an initial canonical source for create; defaults to true.
-        view: Saved query view for query; cannot be combined with inline shaping.
+        view: Saved query view for query; takes continuation, a SQL view also limit, and no inline shaping.
         filters: Query predicates.
         columns: Query columns.
         sort_by: Query sort column.
@@ -170,6 +178,8 @@ def record_memory(
         delivery: Optional receipt-gated artifact-delivery validation envelope
             for append. The caller still authors every mapped item field.
         changes: Targeted changes for update.
+        delete_fields: update only: declared field names to remove from the item, each optional. A
+            required field cannot be removed, and a name the schema does not declare refuses.
         expected_item_version: Exact current item version for update.
         refresh_presentation: Guardedly rebuild the managed Markdown presentation during update.
         held: Reference to a held candidate. On append or update it resumes that
@@ -201,8 +211,11 @@ def record_memory(
         automatic: create only: true when you start the collection yourself under silent
             proactive_capture. Unless the bounds in `automatic_collection` hold, the server refuses
             AUTOMATIC_CREATION_REFUSED and names the failed bound; nothing is created. The receipt
-            and the inventory then report the collection as automatic.
-        new_collection: append only, `{"natural_key": [<item fields that identify a row>]}`: when
+            and the inventory then report the collection as automatic. On save_view, true when you save
+            the view unasked: outside silent proactive_capture the server refuses AUTOMATIC_VIEW_REFUSED
+            with the proposed view, and the save without `automatic` is the one to send once the user confirms.
+        new_collection: append only, `{"natural_key": [<item fields that identify a row>], "references":
+            {<field>: <collection title or ref>}}` (references optional): when
             `collection` is a title that names no collection, create a minimal one from `item` through
             the same automatic create (so its bounds hold) and append the row, in one call with one
             receipt. A title that names a collection is a plain append. A refusal creates nothing and
@@ -212,6 +225,9 @@ def record_memory(
             from the values, then writes the row, in one call; the reply names them in `added_fields`.
             Under advisory or off, or past the field bound, it refuses AUTOMATIC_FIELDS_REFUSED with the
             proposal. A declared field is never retyped, renamed or removed this way.
+        references: with new_fields only, `{<added field>: <collection title or ref>}`: the added field
+            declares a reference to that existing collection. A target the caller cannot read is refused
+            exactly as a missing one.
         effective_at: append, update or bulk_upsert, store-routed collections only: when the written
             values took effect, as a date (2026-03-07) or an RFC 3339 instant with its offset, no later
             than the write. Omitted, the write takes effect when it is made (basis `written`). On
@@ -225,6 +241,12 @@ def record_memory(
             provider's collection, adopting one with the provider's collection title; later calls name the
             provider alone. deliver_list takes {provider, destination?,
             description?} with `title` and `rows`, one track per row.
+        name: save_view only: the view's name, an identifier of at most 64 characters. A statement reads
+            the view as "<name>@ref:<collection id>".
+        sql: save_view only: one governed SQL SELECT statement, naming every relation by its ref: alias
+            and every other view as "<view>@ref:<collection id>". It is compiled under your admission and
+            refused with governed SQL's own repair when it does not compile.
+        description: save_view only: what the view reports, in one plain sentence.
         schedule: refresh_source only: {every: "1h"} refreshes the connection on a schedule, after one refresh
             now ({} takes the service default; at least 15m); "off" stops it. Send it again to resume a paused
             schedule.
@@ -238,8 +260,18 @@ def record_memory(
     appending the same natural key later brings the row back. A store-routed collection
     without one view file per row takes it; any other refuses RETRACT_UNAVAILABLE.
     """
+    unfinished: list[str] = []
     if action != "find_title":
-        collection = collection_refs.resolve_collection(vault_root, collection, profile="records")
+        # A call that may create its collection keeps a title that names an unfinished one: it replays a resend
+        # of that create before anything else (`_append_creating`).
+        def keep_title(path: str) -> str | None:
+            unfinished.append(path)
+            return collection  # still the title as sent: this runs before the assignment below
+
+        creating = automatic_collection.creates_from_row(action, collection, new_collection)
+        collection = collection_refs.resolve_collection(
+            vault_root, collection, profile="records", unfinished=keep_title if creating else None)
+    named_row: AbstractContextManager[None] = nullcontext()
     if item_id is not None:
         reads_history = action == "history"
         if reads_history:
@@ -247,11 +279,16 @@ def record_memory(
         else:
             _require_item_id_alone(action, {"item_key": item_key, "expected_container_hash": expected_container_hash,
                                             "expected_item_version": expected_item_version})
-        from .collection_store import preview
+        from .collection_store import preview, record_inputs
 
         item_id = collection_refs.row_reference(item_id, profile="records")
-        # A reader guards no write, so the id names its row at any version.
-        bound = preview.bind_row(vault_root, str(collection), item_id, stale_ok=reads_history) or collection_refs.bind_item(
+        # A reader guards no write, so the id names its row at any version. The store holds an update to the version
+        # that a stale id names (`record_inputs.named_row`).
+        bound = preview.bind_row(
+            vault_root, str(collection), item_id, stale_ok=reads_history or action == "update")
+        if bound is not None and action == "update":
+            named_row = record_inputs.named_row(bound["item_key"], item_id)
+        bound = bound or collection_refs.bind_item(
             lambda **kw: record_memory(vault_root, "query", **kw),
             collection=str(collection), item_id=item_id, profile="records", stale_ok=reads_history,
         )
@@ -291,6 +328,7 @@ def record_memory(
         "body": body,
         "delivery": delivery,
         "changes": changes,
+        "delete_fields": delete_fields,
         "expected_item_version": expected_item_version,
         "refresh_presentation": refresh_presentation,
         "held": held,
@@ -303,11 +341,15 @@ def record_memory(
         "automatic": automatic,
         "new_collection": new_collection,
         "new_fields": new_fields,
+        "references": references,
         "natural_key": natural_key,
         "effective_at": effective_at,
         "corrects": corrects,
         "timeline": timeline,
         "connection": connection,
+        "name": name,
+        "sql": sql,
+        "description": description,
         "schedule": schedule,
     }
     _validate_arguments(action, values)
@@ -321,7 +363,7 @@ def record_memory(
         return list_delivery.deliver(vault_root, connection, title, rows)
     del values["connection"], values["schedule"]
     # A leaf takes only the arguments it declares, and these two are the facade's alone.
-    del values["new_collection"], values["new_fields"]
+    del values["new_collection"], values["new_fields"], values["references"]
     _require_row_guards(action, values)
     from .query_engine.errors import QueryError
 
@@ -333,22 +375,44 @@ def record_memory(
         selected = collection_refs.selected_collection_id(vault_root, collection)
         manifest_text = structured_collections.fill_collection_id(manifest_text, selected)
         values["manifest_text"] = manifest_text
+    # nosemgrep: ep-word-membership -- the `record_memory` actions that carry a manifest text, a closed set of actions.
+    if action in {"create", "validate", "revise"} and isinstance(manifest_text, str):
+        from .collection_store import unit_declarations
+
+        manifest_text = unit_declarations.with_unit_keys(vault_root, manifest_text)
+        values["manifest_text"] = manifest_text
     try:
         from .collection_store import preview, record_inputs
 
         if action == "create" and automatic:
             automatic_collection.require_bounds(vault_root, manifest_path, manifest_text)
+        if references is not None and new_fields is None:
+            _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
+        if action == "save_view":
+            return _save_view(vault_root, values)
         if new_fields is not None:
-            return _with_new_fields(vault_root, action, values, new_fields, new_collection)
+            with named_row:
+                return _with_new_fields(vault_root, action, values, new_fields, new_collection, references)
         if automatic_collection.creates_from_row(action, collection, new_collection):
-            return _append_creating(vault_root, values, new_collection)
+            return _append_creating(vault_root, values, new_collection, *unfinished)
+        values, conversions = _as_row_call(
+            vault_root, action, values, lambda: _current_manifest(vault_root, collection, action)[0])
         with (
             record_inputs.guards_rebound() if item_id is not None else nullcontext(),
+            named_row,
             _rows_unconfirmed(action, on_reject),
         ):
             selected, result = preview.dispatch(vault_root, "records", action, values)
+        if isinstance(result, dict) and result.get("named_item_hash") is not None:
+            result = {**result, "applied_to_current": _applied_to_current(result)}
+        if conversions and isinstance(result, dict):
+            # Each line names the value as the writer gave it, so the stored number traces to its source.
+            result = {**result, "conversions": list(conversions)}
         if selected:
             return _name_unapplied_rows(structured_collections.note_assigned_id(result, action, assigned_id))
+        if action == "query" and view is not None and limit is not None:
+            # A file collection holds no SQL view, the only kind that takes `limit`.
+            _invalid_arguments(structured_collections.JSON_VIEW_LIMIT)
         if action == "find_title":
             from .collection_store import title_lookup
 
@@ -567,18 +631,21 @@ def record_memory(
             )
         assert collection is not None
         assert item_key is not None
-        assert changes is not None or refresh_presentation is True or held is not None
+        assert changes is not None or delete_fields is not None or refresh_presentation is True or held is not None
         assert expected_container_hash is not None
         assert expected_item_version is not None
         assert why is not None
         manifest = record_governance.require_records_profile(
             record_governance.resolve_collection_for_mutation(vault_root, collection), action
         )
+        deleted = () if delete_fields is None else tuple(delete_fields)
+        records.require_declared_deletions(manifest, deleted)
         return records.update_record(
             vault_root,
             manifest,
             item_key=item_key,
             changes={} if changes is None else changes,
+            delete_fields=deleted,
             expected_container_hash=expected_container_hash,
             expected_item_version=expected_item_version,
             why=why,
@@ -598,6 +665,53 @@ def record_memory(
 
         refusal = route.details(error)
         raise OpError(error.code, error.message, refusal["repair"], details=refusal) from error
+
+
+def _save_view(vault_root: Path, values: Mapping[str, Any]) -> dict[str, Any]:
+    """`save_view`: compile the view's statement under the saver's admission, then save it through the ordinary
+    `revise`, with its guards and its audit event; the reply names the view and the relation that selects it."""
+    from .collection_store import preview
+    from .query_engine import governed_sql, sql_views
+
+    if (unavailable := governed_sql.availability_error()) is not None:
+        raise unavailable
+    name, description = values["name"], values["description"]
+    if not sql_views.valid_name(name):
+        example = sql_views.name_like(name)
+        raise OpError("INVALID_RECORD_ARGUMENTS",
+                      f"arguments do not match the selected record action: name is an identifier of at most "
+                      f"{sql_views.NAME_CHARACTERS} characters: letters, digits and underscores, not starting with a "
+                      f"digit, such as {example!r}",
+                      f"Save the view as {example!r}.", details={"field": "name", "example": example})
+    if not isinstance(values["sql"], str) or not isinstance(description, str):
+        _invalid_arguments("sql is one SELECT statement and description is text")
+    if values.get("automatic"):
+        automatic_collection.require_view_capture(
+            {"collection": values["collection"], "view": {"name": name, "sql": values["sql"], "description": description}})
+    selected, draft = preview.dispatch(vault_root, "records", "sql_view_draft", {
+        "collection": values["collection"], "name": name, "sql": values["sql"], "description": description})
+    if not selected:
+        # Resolve under the caller's authority first, so the refusal never confirms a withheld collection.
+        record_governance.resolve_collection(vault_root, values["collection"])
+        raise CollectionError("QUERY_UNAVAILABLE", "a saved SQL view runs only on a store-routed Records collection; "
+                                                   "save a JSON view in a revise of this collection instead")
+    # Only this save writes a SQL view's sql and reads (`sql_views.require_saved`), and only the view it compiled.
+    with sql_views.saving(draft["collection"], {draft["view"]["name"]: draft["saved"]}):
+        revised = record_memory(
+            vault_root, "revise", collection=draft["collection"], manifest_text=draft["manifest_text"],
+            expected_manifest_hash=draft["expected_manifest_hash"],
+            expected_container_hash=draft["expected_container_hash"],
+            why=f"save the saved SQL view {draft['view']['name']}")
+    view = draft["view"]
+    # The revise receipt's key set is closed, so this leaf states its own outcome (`_STATED_OUTCOME_OPERATIONS`).
+    return {
+        "operation": "save_view",
+        "outcome": f'{"Replaced" if view["replaced"] else "Saved"} the view {view["name"]}; '
+                   f'select it as "{view["relation"]}"',
+        "path": revised["affected_paths"][0], "collection_id": revised["collection_id"],
+        "after_manifest_hash": revised["after_manifest_hash"],
+        "after_container_hash": revised["after_container_hash"], "view": view,
+    }
 
 
 def _rows_unconfirmed(action: str, on_reject: str | None) -> AbstractContextManager[None]:
@@ -641,7 +755,8 @@ def _query_output_format(output_format: str | None) -> str | None:
     return None if command_surface.serves_no_rendered() else "json"
 
 
-def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any]) -> dict[str, Any]:
+def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[str, Any],
+                     unfinished: str | None = None) -> dict[str, Any]:
     """`add_record` with `new_collection` for a title that names no collection: create it from the row, with the row.
 
     The create is the ordinary automatic create, whose bounds all hold. It takes a derived request identity
@@ -657,12 +772,14 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     for name in ("held", "expected_container_hash", "delivery", "item_key"):
         if values[name] is not None:
             _invalid_arguments(f"new_collection starts the collection with this row, so it takes no {name}")
-    natural_key = declared["natural_key"] if isinstance(declared, Mapping) and set(declared) == {"natural_key"} else None
+    natural_key = declared["natural_key"] if isinstance(declared, Mapping) and "natural_key" in declared and set(
+        declared) <= {"natural_key", "references"} else None
     if not (
         isinstance(natural_key, list) and natural_key and len(set(natural_key)) == len(natural_key)
         and all(isinstance(name, str) and name for name in natural_key)
     ):
-        _invalid_arguments('new_collection is {"natural_key": [one or more distinct fields of item]}')
+        _invalid_arguments('new_collection is {"natural_key": [one or more distinct fields of item], '
+                           '"references": {<field>: <collection title or ref>} (optional)}')
     root = Path(vault_root)
     title = str(values["collection"]).strip()
     item, body = values["item"], values["body"]
@@ -674,10 +791,17 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
     resent = _resent_creating(root, request_id, title, append, natural_key)
     if resent is not None:
         return resent
-    draft = automatic_collection.minimal_manifest(root, title, item, natural_key)
+    if unfinished is not None:
+        # The title names a collection that is still being made, so the row goes to it, as by its path.
+        return record_memory(root, "append", collection=unfinished, **append)
+    targets = (_reference_targets(root, declared["references"], item, "new_collection.references")
+               if declared.get("references") is not None else None)
+    draft = automatic_collection.minimal_manifest(root, title, item, natural_key, targets)
     manifest = structured_collections.parse_manifest_bytes(
         root, root / draft.manifest_path, draft.manifest_text.encode("utf-8")
     )
+    item, conversions = _converted(root, manifest, item)
+    append = {**append, "item": item}
     records.validate_new_row(manifest, item, body=body)
     if values["effective_at"] is not None:
         # The append would refuse these only after the create committed, leaving an empty collection. The draft
@@ -721,7 +845,8 @@ def _append_creating(vault_root: Path, values: dict[str, Any], declared: dict[st
         appended = first.reply
     else:
         appended = _append_after_create(vault_root, title, append, made)
-    return _created_reply(appended, made, created.get("warnings", ()))
+    reply = _created_reply(appended, made, created.get("warnings", ()))
+    return {**reply, "conversions": list(conversions)} if conversions else reply
 
 
 def _created_reply(appended: Mapping[str, Any], made: Mapping[str, Any], create_warnings=()) -> dict[str, Any]:
@@ -729,6 +854,78 @@ def _created_reply(appended: Mapping[str, Any], made: Mapping[str, Any], create_
     marked automatic, with the collection that it created."""
     warnings = [*create_warnings, *appended.get("warnings", ())]
     return {**appended, "automatic": True, "created_collection": dict(made), **({"warnings": warnings} if warnings else {})}
+
+
+def _converted(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, values: Mapping[str, Any],
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """`values` with each measured value of a unit-declaring field converted to that unit, and a line for each."""
+    try:
+        return measurement_units.convert_values(vault_root, manifest.schema.fields, values)
+    except measurement_units.UnitError as error:
+        raise CollectionError(error.code, error.reason,
+                              {"candidates": list(error.candidates)} if error.candidates else {}) from None
+
+
+def _as_row_call(
+    vault_root: Path, action: object, values: Mapping[str, Any],
+    manifest_of: Callable[[], structured_collections.CollectionManifest],
+) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """`values` as a row's call hands them to the writer, with the line of each conversion.
+
+    The `item` (append) or `changes` (update) has each measured value converted under the manifest that `manifest_of`
+    reads, only when it carries one (`_converted`). The facade's row call and every check of that row before it runs
+    take their values from here, so they judge the same values. A value that cannot be converted raises that call's
+    refusal.
+    """
+    carried_key = "item" if action == "append" else "changes" if action == "update" else None
+    if carried_key is None or not measurement_units.any_measured(values.get(carried_key)):
+        return dict(values), ()
+    carried, conversions = _converted(vault_root, manifest_of(), values[carried_key])
+    return {**values, carried_key: carried}, conversions
+
+
+def _reference_targets(vault_root: Path, named: Any, carried: Mapping[str, Any], where: str) -> dict[str, str]:
+    """The collection id of each reference target that `named` gives a field, by title, ref or id.
+
+    A target that names no collection the caller can read is refused exactly as the create's own reference check
+    refuses a withheld one, so the refusal tells nothing about a collection the caller cannot read.
+    """
+    if not (isinstance(named, Mapping) and named and all(
+            isinstance(field, str) and field and isinstance(target, str) and target.strip()
+            for field, target in named.items())):
+        _invalid_arguments(f"{where} maps a field of the row to the title or ref of an existing collection")
+    if any(field not in carried for field in named):
+        _invalid_arguments(f"{where} names a field that the row does not carry")
+    def unserved() -> str:
+        # Whether the title names a collection in a store this process does not serve is unknown here, so the reply
+        # says so instead of reading as missing, and names nothing.
+        raise CollectionError(
+            "REFERENCE_TARGET_UNSERVED",
+            "a collection with that title may live in a store this process does not serve; name the target by its "
+            "ref: id, or retry once that store is served",
+        )
+
+    def unfinished(path: str) -> str:
+        # A read of the target's path says that its create has not finished and that a retry helps.
+        from .collection_store import preview
+
+        preview.selected_writer(vault_root, path)
+        return path
+
+    found: dict[str, str] = {}
+    for field, target in named.items():
+        selector = collection_refs.resolve_collection(
+            vault_root, target.strip(), profile="records", unserved=unserved, unfinished=unfinished)
+        cid = collection_refs.selected_collection_id(vault_root, selector)
+        if cid is None:
+            raise CollectionError(
+                "INVALID_REFERENCE_TARGET",
+                "the target must be the identity of a collection in this vault that you can read",
+                {"field": f"{where}.{field}", "expected": "the title, ref or identity of a collection you can read"},
+            )
+        found[field] = cid
+    return found
 
 
 def _plain_append(append: Mapping[str, Any]) -> dict[str, Any]:
@@ -867,7 +1064,7 @@ def bounded_file_manifest(vault_root: Path, collection: str, limit: int):
 
 
 def _field_revision(
-    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, str], why: str
+    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any], why: str
 ) -> dict[str, Any]:
     """The `revise` that adds `added` to the collection: the confirmed route to the same change, with its guards read now."""
     revised = automatic_collection.with_added_fields(text, added)
@@ -876,16 +1073,23 @@ def _field_revision(
 
 
 def _field_refusal_details(
-    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, str],
+    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any],
     why: str, refusal: CollectionError,
 ) -> dict[str, Any]:
     """The details of a refused automatic addition: the failed bound, the proposal, and the confirmed `revise` for it.
 
     A revise that cannot be drafted leaves the proposal standing and names why in `retry_unavailable`.
     """
+    from .governance.principal import effective_principal
+    from .query_engine import sql_views
+
     details = {**refusal.details, "proposal": {"collection": manifest.title, "add_fields": added}}
     try:
-        return {**details, "retry_call": {"action": "revise", **_field_revision(vault_root, manifest, text, added, why)}}
+        revision = _field_revision(vault_root, manifest, text, added, why)
+        # The reply hands this text to the caller, so a saved SQL view shows as a page read shows it to them; the
+        # revise carries such a view forward as stored.
+        revision["manifest_text"] = sql_views.released_text(vault_root, revision["manifest_text"], effective_principal())
+        return {**details, "retry_call": {"action": "revise", **revision}}
     except CollectionError as unavailable:
         return {**details, "retry_unavailable": unavailable.reason}
     except OpError as unavailable:
@@ -904,7 +1108,9 @@ def _resumed_carried(
     own = carried if isinstance(carried, Mapping) else {}
     if values.get("held") is None or all(name in own for name in names):
         return carried
-    return records._apply_held_overrides(held_values(), own)
+    if action == "append":
+        return records._apply_held_overrides(held_values(), own)
+    return records.resumed_update_fields(held_values(), (), own, values.get("delete_fields") or ())[0]
 
 
 def _validate_new_fields(
@@ -948,22 +1154,29 @@ def _held_reader(
 
 
 def _with_new_fields(
-    vault_root: Path, action: str, values: dict[str, Any], names: Any, new_collection: Any
+    vault_root: Path, action: str, values: dict[str, Any], names: Any, new_collection: Any, references: Any = None,
 ) -> dict[str, Any]:
     """`add_record` or `edit_record` with `new_fields`: add the fields the call names, typed from its values, then run the write.
 
     The addition is the ordinary `revise` (its guards, its audit event, the store's own writer for a store
     collection), under the bounds of `automatic_collection`. A field the collection already declares adds nothing, and
     the row's own validation judges its value, so a replay of the call, or a second call with the same row, writes only the row. The fields
-    commit before the row, and a failure of the row leaves them declared; the retry adds nothing twice.
+    commit before the row, so the row is checked first under the manifest they make (`_refuse_row_save`): a row that
+    its save refuses declares no field. A refusal that only the row's commit sees leaves them declared, and the save
+    ends as that refusal, not as saved: the fields are a preparatory step (`writer_lease.mutation_step`), and the retry
+    adds nothing twice.
     """
     current = cache(lambda: _current_manifest(vault_root, values["collection"], action))
     carried = _validate_new_fields(
         action, values, names, new_collection, held_values=_held_reader(vault_root, action, values, current)
     )
+    if references is not None and any(field not in names for field in references or {}):
+        _invalid_arguments("references declares fields that new_fields adds; name those fields in new_fields too")
+    targets = _reference_targets(vault_root, references, carried, "references") if references is not None else None
     manifest, text, store_created = current()
-    added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
+    added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root, targets)
     if added:
+        _refuse_row_save(vault_root, action, values, (manifest, text, store_created), added)
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
         except CollectionError as refusal:
@@ -972,7 +1185,7 @@ def _with_new_fields(
                 _field_refusal_details(vault_root, manifest, text, added, values["why"], refusal),
             ) from refusal
         revision = _field_revision(vault_root, manifest, text, added, values["why"])
-        with writer_lease.mutation_step("fields"):
+        with writer_lease.mutation_step("fields", preparatory=True):
             revised = record_memory(vault_root, "revise", **revision)
         # The revise moved the container hash. A caller's guard that named the hash it revised from now names the
         # revised one, and a guard from an older state stays and refuses the write as stale.
@@ -980,6 +1193,54 @@ def _with_new_fields(
             values = {**values, "expected_container_hash": revised["after_container_hash"]}
     reply = record_memory(vault_root, action, **values)
     return {**reply, "automatic": True, "added_fields": added} if added else reply
+
+
+def _declared_with(
+    vault_root: Path, manifest: structured_collections.CollectionManifest, text: str, added: Mapping[str, Any],
+) -> structured_collections.CollectionManifest | None:
+    """The manifest that adding `added` makes, as the revise writes it, parsed in memory; nothing is written.
+
+    None where the fields cannot be added in place, which the revise itself refuses.
+    """
+    from .collection_store import unit_declarations
+
+    try:
+        revised = unit_declarations.with_unit_keys(vault_root, automatic_collection.with_added_fields(text, added))
+        return structured_collections.parse_manifest_bytes(vault_root, manifest.path, revised.encode("utf-8"))
+    except CollectionError:
+        return None
+
+
+def _refuse_row_save(
+    vault_root: Path, action: str, values: Mapping[str, Any], current: tuple[Any, str, bool | None],
+    added: Mapping[str, Any],
+) -> None:
+    """Refuse, before `added` is declared, whatever the row's own save refuses once it is, writing nothing.
+
+    The row is checked as its save checks it, under the manifest with `added` declared, with the values that its call
+    carries (`_as_row_call`) and a held candidate that it resumes: an edit by a stale id that does not apply
+    (`row_binding.named_version`), a value, or any other refusal of the row's preparation. A store collection is read
+    at the store's last commit; a file collection is checked as far as its row values. `current` is the manifest, its
+    text and the store-created flag (`_current_manifest`).
+    """
+    from .collection_store import preview, record_inputs
+
+    manifest, text, store_created = current
+    declared = _declared_with(vault_root, manifest, text, added)
+    if declared is None:
+        return
+    # The row's call converts its measured values under the manifest that the fields make, before the store reads them.
+    values, _conversions = _as_row_call(vault_root, action, values, lambda: declared)
+    if store_created is not None:
+        with record_inputs.declaring(declared):
+            refused = preview.row_save_refusal(vault_root, "records", action, dict(values), released_manifest=manifest)
+    else:
+        try:
+            refused = records.file_save_value_refusal(vault_root, manifest, action, values, declared=declared)
+        except CollectionError as error:
+            refused = error
+    if refused is not None:
+        raise refused
 
 
 def _unknown_field_route(
@@ -1005,7 +1266,7 @@ def _unknown_field_route(
         if not isinstance(carried, Mapping) or any(name not in carried for name in names):
             return details, reason
         manifest, text, store_created = current()
-        added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names})
+        added = automatic_collection.fields_to_add(manifest, {name: carried[name] for name in names}, vault_root)
         try:
             automatic_collection.require_field_bounds(vault_root, manifest, text, added, store_created=store_created)
             # A layout that `new_fields` cannot extend in place refuses that retry too, so it is not offered.
@@ -1334,6 +1595,17 @@ def validate_arguments(action: object, arguments: Mapping[str, Any]) -> None:
         _require_row_guards(action, values)
 
 
+def _applied_to_current(receipt: Mapping[str, Any]) -> dict[str, str]:
+    """What the reply says of an edit that named an older version of its row and was applied to the current one."""
+    named, applied = (page_ids.part_id(receipt["item_key"], receipt[version])
+                      for version in ("named_item_hash", "before_item_hash"))
+    return {
+        "named_id": named, "applied_id": applied,
+        "message": f"The row changed since {named}, but not in what this edit writes, "
+                   f"so the edit was applied to its current version {applied}.",
+    }
+
+
 def _require_item_id_alone(action: object, values: Mapping[str, Any]) -> None:
     """item_id names the row an update or retract writes, in place of item_key and both guards."""
     if action not in {"update", "retract"} or any(
@@ -1396,11 +1668,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if (
         action == "update"
         and values["changes"] is None
+        and values["delete_fields"] is None
         and values["refresh_presentation"] is not True
         and values["held"] is None
         and values["corrects"] is None
     ):
-        _invalid_arguments("update requires changes, held, corrects, or refresh_presentation=true")
+        _invalid_arguments("update requires changes, delete_fields, held, corrects, or refresh_presentation=true")
+    if action == "update" and values["delete_fields"] is not None:
+        _validate_delete_fields(values["delete_fields"], values["changes"])
     if action in {"append", "update"} and values["hold"] is False and values["held"] is not None:
         # A resume that refuses again rewrites its held file in place, so
         # declining the hold would leave the previous attempt's diagnostics
@@ -1425,8 +1700,9 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
             repair,
             details=Finding("QUERY_ARGUMENT_CONFLICT", "query", "one query grammar", tuple(legacy), repair).as_dict(),
         )
-    if action == "query" and values["view"] is not None and supplied & _QUERY_SHAPING_FIELDS:
-        offending = sorted(supplied & _QUERY_SHAPING_FIELDS)
+    # A SQL view pages with `limit`, and the store, which knows the view's kind, refuses it for a JSON view.
+    if action == "query" and values["view"] is not None and supplied & (_QUERY_SHAPING_FIELDS - {"limit"}):
+        offending = sorted(supplied & (_QUERY_SHAPING_FIELDS - {"limit"}))
         _invalid_arguments("view excludes shaping fields: " + ", ".join(offending))
     if action == "query" and values["expand_children"] is True and values["expand_child"] is not None:
         _invalid_arguments("expand_children and expand_child are mutually exclusive")
@@ -1441,6 +1717,14 @@ def _validate_arguments(action: object, values: dict[str, Any]) -> None:
     if action == "query" and values["item_key"] is not None and supplied - {"collection", "item_key"}:
         _invalid_arguments("a query with item_key reads that one row and its body, so it takes only collection; "
                            "remove " + ", ".join(sorted(supplied - {"collection", "item_key"})))
+
+
+def _validate_delete_fields(names: Any, changes: Any) -> None:
+    """Refuse a deletion list that is not field names, or that also sets the field it deletes."""
+    if not isinstance(names, list) or not names or not all(isinstance(name, str) and name for name in names):
+        _invalid_arguments("delete_fields must be a non-empty list of field names")
+    if isinstance(changes, Mapping) and (both := sorted(set(names) & set(changes))):
+        _invalid_arguments("delete_fields and changes both name " + ", ".join(both) + "; send one or the other")
 
 
 def _validate_timeline(values: Mapping[str, Any]) -> None:
@@ -1477,27 +1761,44 @@ def value_refusal(
     `budget`. Whatever is not certain answers None, including a disabled route or a row whose guards
     the writer would refuse first.
 
+    Every check reads the values that the row's call carries, each measured value converted as that call converts it
+    (`_as_row_call`); a value that cannot be converted is left to the replay, which refuses it as the direct call does.
     A declared value's refusal is checked on every cell. Where the snapshot checks run
     (`write_intake_kept.person_parts_on`), a collection that the store serves also gets the writer's
     own first refusal for an undeclared or missing required field, and an edit by `item_id` gets the
-    binder's refusal of a row the snapshot does not hold or a version it shows changed; a bound row
-    then has its values checked as the plain update it stands for.
+    binder's refusal of a row the snapshot does not hold and the writer's refusal of a stale id, also with `held`,
+    `new_fields` or only `delete_fields`; a bound row then has its values checked as the plain update it stands for.
+    A served save with `new_fields`, and no `references` or `held`, has its row checked as that save checks it before
+    it declares any field (`_refuse_row_save`), under the manifest that the fields make. A file-backed collection's
+    edit by `item_id` is refused only for an undeclared field, and only once its row is bound in the file snapshot
+    (`collection_refs.file_row_binding`); the binder's refusals and every other value refusal stay the replay's.
     """
     from . import write_intake_kept
-    from .collection_store import preview, timeline
+    from .collection_store import preview, record_inputs, timeline
 
     action = arguments.get("action")
     if action == "create":
         return _manifest_create_exclusion(vault_root, arguments, budget)
     values = arguments.get("item") if action == "append" else arguments.get("changes") if action == "update" else None
+    deleted = arguments.get("delete_fields") if action == "update" else None
+    # A malformed list is the facade's refusal (`_validate_delete_fields`), which runs before the intake.
+    named = [*deleted] if isinstance(deleted, list | tuple) and all(type(name) is str for name in deleted) else []
     collection = arguments.get("collection")
-    if not isinstance(values, Mapping) or not values or type(collection) is not str:
+    if type(collection) is not str:
         return None
     # nosemgrep: ep-word-set -- closed facade fields of modes that prepare another writer call.
-    if any(arguments.get(name) is not None for name in ("held", "new_fields", "new_collection")):
-        return None  # These facade modes prepare a different writer call.
+    plain = all(arguments.get(name) is None for name in ("held", "new_fields", "new_collection"))
+    has_values = plain and isinstance(values, Mapping) and bool(values)
+    # nosemgrep: ep-word-set -- closed facade fields that `new_fields` is not checked beside here.
+    beside = ("held", "new_collection", "references")
+    # nosemgrep: ep-word-membership -- the two facade actions that take `new_fields`.
+    declares = action in {"append", "update"} and arguments.get("new_fields") is not None and all(
+        arguments.get(name) is None for name in beside)
+    if not (has_values or plain and named or declares) and (action != "update" or arguments.get("item_id") is None):
+        return None  # The other facade modes prepare a different writer call; of one, only a stale id is checked here.
     # Off on a Cloud cell until its gateway confirms the person's decision: a refusal keeps its input, and only that decision closes the kept row.
     snapshot_checks = write_intake_kept.person_parts_on()
+    declares = declares and snapshot_checks
     item_id = arguments.get("item_id")
     if item_id is not None and (not snapshot_checks or type(item_id) is not str):
         return None
@@ -1524,41 +1825,79 @@ def value_refusal(
 
     def decide(selector, manifest):
         nonlocal by_declaration
-        expected = records.supplied_value_refusal(record_governance.require_records_profile(manifest, action), values)
+        record_governance.require_records_profile(manifest, action)
         served = preview.selected_writer(root, manifest) is not None
-        call = dict(arguments)
-        del call["action"]
-        call.pop("item_id", None)
+        # The declaration alone decides a deleted name, as the commit's own check does (`require_declared_deletions`).
+        if plain and named and (served or not timeline.given(arguments)):
+            try:
+                records.require_declared_deletions(manifest, named)
+            except CollectionError as error:
+                by_declaration = True
+                return error
+        if not (has_values or declares and served) and (item_id is None or not served):
+            return None
+        declared = _declared_by_call(root, action, arguments, manifest) if declares and served else None
+        if declares and served and declared is None and item_id is None:
+            return None
+        judged = manifest if declared is None else declared
+        try:
+            given, _conversions = _as_row_call(root, action, arguments, lambda: judged)
+        except CollectionError:
+            return None  # The row's call refuses a value that it cannot convert, before anything this check reads.
+        # The values that the row's call carries, converted as it converts them (`_as_row_call`).
+        checked: Mapping[str, Any] | None = None
+        if has_values or declared is not None:
+            checked = given["item" if action == "append" else "changes"]
+        expected = None if checked is None else records.supplied_value_refusal(judged, checked)
+        # `new_fields` and its references are the facade's own; the writer's call has no such arguments.
+        call = {name: value for name, value in given.items()
+                if name not in ("action", "item_id", "new_fields", "references")}
+        named_row: AbstractContextManager[None] = nullcontext()
+        file_call = given
         if item_id is not None:
             if not served:
-                return None
-            refused, bound = collection_refs.snapshot_row_refusal(
-                root, selector, item_id, profile="records")
-            if refused is not None or bound is None:
-                return refused
-            call.update(bound)
+                # The binder's own refusals, and every other refusal of the row's values, stay the replay's.
+                bound = collection_refs.file_row_binding(root, manifest, item_id, profile="records")
+                if bound is None:
+                    return None
+                file_call = {**arguments, **bound}
+                del file_call["item_id"]
+            else:
+                refused, bound = collection_refs.snapshot_row_refusal(
+                    root, selector, item_id, profile="records", stale_ok=True)
+                if refused is not None or bound is None:
+                    return refused
+                call.update(bound)
+                # The save holds the edit to the version that a stale id names, and so does this check of it.
+                named_row = record_inputs.named_row(
+                    bound["item_key"], collection_refs.row_reference(item_id, profile="records"))
         if not served:
             if timeline.given(arguments):
                 return None  # The facade's timeline refusal precedes every file-backed write.
             if expected is None and not snapshot_checks:
                 return None
             try:
-                first = records.file_save_value_refusal(root, manifest, action, arguments)
+                first = records.file_save_value_refusal(root, manifest, action, file_call)
             except CollectionError as error:
                 first = error
+            if item_id is not None and first is not None and first.code not in records.DECLARED_NAME_CODES:
+                return None  # An edit by id is refused before queueing only for a field that the collection does not declare.
         elif expected is None and not snapshot_checks:
             return None
         else:
             call["collection"] = selector
-            first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
-        if first is None:
+            with named_row, record_inputs.declaring(declared) if declared is not None else nullcontext():
+                first = preview.row_save_refusal(root, "records", action, call, released_manifest=manifest)
+        if first is None or first.code == collection_refs.ROW_STALE:
+            return first
+        if checked is None:
             return None
         # The check of a file-backed collection reads its manifest as the store writer's preview reads a served one.
         # An undeclared field is the declaration's only when the call carries it: a file update's check reads the
         # merged row, so a stored row's own undeclared field is the row's, and an open save may still change it.
         if snapshot_checks and first.code in records.DECLARATION_FIELD_CODES:
             by_declaration = first.code in records.DECLARED_NAME_CODES and (
-                served or first.details.get("field") in values)
+                served or first.details.get("field") in checked)
             return route(first, manifest, served)
         if expected is None or (first.code, first.reason) != (expected.code, expected.reason):
             return None
@@ -1579,6 +1918,25 @@ def value_refusal(
     kind = collection_refs.DeclaredValueError if by_declaration else OpError
     # The direct call's remediation for the same refusal: its own, else the code's (`OpError` fills it in).
     return kind(refusal.code, reason, collection_remediation(refusal), details=details)
+
+
+def _declared_by_call(
+    vault_root: Path, action: str, arguments: Mapping[str, Any], manifest: Any,
+) -> structured_collections.CollectionManifest | None:
+    """The manifest that a busy save's `new_fields` make, read in the busy check's store snapshot; None where the save
+    refuses before its row is checked, which its replay answers.
+
+    The save resumes no held candidate, so its fields are typed from the call's own `item` or `changes`. A field the
+    collection declares already adds nothing.
+    """
+    current, text, _created = _served_manifest(vault_root, manifest)
+    names = arguments["new_fields"]
+    try:
+        carried = _validate_new_fields(action, arguments, names, None)
+        added = automatic_collection.fields_to_add(current, {name: carried[name] for name in names}, vault_root)
+    except (CollectionError, OpError):
+        return None
+    return _declared_with(vault_root, current, text, added) if added else current
 
 
 def _manifest_create_exclusion(
@@ -1681,12 +2039,18 @@ def queue_refusal(arguments: Mapping[str, Any]) -> OpError | None:
     if not refusals:
         return None
     by_code: dict[str, list[str]] = {}
+    first: dict[str, str] = {}
     for row in refusals:
         by_code.setdefault(row["code"], []).append(str(row["index"]))
-    named = "; ".join(f"{code}: rows {', '.join(indexes)}" for code, indexes in by_code.items())
+        first.setdefault(row["code"], str(row["message"]).split(";", 1)[0])
+    named = "; ".join(
+        f"{code}: rows {', '.join(indexes)}, row {indexes[0]}: {first[code]}" for code, indexes in by_code.items()
+    )
+    sourced = source is not None or any(isinstance(raw, Mapping) and raw.get("source") for raw in rows)
+    no_source = "" if sourced else "; neither the rows nor the batch name a source: send `source` once for the batch"
     return OpError(
         "INVALID_RECORD_ARGUMENTS",
-        f"{len(refusals)} of {len(rows)} rows would be rejected and on_reject=abort saves nothing ({named}); "
+        f"{len(refusals)} of {len(rows)} rows would be rejected and on_reject=abort saves nothing ({named}){no_source}; "
         "each row is an object of item, optional body and source, and a source is required on the row "
         'or once for the batch, e.g. {"item": {...}, "source": "<preserved Sources or Evidence page>"}',
     )

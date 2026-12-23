@@ -28,6 +28,7 @@ from typing import Any
 from . import (
     call_spans,
     capabilities,
+    context_refs,
     find,
     find_corpus,
     lifecycle_statuses,
@@ -36,6 +37,7 @@ from . import (
     request_budget,
     reserved_paths,
     semantic_contract,
+    source_corrections,
     vault,
     vault_skills,
     writer_lease,
@@ -84,8 +86,18 @@ def read_identity(root: Path, rel_path: str) -> PageIdentity | None:
         return None
     try:
         raw = (Path(root) / rel_path).read_bytes()
+    except OSError:
+        return None
+    return identity_from_bytes(root, rel_path, raw)
+
+
+def identity_from_bytes(root: Path, rel_path: str, raw: bytes) -> PageIdentity | None:
+    """`read_identity` for a page's bytes, such as a stored page's, instead of its file."""
+    if not rel_path.endswith(".md"):
+        return None
+    try:
         text = raw.decode("utf-8")
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError:
         return None
     digest = vault.content_hash(text)
     frontmatter, body, _ = vault.parse_frontmatter(text.replace("\r\n", "\n").replace("\r", "\n"))
@@ -150,13 +162,59 @@ class PageLookupDeadline(find.RetrievalIndexWarming):
         )
 
 
+def non_page_reference_refusal(value: object) -> ValueError | None:
+    """The `INVALID_REFERENCE` refusal for a reference that names no page, else None.
+
+    A page parameter takes a path, a title, a memory ref (`memory/`), or a `vault/` or `source/` ref that
+    names a path; those are the only reference namespaces that `memory_refs.resolve_identifier` answers
+    with a page. Any other reference, such as the one a queued save answers with, names something else,
+    and passing it on would only end as a note that does not exist. The refusal names what the caller passed
+    and the input that names a note.
+    """
+    raw = str(value or "").strip()
+    if not memory_refs.names_reference(raw):
+        return None
+    # The namespaces this lookup resolves to a page; they are fixed by `memory_refs.resolve_identifier`.
+    page_namespaces = (memory_refs.NAMESPACE, context_refs.VAULT, context_refs.SOURCE)
+    if any(context_refs.parse_ref(raw, namespace) is not None for namespace in page_namespaces):
+        # `read_page` answers a unit as `<note ref>#<anchor>`: the note is the part before the `#`.
+        unit_rest = context_refs.parse_ref(raw, memory_refs.NAMESPACE) or ""
+        note_id = memory_refs.normalize_id(unit_rest.partition("#")[0]) if "#" in unit_rest else None
+        if note_id is not None:
+            return ValueError(
+                f"INVALID_REFERENCE: {raw!r} is a reference to one unit of a note, not to the note. "
+                f"Remediation: Name the note by its reference {memory_refs.memory_ref(note_id)}, its title or its path."
+            )
+        return None
+    from . import write_intake
+
+    held = context_refs.parse_ref(raw, write_intake.NAMESPACE) is not None
+    what = (
+        "a queued save's reference, not a note"
+        if held else "a reference to something other than a note"
+    )
+    step = (
+        " A queued save has no note until it is applied: wait until its receipt says it is applied, "
+        "then use the note reference or path that the applied receipt gives."
+        if held else ""
+    )
+    return ValueError(
+        f"INVALID_REFERENCE: {raw!r} is {what}. "
+        "Remediation: Name the note by its reference "
+        f"{memory_refs.REF_PREFIX}<id> (read_page returns it), its title or its path.{step}"
+    )
+
+
 def resolve_reference(root: Path, value: str, *, serve_stale: bool = False) -> str:
     """Resolve a path or memory ref to the page a caller may see, as every page parameter did.
 
     A command that goes on to write from the answer keeps the default. A read passes `serve_stale`,
     so the lookup answers from the identity projection even while the watcher publishes an outside
-    edit, rather than scanning the vault.
+    edit, rather than scanning the vault. A reference that names no page is refused first
+    (`non_page_reference_refusal`).
     """
+    if (refusal := non_page_reference_refusal(value)) is not None:
+        raise refusal
     classification = reserved_paths.classify_logical(value)
     if classification.invalid_code == "UNSAFE_NAME":
         # A syntax refusal answers the caller's spelling without consulting whether a file exists.
@@ -462,10 +520,10 @@ def resolve_page(
     """The path of the page `value` names, as a title or a short id when it is neither a ref nor a path.
 
     Order: a memory ref; an existing file path, answered as the caller's path under the root where it matched,
-    never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left, as a link to it resolves; a
-    title. A write keeps its value literal, so it never lands on the page that left it. A value that
-    names nothing is returned as the path it always was, so today's NOT_FOUND and create-missing
-    paths still apply.
+    never as the `.md` companion that matched; a short id; in a read, a path or a bare stem that a moved page left,
+    as a link to it resolves; a title; a page's stored id without its scheme, or the head of a short id without its
+    version. A write keeps its value literal, so it never lands on the page that left it. A value that names nothing
+    is returned as the path it always was, so today's NOT_FOUND and create-missing paths still apply.
     `prefer` narrows several title matches to the pages it accepts (an edit prefers a page it can
     edit) before the call refuses. `field` is the command argument that held `value`, which the
     refusal's retry replaces with the id of the page the caller picks.
@@ -502,7 +560,7 @@ def resolve_page(
         # No page holds that id: the value may still be a title of the same shape.
     resolver = resolver_for() if resolver_for is not None else _default_resolver(root)
     if resolver is None:
-        return resolve_reference(root, raw)
+        return _page_of_stored_id(root, raw, field, serve_stale=serve_stale) or resolve_reference(root, raw)
     moved: list[str] = []
     # The resolver's own lineage steps. A short id has already won; a live stem or title wins
     # over a prior stem inside `prior_stem_pages`.
@@ -541,11 +599,41 @@ def resolve_page(
         named = f"have the file name \u201c{raw}\u201d"
     if len(paths) > 1 and prefer is not None:
         paths = [path for path in paths if prefer(path)] or paths
+    if len(paths) > 1:
+        # A corrected Source shares its title with its replacement as a rule: the name means the page that speaks.
+        replaced = source_corrections.silence(root)
+        paths = [path for path in paths if not replaced.covers(path)] or paths
     if 1 < len(paths) <= _MAX_CANDIDATES_READ:
         paths = _current(root, paths) or paths
     if len(paths) > 1:
         raise _ambiguous(root, paths, field, named=named)
+    if not paths and (held := _page_of_stored_id(root, raw, field, serve_stale=serve_stale)) is not None:
+        return held
     return resolve_reference(root, paths[0] if paths else raw)
+
+
+def _page_of_stored_id(root: Path, raw: str, field: str, *, serve_stale: bool) -> str | None:
+    """The page this caller may see whose stored id `raw` is, without its scheme, or whose stored id has the head
+    `raw`, a short id without its version; None when no such page holds it.
+
+    Only a stored id counts for a head: it survives edits and moves, while a page without one takes a hash of its
+    path. It runs after the title step, so a title spelled like an id keeps naming its page. Several visible pages
+    refuse as ambiguous.
+    """
+    if page_ids.is_part_head(raw):
+        paths = sorted(_owners_for_head(root, raw, serve_stale=serve_stale).values())
+        if len(paths) > 1:
+            raise _ambiguous(root, paths, field, named=f"have an id that starts with {raw}")
+        return resolve_reference(root, paths[0], serve_stale=serve_stale) if paths else None
+    if (memory_id := memory_refs.normalize_id(raw)) is None:
+        return None
+    try:
+        owner = egress.resolve_visible_identifier(root, memory_refs.memory_ref(memory_id), serve_stale=serve_stale)
+    except memory_refs.ReferenceError as exc:
+        if exc.code != "REFERENCE_NOT_FOUND":
+            raise ValueError(f"{exc.code}: {exc.reason}") from exc
+        return None
+    return resolve_reference(root, owner, serve_stale=serve_stale)
 
 
 #: Titles that a value contains, or resembles, are looked for by one scan of the held titles. A resemblance costs a
@@ -903,7 +991,8 @@ def name_released_reply(
             and any(isinstance(hit, Mapping) and "[[" in str(hit.get("excerpt", "")) for hit in hits)
         ):
             render = _title_link_renderer(root)
-        named = [_name_hit(root, hit, keep_paths=keep_paths, render=render) for hit in hits]
+        with source_corrections.one_request():
+            named = [_name_hit(root, hit, keep_paths=keep_paths, render=render) for hit in hits]
         return {**reply, "hits": named}
     candidates = reply.get("candidates")
     if isinstance(candidates, list):

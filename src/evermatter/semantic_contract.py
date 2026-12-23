@@ -2201,6 +2201,8 @@ def _drop_corpus_caption_locked(cache_key: tuple[str, str]) -> None:
 
 def _forget_corpus_entry_locked(cache_key: tuple[str, str]) -> bool:
     """Withdraw one vault's cached context and everything derived from it."""
+    global _FILTERED_CENSUS
+    _FILTERED_CENSUS = None
     removed = _CORPUS_CONTEXT_CACHE.pop(cache_key, None) is not None
     _drop_corpus_caption_locked(cache_key)
     _CORPUS_CONTEXT_LANGUAGE_HASHES.pop(cache_key, None)
@@ -2227,6 +2229,7 @@ def corpus_context_cache_enabled() -> bool:
 
 def reset_corpus_context_cache() -> None:
     """Drop every cached corpus context; intentionally public for tests."""
+    global _FILTERED_CENSUS
     with _CORPUS_POPULATE_LOCK:
         _CORPUS_POPULATE_MEMO.clear()
     with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -2236,6 +2239,7 @@ def reset_corpus_context_cache() -> None:
         _CORPUS_CONTEXT_LANGUAGE_HASHES.clear()
         _ENRICHED_CONTEXT_MEMO.clear()
         _PREPARED_ENRICHMENT.clear()
+        _FILTERED_CENSUS = None
 
 
 def evict_corpus_context(vault_root: Path) -> bool:
@@ -3884,8 +3888,24 @@ def _config_kind(root: Path, extra: Path) -> str:
     return "cfg"
 
 
+#: The last census that ``_stored_config_census`` filtered, with its result. One slot replaced as one
+#: tuple, so a reader on another thread sees a whole pair. It is dropped with the cached corpora.
+_FILTERED_CENSUS: tuple[tuple, tuple] | None = None
+
+
 def _stored_config_census(census: tuple) -> tuple:
-    return tuple(entry for entry in census if not _is_page_entry(entry))
+    """The entries of ``census`` that are not pages.
+
+    A census holds one entry for each page, and every read that borrows the published corpus asks for
+    this. A census is immutable, so the answer for the same object is kept instead of filtered again.
+    """
+    global _FILTERED_CENSUS
+    kept = _FILTERED_CENSUS
+    if kept is not None and kept[0] is census:
+        return kept[1]
+    config = tuple(entry for entry in census if not _is_page_entry(entry))
+    _FILTERED_CENSUS = (census, config)
+    return config
 
 
 @dataclass(frozen=True, slots=True)
@@ -4634,23 +4654,51 @@ def _catch_up_published_corpus(root: Path, census: tuple) -> None:
         log.info("semantic corpus left at its build's point", exc_info=True)
 
 
-def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
-    """Publish the background build at its proved point, unless another publisher won."""
+def _advance_to_log_end(
+    root: Path,
+    key: tuple[str, str],
+    registry: relation_registry.RelationRegistry,
+    language: semantic_language_registry.SemanticLanguageRegistry,
+) -> bool:
+    """Advance the resident corpus to the store's current point in the background. Returns whether it stands there.
+
+    This takes a change wider than a commit's hook derives, at a share of a whole build's cost. Saves wait for
+    it and it holds the corpus lock, so it gives way to no request. Each turn after the first takes only what
+    committed during the last one. An advance that declines or fails leaves the change to a build.
+    """
+    try:
+        for _ in range(_CORPUS_SWAP_ATTEMPTS):
+            if _store_resident_entry(root, key, registry, language) is not None:
+                return True
+            if not _worker_writes() or _store_census_owns(root) is None:
+                return False
+            with foreground_priority.foreground():
+                if not advance_corpus_to_audit_point(root, for_reader=True):
+                    break  # Another thread may have brought the corpus there meanwhile.
+        return _store_resident_entry(root, key, registry, language) is not None
+    except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - a build can still succeed.
+        log.info("semantic corpus advance failed in the background", exc_info=True)
+        return False
+
+
+def publish_store_corpus(vault_root: Path) -> bool:
+    """Publish the background build at its proved point, unless another publisher won.
+
+    Only a background warm calls this, never a request.
+    """
     root = Path(vault_root)
     key = _corpus_cache_key(root)
     registry = relation_registry.core_registry()
     language = semantic_language_registry.core_registry()
-    if _store_resident_entry(root, key, registry, language) is not None:
+    if _advance_to_log_end(root, key, registry, language):
         return True
     flight, owns_flight = _claim_corpus_context_flight(key, None, registry, language)
     if not owns_flight:
-        if not wait:
-            return False
-        # Only a warm waits here (`warm_corpus_context` at startup, at standby promotion or on the
-        # link-index thread), never a request, so it joins the build's whole lifetime.
+        # A warm joins the build's whole lifetime. That build can have read before the change that this warm
+        # was asked about, so it then looks again.
         with foreground_priority.outside_foreground():
             flight.done.wait()
-        return _store_resident_entry(root, key, registry, language) is not None
+        return publish_store_corpus(root)
     try:
         started = time.perf_counter()
         with _CORPUS_CONTEXT_CACHE_LOCK:
@@ -4685,10 +4733,13 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
         )
         flight.result = built.context
         flight.census = built.census
-        return True
     finally:
         flight.discarded = flight.result is None
         _finish_corpus_context_flight(key, flight)
+    # A commit during the build can be wider than the catch-up above takes. Its hook found no corpus that it could
+    # advance, and no later hook takes that change. The build has ended first, so its waiters do not wait for this.
+    _advance_to_log_end(root, key, registry, language)
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -5032,12 +5083,16 @@ def advance_corpus_to_audit_point(
     lends without a walk. It leaves other such files to the next reader. A reader whose store-hit missed (``for_reader``) advances
     to its own pin, never past it, and also patches each of those files that its walk finds
     changed, so that it pays a page delta where it would otherwise reconcile every stored page
-    (task 2.4). The log names a commit by any writer of this store, this release or another. Any
-    other change is left to the builder: more than ``_PAGE_DELTA_LIMIT`` Markdown pages, a log that
+    (task 2.4). The log names a commit by any writer of this store, this release or another. A hook,
+    or a reader on the store thread, derives at most ``_PAGE_DELTA_LIMIT`` Markdown pages and no
+    whole corpus, because every save waits behind it. A reader on another thread takes up to
+    ``_page_delta_limit``, and derives the whole corpus from the states that it holds when the delta
+    is not local. Any other change is left to the builder: more pages than that, a log that
     cannot name them (``read.StoreSnapshot.pages_changed_since``), or a changed registry, overlay,
     policy or store lineage. An advance that loses the entry to another thread derives again from the
     newer one; only a reader off the store thread takes the corpus lock (``_corpus_update_turn``).
     """
+    from .collection_store import runtime
     from .vault_store import read
 
     def declined(reason: str) -> bool:
@@ -5049,6 +5104,7 @@ def advance_corpus_to_audit_point(
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
     committed = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
+    holds_saves = not for_reader or runtime.on_store_thread(root)
     for _ in range(_CORPUS_SWAP_ATTEMPTS):
         moved = committed
         if for_reader:
@@ -5077,8 +5133,9 @@ def advance_corpus_to_audit_point(
             ) != (relation_definitions.core_version, relation_definitions.extension_hash):
                 return declined("registries_changed")
             # A commit's hook reads past its caller's preflight pin, which can predate the commit.
+            limit = _PAGE_DELTA_LIMIT if holds_saves else _page_delta_limit(len(entry[1].pages))
             with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
-                named = view.pages_changed_since(point)
+                named = view.pages_changed_since(point, rows=max(read.AUDIT_ROWS_PER_READ, limit))
                 config = _config_census(root)
                 if (
                     named is None or config is None
@@ -5088,13 +5145,14 @@ def advance_corpus_to_audit_point(
                     return declined("too_many_audit_rows" if named is None else "census_moved")
                 delta = set(named[1])
                 delta.update(moved)
-                if len(delta) > _PAGE_DELTA_LIMIT:
+                if len(delta) > limit:
                     return declined("too_many_pages_named")
                 changed = tuple(sorted(delta))
                 if changed:
                     context = _reconcile_markdown_delta(
                         root, entry[1], changed,
-                        relation_definitions=relation_definitions, language=language, patch_only=True,
+                        relation_definitions=relation_definitions, language=language,
+                        patch_only=holds_saves,
                     )
                 else:
                     # Derivation changes the inventory's raw revision witness while its inputs stay
@@ -5389,7 +5447,7 @@ def warm_corpus_context(vault_root: Path) -> None:
         and corpus_context_cache_enabled()
         and _store_census_owns(root) is not None
     ):
-        if publish_store_corpus(root, wait=True):
+        if publish_store_corpus(root):
             return
         raise _store_corpus_warming(root)
     held_before = cached_corpus_census(root)
@@ -5410,13 +5468,34 @@ def warm_corpus_context(vault_root: Path) -> None:
         publish_capture_inventory(root, witness, census=not witness.seeded)
 
 
+class CorpusBehind(OpError):
+    """`MUTATION_WARMING` on the store thread while the resident corpus trails a change too wide to derive there.
+
+    An advance off that thread can bring the corpus up to the store (`writer_lease._attempt_store_write`).
+    After a start there is no corpus to advance, so that refusal is a plain `OpError`.
+    """
+
+
+def _rereading(cache_key: tuple[str, str]) -> dict[str, str]:
+    """The cause that a warming refusal states when a change, and not a start, has the notes read again."""
+    with _CORPUS_CONTEXT_CACHE_LOCK:
+        resident = cache_key in _CORPUS_CONTEXT_CACHE
+    return {"lead": "Memory is re-reading the notes after a change."} if resident else {}
+
+
 def _store_corpus_warming(root: Path) -> OpError:
     from .collection_store.runtime import request_corpus_warm
 
+    cause = _rereading(_corpus_cache_key(root))
     request_corpus_warm(root)
+    details = {"status": "retryable", "committed": False, "retry_after_ms": 750, **cause}
+    if cause:
+        return CorpusBehind(
+            "MUTATION_WARMING", "the store's semantic corpus trails a change; retry the same save",
+            "Retry after Evermatter has read the changed notes again.", details=details,
+        )
     return OpError(
-        "MUTATION_WARMING", "the store's semantic corpus is warming; retry the same save",
-        details={"status": "retryable", "committed": False, "retry_after_ms": 750},
+        "MUTATION_WARMING", "the store's semantic corpus is warming; retry the same save", details=details,
     )
 
 
@@ -6186,6 +6265,7 @@ def _build_corpus_context_with_census(
                         "status": "retryable",
                         "committed": False,
                         "retry_after_ms": 2000,
+                        **_rereading(cache_key),
                     },
                 )
             if not same_inputs or flight.discarded:
@@ -6771,9 +6851,18 @@ def _stable_topology_replacement(
     )
 
 
-# Past this many changed pages a patch gains little over a full derivation:
-# each page widens the set of authors to re-derive. A performance limit only.
+# The most changed pages that an advance derives on the store thread, where every save behind it
+# waits. A performance limit only.
 _PAGE_DELTA_LIMIT = 64
+
+
+def _page_delta_limit(pages: int) -> int:
+    """The most changed or re-derived pages of a corpus of `pages` that a patch takes.
+
+    A patch reads each changed page, so its cost grows with them and nears a full derivation's
+    only when most of the corpus changed. A performance limit only.
+    """
+    return max(_PAGE_DELTA_LIMIT, pages // 2)
 
 
 def _activation_candidate(state: SemanticPageState) -> activation_manifest.ActivationCandidate:
@@ -6785,13 +6874,16 @@ def _activation_candidate(state: SemanticPageState) -> activation_manifest.Activ
     )
 
 
-def _resolver_dependency_keys(root: Path, path: str, title: str) -> set[str]:
-    """Every key under which a wikilink can reach one page.
+def _resolver_dependency_keys(root: Path, entries: Mapping[str, str]) -> set[str]:
+    """Every key under which a wikilink can reach one of these pages, given each path's title.
 
-    Read from the resolver's own maps, so the keys are the ones resolution
+    One resolver serves the batch. It holds one title for each path, so a page's old and new title need
+    a call each. Read from the resolver's own maps, so the keys are the ones resolution
     uses, in the spelling `_dependency_fold` gives every link key.
     """
-    resolver = vault.WikilinkResolver.from_entries(root, ((path, title),))
+    if not entries:
+        return set()
+    resolver = vault.WikilinkResolver.from_entries(root, entries.items())
     keys = {
         _dependency_fold(key)
         for keys in (resolver.full_paths, resolver.kb_stripped, resolver.stems, resolver.titles)
@@ -6799,7 +6891,7 @@ def _resolver_dependency_keys(root: Path, path: str, title: str) -> set[str]:
     }
     # Step 6 reaches a page through its basename under Obsidian's name key, which differs from a casefold when
     # the two spellings normalise differently.
-    keys.add(obsidian_links.basename_key(path))
+    keys.update(obsidian_links.basename_key(path) for path in entries)
     return keys
 
 
@@ -6848,7 +6940,8 @@ def _context_with_page_delta(
     """
     old = base.pages
     delta = tuple(path for path in delta if old.get(path) is not pages.get(path))
-    if len(delta) > _PAGE_DELTA_LIMIT:
+    limit = _page_delta_limit(len(pages))
+    if len(delta) > limit:
         log.debug("page delta declined: %d changed pages exceed the limit", len(delta))
         return None
     if (registry.core_version, registry.extension_hash) != (
@@ -6918,10 +7011,11 @@ def _context_with_page_delta(
     # A link resolves differently only through a key one of these pages held or
     # holds; and a link into a page reads that page's anchors and type.
     keys: set[str] = set()
-    for path in delta:
-        for page in (old.get(path), pages.get(path)):
-            if page is not None:
-                keys |= _resolver_dependency_keys(base.vault_root, page.path, page.title)
+    for states in (old, pages):
+        changed = (states.get(path) for path in delta)
+        keys |= _resolver_dependency_keys(
+            base.vault_root, {page.path: page.title for page in changed if page is not None}
+        )
     if prior_claims is not None:
         from . import prior_claims as claims_module
 
@@ -6931,10 +7025,10 @@ def _context_with_page_delta(
             base.prior_claims if base.prior_claims is not None
             else claims_module.current(base.vault_root)
         )
-        for prior in claims_module.changed_priors(before, prior_claims, delta):
-            keys |= _resolver_dependency_keys(
-                base.vault_root, prior.removesuffix(".md") + ".md", ""
-            )
+        keys |= _resolver_dependency_keys(base.vault_root, {
+            prior.removesuffix(".md") + ".md": ""
+            for prior in claims_module.changed_priors(before, prior_claims, delta)
+        })
     dependent = {
         identity
         for key in keys
@@ -6966,7 +7060,7 @@ def _context_with_page_delta(
             if page.identity_kind == "exomem_id" and page.identity in shared_ids:
                 affected.add(page.path)
                 stale_authors.add(page.path)
-    if len(affected) > max(_PAGE_DELTA_LIMIT, len(pages) // 2):
+    if len(affected) > limit:
         log.debug("page delta declined: %d re-derived pages exceed the limit", len(affected))
         return None
     candidate_facts = _derive_relation_facts(
@@ -7537,13 +7631,21 @@ def _structural_relation_reasons(
     definition = registry.definition(fact.canonical_relation or "")
     target_page = corpus.pages.get(fact.logical_target_path)
     expected_successor = _dependency_fold(fact.logical_source_path.removesuffix(".md"))
+
+    def names_successor(raw: str) -> bool:
+        if _dependency_key(raw) == expected_successor:
+            return True
+        return _resolve_reference_wikilink_from_context(
+            corpus, raw, writer_visible(corpus), retired=(),
+        ).path == fact.logical_source_path
+
     mutual_supersession = bool(
         definition is not None
         and registry.has(definition.key, "replaces")
         and target_page is not None
         and target_page.status_class == "superseded"
         and any(
-            _dependency_key(raw) == expected_successor
+            names_successor(raw)
             # Debt (K21): naming the field is sound; "a successor pointer means not current" repeats here.
             for raw in _frontmatter_targets(target_page.frontmatter.get("superseded_by"))
         )

@@ -750,6 +750,44 @@ def test_a_manifest_view_edit_becomes_a_revise(store):
     assert get_page.get_page(store.root, path=manifest_path()).frontmatter["exomem_view"]["v"] == 2
 
 
+def test_a_manifest_edit_that_removes_a_held_field_is_held_with_the_remedy(store):
+    """Defect: an owner's edit that removes a field the items hold is held with no word on how to clear them."""
+    declared = manifest_text()[: -len("---\n")] + "    legacy: {type: string}\n---\n"
+    store.create_collection(manifest_path(), declared, why="capture", scaffold=False)
+    store.append_record(CID, item={"title": "One", "legacy": ""}, item_key=KEY, why="observe")
+    store.reconcile_views()
+    path = store.root / manifest_path()
+    edited = path.read_bytes().replace(b"    legacy:\n      type: string\n", b"")
+    assert edited != path.read_bytes()
+    path.write_bytes(edited)
+    passes(store, 0.0, SETTLED, HELD)
+    assert txns(store, "view_edit") == []
+    [(_, code, raw)] = holds(store)
+    assert (code, raw) == ("VIEW_INVALID", edited)
+    [diagnostic] = json.loads(store.connection.execute("SELECT diagnostics_json FROM held_candidates").fetchone()[0])
+    [issue] = diagnostic["issues"]
+    assert issue["code"] == "SCHEMA_UNKNOWN_FIELD" and issue["field"] == "legacy"
+    assert '"delete_fields": ["legacy"]' in issue["reason"] and KEY in issue["reason"]
+
+
+def test_a_manifest_view_edit_that_writes_a_sql_view_is_held(store):
+    """Defect: an edit of the manifest view stores a SQL view whose statement and read set no save compiled."""
+    from evermatter import vault
+
+    create(store)
+    path = store.root / manifest_path()
+    frontmatter, body, _ = vault.parse_frontmatter(path.read_text(), strict=True)
+    frontmatter["views"] = {"planted": {"sql": "SELECT 1 AS one", "description": "", "reads": {}}}
+    edited = ("---\n" + vault.serialize_frontmatter(frontmatter) + "\n---\n" + body).encode()
+    path.write_bytes(edited)
+    passes(store, 0.0, SETTLED, HELD)
+    assert txns(store, "view_edit") == []
+    [(_, code, raw)] = holds(store)
+    assert (code, raw) == ("VIEW_INVALID", edited)
+    diagnostics = json.loads(store.connection.execute("SELECT diagnostics_json FROM held_candidates").fetchone()[0])
+    assert diagnostics[0]["issues"][0]["code"] == "INVALID_SAVED_VIEW"
+
+
 def test_a_formatting_only_edit_is_rendered_again_without_a_transaction(store):
     """Defect: re-quoting a value or reordering properties commits a transition or leaves the edit."""
     from evermatter import vault

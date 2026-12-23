@@ -81,6 +81,7 @@ class Column:
     reference: str | None = None  # a ``ref`` column's declaration path
     target: str | None = None  # a ``ref`` column's target collection
     offset: str | None = None  # a ``day`` column's declared offset field
+    unit: str | None = None  # a ``value`` column's declared unit key: the column holds that unit's measured numbers
 
     @property
     def cacheable(self) -> bool:

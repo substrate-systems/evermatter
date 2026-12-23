@@ -361,7 +361,7 @@ def search_fields(page: find_corpus.ParsedPage) -> dict[str, str]:
     from .. import epistemic_graph
 
     fields = {"title": page.title}
-    sources = epistemic_graph._frontmatter_links(page.frontmatter.get("sources"))
+    sources = epistemic_graph.frontmatter_links(page.frontmatter.get("sources"))
     if sources:
         # This field supplies precedence only. It does not add searchable tokens.
         fields["sources"] = "\n".join(sources)

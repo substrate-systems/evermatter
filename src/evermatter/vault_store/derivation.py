@@ -461,10 +461,9 @@ def pending_paths(conn: Connection, paths: list[str]) -> set[str]:
     found: set[str] = set()
     for start in range(0, len(paths), read.KEYS_PER_QUERY):
         batch = paths[start : start + read.KEYS_PER_QUERY]
-        found.update(rel for (rel,) in conn.execute(
-            f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})",
-            batch,
-        ))
+        found.update(rel for (rel,) in _queue_rows(
+            conn, f"SELECT path FROM store_derivation_queue WHERE path IN ({', '.join('?' * len(batch))})", tuple(batch),
+        ) or ())
     return found
 
 
@@ -893,6 +892,11 @@ def drain(
                 result.stopped = True
     due_now = _owe_remaining(root, writer, stopped=result.stopped)
     result.cut = due_now and deadline is not None and (yielded or time.monotonic() >= deadline)
+    if result.batches:
+        from .. import working_set_runtime
+
+        # Each committed batch moved the store revision that recall keys on.
+        working_set_runtime.schedule_after_write(root)
     return result
 
 

@@ -44,8 +44,9 @@ import time
 import uuid
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -610,8 +611,26 @@ def _add_replay_key(conn: sqlite3.Connection) -> None:
 _TITLE_CHARS = 200
 
 
+#: At most this much of a collection's name stands beside an item's title, so a long one never pushes the title out.
+_BESIDE_CHARS = 60
+
+
+def _is_uuid(value: str) -> bool:
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
+
+
 def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
-    """The save's title, else the file name of the first place its custody declares as its target."""
+    """The save's title, else the file name of the first place its custody declares as its target.
+
+    A new row or plan item carries its title in the item it adds: the custody declares the collection profile and the
+    argument that holds the item. Its collection stands beside it, so a reader knows where to look. An edit keeps the
+    collection alone, because its values hold the new title, which the store may not have yet. A collection's manifest
+    file name says nothing, so its folder stands for it.
+    """
     title = arguments.get("title")
     if isinstance(title, str) and title.strip():
         return title.strip()[:_TITLE_CHARS]
@@ -623,8 +642,19 @@ def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     except Exception:  # noqa: BLE001 - a save that names no target stays untitled and still queues
         log.debug("write intake could not read the target of a %s save", command.name, exc_info=True)
         return None
+    named = arguments.get(custody.names_itself) if custody is not None and custody.names_itself is not None else None
+    if isinstance(named, str) and named.strip():
+        return named.strip()[:_TITLE_CHARS]
     # The target is a vault path; the person knows the note by its file name, not by the folders above it.
-    name = PurePosixPath(target.strip()).name if isinstance(target, str) else ""
+    path = PurePosixPath(target.strip() if isinstance(target, str) else "")
+    name = path.parent.name if path.name == "_collection.md" else path.name
+    if custody is not None and custody.effect == "append" and custody.profile is not None and custody.values is not None:
+        item = arguments.get(custody.values)
+        for value in (item.get("title"), item.get("name")) if isinstance(item, Mapping) else ():
+            if isinstance(value, str) and value.strip():
+                # A collection named by its id has no name to show.
+                beside = f" ({name[:_BESIDE_CHARS]})" if name and not _is_uuid(name) else ""
+                return f"{value.strip()[:_TITLE_CHARS - len(beside)]}{beside}"[:_TITLE_CHARS]
     return name[:_TITLE_CHARS] or None
 
 
@@ -905,6 +935,37 @@ def intake_replay_running() -> bool:
 
 #: Set while `background_call` runs a command, whose outcome its own handle names (a queued receipt, an import id or an acquisition ref).
 _BACKGROUND: contextvars.ContextVar[bool] = contextvars.ContextVar("exomem_background_call", default=False)
+
+
+@dataclass(slots=True)
+class Resend:
+    """Whether the admission found an earlier send of the save that is being served."""
+
+    found: bool = False
+
+
+_RESEND: contextvars.ContextVar[Resend | None] = contextvars.ContextVar("exomem_intake_resend", default=None)
+
+
+@contextmanager
+def noticing_resend() -> Iterator[Resend]:
+    """Tell the caller whether the save served inside is a resend.
+
+    The admission says so. The reply cannot: an unsettled receipt says `committed: false` after its save landed, and
+    the first reply of a slow save has the same shape as a resend's.
+    """
+    resend = Resend()
+    token = _RESEND.set(resend)
+    try:
+        yield resend
+    finally:
+        _RESEND.reset(token)
+
+
+def note_resend() -> None:
+    """An earlier send of this save exists, so the reading before it may hold the save's own rules."""
+    if (resend := _RESEND.get()) is not None:
+        resend.found = True
 
 
 def background_call_running() -> bool:
@@ -3053,6 +3114,7 @@ class Admission:
                 except (OSError, sqlite3.Error, OpError, RuntimeError):
                     raise _scoped_retry_unavailable() from None
                 if claimed:
+                    note_resend()
                     try:
                         return call()
                     except OpError as error:
@@ -3255,6 +3317,7 @@ class Admission:
         self, intake_id: str, state: str, *, checked_at: float, observed_open: str | None = None,
         during_admission: bool = False,
     ) -> dict[str, Any] | None:
+        note_resend()
         if self.claim_only:
             # An authorization session reads no receipt: the earlier save's state answers (decision 4).
             answer = self._newest_answer(checked_at)
@@ -3346,6 +3409,13 @@ class Admission:
             return answer if answer is not None else self._own_answer(now, claims_read)
         return self._owned_answer(row, payload, now, observed_open, claims_read, position=position)
 
+    def _given_title(self) -> str | None:
+        """The title the caller's own call gave, bounded, for the queued answer; never one read from the vault."""
+        from . import write_intake_kept
+
+        title = write_intake_kept.titled(self.arguments)
+        return title.strip()[:_TITLE_CHARS] if title else None
+
     def _own_answer(self, now: float, claims_read: bool) -> dict[str, Any] | _QueueAgain | _Held | None:
         """The caller's own newest live receipt of the origin under its login or a verified older alias, if any."""
         with _bounded_receipt_snapshot(self.drainer.vault_root) as conn:
@@ -3365,7 +3435,7 @@ class Admission:
                       claims_read: bool, *, position: int | None) -> dict[str, Any] | _QueueAgain | _Held | None:
         """Answer a call from a retained row of its own login."""
         if row["state"] in _OPEN_STATES:
-            return _receipt(row, position=position)
+            return _receipt(row, position=position, title=self._given_title())
         if row["finished_at"] is None or (
             row["id"] != observed_open and (row["retry_deadline"] or 0.0) <= now
         ):
@@ -3558,7 +3628,7 @@ class Admission:
         if row is None:
             raise _scoped_retry_unavailable()
         if row["state"] in _OPEN_STATES:
-            return _receipt(row, position=position)
+            return _receipt(row, position=position, title=self._given_title())
         if row["state"] == APPLIED:
             return self._applied_answer(row["id"], _applied_result(row) or {})
         return _failed_answer(row, row["error"])
@@ -3827,10 +3897,12 @@ class Admission:
                 (self.origin, *_OPEN_STATES),
             ).fetchone()
             if row is not None:
+                note_resend()
                 _refuse_unverified_resend(verified)
                 if not write_intake_access.row_matches(row, self.receipt_scopes):
                     raise _receipt_unavailable()
-                return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes)), None
+                return _receipt(row, position=_position(conn, row["seq"], self.receipt_scopes),
+                                title=self._given_title()), None
             claimed = self._insert_row(conn, intake_id, now, reason, encoded=self._stored_arguments(settles_through),
                                        title=_stored_title(self.arguments, self.command), passed_claim=passed_claim)
             if claimed is not None:
@@ -3859,7 +3931,7 @@ class Admission:
             # A position counts this login's other open saves, which a login the issuer could not verify may not learn.
             counted = verified and self.early_origin is None
             position = _position(conn, row["seq"], self.receipt_scopes) if counted else None
-            return _receipt(row, position=position, unverified=not verified), intake_id
+            return _receipt(row, position=position, unverified=not verified, title=self._given_title()), intake_id
 
     def _stored_arguments(self, settles_through: ReplayOrigin | None) -> str:
         """The arguments the receipt keeps; a fetched Source that settles through its identical claim drops its links.
@@ -4150,10 +4222,15 @@ def _position(conn: sqlite3.Connection, seq: int, scopes: write_intake_access.Sc
     return sum(per_state[:len(_OPEN_STATES)]) if sum(per_state) <= _LIST_LIMIT else None
 
 
-def _receipt(row: sqlite3.Row, *, position: int | None, unverified: bool = False) -> dict[str, Any]:
+def _receipt(
+    row: sqlite3.Row, *, position: int | None, unverified: bool = False, title: str | None = None,
+) -> dict[str, Any]:
+    """The queued answer. `title` is the one the caller's own call gave a note, so a caller who holds several
+    receipts can tell which is which; a call with no title of its own leaves the answer as it was."""
     ref = ref_for(row["id"])
     waiting = row["state"] == QUEUED and not row["commit_reached"]
-    summary = ("Evermatter accepted this save and is holding it durably." if waiting
+    held = f"\u201c{title}\u201d" if title else "this save"
+    summary = (f"Evermatter accepted {held} and is holding it durably." if waiting
                else "Accepted. The commit is unconfirmed.")
     if unverified:
         # A lookup from this login is refused until the issuer confirms it, so the reply says what the save waits for.
@@ -4166,6 +4243,7 @@ def _receipt(row: sqlite3.Row, *, position: int | None, unverified: bool = False
         "user_summary": summary,
         "queued_write": {
             "ref": ref, "status": ACCEPTED, "position": position, "accepted_at": _iso(row["accepted_at"]),
+            **({"title": title} if title else {}),
         },
         "route": {"tool": "review_memory", "args": {"mode": MODE, "ref": ref}},
     }
@@ -4207,6 +4285,7 @@ def _index_answer(intake_id: str, state: str, *, committed: bool | None = None) 
 
 def _failed_answer(row: sqlite3.Row, error: str | None) -> dict[str, Any]:
     """Answer a resend of a failed save from its retry binding row and stored refusal."""
+    touched(row["id"])
     if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
         return _index_answer(row["id"], FAILED, committed=True)
     if row["unresolved_effect"]:
@@ -4352,6 +4431,11 @@ class ReceiptDelivery:
     reference_renderer: Callable[[Any], Any] | None = None
     read_reservation: write_intake_access._ReferenceIssuerReservation | None = None
     counts: bool = False
+    #: The intake ids of the saves that this call resent or settled: its notice names them whatever their age.
+    touched: set[str] = field(default_factory=set)
+    #: The fields of a reply that state receipt counts outside `write_intake`, as they read without them. The
+    #: transport puts them in place when its final login check cannot release the counts.
+    reply_without_counts: dict[str, Any] | None = None
     defer_diagnostics: bool = False
     #: An exact lookup could not open the store before reading its row.
     unchecked: bool = False
@@ -4361,6 +4445,14 @@ class ReceiptDelivery:
     @property
     def needs_release(self) -> bool:
         return self.receipt or self.unsettled is not None or self.notice_without_names is not None
+
+    @property
+    def lists_receipts(self) -> bool:
+        """Whether the call read the saves list, whatever else its tool can do.
+
+        A read of the counts alone does not say so: a settings change reads them for its reply after it ran.
+        """
+        return self.read_reservation is not None and not self.counts
 
     @property
     def uses_bounded_issuer(self) -> bool:
@@ -4394,6 +4486,9 @@ class ReceiptDelivery:
                 state = write_intake_access.release_state(principal, notice=notice)
             if self.counts and state is auth_sessions.OriginLogin.UNREADABLE:
                 raise _ReceiptCountsUnavailable
+            if self.lists_receipts and state is auth_sessions.OriginLogin.UNREADABLE:
+                # The check ran out of time: nothing shows that the login changed, so the read may be sent again.
+                raise status_unavailable()
             if state is not auth_sessions.OriginLogin.VALID:
                 if self.receipt:
                     from .governance.authorization_request import AuthorizationContextUnavailable
@@ -4427,6 +4522,13 @@ def receipt_delivery(
         _RECEIPT_DELIVERY.reset(token)
         if delivery.read_reservation is not None:
             delivery.read_reservation.close()
+
+
+def touched(intake_id: str) -> None:
+    """Mark that this call resends or settles the save `intake_id`, so its reply's save notice names it in full."""
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None:
+        delivery.touched.add(intake_id)
 
 
 def unverified_acceptance() -> bool:
@@ -4484,23 +4586,34 @@ _LATER_SAVE_CHECK = (
 )
 
 
+def review_route() -> str:
+    """The call, spelled for the serving surface, that lists every queued save with the reason it failed."""
+    from . import capabilities
+
+    return capabilities.active_call_text("review_memory", {"mode": MODE})
+
+
 def _later_save_next_step(count: int) -> str:
     """The one next step a failure that a later save of its target answered gives; the save notice's
     named line for the failure carries the same step."""
-    from . import capabilities
+    return (f"Read what {_plural(count, 'it', 'each one')} carried with {review_route()} and its ref. "
+            f"{_LATER_SAVE_CHECK}")
 
-    route = capabilities.active_call_text("review_memory", {"mode": MODE})
-    return f"Read what {_plural(count, 'it', 'each one')} carried with {route} and its ref. {_LATER_SAVE_CHECK}"
+
+#: The block's own note of what `user_summary` takes from it; `render_unsettled_writes` removes it from every reply.
+_SPOKEN = "spoken_summary"
 
 
 def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
-                        later_names: Sequence[str] = (), later: int = 0) -> str:
-    """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics."""
+                        later_names: Sequence[str] = (), later: int = 0, past: int = 0) -> str:
+    """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
+
+    `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
+    that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
+    """
     sentences = []
     if own:
-        from . import capabilities
-
         # An older save outside the index is counted but not named.
         listed = f": {', '.join(names)}" if names else ""
         if names and own > len(names):
@@ -4508,7 +4621,7 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
         if cloud:
             sentences.append(f"{own} earlier {_plural(own, 'save needs', 'saves need')} attention{listed}.")
         else:
-            route = capabilities.active_call_text("review_memory", {"mode": MODE})
+            route = review_route()
             sentences.append(
                 f"{own} {_plural(own, 'save', 'saves')} from earlier {_plural(own, 'is', 'are')} not confirmed{listed}. "
                 f"Check {_plural(own, 'it', 'them')} with {route} before you tell the user "
@@ -4529,11 +4642,96 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
         each = _plural(kept, "it", "each one")
         sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
                          f"named, then redeem {each} with the call in its entry.")
+    if past:
+        from . import write_intake_notice
+
+        only_past = "" if own or later or kept else f" {write_intake_notice.PAST_IS_NOT_NEWS}"
+        sentences.append(f"{past} earlier {_plural(past, 'save', 'saves')} failed; {review_route()} lists "
+                         f"{_plural(past, 'it', 'them')}.{only_past}")
     if can_gather and not cloud:
         from .write_intake_settle import DISMISSAL_GATHER
 
         sentences.append(DISMISSAL_GATHER)
     return " ".join(sentences)
+
+
+#: The owner's list of every login's saves on a local service's host, which a reply or the settings may name.
+LOCAL_LIST = "evermatter intake list"
+#: Where a login checks a save that its list leaves out because the save came before an access renewal.
+OLDER_SAVES = "Check an older save by its receipt reference."
+
+
+def _kept_past_grace() -> tuple[str, str]:
+    """The source and condition of a scope's kept saves past their grace that no later edit superseded."""
+    from .write_intake_kept import KEPT
+
+    # A literal state, not a parameter: SQLite uses the partial kept-grace index only for its own predicate.
+    return ("FROM intake INDEXED BY intake_kept_grace",
+            f"WHERE intake.scope = ? AND intake.state = '{KEPT}' AND intake.superseded_at IS NULL "
+            "AND COALESCE(intake.told_at, 0) <= ?")
+
+
+@dataclass(frozen=True)
+class FailedSaves:
+    """One caller's failed saves, sorted the one way that the reply block and `memory_settings` both state."""
+
+    #: Failed under the caller's current scopes: the queued-write list counts these.
+    listed: int
+    #: Failed under this login's older access identifiers, which the issuer matched to it; its list leaves them out.
+    older: int
+    #: Failed under an older access identifier of the caller's client that no login is matched to yet.
+    unmatched: int
+    #: Every other login's failed saves, and its kept saves past their grace.
+    others: int
+    #: False when the caller's list may leave out its saves under an older access identifier.
+    complete: bool
+    #: Per caller scope, in order: its kept saves past their grace, retired ones included.
+    kept: tuple[int, ...]
+    #: Those of `others` that another sign-in of the caller's client sent and the caller's list shows.
+    others_listed: int = 0
+
+    @property
+    def own(self) -> int:
+        return self.listed + self.older
+
+
+def failed_saves(conn: sqlite3.Connection, scopes: tuple[str, ...], told_before: float) -> FailedSaves:
+    """Split the store's failed saves, and its kept saves past their grace, by whose they are to the caller.
+
+    Reads count rows and the capped open kept rows only; the store must hold its scope index.
+    """
+    from .write_intake_kept import KEPT
+
+    kept_source, kept_where = _kept_past_grace()
+    listed, kept = 0, []
+    for scope in scopes:
+        listed += conn.execute(
+            "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state = ?", (scope, FAILED),
+        ).fetchone()[0]
+        # Stores without the kept schema have no kept receipts, and no kept-grace index to read.
+        holds_kept = conn.execute(
+            "SELECT 1 FROM intake_receipt_counts WHERE scope = ? AND state = ? AND n > 0", (scope, KEPT),
+        ).fetchone()
+        kept.append(0 if holds_kept is None else conn.execute(
+            f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before),
+        ).fetchone()[0])
+    all_failed = conn.execute(
+        "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
+    ).fetchone()[0]
+    # Another login's kept save past its grace waits on a sender who may never return, so it counts with the
+    # failed ones. The partial index holds only open kept rows, which the cell cap bounds.
+    all_kept = 0
+    if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
+        all_kept = conn.execute(
+            f"SELECT COUNT(*) {kept_source} WHERE state = '{KEPT}' AND superseded_at IS NULL "
+            "AND COALESCE(told_at, 0) <= ?", (told_before,),
+        ).fetchone()[0]
+    # Failures under this login's older access identifiers are its own once the issuer verified them;
+    # unresolved ones are neither its own nor another login's, and the coverage says so.
+    complete = write_intake_access.complete_coverage(conn, scopes)
+    older, unmatched = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
+    others = max(0, all_failed - listed - older - unmatched) + max(0, all_kept - sum(kept))
+    return FailedSaves(listed, older, unmatched, others, complete, tuple(kept))
 
 
 def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, Any] | None:
@@ -4597,9 +4795,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
                        f"{'title_row.title' if titled else 'NULL'} AS title")
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
-            # Failures under this login's older access identifiers are its own once the issuer verified them;
-            # unresolved ones are neither its own nor another login's, and the coverage says so.
-            complete = write_intake_access.complete_coverage(conn, scopes)
+            split = failed_saves(conn, scopes, told_before)
+            complete = split.complete
             # The registration's age read runs only for a caller whose own scopes hold a save it could leave out.
             own_holds = conn.execute(
                 f"SELECT 1 FROM intake_receipt_counts WHERE scope IN ({', '.join('?' for _scope in scopes)}) "
@@ -4610,21 +4807,29 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             retire = (write_intake_notice.retirement(conn, scopes, time.time()) if complete and own_holds
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
-            own_failed, own_queued, own_kept, own_later = 0, 0, 0, 0
-            # The caller's kept saves past their grace, retired ones too: the other-login count must not take them.
-            own_kept_all = 0
+            kept_source, kept_where = _kept_past_grace()
+            own_queued, own_kept, own_later = 0, 0, 0
+            # The caller's counted saves whose naming window has ended, which the rows below leave out, and
+            # whether one of them can be dismissed with others.
+            past_failed, past_later, past_kept, gather_past = 0, 0, 0, False
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
-            for scope in scopes:
+            for scope, scope_kept in zip(scopes, split.kept, strict=True):
                 announced, since = retire.announced(scope)
+                # The counts below cover every announced save; the rows name only those inside their window.
+                windowed, in_window = retire.named(scope)
                 if (aged := retire.scopes.get(scope)) is not None:
                     retired_failed += aged.failed
                     retired_later += aged.later
                     retired_kept += aged.kept
+                    past_failed += aged.past_failed
+                    past_later += aged.past_later
+                    past_kept += aged.past_kept
+                    gather_past = gather_past or aged.gather
                 failed_rows += conn.execute(
                     f"SELECT {columns} FROM intake_scoped_receipts AS scope_row INDEXED BY intake_receipt_scope "
                     f"JOIN intake USING (seq){titles} WHERE scope_row.receipt_scope = ? AND scope_row.state = ?"
-                    f"{announced} ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, *since, _UNSETTLED_LIMIT),
+                    f"{windowed} ORDER BY scope_row.seq DESC LIMIT ?", (scope, FAILED, *in_window, _UNSETTLED_LIMIT),
                 ).fetchall()
                 # Literal states, not parameters: SQLite uses the partial open-age index only for its own predicate.
                 queued_rows += conn.execute(
@@ -4633,10 +4838,6 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     "AND scope_row.accepted_at <= ? ORDER BY scope_row.accepted_at LIMIT ?",
                     (scope, queued_before, _UNSETTLED_LIMIT),
                 ).fetchall()
-                own_failed += conn.execute(
-                    "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE scope = ? AND state = ?",
-                    (scope, FAILED),
-                ).fetchone()[0]
                 if answered:
                     own_later += conn.execute(
                         f"SELECT COALESCE(SUM(n), 0) FROM {write_intake_kept.LATER_COUNTS} WHERE scope = ?", (scope,),
@@ -4653,57 +4854,36 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                     (scope, queued_before),
                 ).fetchone()[0]
                 own_queued += max(0, open_total - waiting)
-                # Stores without the kept schema have no kept receipts.
-                holds_kept = conn.execute(
-                    "SELECT 1 FROM intake_receipt_counts WHERE scope = ? AND state = ? AND n > 0",
-                    (scope, KEPT),
-                ).fetchone()
-                if holds_kept is not None:
+                if scope_kept:
                     # Custody records the same owner scope as the receipt projection. Use the
                     # active index so both reads visit only the scope's capped open kept rows.
-                    kept_source = "FROM intake INDEXED BY intake_kept_grace"
-                    kept_where = (f"WHERE intake.scope = ? AND intake.state = '{KEPT}' "
-                                  "AND intake.superseded_at IS NULL AND COALESCE(intake.told_at, 0) <= ?"
-                                  f"{announced}")
                     kept_rows += conn.execute(
                         f"SELECT {columns}, intake.redeem_fill, "
                         f"{write_intake_kept.overrides_not_kept_sql('intake')} AS overrides_not_kept "
-                        f"{kept_source}{titles} {kept_where} "
+                        f"{kept_source}{titles} {kept_where}{windowed} "
                         "ORDER BY intake.seq DESC LIMIT ?",
-                        (scope, told_before, *since, _UNSETTLED_LIMIT),
+                        (scope, told_before, *in_window, _UNSETTLED_LIMIT),
                     ).fetchall()
-                    announced_kept = conn.execute(
-                        f"SELECT COUNT(*) {kept_source} {kept_where}", (scope, told_before, *since),
+                    own_kept += scope_kept if not announced else conn.execute(
+                        f"SELECT COUNT(*) {kept_source} {kept_where}{announced}", (scope, told_before, *since),
                     ).fetchone()[0]
-                    own_kept += announced_kept
-                    own_kept_all += announced_kept if not announced else conn.execute(
-                        f"SELECT COUNT(*) {kept_source} {kept_where.removesuffix(announced)}", (scope, told_before),
-                    ).fetchone()[0]
-            all_failed = conn.execute(
-                "SELECT COALESCE(SUM(n), 0) FROM intake_receipt_counts WHERE state = ?", (FAILED,),
-            ).fetchone()[0]
-            # Another login's kept save past its grace waits on a sender who may never return, so it counts
-            # with the failed ones. The partial index holds only open kept rows, which the cell cap bounds.
-            all_kept = 0
-            if conn.execute("SELECT 1 FROM intake_receipt_counts WHERE state = ? AND n > 0", (KEPT,)).fetchone():
-                all_kept = conn.execute(
-                    "SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace "
-                    f"WHERE state = '{KEPT}' AND superseded_at IS NULL AND COALESCE(told_at, 0) <= ?",
-                    (told_before,),
-                ).fetchone()[0]
-            older_own, older_unresolved = (0, 0) if complete else write_intake_access.older_failed_counts(conn, scopes)
-            own_failed += older_own
     except FileNotFoundError:
         return None
     except Exception:  # noqa: BLE001 - an unreadable intake is a visible unknown and never fails the reply
         log.debug("write intake could not read unsettled saves for a reply", exc_info=True)
         return dict(_UNKNOWN_UNSETTLED)
-    others = max(0, all_failed - own_failed - older_unresolved) + max(0, all_kept - own_kept_all)
-    # After `others`, which subtracts the caller's every failed save from the store's: a retired one is no other's.
-    own_failed = max(0, own_failed - retired_failed)
+    # One split for this block and the settings (`failed_saves`); a retired failure leaves only the block's own count.
+    others, older_own, older_unresolved = split.others, split.older, split.unmatched
+    own_failed = max(0, split.own - retired_failed)
     own_later = max(0, own_later - retired_later)
     retired = retired_failed + retired_kept
     own = own_failed + own_queued
+    # What the lead sentence names: the saves still inside their window, the unconfirmed and the queued. The past
+    # ones stay in `own_failed`, `own_kept` and `truncated`, so a counted failure is never dropped or shown as 0.
+    named_own = max(0, own_failed - past_failed) + own_queued
+    named_later = max(0, own_later - past_later)
+    named_kept = max(0, own_kept - past_kept)
+    past = past_failed + past_kept
     if not own and not own_kept and not others and not older_unresolved:
         return None
     # Failed saves, newest first, then kept saves, newest first, then the saves that have waited
@@ -4714,7 +4894,8 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     from .write_intake_settle import shared_dismissal_allowed
 
     saves = []
-    can_gather = False
+    # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
+    can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
         can_gather |= row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(
             row["error_code"], row["commit_reached"],
@@ -4747,20 +4928,29 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
     # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
     # details on a local service can do; any other reader keeps the plain "not confirmed" sentence.
-    later = own_later if details and not cloud else 0
-    summary = _unsettled_sentence(
+    later = named_later if details and not cloud else 0
+    sentence = partial(
+        _unsettled_sentence,
         [names[save["ref"]] for save in saves
          if save["state"] != KEPT and not (later and save.get("later_save"))],
-        own - later, can_gather,
-        [names[save["ref"]] for save in saves if save["state"] == KEPT], own_kept, cloud=cloud,
+        named_own - later,
+        kept_names=[names[save["ref"]] for save in saves if save["state"] == KEPT], kept=named_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
+    summary = sentence(can_gather=can_gather, past=past)
+    # An agent repeats the reply's `user_summary` as it stands, so that takes only the saves that are not past their
+    # window: no count of the older ones, no note of the retired ones and no offer that only they would carry.
+    spoken = sentence(can_gather=any(
+        row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(row["error_code"], row["commit_reached"])
+        for row in rows[:_UNSETTLED_LIMIT]
+    ))
     if summary and retired:
         # Beside what it announces only: a block of old saves alone is silent about them, as the notice is.
         summary += " " + write_intake_notice.OLDER_IN_REVIEW
     block: dict[str, Any] = {
         "state": "ready",
         **({"summary": summary} if summary else {}),
+        _SPOKEN: spoken,
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
@@ -4775,7 +4965,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         **({"other_logins_failed": others} if others else {}),
         **({"unmatched_failed": older_unresolved} if older_unresolved else {}),
         # An older own failure is counted but not named, and a retired one neither; the owner's local list names both.
-        **({"next_step": "evermatter intake list"}
+        **({"next_step": LOCAL_LIST}
            if not cloud and (others or older_unresolved or older_own or retired) else {}),
         # The person's own way to remove a failed save; each save's `ref` is in `saves`.
         **({"dismiss_command": "evermatter intake dismiss <ref>"} if own_failed and not cloud else {}),
@@ -4837,12 +5027,12 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
     """Add the block after the reply's own outcome; `None` after a failed release check marks it unknown."""
     if not isinstance(result, Mapping):
         return result
-    block = dict(_UNKNOWN_UNSETTLED) if block is None else block
+    block = dict(_UNKNOWN_UNSETTLED if block is None else block)
+    spoken = block.pop(_SPOKEN, block.get("summary"))
     summary = result.get("user_summary")
     rendered = {**result, "unsettled_writes": block}
-    if isinstance(summary, str) and summary and block.get("summary"):
-        rendered["user_summary"] = (f"{summary} {block['summary']}" if summary.endswith(".")
-                                    else f"{summary}. {block['summary']}")
+    if isinstance(summary, str) and summary and spoken:
+        rendered["user_summary"] = f"{summary} {spoken}" if summary.endswith(".") else f"{summary}. {spoken}"
     return rendered
 
 
@@ -4931,6 +5121,19 @@ def _later_save(conn: sqlite3.Connection, seq: int) -> bool:
                     (LATER_COUNTS,)).fetchone() is None:
         return False
     return conn.execute("SELECT 1 FROM intake WHERE seq = ? AND later_save_at IS NOT NULL", (seq,)).fetchone() is not None
+
+
+def _titles(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row], *, details: bool) -> dict[int, str]:
+    """The title that each of `rows` gave its save, for a reader of stored details only.
+
+    A reply past the naming window names no save and points at this list, so the list has to say which save it is.
+    """
+    if not details or not rows or not _has_table(conn, "intake_titles"):
+        return {}
+    marks = ", ".join("?" for _ in rows)
+    return {seq: title for seq, title in conn.execute(
+        f"SELECT seq, title FROM intake_titles WHERE seq IN ({marks})", [row["seq"] for row in rows],
+    ) if isinstance(title, str) and title.strip()}
 
 
 def _later_saves(conn: sqlite3.Connection, rows: Sequence[sqlite3.Row]) -> set[int]:
@@ -5077,10 +5280,29 @@ def _records_row_lead(outcome: Any) -> str | None:
     return outcome["user_summary"] or None
 
 
-def _summary_line(state_counts: Mapping[str, int]) -> str:
+def _summary_line(state_counts: Mapping[str, int], open_kept: int) -> str:
+    """The list's headline. A refused save is stored as kept; one that a later save answered (`open_kept` leaves it
+    out) is still listed, marked superseded, and is no failure any more."""
     queued = state_counts.get(QUEUED, 0) + state_counts.get(APPLYING, 0)
-    failed = state_counts.get(FAILED, 0)
-    return f"{queued} queued save(s) waiting, {failed} failed save(s) to review."
+    return f"{queued} queued save(s) waiting, {state_counts.get(FAILED, 0) + open_kept} failed save(s) to review."
+
+
+def _open_kept(conn: sqlite3.Connection, scopes: write_intake_access.Scopes, told_before: float | None = None) -> int:
+    """The refused saves of `scopes`, or of every scope for None, that no later save answered.
+
+    With `told_before`, only the ones past their grace, as a reply's count of another login's saves reads them. Call
+    it only for a store that holds a kept row: an older store has no kept columns. The kept cap bounds the rows read.
+    """
+    from .write_intake_kept import KEPT
+
+    held = "" if scopes is None else f" AND scope IN ({', '.join('?' for _scope in scopes)})"
+    grace = "" if told_before is None else " AND COALESCE(told_at, 0) <= ?"
+    # A literal state: SQLite uses the partial kept-grace index only for its own predicate.
+    return conn.execute(
+        f"SELECT COUNT(*) FROM intake INDEXED BY intake_kept_grace WHERE state = '{KEPT}' "
+        f"AND superseded_at IS NULL{held}{grace}",
+        (*(scopes or ()), *(() if told_before is None else (told_before,))),
+    ).fetchone()[0]
 
 
 def declaration_mark(vault_root: Path, *, seconds: float, guard_sensitive: bool = False) -> int | None:
@@ -5310,6 +5532,8 @@ def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None
     if not isinstance(result, Mapping):
         return {"write_intake": {"state": "unknown"}}
     kept = {key: value for key, value in result.items() if key != write_intake_notice.NOTICE_KEY}
+    if delivery is not None and delivery.reply_without_counts is not None:
+        kept.update(delivery.reply_without_counts)
     notice = result.get(write_intake_notice.NOTICE_KEY)
     if notice is not None and delivery is not None:
         if delivery.notice_without_names is not None:
@@ -5317,6 +5541,17 @@ def withhold_receipt_counts(result: Any, delivery: ReceiptDelivery | None = None
             notice = delivery.notice_without_names
         kept[write_intake_notice.NOTICE_KEY] = notice
     return {**kept, "write_intake": {"state": "unknown"}}
+
+
+def offer_reply_without_counts(fields: Mapping[str, Any]) -> None:
+    """Give the transport the reply's fields without the receipt counts that this request read.
+
+    For a reply that states those counts in its own words, outside a `write_intake` block that
+    `withhold_receipt_counts` replaces. Only a read whose counts wait for the final login check needs it.
+    """
+    delivery = _RECEIPT_DELIVERY.get()
+    if delivery is not None and delivery.counts:
+        delivery.reply_without_counts = dict(fields)
 
 
 def status_unavailable(*, write: bool = False, accepted: bool = True) -> _StatusUnavailable:
@@ -5485,7 +5720,8 @@ def _receipt_list_reader(
             yield conn
         _check_login(principal, record_delivery=True)
         return
-    reserved = write_intake_access.reserve_receipt_reader(principal)
+    # Counts that go unread are only left out of a status, so a status does not wait for a slow check.
+    reserved = write_intake_access.reserve_receipt_reader(principal, patient=not counts)
     if reserved is None:
         raise _scoped_retry_unavailable()
     keep = False
@@ -5630,10 +5866,13 @@ def _seek_receipts(
 
 def _list_receipts(
     conn: sqlite3.Connection, scopes: write_intake_access.Scopes, cap: int, *, details: bool,
-    after: tuple[str, int] | None = None,
+    after: tuple[str, int] | None = None, registration: tuple[str, ...] = (),
 ) -> list[sqlite3.Row]:
-    """Open saves in arrival order, then failed and kept saves newest first, after `after`."""
-    from .write_intake_kept import KEPT_STATES
+    """Open saves in arrival order, then failed and kept saves newest first, after `after`.
+
+    `registration` holds other scopes of the caller's client registration, for their failed and kept saves alone.
+    """
+    from .write_intake_kept import KEPT, KEPT_STATES
 
     segment, after_seq = after if after is not None else (_OPEN_SEGMENT, None)
     rows = []
@@ -5641,8 +5880,12 @@ def _list_receipts(
         rows = _seek_receipts(conn, scopes, _OPEN_STATES, after_seq, cap, newest_first=False, details=details)
     if len(rows) < cap:
         failed_after = after_seq if segment == _FAILED_SEGMENT else None
-        rows += _seek_receipts(conn, scopes, (FAILED, *KEPT_STATES), failed_after, cap - len(rows),
+        ended = _seek_receipts(conn, scopes, (FAILED, *KEPT_STATES), failed_after, cap - len(rows),
                                newest_first=True, details=details)
+        if registration:
+            ended += _seek_receipts(conn, registration, (FAILED, KEPT), failed_after, cap - len(rows),
+                                    newest_first=True, details=details)
+        rows += sorted(ended, key=lambda row: row["seq"], reverse=True)[:cap - len(rows)]
     return rows
 
 
@@ -5864,19 +6107,31 @@ def read(
         return answer
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
     details = _stored_details_admitted(vault_root, principal)
+    # The save notice counts the failed and kept saves of the whole registration and names this list, so a caller that
+    # may look one of them up by reference (`_registration_reach`) finds it here too, from as many other sign-ins as
+    # the notice reads for its names.
+    reach = _registration_reach(principal, details) if scopes is not None else None
+    from .write_intake_kept import KEPT
+
     position = 0
     try:
         with _receipt_list_reader(vault_root, principal) as conn:
             counts = _counts(conn, scopes)
+            held = _registration_counts(conn, reach, scopes or ())
+            for states in held.values():
+                for state, n in states.items():
+                    counts[state] = counts.get(state, 0) + n
+            open_kept = (_open_kept(conn, None if scopes is None else (*scopes, *held)) if counts.get(KEPT) else 0)
             # One extra row shows whether another page follows.
-            rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after)
+            rows = _list_receipts(conn, scopes, cap + 1, details=details, after=after, registration=tuple(held))
             kept = _kept_columns(conn, rows[:cap])
             later = _later_saves(conn, rows[:cap])
+            titles = _titles(conn, rows[:cap], details=details)
             coverage = _coverage(write_intake_access.complete_coverage(conn, scopes))
             if after is not None and after[0] == _OPEN_SEGMENT and not coverage:
                 position = _open_before(conn, scopes, after[1])
     except FileNotFoundError:
-        counts, rows, kept, later, coverage = {}, [], {}, set(), {}
+        counts, open_kept, rows, kept, later, titles, coverage = {}, 0, [], {}, set(), {}, {}
     more, rows = len(rows) > cap, rows[:cap]
     # Open saves come first in arrival order, so a running count of them is each one's place in arrival order.
     # Logins take turns, so a save can run before some of the saves counted ahead of it.
@@ -5890,10 +6145,10 @@ def read(
                                kept=kept.get(row["seq"])))
             if row["seq"] in later:
                 items[-1]["later_save"] = True
-    from .write_intake_kept import KEPT
-
+        if row["seq"] in titles:
+            items[-1]["title"] = titles[row["seq"]]
     page: dict[str, Any] = {
-        "user_summary": _summary_line(counts),
+        "user_summary": _summary_line(counts, open_kept),
         "items": items,
         "counts": {state: counts.get(state, 0)
                    for state in (QUEUED, APPLYING, FAILED, APPLIED, KEPT)},
@@ -5909,7 +6164,7 @@ def read(
 def _coverage(complete: bool) -> dict[str, Any]:
     if complete:
         return {}
-    return {"coverage": "partial", "older_saves": "Check an older save by its receipt reference."}
+    return {"coverage": "partial", "older_saves": OLDER_SAVES}
 
 
 def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> dict[str, Any]:
@@ -5946,6 +6201,84 @@ def status(vault_root: Path, *, principal: RequestPrincipal | None = None) -> di
         "oldest_open_age_seconds": None if oldest is None else round(time.time() - oldest, 1),
         **coverage,
     }
+
+
+def _registration_counts(
+    conn: sqlite3.Connection, reach: tuple[str, str] | None, scopes: tuple[str, ...],
+) -> dict[str, dict[str, int]]:
+    """The failed and kept saves of the caller's other sign-ins that its list shows, by scope and state.
+
+    One range read, from as many other sign-ins as the save notice ranks for its names.
+    """
+    if reach is None:
+        return {}
+    from .write_intake_kept import KEPT
+    from .write_intake_notice import _CANDIDATE_SCOPES
+
+    found: dict[str, dict[str, int]] = {}
+    for scope, state, n in conn.execute(
+        "SELECT scope, state, n FROM intake_receipt_counts "
+        "WHERE scope >= ? AND scope < ? AND state IN (?, ?) AND n > 0 ORDER BY scope LIMIT ?",
+        (*reach, FAILED, KEPT, 2 * (_CANDIDATE_SCOPES + len(scopes))),
+    ):
+        if scope in scopes:
+            continue
+        if scope not in found and len(found) >= _CANDIDATE_SCOPES:
+            break
+        states = found.setdefault(scope, {})
+        states[state] = states.get(state, 0) + n
+    return found
+
+
+def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any]:
+    """The caller's waiting saves and its failed-save split (`failed_saves`), read as its queued-write list reads.
+
+    `withheld` for a caller whose saves no list shows, and `unknown` when the store, its scope index or the
+    caller's login cannot be read; never a zero for either. `lists_all` says that the caller's list shows every
+    login's saves.
+    """
+    from .write_intake_kept import GRACE_SECONDS, KEPT
+
+    own = _unsettled_scopes(principal)
+    try:
+        scopes = _read_scope(principal)
+    except _ReceiptUnavailable:
+        own = None
+    if own is None:
+        return {"state": "withheld"}
+    reach = _registration_reach(principal, _stored_details_admitted(vault_root, principal, record=False))
+    try:
+        with _receipt_list_reader(vault_root, principal, counts=True) as conn:
+            if not write_intake_access.indexed(conn):
+                # As in the reply block: until the index exists no split is known, and nothing else asks for it.
+                if (drainer := drainer_for(vault_root)) is not None:
+                    drainer.mark_scope_index_needed()
+                return {"state": "unknown"}
+            counts = _counts(conn, scopes)
+            told_before = time.time() - GRACE_SECONDS
+            split = failed_saves(conn, own, told_before)
+            held = _registration_counts(conn, reach, scopes or ())
+            if counts.get(KEPT):
+                # The list shows the caller's own refused saves as well, from the moment that they are refused.
+                split = replace(split, listed=split.listed + _open_kept(conn, own))
+            if reach is not None:
+                # The list shows this caller its registration's failed saves: its own under an older access
+                # identifier, and the ones that its other sign-ins sent. One that no login is matched to yet may be
+                # either, so it keeps its own count.
+                shown = sum(states.get(FAILED, 0) for states in held.values()) - split.older - split.unmatched
+                if any(KEPT in states for states in held.values()):
+                    shown += _open_kept(conn, tuple(held), told_before)
+                split = replace(split, listed=split.own, older=0, others_listed=min(split.others, max(0, shown)))
+    except FileNotFoundError:
+        counts, split = {}, FailedSaves(0, 0, 0, 0, True, ())
+    except (_ScopedRetryUnavailable, _ReceiptUnavailable):
+        # A login check that refuses or cannot finish is an unknown count, as `status` reads it, not a store fault.
+        return {"state": "unknown"}
+    except Exception:  # noqa: BLE001 - an unreadable store is a visible unknown, never zero
+        log.warning("write intake could not count the caller's saves", exc_info=True)
+        return {"state": "unknown"}
+    return {"state": "ready", "waiting": counts.get(QUEUED, 0) + counts.get(APPLYING, 0), "failed": split,
+            "lists_all": scopes is None}
 
 
 # The lowest open `seq` of each open state is one seek on `intake_state`, whatever the queue's length.

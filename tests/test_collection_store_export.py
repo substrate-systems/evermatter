@@ -59,6 +59,7 @@ from evermatter.collection_store import (
 )
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance.principal import library_scope
+from evermatter.query_engine import sql_policy
 
 COLLECTIONS = "Knowledge Base/_Collections"
 #: A Records log row in the shape of the invented X3 fixture.
@@ -1111,6 +1112,34 @@ def test_an_export_preview_names_the_timeline_facts_it_drops(env, capsys):  # no
     dropped = {row["path"]: row.get("timeline_facts_dropped") for row in printed(capsys)["collections"]}
     assert dropped.pop(WORK) == {"stated_effective_times": 1, "past_points": 1, "corrections": 0}
     assert set(dropped.values()) == {None}
+
+
+@pytest.mark.skipif(not sql_policy.STRICT_NAMES, reason="the SQL mode needs Python 3.12 or later")
+def test_a_saved_sql_view_keeps_the_vault_in_the_store_and_names_the_view(env, capsys, tmp_path, monkeypatch):  # noqa: F811
+    """File mode takes no SQL view on any write, so an export that wrote one back would leave a file collection
+    holding a statement and a read set that no file-mode write accepts."""
+    root = env
+    migrated_and_written(root, capsys)
+    config = tmp_path / "sql-config.json"
+    config.write_text(json.dumps({"collections": {"sql_queries": True}}))
+    monkeypatch.setenv("EVERMATTER_CONFIG_PATH", str(config))
+    service = start_service(root)
+    try:
+        call(root, "record_memory", action="save_view", collection=WORK, name="counted",
+             sql=f'SELECT count(*) AS counted FROM "ref:{CID}"', description="how many rows")
+    finally:
+        service.stop()
+    store_id = authority.parse_marker(root, authority.read_marker(root))["store_id"]
+    before = vault_bytes(root)
+
+    assert run_export(root, "--dry-run", operator=False) == 1
+
+    previewed = printed(capsys)
+    [blocked] = [row for row in previewed["collections"] if row["status"] == "blocked"]
+    assert previewed["verdict"] == "blocked" and "plan_id" not in previewed
+    assert blocked["collection_id"] == CID and blocked["blocker"]["code"] == export.UNREPRESENTABLE
+    assert "views.counted" in blocked["blocker"]["reason"]
+    nothing_changed(root, before, store_id)
 
 
 def test_a_collection_the_store_created_keeps_the_whole_vault_in_the_store(s1, capsys):  # noqa: F811
