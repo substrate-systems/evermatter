@@ -48,7 +48,7 @@ use crate::derive::temporal::DateTime;
 use crate::derive::units::{is_anchor, Form, Unit};
 use crate::edge::text::observation;
 use crate::json::J;
-use crate::protocol::Reason::{self, ArgsUnported, Governance, PageUnported, RegistrySkew, VaultLayout};
+use crate::protocol::Reason::{self, ArgsUnported, Governance, PageUnported, VaultLayout};
 use crate::save::plan::Plan;
 use crate::save::{Decision, Given, Refusal, Request};
 use crate::sha256::hex_digest;
@@ -112,10 +112,12 @@ impl Vault {
     fn of(request: &Request, store: &Connection) -> Result<Vault, Refusal> {
         require(request.principal.unrestricted, Governance)?;
         let inputs = request.inputs()?;
-        require(inputs.hold(store)?, RegistrySkew)?;
+        request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
         let mut rules: Rules = request.stated("note")?;
         rules.routing.words.unicode = Some(inputs.versions.unicode);
-        require(rules.is_sound && !rules.has_contracts, RegistrySkew)?;
+        request.agrees(rules.is_sound, "the vault's vocabularies have findings")?;
+        request.agrees(!rules.has_contracts, "the vault has contracts of its own")?;
+        request.agrees(rules.routing.fits(store)?, "the store's collections are not the ones of the state")?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
         Ok(Vault { inputs: Arc::new(inputs), rules: Arc::new(rules) })
     }

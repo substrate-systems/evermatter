@@ -18,6 +18,14 @@ from .declared import entries
 
 #: The reason of a step that asks the core for nothing.
 READS = "no save that it is asked for"
+#: Why the engine leaves a save to Python because of the call, the page that it names or the state of the vault. Any other
+#: reason is a fault of the run (its engine, lease, gate or time), which then says nothing about a save that it could make.
+_ABOUT_THE_SAVE = frozenset({
+    "approval", "args_unported", "case_twin", "citations", "class_scope", "collection_shape", "dependents",
+    "derivation_behind", "edge_check", "governance", "log_rotation", "move_pending", "name_unresolved", "not_owner",
+    "page_unported", "path_failed", "path_held", "policy_change", "projected_links", "registry_skew", "replaced",
+    "reserved_tree", "vault_layout",
+})
 
 OPENING = At("opening", 0)
 MATCHED, DIFFERENT, UNCOMPARED = "matched", "different", "uncompared"
@@ -39,6 +47,8 @@ class Scored:
     titles_waited: bool = False
     #: The advice that Python found for this step and the engine's reply says it left out.
     advice_left_out: list[str] = field(default_factory=list)
+    #: The tool that the step calls. A case of one command also calls others.
+    tool: str = ""
 
     @property
     def name(self) -> str:
@@ -95,12 +105,14 @@ def score(
         if ours["says"] != ours["expect"]:
             run.broken.append(f"{at.case}#{at.step}: expected {ours['expect']!r}, python answered {ours['says']!r}")
         command = at.case.partition("/")[0]
+        if (reason := theirs["python_made"]) not in (None, READS, *_ABOUT_THE_SAVE):
+            run.broken.append(f"{at.case}#{at.step}: the engine made no save, for a reason of the run and not of the save: {reason}")
         if ours["titles_behind"] != theirs["titles_behind"]:
             verdict.diffs.append(Diff("title_index:behind", f"before the step: python {ours['titles_behind']} / "
                                                             f"candidate {theirs['titles_behind']}"))
         run.steps.append(Scored(at, command, ours["says"], layout, verdict.diffs, verdict.carried, theirs["python_made"],
                                 ours["titles_behind"] and ours["says"] == SAVED,
-                                [] if theirs["python_made"] else ours["advice_left_out"]))
+                                [] if theirs["python_made"] else ours["advice_left_out"], ours["tool"]))
         run.declared += verdict.declared
         run.minted.setdefault(ours["tool"], set()).update(ours["minted"])
     for name, twin in (("python", reference), ("candidate", candidate)):
@@ -110,3 +122,11 @@ def score(
         run.steps[-1].diffs.append(Diff("chain:value", f"python {reference['proofs']['chain']} / "
                                                        f"candidate {candidate['proofs']['chain']}"))
     return run
+
+
+def idle(runs: list[Run]) -> list[str]:
+    """The commands that the engine was asked for in these runs of one layout and never made."""
+    asked = [step for run in runs for step in run.steps if step.at != OPENING and step.python_made != READS]
+    made = {step.tool for step in asked if step.python_made is None}
+    return [f"{tool}: the engine made none of these saves, so the run proves nothing about them"
+            for tool in dict.fromkeys(step.tool for step in asked) if tool not in made]

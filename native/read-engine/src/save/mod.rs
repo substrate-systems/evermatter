@@ -25,7 +25,7 @@ mod txn;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::Connection;
@@ -306,6 +306,9 @@ pub struct Request {
     pub given: Given,
     #[serde(skip)]
     unplaced: Unplaced,
+    /// See `Reply::skew`.
+    #[serde(skip)]
+    skew: OnceLock<String>,
 }
 
 impl Request {
@@ -326,13 +329,25 @@ impl Request {
 
     /// What the door states of the vault under `name`.
     pub fn stated<'a, T: Deserialize<'a>>(&'a self, name: &str) -> Result<T, Refusal> {
-        let stated = self.state.get(name).ok_or(Refusal::Engine(Reason::RegistrySkew))?;
+        let stated = self.state.get(name).ok_or_else(|| self.skewed(format!("the state has no {name}")))?;
         T::deserialize(stated).map_err(|error| {
-            #[cfg(test)]
-            eprintln!("the state's {name}: {error}");
-            let _ = error;
-            Refusal::Engine(Reason::RegistrySkew)
+            let error = error.to_string();
+            // What the error quotes may be text of the vault.
+            let unquoted = error.split('"').next().unwrap_or_default();
+            self.skewed(format!("the state's {name}: {unquoted}"))
         })
+    }
+
+    /// Refuses a save whose state this engine cannot go by, and says what is wrong with it.
+    pub fn agrees(&self, holds: bool, what: &str) -> Result<(), Refusal> {
+        if holds { Ok(()) } else { Err(self.skewed(what.to_owned())) }
+    }
+
+    fn skewed(&self, what: String) -> Refusal {
+        #[cfg(test)]
+        eprintln!("{what}");
+        let _ = self.skew.set(what);
+        Refusal::Engine(Reason::RegistrySkew)
     }
 
     /// What the pages' rows take from outside the pages. The reply names each path that this lacks the place of. The
@@ -341,7 +356,7 @@ impl Request {
     pub fn inputs(&self) -> Result<Inputs, Refusal> {
         let mut inputs: Inputs = self.stated("inputs")?;
         inputs.unplaced = self.unplaced.clone();
-        let inputs = inputs.checked().map_err(|_| Reason::RegistrySkew)?;
+        let inputs = inputs.checked().map_err(|what| self.skewed(what))?;
         require_assigned(inputs.versions.unicode, &self.args.to_string()).map_err(|_| Reason::ArgsUnported)?;
         Ok(inputs)
     }
@@ -351,7 +366,7 @@ impl Request {
         let unplaced = if refusal.status() == Status::Refused { self.unplaced.list() } else { Vec::new() };
         let refusal = if unplaced.is_empty() { refusal } else { Refusal::Unplaced };
         let named = Reply::refused(Some(self.id.clone()), Some(self.token.as_str().to_owned()), refusal);
-        Reply { unplaced, ..named }
+        Reply { unplaced, skew: self.skew.get().cloned(), ..named }
     }
 }
 
@@ -376,6 +391,8 @@ pub struct Reply {
     pub reason: Option<&'static str>,
     /// The paths whose places a refused save lacked.
     pub unplaced: Vec<String>,
+    /// What of the state does not fit this engine or this store, for a save refused with `registry_skew`.
+    pub skew: Option<String>,
     pub reply: J,
     pub terminal: J,
     /// Work that the door does with a saved result.
@@ -397,6 +414,7 @@ impl Reply {
             status,
             reason: None,
             unplaced: Vec::new(),
+            skew: None,
             reply: J::Null,
             terminal: J::Null,
             intents: Vec::new(),
