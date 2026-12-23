@@ -18,8 +18,18 @@ from test_root_store import stored_root  # noqa: F401
 from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_rederive import rows, settle_to_the_end
 
-from evermatter import audit, commands, context_pack, epistemic_graph, evolution, graph_sync, review_context
+from evermatter import (
+    audit,
+    commands,
+    context_pack,
+    epistemic_graph,
+    evolution,
+    graph_sync,
+    relation_queue,
+    review_context,
+)
 from evermatter import find as find_module
+from evermatter import vault as vault_module
 from evermatter.collection_store import preview
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.vault_store import rederive, write
@@ -365,6 +375,18 @@ def test_a_relation_suggestion_names_the_source_page_of_a_short_link(chain) -> N
     root, _pages_ = chain
     found = epistemic_graph.suggest_relations(root, path=SECOND, limit=30)["candidates"]
     assert {item["to"] for item in found if item["method"] == "frontmatter_sources"} == {HANDBOOK}
+
+
+def test_the_review_queue_names_that_page_without_a_walk_of_the_vault(chain, monkeypatch) -> None:
+    """The queue runs in the background for many pages, so it takes the page that the graph found."""
+    root, pages = chain
+
+    def walk(*_args, **_kwargs):
+        raise AssertionError("the review queue walked the vault")
+
+    monkeypatch.setattr(vault_module, "walk_vault_md", walk)
+    found = relation_queue._page_candidates(root, pages[1], limit_per_page=30)
+    assert [item["to"] for item in found if item["method"] == "frontmatter_sources"] == [HANDBOOK]
 
 
 def test_a_note_cites_the_source_page_of_a_short_link(chain) -> None:

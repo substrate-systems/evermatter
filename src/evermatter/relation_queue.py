@@ -748,6 +748,34 @@ _CLASSIFICATION_HEADROOM = 4
 _MAX_GENERATED_PER_METHOD = 64
 
 
+def _pages_of_frontmatter_links(
+    vault_root: Path, page: Any, snapshot: sqlite3.Connection | None
+) -> dict[str, str]:
+    """The page that the graph found for each wikilink in the frontmatter of `page`, by its written target."""
+    if not epistemic_graph_module.source_links(page.frontmatter):
+        return {}
+    connection = (
+        snapshot if snapshot is not None
+        else epistemic_graph_module.EpistemicGraphIndex(vault_root)._open_read_snapshot()
+    )
+    if connection is None:
+        return {}
+    try:
+        rows = connection.execute(
+            "SELECT json_extract(e.metadata, '$.raw_target'), "
+            "CASE WHEN e.dst_key = ? THEN e.src_key ELSE e.dst_key END "
+            f"FROM {epistemic_graph_module.trusted_source(connection, 'graph_edges')} e "
+            "WHERE e.origin = 'frontmatter' AND e.source_path = ?",
+            (f"file:{page.rel_path}", page.rel_path),
+        ).fetchall()
+    except sqlite3.Error:
+        return {}
+    finally:
+        if snapshot is None:
+            connection.close()
+    return {str(raw): str(key).removeprefix("file:") for raw, key in rows if raw}
+
+
 def _body_wikilink_candidates(
     vault_root: Path,
     page: Any,
@@ -941,7 +969,9 @@ def _page_candidates(
         )[:method_cap],
         *_body_wikilink_candidates(vault_root, page, limit=method_cap, snapshot=snapshot),
         *epistemic_graph_module._speaking_candidates(
-            epistemic_graph_module._frontmatter_source_candidates(vault_root, page), replaced
+            epistemic_graph_module._frontmatter_source_candidates(
+                vault_root, page, reached=_pages_of_frontmatter_links(vault_root, page, snapshot)
+            ), replaced
         )[:method_cap],
         *_shared_source_candidates(
             vault_root, page.rel_path, limit=method_cap, snapshot=snapshot

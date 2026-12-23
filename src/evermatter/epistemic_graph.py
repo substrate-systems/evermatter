@@ -19888,11 +19888,29 @@ def declared_sources_binding() -> tuple[str, str]:
     return _SOURCES_FIELD, binding.relation
 
 
-def _frontmatter_source_candidates(vault_root: Path, page) -> list[dict[str, Any]]:
+def _frontmatter_source_candidates(
+    vault_root: Path, page, *, reached: Mapping[str, str] | None = None
+) -> list[dict[str, Any]]:
+    """A candidate for each page that the source field names.
+
+    `reached` holds the page that the graph found for each written link, for a caller that must
+    not walk the vault. A link that it lacks is read as the path that it writes.
+    """
     field, relation = declared_sources_binding()
     declared = page.frontmatter.get(field)
     if not declared:
         return []
+    visible = vault_module.writer_link_visibility(vault_root)
+    if reached is None:
+        targets = frontmatter_link_paths(
+            declared, vault_root, resolver=find_module.writer_resolver_snapshot(vault_root), visible=visible,
+        )
+    else:
+        targets = [
+            path if link.wikilink and (path := reached.get(link.target)) and (visible is None or visible(path))
+            else _with_md(link.target)
+            for link in _frontmatter_field_links(declared)
+        ]
     return [
         {
             "from": page.rel_path,
@@ -19901,10 +19919,7 @@ def _frontmatter_source_candidates(vault_root: Path, page) -> list[dict[str, Any
             "method": "frontmatter_sources",
             "evidence": {"source_path": page.rel_path, "field": field},
         }
-        for target in frontmatter_link_paths(
-            declared, vault_root, resolver=find_module.writer_resolver_snapshot(vault_root),
-            visible=vault_module.writer_link_visibility(vault_root),
-        )
+        for target in targets
     ]
 
 
