@@ -146,6 +146,11 @@ pub fn title_key(text: &str) -> Option<String> {
     lower(text.nfc().collect::<String>().trim_matches(is_space))
 }
 
+/// Whether every Python that serves a worker knows `character`, so that its category is the same there.
+pub(crate) fn settled(character: char) -> bool {
+    !OLDEST.predates(character)
+}
+
 /// Whether the supported Pythons may not agree on a composition or a case of the text: it holds a character newer than
 /// `OLDEST`. A newer pictograph has neither.
 fn newer(text: &str) -> bool {

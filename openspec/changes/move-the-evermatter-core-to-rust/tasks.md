@@ -18,6 +18,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 2.7 The ancillary commands.
 - [ ] 2.8 The protocol, with a setting that brings the Python listener and its filter back until 2.9.
 - [ ] 2.9 Retirement of Python's core paths, after an explicit approval.
+  - Before it: the core makes `relevant_due_refs` itself and asks the worker nothing during a recall (the exception in D1).
 
 ## 3. Reads 1 (design D10)
 
@@ -39,8 +40,31 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [ ] 3.11 The installers fetch the engine once its project exists on PyPI, with a check of who published it. Until then an operator adds it by hand (`docs/release.md`).
 - [ ] 3.12 Take the lease credential from the door again: the worker states the owner of the collection store over the control link. Do this before `on` becomes anybody's default (design D10).
 
-## 4. Closure
+## 4. Reads 2, search (design D10)
 
-- [ ] 4.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
+- [x] 4.1 Answer searches in the engine in both layouts, and refuse every search that it cannot rank as Python does.
+  - Proof: `native/test_search_parity.py` compares the replies, the records and the log rows with Python's.
+- [x] 4.2 Serve the owner's searches through the door: the release of every page that a reply names, the receipt, the log row, a time limit of their own, and no wait for a known refusal.
+  - Proof: `tests/test_read_door_search.py`. `native/test_read_door_search.py` gets the worker's own reply from the real service, and holds each known refusal against the engine's.
+- [x] 4.3 Compare searches in shadow, and show what callers would wait with the switch `on`.
+  - Proof: the same two files, and the scoreboard in both layouts.
+- [ ] 4.4 Run the shadow on the installed service, choose the time limit from `if_on_ms`, and turn searches on when the command has the three results.
+
+## 5. Reads 3, recall (design D10)
+
+- [x] 5.1 Answer recalls in the engine, and refuse every recall that it cannot put together as Python does.
+  - Proof: `native/test_recall_parity.py`, `native/test_recall_day_parity.py` and the parity tests beside them compare the packets, the records and the log rows with Python's.
+- [x] 5.2 Keep a copy of the worker's recall state in the door, and pass every recall while the copy may be out of date.
+  - Proof: `tests/test_read_door_state.py`, and `test_what_is_due_since_a_moment_is_in_the_recall_right_after` in `native/test_read_door_recall.py`.
+- [x] 5.3 Serve the owner's recalls through the door, and tell a caller each thing once.
+  - Proof: `tests/test_read_door_recall.py`. `test_a_session_is_told_each_thing_once_with_and_without_the_door` in `native/test_read_door_recall.py` plays one session with the worker alone and with the door.
+- [x] 5.4 Compare recalls in shadow, and name each part that the shadow leaves out.
+  - Proof: the same two files, and the scoreboard in both layouts.
+- [ ] 5.5 Answer the hook's session fetch, which comes over the REST path. The engine answers as the MCP surface does and refuses every other one, so these recalls stay with Python until then. The shadow counts them as `surface`.
+- [ ] 5.6 Run the shadow on the installed service, choose the time limit from `if_on_ms`, and turn recalls on when the command has the three results.
+
+## 6. Closure
+
+- [ ] 6.1 On the installed service, every command in `programme-public-warm` meets its row over one window, on Linux and on Windows.
   - Proof: a private report names the release and the window for each command.
-- [ ] 4.2 Archive this change with `openspec archive`. Run the strict gate before and after.
+- [ ] 6.2 Archive this change with `openspec archive`. Run the strict gate before and after.

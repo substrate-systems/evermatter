@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from . import memory_refs, sidecar_store, state_paths, vault_skills
+from . import memory_refs, read_door, sidecar_store, state_paths, vault_skills
 from .governance import principal, raw_protection
 
 log = logging.getLogger(__name__)
@@ -210,7 +210,8 @@ def _recorded_refs(values: dict[str, Any]) -> Iterator[str]:
 
 
 def append(root: Path, packet: dict[str, Any], *, session: str | None = None, purpose: str | None = None) -> str | None:
-    """One best-effort insert, no retries or propagated failures; retention runs elsewhere."""
+    """One best-effort insert, no retries or propagated failures; retention runs elsewhere. The read door writes no
+    state, so it leaves the row to its worker."""
     try:
         from . import skills_context
         from .context_views import CallerView
@@ -218,10 +219,27 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
         who = principal.effective_principal()
         view = CallerView.current(root, purpose=purpose)
         values = metadata(packet)
-        identifier = uuid.uuid4().hex
+        row = {
+            "identifier": uuid.uuid4().hex, "at": time.time(), "audience": who.audience_id, "view": view.binding,
+            "session": session, "purpose": purpose, "values": values,
+            "offered": skills_context.offered_refs(root, view, packet["skills"]) if values["skills_generation"] else None,
+        }
+    except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
+        return None
+    if (attempt := read_door.ATTEMPT.get()) is not None:
+        attempt.leave("served_context", **row)
+    elif not read_door.asked_again():
+        return record(root, **row)
+    return row["identifier"]
+
+
+def record(
+    root: Path, *, identifier: str, at: float, audience: str, view: str, session: str | None, purpose: str | None,
+    values: dict[str, Any], offered: list[str] | None,
+) -> str | None:
+    """Insert the row of one reply that `append` described, here or in the read door. Its identifier, or None."""
+    try:
         session_key = _existing_session_key(root, session)
-        now = time.time()
-        offered = skills_context.offered_refs(root, view, packet["skills"]) if values["skills_generation"] else None
         with closing(_connect(root)) as connection, connection:
             if offered is not None:
                 try:
@@ -229,7 +247,7 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
                     # readout then counts as unrecorded rather than as offering nothing.
                     connection.execute(
                         "INSERT OR IGNORE INTO catalogue_offers (generation, refs, recorded_at) VALUES (?, ?, ?)",
-                        (values["skills_generation"], json.dumps(offered), now),
+                        (values["skills_generation"], json.dumps(offered), at),
                     )
                 except sqlite3.Error:
                     log.debug("catalogue offers not recorded", exc_info=True)
@@ -239,7 +257,7 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
                 " stance_state, stance_refs, slice_state, slice_refs, next_action_state, upkeep, task_context, positions,"
                 " skills_generation, skills_turn_refs, standing_rules)"
                 " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (identifier, now, who.audience_id, view.binding, session_key,
+                (identifier, at, audience, view, session_key,
                  values["map_generation"], int(values["map_unchanged"]), values["stance_state"],
                  json.dumps(values["stance_refs"]), values["slice_state"], json.dumps(values["slice_refs"]),
                  values["next_action_state"], json.dumps(values["upkeep"]), json.dumps(values["task_context"]),
@@ -250,7 +268,7 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
         return None
     from .vault_store import unit_anchors
 
-    unit_anchors.hand_off(root, _recorded_refs(values), who.with_purpose(purpose),
+    unit_anchors.hand_off(root, _recorded_refs(values), principal.effective_principal().with_purpose(purpose),
                          expires_after=SERVED_CONTEXT_RETENTION_DAYS * 86400)
     return identifier
 

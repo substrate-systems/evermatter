@@ -28,8 +28,9 @@ PYTHON_CALL_SECONDS = 120.0
 # The engine's own answer when no store exists to pin: the window cannot open, so nothing is asked.
 NO_STORE = {"status": "fallback", "reason": "no_store", "reply": None, "records": [], "intents": [],
             "revision": None, "timings": {}}
-# What an engine leaves for the worker to record; the door itself adds the third kind that the worker knows (`call`).
-_RECORDED = ("query_log", "heat")
+# What a served read leaves for the worker to record. Two more kinds belong to the door's process alone: the row of the
+# call (`call`) and the count of a caller's recalls (`recalled`).
+_RECORDED = ("query_log", "heat", "served_context")
 
 
 def _carried_out(vault: Path, asked: list[Any], recorder: Any) -> dict[str, list[Any]]:
@@ -55,6 +56,23 @@ def _carried_out(vault: Path, asked: list[Any], recorder: Any) -> dict[str, list
     return {**rows, "unclassified": unknown} if unknown else rows
 
 
+def _from_its_own_start(rows: dict[str, list[Any]], before: dict[str, list[Any]]) -> dict[str, list[Any]]:
+    """What a call wrote, with each place in the event chain counted as if the call ``before`` it had written no event.
+
+    The two calls of a case write their receipts to one chain, so the second one's stand further down it.
+    """
+    moved = sum(len(events) for sink, events in before.items() if sink.startswith("governance:events"))
+
+    def placed(value: Any) -> Any:
+        if not isinstance(value, dict):
+            return value
+        return {name: held - moved if name in ("seq", "observed_seq") and isinstance(held, int) else placed(held)
+                for name, held in value.items()}
+
+    return {sink: [placed(row) for row in found] if sink.startswith(("governance:events", "state:.governance.sqlite")) else found
+            for sink, found in rows.items()}
+
+
 async def _named(door: Any, case: Case) -> Case:
     """The case with a page that it names as ``{"ref": <title>}`` or ``{"id": <title>}`` by that value.
 
@@ -71,6 +89,8 @@ async def _named(door: Any, case: Case) -> Case:
 async def _serve_case(
     door: Any, engine: Any, recorder: Any, vault: Path, store: Path, case: Case,
 ) -> dict[str, Any]:
+    from evermatter import episode_nudge
+
     from . import engine as engine_module
     from . import translate
 
@@ -85,24 +105,29 @@ async def _serve_case(
         tool, arguments = case.tool, case.args
         row["translated"] = {"refused": {"code": refusal.code, "message": str(refusal)}}
     before = engine_module.revision(store)
-    # The engine goes first: it writes nothing, and Python's read moves heat that the next ask would see.
+    recorder.delta()
+    # Each case is the first recall of its caller, whatever the cases before it asked.
+    episode_nudge.reset_state()
+    # The engine goes first: it writes nothing, and Python's read moves heat that the next ask would see. A recall's
+    # receipt is the door's own.
     if leaf is None or engine is None or not row["served"]:
         row["engine"] = None
     elif not store.exists():
         row["engine"] = NO_STORE
     else:
-        row["engine"] = engine.ask(case.op, leaf).wire()
-    recorder.delta()
+        row["engine"] = (await engine.ask(case.op, leaf, lambda: door.call(tool, arguments))).wire()
+    written = recorder.delta()
     started = time.perf_counter()
     try:
         outcome = await asyncio.wait_for(door.call(tool, arguments), PYTHON_CALL_SECONDS)
-        row["python"] = {**outcome.envelope(), "intents": recorder.delta()}
+        row["python"] = {**outcome.envelope(), "intents": _from_its_own_start(recorder.delta(), written)}
     except Exception as error:  # noqa: BLE001 - a case the oracle cannot serve is a visible outcome, not a crash
         row["python"] = {"crash": f"{type(error).__name__}: {str(error)[:300]}", "intents": recorder.delta()}
     row["python"]["seconds"] = round(time.perf_counter() - started, 4)
     row["revision"] = {"before": before, "after": engine_module.revision(store)}
     if row["engine"] is not None:
-        row["engine"]["intents"] = _carried_out(vault, row["engine"]["intents"], recorder)
+        left = _carried_out(vault, row["engine"]["intents"], recorder)
+        row["engine"]["intents"] = {sink: [*written.get(sink, ()), *left.get(sink, ())] for sink in {**written, **left}}
         paths = list(dict.fromkeys(record["path"] for record in row["engine"]["records"]))
         row["engine"]["refs"] = engine_module.references(vault, paths, row["python"].get("reply")) if paths else {}
     return row
@@ -128,7 +153,8 @@ async def run(arguments: argparse.Namespace) -> int:
     runtime_state.join(runtime)
     os.environ[read_door.CONTROL_ENV] = str(runtime / "no-door.sock")
     async with AsyncExitStack() as stack:
-        if not arguments.vault and fixtures.FIXTURES[arguments.fixture].mode == fixtures.STORE:
+        generated_store = not arguments.vault and fixtures.FIXTURES[arguments.fixture].mode == fixtures.STORE
+        if generated_store:
             stack.enter_context(coordinator.store_mode(work))
         layout = None if arguments.vault else fixtures.FIXTURES[arguments.fixture].layout
         door = await stack.enter_async_context(serve.Door(vault, initialise=not arguments.vault, layout=layout))
@@ -143,6 +169,8 @@ async def run(arguments: argparse.Namespace) -> int:
         if not arguments.vault and not all(warm.values()):
             # Work that an earlier write left would look like something that a case wrote.
             raise SystemExit(f"the {arguments.fixture} vault did not come to rest: {warm}")
+        if generated_store and any(case.op == "recall" for case in cases):
+            await door.settle_recall()
         # Python shows a page's links as they are stored until a background pass has read the newest save.
         await asyncio.to_thread(find._get_query_resolver, vault)  # noqa: SLF001
         store = state_paths.vault_state_dir(vault) / "collections.sqlite"

@@ -143,7 +143,7 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
         read_door_control._send(door, {"link": "lease", "release": __version__})
         assert json.loads(lines.readline()) == {"release": __version__}
         read_door_control._send(door, {"oldest_window": None})
-        assert json.loads(lines.readline()) == {"lease": None}
+        assert json.loads(lines.readline())["lease"] is None
         assert checked == [vault], "the next door is let in only after the check"
         read_door_control._send(door, last)
     serving.join(timeout=60)

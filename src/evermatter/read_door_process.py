@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 WAIT_SECONDS = 0.25
 _SAMPLES = 256
 #: How long the reads that run may go on once the door is told to end: the ingress waits no longer for any of them.
-FINISH_SECONDS = (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
+FINISH_SECONDS = (max(map(read_door.budget_ms, read_door.COMMANDS)) + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
 
@@ -262,6 +262,8 @@ class Gate:
         if attempt.served and attempt.remaining_ms() < -read_door.SILENCE_MS:
             # The ingress stopped waiting and the worker answers; the receipt over-reports, which is safe.
             attempt.served, attempt.reason = False, "late"
+        if not attempt.served:
+            attempt.take_back()
         return reply
 
     async def _shadow(self, scope: Any, receive: Any, send: Any, copy: str, length: str, first: str | None = None) -> None:
@@ -314,7 +316,8 @@ class Gate:
                 reads.append(read_door_shadow.Read(
                     command, copy=copy, reason=None if attempt.served else attempt.reason, compared=compared,
                     canary=canary, moved=moved,
-                    request=asked_for if compared is not None and compared.classes else None, input=digest,
+                    request=asked_for if compared is not None and read_door_shadow.worth_repeating(compared) else None,
+                    input=digest,
                     worker_ms=None if worker is None else worker.ms, door_ms=took, timings=attempt.timings or None))
             elif let_in:
                 # Without the worker's word for that, this may be the request of a caller with no login at all.
@@ -359,7 +362,8 @@ class Gate:
         try:
             if not attempt.served:
                 return handed_back(worker.body, left, attempt.kept_back), marks
-            return compare(worker.body, body, marks, attempt.kept_back), marks
+            return compare(worker.body, body, marks, attempt.kept_back,
+                           recall=attempt.command == read_door.RECALL), marks
         except ValueError:
             return Compared("unreadable"), marks
 

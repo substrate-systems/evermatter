@@ -14,6 +14,7 @@ import datetime as dt
 import functools
 import itertools
 import json
+import logging
 import os
 import secrets
 import signal
@@ -23,7 +24,7 @@ import sys
 import threading
 import time
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,8 @@ REPLY_GRACE_MS = 500
 CLOSE_BOUND_SECONDS = 2.0
 MAX_REPLY_BYTES = 64 << 20
 _HEADER = struct.Struct(">I")
+
+log = logging.getLogger(__name__)
 
 
 class EngineFailure(Exception):
@@ -210,15 +213,29 @@ class _Connection:
         self.started = _process_start(self.pid) if self.pid else None
         self.release = engine.get("version")
 
-    def call(self, frame: dict[str, Any], deadline: float) -> dict[str, Any]:
-        try:
-            _send(self.sock, frame)
-        except OSError as error:
-            raise EngineFailure("engine_exit") from error
-        reply = _receive(self.sock, deadline)
-        if reply.get("id") != frame.get("id"):
-            raise EngineFailure("engine_protocol")
-        return reply
+    def call(
+        self, frame: dict[str, Any], deadline: float, answer: Callable[[str, Any], Any] | None = None,
+    ) -> dict[str, Any]:
+        """Send one request and return its reply. ``answer`` answers what the engine asks before that."""
+        said = frame
+        while True:
+            try:
+                _send(self.sock, said)
+            except OSError as error:
+                raise EngineFailure("engine_exit") from error
+            reply = _receive(self.sock, deadline)
+            if reply.get("id") != frame.get("id"):
+                raise EngineFailure("engine_protocol")
+            if answer is None or reply.get("op") != "ask":
+                return reply
+            started = time.monotonic()
+            try:
+                told = answer(str(reply.get("ask")), reply.get("about"))
+            except Exception:  # noqa: BLE001 -- an empty answer says that nobody could look, and the engine refuses
+                log.warning("the read engine's question had no answer", exc_info=True)
+                told = None
+            said = {"id": frame["id"], "op": "answer", "answer": told,
+                    "worked_ms": (time.monotonic() - started) * 1000}
 
     def close(self) -> None:
         try:
@@ -392,8 +409,13 @@ class ReadEngineClient:
         digests: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
         wait_ms: int | None = None,
+        answer: Callable[[str, Any], Any] | None = None,
     ) -> EngineReply:
-        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up."""
+        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up.
+
+        ``answer`` takes a question that the engine asks before it replies, and what the question is about. None from
+        it, or an exception, says that nobody could look.
+        """
         wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
         deadline = time.monotonic() + wait_ms / 1000
         frame = {
@@ -407,16 +429,17 @@ class ReadEngineClient:
             "store": store,
             "digests": {"due_state": None, "governance": None, "access": None, "registry": None, **(digests or {})},
             "state": state or {},
+            "answers": answer is not None,
         }
         connection = None
         try:
             connection = self._checkout(deadline)
-            answer = connection.call(frame, deadline)
+            told = connection.call(frame, deadline, answer)
         except EngineFailure as failure:
             return self._fail(connection, failure.reason)
         except OSError:
             return self._fail(connection, "engine_exit")
-        status, reason = answer.get("status"), answer.get("reason")
+        status, reason = told.get("status"), told.get("reason")
         if status not in {"served", "not_served", "error"}:  # nosemgrep: ep-word-membership -- the wire's closed status set
             return self._fail(connection, "engine_protocol")
         self._checkin(connection)
@@ -425,11 +448,11 @@ class ReadEngineClient:
         return EngineReply(
             status=status,
             reason=reason,
-            reply=answer.get("reply"),
-            records=list(answer.get("records") or []),
-            intents=list(answer.get("intents") or []),
-            revision=answer.get("revision"),
-            timings=dict(answer.get("timings") or {}),
+            reply=told.get("reply"),
+            records=list(told.get("records") or []),
+            intents=list(told.get("intents") or []),
+            revision=told.get("revision"),
+            timings=dict(told.get("timings") or {}),
         )
 
     # -- the store grant ---------------------------------------------------------------------------------
@@ -695,6 +718,7 @@ def read_frame_state(
         procedure_approval,
         read_engine_unit_state,
         reserved_paths,
+        scene_frames,
         semantic_index,
         sensing,
         session_emission,
@@ -764,6 +788,7 @@ def read_frame_state(
         },
         "sources": {
             "corrections": str(source_corrections.receipt_root(root)),
+            "beside": [extraction_parts.FOLDER_SUFFIX, scene_frames.FRAMES_DIR_SUFFIX],
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
             "passage": find_parts.MAX_PASSAGE_CHARS,

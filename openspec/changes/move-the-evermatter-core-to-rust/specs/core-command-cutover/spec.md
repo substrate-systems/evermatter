@@ -25,6 +25,40 @@ Until Python's core paths retire, Python MAY hand the core facts of its own proc
 - **WHEN** the core lists the owner's collections, and Python hands it the count of notes that wait for a row
 - **THEN** the core reads and orders the collections itself, and the release step decides on the finished reply
 
+### Requirement: The worker names what is due until the core can
+
+Until Python's core paths retire, `recall_context` MAY take the rows of `relevant_due_refs` from the worker. When the rows come late, or do not cover the recall's store snapshot, the core MUST refuse the whole request by name. It MUST NOT leave the block out for that reason.
+
+#### Scenario: The worker does not answer in time
+
+- **GIVEN** a recall that reaches pages, and a worker that does not answer the core's question within its limit
+- **WHEN** the core serves the recall
+- **THEN** the core refuses it with `due_rows_late`
+- **AND** Python serves the same recall from its start
+
+#### Scenario: Something became due since the list was made
+
+- **GIVEN** a list of due items that covers the store up to one commit
+- **WHEN** a later commit adds, changes or deletes a page, a plan item or a record row, and a recall that reaches a page comes before the list covers that commit
+- **THEN** the core refuses the recall with `due_state_behind`, also when the list names nothing about that page, item or row
+- **AND** Python serves the same recall from its start
+
+### Requirement: A caller is told once, whichever process answers
+
+An upkeep item, the advice to save an episode and a new vocabulary entry SHALL reach a caller as often as they would from the worker alone. A worker that starts again beside a door SHALL still know what a caller was told; a worker without a door forgets it. The worker SHALL stay the only owner of the state that decides the first two. A process that holds a copy of that state MUST NOT answer a recall that may carry one of them, or any recall while its copy may be out of date.
+
+#### Scenario: Two recalls open one session together
+
+- **GIVEN** an upkeep item that waits for the caller, and a read door that serves recalls
+- **WHEN** the caller's first two recalls arrive at the same moment
+- **THEN** exactly one of the two replies carries the item
+
+#### Scenario: A process starts again in the middle of a session
+
+- **GIVEN** a session in which the caller was told of an upkeep item and of a new vocabulary entry
+- **WHEN** the read door or the worker starts again, and the caller recalls once more
+- **THEN** the reply carries neither of them again
+
 ### Requirement: Conformance with Python precedes the switch
 
 A command SHALL switch to the core only after its results match Python's. The comparison SHALL cover the reply and every effect of the command, including receipts. A difference in what a caller may see SHALL block the switch, whatever the overall match rate is. An uncompared or unported case SHALL count as neither matched nor passed.
@@ -150,6 +184,48 @@ While a read command is `on`, Python SHALL answer each request that the core can
 
 - **WHEN** the switch goes from `on` to `off` and the service restarts
 - **THEN** Python answers every request, and the store needs no step for it
+
+### Requirement: A wait for the core never costs more than it saves
+
+Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with Python's own answer after a late core included, next to how long they did wait. The bound of a command that is `on` SHALL come from these times. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
+
+#### Scenario: The core is slower than the bound
+
+- **WHEN** the shadow measures a search that takes the core longer than a bound
+- **THEN** the status counts that bound, the wait for a silent core and Python's own time for this search
+
+#### Scenario: A search that only Python can answer
+
+- **WHEN** the owner asks for a deep search while searches are `on`
+- **THEN** Python gets the request without a place in the core's queue and without a question to the core
+
+### Requirement: The release of every page that a search names is decided
+
+The core SHALL name each page and file that a search reply shows, a hit or beside one. The release step SHALL decide each of them before the reply leaves. When one of them may not leave, or a hit is not named, Python SHALL serve the request whole. The values of a dataset SHALL leave only when the whole file may. A search that finds nothing SHALL leave too. The receipts of a search SHALL be the ones that Python's own reply would write.
+
+#### Scenario: A page beside a hit is closed
+
+- **WHEN** the owner may see a hit, and not the page whose link led to it
+- **THEN** no part of the core's reply leaves, and Python answers
+
+#### Scenario: A link in an excerpt shows the title of a closed page
+
+- **WHEN** a hit may leave, and an excerpt of it shows a link by the title of a page that may not
+- **THEN** no part of the core's reply leaves, and Python answers
+
+#### Scenario: Only an excerpt of a dataset may leave
+
+- **WHEN** a search finds a value in a file of which the caller may see an excerpt only
+- **THEN** the value does not leave
+
+### Requirement: A search that Python cut short is no measure of the core
+
+When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. A difference in what a caller may see SHALL count in that case too.
+
+#### Scenario: The service has just started
+
+- **WHEN** Python answers a search before its index is ready, and says so, and the core finds more
+- **THEN** the search counts as not compared, and neither as equal nor as different
 
 ### Requirement: A shadowed read costs its caller nothing
 

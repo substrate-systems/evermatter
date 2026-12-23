@@ -31,6 +31,7 @@ from test_vault_store_default_migration import _lease_environment
 
 from evermatter import (
     access,
+    commands,
     kbdir,
     read_door_supervisor,
     write_intake_kept,
@@ -49,8 +50,11 @@ pytestmark = pytest.mark.timeout(1500, method="signal")
 
 ON = {"EVERMATTER_READ_DOOR_READ_MEMORY": "on", "EVERMATTER_READ_DOOR_RECORD_MEMORY": "on"}
 SHADOW = dict.fromkeys(ON, "shadow")
-#: A save notice that a process had no time to finish: no count, or a count and then no name.
-UNFINISHED_NOTICE = re.compile(re.escape(write_intake_notice.UNKNOWN_LINE) + r"|see review\.\\*\"")
+#: What a process says that had no time to finish: a save notice without a count, or with a count and then no name, and
+#: a search before its index is ready.
+UNFINISHED_NOTICE = re.compile("|".join([
+    *map(re.escape, (write_intake_notice.UNKNOWN_LINE, commands._SEARCH_NOTICE_WARMING, commands._SEARCH_NOTICE_RECENT)),
+    r"see review\.\\*\""]))
 #: What the lease coordinator of these services wants, and another value. Both are made up.
 LEASE_CREDENTIAL, WRONG_CREDENTIAL = "invented-credential-of-the-lease", "another-credential-of-the-lease"
 SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up value of a scrubbed form
@@ -141,17 +145,19 @@ def answered(call) -> tuple[int, list[str], str]:
     return response.status_code, sorted(response.headers), CLOCK.sub("", response.text)
 
 
-def same_from_both(service: Service, calls: dict) -> dict:
-    """The replies to ``calls``, once each went the way it names and the worker alone gave the same reply."""
+def same_from_both(service: Service, calls: dict, on: dict = ON, *, ready=lambda: True) -> dict:
+    """The replies to ``calls``, once each went the way it names and the worker alone gave the same reply. ``ready``
+    says when the worker, which has just started then, has read what the replies need."""
     def replies():
         return {name: answered(call) for name, (_, call) in calls.items()}
 
-    service.running(**ON)
+    service.running(**on)
     ways = {name: in_time(service, call)[1] for name, (_, call) in calls.items()}
     assert ways == {name: way for name, (way, _) in calls.items()}
     through_the_door = replies()
     service.running()
     assert service.door() == {"state": "off", "reason": "switch", "summary": service.door()["summary"]}
+    service.until(ready, 120)
     for name, reply in replies().items():
         for by_the_worker, before in zip(reply, through_the_door[name], strict=True):
             if by_the_worker != before:
@@ -379,7 +385,7 @@ def wake(service: Service) -> None:
     longer than a test may wait."""
     if service.door()["ingress"]["shadow"]["resting"] is not None:
         service.stop()
-        service.running(**SHADOW)
+        service.running(**service.settings)
 
 
 def compared(service: Service, command: str, call, *verdicts: str) -> dict:
@@ -401,10 +407,10 @@ def compared(service: Service, command: str, call, *verdicts: str) -> dict:
     return service.shadow(command)
 
 
-def handed_back(service: Service, reason: str, call) -> dict:
-    """The shadow's count for page reads once the door handed one more back for ``reason``."""
+def handed_back(service: Service, reason: str, call, command: str = "read_memory") -> dict:
+    """The shadow's count for ``command`` once the door handed one more back for ``reason``."""
     def count() -> int:
-        return service.shadow()["handed_back"].get(reason, {}).get("count", 0)
+        return service.shadow(command)["handed_back"].get(reason, {}).get("count", 0)
 
     before = count()
 
@@ -416,7 +422,7 @@ def handed_back(service: Service, reason: str, call) -> dict:
         return count() > before
 
     service.until(more, 2 * READY_SECONDS)
-    return service.shadow()
+    return service.shadow(command)
 
 
 def canary_reads(service: Service, page: str) -> None:

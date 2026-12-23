@@ -30,6 +30,14 @@ Reads 1 still ships with four kinds of help from Python. The door sends the firs
 
 None of them ranks or chooses, and only `released` and `tombstones` decide a release. Where the facts leave room for a decision, the engine refuses, and the door's release step decides again on the finished reply. Each one moves into the core before Python's core paths retire.
 
+One block is an exception until it moves: `relevant_due_refs` in `recall_context`. Python still makes it, because the list of due items lives in the worker's memory.
+- The engine asks the worker once for each recall, with all reached pages in one frame.
+- The wait has its own limit. When it ends without an answer, Python serves the whole recall under the refusal `due_rows_late`. The reply never leaves the block out on its own, because a missing block reads as "nothing is due".
+- The answer carries the commit that the due list covers. When a page changed after that commit, the engine refuses with `due_state_behind`.
+- The engine's status counts the questions, the late answers and the time they take, so that the shadow shows their cost.
+
+This block has to move to Rust before the retirement piece removes a Python core path.
+
 Alternative rejected: a PyO3 module in the serving process. It shares the interpreter lock. It also brings a second SQLite library into a process that already has the store open, which SQLite names as a cause of corruption.
 
 ### D2. The core is one process, and models run outside it
@@ -82,8 +90,8 @@ Alternative rejected: a class field on the command definition in code. It would 
 |---|---|---|
 | Judge | A core command that got slower stays visible on the installed service until it is fixed. No pull request is checked for it yet | none |
 | Reads 1 | Page read and records query come from the core | none; its switch waits for the judge |
-| Reads 2 | Recall comes from the core, with the hook's session fetch | reads 1 |
-| Reads 3 | Search comes from the core | reads 2, the graph evaluation |
+| Reads 2 | Search comes from the core | reads 1, the graph evaluation |
+| Reads 3 | Recall comes from the core, with the hook's session fetch | reads 2, whose ranking it uses |
 | Writer design | A design that a critic passed, with the store spike's open items settled | attribution of today's writes |
 | Writes 1 | Note writes come from the core | the writer design, the gate |
 | Reads 4 | The other sub-second reads | reads 3 |
@@ -101,7 +109,7 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 **Serving (`on`)**
 - The ingress offers the door a matching request of at most 64 KiB. The door serves it whole or passes it. A pass has written nothing, and the worker then answers as if there were no door. A door that is late, or whose finished reply is too long or fails, can have written its receipt. While a command is `on`, a request that the worker has received is never sent again.
 - The door also passes a read that the time limit would cut, a records query that would lack a save which its caller has just sent, and a reply that is longer than the shadow compares (2 MiB). A page read sees the store's last commit, as Python's does.
-- The door serves only the vault owner's page reads and records queries.
+- The door serves only the vault owner's page reads, records queries and searches.
 - The door serves only through an engine of its own release. With any other it never becomes ready (`engine_version`), so no older engine serves or counts under `this_release`.
 - The door tells the caller of failed saves as the worker does, from the same store.
 - A page read can ask for the whole file (`include_raw`), and the worker refuses that when the stored file holds a secret. The engine states the stored text where the reply shows it otherwise. The door scans that text as the worker does, and passes the read when it holds a secret or when the filter masks any part of the reply (`scrubbed`).
@@ -174,7 +182,31 @@ A `governance` difference counts at once and is never excused. The worker's seco
 
 **A busy worker.** The door ends when its worker takes more than five seconds to renew the lease, and the manager starts another. That costs the shadow reads, which are counted as handed back, and never the caller's time. The status counts the door's restarts by reason, and names this one `worker_slow`.
 
-**Off** is the default. The service then starts neither the engine nor the door, holds no copy of a request, and writes none of the files above. The settings are `EVERMATTER_READ_ENGINE`, the engine's memory grant `EVERMATTER_READ_ENGINE_MEMORY_MB`, without which no engine starts, and `EVERMATTER_READ_DOOR_READ_MEMORY` and `EVERMATTER_READ_DOOR_RECORD_MEMORY` for the two commands. The service reads them when it starts, so each change needs a restart.
+**Search (reads 2)** goes through the same door, with these differences:
+- *Its own time limit.* A caller may wait one second for the door, and a copy in shadow may take five. A caller whose engine is late waits for that limit, for the 0.2 seconds that a silent door gets, and then for Python's whole answer. That is worse than no door. So the status gives, for each of five limits, the median and the 95th percentile of what callers would have waited with the switch `on` (`if_on_ms`), next to what they did wait. The searches that the engine hands back are in it too. The limit for `on` is chosen from these numbers before the switch, and the switch stays in shadow while no limit is better than the worker alone.
+- *A `deep` search* is asked of the engine without `deep`, which finds the same hits. The door adds the pack with the worker's own function, over the revision that the engine read, or passes (`store_moved`).
+- *No wait for a known refusal.* A `deep` search with its graph neighbourhood, a query within projects, and a search that the worker would rank again with its reranker go to the worker before they take a place in the door or reach the engine (`graph_enrich_unported`, `projects_unported`, `reranker`).
+- *One search at a time.* A search may take one of the door's two places, so a slow one leaves the other to the page reads.
+- *A rest for each command.* Late searches end the shadow of searches alone. Memory pressure ends the shadow of every command.
+- *Every page that the reply names.* The engine sends a record of each hit and of each page that it shows beside one: the page that led to it, a page that cites it, a picture, the page that replaced it, a page whose title a link in an excerpt shows. The door decides the release of all of them, and passes the reply when one may not leave or when a hit has no record. The values of a dataset are raw content, so they leave at the full level or not at all. A search without hits names nothing, so nothing is decided, and it leaves with the receipts that the worker's own reply would write.
+- *What is compared.* The hits, their order, their citations and every other member of the reply, and the row of the search log. Two processes that compute the same vector score can round it to neighbouring values in the fourth decimal place. A reply shows that score only with `detail` at `full`, and `EXPLAINED` names a difference of one such step. The log row is compared without these scores.
+- *A search that the worker cut short*, because it was starting, ran out of time or lost a method, is not compared (`worker_cut`). Python tells its caller so in the reply. What only the door kept back still counts.
+
+**Recall state (reads 3).** A recall reads state that only the worker's memory holds. The worker stays its one owner. The door keeps a copy, and asks the worker nothing during a recall.
+- *A fourth connection*, `state`, on the control link. The worker sends every part below when it opens, then each change under the next number. Each lease answer, about once a second, names the newest number. A door that lacks it, or lacks the connection, passes the recall (`recall_state_behind`).
+- *Due items.* When the connection opens, the worker sends its whole list in pieces, with the commit that the list covers. After that it sends only the changed entries, with the commit that the list covers now. A commit without a due item moves that commit too. The engine compares it with the commit that it reads. Any later commit that touches what the list is made from passes the recall (`due_state_behind`): a page, a plan item or a record row that is new, changed or deleted, also one that the list does not name. No age in seconds counts as fresh.
+- *Told once*: the upkeep item and the advice to save an episode. The door finds from its copy whether a recall may carry one, by session starts, Dreamer flags and episode counts. It passes such a recall, so the worker alone tells and records it. The door counts every other recall in its copy at once, and reports it after the reply under a number of its own. The worker's next message names the last report that it holds, and the door adds its later ones again. A lost report can shift an advice, or repeat the notice that the Dreamer failed.
+- *Small facts*, sent when they change: the pages that use raises, and whether the page corpus is published.
+- *How old a copy can be.* The due list is exact, by its commit. The worker looks at every other part once a second, and a lease answer names no state when the last look is more than two seconds old. So such a part is normally one second old, and never more than about three. The worst that this costs is an advice, or the rank that use gives a page, one recall later, or an upkeep item at the next start of a session. No reply says something wrong because of it.
+- *What a recall leaves.* The door keeps no log and no sidecar of its own. After the reply it gives the worker the row that a later check of the packet's use needs, and the line of the activation log. The worker writes both as it writes its own.
+- *What a conversation was told of the vocabulary* stays in its database, with a claim that must win before the reply leaves.
+- *A second frame*, with a limit of 150 ms, is only for a part that cannot be sent. None is known.
+- *In shadow* the judge leaves out the upkeep item, the episode advice and the vocabulary block, and counts each by name under `not_compared`.
+- *Proof before `on`.* One test plays a session through Python alone and through the door: its start, a second recall, a due advice, a save in between, a restart of the door, a restart of the worker, and two recalls at the same moment. The parts that are told once come out the same, and once.
+
+Alternatives rejected: a new file that both processes write, and a question to the worker during a recall, which waits for its interpreter lock.
+
+**Off** is the default. The service then starts neither the engine nor the door, holds no copy of a request, and writes none of the files above. The settings are `EVERMATTER_READ_ENGINE`, the engine's memory grant `EVERMATTER_READ_ENGINE_MEMORY_MB`, without which no engine starts, and `EVERMATTER_READ_DOOR_READ_MEMORY`, `EVERMATTER_READ_DOOR_RECORD_MEMORY`, `EVERMATTER_READ_DOOR_ASK_MEMORY` and `EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT` for page reads, records queries, searches and recalls. The service reads them when it starts, so each change needs a restart.
 
 ### D11. The engine is an optional package of its own
 

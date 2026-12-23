@@ -73,7 +73,7 @@ impl Links {
 }
 
 /// `context_refs.emitted`.
-fn emitted(text: &str) -> String {
+pub fn emitted(text: &str) -> String {
     spelled(text, SCHEMES[1])
 }
 
