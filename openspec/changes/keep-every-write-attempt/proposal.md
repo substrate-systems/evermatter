@@ -43,6 +43,7 @@ The operator's requirements (2026-11-30) are:
 - `records` owns exact scalar coercion and the JSON-text reading of a Records edit reference.
 - `planning` owns the JSON-text reading of a plan item edit reference.
 - `command-surface` owns the typed refusal that names every failing field.
+- `client-artifact-preservation` owns what a hand-over of a file that was stored already reports as not recorded.
 
 ## Impact
 

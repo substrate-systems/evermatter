@@ -59,6 +59,7 @@ from .vault import (
     read_bounded_guarded_bytes,
     read_guarded_text,
     walk_vault_md,
+    with_newline,
 )
 from .writer_lease import (
     active_manager,
@@ -88,6 +89,8 @@ MIN_BYTES_PER_SECOND = 256 * 1024
 _CLOUD_ADOPTION_CEILING = 200 * 1024 * 1024
 ADOPTION_CEILING_ENV = "EVERMATTER_ADOPTION_MAX_FILE_BYTES"
 _MAX_FILE_ID_CHARS = 256
+#: Why a hand-over of a file that was there already reports a text or field as `not_recorded`.
+_PAGE_UNCHANGED = "the original was already preserved; its page is unchanged"
 _MAX_CONTENT_TYPE_CHARS = 255
 _MAX_ADOPTION_KEY_CHARS = 512
 _MAX_ADOPTION_TRIGGER_CHARS = 64
@@ -1591,9 +1594,12 @@ def _revision_filename(
 
 
 def _earlier_source(
-    vault_root: Path, sha256: str, *, raw_protection: bool
+    vault_root: Path, sha256: str, *, raw_protection: bool, title: str | None = None,
+    sent: Mapping[str, object] | None = None,
 ) -> tuple[DuplicateArtifact | None, bool]:
     """The Source anywhere in the lane that keeps these exact bytes as a file, and whether the index could answer.
+
+    With `sent`, the capture's own fields, the answer names those that the page does not hold.
 
     An owner-only capture is never matched: its pairing is proved by the protection layer, which answers
     for an Evidence page and has no Source form, so a protected hand-over always stores its own copy.
@@ -1605,8 +1611,44 @@ def _earlier_source(
     )
     if lookup.hit is None:
         return None, lookup.available
-    hit = lookup.hit
-    return DuplicateArtifact(hash=sha256, path=hit.payload.artifact_path or "", sidecar_path=hit.path, ref=hit.ref), True
+    return _as_stored(vault_root, lookup.hit, sha256, title=title, sent=sent), True
+
+
+def _as_stored(
+    vault_root: Path, hit: duplicates.Duplicate, sha256: str, *, title: str | None = None,
+    sent: Mapping[str, object] | None = None,
+) -> DuplicateArtifact:
+    """The found Source page as a stored artifact; with `sent`, it names the capture's fields that the page lacks."""
+    left_out: tuple[dict[str, str | None], ...] = ()
+    if sent is not None:
+        from .add import fields_left_out
+
+        held = str(hit.payload.frontmatter.get("title") or "")
+        named = title is not None and (held == title.strip() or held.startswith(_batch_title(title.strip(), "")))
+        left_out = fields_left_out(vault_root, hit, title=None if named else title, **sent)
+    return DuplicateArtifact(hash=sha256, path=hit.payload.artifact_path or "", sidecar_path=hit.path, ref=hit.ref,
+                             fields_not_applied=left_out)
+
+
+def _batch_title(title: str, filename: str) -> str:
+    """One title per file of a batch, because each becomes its own page."""
+    return f"{title} — {filename}"
+
+
+def _transcription_outcome(vault_root: Path, page: str, text: str) -> dict[str, object]:
+    """Whether the page of a file that was there already holds the caller's text of it: that page is never changed."""
+    from . import extraction_parts
+    from .transcript_links import UNREADABLE
+
+    try:
+        content, _guard = read_guarded_text(vault_root, vault_root / page)
+        held = extraction_parts.whole_text(vault_root, vault_root / page, content)
+    except UNREADABLE:
+        _log.warning("%s cannot be read whole, so its text counts as another one", page)
+        held = None
+    if held == with_newline(text, "\n").strip():
+        return {"state": "recorded", "page": page}
+    return {"state": "not_recorded", "reason": _PAGE_UNCHANGED}
 
 
 def _with_unavailable_warning(payload: Mapping[str, object], available: bool, subject: str) -> dict[str, object]:
@@ -2288,7 +2330,7 @@ def _commit_staged_sources(
                 # One title per artifact, because each becomes its own source
                 # page. A batch would otherwise land several pages under one
                 # name and rely on uniquify to tell them apart.
-                item_title = title if len(staged) + settled == 1 else f"{title} — {artifact.filename}"
+                item_title = title if len(staged) + settled == 1 else _batch_title(title, artifact.filename)
                 # Read before the guard, so a slow or hostile PDF never holds the mutation boundary.
                 claimed_url = source_fields.get("url")
                 identity = (
@@ -2311,6 +2353,7 @@ def _commit_staged_sources(
                     )
                 if key is not None:
                     source_imports.require_single_original(add_module.source_artifact_name(artifact.filename))
+                transcript, transcript_warnings = _redacted_transcript(transcripts, index)
                 import_capture = (
                     source_imports.ImportCapture.bind(vault_root, key, artifact, title=item_title, source_fields=source_fields)
                     if key is not None else None
@@ -2328,10 +2371,12 @@ def _commit_staged_sources(
                             wrote_import_receipt = True
                             mark_active_mutation_committed()
                         if previous is not None:
-                            duplicate = DuplicateArtifact(
-                                artifact.sha256, previous.payload.artifact_path, previous.path, previous.ref,
-                            )
+                            duplicate = _as_stored(
+                                vault_root, previous, artifact.sha256, title=title, sent=source_fields)
                             outcomes[index] = _already_stored_outcome(artifact, duplicate, lane="source")
+                            if transcript:
+                                outcomes[index]["transcription"] = _transcription_outcome(
+                                    vault_root, duplicate.sidecar_path, transcript)
                             if repaired:
                                 warnings = list(outcomes[index].get("warnings", []))
                                 _schedule_media(
@@ -2350,9 +2395,9 @@ def _commit_staged_sources(
                     else:
                         duplicate, available = _earlier_source(
                             vault_root, artifact.sha256, raw_protection=bool(source_fields.get("raw_protection")),
+                            title=title, sent=source_fields,
                         )
                     if duplicate is None:
-                        transcript, transcript_warnings = _redacted_transcript(transcripts, index)
                         diarize, tracks, language_pin = artifact.diarize, artifact.tracks, None
                         if (
                             correction_speech_original is not None
@@ -2404,11 +2449,9 @@ def _commit_staged_sources(
                     mark_active_mutation_committed()
                 if duplicate is not None:
                     outcomes[index] = _already_stored_outcome(artifact, duplicate, lane="source")
-                    if transcripts and index in transcripts:
-                        outcomes[index]["transcription"] = {
-                            "state": "not_recorded",
-                            "reason": "the original was already preserved; its page is unchanged",
-                        }
+                    if transcript:
+                        outcomes[index]["transcription"] = _transcription_outcome(
+                            vault_root, duplicate.sidecar_path, transcript)
                     continue
                 payload = _with_unavailable_warning(result.as_dict(), available, "this file")
                 if payload.get("artifact_path"):
@@ -2789,6 +2832,7 @@ def preserve_artifacts(
                     held = evidence_reuse.reuse(
                         vault_root, scope=scope, category=category, sha256=artifact.sha256, protected=protected,
                         filename=artifact.filename, description=description, sensitivity=declared_sensitivity,
+                        title=page_title if title is not None else None, domain=domain,
                     )
                     if held.duplicate is None:
                         with artifact.path.open("rb") as stream:
@@ -2826,17 +2870,17 @@ def preserve_artifacts(
                         **held.duplicate.receipt(size=artifact.size, content_type=artifact.content_type),
                     }
                     disclose_retained_speaker_choice(outcomes[index], artifact.diarize, artifact.tracks)
-                    if index in transcribed:
-                        outcomes[index]["transcription"] = {
-                            "state": "not_recorded",
-                            "reason": "the original was already preserved; its page is unchanged",
-                        }
-                    for field, supplied in (("caption", description), ("title", title if one_file else None), ("domain", domain)):
-                        if supplied is not None:
-                            outcomes[index][field] = {
-                                "state": "not_recorded",
-                                "reason": "the original was already preserved; its page is unchanged",
-                            }
+                    if (kept_text := _redacted_transcript(transcribed, index)[0]) is not None:
+                        outcomes[index]["transcription"] = _transcription_outcome(
+                            vault_root, held.duplicate.sidecar_path, kept_text)
+                    left_out = {entry["field"] for entry in held.duplicate.fields_not_applied}
+                    if description is not None:
+                        outcomes[index]["caption"] = (
+                            {"state": "not_recorded", "reason": _PAGE_UNCHANGED} if "description" in left_out
+                            else {"state": "recorded", "page": held.duplicate.sidecar_path})
+                    for field in ("title", "domain"):
+                        if field in left_out:
+                            outcomes[index][field] = {"state": "not_recorded", "reason": _PAGE_UNCHANGED}
                     _add_citation(outcomes[index], held.duplicate.sidecar_path)
                     continue
                 payload = result.as_dict()

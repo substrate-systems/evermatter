@@ -34,6 +34,7 @@ from evermatter import (
     held_uploads,
     local_ingress,
     private_state,
+    source_imports,
     upload_handoff,
     write_intake,
     write_intake_kept,
@@ -103,6 +104,10 @@ def _kept_row(vault: Path, ref: str) -> sqlite3.Row:
 
 def _pinned_files(vault: Path) -> list[Path]:
     return sorted(write_intake_pins._store(vault).glob("*.bin"))  # noqa: SLF001
+
+
+def _vault_files(vault: Path) -> dict[Path, bytes]:
+    return {path: path.read_bytes() for path in vault.rglob("*") if path.is_file()}
 
 
 @pytest.fixture
@@ -350,27 +355,33 @@ class _Cards:
         self.lane = tool.removeprefix("save_")
         self.sent = ({"title": "Card", "source_kind": "app-note", "why": "keep the card"} if self.lane == "source"
                      else {"scope": "Clinic", "category": "Appointments"})
+        #: The argument that says why or what the file is, and the name under which a reply reports it.
+        self.note, self.reported = ("why", "why_captured") if self.lane == "source" else ("description", "description")
 
     def upload(self, number: int) -> dict:
         return held_uploads.hold(
             self.vault, io.BytesIO(_PHOTO + bytes([number])), lane=self.lane, filename=f"card-{number}.png",
             content_type="image/png", max_bytes=1024 * 1024)["file"]
 
-    def save(self, *numbers: int, text: str | None = None) -> dict:
+    def save(self, *numbers: int, text: str | None = None, note: str | None = None) -> dict:
         call = {**self.sent, "files": [self.upload(number) for number in numbers]}
         if text is not None:
-            call["options"] = {"transcriptions": [{"file_id": file["file_id"], "text": text} for file in call["files"]]}
+            call["options"] = {**self.sent.get("options", {}), "transcriptions": [
+                {"file_id": file["file_id"], "text": text} for file in call["files"]]}
+        if note is not None:
+            call[self.note] = note
+        self.call = call
         return _mcp_call(self.mcp, self.tool, call)
 
-    def land(self, *numbers: int, text: str | None = None) -> dict:
-        reply = self.save(*numbers, text=text)
+    def land(self, *numbers: int, **words: str) -> dict:
+        reply = self.save(*numbers, **words)
         assert "error" not in reply, reply
         return reply
 
-    def keep(self, *numbers: int, text: str | None = None) -> str:
+    def keep(self, *numbers: int, **words: str) -> str:
         """A save that meets a busy writer after it staged its files; returns the ref of its kept row."""
         with _Hold(self.holder, self.vault):
-            return self.save(*numbers, text=text)["error"]["kept"]["ref"]
+            return self.save(*numbers, **words)["error"]["kept"]["ref"]
 
     def redeem(self, ref: str, **overrides) -> dict:
         reply = _mcp_call(self.mcp, "manage_memory", {"operation": "review.redeem_save", "arguments": {
@@ -459,6 +470,164 @@ def test_a_kept_file_save_stays_whole_until_every_file_is_stored(vault: Path, ca
         for reply in (cards.save(1, 2), cards.redeem(ref)):
             assert reply["summary"] == {"stored": 0, "failed": 1, "already_stored": 1}, reply
             assert_kept()
+
+
+_WORDS = pytest.mark.parametrize("words", [{"text": "Card text."}, {"note": "The card of the spring visit."}],
+                                 ids=["transcription", "note"])
+_EITHER_WAY = pytest.mark.parametrize("again", [False, True], ids=["redeem", "sent-again"])
+
+
+@_BOTH_LANES
+@_WORDS
+@_EITHER_WAY
+def test_a_kept_file_save_stays_while_the_vault_lacks_its_words(
+    vault: Path, cards: _Cards, words: dict[str, str], again: bool,
+) -> None:
+    """Defect: the row closed and its text went with it, although the reply said that the text was not recorded."""
+    cards.land(1)
+    ref = cards.keep(1, **words)
+    before, pinned, stored = _kept_row(vault, ref)["arguments"], _pinned_files(vault), _vault_files(vault)
+
+    reply = cards.land(1, **words) if again else cards.redeem(ref)
+
+    assert ("transcription" if "text" in words else cards.reported) in reply["next_action"], reply
+    assert again or reply["redeemed"] == {"ref": ref, "state": "kept"}
+    assert _open(vault, ref) and _kept_row(vault, ref)["arguments"] == before is not None
+    assert _pinned_files(vault) == pinned and len(pinned) == 1
+    assert _vault_files(vault) == stored
+
+
+@_BOTH_LANES
+@_WORDS
+@_EITHER_WAY
+def test_a_kept_file_save_closes_when_the_vault_holds_its_words_too(
+    vault: Path, cards: _Cards, words: dict[str, str], again: bool,
+) -> None:
+    cards.land(1, **words)
+    cards.land(2, **words)
+    ref = cards.keep(1, 2, **words)
+    stored = _vault_files(vault)
+
+    reply = cards.land(2, 1, **words) if again else cards.redeem(ref)
+
+    assert "next_action" not in reply, reply
+    assert (_kept_row(vault, ref)["state"], _kept_row(vault, ref)["arguments"]) == ("applied", None)
+    assert _pinned_files(vault) == [] and _vault_files(vault) == stored
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("way", ["redeem", "redeem-whose-process-died", "sent-again"])
+def test_a_kept_save_that_stores_one_file_and_leaves_out_the_text_of_another_stays(
+    vault: Path, cards: _Cards, way: str,
+) -> None:
+    """Defect: the save stored something, so its row closed, and the text of the file that was there already was lost."""
+    cards.land(1)
+    ref = cards.keep(1, 2, text="Card text.")
+    before, pinned = _kept_row(vault, ref)["arguments"], _pinned_files(vault)
+
+    if way == "redeem-whose-process-died":
+        _redeem_and_die(vault, "terminal_persisted", ref, {})
+    else:
+        reply = _mcp_call(cards.mcp, cards.tool, cards.call) if way == "sent-again" else cards.redeem(ref)
+        assert reply["summary"]["stored"] == 1 and "transcription" in reply["next_action"], reply
+        assert way == "sent-again" or reply["redeemed"] == {"ref": ref, "state": "failed"}
+    write_intake_sweep.sweep(vault)
+
+    row = _kept_row(vault, ref)
+    assert row["state"] == ("kept" if way == "sent-again" else "failed") and row["arguments"] == before
+    assert _pinned_files(vault) == pinned and len(pinned) == 2
+    if way == "sent-again":
+        assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "kept"}
+        assert _open(vault, ref) and _pinned_files(vault) == pinned
+        return
+    error = write_intake.read(vault, ref)["queued_write"]["error"]
+    assert error["code"] == "SAVE_INCOMPLETE" and "transcription" in error["message"], error
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+@pytest.mark.parametrize("title", ["Tide note", "Another note"], ids=["same-title", "other-title"])
+def test_a_text_save_sent_again_that_finds_its_copy_closes_its_row_only_with_all_its_fields(
+    vault: Path, cards: _Cards, title: str,
+) -> None:
+    text = {**cards.sent, "title": "Tide note", "content": "High water at the pier is at noon.\n"}
+    with _local_session("session-b"):
+        assert "error" not in _mcp_call(cards.mcp, "save_source", {**text, "title": title})
+    with _Hold(cards.holder, vault):
+        ref = _mcp_call(cards.mcp, "save_source", text)["error"]["kept"]["ref"]
+    stored = _vault_files(vault)
+    assert _open(vault, ref)
+
+    reply = _mcp_call(cards.mcp, "save_source", text)
+
+    assert reply["capture_outcome"] == "reused" and _vault_files(vault) == stored, reply
+    if title == text["title"]:
+        assert _kept_row(vault, ref)["state"] == "applied"
+        return
+    assert "title" in reply["next_action"] and _open(vault, ref)
+    assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "kept"}
+    assert _open(vault, ref) and _kept_row(vault, ref)["arguments"] is not None
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("words", [{}, {"text": "Card text."}], ids=["whole", "without-its-text"])
+def test_a_redeem_sent_again_gives_the_same_answer_and_writes_nothing(
+    vault: Path, cards: _Cards, words: dict[str, str],
+) -> None:
+    cards.land(1)
+    ref = cards.keep(1, **words)
+    first = cards.redeem(ref)
+    stored, pinned = _vault_files(vault), _pinned_files(vault)
+
+    again = cards.redeem(ref)
+
+    assert again.pop("replayed", True) is True
+    for reply in (first, again):
+        reply.pop("diagnostics", None)
+    assert again == first and first["redeemed"]["state"] == ("kept" if words else "applied")
+    assert _vault_files(vault) == stored and _pinned_files(vault) == pinned
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+@pytest.mark.parametrize("text", ["Card text.", None], ids=["with-a-text", "whole"])
+def test_a_kept_import_closes_only_when_its_page_holds_the_text(
+    vault: Path, cards: _Cards, text: str | None, monkeypatch,
+) -> None:
+    """Defect: a file that its import ID finds dropped the transcription without a word."""
+    monkeypatch.setattr(source_imports, "issuer_key", lambda value: hashlib.sha256(value.encode()).hexdigest())
+    cards.sent["options"] = {"import_identity": "photo-1"}
+    cards.land(1)
+    ref = cards.keep(1, text=text)
+
+    reply = cards.redeem(ref)
+
+    assert reply["redeemed"] == {"ref": ref, "state": "kept" if text else "applied"}, reply
+    assert ("transcription" in reply.get("next_action", "")) is bool(text), reply
+    assert _open(vault, ref) is bool(text) and len(_pinned_files(vault)) == (1 if text else 0)
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+def test_a_source_file_saved_again_names_each_field_that_its_page_does_not_hold(cards: _Cards) -> None:
+    """Defect: a Source file that was there already dropped the call's reason, tags and link record without a word."""
+    post = {"provider": "example", "provider_id": "tide-1", "url": "https://example.com/tide",
+            "description": "High water at noon."}
+    given = {"url": "https://example.com/tide", "tags": ["Tide Table"], "projects": ["harbour"],
+             "document_form": "field-log", "sensitivity": ["health"], "options": {"link": post}}
+    cards.sent.update(given)
+    cards.land(1)
+
+    assert "fields_not_applied" not in cards.land(1)["files"][0]
+
+    cards.sent.update({
+        "title": "Another card", "source_kind": "field-notebook", "why": "another reason",
+        "url": "https://example.com/pier",
+        "tags": ["Pier"], "projects": ["pier"], "document_form": "abstract", "sensitivity": [],
+        "options": {"link": {**post, "url": "https://example.com/pier", "description": "Low water at six."}},
+    })
+    reply = cards.land(1)
+    fields = [row["field"] for row in reply["files"][0]["fields_not_applied"]]
+    assert fields == ["title", "source_kind", "url", "tags", "why_captured", "projects", "sensitivity",
+                      "document_form", "link"]
+    assert all(field in reply["next_action"] for field in fields)
 
 
 @pytest.mark.parametrize("cards", ["save_evidence"], indirect=True)

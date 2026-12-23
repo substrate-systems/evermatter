@@ -356,8 +356,9 @@ def _without_graph_rebuild_handoff(result: Any) -> Any:
 #: for one release, reporting `already_stored` as `stored`, so a reader that
 #: needs to tell a fresh commit from a duplicate reads `state`.
 _ARTIFACT_STATES = frozenset({"stored", "already_stored", "failed"})
-#: How many families, and how many characters of a `fields_not_applied` value, one projected row carries.
+#: How many families, how many `fields_not_applied` entries and how many characters of a value one projected row carries.
 _FAMILIES_SHOWN = 64
+_NOT_APPLIED_FIELDS = 16
 _NOT_APPLIED_CHARS = 300
 
 
@@ -734,16 +735,48 @@ def matched_earlier_capture(result: Any) -> bool:
 def files_already_stored(result: Any) -> int | None:
     """How many files a save that wrote nothing found stored with their own bytes; 0 for a capture that sends no file.
 
-    None where the vault does not hold all of it, such as a batch in which another file failed. Read this before the
-    reply's projection, which leaves the capture's outcome out of a file save.
+    None where the vault does not hold all of it, such as a batch in which another file failed or a text that the
+    earlier copy lacks (`input_not_recorded`). Read this before the reply's projection, which leaves the capture's
+    outcome out of a file save.
     """
     from .client_artifacts import reused_copy
 
     leaf = result["leaf_result"] if is_canonical_terminal(result) else result
-    if not matched_earlier_capture(leaf):
+    if not matched_earlier_capture(leaf) or input_not_recorded(leaf):
         return None
     rows = leaf.get("files") or ()
     return len(rows) if all(reused_copy(row) for row in rows) else None
+
+
+def input_not_recorded(result: Any) -> list[str]:
+    """The arguments of a save that the vault does not hold after it: its file or text was there already without them.
+
+    Read from the full result or from its public reply. A file's name is not listed: the bytes identify the file.
+    """
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    if not isinstance(leaf, Mapping):
+        return []
+    files = leaf.get("files")
+    names: list[str] = []
+    for part in (leaf, *(files if isinstance(files, (list, tuple)) else ())):
+        if not isinstance(part, Mapping):
+            continue
+        text, differing = part.get("transcription"), part.get("fields_not_applied")
+        if isinstance(text, Mapping) and text.get("state") == "not_recorded":
+            names.append("transcription")
+        for entry in differing if isinstance(differing, (list, tuple)) else ():
+            if isinstance(entry, Mapping) and isinstance(entry.get("field"), str) and entry["field"] != "filename":
+                names.append(entry["field"])
+    return list(dict.fromkeys(names))
+
+
+def _not_recorded_step(leaf_result: Any) -> str | None:
+    """What a save left out because an earlier copy answered it, and how to keep that."""
+    names = input_not_recorded(leaf_result)
+    if not names:
+        return None
+    return (f"Not saved: {', '.join(names)}. The page that already holds this file or text keeps its own. "
+            "To keep what was not saved, put it in a note that cites that page.")
 
 
 def is_reused_capture(leaf_result: Any) -> bool:
@@ -841,7 +874,7 @@ def _duplicate_outcome_projection(outcome: Mapping[str, Any]) -> dict[str, Any] 
         differing = outcome["fields_not_applied"]
         if not (
             isinstance(differing, (list, tuple))
-            and len(differing) <= 8
+            and len(differing) <= _NOT_APPLIED_FIELDS
             and all(
                 isinstance(entry, Mapping)
                 and set(entry) == {"field", "provided", "kept"}  # nosemgrep: ep-word-set -- the three field names of a `fields_not_applied` row, a closed record shape.
@@ -3358,6 +3391,8 @@ def project_terminal(
         compact["next_action"] = _correction_next_action(flagged[0][0], len(flagged))
     elif (filing_step := _unfiled_record_step(records_routing)) is not None:
         compact.setdefault("next_action", filing_step)
+    if (left_out := _not_recorded_step(leaf)) is not None:
+        compact["next_action"] = " ".join(filter(None, (left_out, compact.get("next_action"))))
     reply, operational = _agent_reply(
         compact,
         result,

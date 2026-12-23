@@ -87,6 +87,8 @@ class Running:
     effect: WriteEffect | None = None
     #: The files that a call which wrote nothing found stored already (`mutation_terminal.files_already_stored`).
     already_stored: int | None = None
+    #: Whether the reply names input that the vault does not hold (`mutation_terminal.input_not_recorded`).
+    left_out: bool = False
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -282,21 +284,24 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
         if same_row:
             _finish(vault_root, intake_id, claim, restore=taken.state, committed=False)
         if isinstance(result, Mapping):
-            return {**result, "redeemed": {"ref": ref, "state": taken.state}}
+            return {**_with_closing(result, running), "redeemed": {"ref": ref, "state": taken.state}}
         return result
-    if running.effect is writer_lease.WriteEffect.PARTIAL:
-        incomplete = write_intake._incomplete_save(leaf, result)  # noqa: SLF001 - share the intake's partial receipt
-        if incomplete is not None and _overrides_the_batch(taken.arguments, overrides):
+    whole = running.effect is writer_lease.WriteEffect.COMPLETE
+    if running.effect is writer_lease.WriteEffect.PARTIAL or (whole and running.left_out):
+        incomplete = incomplete_save(leaf, result)
+        if incomplete is not None and "unapplied" in incomplete and _overrides_the_batch(taken.arguments, overrides):
             # `unapplied` and the per-row outcomes index the call that the overrides produced, not the input this row keeps.
             incomplete = {**incomplete, "remediation": f"{incomplete['remediation']} The positions count the rows or "
                           "files that the redeem sent, which its overrides changed from the kept input."}
         if incomplete is not None:
-            result = {**result, "redeemed": {"ref": ref, "state": write_intake.FAILED},
+            # A file that failed is still to send, so the kept save stays in use until then.
+            result = {**(_with_closing(result, running) if whole else result),
+                      "redeemed": {"ref": ref, "state": write_intake.FAILED},
                       **({"saved_before": taken.saved} if taken.saved else {})}
             ending = (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None)
             _finish(vault_root, intake_id, claim, ending, committed=True)
             return result
-    if running.effect is not writer_lease.WriteEffect.COMPLETE:
+    if not whole:
         unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
         _finish(vault_root, intake_id, claim, _unknown(unknown))
         raise unknown
@@ -727,6 +732,35 @@ def _resent_step(title: Any, *, partly: bool) -> str:
     return f"Read {named(title)} once. {steps}"
 
 
+def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any] | None:
+    """The failure of a save that landed without all of its input, else None: rows or files it did not apply, or a
+    text or field of a file that was there already (`mutation_terminal.input_not_recorded`)."""
+    from . import write_intake
+    from .mutation_terminal import input_not_recorded
+
+    if (unapplied := write_intake._incomplete_save(arguments, result)) is not None:  # noqa: SLF001 - the drainer's own
+        return unapplied
+    if not (names := input_not_recorded(result)):
+        return None
+    return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
+            "message": f"the save landed without its {', '.join(names)}, which the earlier page of a file does not hold",
+            "remediation": f"Put what is missing in a note that cites that page. {_closing_step()}"}
+
+
+def _closing_step() -> str:
+    """What to do with a kept save once the vault holds all of it. A memory that takes no dismissal yet names none."""
+    from . import write_intake_kept
+
+    return ("Once it is saved, dismiss the kept save." if write_intake_kept.person_parts_on()
+            else "Once it is saved, leave the kept save as it is.")
+
+
+def _with_closing(result: Mapping[str, Any], running: Running) -> dict[str, Any]:
+    """The reply whose next step names what was not saved, with what to do with the kept save after it."""
+    step = result.get("next_action")
+    return {**result, **({"next_action": f"{step} {_closing_step()}"} if running.left_out and step else {})}
+
+
 def _wrote_nothing() -> _Ending:
     """A redeem whose save ran and wrote nothing returns the row to `kept`, with that reason for the notice to state."""
     from . import write_intake_kept, write_intake_settle
@@ -1146,7 +1180,7 @@ def _settled(vault_root: Path, intake_id: str, stands: str, found: Any) -> _Endi
         with write_intake._store(vault_root, mode="read") as conn:  # noqa: SLF001
             row = conn.execute("SELECT arguments FROM intake WHERE id = ?", (intake_id,)).fetchone()
         arguments = json.loads(row[0]) if row is not None and row[0] else {}
-        incomplete = write_intake._incomplete_save(arguments, found)  # noqa: SLF001 - the drainer's partial receipt
+        incomplete = incomplete_save(arguments, found)
         if incomplete is not None:
             return write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None
     return None

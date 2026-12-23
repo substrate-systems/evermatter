@@ -1044,6 +1044,32 @@ A kept row that holds files SHALL be superseded only by a save of the same bytes
 - **THEN** nothing is written, the reply says that the files are already saved, and the row leaves `unsettled_writes`
 - **AND** while one of the files is not stored, the row stays with all its files
 
+### Requirement: A kept save closes only with its whole input
+
+A redeemed save, or the same save sent again, SHALL close its kept row as applied only when the vault holds every file that it sent and its reply reports none of its input as not recorded. Otherwise the row SHALL stay with its input and its files, and the reply SHALL name what was not recorded and how to keep it. This covers a file and a text that the vault holds already on a page without that input.
+
+#### Scenario: The vault holds the file without its transcription or caption
+
+- **WHEN** a `save_source` or a `save_evidence` with a file and a transcription, a caption or a reason was kept, and the vault holds the file on a page without it
+- **AND** the row is redeemed, or the same save is sent again
+- **THEN** the reply names what was not saved and says to put it in a note that cites that page
+- **AND** the row stays with its input and its files, also where the same save stored another file
+
+#### Scenario: The earlier page holds the same words
+
+- **WHEN** the page of the stored file holds the same transcription, caption or reason as the kept save
+- **THEN** a redeem or the same save sent again closes the row
+
+#### Scenario: A text that is there already under another title
+
+- **WHEN** a kept `save_source` holds a text that the vault holds already as a Source with another title
+- **THEN** a redeem or the same save sent again writes nothing, names the title as not saved, and leaves the row with its input
+
+#### Scenario: The same redeem again
+
+- **WHEN** a redeem that found every file stored already is sent again
+- **THEN** it gives the same answer and writes nothing
+
 ### Requirement: A later row save makes a kept change when it sets and removes the same fields
 
 A row save makes the change of a kept one when it sets every field that the kept save sets and removes every field that the kept save removes. A field set to another value SHALL count as set, because it corrects the kept one. A field that the later save removes SHALL NOT count as set. A kept call whose changes are no object of fields SHALL stay open. A named field of a page counts as a field of a row does.

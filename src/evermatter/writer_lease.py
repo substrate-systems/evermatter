@@ -80,6 +80,7 @@ from .mutation_terminal import (
     as_replay,
     committed_terminal,
     files_already_stored,
+    input_not_recorded,
     is_canonical_terminal,
     is_reused_capture,
     needs_review_terminal,
@@ -5110,11 +5111,12 @@ class IdempotencyStore:
         """How the claim `key` of a redeem whose process is gone stands, without running anything, and its evidence.
 
         "missing" when no claim exists, "open" while its owner may still run it, "applied" after a complete save
-        or a commit whose result was lost, "partial" after a save that left parts unapplied, "uncommitted" after a
-        known no-write, and "unknown" otherwise. The evidence is the stored public reply for "applied" and
-        "partial", the stored refusal for a refused "uncommitted", else `None`. An open claim whose owner is gone
-        first takes the retry path's transition (`_abandon_if_dead`). A foreground read supplies a timeout
-        and leaves that recovery to the sweep so a reply needs no idempotency write lock.
+        or a commit whose result was lost, "partial" after a save that left parts unapplied or part of its input
+        unrecorded (`input_not_recorded`), "uncommitted" after a known no-write, and "unknown" otherwise. The evidence
+        is the stored public reply for "applied" and "partial", the stored refusal for a refused "uncommitted", else
+        `None`. An open claim whose owner is gone first takes the retry path's transition (`_abandon_if_dead`). A
+        foreground read supplies a timeout and leaves that recovery to the sweep so a reply needs no idempotency
+        write lock.
 
         A commit that owes its head report (`_HeadReportOwed`) reads "owed" while the coordinator lacks its head, so
         every pass reads it again. The sweep gives `report_head`, which checks the head without waiting: the claim
@@ -5180,9 +5182,9 @@ class IdempotencyStore:
                     return "applied", None
             else:
                 effect = _write_effect(stored)
-                if effect is WriteEffect.COMPLETE:
+                if effect is WriteEffect.COMPLETE and not input_not_recorded(stored):
                     return "applied", project_terminal(stored)
-                if effect is WriteEffect.PARTIAL:
+                if effect in (WriteEffect.COMPLETE, WriteEffect.PARTIAL):
                     return "partial", project_terminal(stored)
                 if effect is WriteEffect.NO_WRITE:
                     return "uncommitted", None
@@ -9408,13 +9410,16 @@ class LeaseManager:
         # projection.
         effect = _write_effect(stored_result)
         already_stored = files_already_stored(stored_result) if effect is WriteEffect.NO_WRITE else None
+        left_out = bool(input_not_recorded(stored_result))
         if resend_commit is not None:
-            resend_commit.complete = effect is WriteEffect.COMPLETE
+            # A kept save closes only with its whole input: a text that the reply does not account for stays with it.
+            resend_commit.complete = effect is WriteEffect.COMPLETE and not left_out
             resend_commit.already_stored = already_stored
         if (redeeming is not None and key is not None and redeeming.claim == key
                 and redeeming.vault_root == receipt_vault_root):
             redeeming.effect = effect
             redeeming.already_stored = already_stored
+            redeeming.left_out = left_out
         if not worker_terminal:
             return present(result)
         committed = (
@@ -11265,6 +11270,7 @@ def _busy_write_intake(
                 and queued.get("status") == write_intake.COMMITTED
                 and result.get("committed", True) is True
                 and unapplied_projection(result.get("unapplied")) is None
+                and not input_not_recorded(result)
             )
         if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),

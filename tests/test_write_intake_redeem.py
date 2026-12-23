@@ -870,6 +870,8 @@ _REDEEM_THEN_DIE = dedent(
     from evermatter.governance.principal import local_owner_principal, request_scope
 
     root, cut, ref, overrides = Path(sys.argv[1]), sys.argv[2], sys.argv[3], json.loads(sys.argv[4])
+    # As `_intake_bounds_off_the_runner_clock` does for the test process: a slow runner must not refuse this redeem.
+    writer_lease._FOREGROUND_CLAIM_READ_SECONDS = 5.0
 
     def die(*_args, **_kwargs):
         os._exit(70)

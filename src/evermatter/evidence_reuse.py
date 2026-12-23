@@ -159,7 +159,9 @@ def _not_applied(
             ("description", caption, _stored_description(hit.payload.text)),
             ("sensitivity", (", ".join(sensitivity or ()) or "none") if classes_differ else None,
              ", ".join(kept_classes) or "none"),
-            ("title", " ".join(title.split()) or None if title is not None else None, kept_title or None),
+            # As a stored page records it: without card numbers and credentials.
+            ("title", preserve.redacted_title(" ".join(title.split()))[0] or None if title is not None else None,
+             kept_title or None),
             ("domain", domain, ", ".join(topics) or None),
         )
         if provided is not None and provided != kept
