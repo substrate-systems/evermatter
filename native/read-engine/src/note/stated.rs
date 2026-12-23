@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::Connection;
 
+use super::entity::joins;
 use super::names::referred;
 use super::page::{kind, links_in, reference, stored, targets, with, Side};
 use super::relations::{told, Direction, Fact, Others, Reached, Said, CORE, FILE, INELIGIBLE, MANIFEST};
@@ -57,6 +58,16 @@ impl Row {
     /// The same relation, whatever its line.
     pub fn unplaced(&self) -> Row {
         Row { line: None, ..self.clone() }
+    }
+
+    /// Whether the text states it, and not the header.
+    pub fn is_compared(&self) -> bool {
+        self.origin != FRONTMATTER
+    }
+
+    /// Whether it leaves the page or a unit with a name of its own: what else states it is another after an edit.
+    pub fn has_lasting_ends(&self) -> bool {
+        self.kind == FILE || self.anchor.is_some()
     }
 
     /// The relation that the shipped vocabulary makes of it. A vault's own words and a retired one give the call back.
@@ -303,7 +314,9 @@ fn said(
     if let Some(other) = other {
         let (source, target) = if row.is_reverse { (other, by) } else { (by, other) };
         // A page that writes an edge outside the ends of its relation gets a finding.
-        require(by.path != note.path || relation.fits(&source.role, &target.role), PageUnported)?;
+        if let (Some(ends), true) = (&relation.endpoints, by.path == note.path) {
+            joins(others.store, rules, &meaning.canonical, (ends, relation.symmetric), source, target)?;
+        }
         let is_mutual = rules.replacement.relations.contains(&meaning.canonical)
             && names_successor(target, &source.path, names, inputs)?;
         let is_self = here.1.as_deref().unwrap_or(here.0) == there.1.as_deref().unwrap_or(there.0);

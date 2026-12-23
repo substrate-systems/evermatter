@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rusqlite::Connection;
 use serde::Deserialize;
 
+use super::entity::Ends;
 use super::naming::Naming;
 use super::page::stored;
 use super::routing::Routing;
@@ -39,6 +40,8 @@ pub struct Rules {
     pub relations: BTreeMap<String, Relation>,
     /// The spellings of relations to which the vault gives a meaning of its own.
     pub own_relations: BTreeSet<String>,
+    /// The types of Entity that each relation takes. None where Python cannot read the types of the vault.
+    pub entity_ends: Option<Ends>,
     /// The version of the relations' registry, as an answer names it.
     pub registry: String,
     /// The class of each lifecycle status.
@@ -61,6 +64,8 @@ pub struct Rules {
     pub entities: String,
     /// The frontmatter keys that ask for a check that this engine does not have.
     pub foreign_fields: BTreeSet<String>,
+    /// The fields of a header that no save here sets, folded. None from a state that does not say.
+    pub fields: Option<BTreeSet<String>>,
     /// None in a vault where this engine does not work out where a new page goes.
     pub new: Option<New>,
     /// None while Python would write more of the index pages anew than the counts of a new note.
@@ -105,6 +110,8 @@ pub struct NewType {
     pub needs_project: bool,
     /// Whether an answer says that sources are missing.
     pub needs_sources: bool,
+    /// The values that a call may give in `fields`. None where it may give none.
+    pub typed: Option<super::typed::Takes>,
 }
 
 impl NewType {
@@ -208,16 +215,6 @@ pub struct Relation {
     pub endpoints: Option<Endpoints>,
 }
 
-impl Relation {
-    /// Whether pages of these roles may stand at its two ends.
-    pub fn fits(&self, source: &str, target: &str) -> bool {
-        self.endpoints.as_ref().is_none_or(|ends| {
-            let fits = |from, to| ends.subject.contains(from) && ends.object.contains(to);
-            fits(source, target) || self.symmetric && fits(target, source)
-        })
-    }
-}
-
 /// How a claim takes the place of another one on its page: the kind that it has when neither the caller nor the old one
 /// names one, and the relation that says so.
 #[derive(Deserialize)]
@@ -289,7 +286,7 @@ impl Rules {
 }
 
 /// `registry.token`: the ASCII letters and digits of a word, the rest between them as one `-`.
-fn token(written: &str) -> String {
+pub(super) fn token(written: &str) -> String {
     let words = written.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit()));
     words.filter(|word| !word.is_empty()).collect::<Vec<_>>().join("-")
 }

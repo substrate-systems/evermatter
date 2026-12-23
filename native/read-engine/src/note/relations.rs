@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 
+use super::entity;
 use super::page::{stored, with, Named, Side};
 use super::review::{CONNECTIVITY, TYPED};
 use super::rules::Rules;
@@ -26,7 +27,7 @@ use crate::sha256::hex_digest;
 /// The status of a relation that the shipped vocabulary defines.
 pub const CORE: &str = "core";
 /// `json.dumps(value, separators=(",", ":"))`.
-const COMPACT: Style = Style { ascii: true, compact: true, sort_keys: false };
+pub(super) const COMPACT: Style = Style { ascii: true, compact: true, sort_keys: false };
 
 /// One active relation, by the places that it joins.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -100,7 +101,7 @@ fn ends(path: &str, title: &str, inputs: &Inputs) -> BTreeSet<String> {
 
 /// The pages at the other ends of a note's relations, each read once.
 pub struct Others<'a> {
-    store: &'a Connection,
+    pub store: &'a Connection,
     pub inputs: &'a Inputs,
     pub rules: &'a Rules,
     read: BTreeMap<String, (Side, Base)>,
@@ -272,7 +273,7 @@ fn page(path: &str) -> Result<PageRef, Refusal> {
 }
 
 /// The identity that the page's unit with this name has, if a relation named it before.
-fn known(store: &Connection, note: &Side, anchor: &str) -> Result<Option<UnitId>, Refusal> {
+pub(super) fn known(store: &Connection, note: &Side, anchor: &str) -> Result<Option<UnitId>, Refusal> {
     let known = "SELECT id, parent_ref FROM store_unit_ids WHERE parent_path = ? AND anchor = ?";
     let row = |row: &Row| Ok((row.get(0)?, row.get(1)?));
     let Some((id, page_ref)) = store.query_row(known, params![note.path, anchor], row).optional()? else {
@@ -373,7 +374,7 @@ impl Relations {
 
 /// What a relation of the note says, for a relation that enters the note as for one that leaves it.
 fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> {
-    let rules = others.rules;
+    let (store, rules) = (others.store, others.rules);
     let canonical = active(&edge.label, others.inputs, rules).ok_or_else(|| back(PageUnported))?;
     let relation = rules.relations.get(canonical).ok_or_else(|| back(PageUnported))?;
     let is_outbound = edge.source.0 == note.path;
@@ -383,7 +384,10 @@ fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> 
     // Where the note replaced the page at the other end, Python looks whether that page names the note.
     let is_replacement = rules.replacement.relations.contains(canonical);
     require(target.is_eligible || !is_replacement, PageUnported)?;
-    require(other.role != MANIFEST && relation.fits(&source.role, &target.role), PageUnported)?;
+    require(other.role != MANIFEST, PageUnported)?;
+    if let Some(ends) = &relation.endpoints {
+        entity::joins(store, rules, canonical, (ends, relation.symmetric), source, target)?;
+    }
     // A unit cannot relate to itself.
     require(edge.source.0 != edge.target.0 || edge.target.1.as_ref() != Some(&edge.source.1), PageUnported)?;
     let unit = edge.target.1.as_deref().map(|anchor| target.unit(anchor)).transpose()?;

@@ -66,9 +66,9 @@ STEPS[EDIT] = {
     "replace_body": {1: "args_unported"},  # it says that it may drop lines that other pages link to
     "stale_id": {2: "name_unresolved"},  # the page moved on
     "set_tags": {0: None},
-    "set_fields": {0: "args_unported"},
+    "set_fields": {0: None},
     "edit_observation": {1: None},
-    "remove_observation": {2: "args_unported"},
+    "remove_observation": {2: None},
     "supersede_observation": {0: None},
     "revert": {1: "args_unported"},
     "text_not_found": {0: "args_unported"},
@@ -280,8 +280,7 @@ CALLS[ADD] = {
         add(FOG, "The first bell again", relation=("refines", "[[belled pier#one|the bell]]")),
         (ADD, {"note": "Dockside memo", "category": "finding", "text": "All of them", "links": [
             {"relation": "supports", "page": "Belled pier"}, {"relation": "supports", "page": "Belled pier#two"},
-            {"relation": "refines", "page": FOG}, {"relation": "supports", "page": "Belled pier#one"},
-            {"relation": "supports", "page": "Belled pier#two"}]}, None),
+            {"relation": "refines", "page": FOG}, {"relation": "supports", "page": "Belled pier#one"}]}, None),
         add("Belled pier", "The other end"),
         add("Belled pier", "Of its own page", relation=("supports", "#two")),
         add("Belled pier", "And by its name", relation=("supports", "Belled pier#one")),
@@ -838,16 +837,16 @@ def binary(tmp_path_factory) -> str:
 def captures(binary, tmp_path_factory) -> Callable[[str, str], dict[tuple[str, int], dict[str, Any]]]:
     """Each call of a tool with what Python made of it, and under ``made`` what the engine did."""
     @functools.cache
-    def held(layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]] | subprocess.CalledProcessError:
+    def held(layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]] | ChildProcessError:
         try:
             return recorded(binary, tmp_path_factory, layout, tool)
-        except subprocess.CalledProcessError as error:
+        except ChildProcessError as error:
             return error  # a recording takes minutes, and another one for the next test would end the same way
 
     def asked(layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]]:
         calls = held(layout, tool)
-        if isinstance(calls, subprocess.CalledProcessError):
-            raise RuntimeError("the calls could not be recorded; its first test shows why") from calls
+        if isinstance(calls, ChildProcessError):
+            raise calls
         return calls
 
     return asked
@@ -861,6 +860,13 @@ def placed(layout: str, arguments: dict[str, Any]) -> dict[str, Any]:
     return {**arguments, "arguments": {**named, **paths}} if paths else arguments
 
 
+def ran(command: list[str], environment: dict[str, str]) -> None:
+    """A step of the recording. What it printed stands in its failure, which every test of the calls then shows."""
+    step = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=environment)  # noqa: S603
+    if step.returncode:
+        raise ChildProcessError(f"the calls could not be recorded: {step.stdout[-1500:]}")
+
+
 def recorded(binary: str, tmp_path_factory, layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]]:
     held, given = tmp_path_factory.mktemp("captures"), tmp_path_factory.mktemp("given") / "calls.jsonl"
     environment = {**os.environ, "PYTHONHASHSEED": "0", "NOTE_CAPTURED_TOOL": tool}
@@ -872,11 +878,11 @@ def recorded(binary: str, tmp_path_factory, layout: str, tool: str) -> dict[tupl
     for served in (cases, ["--saves", str(given)]):
         work = tmp_path_factory.mktemp("twin")
         child = [sys.executable, "-m", "write_conformance", "child", "--work", str(work), "--build", "open"]
-        subprocess.run([*child, "--layout", layout], check=True, env=environment)  # noqa: S603
+        ran([*child, "--layout", layout], environment)
         record = [sys.executable, str(HERE / "note_captures.py"), "--work", str(work), "--out", str(work / "twin.pickle")]
-        subprocess.run([*record, *served], check=True, env={**environment, "NOTE_CAPTURES": str(held)})  # noqa: S603
+        ran([*record, *served], {**environment, "NOTE_CAPTURES": str(held)})
     asked = [binary, "--exact", DRIVER, "--ignored", "--nocapture"]
-    subprocess.run(asked, check=True, env={**environment, "EVERMATTER_NOTE_CAPTURES": str(held)})  # noqa: S603
+    ran(asked, {**environment, "EVERMATTER_NOTE_CAPTURES": str(held)})
     calls = {}
     for path in sorted(held.glob("*.json")):
         call = json.loads(path.read_text(encoding="utf-8"))

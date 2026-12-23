@@ -83,7 +83,7 @@ struct Wire {
 /// What the call says of the older claim.
 pub struct Claim {
     pub act: Act,
-    asked: Asked,
+    pub(super) asked: Asked,
     /// Whether the call says which tags the claim has.
     has_tags: bool,
     /// The kind that the call gives. A line has none.
@@ -96,8 +96,15 @@ pub struct Claim {
     pub why: String,
 }
 
+impl Claim {
+    /// A call that names a claim and says nothing new of it.
+    pub fn plain(act: Act, asked: Asked, why: String) -> Claim {
+        Claim { act, asked, has_tags: false, kind: None, verdict: None, check_by: None, as_of: None, why }
+    }
+}
+
 /// How the caller names the older claim.
-enum Asked {
+pub(super) enum Asked {
     /// By its name, its reference or its id.
     Unit(String),
     /// By its reference or its id.
@@ -414,6 +421,6 @@ fn has_markup(body: &str) -> bool {
     body.lines().any(|line| line.trim_start().starts_with('<'))
 }
 
-fn byte(text: &str, chars: usize) -> usize {
+pub(super) fn byte(text: &str, chars: usize) -> usize {
     text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at)
 }

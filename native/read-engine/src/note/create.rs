@@ -49,7 +49,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         at: &draft.at,
         placement: Some("type_default"),
     };
-    let mut writes = activity(store, &vault, &draft, &given.day, record.block())?;
+    let mut writes = activity(store, &vault, &draft, &given.day, record.block(&[]))?;
     let receipt = draft.receipt(&ground);
     let (mut cited, mut gains) = (Vec::new(), Vec::new());
     for (source, base, gain) in draft.sources {
@@ -132,12 +132,14 @@ fn activity(
     let status = made.shows_status.then_some(&made.status);
     let mut what = vec![call.key.to_owned()];
     what.extend((!call.projects.is_empty()).then(|| call.projects.join("+")));
+    what.extend(call.typed.listed.iter().cloned());
     what.extend(status.cloned());
     what.push("mobile via evermatter".to_owned());
     let line = format!("- {day} — `{name}` ({}) — \"{title}\"", what.join(", "));
     let scope = if call.projects.is_empty() { "cross-cutting".to_owned() } else { call.projects.join("+") };
+    let logged = &call.typed.logged;
     let mut text =
-        format!("> Mobile compile via evermatter. note_type={}. scope={scope}. \"{title}\".", call.key);
+        format!("> Mobile compile via evermatter. note_type={}. scope={scope}. \"{title}\".{logged}", call.key);
     if let Some(status) = status {
         text.push_str(&format!(" status={status}."));
     }

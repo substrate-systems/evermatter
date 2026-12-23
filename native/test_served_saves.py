@@ -28,8 +28,10 @@ pytestmark = [
 
 @pytest.mark.parametrize("layout", ["root", "nested"])
 @pytest.mark.parametrize(("command", "python_keeps"), [
-    ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "page_unported", "registry_skew"}),
     # A case in which another writer leaves a page, or cites a source of a class, hands saves back; so do its other steps.
+    ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "page_unported", "registry_skew",
+                         "Python: create_note page_unported", "Python: edit_note page_unported",
+                         "Python: save_episode derivation_behind"}),
     ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
                      "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner"}),

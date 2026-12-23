@@ -229,19 +229,23 @@ impl Added<'_> {
             ("unit", self.note.unit(self.unit, self.body, reference(MEMORY, &note.id, anchor))?),
         ]);
         if let Some((unit, body, name)) = &self.removed {
-            let id = part_id(&reference(STORED_MEMORY, &note.id, Some(name)), fingerprint(unit)?);
-            let own = reference(MEMORY, &note.id, Some(name));
-            leaf.extend([
-                ("removed_unit_ref", J::str(&own)),
-                ("removed_unit_id", J::Str(id)),
-                ("removed_unit", self.note.unit(unit, body, own)?),
-            ]);
+            leaf.extend(self.note.removed(unit, body, name)?);
         }
         Ok(object(leaf))
     }
 }
 
 impl Note<'_> {
+    /// What the answer says of a unit of the older `body` that is no longer where it was. `name` ends its reference.
+    pub fn removed(&self, unit: &Unit, body: &str, name: &str) -> Result<[Field; 3], Refusal> {
+        let [own, stored] = [MEMORY, STORED_MEMORY].map(|scheme| reference(scheme, &self.side.id, Some(name)));
+        Ok([
+            ("removed_unit_ref", J::str(&own)),
+            ("removed_unit_id", J::Str(part_id(&stored, fingerprint(unit)?))),
+            ("removed_unit", self.unit(unit, body, own)?),
+        ])
+    }
+
     /// `semantic_units.serialize_semantic_unit` of a unit of `body`, with its reference.
     fn unit(&self, unit: &Unit, body: &str, own_ref: String) -> Result<J, Refusal> {
         let kind = self.kind(unit)?;

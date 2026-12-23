@@ -54,14 +54,12 @@ def _plan(vault: Path, writer: Any, change: Any) -> dict[str, Any]:
     with mock.patch.multiple(planned, _index=lambda _old, new: [new], _log=lambda _old, new: new):
         made = planned.plan(vault, writer.connection, marked)
     del made["landings"][len(change.anchor_landings):], made["inputs"]  # the call's own state holds the inputs
-    from evermatter.vault_store import relationships
-
-    if made["relations"] and (check := change.relationship_change.supersession_check):
-        # Python looks for another successor of the older claim. No relation leads to a claim that the store does not
-        # know, and a second save that names it first keeps this one out.
-        place = check.parent_path, check.anchor, check.parent_ref
-        known = relationships.identities_at(writer.connection, {place})
-        made["relations"]["seen"] += [unit.id for unit in known.values()]
+    if made["relations"]:
+        # The engine also holds each unit that the store knew before a new relation led to it: another save may relate to
+        # it in the meantime. The older claim of a supersession is one of them.
+        related = change.relationship_change
+        new = {None, *(unit.id for unit in related.identities)}
+        made["relations"]["seen"] += sorted({edge.target_unit_id for edge in related.added} - new)
     texts = {put.rel: put.body.decode() for put in cited}
     for write in made["writes"]:
         if write["kind"] == "anchors":

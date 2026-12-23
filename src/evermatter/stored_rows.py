@@ -200,6 +200,8 @@ class Declared(NamedTuple):
 
     reason: str
     moves: bool
+    #: Whether a later turn may fill the value in, so that it is still empty in one twin after the step that needs it.
+    late: bool = False
 
 
 class Field(NamedTuple):
@@ -224,7 +226,9 @@ DECLARED: dict[Field, Declared] = {
         "says how far the write-ahead log has grown, which a run on a copy never empties", False),
     Field(STORE, "store_meta", "core.*", "*"): Declared(
         "how the worker's caches follow a commit of the core, and how it settles one; Python's own commit has no such row", False),
-    Field(STORE, "projection_state", "*", "stat_identity"): Declared("contains the file's inode number", True),
+    Field(STORE, "projection_state", "*", "stat_identity"): Declared(
+        "contains the file's inode number; the store thread's turn ends by time, and can leave a file that it wrote last "
+        "without it until its next turn", True, late=True),
 }
 
 
@@ -308,12 +312,14 @@ def row_diffs(python: Twin, candidate: Twin, address: Address, verdict: Verdict,
             continue
         was_mine, was_other = was_ours.get(column, _ABSENT), was_theirs.get(column, _ABSENT)
         entry = normalised(*address, column, candidate.declared)
-        if entry and (not candidate.declared[entry].moves or (was_mine != mine) == (was_other != other)):
+        rule = candidate.declared[entry] if entry else None
+        if rule and (not rule.moves or (was_mine != mine) == (was_other != other) or (rule.late and None in (was_mine, was_other))):
             verdict.declared[entry] += 1
         elif was_mine != was_other and not entry:
             verdict.carried += 1
         else:
-            verdict.diffs.append(Diff(f"{name}.{column}:value", f"{key}: {_apart(mine, other)}"))
+            was = f", before {_apart(was_mine, was_other)}" if entry else ""
+            verdict.diffs.append(Diff(f"{name}.{column}:value", f"{key}: {_apart(mine, other)}{was}"))
 
 
 def strings(value: Any) -> Iterator[str]:

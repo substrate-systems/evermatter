@@ -108,8 +108,9 @@ mod tests {
             let page = |supersedes| {
                 let (id, tags) = (("evermatter_id", "00000000-0000-4000-8000-000000000001"), std::slice::from_ref(&tag));
                 New {
-                    note_type: "insight", id, title: "Bell chain", project: None, status: "active", made: &at, sources: &[],
-                    projects: &[], tags, supersedes, content: "Hang a chain.\n\n---\n\nsupersedes: nothing",
+                    note_type: "insight", id, title: "Bell chain", top: &[], project: None, status: "active", made: &at,
+                    lead: &[], sources: &[], projects: &[], tail: &[], tags, supersedes,
+                    content: "Hang a chain.\n\n---\n\nsupersedes: nothing",
                 }
                 .page()
                 .map(text)

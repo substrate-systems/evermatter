@@ -3,7 +3,8 @@
 Each command has a switch of its own, and only ``on`` sends its saves. The environment's
 `EVERMATTER_SAVE_CORE_<COMMAND>` is its start value, and an entry in this machine's config file counts before it. Each
 save reads that file, so ``evermatter save-core off`` holds from the next save on, and also over a restart. The core is
-the read engine's process, so it needs that switch as well.
+the read engine's process, so it needs that switch as well. Only a command in `_OPEN` has a switch that turns: the
+others are ported and off, whatever a setting says.
 
 A save stays one call of `writer_lease.LeaseManager.invoke`: its claim, its receipt and its reply are made there for
 both writers, so the caller cannot tell which of them saved.
@@ -61,6 +62,8 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
 }
+#: The ported commands whose saves may go to the core. Every other one stays off by name until a release adds it here.
+_OPEN: tuple[str, ...] = ("add_observation",)  # nosemgrep: ep-word-set -- the commands that this release may switch on
 #: The public commands that a grouped command carries.
 _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "observe_memory": ("add_observation", "edit_note"),
@@ -98,6 +101,8 @@ _ROUTES: dict[Path, Route] = {}
 def state(command: str) -> str:
     """``on`` or ``off`` for this public command, or ``refused``: on, but with a SQLite that can damage a store that
     two processes write."""
+    if command not in _OPEN:
+        return "off"
     config = mode.read_config_if_valid()
     switches = None if config is None else config.get(CONFIG_KEY, {})
     if not isinstance(switches, Mapping):  # what cannot be read may say ``off``
@@ -144,6 +149,8 @@ def main(argv: list[str]) -> int:
         parser.error(f"the save core has no command {', '.join(unknown)}")
     if args.value == "on" and not args.command:
         parser.error("name the commands to switch on")
+    if args.value == "on" and (closed := sorted({*args.command} - {*_OPEN})):
+        parser.error(f"this release keeps {', '.join(closed)} in the service; it can switch on {', '.join(_OPEN)}")
     chosen = args.command or commands()
     try:
         path = switch(chosen, args.value)
@@ -451,7 +458,8 @@ def committed(vault_root: Path | None) -> None:
 
 
 def status() -> dict[str, Any]:
-    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``.
+    """For each command: whether it is on here, and the saves by writer that the serving process kept at ``as_of``. The
+    reason of ``not_open`` says that no setting switches the command on.
 
     The serving process keeps its counts every minute, over its restarts. ``as_of`` is None when it kept none.
     """
@@ -464,10 +472,12 @@ def status() -> dict[str, Any]:
         kept, as_of = json.loads(path.read_text(encoding="utf-8")), int(path.stat().st_mtime)
     except (OSError, ValueError):
         pass
-    states = {command: state(command) for command in commands()}
-    shown: dict[str, dict[str, Any]] = {
-        command: {"state": said, **({"reason": "sqlite_version"} if said == "refused" else {})}
-        for command, said in states.items()}
+    shown: dict[str, dict[str, Any]] = {command: {"state": state(command)} for command in commands()}
+    for command, found in shown.items():
+        if found["state"] == "refused":
+            found["reason"] = "sqlite_version"
+        elif command not in _OPEN:
+            found["reason"] = "not_open"
     if as_of is not None:
         for found in shown.values():
             found.update(core=0, python={}, turn_ms=None)

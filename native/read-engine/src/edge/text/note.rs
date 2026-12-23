@@ -24,15 +24,21 @@ pub struct New<'a> {
     /// The header field that holds the page's id, and the id.
     pub id: (&'a str, &'a str),
     pub title: &'a str,
+    /// The lines of its summary and its topics (`typed`).
+    pub top: &'a [String],
     /// The one project of a type that has one.
     pub project: Option<&'a str>,
     pub status: &'a str,
     /// The time to the second, such as `2026-03-10T09:00:21Z`.
     pub made: &'a str,
+    /// The lines of the type's own values that follow the dates.
+    pub lead: &'a [String],
     /// The text of a link to each page that the note cites.
     pub sources: &'a [String],
     /// The projects of a type that has a list of them.
     pub projects: &'a [String],
+    /// The lines of the type's own values that follow the projects.
+    pub tail: &'a [String],
     pub tags: &'a [String],
     /// The text of the link to the page whose place the note takes.
     pub supersedes: Option<&'a str>,
@@ -48,15 +54,18 @@ impl New<'_> {
             format!("{}: {}", self.id.0, self.id.1),
             format!("title: {}", scalar(self.title)?),
         ];
+        lines.extend_from_slice(self.top);
         lines.extend(self.project.map(|project| format!("project: {project}")));
         lines.push(format!("status: {}", self.status));
         lines.push(format!("created: {}", self.made));
         lines.push(format!("updated: {}", self.made));
+        lines.extend_from_slice(self.lead);
         lines.push(if self.sources.is_empty() { "sources: []".to_owned() } else { "sources:".to_owned() });
         lines.extend(self.sources.iter().map(|page| format!("  - \"[[{page}]]\"")));
         if !self.projects.is_empty() {
             lines.push(list("projects", self.projects)?);
         }
+        lines.extend_from_slice(self.tail);
         lines.push(list("tags", self.tags)?);
         lines.extend(self.supersedes.map(|page| format!("supersedes: \"[[{page}]]\"")));
         lines.extend(["---".to_owned(), String::new(), self.body(), String::new()]);
