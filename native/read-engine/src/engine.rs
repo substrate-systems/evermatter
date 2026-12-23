@@ -16,6 +16,7 @@ use crate::frame::{decode_object, read_frame, write_frame, FrameError, MAX_REQUE
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::records;
+use crate::review::approvals;
 use crate::save::Saves;
 use crate::store::{Store, Window};
 
@@ -258,6 +259,7 @@ impl Engine {
 enum Admitted {
     Read(Box<read::Admitted>),
     Records(Box<records::Admitted>),
+    Reviews(Box<approvals::Admitted>),
 }
 
 /// The decisions an operation takes before any store work: a read that is not the owner's, or not a
@@ -266,6 +268,7 @@ fn admit(request: &Request, deadline: Instant) -> Result<Option<Admitted>, Reaso
     match request.op {
         Op::Read => read::admit(request, deadline).map(|admitted| Some(Admitted::Read(Box::new(admitted)))),
         Op::Records => records::admit(request).map(|admitted| Some(Admitted::Records(Box::new(admitted)))),
+        Op::Reviews => approvals::admit(request, deadline).map(|admitted| Some(Admitted::Reviews(Box::new(admitted)))),
         Op::Recall | Op::Search => Ok(None),
     }
 }
@@ -276,6 +279,7 @@ fn run(request: &Request, admitted: Option<&Admitted>, window: &mut Window) -> R
     match admitted {
         Some(Admitted::Read(admitted)) => read::serve(request, admitted, window),
         Some(Admitted::Records(admitted)) => records::serve(request, admitted, window),
+        Some(Admitted::Reviews(admitted)) => approvals::serve(request, admitted, window),
         None => Err(Reason::NotPorted),
     }
 }
