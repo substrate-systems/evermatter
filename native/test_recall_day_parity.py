@@ -861,7 +861,8 @@ def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F8
             await saved("edit_record", collection=VISITS_PATH, record=row["id"], changes={"phase": "done"}, why="Invented")
             await saved("create_note", title="An invented quay", type="insight", unlinked_reason="standalone",
                         content="The quay is long.\n\n## Observations\n- [finding] The quay is long #quay")
-            await saved("save_source", title="An invented letter", content="The quay is long.", source_kind="article")
+            await saved("save_source", title="An invented manual", content="The quay is long.",
+                        source_kind="manual-documentation")
             held = await asyncio.to_thread(_call, vault_root, "schema_memory", subject="relations", operation="inspect")
             await saved("manage_memory", operation="schema.save", arguments={
                 "subject": "relations", "why": "Invented", "expected_hash": held["content_hash"],

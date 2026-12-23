@@ -89,6 +89,15 @@ def _caller(vault_root: Path | None) -> tuple[tuple[str, str, str], str | None] 
 
 def on_activation(vault_root: Path | None) -> dict[str, Any] | None:
     """Count one activation and return the advisory when it is due. Never raises."""
+    return _advise(vault_root, count=True)
+
+
+def before_activation(vault_root: Path | None) -> dict[str, Any] | None:
+    """What `on_activation` would return now. It counts nothing."""
+    return _advise(vault_root, count=False)
+
+
+def _advise(vault_root: Path | None, *, count: bool) -> dict[str, Any] | None:
     try:
         caller = _caller(vault_root)
         if caller is None:
@@ -99,21 +108,17 @@ def on_activation(vault_root: Path | None) -> dict[str, Any] | None:
         permitted = capture_sweep._proactive_capture_permitted()  # noqa: SLF001
         now = float(_clock())
         with _LOCK:
-            state = _STATE.pop(key, None)
-            if state is None:
-                state = [0, None]
-                if len(_STATE) >= LEDGER_CAP:
-                    _STATE.pop(next(iter(_STATE)))
-            state[0] += 1
+            activations, advised = _STATE.get(key) or (0, None)
+            activations += 1
             due = (
                 permitted
-                and state[0] >= EPISODE_NUDGE_ACTIVATIONS
-                and (state[1] is None or now - state[1] >= EPISODE_NUDGE_COOLDOWN_SECONDS)
+                and activations >= EPISODE_NUDGE_ACTIVATIONS
+                and (advised is None or now - advised >= EPISODE_NUDGE_COOLDOWN_SECONDS)
             )
-            if due:
-                state[1] = now
-            _STATE[key] = state
-            count = state[0]
+            if count:
+                if _STATE.pop(key, None) is None and len(_STATE) >= LEDGER_CAP:
+                    _STATE.pop(next(iter(_STATE)))
+                _STATE[key] = [activations, now if due else advised]
         if not due:
             return None
         # Outside the lock, and at most once per cooldown per caller: the
@@ -126,7 +131,7 @@ def on_activation(vault_root: Path | None) -> dict[str, Any] | None:
             )
         ):
             return None
-        return {"rule": EPISODE_RULE, "activations": count}
+        return {"rule": EPISODE_RULE, "activations": activations}
     except Exception:  # noqa: BLE001 - an advisory never breaks a packet
         log.debug("episode advisory failed (non-fatal)", exc_info=True)
         return None

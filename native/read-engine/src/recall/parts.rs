@@ -2,8 +2,8 @@
 //!
 //! A part follows one block of Python's packet. The module that makes it declares an `Entry` in the `PARTS` of its
 //! folder: its name, the parts that it reads, and how it is admitted. `ORDER` says when it runs, and `PLACES` where
-//! each key stands in the packet. A part that is not ported is an `Entry::missing`, and a recall is refused while
-//! there is one, so no caller ever gets a packet with a hole.
+//! each key stands in the packet. A recall is refused while one of the order has no entry, so no caller ever gets a
+//! packet with a hole.
 
 use std::any::{Any, TypeId};
 use std::collections::HashMap;
@@ -123,16 +123,12 @@ pub struct Entry {
     name: &'static str,
     /// The parts whose key or handed value it reads. The unit test holds `ORDER` to them.
     needs: &'static [&'static str],
-    admit: Option<Admit>,
+    admit: Admit,
 }
 
 impl Entry {
     pub const fn ported(name: &'static str, needs: &'static [&'static str], admit: Admit) -> Entry {
-        Entry { name, needs, admit: Some(admit) }
-    }
-
-    pub const fn missing(name: &'static str, needs: &'static [&'static str]) -> Entry {
-        Entry { name, needs, admit: None }
+        Entry { name, needs, admit }
     }
 }
 
@@ -146,12 +142,12 @@ fn entry(name: &str) -> Option<&'static Entry> {
 
 /// The parts that a recall still lacks, in order.
 pub fn missing() -> Vec<&'static str> {
-    ORDER.iter().copied().filter(|name| entry(name).is_none_or(|entry| entry.admit.is_none())).collect()
+    ORDER.iter().copied().filter(|name| entry(name).is_none()).collect()
 }
 
 /// What the engine's status says of a recall: its parts, those that are missing, and the packet's keys in order.
 pub fn report() -> Value {
-    json!({"parts": ORDER, "missing": missing(), "places": PLACES})
+    json!({"parts": ORDER, "missing": missing()})
 }
 
 /// How many parts of the order have run once all that this one needs have.
@@ -175,8 +171,7 @@ pub fn admit(
             continue;
         }
         let entry = entry(name).ok_or(Reason::NotPorted)?;
-        let admit = entry.admit.ok_or(Reason::NotPorted)?;
-        parts.push((name, admit(asked, rules.get(name))?));
+        parts.push((name, (entry.admit)(asked, rules.get(name))?));
     }
     Ok(parts)
 }
@@ -216,7 +211,6 @@ pub fn run(parts: &Parts, recall: &Recall, draft: &mut Draft, trial: Option<&Tri
 }
 
 /// A part's rules in the frame.
-#[allow(dead_code, reason = "the parts that are not ported yet read their rules through it")]
 pub fn rules<T: DeserializeOwned>(sent: Option<&Value>) -> Result<T, Reason> {
     sent.cloned().and_then(|sent| serde_json::from_value(sent).ok()).ok_or(Reason::BadFrame)
 }
@@ -230,6 +224,8 @@ pub struct Draft {
     pub reserved: i64,
     /// The characters that the parts report as taken (`budget.used_chars`).
     pub used: i64,
+    /// Those of the map, the slice and the task's pages, which the continuity token counts anew (`context_views.packet_chars`).
+    pub prose: i64,
     /// The place in `ORDER` of the part that runs.
     running: usize,
     pub records: Vec<Record>,
@@ -244,6 +240,7 @@ impl Draft {
             limit,
             reserved: 0,
             used: 0,
+            prose: 0,
             running: 0,
             records: Vec::new(),
             intents: Vec::new(),
@@ -263,14 +260,23 @@ impl Draft {
         Ok(())
     }
 
+    /// Set a key of the packet, behind every key that it has so far when it lacks this one: a step that runs late adds
+    /// its key there in Python.
+    pub fn put_late(&mut self, key: &'static str, value: J) {
+        if let Some(held) = self.get_mut(key) {
+            *held = value;
+        } else {
+            let place = self.packet.last().map_or(0, |(place, ..)| *place);
+            self.packet.push((place, key, value));
+        }
+    }
+
     /// What an earlier part put in the packet.
-    #[allow(dead_code, reason = "the parts that are not ported yet read the ones before them")]
     pub fn get(&self, key: &str) -> Option<&J> {
         self.packet.iter().find(|(_, known, _)| *known == key).map(|(.., value)| value)
     }
 
     /// The same, for a part that adds to it.
-    #[allow(dead_code, reason = "the parts that are not ported yet add to the ones before them")]
     pub fn get_mut(&mut self, key: &str) -> Option<&mut J> {
         self.packet.iter_mut().find(|(_, known, _)| *known == key).map(|(.., value)| value)
     }
@@ -308,7 +314,6 @@ impl Draft {
 
     /// Say that an optional part had no room. Python goes on without it. Several parts can say so, and the list stands
     /// where the first one ran: after the keys of the parts before it.
-    #[allow(dead_code, reason = "the parts that are not ported yet say so")]
     pub fn diagnose(&mut self, code: &str) -> Result<(), Reason> {
         if let Some(J::Arr(said)) = self.get_mut("diagnostics") {
             said.push(J::str(code));
@@ -366,7 +371,11 @@ mod tests {
         draft.put("agenda", J::Int(3)).unwrap();
         draft.diagnose("b").unwrap();
         assert_eq!(draft.put("maps", J::Null), Err(Reason::NotPorted));
+        draft.put_late("map", J::Int(5));
+        draft.put_late("next_action", J::Int(6));
+        draft.put("limits", J::Int(7)).unwrap();
+        draft.put("budget", J::Int(8)).unwrap();
         let (packet, ..) = draft.packet();
-        assert_eq!(serde_json::to_string(&packet).unwrap(), r#"{"map":4,"diagnostics":["a","b"],"agenda":3,"records":1}"#);
+        assert_eq!(serde_json::to_string(&packet).unwrap(), r#"{"budget":8,"map":5,"diagnostics":["a","b"],"agenda":3,"records":1,"next_action":6,"limits":7}"#);
     }
 }

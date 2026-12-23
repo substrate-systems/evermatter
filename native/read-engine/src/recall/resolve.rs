@@ -322,6 +322,8 @@ pub struct Lanes<'l> {
     /// The pages that the turn's words find, and those that a member of the vault uses much.
     pub found: HashSet<String>,
     pub used: HashSet<String>,
+    /// The page of the collection whose claims the text covers.
+    pub claimed: Option<&'l str>,
     /// The pages among `.0` that the turn still finds without the words `.1`.
     pub without: &'l mut dyn FnMut(&Set, &Set) -> Result<HashSet<String>, Reason>,
 }
@@ -417,6 +419,9 @@ pub fn candidates<'a>(
         }
         if lanes.near.contains(&row.id) {
             evidence.add(Evidence::VECTOR_BAND);
+        }
+        if lanes.claimed == Some(row.path.as_str()) {
+            evidence.add(Evidence::CLAIMS_MATCH);
         }
         let found = !row.path.is_empty() && lanes.found.contains(&row.path);
         if found && partial.is_empty() && shares.is_empty() {

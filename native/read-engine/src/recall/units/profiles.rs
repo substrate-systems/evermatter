@@ -8,7 +8,7 @@ use serde_json::{Number, Value};
 
 use crate::json::J;
 use crate::protocol::{Reason, Record};
-use crate::recall::asked::Asked;
+use crate::recall::asked::{Asked, Token};
 use crate::recall::catalogue::Placement;
 use crate::recall::handed::{HeldProfiles, Touched};
 use crate::recall::map::length;
@@ -101,9 +101,7 @@ struct Profile<'r> {
 /// A line's reference with the meaning of one of its categories.
 type Meant<'m> = (&'m str, &'m str, &'m str);
 
-fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
-    // It names the profiles that the caller already holds.
-    asked.refuse(&["continuity"])?;
+fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
     Ok(Box::new(rules::<Profiles>(sent)?))
 }
 
@@ -176,6 +174,17 @@ impl Part for Profiles {
                 J::Arr(vec![J::str(reference), J::obj([("category", J::str(category)), ("definition", J::str(meaning))])])
             }).collect());
             profile.generation = digest(&J::Arr(vec![J::Str(profile.generation), offered]))?;
+            if Token::of(&recall.asked.token.profiles, domain) == Some(&profile.generation) {
+                // The caller holds these lines, so they take no room and need no definition.
+                held.push((domain.to_owned(), profile.generation.clone()));
+                let unchanged = profile.entry(domain, profile.generation.clone()).map(|(name, value)| match name {
+                    "state" => (name, J::str("unchanged")),
+                    "lines" => (name, J::Arr(Vec::new())),
+                    _ => (name, value),
+                });
+                profiles.push(self.entry(unchanged, domain, &reading)?);
+                continue;
+            }
             let texts: Vec<String> =
                 profile.served.lines.iter().map(|(line, due)| written(profile.label, line, due.as_deref())).collect();
             let cost: i64 = texts.iter().map(|line| length(line) + 1).sum();
@@ -256,7 +265,7 @@ impl Profiles {
     /// `select`: the pages that reach the floor of the one reading that scored them, the strongest first, and the
     /// evidence that was read.
     fn select<'p>(&self, recall: &Recall, pages: &'p [Page]) -> Result<(Vec<(&'p Page, Chosen)>, &'static str), Reason> {
-        if pages.is_empty() {
+        if pages.is_empty() || recall.asked.turn.is_empty() {
             return Ok((Vec::new(), "none"));
         }
         let floor = |floor: &Number| floor.as_f64().ok_or(Reason::BadFrame);

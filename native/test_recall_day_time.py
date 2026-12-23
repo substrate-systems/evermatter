@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import cProfile
+import io
 import json
 import os
+import pstats
 import statistics
 import time
 from pathlib import Path
@@ -23,6 +26,7 @@ from test_recall_parity import (  # noqa: F401
 )
 from test_search_parity import serving
 
+from evermatter import read_engine_recall_day as worker
 from evermatter import semantic_contract
 from evermatter.collection_store import capability, connection
 from evermatter.collection_store.writer import CollectionWriter
@@ -80,13 +84,31 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
     pages = {f"{day.PEOPLE}/{name}.md": (
         f"---\ntype: entity\nentity_type: person\nevermatter_id: {ident}\nstatus: active\naliases: [{name.split()[0]}]\n"
         f"---\n\n# {name}\n\n## Summary\n\nA friend.\n") for name, ident in names.items()}
-    asked = harness.engine_recall
+    asked, answered, pages_asked = harness.engine_recall, worker._due_rows, []
+
+    def due_rows(root, paths, purpose):
+        pages_asked[:] = [paths]
+        return answered(root, paths, purpose)
+
+    monkeypatch.setattr(worker, "_due_rows", due_rows)
+
+    def spent(root) -> dict:
+        """Where the worker's time for one answer goes, by the functions of the package and by each statement."""
+        [paths] = pages_asked
+        profile = cProfile.Profile()
+        for _ in range(20):
+            rows = profile.runcall(answered, root, paths, None)["rows"]
+        out = io.StringIO()
+        pstats.Stats(profile, stream=out).sort_stats("cumulative").print_stats(45)
+        lines = [line.strip()[-150:] for line in out.getvalue().splitlines() if line.strip()]
+        return {"pages": len(paths), "rows": len(rows), "calls": 20, "lines": lines}
 
     def timed(client, root, args, trial=None):
         reply = asked(client, root, args, trial)
         if reply.status != "served" or args["turn"] == "warm up" or args["turn"] in told:
             return reply
         told[args["turn"]] = {"first": reply.timings, "keys": sorted(reply.reply)}
+        pages_asked.clear()
         known, runs = day.read_engine_client.probe(engine[1])["recall"], {}
         missing = {*known["missing"]}
         parts = [name for name in known["parts"] if name not in missing]
@@ -100,6 +122,9 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
             told[args["turn"]][kind] = next((one.reason for one in replies if one.status != "served"), None) or {
                 key: [round(of(one.timings[key] for one in replies), 3) for of in (statistics.median, min)]
                 for key in ("wall_ms", "cpu_ms")}
+        if pages_asked:
+            told[args["turn"]]["worker"] = spent(root)
+            pages_asked.clear()
         return reply
 
     monkeypatch.setattr(harness, "engine_recall", timed)

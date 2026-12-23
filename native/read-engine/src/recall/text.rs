@@ -4,11 +4,16 @@ use crate::search::query::space;
 
 /// `context_views._unlinked`: the text with every wikilink removed whole, and its space collapsed.
 pub fn unlinked(text: &str) -> String {
+    bare(text).split(space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+}
+
+/// `egress.without_wikilinks`: the text with every wikilink removed whole.
+pub fn bare(text: &str) -> String {
     let mut text = text.to_owned();
     while let Some(next) = without_links(&text) {
         text = next;
     }
-    text.split(space).filter(|word| !word.is_empty()).collect::<Vec<_>>().join(" ")
+    text
 }
 
 /// One pass of `_WIKILINK_ANYWHERE.sub("", text)`, None when there is no link.

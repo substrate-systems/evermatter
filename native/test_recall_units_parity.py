@@ -7,8 +7,11 @@ force, the profiles and the registers.
 from __future__ import annotations
 
 import sys
+import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,8 +28,10 @@ from test_recall_parity import (  # noqa: E402
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
     same_parts,
+    seed,
     vault_root,  # noqa: F401
 )
+from test_search_parity import underived  # noqa: E402
 from test_vector_search_parity import install_encoder  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
@@ -202,6 +207,8 @@ FIRINGS = (
     {"turn": "Which glaze firing schedule suits the kiln this week?", "initiator": "Claude  Code"},
     {"turn": "Which glaze firing schedule suits the kiln?", "conversation": {"focus": "celadon cones"}, "initiator": " "},
     {"turn": "Thanks!", "initiator": "studio-agent"},
+    # No block names a next step, and the rules in force were not read: the step to search comes behind every block.
+    *({"turn": "Which glaze firing schedule suits the kiln this week?", "max_chars": size} for size in (500, 600, 800)),
 )
 
 
@@ -212,7 +219,82 @@ def test_the_positions_and_the_next_move_are_python_s(vault_root, engine, tmp_pa
     served = same_parts(vault_root, engine, tmp_path, packets, VIEWS, FIRINGS)
     views = [packet["positions"] for packet in served]
     assert any(any("review_due" in item for item in block["items"]) for block in views), views
-    assert any(block["overflow_refs"] for block in views) and views[-1]["state"] == "empty", views
+    assert any(block["overflow_refs"] for block in views) and views[2]["state"] == "empty", views
     assert len({packet.get("next_action", {}).get("state") for packet in served}) > 1, [
         packet.get("next_action") for packet in served]
-    assert [packet.get("initiator") for packet in served][1:] == [None, "studio-agent"], served[0].get("initiator")
+    assert [packet.get("initiator") for packet in served][1:3] == [None, "studio-agent"], served[0].get("initiator")
+    late = [[*packet].index("next_action") > [*packet].index("agenda") for packet in served if "next_action" in packet]
+    assert {*late} == {False, True}, [(packet.get("next_action"), packet["user_summary"]) for packet in served]
+
+
+#: What a conversation holds once it was served, beside the profiles and the registers.
+STANDING = {
+    **page("Working habits", "type: insight\nstatus: active\nstance: true\n", "- [rule] Keep a source for each claim. ^source\n"),
+    "Knowledge Base/Skills/reefing/SKILL.md": (
+        f"---\n{identity('reefing')}type: procedure\nstatus: active\nname: reefing\n"
+        "description: Use when a sail must be reefed.\n---\n\n# Reefing\n\nLower the sail, tie the points.\n"
+    ),
+}
+
+
+class _Conversation(list):
+    """The recalls of one conversation, each with the token of the one before it, while the vault changes."""
+
+    def __init__(self, root: Path, seen: list[dict]) -> None:
+        super().__init__([TOPICS[0]])
+        self.root, self.seen = root, seen
+
+    def _next(self, turn: str = "", **args: Any) -> dict[str, Any]:
+        token = self.seen[-1]["packet"]["continuity"]
+        return {"turn": turn, "workspace": "northern-corridor", "continuity": token, **args}
+
+    def _change(self, pages: dict[str, str]) -> None:
+        saved = [path for path in seed(self.root, pages) if "/_Schema/" not in path]
+        for _ in range(300):
+            if not any(underived(self.root, path) for path in saved):
+                return
+            time.sleep(0.1)
+        raise AssertionError("the derivation did not finish")
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        yield {"turn": "", "workspace": "northern-corridor"}
+        # The first recall leaves its map less room, for the words on later turns, so its map is not the next one's.
+        yield self._next()
+        yield self._next(" ")
+        yield self._next(TOPICS[1])
+        ties = VOCABULARY[f"{SCHEMA}/vocabulary-topics.yaml"].splitlines(keepends=True)
+        self._change({
+            f"{SCHEMA}/vocabulary-topics.yaml": "".join(line for line in ties if "topics: [cooking]" not in line),
+            **profile("cooking", "cooking", "[rule] Slow braises only, never deep frying.", "[goal] Bake one loaf a week."),
+        })
+        yield self._next("Thanks!")
+        yield self._next()
+        conventions = f"{SCHEMA}/activation-conventions.yaml"
+        self._change({
+            conventions: VOCABULARY[conventions] + "  domain_registers_max_chars: 40\n",
+            f"{SCHEMA}/vocabulary-topics.yaml": "".join(ties),
+        })
+        yield self._next()
+        yield {"turn": TOPICS[0], "continuity": "no token"}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_conversation_is_not_told_again_what_it_holds(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches a block that is sent again at each turn, one that is called unchanged after a page behind it changed, and
+    a token that forgets what an earlier recall served."""
+    start, _, held, turned, changed, again, small, foreign = same_parts(
+        vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS | STANDING, _Conversation(vault_root, packets))
+    blocks = ("stance", "skills")
+    assert {start[name]["state"] for name in blocks} == {"ready"}, start
+    assert {held[name]["state"] for name in blocks} == {"unchanged"} and held["map"]["unchanged"], held
+
+    def states(packet: dict, block: str, entries: str) -> dict[str, str]:
+        return {entry["domain"]: "cleared" if entry.get("cleared") else entry["state"] for entry in packet[block][entries]}
+
+    assert {*states(held, "domain_profiles", "profiles").values()} == {"unchanged"}, held["domain_profiles"]
+    assert states(turned, "domain_profiles", "profiles")["games"] == "ready", turned["domain_profiles"]
+    assert states(changed, "domain_profiles", "profiles")["cooking"] == "ready", changed["domain_profiles"]
+    assert states(changed, "domain_registers", "registers")["cooking"] == "cleared", changed["domain_registers"]
+    assert {*states(again, "domain_registers", "registers").values()} == {"unchanged"}, again["domain_registers"]
+    assert any(entry.get("stale") for entry in small["domain_registers"]["omitted"]), small["domain_registers"]
+    assert foreign["generation"]["continuity"] == "stale", foreign["generation"]

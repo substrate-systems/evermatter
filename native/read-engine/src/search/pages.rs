@@ -16,7 +16,9 @@ use serde_json::Value;
 
 use crate::protocol::Reason;
 use crate::read::{self, Reader};
+use crate::records::header_value;
 use crate::sha256;
+use crate::yaml::Y;
 
 use super::excerpt::Text;
 use super::passage::{timed_lines, Passages};
@@ -378,6 +380,27 @@ impl<'a> Pages<'a> {
         })
     }
 
+    /// The text below a page's front matter, with one kind of line end, and the revision that wrote it. A page whose
+    /// text a reader may see less of refuses.
+    pub fn body(&self, path: &str) -> Result<(String, i64), Reason> {
+        self.recalled(path)?;
+        let manifest = self.manifests.borrow().get(path).cloned();
+        let (source, revision) = match manifest {
+            Some(manifest) => (manifest.text.clone(), manifest.version),
+            None => self.owned(path)?,
+        };
+        let source = if source.contains('\r') { source.replace("\r\n", "\n").replace('\r', "\n") } else { source };
+        let body = match read::split_frontmatter(&source) {
+            Some((_, body)) => body,
+            None if source.starts_with("---") || source.starts_with('\u{feff}') => return Err(Reason::PageUnported),
+            None => source.as_str(),
+        };
+        if self.passages.attributed(body) {
+            return Err(Reason::PageUnported);
+        }
+        Ok((body.to_owned(), revision))
+    }
+
     /// Refuses a page whose front matter holds a key that this port has no rule for.
     pub fn lacks_refused_keys(&self, path: &str) -> Result<(), Reason> {
         let lacks = self.reader.stored_frontmatter_lacks(path, &self.config.refuse_keys)?;
@@ -409,17 +432,30 @@ impl<'a> Pages<'a> {
             "SELECT CASE json_type(frontmatter_json, '$.title') \
              WHEN 'text' THEN json_extract(frontmatter_json, '$.title') END FROM store_pages WHERE path = ?",
         )?;
-        // The store keeps an unquoted day as text, and Python reads it as no title.
+        // The store keeps an unquoted day or instant as text, and Python reads it as no title. Other words behind the day
+        // make it a text for both.
+        let instant = |title: &str| {
+            let Some((day, rest)) = title.split_at_checked(10) else { return false };
+            let rest = rest.strip_prefix(['T', 't']).unwrap_or(rest.trim_start_matches([' ', '\t']));
+            rank::calendar_day(day).is_some() && (rest.is_empty() || rest.starts_with(|first: char| first.is_ascii_digit()))
+        };
         match title {
-            Some(title) if title.get(..10).is_some_and(|day| rank::calendar_day(day).is_some()) => {
-                Err(Reason::PageUnported)
-            }
+            Some(title) if instant(&title) => Err(Reason::PageUnported),
             title => Ok(title),
         }
     }
 
     /// The other names in the page's front matter.
     pub fn aliases(&self, path: &str) -> Result<Vec<String>, Reason> {
+        // The manifest of a collection has no row among the stored pages.
+        if self.in_layer(path) {
+            let text = |name| if let Y::Str(name) = name { Ok(name) } else { Err(Reason::PageUnported) };
+            return match header_value(&self.manifest_text(path)?, "aliases").ok_or(Reason::PageUnported)? {
+                None | Some(Y::Null) => Ok(Vec::new()),
+                Some(Y::Seq(names)) => names.into_iter().map(text).collect(),
+                Some(name) => Ok(vec![text(name)?]),
+            };
+        }
         let held: Option<String> = self.column(path, "SELECT frontmatter_json -> '$.aliases' FROM store_pages WHERE path = ?")?;
         let held = held.map_or(Ok(Value::Null), |held| serde_json::from_str(&held)).map_err(|_| Reason::PageUnported)?;
         let one = |name: Value| if let Value::String(name) = name { Ok(name) } else { Err(Reason::PageUnported) };
@@ -433,6 +469,15 @@ impl<'a> Pages<'a> {
     /// Where the capture date of a file comes from.
     pub fn capture_date_source(&self, path: &str) -> Result<Option<String>, Reason> {
         self.column(path, "SELECT capture_date_source FROM pages WHERE path = ?")
+    }
+
+    /// The digest of what a page's file holds.
+    pub fn version(&self, path: &str) -> Result<String, Reason> {
+        self.recalled(path)?;
+        match self.manifests.borrow().get(path) {
+            Some(manifest) => Ok(manifest.hash.clone()),
+            None => self.column(path, "SELECT sha256 FROM store_pages WHERE path = ?"),
+        }
     }
 
     pub fn revision(&self, path: &str) -> Result<i64, Reason> {

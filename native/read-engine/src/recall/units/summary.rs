@@ -81,14 +81,17 @@ fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
 }
 
 impl Part for Summary {
-    fn attach(&self, _: &Recall, draft: &mut Draft) -> Result<(), Reason> {
-        let fired = self.causes(draft)?;
+    fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
+        // The person said nothing yet that a recall could leave unanswered.
+        let asked = !recall.asked.turn.is_empty();
+        let mut fired = self.causes(draft)?;
+        fired.retain(|(cause, _)| asked || *cause != Cause::ProfilesUnread);
         let agenda = match draft.held::<AgendaLine>()?.0.as_str() {
             "" => String::new(),
             line => format!(" {line}"),
         };
         let cut = fired.iter().any(|(cause, _)| matches!(cause, Cause::OutOfTime | Cause::Unavailable));
-        let unfinished = cut && leads(draft).is_empty() && !self.unchanged(draft);
+        let unfinished = asked && cut && leads(draft).is_empty() && !self.unchanged(draft);
         let summary = if unfinished {
             self.say("_SUMMARY_UNFINISHED")?.to_owned()
         } else {
@@ -280,14 +283,13 @@ impl Summary {
             return Ok(());
         }
         let Some(search) = &self.unfinished else { return Ok(()) };
-        // Python adds the key here, near the end of the packet, when no block had chosen a move.
-        let Some(earlier) = earlier else { return Err(Reason::NotPorted) };
-        let used = draft.used + length(&search.0) - length(text(earlier, "say"));
+        let used = draft.used + length(&search.0) - earlier.map_or(0, |action| length(text(action, "say")));
         if used > draft.limit {
-            return Err(Reason::NotPorted);
+            return draft.diagnose("next_action_unavailable");
         }
         draft.used = used;
-        draft.put("next_action", search.written("unfinished"))
+        draft.put_late("next_action", search.written("unfinished"));
+        Ok(())
     }
 }
 

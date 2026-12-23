@@ -13,7 +13,7 @@ use crate::search::query::space;
 use crate::search::words;
 
 /// What the worker's registries say about units (`read_engine_search_state._units`).
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vocabulary {
     /// The form of the stored occurrences (`semantic_units.STRUCTURAL_FORMAT`).
@@ -30,7 +30,7 @@ pub struct Vocabulary {
 }
 
 /// How much of a date is known (`date_precision.Precision`).
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Precision {
     grain: String,
@@ -44,11 +44,21 @@ type Day = (u32, u32, u32);
 impl Vocabulary {
     /// The kind of the unit that a heading opens, if it opens one.
     fn kind(&self, title: &str) -> Result<Option<&String>, Reason> {
-        let key = label(title)?;
+        let key = match label(title) {
+            Ok(key) => key,
+            Err(_) if self.outside(title) => return Ok(None),
+            Err(reason) => return Err(reason),
+        };
         if self.scoped.contains(&key) {
             return Err(Reason::PageUnported);
         }
         Ok(self.headings.get(&key))
+    }
+
+    /// Whether a heading keeps, however it folds, a letter of a script that none of the registry's own headings uses.
+    fn outside(&self, title: &str) -> bool {
+        let kept = title.chars().any(|c| c.is_alphabetic() && !words::portable(c.encode_utf8(&mut [0; 4])));
+        kept && words::foreign(title) && self.headings.keys().chain(&self.scoped).all(|known| words::portable(known))
     }
 
     /// Whether a date row takes this precision (`date_precision.accepts`).
@@ -89,6 +99,7 @@ pub fn label(written: &str) -> Result<String, Reason> {
 struct Stored {
     structure: Structure,
     parent_ref: Option<String>,
+    parent_source_hash: Option<String>,
     parser_version: Option<i64>,
     structural_complete: Option<bool>,
 }
@@ -176,6 +187,8 @@ pub struct Unit {
 /// A page's units, in the order in which it writes them.
 pub struct Page {
     pub parent_ref: Option<String>,
+    /// The hash of the text that was read.
+    pub source: Option<String>,
     pub units: Vec<Unit>,
 }
 
@@ -193,14 +206,20 @@ pub fn of_page(reader: &Reader, vocabulary: &Vocabulary, path: &str) -> Result<O
         .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
         .map_err(reader.fail(Reason::PageUnported))?;
     let Some(text) = text.flatten() else { return Ok(None) };
-    let stored: Stored = serde_json::from_str(&text).map_err(|_| Reason::PageUnported)?;
+    of_text(&text, vocabulary, reader.parser_version())
+}
+
+/// The same from a page's stored occurrences.
+pub fn of_text(text: &str, vocabulary: &Vocabulary, parser_version: i64) -> Result<Option<Page>, Reason> {
+    let stored: Stored = serde_json::from_str(text).map_err(|_| Reason::PageUnported)?;
     if stored.structural_complete != Some(true)
-        || stored.parser_version != Some(reader.parser_version())
+        || stored.parser_version != Some(parser_version)
         || stored.structure.format != vocabulary.format
     {
         return Ok(None);
     }
-    Ok(Some(Page { parent_ref: stored.parent_ref, units: emitted(stored.structure, vocabulary)? }))
+    let units = emitted(stored.structure, vocabulary)?;
+    Ok(Some(Page { parent_ref: stored.parent_ref, source: stored.parent_source_hash, units }))
 }
 
 fn emitted(structure: Structure, vocabulary: &Vocabulary) -> Result<Vec<Unit>, Reason> {
@@ -315,6 +334,8 @@ mod tests {
         let read: Vec<_> = units.iter().map(|unit| (unit.key.as_str(), unit.fingerprint.as_str())).collect();
         assert_eq!(read, [("a", "a 1"), ("first", "first 2"), ("c", "c 3")]);
         assert_eq!(vocabulary().kind("Ritual"), Err(Reason::PageUnported));
+        // No vault with one heading in another script would be served.
+        assert_eq!(vocabulary().kind("\u{420}\u{435}\u{448}\u{435}\u{43d}\u{438}\u{435}"), Ok(None));
     }
 
     /// A unit that ends today still holds, and one that ends "in this year" is over.

@@ -31,7 +31,7 @@ pub struct Rules {
     statuses: Vec<String>,
     statement_chars: i64,
     /// Whether some Records collection is held in files, which only Python queries.
-    records_in_files: bool,
+    pub(super) records_in_files: bool,
     profile: String,
     note: String,
 }
@@ -131,7 +131,7 @@ impl States<'_> {
     }
 
     /// A page's properties, None for a page that the vault no longer has.
-    fn frontmatter(&self, path: &str) -> Result<Option<serde_json::Map<String, Value>>, Reason> {
+    pub(super) fn frontmatter(&self, path: &str) -> Result<Option<serde_json::Map<String, Value>>, Reason> {
         if self.pages.in_layer(path) {
             return self.manifest(path).map(Some);
         }

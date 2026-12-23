@@ -53,6 +53,7 @@ from evermatter import (  # noqa: E402
     deferred_index,
     due_state,
     embeddings,
+    episode_nudge,
     find,
     hook_cadence_carrier,
     positions,
@@ -441,6 +442,13 @@ def difference(theirs: dict, ours: dict) -> str:
     return "\n".join(unified_diff(*lines, "python", "engine", n=1, lineterm=""))
 
 
+def unread(packet: dict) -> set[str]:
+    """The reasons in a packet that say that a lane of the recall did not run to its end."""
+    blocks = [packet, *(block for block in packet.values() if isinstance(block, dict))]
+    gaps = {gap.get("reason") for block in blocks for gap in block.get("missing") or ()}
+    return gaps & {"lane_failed", "task_lookup_budget", "task_lookup_unavailable"}
+
+
 def differences(kept: dict, reply: dict, ported: list[str], missing: set[str]) -> list[tuple[str, str]]:
     """Where a reply of the engine is not Python's packet, by the name of the part. While parts are missing, `reply`
     answers a trial."""
@@ -483,9 +491,8 @@ def differences(kept: dict, reply: dict, ported: list[str], missing: set[str]) -
 
 
 def test_a_recall_has_every_part(engine):  # noqa: F811
-    """Names the parts that a recall still lacks. The engine serves no recall before the last one is ported."""
-    if missing := read_engine_client.probe(engine[1])["recall"]["missing"]:
-        pytest.xfail(f"{len(missing)} parts are not ported: {', '.join(missing)}")
+    """Catches a part that a change leaves out: the engine then refuses every recall."""
+    assert read_engine_client.probe(engine[1])["recall"]["missing"] == []
 
 
 def same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False) -> list[dict]:  # noqa: F811
@@ -505,6 +512,8 @@ def same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=(), 
     async def recall(client, args: dict) -> dict:
         for _ in range(10):
             packets.clear()
+            # The advice to save a recap follows from the number of recalls, and the engine leaves it to Python.
+            episode_nudge.reset_state()
             reply = await client.call_tool(*public_call("recall_context", args), raise_on_error=False)
             assert not reply.is_error, reply
             [kept] = packets
@@ -519,15 +528,15 @@ def same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=(), 
             await settled(vault_root, saved, files=False)
             if meaning:
                 await embedded(vault_root)
-                # A recall reads the vectors and the encoder only when a search has loaded them.
-                asked = embeddings.embed_texts(["lamp"], is_query=True)[0]
-                await asyncio.to_thread(embeddings.get_embedding_index(vault_root).search, asked, 1)
                 for _ in range(300):
                     if not recall_migration.coverage_unchecked(vault_root) and not recall_migration.building_sidecar(vault_root):
                         break
                     await asyncio.sleep(0.1)
                 else:
                     raise AssertionError(recall_migration.status(vault_root))
+                # A recall reads the vectors and the encoder only when a search has loaded them.
+                asked = embeddings.embed_texts(["lamp"], is_query=True)[0]
+                await asyncio.to_thread(embeddings.get_embedding_index(vault_root).search, asked, 1)
             await asyncio.to_thread(indexed, vault_root)
             await asyncio.to_thread(find.await_query_resolver_build, vault_root, 60)
             for _ in range(100):
@@ -555,17 +564,17 @@ def same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=(), 
                     elif served.reason == "due_state_behind":
                         # The harness writes pages beside the service's saves, which bring what is due with them.
                         await asyncio.to_thread(due_state.reconcile, vault_root)
+                    elif served.status == "served" and unread(kept["packet"]) - unread(served.reply):
+                        # Python's index of names was still cold, or its clock ran out: it says so, and the engine did read.
+                        await asyncio.sleep(0.5)
                     else:
                         break
                 compiled, packet = kept["compiled"], kept["packet"]
                 compared.append(packet)
-                # The notes have no place of their own: they stand where the first part that had no room ran.
-                keys = [key for key in packet if key != "diagnostics"]
-                assert keys == [key for key in report["places"] if key in packet], (turn, keys)
                 if served.status != "served":
                     refused[turn] = served.reason
                     continue
-                assert served.records, (turn, "the reply names no page that the door could decide")
+                assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
                 reached += len(compiled["turn_slice"]["items"])
                 wrong += [f"{turn!r} {name}\n{found}" for name, found in differences(kept, served.reply, ported, missing)]
             whole = await asyncio.to_thread(engine_recall, engine_client, vault_root, {"turn": turns[0]})

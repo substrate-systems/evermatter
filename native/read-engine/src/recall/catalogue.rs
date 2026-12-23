@@ -75,6 +75,39 @@ pub struct World {
     pub named: HashMap<String, Arc<Row>>,
     /// Whether the catalogue holds no entry at all.
     pub empty: bool,
+    /// What the catalogue says of each page, by its path. Of two entries with one page, the last speaks for it.
+    pub carriers: HashMap<String, Carrier>,
+    /// The skills and the collections, as a listing of them reads their entries.
+    pub offers: Vec<Offer>,
+}
+
+/// A skill or a collection that the owner may be offered (`context_catalogue.Entry`).
+pub struct Offer {
+    pub id: String,
+    pub path: String,
+    pub reference: String,
+    pub title: String,
+    pub description: String,
+    /// The name of a skill, or nothing, when to use it, and how the owner lets it be offered.
+    pub skill: String,
+    pub when: String,
+    pub mode: String,
+    pub class: Option<String>,
+    /// The domains that the page itself declares.
+    pub domains: BTreeSet<String>,
+}
+
+/// A page as the catalogue's entry for it names it (`context_catalogue.CatalogueRow`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carrier {
+    pub reference: String,
+    pub title: String,
+    pub status: String,
+    pub collection: bool,
+    /// The name of a skill, or nothing, and how the owner lets it be offered.
+    pub skill: String,
+    pub skill_mode: String,
+    pub class: Option<String>,
 }
 
 /// The state a catalogue must be in for its rows to be the ones that Python serves as current.
@@ -86,10 +119,45 @@ pub struct Current<'a> {
 
 struct Entry {
     row: Row,
+    status: String,
+    skill: String,
+    skill_mode: String,
+    skill_when: String,
     thread_key: String,
     thread_order: String,
     projects: Vec<String>,
     tags: Vec<String>,
+}
+
+impl Entry {
+    fn offer(&self, domains: BTreeSet<String>) -> Offer {
+        let Row { id, path, reference, title, description, class, .. } = &self.row;
+        Offer {
+            id: id.clone(),
+            path: path.clone(),
+            reference: reference.clone(),
+            title: title.clone(),
+            description: description.clone(),
+            skill: self.skill.clone(),
+            when: self.skill_when.clone(),
+            mode: self.skill_mode.clone(),
+            class: class.clone(),
+            domains,
+        }
+    }
+
+    fn carrier(&self) -> Carrier {
+        let Row { reference, title, kind, class, .. } = &self.row;
+        Carrier {
+            reference: reference.clone(),
+            title: title.clone(),
+            status: self.status.clone(),
+            collection: kind == COLLECTION,
+            skill: self.skill.clone(),
+            skill_mode: self.skill_mode.clone(),
+            class: class.clone(),
+        }
+    }
 }
 
 /// The world of a settled catalogue. Python serves a lagging one from the map it held before, which no other
@@ -177,7 +245,7 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
     let mut statement = conn
         .prepare(
             "SELECT entry_id, kind, anchor_kind, path, ref, title, description, description_origin, \
-             lifecycle_class, activity, thread_key, thread_order, collection_profile FROM entries ORDER BY entry_id",
+             lifecycle_class, activity, thread_key, thread_order, collection_profile, status, skill, skill_mode, skill_when FROM entries ORDER BY entry_id",
         )
         .map_err(lost)?;
     let mut rows = statement.query([]).map_err(lost)?;
@@ -197,6 +265,10 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
             thread_order: text(11)?,
             projects: projects.remove(&id).unwrap_or_default(),
             tags: tags.remove(&id).unwrap_or_default(),
+            status: text(13)?,
+            skill: text(14)?,
+            skill_mode: text(15)?,
+            skill_when: text(16)?,
             row: Row {
                 kind: text(1)?,
                 anchor_kind: text(2)?,
@@ -224,6 +296,17 @@ fn build(
     edges: &HashMap<String, Vec<String>>,
     placement: &Placement,
 ) -> Result<World, Reason> {
+    let carriers = entries
+        .iter()
+        .filter(|(entry, _)| !entry.row.path.is_empty())
+        .map(|(entry, _)| (entry.row.path.clone(), entry.carrier()))
+        .collect();
+    let mut offers = Vec::new();
+    for (entry, declared) in &entries {
+        if !entry.row.path.is_empty() && (!entry.skill.is_empty() || entry.row.kind == COLLECTION) {
+            offers.push(entry.offer(placement.declared(declared)?));
+        }
+    }
     let mut own: HashMap<String, BTreeSet<String>> = HashMap::new();
     for (entry, declared) in &entries {
         own.insert(entry.row.id.clone(), placement.own(entry, declared)?);
@@ -299,7 +382,7 @@ fn build(
     order(&mut map);
     order(&mut rows);
     map.append(&mut rows);
-    Ok(World { map, named, empty })
+    Ok(World { map, named, empty, carriers, offers })
 }
 
 /// `_newest`: the later of the two, and the one already held when neither is.
@@ -321,12 +404,18 @@ fn order(rows: &mut [Arc<Row>]) {
 }
 
 impl Placement {
-    /// The topics that an entry joins itself: declared, by project, by carrier, and by the home that holds it.
-    fn own(&self, entry: &Entry, declared: &[String]) -> Result<BTreeSet<String>, Reason> {
+    /// The domains that an entry's own topics name (`vocabulary_resolution.resolve_topics`).
+    fn declared(&self, declared: &[String]) -> Result<BTreeSet<String>, Reason> {
         let mut found = BTreeSet::new();
         for raw in declared {
             found.extend(self.domain(raw)?.cloned());
         }
+        Ok(found)
+    }
+
+    /// The topics that an entry joins itself: declared, by project, by carrier, and by the home that holds it.
+    fn own(&self, entry: &Entry, declared: &[String]) -> Result<BTreeSet<String>, Reason> {
+        let mut found = self.declared(declared)?;
         let mut join = |topics: Option<&Vec<String>>| found.extend(topics.into_iter().flatten().cloned());
         for key in &entry.projects {
             join(self.projects.get(key));

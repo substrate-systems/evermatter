@@ -5,7 +5,7 @@ use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::encoder::Encoder;
@@ -25,6 +25,7 @@ use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evid
 use super::slice::{Leads, Match};
 use super::tokens::{name, tokens, tokens_of};
 use super::turn::{Language, Turn};
+use super::work::{ClaimWords, Claims};
 
 /// The kind of an anchor whose path names its collection and not itself.
 const PLAN: &str = "plan";
@@ -39,6 +40,7 @@ pub struct Rules {
     resolution: resolve::Rules,
     reach: reach::Rules,
     band: band::Rules,
+    claims: ClaimWords,
     /// The pages that are used much, by the key of the usage log (`usage.canon`).
     used: HashSet<String>,
     /// The folder that a key leaves out, with its end.
@@ -50,8 +52,16 @@ impl Rules {
         &self.resolution
     }
 
+    pub fn band(&self) -> &band::Rules {
+        &self.band
+    }
+
     pub fn reach(&self) -> &reach::Rules {
         &self.reach
+    }
+
+    pub fn claims(&self) -> &ClaimWords {
+        &self.claims
     }
 }
 
@@ -82,6 +92,18 @@ impl<'a> Meaning<'a> {
     ) -> Meaning<'a> {
         let (vector, scores) = (OnceCell::new(), OnceCell::new());
         Meaning { encoder, matrix, sidecar, fingerprint, turn, tokens: rules.band.turn_tokens, vector, scores }
+    }
+
+    /// The same reading of another text than the turn.
+    pub fn of(&self, text: &'a str) -> Meaning<'a> {
+        Meaning {
+            encoder: self.encoder.clone(),
+            matrix: self.matrix.clone(),
+            turn: text,
+            vector: OnceCell::new(),
+            scores: OnceCell::new(),
+            ..*self
+        }
     }
 
     /// The turn's vector.
@@ -118,6 +140,15 @@ impl<'a> Meaning<'a> {
         let row = exact(self.sidecar, self.vector()?, vec![self.matrix.row(at, 0.0)], control)?;
         row.first().map(|row| row.score).ok_or(Reason::StoreError)
     }
+
+    /// The vector of one row as it is stored.
+    pub fn stored(&self, at: usize, control: &Control) -> Result<Vec<u8>, Reason> {
+        let row = self.matrix.row(at, 0.0);
+        self.sidecar
+            .prepare_cached("SELECT vector FROM chunks WHERE file_path = ? AND chunk_idx = ?")
+            .and_then(|mut statement| statement.query_row(params![&*row.path, row.chunk], |found| found.get(0)))
+            .map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))
+    }
 }
 
 /// What the leads are read from. All of it is one state of the vault.
@@ -130,6 +161,8 @@ pub struct Basis<'a> {
     pub names: &'a Names,
     pub language: &'a Language,
     pub rules: &'a Rules,
+    /// What the vault's collections claim.
+    pub claims: &'a Claims,
     /// None when the worker ranks without vectors.
     pub meaning: Option<&'a Meaning<'a>>,
     pub conversation: &'a Conversation,
@@ -152,7 +185,8 @@ impl Basis<'_> {
             self.anchors.rows.iter().map(|row| row.path.clone()).filter(|path| !path.is_empty()).collect();
         let found: HashSet<String> = reach.anchors(&paths)?.into_iter().collect();
         let mut without = |paths: &BTreeSet<String>, words: &BTreeSet<String>| reach.without(paths, words);
-        let lanes = Lanes { near, found, used: self.used(), without: &mut without };
+        let claimed = self.claimed(turn);
+        let lanes = Lanes { near, found, used: self.used(), claimed, without: &mut without };
         let reached = candidates(turn, self.anchors, self.names, self.language, &self.rules.resolution, lanes)?;
         let mut halves = Halves::new();
         for item in reached.iter().filter(|item| !item.partial.is_empty() && !item.row.path.is_empty()) {
@@ -180,6 +214,11 @@ impl Basis<'_> {
         let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
         self.reached(focus, &reach, heard, &BTreeMap::new(), semantic, leads)
+    }
+
+    /// The collection whose claims a text covers, by its manifest's path (`_claims_winner`).
+    pub fn claimed(&self, said: &Turn) -> Option<&str> {
+        self.claims.route(&self.rules.claims, &said.tokens)
     }
 
     /// The leads of a turn, or of the focus that stands for it, from the anchors that it reaches.

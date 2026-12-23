@@ -93,6 +93,7 @@ def _map() -> dict[str, Any]:
     return {
         "ref": context_views.MAP_REF,
         "description": context_views._map_description(),
+        "unchanged": context_views.UNCHANGED_DESCRIPTION,
         "shares": list(context_views.MAP_KIND_SHARES.items()),
         "planning_tool": planning.item().get("collection_read_tool"),
         "topic_prefix": context_views.TOPIC_REF_PREFIX,
@@ -175,9 +176,6 @@ def _language(root: Path) -> dict[str, Any]:
         "hosts": working_set_index._HOST_TLDS,
         "roots": list(managed_root_parts()),
         "follow_up_markers": sorted(working_set_resolve.FOLLOW_UP_MARKERS),
-        "follow_up_openers": [list(words) for words in working_set_resolve.FOLLOW_UP_OPENERS],
-        "follow_up_most_tokens": working_set_resolve.FOLLOW_UP_MAX_TOKENS,
-        "follow_up_most_content": working_set_resolve.FOLLOW_UP_MAX_CONTENT,
         "grammar": _grammar(),
     }
 
@@ -311,13 +309,12 @@ def _open_for(root: Path, purpose: str | None) -> bool:
 
 
 def _host(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
-    """Where a recall is served: whether a model judges a task there, how the caller's surface spells a call, and
-    whether the caller's purpose leaves the vault open."""
-    from . import capabilities, context_fit
+    """Where a recall is served: whether a model judges a task there, and whether the caller's purpose leaves the
+    vault open."""
+    from . import context_fit
 
     return {
         "judged": any(os.environ.get(name, "").strip() for name in context_fit.JUDGMENT_ENVS),
-        "shape": capabilities.current_tool_shape(),
         "open": _open_for(root, args.get("purpose")),
     }
 
@@ -355,6 +352,23 @@ def _conversation(args: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _token(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
+    """What the caller's continuity token says that it holds, as ``op_activate_context`` reads it."""
+    from . import read_engine_recall_work, working_set_runtime
+
+    token = args.get("continuity")
+    held = working_set_runtime.decode_continuity(token) or {}
+    return {
+        "state": working_set_runtime.maps_continuity_state(token, **read_engine_recall_work.registry_digests(root)),
+        "map": held.get("map_generation"),
+        "stance": held.get("stance_generation"),
+        "skills": held.get("skills_generation"),
+        "profiles": list(held.get("profile_generations", {}).items()),
+        "registers": list(held.get("register_generations", {}).items()),
+        "methods": bool(held.get("method_versions")),
+    }
+
+
 def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     """The frame's ``state.recall`` for a recall with these arguments, built within the surface that serves it.
 
@@ -384,11 +398,13 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "resolution": _resolution(root),
             "reach": _reach(root),
             "band": _band(),
+            "claims": read_engine_recall_work.claim_words(),
             "used": _used(),
             "root_prefix": managed_join(""),
         },
         "room": _room(),
         "conversation": _conversation(args),
+        "token": _token(root, args),
         "host": _host(root, args),
         "parts": {name: rules(root, args) for name, rules in parts.items()},
         # A second encoder makes vectors that the engine has no copy of.

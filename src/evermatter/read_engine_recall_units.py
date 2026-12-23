@@ -101,11 +101,12 @@ def _marked(root: Path, trait: str) -> dict[str, Any]:
     }
 
 
-def _standing_rules(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
+def _standing_rules(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     from . import positions, session_units, standing_rules
 
     return {
-        "about": standing_rules.ABOUT,
+        # The rules' framing goes with a turn that they may bind.
+        "about": standing_rules.ABOUT if str(args.get("turn") or "").strip() else None,
         "room": max(0, _budget(root, "standing_rules_max_chars")),
         "standing": _marked(root, standing_rules.TRAIT),
         "position": _marked(root, positions.TRAIT),

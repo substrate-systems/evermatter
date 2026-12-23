@@ -149,11 +149,7 @@ impl Part for Settled {
             _ => None,
         };
         if let Some(found) = found {
-            // Python adds the key here, after the rows, when the packet had no move before them.
-            if draft.get("next_action").is_none() {
-                return Err(Reason::NotPorted);
-            }
-            draft.put("next_action", found)?;
+            draft.put_late("next_action", found);
         }
         let said = match draft.get("next_action").and_then(|action| action.get("say")) {
             Some(J::Str(say)) => length(say),

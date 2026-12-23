@@ -36,6 +36,9 @@ impl Part for Reached {
             recall.serves(draft, &line.row, line.state.as_ref(), line.text(lines))?;
         }
         draft.used += slice.chars;
+        draft.prose += slice.chars;
+        // The task context takes what the slice leaves of their common share.
+        draft.hold(Reserve(reserve - slice.chars));
         draft.hold(Intent(slice.intent));
         draft.hold(Listed(slice.lines.iter().map(|line| (line.row.path.clone(), lines.reference(&line.row))).collect()));
         draft.put("turn_slice", J::Obj(slice.block))

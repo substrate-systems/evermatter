@@ -291,6 +291,17 @@ def _vocabulary_delta(root: Path, args: Mapping[str, Any]) -> dict[str, Any] | N
     }
 
 
+def _episode_due(root: Path, _args: Mapping[str, Any]) -> dict[str, bool]:
+    """Whether this recall brings the advice to save a recap. Python then serves it, as with an upkeep item.
+
+    Nothing is counted here. Who sends the caller an answer of the engine counts it with
+    ``episode_nudge.on_activation``. Python's own path counts a recall that the engine refuses.
+    """
+    from . import episode_nudge
+
+    return {"due": episode_nudge.before_activation(root) is not None}
+
+
 def answers(root: Path, purpose: str | None = None) -> Callable[[str, Any], dict[str, Any]]:
     """What the worker answers when the engine asks in the middle of a recall (``ReadEngineClient.request``).
 
@@ -333,6 +344,7 @@ PARTS: dict[str, Callable[[Path, Mapping[str, Any]], Any]] = {
     "later_turns": _later_turns,
     "capture_policy": _capture_policy,
     "capture_scopes": _capture_scopes,
+    "episode_due": _episode_due,
     "hook_cadence": _hook_cadence,
     "owner_page": _owner_page,
     "records": _records,
