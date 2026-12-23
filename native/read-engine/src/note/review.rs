@@ -5,11 +5,12 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
-use super::page::{stored, Side, Stored};
+use super::page::{is_reviewed, stored, Side, Stored};
 use super::relations::{Direction, Relations};
 use super::rules::Rules;
 use super::terminal::{Cut, MAX_FACTS, MAX_ITEMS};
 use super::{back, require, written};
+use crate::derive::page::Page;
 use crate::derive::temporal::DateTime;
 use crate::edge::text::observation::reviewed_none;
 use crate::edge::text::Body;
@@ -36,6 +37,8 @@ const SECOND: i64 = 1_000_000_000;
 /// How old a preview may be, and how far ahead of the clock (`semantic_writes._MAX_REVIEWED_STAMP_AGE`, `_SKEW`).
 const OLDEST: i64 = 24 * 60 * 60 * SECOND;
 const NEWEST: i64 = 5 * 60 * SECOND;
+/// What the caller of a page that takes no review learns of a reason.
+pub const UNREVIEWED: &str = "No link review applies to this page, so the unlinked reason was not recorded.";
 /// The advice to the caller of a note whose review a relation makes needless.
 const CLEANUP: &str = "cleanup_stale_review";
 
@@ -44,6 +47,19 @@ pub fn fingerprint(id: &str, text: &str) -> String {
     let source = hex_digest(text.as_bytes());
     let bound = json!({"schema_version": 1, "page_identity": id, "normalized_source_hash": source});
     hex_digest(bound.to_string().as_bytes())
+}
+
+/// The caller's reason for a note without a relation, where the save keeps it. Elsewhere `warnings` says that it does
+/// not (`relation_review.check_review_fields`).
+pub fn kept<'r>(
+    reason: Option<&'r str>,
+    note: &Page,
+    rules: &Rules,
+    warnings: &mut Vec<String>,
+) -> Result<Option<&'r str>, Refusal> {
+    let is_kept = is_reviewed(note, rules)?;
+    warnings.extend(reason.filter(|_| !is_kept).map(|_| UNREVIEWED.to_owned()));
+    Ok(reason.filter(|_| is_kept))
 }
 
 /// What the store keeps of the reviews of one note.

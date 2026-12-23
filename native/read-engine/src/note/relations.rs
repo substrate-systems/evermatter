@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 use super::page::{stored, with, Named, Side};
 use super::review::{CONNECTIVITY, TYPED};
 use super::rules::Rules;
-use super::{back, require};
+use super::{back, is_reserved, require};
 use crate::derive::edges::{NAME_MENTION, SEMANTIC_RELATION, STORED, WIKILINK};
 use crate::derive::graph::path_keys;
 use crate::derive::inputs::Inputs;
@@ -130,7 +130,7 @@ pub struct Added {
     pub digest: String,
 }
 
-/// One relation that the new unit states: to a page, or to a unit of the note itself.
+/// One relation that the new unit states: to another page, or to a unit there or on the note itself.
 pub struct Link {
     pub label: String,
     pub path: String,
@@ -149,26 +149,6 @@ pub fn added(
 ) -> Result<Added, Refusal> {
     // The revision of the pages and of their relations, which the commit compares with the unit's.
     let seen_at = store.query_row("SELECT revision FROM store_mode WHERE id = 1", [], |row| row.get(0))?;
-    let relations = &others.inputs.relations;
-    let mut wanted = BTreeSet::new();
-    let mut read = BTreeMap::new();
-    for Link { label, path, unit } in links {
-        let meaning = relations.meaning(label, SEMANTIC_RELATION).ok_or_else(|| back(ArgsUnported))?;
-        let is_core = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-        let is_addable = others.rules.relations.get(&meaning.canonical).is_some_and(|relation| relation.is_addable);
-        require(is_core && is_addable && unit.is_some() == (*path == note.path), ArgsUnported)?;
-        // Python orders relations by the text of `repr`, which spells some characters in another way.
-        let is_shown = |c: char| c.is_alphanumeric() || c == ' ' || c.is_ascii_graphic() && !matches!(c, '\'' | '\\');
-        require(links.len() == 1 || path.chars().all(is_shown), ArgsUnported)?;
-        let page_ref = if unit.is_some() {
-            note.stored_ref()
-        } else {
-            let (target, base) = others.read(path)?;
-            read.insert(path.clone(), base.clone());
-            target.stored_ref()
-        };
-        wanted.insert((meaning.canonical.clone(), path.clone(), unit.clone(), page_ref));
-    }
     require(known(store, note, anchor)?.is_none(), PageUnported)?;
     let source = UnitId(ids.take()?.to_owned());
     let mut change = RelationChange {
@@ -179,44 +159,78 @@ pub fn added(
         seen_at,
         ..RelationChange::default()
     };
-    let mut own = BTreeMap::new();
-    for anchor in links.iter().filter_map(|link| link.unit.as_ref()) {
-        let id = match known(store, note, anchor)? {
-            Some(id) => {
-                // Another save may relate to this unit in the meantime.
-                change.seen.push(id.clone());
-                id
-            }
-            None => {
-                let id = UnitId(ids.take()?.to_owned());
-                change.units.push(unit_at(note, anchor, id.clone())?);
-                id
+    let (mut read, mut found, mut wanted, mut targets) =
+        (BTreeMap::new(), BTreeMap::new(), BTreeMap::new(), Vec::new());
+    for link in links {
+        let Link { label, path, unit } = link;
+        let label = active(label, others.inputs, others.rules).ok_or_else(|| back(ArgsUnported))?;
+        require(others.rules.relations.get(label).is_some_and(|relation| relation.is_addable), ArgsUnported)?;
+        // Python orders relations by the text of `repr`, which spells some characters in another way.
+        let is_shown = |c: char| c.is_alphanumeric() || c == ' ' || c.is_ascii_graphic() && !matches!(c, '\'' | '\\');
+        let mut spelled = path.chars().chain(unit.iter().flat_map(|unit| unit.chars()));
+        require(links.len() == 1 || spelled.all(is_shown), ArgsUnported)?;
+        let side = if *path == note.path {
+            require(unit.is_some(), ArgsUnported)?;
+            note
+        } else {
+            let (side, base) = others.read(path)?;
+            read.insert(path.clone(), base.clone());
+            side
+        };
+        let page_ref = side.stored_ref();
+        let id = match unit {
+            None => None,
+            Some(unit) => {
+                require(side.at(unit)?.is_some(), NameUnresolved)?;
+                require(!is_reserved(store, side, unit)?, PageUnported)?;
+                let place = (path.as_str(), unit.as_str());
+                if !found.contains_key(&place) {
+                    let id = match known(store, side, unit)? {
+                        Some(id) => {
+                            // Another save may relate to this unit in the meantime.
+                            change.seen.push(id.clone());
+                            id
+                        }
+                        None => {
+                            let id = UnitId(ids.take()?.to_owned());
+                            change.units.push(unit_at(side, unit, id.clone())?);
+                            id
+                        }
+                    };
+                    found.insert(place, id);
+                }
+                found.get(&place).cloned()
             }
         };
-        own.insert(anchor, id);
+        let target = match &id {
+            Some(id) => End::Unit(id.clone()),
+            None => End::Page { page: page(path)?, page_ref: Some(page_ref.clone()) },
+        };
+        let (id, whole) = (id.as_ref().map(|id| id.0.as_str()), id.is_none());
+        let (own_path, own_ref) = (whole.then_some(path.as_str()), whole.then_some(page_ref.as_str()));
+        wanted.insert(shown([Some(label), id, own_path, own_ref]), (label, link, target));
+        let told = [Some(label), Some(path.as_str()), unit.as_deref(), Some(page_ref.as_str())];
+        targets.push(told.map(|part| part.map(str::to_owned)));
     }
     let mut edges = Vec::new();
-    for (label, path, unit, page_ref) in &wanted {
-        let target = match unit {
-            None => End::Page { page: page(path)?, page_ref: Some(page_ref.clone()) },
-            Some(anchor) => End::Unit(own[anchor].clone()),
-        };
+    for (label, link, target) in wanted.into_values() {
         let id = ids.take()?.to_owned();
         change.added.push(Relation {
             id: RelationId(id.clone()),
             source: source.clone(),
-            label: label.clone(),
+            label: label.to_owned(),
             target,
         });
         edges.push(Edge {
             id,
-            label: label.clone(),
+            label: label.to_owned(),
             source: (note.path.clone(), anchor.to_owned()),
-            target: (path.clone(), unit.clone()),
+            target: (link.path.clone(), link.unit.clone()),
         });
     }
-    let targets = wanted.iter().map(|(label, path, unit, page_ref)| {
-        J::Arr(vec![J::str(label), J::str(path), unit.as_ref().map_or(J::Null, J::str), J::str(page_ref)])
+    targets.sort_by_key(|target| shown(target.each_ref().map(Option::as_deref)));
+    let targets = targets.iter().map(|target| {
+        J::Arr(target.iter().map(|part| part.as_ref().map_or(J::Null, J::str)).collect())
     });
     let guards = read.iter().map(|(path, base)| J::Arr(vec![J::str(path), J::str(&base.sha256)]));
     let sealed = J::Arr(vec![
@@ -233,7 +247,19 @@ pub fn added(
     Ok(Added { change, edges, reads: reads.collect::<Result<_, Refusal>>()?, digest })
 }
 
-/// The note's unit with this name, for the first time with an identity.
+/// `repr` of a tuple whose texts have no character that `repr` spells in another way.
+fn shown(parts: [Option<&str>; 4]) -> String {
+    format!("({})", parts.map(|part| part.map_or("None".to_owned(), |text| format!("'{text}'"))).join(", "))
+}
+
+/// The relation that a label of the shipped vocabulary names. None for one of the vault's own and for a retired one.
+fn active<'i>(label: &str, inputs: &'i Inputs, rules: &Rules) -> Option<&'i str> {
+    let meaning = inputs.relations.meaning(label, SEMANTIC_RELATION)?;
+    let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
+    (is_active && !rules.own_relations.contains(label)).then_some(meaning.canonical.as_str())
+}
+
+/// The page's unit with this name, for the first time with an identity.
 pub fn unit_at(note: &Side, anchor: &str, id: UnitId) -> Result<Unit, Refusal> {
     let place = Placement { page: page(&note.path)?, anchor: anchor.to_owned(), page_ref: Some(note.stored_ref()) };
     Ok(Unit { id, placements: vec![place] })
@@ -243,7 +269,7 @@ fn page(path: &str) -> Result<PageRef, Refusal> {
     PageRef::new(path).ok_or_else(|| back(PageUnported))
 }
 
-/// The identity that the note's unit with this name has, if a relation named it before.
+/// The identity that the page's unit with this name has, if a relation named it before.
 fn known(store: &Connection, note: &Side, anchor: &str) -> Result<Option<UnitId>, Refusal> {
     let known = "SELECT id, parent_ref FROM store_unit_ids WHERE parent_path = ? AND anchor = ?";
     let row = |row: &Row| Ok((row.get(0)?, row.get(1)?));
@@ -346,16 +372,14 @@ impl Relations {
 /// What a relation of the note says, for a relation that enters the note as for one that leaves it.
 fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> {
     let rules = others.rules;
-    let meaning = others.inputs.relations.meaning(&edge.label, SEMANTIC_RELATION).ok_or_else(|| back(PageUnported))?;
-    let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(PageUnported))?;
-    let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-    require(is_active, PageUnported)?;
+    let canonical = active(&edge.label, others.inputs, rules).ok_or_else(|| back(PageUnported))?;
+    let relation = rules.relations.get(canonical).ok_or_else(|| back(PageUnported))?;
     let is_outbound = edge.source.0 == note.path;
     let other = if is_outbound { &edge.target.0 } else { &edge.source.0 };
     let other = if *other == note.path { note } else { &others.read(other)?.0 };
     let (source, target) = if is_outbound { (note, other) } else { (other, note) };
     // Where the note replaced the page at the other end, Python looks whether that page names the note.
-    let is_replacement = rules.replacement.relations.contains(&meaning.canonical);
+    let is_replacement = rules.replacement.relations.contains(canonical);
     require(target.is_eligible || !is_replacement, PageUnported)?;
     require(other.role != MANIFEST && relation.fits(&source.role, &target.role), PageUnported)?;
     // A unit cannot relate to itself.
@@ -370,7 +394,7 @@ fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> 
         anchor: Some(&edge.source.1),
         kind: &source.unit(&edge.source.1)?.kind,
         label: &edge.label,
-        canonical: &meaning.canonical,
+        canonical,
         family: &relation.family,
         origin: SEMANTIC_RELATION,
         source: (&source.path, Some(source.reference(Some(&edge.source.1)))),

@@ -12,9 +12,9 @@ use super::edited::{live, replaced, sectioned, Position, View};
 use super::existing::{Edit, Held, Sides};
 use super::logged::Record;
 use super::names::{settled, Resolver};
-use super::page::Side;
+use super::page::{note_type, Side};
 use super::relations::Others;
-use super::review::Previewed;
+use super::review::{self, Previewed};
 use super::rules::Rules;
 use super::terminal::{object, texts, Note};
 use super::{back, clock, links, require, tags, units, Vault};
@@ -257,7 +257,9 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 
     let (before, after) = (held.page(store, &vault, &held.text)?, held.page(store, &vault, &new.text)?);
     let (note, units) = (Side::of(&after, rules)?, units(&after)?);
-    require(!units.is_empty(), PageUnported)?; // Python keeps no note without a unit
+    // Python keeps no note without a unit. The page of an Entity may have none.
+    require(!units.is_empty() || !note_type(&after, rules)?.1.is_compiled, PageUnported)?;
+    let reason = review::kept(call.reason.as_deref(), &after, rules, &mut warnings)?;
     let note = Note { rules, inputs, side: &note, units: &units };
     // Without the time of the day the token of a repeated call is the same.
     let day = second.split('T').next().unwrap_or_default();
@@ -278,7 +280,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         logged: (op, &second, told),
         stamp: &second,
         why: Some(call.why.clone()),
-        reason: call.reason.as_deref(),
+        reason,
         review: call.review.as_ref(),
         relations: None,
         named: None,

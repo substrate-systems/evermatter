@@ -5,7 +5,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use super::edited::{relinked, replaced, View};
-use super::existing::keeps_all;
+use super::existing::dropped;
 use super::words::matched;
 use crate::derive::units::{self, Unit};
 use crate::derive::work;
@@ -35,7 +35,7 @@ fn keeps(before: &str, after: &str, related: usize) {
     let [before, after]: [Vec<&Unit>; 2] = [&before, &after].map(|units| units.iter().collect());
     assert!(!before.is_empty() && before.iter().all(|unit| unit.anchor.is_some()));
     let related = names.iter().map(String::as_str).collect::<HashSet<_>>();
-    assert!(keeps_all(&before, &after, &related).expect("an answer"));
+    assert!(dropped(&before, &after, &related).expect("an answer").is_empty());
 }
 
 /// A word of a script without spaces, a different one for each number.

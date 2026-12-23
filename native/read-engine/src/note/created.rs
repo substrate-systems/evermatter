@@ -2,7 +2,7 @@
 //! `mutation_terminal.committed_terminal`).
 
 use super::relations::Cited;
-use super::review::{CONNECTIVITY, QUALIFYING, REVIEWED_NONE, TYPED};
+use super::review::{CONNECTIVITY, QUALIFYING, REVIEWED_NONE, TYPED, UNREVIEWED};
 use super::rules::NewType;
 use super::terminal::{none, object, text, texts, Note, Route};
 use crate::derive::units::Form;
@@ -15,7 +15,6 @@ const MAX_READ: usize = 5;
 const MAX_PATH_CHARS: usize = 2_048;
 
 const COUNT_BASIS: &str = "registered relation syntax, including generic associations; not semantic specificity";
-const UNREVIEWED: &str = "No link review applies to this page, so the unlinked reason was not recorded.";
 const RESOLVE: &str = "resolve or intentionally leave unresolved wikilinks";
 const CONNECT: &str = "connect this page now: cite the `Sources/` page it draws from in `sources:`, or link the \
     prior conclusions it builds on — it currently has no outbound connection of any kind";

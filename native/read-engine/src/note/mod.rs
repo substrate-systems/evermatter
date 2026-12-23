@@ -63,8 +63,8 @@ const COMMAND: &str = "observe_memory";
 /// each one, so that an answer without it cannot pass for one that had nothing to say.
 ///
 /// The names are the answer's fields, and a structure question's kind. Python's other steps have nothing to say here:
-/// a promotion is for the page of an entity, and that call goes back to Python. A new file name follows a new title
-/// (`plan` keeps the title).
+/// a promotion is for a relation that the text of an Entity's page gains, and that call goes back to Python. A new
+/// file name follows a new title (`plan` keeps the title).
 const ADVICE_SKIPPED: [&str; 7] = [
     "ownership",           // the pages that were asked are in a file beside the store
     "note_cohesion",       // so are the decisions on this question
@@ -170,12 +170,13 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let links = call.links.iter().map(|(label, target)| {
         // Python gives the relations of one kind their ids in the order of the ids of their ends.
         require(claim.is_none() || *label != rules.replacement.relation, ArgsUnported)?;
-        Ok(Link { label: label.clone(), path: names.page(target)?, unit: None })
+        let (path, unit) = stated::end(store, target, &path, names.names(), inputs)?;
+        Ok(Link { label: label.clone(), path, unit })
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
-    let linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
+    let mut linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
     require(args::is_plain(&linked.text, rules), ArgsUnported)?;
-    call.observation.content = linked.text;
+    call.observation.content = std::mem::take(&mut linked.text);
 
     let held = Held::load(store, inputs, path)?;
     let before = held.page(store, &vault, &held.text)?;
@@ -186,18 +187,20 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let (mut stored, mut unnamed) = (Cow::from(&held.text.stored), None);
     let (anchor, text) = match &old {
         Some((claim, old)) if claim.act != Act::Supersede => {
-            old.complete_words(claim, &mut call.observation, inputs, rules)?;
+            let level = old.complete_words(claim, &mut call, &held.text.body, inputs, rules)?;
             let name = match &old.unit.anchor {
                 Some(anchor) => anchor.clone(),
                 None => {
-                    let name = namer.name(&call.observation, None)?;
+                    // Python names an assessed claim from the words that it has, and another one from the new words.
+                    let words = if claim.act == Act::Assess { old.words()? } else { call.observation.clone() };
+                    let name = namer.name(&words, None)?;
                     unnamed = Some((name.clone(), old.references(&side)?));
                     name
                 }
             };
             require(!is_reserved(store, &side, &name)?, PageUnported)?;
             known.retain(|unit| !std::ptr::eq(*unit, old.unit));
-            let body = old.replaced(&held.text.body, &call.observation, &name);
+            let body = old.replaced(&held.text.body, &call.observation, &name, (level, call.dates > 0));
             (name, body.and_then(|body| observation::rebuilt(&stored, &body, &given.day)))
         }
         _ => {
@@ -228,7 +231,12 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let after = held.page(store, &vault, &new.text)?;
     let units = units(&after)?;
     let new_name = unnamed.as_ref().map(|(name, _)| name.as_str());
-    let (added, suffix) = only_changed((&known, new_name), &units, &call.observation, &anchor)?;
+    // The names that Obsidian finds the older claim's blocks by stay with them.
+    let carried: Vec<&String> = match &old {
+        Some((claim, old)) if claim.act != Act::Supersede => old.unit.block_names.iter().chain([&anchor]).collect(),
+        _ => Vec::new(),
+    };
+    let (added, suffix) = only_changed((&known, new_name), &units, &call.observation, (&anchor, &carried))?;
 
     let mut ids = given.ids();
     let mut others = Others::new(store, inputs, rules);
@@ -240,6 +248,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             Some(relations::added(store, &note, &anchor, links, &mut others, &mut ids, told)?)
         }
     };
+    let reason = review::kept(call.reason.as_deref(), &after, rules, &mut linked.warnings)?;
     let step = claim.as_ref().map_or("add", |claim| claim.act.step());
     let note = terminal::Note { rules, inputs, side: &note, units: &units };
     let added = terminal::Added {
@@ -252,6 +261,10 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         body: &new.text.body,
         before: &held.base.sha256,
         after: &after.source_hash,
+        removed: old.as_ref().and_then(|(claim, old)| {
+            let is_moved = claim.act == Act::Assess && old.unit.form == Form::Compact;
+            is_moved.then(|| (old.unit, held.text.body.as_str(), old.name.clone()))
+        }),
     };
     let [_, second] = clock(given)?;
     let edit = Edit {
@@ -260,7 +273,7 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         logged: (OPERATION, &second, format!("> Structured semantic-unit {step} via observe_memory.")),
         stamp: &given.day,
         why: claim.as_ref().map(|claim| claim.why.clone()),
-        reason: call.reason.as_deref(),
+        reason,
         review: call.review.as_ref(),
         named: unnamed,
         relations,
@@ -379,7 +392,7 @@ fn only_changed<'a>(
     (before, new_name): (&[&Unit], Option<&str>),
     after: &[&'a Unit],
     asked: &Observation,
-    anchor: &str,
+    (anchor, carried): (&str, &[&String]),
 ) -> Result<(&'a Unit, Option<Suffix<'a>>), Refusal> {
     let is_other = |unit: &&&Unit| unit.anchor.as_deref() != Some(anchor);
     let added = *after.iter().find(|unit| !is_other(unit)).ok_or_else(|| back(PageUnported))?;
@@ -407,7 +420,7 @@ fn only_changed<'a>(
     let words = keys.eq(&asked.categories)
         && (read == *asked || is_same_line)
         && added.relations.is_empty()
-        && added.block_names.is_empty();
+        && added.block_names.iter().all(|name| carried.contains(&name));
     let row = |key: &str| added.metadata.get(key).map(str::to_owned);
     let rows = [&asked.verdict, &asked.check_by, &asked.as_of, &asked.until];
     let form = if is_line { Form::Compact } else { Form::Rich };

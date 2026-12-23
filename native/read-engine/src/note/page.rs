@@ -95,10 +95,10 @@ pub struct Named {
 }
 
 impl Side {
-    /// Refuses a page that no typed relation connects.
+    /// Refuses a page whose type has no role.
     pub fn of(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
         let side = Side::any(page, rules)?;
-        require(side.is_eligible && page.reading.semantics.is_some() && !side.role.is_empty(), PageUnported)?;
+        require(page.place.placed && page.reading.semantics.is_some() && !side.role.is_empty(), PageUnported)?;
         Ok(side)
     }
 
@@ -221,6 +221,12 @@ fn is_current(page: &Page, rules: &Rules) -> Result<bool, Refusal> {
     Ok(class(page, rules)? == Class::Live && !graph::is_broad(page)?)
 }
 
+/// Whether Python asks for a relation of the note and keeps its reviews (`requires_semantic_unit`): not for the page
+/// of an Entity, and not for a note that is no longer among the current knowledge.
+pub fn is_reviewed(page: &Page, rules: &Rules) -> Result<bool, Refusal> {
+    Ok(note_type(page, rules)?.1.is_compiled && page.place.placed && is_current(page, rules)?)
+}
+
 /// Whether a plain link to the page connects the page that links (`connectable_target`).
 pub fn is_connectable(page: &Page, rules: &Rules) -> Result<bool, Refusal> {
     // A link to a method connects by rules of its own.
@@ -258,9 +264,9 @@ pub fn fingerprint(unit: &Unit) -> Result<&str, Refusal> {
 pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     let place = page.place;
     let is_note = place.tier == READ_WRITE && place.lane.is_none() && !place.structured && page.skill.is_none();
-    require(is_note && place.routed, PageUnported)?;
     let (_, meaning) = note_type(page, rules)?;
-    require(meaning.is_compiled && meaning.takes_units, PageUnported)?;
+    // Only a folder of notes holds notes, and it holds nothing else.
+    require(is_note && place.routed == meaning.is_compiled && meaning.takes_units, PageUnported)?;
     let reading = page.reading;
     require(reading.is_valid && reading.is_strict && !carriers::may_carry(&reading.stored), PageUnported)?;
     require(!rules.foreign_fields.iter().any(|field| reading.fields.has(field)), PageUnported)?;

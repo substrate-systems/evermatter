@@ -25,7 +25,7 @@ pub(crate) mod page;
 pub(crate) mod parse;
 pub(crate) mod pyjson;
 mod readings;
-mod regions;
+pub(crate) mod regions;
 pub(crate) mod resolve;
 pub(crate) mod rows;
 mod rows_lexical;

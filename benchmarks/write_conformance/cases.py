@@ -26,6 +26,7 @@ _ROSTER, _UNICODE, _LONG, _CHECKLIST = (
 )
 _DELIVERIES = "Harbor deliveries"
 _DREDGING = "Dredging season"
+_BUOY = "Bell buoy watch"
 _AGREED = {"status": "planned", "commitment": "committed", "horizon": "quarter"}
 
 KEPT_ORIGINAL = "bell-count.csv"
@@ -427,6 +428,29 @@ CASES: tuple[Case, ...] = (
         _edit("Gauge reading method", "replace_text", old_text="at dawn", new_text="at dusk"),
         _edit("Gauge repair log", "set_tags", tags=["harbor"]), _observe(_TIDE, "The gauge agreed with the log"),
         _read("Gauge reading method"), _read("Gauge repair log"),
+    )),
+    # One page's claims from the first save to the last, while another page builds on two of them.
+    Case("edit_note/claim_by_claim", (
+        _create(_BUOY, "The buoy was watched by night.\n\n## Observations\n- [finding] The bell rang twice #harbor ^twice\n"
+                "- [finding] The lamp was dim ^dim\n- [finding] A gull sat there ^gull"),
+        _observe(_LONG, "The watch heard the buoy", links=[{"relation": "supports", "page": f"{_BUOY}#twice"}]),
+        _observe(_LONG, f"The lamp is told in [[{_BUOY}#^dim]]"),
+        _edit(_BUOY, "assess_observation", unit="twice", kind="hypothesis", verdict="confirmed"),
+        _read(_BUOY, "units"),
+        _edit(_BUOY, "edit_observation", observation=_unit(0), text="The lamp was dim at dusk", as_of="2026-02-01"),
+        _edit(_BUOY, "supersede_observation", unit="twice", text="The bell rang three times", kind="hypothesis"),
+        _edit(_BUOY, "replace_text", old_text="\n- [finding] A gull sat there ^gull", new_text=""),
+        _edit(_BUOY, "replace_text", old_text=f"# {_BUOY}", new_text="# The bell buoy by night"),
+        _read(_BUOY), _read(_BUOY, "units"), _read(_BUOY, "history"), _read(_LONG, "units"), _search("bell rang three times"),
+    )),
+    # A page of an Entity needs no relation, and its answers say nothing of one.
+    Case("edit_note/entity_page", (
+        _edit("Marlowe Tide Cooperative", "replace_text", old_text="fishes", new_text="dredges", replace_all=True),
+        _observe("Marlowe Tide Cooperative", "It owns six boats"),
+        _observe("Marlowe Tide Cooperative", "It keeps the tide log", links=[{"relation": "supports", "page": _TIDE}]),
+        _edit("Marlowe Tide Cooperative", "set_tags", tags=["harbor"]),
+        _read("Marlowe Tide Cooperative"), _read("Marlowe Tide Cooperative", "units"),
+        _read("Marlowe Tide Cooperative", "history"), _read(_TIDE), _search("cooperative owns six boats"),
     )),
     Case("edit_note/revert", (
         _read(_TIDE, "history"),

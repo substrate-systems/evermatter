@@ -6,6 +6,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::Connection;
 
+use super::names::referred;
 use super::page::{kind, links_in, reference, stored, targets, with, Side};
 use super::relations::{told, Direction, Fact, Others, Reached, Said, CORE, FILE, INELIGIBLE, MANIFEST};
 use super::rules::Rules;
@@ -19,7 +20,7 @@ use crate::derive::pyjson::{dumps, UNICODE_COMPACT_SORTED};
 use crate::derive::resolve::{name_key, Found, Names};
 use crate::derive::unicode::strip;
 use crate::json::J;
-use crate::protocol::Reason::PageUnported;
+use crate::protocol::Reason::{ArgsUnported, NameUnresolved, PageUnported};
 use crate::save::Refusal;
 use crate::sha256::hex_digest;
 
@@ -195,6 +196,27 @@ fn leads(words: &Words, by: &str, names: &Names, inputs: &Inputs) -> Result<Lead
         Found::Pages(..) => Leads::Astray("ambiguous", AMBIGUOUS),
         Found::Nothing(_) => Leads::Astray("unresolved", UNRESOLVED),
     })
+}
+
+/// Where a link of a call leads: to a page, or to the unit with this name there.
+pub fn end(
+    store: &Connection,
+    written: &str,
+    by: &str,
+    names: &Names,
+    inputs: &Inputs,
+) -> Result<(String, Option<String>), Refusal> {
+    let words = Words::of(written);
+    let is_name = |name: &str| !name.is_empty() && strip(name) == name && !name.starts_with(['#', '^']);
+    require(words.fragment.is_none_or(is_name), ArgsUnported)?;
+    let path = match referred(store, words.page)? {
+        Some((path, _)) => path,
+        None => match leads(&words, by, names, inputs)? {
+            Leads::To(path) => path,
+            Leads::Astray(..) => return Err(back(NameUnresolved)),
+        },
+    };
+    Ok((path, words.fragment.map(str::to_owned)))
 }
 
 /// What an answer says of the relations of a note that its own text states, and that the text of the pages among

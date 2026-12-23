@@ -54,6 +54,8 @@ pub struct Added<'a> {
     pub body: &'a str,
     pub before: &'a str,
     pub after: &'a str,
+    /// The line that the unit was before it had a verdict: the unit, its body and its reference.
+    pub removed: Option<(&'a Unit, &'a str, String)>,
 }
 
 /// What the answer of a save that changes a note takes from it.
@@ -62,9 +64,9 @@ pub struct Saved<'a> {
     pub note: Note<'a>,
     pub after: &'a str,
     pub written: Vec<String>,
-    pub standing: &'a Standing,
+    /// What connects a note that Python asks for a relation, and whether this is the first save that says so.
+    pub standing: Option<(&'a Standing, bool)>,
     pub relations: &'a Relations,
-    pub is_first: bool,
     pub token: &'a str,
 }
 
@@ -224,19 +226,29 @@ impl Added<'_> {
         leaf.extend([
             ("unit_ref", J::Str(own)),
             ("unit_id", J::Str(part_id(&reference(STORED_MEMORY, &note.id, anchor), fingerprint(self.unit)?))),
-            ("unit", self.unit()?),
+            ("unit", self.note.unit(self.unit, self.body, reference(MEMORY, &note.id, anchor))?),
         ]);
+        if let Some((unit, body, name)) = &self.removed {
+            let id = part_id(&reference(STORED_MEMORY, &note.id, Some(name)), fingerprint(unit)?);
+            let own = reference(MEMORY, &note.id, Some(name));
+            leaf.extend([
+                ("removed_unit_ref", J::str(&own)),
+                ("removed_unit_id", J::Str(id)),
+                ("removed_unit", self.note.unit(unit, body, own)?),
+            ]);
+        }
         Ok(object(leaf))
     }
+}
 
-    /// `semantic_units.serialize_semantic_unit`.
-    fn unit(&self) -> Result<J, Refusal> {
-        let unit = self.unit;
-        let kind = self.note.kind(unit)?;
+impl Note<'_> {
+    /// `semantic_units.serialize_semantic_unit` of a unit of `body`, with its reference.
+    fn unit(&self, unit: &Unit, body: &str, own_ref: String) -> Result<J, Refusal> {
+        let kind = self.kind(unit)?;
         let raw = unit.title.as_deref().unwrap_or(kind);
         let mut resolved = Vec::new();
         for (_, key) in &unit.categories {
-            resolved.push(self.note.category(key)?.0.to_owned());
+            resolved.push(self.category(key)?.0.to_owned());
         }
         let own = &unit.metadata;
         let [(raw_category, key), others @ ..] = unit.categories.as_slice() else { return Err(back(PageUnported)) };
@@ -252,7 +264,7 @@ impl Added<'_> {
         if !others.is_empty() {
             entries.push(("categories", texts(&resolved)));
         }
-        let page = self.note.side.reference(None);
+        let page = self.side.reference(None);
         entries.extend([
             ("content", J::str(&unit.content)),
             ("tags", texts(&unit.tags)),
@@ -260,7 +272,7 @@ impl Added<'_> {
             ("relations", none()),
             ("metadata", object(own.0.iter().map(|(key, value)| (key.as_str(), J::str(value))).collect())),
             ("anchor", text(unit.anchor.as_deref())),
-            ("span", self.span()?),
+            ("span", span(unit, body)?),
             ("source_hash", J::str(&unit.source_hash)),
             ("title", text(unit.title.as_deref())),
             ("level", unit.level.map_or(J::Null, |level| J::Int(level as i64))),
@@ -268,30 +280,34 @@ impl Added<'_> {
             ("end_line", J::Int(unit.span.end_line as i64)),
             ("body", text((unit.form == Form::Rich).then_some(unit.content.as_str()))),
             ("parent_ref", J::Str(page)),
-            ("unit_ref", J::Str(reference(MEMORY, &self.note.side.id, unit.anchor.as_deref()))),
+            ("unit_ref", J::Str(own_ref)),
             ("fingerprint", J::str(fingerprint(unit)?)),
-            ("occurrence", J::Null),
+            // A unit without a name has a print for each equal one up to itself.
+            ("occurrence", unit.anchor.as_ref().map_or(J::Int(unit.identity.fingerprints.len() as i64), |_| J::Null)),
         ]);
+        if !unit.block_names.is_empty() {
+            entries.push(("block_names", texts(&unit.block_names)));
+        }
         entries.extend(GOVERNED_KEYS.map(|key| (key, text(own.get(key)))));
         Ok(object(entries))
     }
+}
 
-    /// Where the unit stands in the body, in lines, columns and characters from 1, 1 and 0.
-    fn span(&self) -> Result<J, Refusal> {
-        let span = &self.unit.span;
-        let at = |chars: usize| self.body.char_indices().nth(chars).map_or(self.body.len(), |(at, _)| at);
-        let written = self.body.get(at(span.start)..at(span.end)).ok_or_else(|| back(PageUnported))?;
-        let last = written.rsplit('\n').next().unwrap_or(written);
-        Ok(J::obj([
-            ("start_line", J::Int(span.line as i64)),
-            ("start_column", J::Int(1)),
-            ("end_line", J::Int(span.end_line as i64)),
-            ("end_column", J::Int(last.chars().count() as i64 + 1)),
-            ("start_offset", J::Int(span.start as i64)),
-            ("end_offset", J::Int(span.end as i64)),
-            ("text", J::str(written)),
-        ]))
-    }
+/// Where a unit stands in the body, in lines, columns and characters from 1, 1 and 0.
+fn span(unit: &Unit, body: &str) -> Result<J, Refusal> {
+    let span = &unit.span;
+    let at = |chars: usize| body.char_indices().nth(chars).map_or(body.len(), |(at, _)| at);
+    let written = body.get(at(span.start)..at(span.end)).ok_or_else(|| back(PageUnported))?;
+    let last = written.rsplit('\n').next().unwrap_or(written);
+    Ok(J::obj([
+        ("start_line", J::Int(span.line as i64)),
+        ("start_column", J::Int(1)),
+        ("end_line", J::Int(span.end_line as i64)),
+        ("end_column", J::Int(last.chars().count() as i64 + 1)),
+        ("start_offset", J::Int(span.start as i64)),
+        ("end_offset", J::Int(span.end as i64)),
+        ("text", J::str(written)),
+    ]))
 }
 
 impl Saved<'_> {
@@ -301,13 +317,15 @@ impl Saved<'_> {
             J::obj([("component", J::str(component)), ("outcome", J::str("completed")), ("code", J::str(DONE))])
         });
         let mut semantic = vec![
-            ("applicability", J::str("full")),
+            ("applicability", J::str(if self.standing.is_some() { "full" } else { "structural" })),
             ("operation", J::str(self.operation)),
             ("path", J::str(&self.note.side.path)),
             ("mutated", J::Bool(true)),
             ("written_paths", written.clone()),
             ("contract_result", self.contract()?),
-            ("lifecycle_state", J::str(if self.is_first { "new" } else { "replace_committed" })),
+            ("lifecycle_state", self.standing.map_or(J::Null, |(_, is_first)| {
+                J::str(if is_first { "new" } else { "replace_committed" })
+            })),
             ("transition_token", J::str(self.token)),
             ("index", J::obj([
                 ("operation", J::str("upsert")),
@@ -330,15 +348,15 @@ impl Saved<'_> {
     /// `semantic_writes._bounded_semantic_feedback` of a contract with nothing to report but the missing relation.
     fn contract(&self) -> Result<J, Refusal> {
         let mut cut = Cut::default();
+        let standing = self.standing.map(|(standing, _)| standing);
         // The same finding stands in two lists, and Python cuts and counts each one.
-        let missing = if self.relations.is_generic() {
-            Some(self.note.generic())
-        } else {
-            self.standing.is_untyped().then(|| self.note.untyped())
-        };
+        let missing = standing.and_then(|standing| {
+            let is_generic = self.relations.is_generic();
+            is_generic.then(|| self.note.generic()).or_else(|| standing.is_untyped().then(|| self.note.untyped()))
+        });
         let mut reported = || J::Arr(missing.iter().map(|finding| cut.value(finding)).collect());
         let mut answer = self.note.contract(self.operation, reported(), reported())?;
-        let disposition = self.standing.answer(self.relations, &mut cut);
+        let disposition = standing.map_or(J::Null, |standing| standing.answer(self.relations, &mut cut));
         answer.extend(self.note.feedback()?);
         let bounds = J::obj([
             ("byte_budget", J::Int(MAX_ANSWER_BYTES as i64)),
@@ -349,7 +367,7 @@ impl Saved<'_> {
         ]);
         answer.extend([
             ("relation_disposition", disposition),
-            ("actions", self.standing.actions()),
+            ("actions", standing.map_or_else(none, Standing::actions)),
             ("omitted_counts", J::Obj(Vec::new())),
             ("truncation", bounds),
         ]);
