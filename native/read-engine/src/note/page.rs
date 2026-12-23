@@ -74,6 +74,16 @@ fn relates_in_prose(page: &Page) -> bool {
     })
 }
 
+/// What the page's relations name, but for its citations.
+pub fn related(page: &Page) -> Result<Vec<String>, Refusal> {
+    let units = &page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?.units;
+    let fields = page.inputs.relations.fields.iter().filter(|(field, ..)| field != SOURCES);
+    let in_header = fields.filter_map(|(field, ..)| page.field(field)).flat_map(graph::field_links);
+    let on_lines = units.headings.iter().flat_map(|heading| &heading.relations).map(|relation| &relation.target);
+    let in_prose = on_lines.chain(units.notes.iter().map(|note| &note.target)).cloned();
+    Ok(in_header.map(|link| link.target).chain(in_prose).collect())
+}
+
 /// What a relation between two pages takes from one of them.
 pub struct Side {
     pub path: String,
@@ -219,7 +229,8 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     };
     require(!found.headings.iter().any(is_empty), PageUnported)?;
     let mut fence = Fence::default();
-    let is_sound = lines(&reading.body).iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
+    let body = lines(&reading.body);
+    let is_sound = body.iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
     require(is_sound, PageUnported)?;
     let mut anchors = BTreeSet::new();
     for unit in recognised(found, &page.inputs.headings) {

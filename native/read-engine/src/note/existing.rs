@@ -7,7 +7,7 @@ use rusqlite::Connection;
 
 use super::names::waiting;
 use super::page::{check, fingerprint, note_type, stored};
-use super::relations::{citations, cites, only_stored, stored_edges, unit_at, Added, Edge, Others, Relations};
+use super::relations::{citations, cites, citing, only_stored, stored_edges, unit_at, Added, Edge, Others, Relations};
 use super::review::{self, Previewed, Reviews, Standing, Transition, Version};
 use super::routing::Basis;
 use super::rules::Rules;
@@ -35,6 +35,8 @@ pub struct Held {
     pub base: Base,
     pub text: parse::Reading,
     edges: Vec<Edge>,
+    /// The pages that cite the note.
+    citing: BTreeSet<String>,
 }
 
 /// The new text of the note.
@@ -48,8 +50,8 @@ impl Held {
         let held = stored(store, &path)?.ok_or_else(|| back(NameUnresolved))?;
         let text = reading(store, inputs, &path, held.text)?;
         let edges = stored_edges(store, &path)?;
-        only_stored(store, &path, &edges)?;
-        Ok(Held { path, base: held.base, text, edges })
+        let citing = only_stored(store, &path, &edges)?;
+        Ok(Held { path, base: held.base, text, edges, citing })
     }
 
     /// The note with a new text, which keeps its title: a new one gives the file another name.
@@ -223,7 +225,8 @@ impl Sides<'_> {
         require(edit.review.is_some() || !is_profile, PageUnported)?;
         let gained = edit.relations.as_ref().map_or(&[][..], |change| &change.edges);
         let affected = self.affected(gained)?;
-        let cited = citations(&cites(store, self.after, names, rules)?, note, inputs, rules)?;
+        let citing = citing(store, &held.citing, &held.path, names, inputs, rules)?;
+        let cited = citations(&citing, &cites(store, self.after, names, rules)?, note, inputs, rules)?;
         let relations = Relations::of(held.edges.iter().chain(gained), cited, note, &mut others)?;
         let connecting = relations.connecting();
         let (route, basis) = rules.routing.advice(store, self.after, note, units, rules)?;

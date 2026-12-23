@@ -8,6 +8,7 @@ pub mod args;
 mod claim;
 mod create;
 mod created;
+mod draft;
 mod edit;
 pub mod edited;
 mod existing;
@@ -43,6 +44,7 @@ use self::rules::Rules;
 use crate::derive::inputs::Inputs;
 use crate::derive::interpret::recognised;
 use crate::derive::page::{Page, STORED_MEMORY};
+use crate::derive::parse::Reading;
 use crate::derive::pyjson::{dumps, UNICODE_COMPACT};
 use crate::derive::temporal::DateTime;
 use crate::derive::units::{is_anchor, Form, Unit};
@@ -136,8 +138,12 @@ pub fn create_note(request: &Request, store: &Connection) -> Result<Decision, Re
 }
 
 fn units<'a>(page: &Page<'a>) -> Result<Vec<&'a Unit>, Refusal> {
-    let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
-    Ok(recognised(&semantics.units, &page.inputs.headings))
+    units_in(page.reading, page.inputs)
+}
+
+fn units_in<'a>(reading: &'a Reading, inputs: &Inputs) -> Result<Vec<&'a Unit>, Refusal> {
+    let semantics = reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
+    Ok(recognised(&semantics.units, &inputs.headings))
 }
 
 /// An edit of a stored note: of its text, or of one claim.

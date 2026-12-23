@@ -9,7 +9,7 @@
 
 mod boundary;
 mod canonical;
-mod derived;
+pub mod derived;
 mod journal;
 pub mod lease;
 mod lineage;

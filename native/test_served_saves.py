@@ -29,7 +29,7 @@ pytestmark = [
 @pytest.mark.parametrize("layout", ["root", "nested"])
 @pytest.mark.parametrize(("command", "python_keeps"), [
     ("add_observation", {"args_unported", "name_unresolved", "not_owner", "registry_skew", "vault_layout"}),
-    ("create_note", {"args_unported", "derivation_behind", "vault_layout"}),
+    ("create_note", {"args_unported", "derivation_behind", "vault_layout", "Python: add_observation page_unported"}),
     ("edit_note", {"args_unported", "name_unresolved", "not_owner"}),
     ("save_episode", {"args_unported", "derivation_behind"}),
     ("add_record", {"args_unported"}),

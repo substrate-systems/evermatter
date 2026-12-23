@@ -334,11 +334,11 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 sources.step(f"{case.id}#{number}")
                 left_out.clear()
                 sent = step.arguments(replies) if callable(step.arguments) else step.arguments
-                started = time.perf_counter()
+                started, titles_moved = time.perf_counter(), False
                 async with order.reply_first():
                     if step.meanwhile and not arguments.served:
                         await asyncio.to_thread(between.before, vault, step.meanwhile)
-                        await asyncio.to_thread(_titles_at_hand, vault)
+                        titles_moved, _ = await asyncio.to_thread(_titles_at_hand, vault)
                     outcome = await asyncio.wait_for(candidate.call(at, step, sent), CALL_SECONDS)
                 seconds = time.perf_counter() - started
                 await _quiet(camera, store, vault, order)
@@ -356,6 +356,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                     "minted": sorted({mint.site.split("<")[0] for mint in minted}),
                     "mints": [(mint.site, mint.value.hex()) for mint in minted],
                     "python_made": candidate.by(at) if arguments.served else None, "titles_behind": titles_behind,
+                    "titles_moved": titles_moved,
                     "advice_left_out": sorted(left_out),
                 })
         return {

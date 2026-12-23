@@ -70,7 +70,7 @@ def _twins(
     told = {
         "at": ("edit_note/one", 0), "tool": "edit_note", "expect": SAVED, "says": SAVED, "error": False, "claims": True,
         "reply": {"path": PAGE}, "changed": SAVE, "minted": [], "python_made": None, "titles_behind": False,
-        "advice_left_out": [],
+        "titles_moved": False, "advice_left_out": [],
     }
     return [{
         "columns": columns, "append_only": frozenset(), "opening": OPENING, "steps": [{**told, **step}], "missed": [],
@@ -122,6 +122,19 @@ def test_waiting_for_the_title_index_does_not_hide_that_one_twin_had_lost_it() -
     lost, both = (_board({"titles_behind": python}, {"titles_behind": True}) for python in (False, True))
     assert (set(lost["classes"]), set(both["classes"])) == ({"title_index:behind"}, set())
     assert "Before 1 of the saves" in report.markdown(both) and "made 1 of these saves" in report.markdown(both)
+
+
+def test_the_title_index_stays_where_another_writer_left_it_for_the_core_alone() -> None:
+    # Another writer's page comes between the core's plan and its commit, and before Python's save, which waits for the
+    # index. Without this the run accuses each save of a row that such a page met.
+    def after(behind: bool, python_made: str | None = None) -> set[str]:
+        twins = _twins({"titles_moved": True}, {"python_made": python_made})
+        for twin, found in zip(twins, (False, behind), strict=True):
+            twin["steps"].append({**twin["steps"][0], "at": ("edit_note/one", 1), "titles_moved": False, "titles_behind": found})
+        return {diff.cls for diff in score("open", *twins, "served").steps[-1].diffs}
+
+    assert after(True) == after(False, "args_unported") == set()
+    assert after(False) == after(True, "args_unported") == {"title_index:behind"}
 
 
 @pytest.fixture
