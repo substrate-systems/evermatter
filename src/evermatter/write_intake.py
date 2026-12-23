@@ -67,7 +67,7 @@ from .cli_ops import OpError
 from .governance.principal import RequestPrincipal
 
 if TYPE_CHECKING:
-    from .writer_lease import ReplayOrigin
+    from .writer_lease import ClaimState, ReplayOrigin
 
 log = logging.getLogger(__name__)
 
@@ -136,6 +136,11 @@ _UNSTORED_FILE_REASON = "This file was not stored; the failure above says why. S
 _UNCONFIRMED_FILE_REASON = "The service could not confirm whether this file was stored. Check it before sending it again."
 _DISMISS_RECLAIM_LOCK_SECONDS = 1.0
 _MAX_INTAKE_WAIT_SECONDS = 600.0
+#: A claim that one bounded read could not read in time is read again after this pause, until the intake wait ends.
+_CLAIM_READ_PAUSE_SECONDS = 0.025
+#: What a call spends on its claim once its intake wait is over: reading the claim again after a miss, or the wait of
+#: its own route for an answer that the claim can also give.
+_CLAIM_ANSWER_SECONDS = 0.25
 _STORE_TIMEOUT_SECONDS = 5.0
 #: One `unsettled_writes` read opens the store and runs a few bounded seeks; a miss shows unknown.
 _UNSETTLED_READ_SECONDS = 0.1
@@ -3105,18 +3110,19 @@ class Admission:
                     if answer is not None:
                         return answer
             if not enabled():
-                return call()
+                return self._run_checked(call, deadline)
             if self.early_origin is not None:
-                from .writer_lease import get_manager
+                from .writer_lease import ClaimState
 
-                try:
-                    claimed = get_manager().idempotency.has_retained_claim(self.early_origin)
-                except (OSError, sqlite3.Error, OpError, RuntimeError):
-                    raise _scoped_retry_unavailable() from None
-                if claimed:
+                claim = self._own_claim(deadline)
+                if claim is None:
+                    raise _scoped_retry_unavailable()
+                if claim is not ClaimState.FREE:
                     note_resend()
                     try:
-                        return call()
+                        if claim is ClaimState.OPEN and self.drainer.running and self._queue_waits():
+                            _refuse_open_claim()
+                        return self._answer_from_claim(claim, call, deadline)
                     except OpError as error:
                         if error.code != "MUTATION_ACKNOWLEDGEMENT_PENDING" or not self.drainer.running:
                             raise
@@ -3205,11 +3211,14 @@ class Admission:
         return True
 
     def _run_in_flight(self, call: Callable[[], Any], started: float, deadline: float) -> Any:
+        from .writer_lease import ClaimState
+
         if self.claim_only or not self.drainer.running:
-            return call()
+            return self._run_checked(call, deadline)
+        receipted = partial(self._with_open_receipt, call, started)
         if self.receipt_only:
             # Busy keeps its own refusal and wait; only an unconfirmed outcome gets the receipt that names it.
-            return self._with_open_receipt(call, started)
+            return self._run_checked(receipted, deadline)
         if save_answer.active():
             # An interactive covered save under the answer budget never queues: it runs, or answers busy with its
             # input kept (`save_answer`). Beside another save in flight it would wait for the
@@ -3217,18 +3226,14 @@ class Admission:
             # first.
             if save_answer.others_in_flight() and self.certain_refusal() is not None:
                 raise self.refusal
-            return self._with_open_receipt(call, started)
-        try:
-            backlog = self.drainer.has_backlog()
-        except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
-            log.warning("write intake could not read its queue", exc_info=True)
-            backlog = False
-        if backlog and self._key_is_claimed():
-            return self._answer_from_claim(call, started)
-        if backlog and self.certain_refusal() is not None:
-            # Refused whether it runs after the queue or never: waiting would only delay the answer.
-            raise self.refusal
-        if backlog:
+            return self._run_checked(receipted, deadline)
+        if self._queue_waits():
+            claim = self._own_claim(deadline)
+            if claim is not ClaimState.FREE:
+                return self._answer_in_turn(claim, receipted, started, deadline)
+            if self.certain_refusal() is not None:
+                # Refused whether it runs after the queue or never: waiting would only delay the answer.
+                raise self.refusal
             # A queue rarely empties within a caller's wait, so waiting for it only delays the receipt.
             try:
                 # Behind earlier queued saves: run after them, never before.
@@ -3241,13 +3246,12 @@ class Admission:
         token = _WAIT_CAP.set((started, deadline))
         queueable = _QUEUEABLE.set(self.refusal is None)
         try:
-            return self._with_open_receipt(call, started)
+            return receipted()
         except OpError as error:
-            if error.code not in ACCEPTED_REFUSALS or error.details.get("committed") is not False:
+            if not _refused_unrun(error):
                 raise
-            # A full line or a busy store refuses a call before anything reads the claim of its key, so that refusal
-            # speaks of this send alone.
-            if not self._key_is_claimed():
+            claim = self._own_claim(deadline)
+            if claim is ClaimState.FREE:
                 if self.certain_refusal() is not None:
                     raise self.refusal from error
                 try:
@@ -3262,47 +3266,95 @@ class Admission:
         finally:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
-        return self._answer_from_claim(call, started)
+        if self._queue_waits():  # it formed while this call waited
+            return self._answer_in_turn(claim, receipted, started, deadline)
+        return self._answer_from_claim(claim, receipted, deadline)
 
-    def _key_is_claimed(self) -> bool:
-        """Whether a save of this call's own key exists, still runs or cannot be ruled out in time. The queue runs a call
-        under its receipt's key, so it would save such a call again."""
-        from .writer_lease import get_manager
+    def _queue_waits(self) -> bool:
+        try:
+            return self.drainer.has_backlog()
+        except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
+            log.warning("write intake could not read its queue", exc_info=True)
+            return False
+
+    def _own_claim(self, until: float) -> ClaimState | None:
+        """What the claim of this call's own key says, or None while it stays unread.
+
+        One read has a bound that a loaded process can miss, so a miss is read again until `until`, and for a moment
+        even after that. The queue runs a call under its receipt's key: it would save a claimed call again.
+        """
+        from .writer_lease import ClaimState, get_manager
 
         if self.identity is None:
-            return False
+            return ClaimState.FREE
+        until = max(until, time.monotonic() + _CLAIM_ANSWER_SECONDS)
+        while True:
+            try:
+                return get_manager().idempotency.claim_state(self.identity)
+            except (OSError, sqlite3.Error, OpError, RuntimeError, request_budget.ReadBudgetExhausted) as error:
+                if isinstance(error, request_budget.ReadBudgetExhausted) or time.monotonic() >= until:
+                    log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)
+                    return None
+            time.sleep(_CLAIM_READ_PAUSE_SECONDS)
+
+    def _answer_in_turn(
+        self, claim: ClaimState | None, call: Callable[[], Any], started: float, until: float
+    ) -> Any:
+        """Answer a call that has a claim, or may have one, while other saves wait: it runs ahead of none of them."""
+        from .writer_lease import ClaimState
+
+        if claim is None:
+            # Run now, a first send would pass the saves that wait; queued, a resend would be saved twice.
+            raise _scoped_retry_unavailable()
+        if claim is ClaimState.OPEN:
+            # Its own route may run the call again. A receipt settles it through that claim, in its turn.
+            note_resend()
+            return self._with_open_receipt(_refuse_open_claim, started)
+        return self._answer_from_claim(claim, call, until)
+
+    def _answer_from_claim(self, claim: ClaimState | None, call: Callable[[], Any], until: float) -> Any:
+        """Answer a call whose key has a claim, or may have one; never queue it as a new save.
+
+        The call's own route answers from the claim. A settled claim can answer by itself, so the route gets only a
+        moment for the fuller answer; any other claim gets the route's ordinary wait.
+        """
+        from .writer_lease import ClaimState
+
+        if claim is not None:
+            note_resend()
+        if claim is None or claim is ClaimState.OPEN:
+            return self._run_checked(call, until, claimed=claim is not None)
+        now = time.monotonic()
+        token = _WAIT_CAP.set((now, now + _CLAIM_ANSWER_SECONDS))
         try:
-            return get_manager().idempotency.has_retained_claim(self.identity)
-        except (OSError, sqlite3.Error, OpError, RuntimeError):
-            log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)
-            return True
+            return self._run_checked(call, until, claimed=True)
+        finally:
+            _WAIT_CAP.reset(token)
 
-    def _answer_from_claim(self, call: Callable[[], Any], started: float) -> Any:
-        """Answer a call whose key has a save already; never queue it.
+    def _run_checked(self, call: Callable[[], Any], until: float, *, claimed: bool = False) -> Any:
+        """Run the call; where a busy refusal ends it, the claim of its key says what became of the save.
 
-        The call's own route answers from the claim, with its ordinary wait. Where a busy refusal ends that wait too,
-        nothing on the route has read the claim, so the claim says here what became of the save.
+        A full line or a busy store refuses a call before anything reads that claim, so the refusal speaks of this
+        send alone. Told "not saved", the client's next send, or a redeem of the kept input, would save it twice.
+        `claimed` says that the key had a claim before: gone by now, it proves nothing, because the call may have
+        replaced one of unknown outcome.
         """
         from .write_intake_kept import already_landed_answer
-        from .writer_lease import get_manager
+        from .writer_lease import ClaimState, key_reused_refusal
 
-        note_resend()
         try:
-            return self._with_open_receipt(call, started)
+            return call()
         except OpError as error:
-            if error.code not in ACCEPTED_REFUSALS or error.details.get("committed") is not False:
+            if not _refused_unrun(error) and not (claimed and error.code in ACCEPTED_REFUSALS):
                 raise
-            claims, landed = get_manager().idempotency, None
-            try:
-                if claims.completed_claim(self.identity) is not None:
-                    return already_landed_answer()
-                landed = claims.earlier_attempt_committed(self.identity.key, self.identity.digest)
-            except (OSError, sqlite3.Error, OpError, RuntimeError):
-                log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)
-            # A claim that is gone by now proves nothing either: the call may have replaced one of unknown outcome.
-            error.details["committed"] = landed or None
-            error.remediation = "An earlier send of this save may have landed. Send the same save again to learn it."
-            raise
+            claim = self._own_claim(until)
+            if claim is ClaimState.SAVED:
+                return already_landed_answer()
+            if not _refused_unrun(error) or (claim is ClaimState.FREE and not claimed):
+                raise  # it read the claim itself, or nothing was saved
+            if claim is ClaimState.OTHER_INPUT:
+                raise key_reused_refusal() from error
+            raise _scoped_retry_unavailable() from error
 
     def _with_open_receipt(self, call: Callable[[], Any], started: float) -> Any:
         """Run the save; an uncertain outcome answers "Not confirmed yet" with an open receipt that settles it.
@@ -5752,6 +5804,21 @@ def _intake_capacity_refusal(*, ready: bool) -> _IntakeCapacityRefusal:
         "Retry the same request after the service finishes earlier saves or finishes checking the queue.",
         details={"status": "retryable", "committed": False,
                  "cause": "write_intake_full" if ready else "write_intake_capacity_unavailable"},
+    )
+
+
+def _refused_unrun(error: OpError) -> bool:
+    """Whether the boundary or the store was busy and this send committed nothing."""
+    return error.code in ACCEPTED_REFUSALS and error.details.get("committed") is False
+
+
+def _refuse_open_claim() -> Any:
+    """Answer as a call's own route does while the claim of its key has no known outcome, and run nothing."""
+    raise OpError(
+        "MUTATION_ACKNOWLEDGEMENT_PENDING",
+        "an identical save was sent before; its commit outcome is not yet known",
+        "Send the same save again shortly to learn its outcome.",
+        details={"status": "uncertain", "committed": None},
     )
 
 

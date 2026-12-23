@@ -297,6 +297,21 @@ def lease_lock_waits(holding: Callable[[Any], Any]) -> Iterator[None]:
         _LEASE_LOCK_HOLDING.reset(reset)
 
 
+class ClaimState(Enum):
+    """What the claim of a save's key says about that save (`IdempotencyStore.claim_state`)."""
+
+    #: No claim holds the key, or its retry window has passed.
+    FREE = auto()
+    #: It runs, or its outcome is unknown: its own route may still run the call again.
+    OPEN = auto()
+    #: It ended, and no complete saved result says how: its own route answers without running anything.
+    SETTLED = auto()
+    #: It committed all of its work, and its result is stored.
+    SAVED = auto()
+    #: The key belongs to a call with other arguments.
+    OTHER_INPUT = auto()
+
+
 class WriteEffect(Enum):
     UNKNOWN = auto()
     NO_WRITE = auto()
@@ -4258,23 +4273,41 @@ class IdempotencyStore:
         with self._connect() as conn:
             return conn.execute(query, (key,)).fetchone() is not None
 
-    def has_retained_claim(self, origin: ReplayOrigin) -> bool:
-        """Inspect an original mutation without taking over its execution or reconciling it."""
+    def claim_state(self, origin: ReplayOrigin) -> ClaimState:
+        """What the claim of `origin` says about its save, read without taking or reconciling it.
+
+        Any error means that the claim is unread, which never means free.
+        """
         now = self.clock()
-        threshold = now - origin.expires_after
         row = self._foreground_row(
-            "SELECT digest, state, CASE WHEN state IN ('completed', 'committed_failure') "
-            "AND updated_at <= ? THEN result END, updated_at "
-            "FROM mutations WHERE key = ?", (threshold, origin.key),
+            "SELECT digest, state, result, updated_at FROM mutations WHERE key = ?", (origin.key,),
             subject="the original mutation claim",
         )
         if row is None:
-            return False
+            return ClaimState.FREE
+        updated_at = row[3]
+        fresh = (type(updated_at) in {int, float} and math.isfinite(updated_at)
+                 and updated_at > now - origin.expires_after)
+        try:
+            if not fresh and self._expired_row(row, now, origin.expires_after):
+                return ClaimState.FREE
+        except OpError:
+            return ClaimState.SETTLED  # its own route refuses a claim that it cannot read
         if row[0] != origin.digest:
-            return True  # only the original mutation route may refuse a conflicting key
-        if type(row[3]) in {int, float} and math.isfinite(row[3]) and row[3] > threshold:
-            return True
-        return not self._expired_row(row, now, origin.expires_after)
+            return ClaimState.OTHER_INPUT
+        state = row[1]
+        if state == "completed":
+            try:
+                completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
+            except Exception:  # noqa: BLE001 - its own route decodes the older encoding, or refuses it
+                return ClaimState.SETTLED
+            if completed == _OUTCOME_UNKNOWN_TERMINAL:
+                return ClaimState.OPEN
+            return ClaimState.SAVED if _write_effect(completed) is WriteEffect.COMPLETE else ClaimState.SETTLED
+        # Any other state of the table counts as open, the answer that never runs a call ahead of the queue.
+        if state in ("committed_failure", "canonically_committed", "committed_uncertain", "refused"):  # nosemgrep: ep-word-membership -- the table's own closed state set
+            return ClaimState.SETTLED
+        return ClaimState.OPEN
 
     def completed_claim(self, origin: ReplayOrigin) -> Any | None:
         """The original identity's completed result within its retry window, else None. Takes no claim.
@@ -5465,10 +5498,7 @@ class IdempotencyStore:
         commit_evidence=None,  # noqa: ANN001
     ) -> tuple[str, Any]:
         if row[0] != digest:
-            raise OpError(
-                "IDEMPOTENCY_KEY_REUSED",
-                "idempotency key was already used for different input",
-            )
+            raise key_reused_refusal()
         state = row[1]
         if state == "completed":
             try:
@@ -6128,6 +6158,11 @@ class IdempotencyStore:
             f"{subject} requires reconciliation",
             "Reconcile the local idempotency store before retrying this mutation.",
         )
+
+
+def key_reused_refusal() -> OpError:
+    """The refusal of a call whose idempotency key belongs to a call with other arguments."""
+    return OpError("IDEMPOTENCY_KEY_REUSED", "idempotency key was already used for different input")
 
 
 def _namespaced_idempotency_key(kind: str, identity: str, public_key: str) -> str:
