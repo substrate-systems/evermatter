@@ -69,7 +69,7 @@ def read_audit(view: read.StoreSnapshot, pending: Pending) -> dict:
 
 
 def _audit_invalid() -> OpError:
-    return OpError("RELAYOUT_AUDIT_INVALID", "Recover the audit for this relayout before continuing.")
+    return OpError("RELAYOUT_AUDIT_INVALID", f"The audit of this relayout is damaged. {disk_entries.RESTORE_IT}")
 
 
 def committed_audit(view: read.StoreSnapshot, operation: str) -> dict:
@@ -101,7 +101,10 @@ def kept_pages(audit: dict, wanted: Iterable[str]) -> dict[str, bytes]:
             if hashlib.sha256(body).hexdigest() != kept[path]["sha256"]:
                 raise ValueError
         except (KeyError, TypeError, ValueError, binascii.Error) as error:
-            raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the bytes that the audit kept for {path} before continuing.") from error
+            raise OpError(
+                "RELAYOUT_AUDIT_INVALID",
+                f"The bytes that the audit kept for {path} are damaged. {disk_entries.RESTORE_IT}",
+            ) from error
         found[path] = body
     return found
 
@@ -116,7 +119,7 @@ def latest_audit(view: read.StoreSnapshot) -> tuple[str, dict] | None:
 def placed_rows(view: read.StoreSnapshot, pending: Pending) -> tuple[relayout_record.OperationRow, ...]:
     record = view.page(f"{layout.schema_folder(pending.target)}/{relayout_record.RECORD_NAME}")
     if record is None:
-        raise OpError("RELAYOUT_RECORD_INVALID", "The committed layout has no relayout record.")
+        raise OpError("RELAYOUT_RECORD_INVALID", f"The committed layout has no relayout record. {disk_entries.RESTORE_IT}")
     return relayout_record.operation_rows(record.body, pending.operation)
 
 
@@ -152,7 +155,9 @@ def _decode(body: bytes | None) -> Pending:
             raise ValueError
         return pending
     except (KeyError, TypeError, ValueError) as error:
-        raise OpError("RELAYOUT_MARKER_INVALID", "Recover the pending relayout record before opening the vault.") from error
+        raise OpError(
+            "RELAYOUT_MARKER_INVALID", f"The marker of the pending relayout is damaged. {disk_entries.RESTORE_IT}",
+        ) from error
 
 
 def load(root: Path) -> Pending | None:

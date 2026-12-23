@@ -15,7 +15,7 @@ from ..cli_ops import OpError
 from ..collection_store import chain, connection
 from ..vault_store import canonicity, projector, read, referrer_review, relationship_files, relayout_rows, sensitivity_lineage
 from ..vault_store import verify as store_verify
-from . import collection_move, disclosure, journal, part_move, preflight, repoint, reverse_links, store_change
+from . import collection_move, disclosure, disk_entries, journal, part_move, preflight, repoint, reverse_links, store_change
 from .inventory import BATCH_BYTES, BATCH_PAGES
 from .links import LinkEdit
 from .pointers import PointerEdit
@@ -133,7 +133,7 @@ def _require_kept_rows(
         checked += 1
         if not held:
             raise OpError(
-                "RELAYOUT_ROW_CHANGED", f"The relayout lost or changed {what}. {store_change.RESTORE_IT}",
+                "RELAYOUT_ROW_CHANGED", f"The relayout lost or changed {what}. {disk_entries.RESTORE_IT}",
             )
 
     derivations = {path: facts for path, *facts in canonicity.derivations(current)}
@@ -288,7 +288,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
         kept_rows = _require_kept_rows(saved, view.connection, moved, retired.keys() | previous_records, links)
         # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
         # rewritten link lost.
-        store_change.require_classes(view.connection, audit, go_on=store_change.RESTORE_IT)
+        store_change.require_classes(view.connection, audit, go_on=disk_entries.RESTORE_IT)
         disclosure.require_membership(root, audit, [*moved.values(), *restored])
     return {
         "store_revision": after[1],

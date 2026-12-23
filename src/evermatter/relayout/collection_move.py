@@ -315,14 +315,20 @@ def recover_authority(root: Path, conn: Connection, source: kbdir.Layout, target
     """Prove the journaled collection transfer against both its source marker and its committed rows."""
     previous_raw = authority.read_marker(root, layout=source)
     if previous_raw is None or hashlib.sha256(previous_raw).hexdigest() != audit["previous_sha256"]:
-        raise OpError("RELAYOUT_COLLECTION_MARKER_CHANGED", "Restore the proven source collection marker.")
+        raise OpError("RELAYOUT_COLLECTION_MARKER_CHANGED", (
+            f"Restore {authority.marker_path(root, layout=source).relative_to(root).as_posix()} from the vault tree of "
+            "before the relayout, then run the same command again."
+        ))
     previous = authority.parse_marker(
         root, previous_raw, managed=kbdir.Managed(source, tuple(audit["previous_unmanaged"])),
     )
     expected = authority.relayout_marker(previous, source, target.layout)
     marker = authority.parse_marker(root, _marker_bytes(audit["target"]), managed=target)
     if marker != expected:
-        raise OpError("RELAYOUT_COLLECTION_MARKER_CHANGED", "Recover the collection marker recorded by this relayout.")
+        raise OpError(
+            "RELAYOUT_COLLECTION_MARKER_CHANGED",
+            f"The store holds another collection marker for this relayout. {disk_entries.RESTORE_IT}",
+        )
     _require_revision_chain(conn, audit["previous_head"], len(marker["collections"]))
     for entry in marker["collections"]:
         authority.require_selected(conn, marker, entry, root=root, managed=target)
@@ -335,9 +341,14 @@ def _require_revision_chain(current: Connection, previous: Sequence, count: int)
     try:
         after_seq, _ = chain.verify_store_chain_range(current, before_seq, before_head)
     except chain.StoreChainError as error:
-        raise OpError("RELAYOUT_COLLECTION_HISTORY_CHANGED", "Recover the collection store history before relayout.") from error
+        raise OpError(
+            "RELAYOUT_COLLECTION_HISTORY_CHANGED", f"The collection history is damaged. {disk_entries.RESTORE_IT}",
+        ) from error
     if after_seq != before_seq + count:
-        raise OpError("RELAYOUT_COLLECTION_HISTORY_CHANGED", "The collection history changed during relayout.")
+        raise OpError(
+            "RELAYOUT_COLLECTION_HISTORY_CHANGED",
+            f"The collection history changed during the relayout. {disk_entries.RESTORE_IT}",
+        )
 
 
 def authority_installed(root: Path, target: kbdir.Layout, marker: dict, *, retained: str | None = None) -> bool:

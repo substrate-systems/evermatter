@@ -49,7 +49,6 @@ ASSESSED = "sensitivity_assessed"
 UNDERIVED = "takes_back_underived"
 #: How each command goes on after a move that lost a class.
 REVERT_IT = "Keep the service stopped and run store-mode relayout --revert, which gives every lost class back."
-RESTORE_IT = "Keep the service stopped and restore the vault tree and the store from before this move together."
 #: How the owner goes on from a page that does not derive, while no marker keeps the service out.
 REPAIR_IT = (
     "Start the service, repair what does not derive and write it again, stop the service, back up the store again, "
@@ -255,7 +254,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
     revertible = pending.target is layout.Layout.ROOT and CLASSES in audit
     passes_over = reversing and revertible
     go_on = "Run the same command again. If it stops here again: " + (
-        "run store-mode relayout --revert, which does not need it." if revertible else RESTORE_IT
+        "run store-mode relayout --revert, which does not need it." if revertible else disk_entries.RESTORE_IT
     )
     with layout.relayout_recovery(root):
         destination = layout.bind(root)
@@ -292,7 +291,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
                 raise OpError("RELAYOUT_DERIVATION_PENDING", f"The derivation did not finish. {go_on}")
             if not reversing:
                 require_classes(
-                    view.connection, audit, go_on=REVERT_IT if pending.target is layout.Layout.ROOT else RESTORE_IT,
+                    view.connection, audit, go_on=REVERT_IT if pending.target is layout.Layout.ROOT else disk_entries.RESTORE_IT,
                 )
             added = sensitivity_lineage.added_classes(view.connection, audit[CLASSES]) if CLASSES in audit else []
             report = {
@@ -302,7 +301,7 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
         try:
             disclosure.require_membership(root, audit, destinations)
         except OpError as error:
-            raise OpError(error.code, f"{error.message} If no file has changed since the move: {RESTORE_IT}") from error
+            raise OpError(error.code, f"{error.message} If no file has changed since the move: {disk_entries.RESTORE_IT}") from error
     return report
 
 

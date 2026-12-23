@@ -16,6 +16,9 @@ from ..governance import policy
 from ..vault_store import projector
 from . import repoint
 
+#: The way back when neither command leads on: a store, a marker or an item that no longer proves what the move did.
+RESTORE_IT = "Keep the service stopped and restore the vault tree and the store from before this move together."
+
 POLICY_NAMES = frozenset((policy.GOVERNANCE_DIRNAME, access.ACCESS_FILENAME))
 #: What the marker records of an entry: None when there is none, `()` for a folder, the size and the digest for a file.
 #: A program that saves by rename gives the entry another inode, so no inode is recorded. The move itself changes files
@@ -255,7 +258,7 @@ def install_page(fs: held_fs.HeldFilesystem, root: Path, path: str, change: dict
         assert current.body is not None
         body = repoint.apply_inverse_plan(path, current.body, inverse)
         if hashlib.sha256(body).hexdigest() != change["target_sha256"]:
-            raise OpError("RELAYOUT_AUDIT_INVALID", f"Recover the planned edits for {path}.")
+            raise OpError("RELAYOUT_AUDIT_INVALID", f"The planned edits of {path} are damaged. {RESTORE_IT}")
         projector._publish(fs, path, body, current, check)
     held_fs.flush_directory_path((root / path).parent).require()
 
