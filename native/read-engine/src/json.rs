@@ -113,7 +113,7 @@ impl<'de> Deserialize<'de> for J {
 }
 
 /// `repr(float)`: the shortest digits that read back, in exponent form below 1e-4 and from 1e16.
-pub(crate) fn float_repr(value: f64) -> String {
+fn float_repr(value: f64) -> String {
     if value.is_nan() {
         return "nan".into();
     }

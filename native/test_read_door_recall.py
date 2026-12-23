@@ -62,11 +62,22 @@ def filled(service) -> None:
     service.linked = pages.created(service, "Backoff policy", f"[[{PERSON}]] caps the wait as in [[Retry policy]] #reliability")
 
 
+def little_room(service) -> int:
+    """The least room, in steps of 500 characters, that the worker does not refuse for a recall that it cuts."""
+    for room in range(1000, 6000, 500):
+        response = recall(service, f"What do I know about {PERSON}?", max_chars=room)()
+        if "RECALL_NEEDS_ROOM" not in response.text:
+            assert result_of(response)["structuredContent"].get("omitted"), response.text
+            return room
+    raise AssertionError("no recall of this vault fits")
+
+
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine):  # noqa: F811
     with store_mode_service(tmp_path_factory.mktemp("door-recall"), built_engine) as found:
         found.running(**SHADOW)
         filled(found)
+        found.little = little_room(found)
         yield found
 
 
@@ -93,6 +104,9 @@ def served(service, call) -> dict:
         replies.append(None)
         replies[-1], way = service.through(call)
         ways.append(way)
+        if way == "episode_due":
+            # A reply that is cut to its size leaves the advice out, and it stays due until a whole one brings it.
+            service.through(recall(service, "gannet"))
         return way == "served"
 
     replies: list = []
@@ -110,7 +124,7 @@ def recalls(service) -> dict:
         "a page": ("served", recall(service, "What is our retry policy?")),
         "nothing": ("served", recall(service, "gannet")),
         "every detail": ("served", recall(service, f"What do I know about {PERSON}?", response_detail="full")),
-        "little room": ("served", recall(service, f"What do I know about {PERSON}?", max_chars=900)),
+        "little room": ("served", recall(service, f"What do I know about {PERSON}?", max_chars=service.little)),
         "a conversation": ("served", recall(service, "And the backoff?", session="one", conversation={
             "focus": "retries", "refs": [service.page["id"]]})),
         "a new subject": ("served", recall(service, "What is our retry policy?", trigger="task_refresh")),
@@ -261,7 +275,13 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
     steps = iter(STORY)
     ask = recall(service, "What is our retry policy?", connection="story", session="one", response_detail="full")
 
-    def ask_at_once(count: int = 1) -> None:
+    def followed() -> bool:
+        """Whether the worker's indexes are at the vault's state. A recall at the REST door has no caller to count."""
+        return service.post_rest("activate_context", {"turn": "gannet"}).json()["data"]["map"]["stale"] is False
+
+    def ask_at_once(count: int = 1, *, wait: bool = True) -> None:
+        if wait:
+            service.until(followed, 120)
         time.sleep(BEHIND_SECONDS)
         with ThreadPoolExecutor(count) as callers:
             replies = [result_of(one.result())["structuredContent"] for one in [callers.submit(ask) for _ in range(count)]]
@@ -282,7 +302,7 @@ def played(service, *, door: bool) -> dict[str, list[str]]:
     ask_at_once(2)
     if door:
         os.kill(service.pid("door"), signal.SIGKILL)
-    ask_at_once()
+    ask_at_once(wait=False)
     if door:
         service.wait_for_door()
     pages.created(service, "Wait owner", "The pilot sets the wait #reliability")

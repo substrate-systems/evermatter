@@ -117,10 +117,16 @@ struct Parser<'a> {
 /// What ends a line for libyaml beside a line feed.
 const LINE_ENDS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
 
-/// The lines of a header for a reader of single keys. None where another character ends a line: such a reader would
-/// take the key after it for a part of the line before, which can be a comment.
+/// The lines of a header for a reader of single keys, which knows a key by its place at the first column. None where it
+/// could miss one: another character ends a line, a tab stands beside a key, or the first line that is neither blank
+/// nor a comment is indented, a document mark or a directive, below which each key can be indented, or opens a flow
+/// mapping.
 pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
-    (!header.contains(LINE_ENDS)).then(|| header.lines())
+    let mut texts = header.lines().map(|line| (line, line.trim_start_matches(' ')));
+    let first = texts.find(|(_, text)| !text.is_empty() && !text.starts_with('#'));
+    // A header without any key, as of a page that has none, hides none.
+    let sure = first.is_none_or(|(first, _)| !first.starts_with([' ', '-', '.', '%', '{']));
+    (sure && !header.contains('\t') && !header.contains(LINE_ENDS)).then(|| header.lines())
 }
 
 /// Load `text` as one block mapping.
@@ -1246,5 +1252,24 @@ mod tests {
             entries.get("failure").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
             entries.get("insight").and_then(|e| e.get("attributes")).and_then(|a| a.get("required_frontmatter")),
         );
+    }
+
+    #[test]
+    fn the_lines_of_a_header_are_given_only_where_each_key_shows() {
+        for header in ["", "# none", "title: Quay\nbody: |\n  - text\n", "\n# first\ntitle: Quay"] {
+            assert!(lines(header).is_some(), "{header:?}");
+        }
+        for header in [
+            "  title: Quay",
+            "# first\n  title: Quay",
+            "--- # a mark\n  title: Quay",
+            "...\n  title: Quay",
+            "%YAML 1.1\n--- # a mark\n  title: Quay",
+            "{title: Quay}",
+            "title: Quay\t# the name",
+            "title: Quay # the name\u{85}status: past",
+        ] {
+            assert!(lines(header).is_none(), "{header:?}");
+        }
     }
 }

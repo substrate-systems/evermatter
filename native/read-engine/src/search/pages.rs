@@ -441,7 +441,8 @@ impl<'a> Pages<'a> {
         let names = |key: &str| {
             lines.clone().any(|line| line.strip_prefix(key).is_some_and(|rest| rest.starts_with(':')))
         };
-        if file.is_some() && self.config.refuse_keys.iter().any(|key| names(key)) {
+        // Wherever the word stands: a quoted key, or one before a space, is a key too.
+        if file.is_some() && self.config.refuse_keys.iter().any(|key| front.contains(key.as_str())) {
             return Err(Reason::PageUnported);
         }
         // Only a page of an extraction can hold words that the extraction withheld.

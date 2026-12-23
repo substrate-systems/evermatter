@@ -53,6 +53,7 @@ from test_working_set_index import _seed_structure  # noqa: E402
 from benchmarks.read_conformance import cases, fixtures  # noqa: E402
 from evermatter import (  # noqa: E402
     capabilities,
+    cli_ops,
     commands,
     context_catalogue,
     context_task,
@@ -71,6 +72,7 @@ from evermatter import (  # noqa: E402
     recall_migration,
     records_rows,
     semantic_contract,
+    source_corrections,
     state_migration,
     state_paths,
     vault,
@@ -192,10 +194,19 @@ def coordinator_url(tmp_path, tmp_path_factory):
 def seed(root: Path, pages: dict[str, str]) -> list[str]:
     """Write these pages with one batch through the store's own write path, and the vault's settings as a person does."""
     filed = [path for path in pages if path.endswith(".yaml")]
-    store_media.on_store_thread(root, lambda: vault.batch_atomic_write(
-        [vault.PlannedWrite(path=root / path, content=text) for path, text in pages.items() if path not in filed],
-        vault_root=root,
-    ))
+    for later in reversed(range(50)):
+        try:
+            store_media.on_store_thread(root, lambda: vault.batch_atomic_write(
+                [vault.PlannedWrite(path=root / path, content=text) for path, text in pages.items() if path not in filed],
+                vault_root=root,
+            ))
+            break
+        except cli_ops.OpError as refused:
+            # A service that starts right after another one can hand its store over once more. The refusal says that
+            # nothing was written, and that the caller may ask again.
+            if refused.code != "COLLECTION_STORE_BUSY" or not later:
+                raise
+            time.sleep(0.2)
     for path in filed:
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(pages[path], encoding="utf-8")
@@ -617,6 +628,16 @@ def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_
     assert "Mooring log" in compact(served), served
 
 
+async def answered(engine_client, root: Path, turn: str) -> read_engine_client.EngineReply:
+    """The engine's word on a turn once it holds what it needs in memory."""
+    for _ in range(300):
+        reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn})
+        if reply.reason != "warming":
+            break
+        await asyncio.sleep(0.1)
+    return reply
+
+
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 def test_an_index_behind_the_pages_is_left_to_python(vault_root, engine, tmp_path, monkeypatch):  # noqa: F811
     """A fold can stamp the catalogue with the store's newest state over an index that an older state gave. A recall from
@@ -649,11 +670,7 @@ def test_an_index_behind_the_pages_is_left_to_python(vault_root, engine, tmp_pat
     }
 
     async def told() -> tuple[str, str | None]:
-        for _ in range(300):
-            reply = await asyncio.to_thread(engine_recall, engine_client, vault_root, {"turn": "When is the harbor quiet?"})
-            if reply.reason != "warming":
-                break
-            await asyncio.sleep(0.1)
+        reply = await answered(engine_client, vault_root, "When is the harbor quiet?")
         return reply.status, reply.reason
 
     async def scenario() -> None:
@@ -671,6 +688,106 @@ def test_an_index_behind_the_pages_is_left_to_python(vault_root, engine, tmp_pat
                         assert "instances:v1" in read[0], read
                     sidecar.execute(f"INSERT OR REPLACE INTO {table} (key, value) VALUES (?, ?)", (key, value))
                 assert await told() == ("not_served", reason), shape
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        readiness.reset()
+
+
+def store_key(root: Path) -> str:
+    return working_set_runtime._key_text(find.FreshnessSnapshot(root).projection_key("kb"))
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_collection_that_changed_since_the_index_is_left_to_python(vault_root, engine, monkeypatch, register):  # noqa: F811
+    """The store's key covers no manifest, so an index at that key can still call a collection by the title of before.
+    Catches a recall that repeats it, and a map that lists the collection as it was."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    path, turn = f"{LEDGER}/_collection.md", "What does the Beacon ledger say?"
+    register(path, ledger("Beacon ledger", "", "a1"), [{"night": "2026-09-01", "keeper": "Marit"}])
+    [command] = (one for one in commands.PRODUCT_COMMANDS if one.name == "record_memory")
+
+    def ask(**args) -> dict:
+        with request_scope(owner_principal(surface="mcp")), library_scope():
+            reply = writer_lease.invoke_command(command, vault_root, collection=path, **args)
+        assert not reply.get("error"), reply
+        return reply
+
+    def renamed() -> None:
+        guards = ask(action="inspect")["lifecycle_guards"]
+        ask(action="revise", manifest_text=ledger("Lantern register", "", "a1"), why="An invented name", **guards)
+
+    async def scenario() -> None:
+        async with serving():
+            await settled(vault_root, await asyncio.to_thread(seed, vault_root, LOOSE))
+            # The service would bring the index up again between two recalls.
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
+            await asyncio.to_thread(indexed, vault_root)
+            before = await answered(engine_client, vault_root, turn)
+            assert before.status == "served" and "Beacon ledger" in compact(before.reply), before
+            key = await asyncio.to_thread(store_key, vault_root)
+            await asyncio.to_thread(renamed)
+            assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the new title"
+            reply = await answered(engine_client, vault_root, turn)
+            assert (reply.status, reply.reason) == ("not_served", "index_behind")
+
+            await asyncio.to_thread(published, vault_root)
+            await asyncio.to_thread(importer.Importer(vault_root).import_paths, [path])
+            await asyncio.to_thread(indexed, vault_root)
+            later = await answered(engine_client, vault_root, turn)
+            assert later.status == "served", later
+            assert "Lantern register" in compact(later.reply) and "Beacon ledger" not in compact(later.reply), later.reply
+            # The map comes from the catalogue, which a pass of its own brings up.
+            with closing(sqlite3.connect(context_catalogue.sidecar_path(vault_root))) as sidecar, sidecar:
+                changed = sidecar.execute(
+                    "UPDATE entries SET source_signature = 'earlier' || source_signature WHERE path = ?", (path,))
+                assert changed.rowcount == 1
+            reply = await answered(engine_client, vault_root, turn)
+            assert (reply.status, reply.reason) == ("not_served", "catalogue_behind")
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        readiness.reset()
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_source_replaced_since_the_index_gives_no_state(vault_root, engine, monkeypatch):  # noqa: F811
+    """A receipt alone replaces a Source, and it moves no key. Catches a map whose state still quotes the title of that
+    Source, because the index has its link to the page that the state is of."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    identity = "5d3c1f0a-7b1e-4c57-9f3b-0000000000b7"
+    linking = "\n\n## Summary\n\nThe [[Lantern glassworks]] cuts the panes.\n"
+    pages = LOOSE | {
+        "Knowledge Base/Entities/Organizations/Lantern glassworks.md":
+            "---\ntype: entity\nentity_type: organization\nstatus: active\nupdated: 2026-09-01\n---\n\n# Lantern glassworks\n\n"
+            "## Summary\n\nCuts panes for lanterns.\n",
+        f"{NOTES}/pane-order.md":
+            f"---\ntype: insight\nstatus: active\nupdated: 2026-09-02\n---\n\n# Pane order for the tower{linking}",
+        "Knowledge Base/Sources/Articles/pane-talk.md":
+            f"---\nevermatter_id: {identity}\ntype: source\nsource_type: article\nupdated: 2026-09-03\n---\n\n"
+            f"# Pane talk by the kiln{linking}",
+    }
+
+    async def stated() -> str:
+        reply = await answered(engine_client, vault_root, "What does the Lantern glassworks do?")
+        assert reply.status == "served", reply
+        return compact(reply.reply)
+
+    async def scenario() -> None:
+        async with serving():
+            await settled(vault_root, await asyncio.to_thread(seed, vault_root, pages))
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
+            await asyncio.to_thread(indexed, vault_root)
+            assert "latest active note: Pane talk by the kiln" in await stated(), "control: the newest link is the state"
+            receipt = source_corrections.receipt_root(vault_root) / f"{identity}.json"
+            receipt.parent.mkdir(parents=True, exist_ok=True)
+            receipt.write_text("{}", encoding="utf-8")
+            told = await stated()
+            assert "latest active note: Pane order for the tower" in told and "Pane talk by the kiln" not in told, told
 
     try:
         asyncio.run(scenario())

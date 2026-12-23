@@ -18,6 +18,7 @@ mod conversation;
 mod day;
 mod handed;
 mod leads;
+mod manifests;
 mod map;
 mod moment;
 mod parts;
@@ -387,6 +388,7 @@ pub fn serve(
     if let Some(reason) = catalogue::lag(catalogue, activation, &frame.placement, &current)?.reason() {
         return Err(reason);
     }
+    manifests::unmoved(&reader, activation, catalogue)?;
     let world = catalogue::world(catalogue, &frame.placement, pages.silence()?)?;
     let recall = Recall {
         client,

@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::fold::is_space;
 use crate::protocol::Reason;
-use crate::records::{field_order, header_value};
+use crate::records::{child_tables, field_order, header_value};
 use crate::yaml::Y;
 
 use super::agenda::rows::FollowUp;
@@ -125,7 +125,7 @@ pub struct Manifest {
     pub fields: Vec<String>,
     pub dated: Option<Dates>,
     pub follow_up: Option<FollowUp>,
-    /// The declared fields in their written order. None where this reading is not sure of it.
+    /// The declared fields in their written order. None where this reading is not sure of it, and beside a child table.
     pub columns: Option<Vec<Column>>,
     /// None where Python may refuse the declaration or read it otherwise.
     pub subject: Option<Option<Subject>>,
@@ -178,7 +178,9 @@ impl Manifest {
             return None;
         }
         let columns = field_order(text).filter(|order| {
-            order.len() == schema.fields.len() && order.iter().all(|name| schema.fields.contains_key(name))
+            child_tables(text) == Some(false)
+                && order.len() == schema.fields.len()
+                && order.iter().all(|name| schema.fields.contains_key(name))
         });
         let column = |name: String| {
             let field = &schema.fields[&name];
@@ -399,6 +401,25 @@ mod tests {
         ] {
             assert!(parse(refused).is_none(), "{refused}");
         }
+    }
+
+    /// Catches a header that hides its child tables behind an alias or a quoted text.
+    #[test]
+    fn a_child_table_leaves_no_columns_to_show() {
+        let columns = |recipe: &str| {
+            let fields = "item_schema:\n  fields:\n    name: {type: string}\n    held_on: {type: date}\n    \
+                          who: {type: string}\n    stage: {type: enum, enum: [new, shut]}\n    size: {type: number}\n";
+            parse(&format!("{recipe}{fields}")).unwrap().columns
+        };
+        let tables = "  tables:\n    - {field: calls, columns: [{field: ship, type: link}]}\n";
+        for recipe in [
+            format!("record_presentation:\n  version: 1\n{tables}"),
+            format!("kept: &kept\n  version: 1\n{tables}record_presentation: *kept\n"),
+            format!("record_presentation:\n  summary:\n    - {{label: \"One\nand: two\"}}\n{tables}"),
+        ] {
+            assert!(columns(&recipe).is_none(), "{recipe}");
+        }
+        assert_eq!(columns("record_presentation:\n  version: 1\n").map(|columns| columns.len()), Some(5));
     }
 
     #[test]

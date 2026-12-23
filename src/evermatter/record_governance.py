@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -2851,6 +2852,78 @@ def _diagnostics_summary(diagnostics: Sequence[Mapping[str, Any]]) -> str:
     return f"{summary} (+{remaining} more)" if remaining > 0 else summary
 
 
+def _storage_signature(root: Path, manifest: collections.CollectionManifest) -> tuple[tuple[str, int, int, int], ...]:
+    """The inode, size and modification time of each file that a file collection's rows are read from."""
+    storage = root / manifest.storage.source
+    paths = [storage] if not storage.is_dir() else [
+        Path(folder, name) for folder, _, names in os.walk(storage) for name in names]
+    stats = []
+    for path in paths:
+        try:
+            status = path.stat()
+        except OSError:
+            continue  # a missing file is absent from the signature, so it compares as changed
+        stats.append((str(path), status.st_ino, status.st_size, status.st_mtime_ns))
+    return tuple(sorted(stats))
+
+
+def collection_signature(vault_root: Path, path: str) -> str:
+    """What moves when any row of the collection whose manifest is `path` changes; empty when it cannot be told now.
+
+    A reader that keeps text from a row compares it before it serves that text again.
+    """
+    root = Path(vault_root)
+    try:
+        writer = selected_writer(root, path)
+        if writer is not None:
+            with writer.read_snapshot():
+                return writer._container(writer._collection_row(path))
+        stored = _storage_signature(root, collections.load_manifest(root, path))
+        return hashlib.sha256(repr(stored).encode("utf-8")).hexdigest()
+    except Exception:  # noqa: BLE001 - an unreadable collection vouches for no text, so its reader reads it again
+        return ""
+
+
+def stored_manifest_hashes(vault_root: Path) -> Mapping[str, str]:
+    """The hash of the manifest that each collection of the store has now, by the manifest's path.
+
+    The file of a stored manifest is written after its commit, so a reader that compares only files would take an old
+    title or status for the current one. It is read once at the request's own snapshot, as the pages are, so no request
+    needs to be bound to the collection store. A path that a file answers for is absent.
+    """
+    from .vault_store import read
+
+    root = Path(vault_root)
+    if not find_corpus.store_serves(root):
+        return {}
+    with read.snapshot(root) as view:
+        if "manifest_hashes" not in view.memo:
+            view.memo["manifest_hashes"] = dict(view.connection.execute(
+                "SELECT c.manifest_path, m.manifest_hash FROM collections c JOIN collection_manifests m "
+                "ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version"
+            ).fetchall())
+        return view.memo["manifest_hashes"]
+
+
+def manifest_now(vault_root: Path, path: str) -> tuple[collections.CollectionManifest, str | None]:
+    """One collection's manifest as it is now, and its text where the store holds it, whose file may be older."""
+    from .collection_store import runtime
+    from .vault_store import read
+
+    root = Path(vault_root)
+    if not find_corpus.store_serves(root):
+        return runtime.read_served(root, lambda: collections.load_manifest(root, path)), None
+    with read.snapshot(root) as view:
+        stored = view.connection.execute(
+            "SELECT m.manifest_text FROM collections c JOIN collection_manifests m "
+            "ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version WHERE c.manifest_path = ?",
+            (path,),
+        ).fetchone()
+    if stored is None:
+        return collections.load_manifest(root, path), None
+    return collections.parse_manifest_bytes(root, path, stored[0].encode("utf-8")), stored[0]
+
+
 def _file_collection_proof(
     root: Path, manifest: collections.CollectionManifest,
 ) -> Callable[[], bool]:
@@ -2859,28 +2932,14 @@ def _file_collection_proof(
     The manifest compares by hash. The storage compares by the inode, size and modification time
     of each file in it, so the check costs one stat per file, as the read costs one read per file.
     """
-    storage = root / manifest.storage.source
-
-    def signature() -> tuple[tuple[str, int, int, int], ...]:
-        paths = [storage] if not storage.is_dir() else [
-            Path(folder, name) for folder, _, names in os.walk(storage) for name in names]
-        stats = []
-        for path in paths:
-            try:
-                status = path.stat()
-            except OSError:
-                continue  # a missing file is absent from the signature, so it compares as changed
-            stats.append((str(path), status.st_ino, status.st_size, status.st_mtime_ns))
-        return tuple(sorted(stats))
-
-    before = signature()
+    before = _storage_signature(root, manifest)
 
     def unchanged() -> bool:
         try:
             current = collections.source_version(root / manifest.path)
         except collections.CollectionError:
             return False
-        return current.hash == manifest.manifest_version.hash and signature() == before
+        return current.hash == manifest.manifest_version.hash and _storage_signature(root, manifest) == before
 
     return unchanged
 
