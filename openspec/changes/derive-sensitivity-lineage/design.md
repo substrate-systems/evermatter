@@ -27,7 +27,7 @@ One owner object, owner version 14, holds the derived tables. Only the store thr
 
 - `sensitivity_items(item_id, key, content, generation)` holds one row per item. `key` is the page path or the row or history key. `content` pins the derivation to the page hash or the row and collection manifest versions. `generation` rises when the effective classes change.
 - `sensitivity_support(item_id, class, basis)`: one row per class an item holds. `basis` is the closed set `own`, `cited`. A reserved unknown marker that no registry token can equal stands for "unknown".
-- `sensitivity_names(lookup_key, item_id, prior)`: the lookup keys an item answers to. `prior` marks a key kept from a path the item had before a move.
+- `sensitivity_names(lookup_key, item_id, prior)`: the lookup keys an item answers to, each trailing path of its path included. `prior` marks a key kept from a path the item had before a move.
 - `sensitivity_claims(stater, lookup_key, reverse, target)`: the claims an item states. `reverse` puts the claim on the other item. `target` is the claim as its author wrote it, so the owner's list of claims that name nothing groups a claim's lookup keys under it.
 - `sensitivity_edges(citer, target, stater, lookup_key)`: resolved claims. An edge records the claim that made it, so a stater's re-derivation and a lost name each remove only their own edges.
 - `sensitivity_work(kind, item_id, class)`: pending rechecks.
@@ -56,9 +56,9 @@ Alternatives: a read-time class view composed at every deciding route (rejected:
 
 ### D2. Claims resolve by name and take every match
 
-The pending check and the page step read the same title from the stored bytes. Both use the first heading or filename when the frontmatter omits the title. This works even when recall excludes the page. A relation alias can activate an existing claim. The digest includes the aliases for inheriting relations so the store rebuilds the proof when a match changes.
+The pending check and the page step read the same title from the stored bytes. Both use the first heading or filename when the frontmatter omits the title. This works even when recall excludes the page. A relation alias can activate an existing claim. The digest includes the aliases for inheriting relations so the store rebuilds the proof when a match changes. It also includes the version of the rule that gives an item its names, so a release that changes the rule makes each store derive its lineage again once.
 
-One function reads an item's claims from declared relations. A claim matches the graph's path, stem and title keys, identities, canonical references, prior paths, and retired names. The store drops an edge to the citing item itself. Other items that match the same name still contribute their classes.
+One function reads an item's claims from declared relations. A claim matches the graph's path, stem and title keys, trailing paths, identities, canonical references, prior paths, and retired names. A trailing path is what a reader resolves by Obsidian's link rule: `A/notes` names `Projects/A/notes.md`. A reader resolves a trailing path that several items share to none of them; the claim takes the classes of all. Each item stores its trailing paths as names, so an item that comes, moves or goes writes only its own rows. The alternative, a lookup by the last part that a path check then filters, needs that check in every join and reads every item that shares the bare name. The store drops an edge to the citing item itself. Other items that match the same name still contribute their classes.
 
 A reverse claim makes every item that answers to its name a citer of the item that states it. That claim outlives its stater as a retired claim. An item that answers to the claimed name keeps the removed item's classes, and a later item that takes the name inherits them, as a claim on a retired name does.
 

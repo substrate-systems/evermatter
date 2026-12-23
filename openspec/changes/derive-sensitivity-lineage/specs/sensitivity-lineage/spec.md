@@ -35,7 +35,7 @@ A claim SHALL be a citation through a relation whose registry entry carries the 
 
 ### Requirement: A claim names every stored item that answers to its lookup keys
 
-A claim SHALL name every stored item that answers to one of its lookup keys: the path, stem and title keys, identities, canonical references and prior paths. It SHALL resolve against every item and retired name, withheld ones included, and take the classes of a matching retired name. An ambiguous claim, a namesake and a reused path SHALL only add classes. A claim that names nothing SHALL give no class, and the owner's status SHALL count and list it.
+A claim SHALL name every stored item that answers to one of its lookup keys: the path, stem and title keys, each trailing path of its path that starts at a folder boundary, identities, canonical references and prior paths. A trailing path of a prior path SHALL count as well. It SHALL resolve against every item and retired name, withheld ones included, and take the classes of a matching retired name. An ambiguous claim, a namesake and a reused path SHALL only add classes. A claim that names nothing SHALL give no class, and the owner's status SHALL count and list it.
 
 #### Scenario: A restricted writer cites a name that carries a withheld class
 
@@ -46,6 +46,12 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 
 - **WHEN** a note cites a title that no page holds and a page with that title and a class is saved later
 - **THEN** the note gains the class in the transaction that derives the new page
+
+#### Scenario: A claim gives a trailing path of its target
+
+- **WHEN** a note cites `[[A/notes]]` and a labelled page is stored at `Projects/A/notes.md`
+- **THEN** the note holds the label's class, as a reader resolves the link to that page
+- **AND** when a second page is stored whose path also ends in `A/notes.md`, the note holds the classes of both
 
 #### Scenario: A claim that names nothing
 
