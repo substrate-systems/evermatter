@@ -273,6 +273,10 @@ def page_matcher(
                 for form, held in arriving.items():
                     if form.rsplit("/", 1)[-1] == key:
                         return identity_at(root, held)
+            # A path in another letter case, which names the arriving page while no page holds it.
+            for form, held in arriving.items():
+                if vault.differs_in_case_only(key, form):
+                    return identity_at(root, held)
             return None
         return identity_at(root, candidate.path) if candidate is not None else None
 

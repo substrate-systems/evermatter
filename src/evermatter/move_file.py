@@ -21,7 +21,7 @@ import logging
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from functools import partial
@@ -67,6 +67,8 @@ from .vault import (
     VaultPathError,
     WikilinkResolver,
     batch_atomic_write,
+    case_link_keys,
+    case_spellings,
     content_hash,
     find_inbound_wikilinks_many,
     folder_split_warnings,
@@ -784,6 +786,7 @@ def iter_inbound_rewrites(
         withholds[paired[0]] = _name_withholder(
             vault_root, *paired, original.decode("utf-8", errors="replace") if original is not None else None, pages
         )
+    spellings = {path: case_link_keys(inbound, path) for path in targets}
     for rel in pages:
         if check is not None:
             check()
@@ -812,7 +815,7 @@ def iter_inbound_rewrites(
         for before, after in targets.items():
             if before in withheld:
                 continue
-            new_text, changed = _rewrite_wikilinks(new_text, before, after)
+            new_text, changed = _rewrite_wikilinks(new_text, before, after, spellings[before])
             if changed:
                 relinked.append(before)
             n_changed += changed
@@ -1797,6 +1800,7 @@ def _move_file_local(
     moved_prelineage: str | None = None
     moved_text: str | None = None
     source_changes = 0
+    spellings = case_link_keys(inbound, old_rel)
     if markdown_move:
         try:
             source, source_guard = read_guarded_text(vault_root, old_abs)
@@ -1821,16 +1825,20 @@ def _move_file_local(
             )
         moved_prelineage = source
         if update_wikilinks and not orphan:
-            moved_prelineage, source_changes = _rewrite_wikilinks(
-                source, old_rel, new_rel
+            own = case_spellings(
+                vault_root, [old_rel, *(paired_binary[:1] if paired_binary else ())], [source], visible=referrer_visible,
             )
+            spellings |= own.get(old_rel, frozenset())
+            moved_prelineage, source_changes = _rewrite_wikilinks(source, old_rel, new_rel, spellings)
             if paired_binary and store_ownership.is_markdown(paired_binary[0]):
                 # The moved companion is absent from the external referrer writes.
-                _, paired_changes = _rewrite_wikilinks(moved_prelineage, *paired_binary)
+                paired_spellings = own.get(paired_binary[0], frozenset())
+                _, paired_changes = _rewrite_wikilinks(moved_prelineage, *paired_binary, paired_spellings)
                 source_changes += paired_changes
                 if paired_changes:
                     declared_transform = _compose_transforms(
-                        lambda text: _rewrite_wikilinks(text, *paired_binary)[0], declared_transform
+                        lambda text: _rewrite_wikilinks(text, *paired_binary, paired_spellings)[0],
+                        declared_transform,
                     )
             if source_changes and src_append:
                 raise MoveFileError(
@@ -2121,6 +2129,7 @@ def _move_file_local(
                             destination_guard=destination_guard,
                             rewrites=writes,
                             content_transform=content_transform,
+                            spellings=spellings,
                         )
                 except activation_manifest.ActivationManifestError as error:
                     # The census reads every Markdown page as UTF-8 text and refuses the vault's writes when
@@ -3201,8 +3210,10 @@ def restricted_mover_terminal(
     return terminal
 
 
-def _rewrite_wikilinks(text: str, old_rel: str, new_rel: str) -> tuple[str, int]:
-    return semantic_writes.rewrite_wikilinks_for_move(text, old_rel, new_rel)
+def _rewrite_wikilinks(
+    text: str, old_rel: str, new_rel: str, spellings: Collection[str] = (),
+) -> tuple[str, int]:
+    return semantic_writes.rewrite_wikilinks_for_move(text, old_rel, new_rel, spellings)
 
 
 _ = walk_vault_md  # imported for parity with other Tier 2 modules

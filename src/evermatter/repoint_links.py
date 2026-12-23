@@ -46,14 +46,16 @@ def _rewrite(
     text: str,
     moves: Sequence[tuple[str, str]],
     renames: Sequence[path_mentions.Rename],
+    spellings: Mapping[str, Collection[str]],
     *,
     body_immutable: bool,
 ) -> tuple[str, int, int, int]:
     """`text` with every link to a moved page renamed, then its prose mentions, unless its body is
-    immutable; with the link, written mention and kept mention counts."""
+    immutable; with the link, written mention and kept mention counts. `spellings` gives the link keys
+    that name each old path in another letter case."""
     changes = 0
     for old_rel, new_rel in moves:
-        text, count = rewrite_wikilinks_for_move(text, old_rel, new_rel)
+        text, count = rewrite_wikilinks_for_move(text, old_rel, new_rel, spellings.get(old_rel, ()))
         changes += count
     text, mentions = path_mentions.rewrite(text, renames, apply=not body_immutable)
     if body_immutable:
@@ -65,6 +67,7 @@ def _needed(
     texts: Mapping[str, str],
     moves: Sequence[tuple[str, str]],
     renames: Sequence[path_mentions.Rename],
+    spellings: Mapping[str, Collection[str]],
 ) -> tuple[list[tuple[str, str]], tuple[path_mentions.Rename, ...]]:
     """The moves and renames that change or count in at least one of `texts`, in plan order.
 
@@ -76,15 +79,15 @@ def _needed(
     used_moves: set[int] = set()
     used_renames: set[int] = set()
     for rel, text in texts.items():
-        page_moves, page_renames = _uses(rel, text, moves, renames)
+        page_moves, page_renames = _uses(rel, text, moves, renames, spellings)
         used_moves |= page_moves
         used_renames |= page_renames
     narrowed = [move for index, move in enumerate(moves) if index in used_moves]
     narrowed_renames = tuple(rename for index, rename in enumerate(renames) if index in used_renames)
     for rel, text in texts.items():
         immutable = _append_only(rel)
-        if _rewrite(text, narrowed, narrowed_renames, body_immutable=immutable) != _rewrite(
-            text, moves, renames, body_immutable=immutable
+        if _rewrite(text, narrowed, narrowed_renames, spellings, body_immutable=immutable) != _rewrite(
+            text, moves, renames, spellings, body_immutable=immutable
         ):
             return list(moves), tuple(renames)
     return narrowed, narrowed_renames
@@ -95,13 +98,14 @@ def _uses(
     text: str,
     moves: Sequence[tuple[str, str]],
     renames: Sequence[path_mentions.Rename],
+    spellings: Mapping[str, Collection[str]],
 ) -> tuple[set[int], set[int]]:
     """The indexes of the moves and renames that change or count in this page's text."""
     immutable = _append_only(rel)
     used_moves: set[int] = set()
     used_renames: set[int] = set()
     for index, (old_rel, new_rel) in enumerate(moves):
-        text, count = rewrite_wikilinks_for_move(text, old_rel, new_rel)
+        text, count = rewrite_wikilinks_for_move(text, old_rel, new_rel, spellings.get(old_rel, ()))
         if count:
             used_moves.add(index)
     for index, rename in enumerate(renames):
@@ -117,6 +121,7 @@ def _refused(
     referrers: Mapping[str, str],
     moves: Sequence[tuple[str, str]],
     renames: Sequence[path_mentions.Rename],
+    spellings: Mapping[str, Collection[str]],
 ):
     """The refusal of a referrer's rewrite, naming the moved pages that those referrers use.
 
@@ -124,7 +129,7 @@ def _refused(
     """
     named: set[str] = set()
     for rel, text in referrers.items():
-        page_moves, page_renames = _uses(rel, text, moves, renames)
+        page_moves, page_renames = _uses(rel, text, moves, renames, spellings)
         named.update(moves[index][0] for index in page_moves)
         named.update(renames[index].old for index in page_renames)
     error = fold_leaf.refuse(code, reason)
@@ -198,8 +203,9 @@ def prepare(
             texts[rel], _guard = vault.read_guarded_text(root, root / rel)
         except (OSError, UnicodeDecodeError, vault.PathGuardError):
             continue
+    spellings = vault.case_spellings(root, location, texts.values(), visible=visible)
     if only is not None:
-        moves, renames = _needed(texts, moves, renames)
+        moves, renames = _needed(texts, moves, renames, spellings)
         location = dict(moves)
     pointers = page_fields.pointer_fields(root)
     matcher = pointer_write.page_matcher(root, location)
@@ -218,7 +224,7 @@ def prepare(
     carried: dict[str, str] = {}
     for rel, text in texts.items():
         append_only = _append_only(rel)
-        after, changes, written, kept = _rewrite(text, moves, renames, body_immutable=append_only)
+        after, changes, written, kept = _rewrite(text, moves, renames, spellings, body_immutable=append_only)
         if not (changes or written) or not writable(rel):
             if changes or written or kept:
                 outcomes.append({"path": rel, "outcome": unchanged})
@@ -251,13 +257,13 @@ def prepare(
     if refused:
         first = next(iter(refused.values()))
         raise _refused(
-            first.code, first.reason, {rel: texts[rel] for rel in refused}, moves, renames
+            first.code, first.reason, {rel: texts[rel] for rel in refused}, moves, renames, spellings
         )
     try:
         semantic_writes.require_lifecycle_settled(root, carried)
     except semantic_writes.SemanticWriteError as error:
         raise _refused(
-            error.code, error.reason, _unsettled(root, carried), moves, renames
+            error.code, error.reason, _unsettled(root, carried), moves, renames, spellings
         ) from error
     store_rows = move_file.store_rows_outcome(root, unchanged)
     # Each moved page is bound as the plan leaves it, rewritten or not, so the witness of the one
@@ -276,6 +282,9 @@ def prepare(
         # The mention rewrite reads the old folders once, here: at execution the moves have
         # emptied them, and the sealed bytes must be re-derived from the same names.
         "renames": [[rename.old, rename.new, list(rename.longer)] for rename in renames],
+        # Once the moves have run, such a spelling names no page, so the seal keeps what it named.
+        **({"spellings": {old: sorted(spellings[old]) for old, _new in moves if old in spellings}}
+           if spellings else {}),
         "pages": [pages[rel] for rel in sorted(pages)],
         "referrers": outcomes,
         **({"store_rows": store_rows} if store_rows is not None else {}),
@@ -312,6 +321,7 @@ def commit(vault_root: Path, prepared: Mapping[str, Any], *, operation: str) -> 
         path_mentions.Rename(str(old), str(new), tuple(longer))
         for old, new, longer in prepared["renames"]
     )
+    spellings = prepared.get("spellings", {})
     pointers = page_fields.pointer_fields(root)
     matcher = pointer_write.page_matcher(root, location, settled=True)
     writes: list[vault.PlannedWrite] = []
@@ -323,7 +333,7 @@ def commit(vault_root: Path, prepared: Mapping[str, Any], *, operation: str) -> 
             continue
         append_only = _append_only(rel)
         after, _changes, _written, _kept = _rewrite(
-            text, moves, renames, body_immutable=append_only
+            text, moves, renames, spellings, body_immutable=append_only
         )
         if vault.content_hash(after) != row["after_hash"]:
             raise fold_leaf.refuse(

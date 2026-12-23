@@ -15,7 +15,7 @@ import os
 import re
 import time
 import uuid
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -137,7 +137,9 @@ def _reject_generic_structured_item_write(path: str, source: str) -> None:
     )
 
 
-def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[str, int]:
+def rewrite_wikilinks_for_move(
+    text: str, old_rel: str, new_rel: str, spellings: Collection[str] = (),
+) -> tuple[str, int]:
     """Pure canonical path-only rewrite shared by move staging and review carry.
 
     It rewrites the links a write reads as live (`vault.rewritable_link_ranges`): a link in code,
@@ -146,6 +148,8 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     The count covers only links whose bytes change. A bare-name link to a file
     that keeps its basename resolves as before and keeps its bytes, so a page
     holding only such links is neither rewritten nor, when append-only, refused.
+    `spellings` are the link keys that name the old path in another letter case
+    (`vault.case_link_keys`, `vault.case_spellings`); they count as its exact path.
     """
     old_no_ext = obsidian_links.without_suffix(old_rel)
     # The extensionless original stays distinct from a companion ending in .md.md.
@@ -155,7 +159,7 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
-    if old_basename not in text:
+    if old_basename not in text and not any(key in text for key in spellings):
         # Each target this move rewrites ends in the old basename, so a text without it holds none.
         # A batch asks this of every referring page for every move, and the link grammar below
         # costs more than this check.
@@ -176,6 +180,8 @@ def rewrite_wikilinks_for_move(text: str, old_rel: str, new_rel: str) -> tuple[s
         target_no_ext = obsidian_links.without_suffix(target_path)
         if target_no_ext in {old_full, old_stripped}:
             replacement = new_full if managed_split(target_path) is not None else new_stripped
+        elif target_no_ext in spellings:
+            replacement = new_full if target_no_ext.casefold() == old_full.casefold() else new_stripped
         elif (
             "/" not in target_no_ext
             and target_no_ext == old_basename
@@ -4759,6 +4765,7 @@ def preflight_move(
     content_transform: Callable[[str], str] | None = None,
     status_basis: lifecycle_statuses.Basis | None = None,
     adopt: bool = False,
+    spellings: Collection[str] = (),
 ) -> MovePreflight:
     """Evaluate a move and all exact inbound rewrites against one final corpus.
 
@@ -4772,6 +4779,8 @@ def preflight_move(
     The binding stays exact rather than becoming permissive: the moved bytes must
     equal the declared derivation, so an arbitrary edit still cannot ride along,
     and a declared transform cannot be silently skipped either.
+
+    `spellings` are those that the caller's own rewrites took (`rewrite_wikilinks_for_move`).
     """
     status_basis = status_basis or lifecycle_statuses.Basis(vault_root)
     root = Path(vault_root)
@@ -4788,7 +4797,7 @@ def preflight_move(
             "LIFECYCLE_TRANSITION_MISMATCH",
             "move guards do not bind the exact source and destination",
         )
-    expected_moved_source, _ = rewrite_wikilinks_for_move(source, old_path, new_path)
+    expected_moved_source, _ = rewrite_wikilinks_for_move(source, old_path, new_path, spellings)
     permitted = {source, expected_moved_source}
     if content_transform is not None:
         permitted = {content_transform(candidate) for candidate in permitted}
@@ -4827,7 +4836,7 @@ def preflight_move(
     for rel, before_source in _bound_rewrite_sources(root, before_corpus, rewrite_tuple).items():
         write = next(item for item in rewrite_tuple if item.path == root / rel)
         expected_source, changed_count = rewrite_wikilinks_for_move(
-            before_source, old_path, new_path
+            before_source, old_path, new_path, spellings
         )
         if changed_count and expected_source == write.content:
             pure_path_rewrites.add(rel)
