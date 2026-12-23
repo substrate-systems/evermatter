@@ -10,6 +10,9 @@ repeated. No row holds a value from a reply, nor a name that its owner gave a fi
 only a count (``Tally``), so no other caller can push a row out. ``Shadow.summary`` adds both up for the service status,
 and names every reason that still forbids a switch.
 
+For a command that is ``on``, the door keeps some of the replies that it served, and the worker answers the same request
+after the caller has the reply (``DoorUpstream.compare_served``). These pairs are judged, kept and counted here as well.
+
 A change of the store between the two reads explains a difference as well as a fault does, and so does a save that failed
 between them, which each process tells the caller of. Both then read once more, and the result of that takes the first
 one's place (``settled``). A governance difference counts at once: no change excuses it.
@@ -58,9 +61,6 @@ NOT_COMPARED_IN_A_HUNDRED = 10
 #: How far a file's time may lie behind the clock: the kernel stamps a file with its last tick.
 _FILE_TICK_SECONDS = 0.01
 
-#: Ends that say nothing about the engine: the request was not an owner's read. No share counts them.
-OUTSIDE = ("not_dispatched", "not_owner", "not_a_read")  # nosemgrep: ep-word-set -- the door's own reasons
-
 #: The second in which a rendered collection was written, wherever a reply states it: each process writes its own.
 _CLOCK = re.compile(rb'(generated_at[\\": ]+)[0-9T:.-]+Z')  # nosemgrep: ep-word-regex -- one field's own form
 #: The code that a refusal's text begins with. What follows it may quote the vault.
@@ -86,6 +86,8 @@ STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
 #: Those of them after which both read once more.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN)
+#: Stands in the place of a reason in the row of a reply that the door served. No share of the answered reads counts it.
+SAMPLED = read_door.SERVED.decode("ascii")
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
 NOTICE = "notice"
 
@@ -94,7 +96,7 @@ _SCHEMA = (
   id INTEGER PRIMARY KEY, at REAL NOT NULL, release TEXT NOT NULL, command TEXT NOT NULL,
   copy TEXT,                -- the id of the copy that the door got
   canary INTEGER NOT NULL,  -- whether the service's own canary asked
-  reason TEXT,              -- why the engine did not answer, or NULL when it did
+  reason TEXT,              -- why the engine did not answer, NULL when it did, or 'served' when its reply had left
   verdict TEXT,             -- for an answer: same, differs, or why it was not compared; else what only the door kept back
   moved INTEGER NOT NULL,   -- whether the store changed between the two reads
   blocks INTEGER NOT NULL,  -- whether it forbids a switch
@@ -420,6 +422,7 @@ class Shadow:
         os.close(os.open(self.path, os.O_RDWR | os.O_CREAT, 0o600))
         self._lock = threading.Lock()
         self._summary: dict[str, Any] | None = None
+        self._handed_back: list[dict[str, Any]] | None = None
         self._connection = sqlite3.connect(self.path, timeout=5, check_same_thread=False)
         self._connection.execute("PRAGMA journal_mode=WAL")
         # A power cut may cost the last rows; a read's comparison never waits for the disk.
@@ -437,7 +440,7 @@ class Shadow:
         rows = [(
             now, __version__, read.command, read.copy, read.canary, read.reason,
             None if read.compared is None else read.compared.verdict, read.moved,
-            read.compared is not None and any(_forbidding(read.compared.verdict, read.compared.classes)),
+            read.compared is not None and any(forbidding(read.compared.verdict, read.compared.classes)),
             json.dumps(read.compared.classes) if read.compared is not None and read.compared.classes else None,
             read.request, read.input, read.worker_ms, read.door_ms,
             None if read.timings is None else json.dumps(read.timings),
@@ -453,7 +456,7 @@ class Shadow:
                 " DO UPDATE SET count = count + excluded.count, since = MIN(since, excluded.since)",
                 [*((__version__, tally.command, tally.canary, tally.reason, "", "", now, tally.count) for tally in tallies),
                  *self._too_old()])
-            self._summary = None
+            self._summary = self._handed_back = None
 
     def _too_old(self) -> list[tuple[Any, ...]]:
         """Delete the rows past the two limits, and give what is still counted of them."""
@@ -488,9 +491,30 @@ class Shadow:
 
     def against(self, command: str) -> list[str]:
         """What forbids, by the reads of the running release, that the engine answers ``command``."""
+        found = self.summary().get(command)
+        if found is not None:
+            return found["this_release"]["blocks_a_switch"]
         with self._lock:
             found = self._of("the owner", "command = ? AND NOT canary AND release = ?", command, __version__)
         return found["blocks_a_switch"]
+
+    def handed_back(self) -> list[dict[str, Any]]:
+        """The owner's reads that the running release handed back in shadow, by command and reason, the most costly
+        first. Only a kept row has a time, so a line without one says None."""
+        with self._lock:
+            if self._handed_back is None:
+                self._handed_back = read_door.most_costly_first(
+                    {"command": command, "reason": reason, "switch": "shadow", "count": count, "timed": timed,
+                     "mean_worker_ms": None if mean is None else round(mean, 1)}
+                    for command, reason, count, timed, mean in self._connection.execute(
+                        "SELECT command, reason, SUM(count), SUM(timed), SUM(ms) / SUM(timed) FROM ("
+                        "SELECT command, reason, 1 AS count, worker_ms IS NOT NULL AS timed, worker_ms AS ms FROM reads"
+                        " WHERE reason IS NOT NULL AND NOT canary AND release = :release"
+                        " UNION ALL SELECT command, reason, count, 0, NULL FROM tallies"
+                        " WHERE reason != '' AND class = '' AND NOT canary AND release = :release"
+                        ") GROUP BY command, reason", {"release": __version__})
+                    if reason not in (*read_door.OUTSIDE, SAMPLED))
+            return self._handed_back
 
     def _of(self, reader: str, chosen: str, *values: str) -> dict[str, Any]:
         def rows(what: str, more: str = "", table: str = "reads") -> list[tuple[Any, ...]]:
@@ -511,17 +535,17 @@ class Shadow:
             ended[reason] += count
             if verdict:
                 verdicts[verdict] += count
-                if not reason and verdict not in JUDGED:
+                if reason in ("", SAMPLED) and verdict not in JUDGED:
                     uncompared[verdict] += count
-        outside = {reason: ended.pop(reason) for reason in OUTSIDE if reason in ended}
-        answered = ended.pop("", 0)
+        outside = {reason: ended.pop(reason) for reason in read_door.OUTSIDE if reason in ended}
+        answered, sampled = ended.pop("", 0), ended.pop(SAMPLED, 0)
         reads = answered + sum(ended.values())
         # A worker without its titles yet is no sign for the engine and none against it, so no share counts it.
         cold, judged = verdicts[read_door.COLD_TITLES], verdicts["same"] + verdicts["differs"]
         ((first, inputs),) = rows("MIN(at), COUNT(DISTINCT CASE WHEN verdict IN ('same', 'differs') THEN input END)")
         ((counted,),) = rows("MIN(since)", table="tallies")
         since = min((at for at in (first, counted) if at is not None), default=None)
-        found = {cls for verdict in ("differs", ONLY_THE_DOOR) for cls in _forbidding(verdict, classes[verdict])}
+        found = {cls for verdict in ("differs", ONLY_THE_DOOR) for cls in forbidding(verdict, classes[verdict])}
         kinds = [cls for cls in (*reply_judge.BLOCKING, NOTICE) if cls in found]
         others = sorted(found.difference(kinds))
         why = ", ".join(f"{verdict} {count}" for verdict, count in uncompared.most_common())
@@ -532,13 +556,17 @@ class Shadow:
             more.append(f"not known yet: {judged} of the {ENOUGH_READS} comparisons that a switch needs")
         if inputs < ENOUGH_REQUESTS:
             more.append(f"not known yet: {inputs} of the {ENOUGH_REQUESTS} different requests that a switch needs")
-        if uncompared.total() * 100 > answered * NOT_COMPARED_IN_A_HUNDRED:
-            more.append(f"too_many_not_compared: {uncompared.total()} of the {answered} reads that the engine answered ({why})")
+        if uncompared.total() * 100 > (answered + sampled) * NOT_COMPARED_IN_A_HUNDRED:
+            more.append(f"too_many_not_compared: {uncompared.total()} of the {answered + sampled} reads that the engine answered"
+                        f" ({why})")
         said = [*(f"{kind} differences" for kind in kinds),
                 *([f"classes of differences that nobody has explained: {len(others)}"] if others else []), *more]
+        read = [f"the engine would have answered {answered} of {reads} reads by {reader}"] if reads or not sampled else []
+        if sampled:
+            read.append(f"the worker also answered {sampled} of the reads that the door had served")
         return {
             "summary": (
-                f"the engine would have answered {answered} of {reads} reads by {reader}; "
+                f"{'; '.join(read)}; "
                 f"{verdicts['same']} of {judged} compared replies are the same"
                 + (f", and {cold} more but for link titles that the worker did not have yet" if cold else "")
                 + f"; {uncompared.total()} were not compared" + (f" ({why})" if why else "")
@@ -550,6 +578,8 @@ class Shadow:
             # Of those handed back: how often the engine sent what only this door kept back. Each forbids a switch.
             ONLY_THE_DOOR: verdicts[ONLY_THE_DOOR],
             "not_an_owners_read": outside,
+            # The replies that the door served and that were read again for a comparison. ``reads`` leaves them out.
+            "sampled": sampled,
             "compared": judged,
             "same": _part(verdicts["same"], judged),
             "differs": _part(verdicts["differs"], judged),
@@ -562,7 +592,9 @@ class Shadow:
             "blocks_a_switch": [*kinds, *others, *more],
             # From here on only the rows that are still kept: a dropped row can only lower the number of requests.
             "distinct_inputs": inputs,
-            "ms": self._times(rows("worker_ms, door_ms, timings", f"AND reason IS NULL ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
+            "ms": self._times(rows(
+                "worker_ms, door_ms, timings",
+                f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
         }
 
     @staticmethod
@@ -577,7 +609,7 @@ class Shadow:
                         for share, at in (("p50", 0.5), ("p95", 0.95))} for phase, values in found.items()}
 
 
-def _forbidding(verdict: str, classes: Iterable[str]) -> list[str]:
+def forbidding(verdict: str, classes: Iterable[str]) -> list[str]:
     """Those of a read's classes that forbid a switch. The mark of cold titles beside another difference is none."""
     if verdict not in ("differs", ONLY_THE_DOOR):
         return []

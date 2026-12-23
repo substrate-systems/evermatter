@@ -97,7 +97,8 @@ class ReadDoorSupervisor(ReadEngineSupervisor):
 
     def _answered(self, found: dict[str, Any]) -> None:
         self.reason = found.get("waiting")
-        self._advertise(*(read_door.Routes.from_json(found.get(asked)) for asked in ("routes", "shadowed")))
+        self._advertise(
+            *(read_door.Routes.from_json(found.get(asked)) for asked in ("routes", "shadowed")), found.get("release"))
 
 
 def _path(python: str | None) -> Path | None:
@@ -134,9 +135,24 @@ def attach(manager: Any, directory: Path, *, host: str, port: int) -> None:
 def status(manager: Any) -> dict[str, Any]:
     if manager.read_door is not None:
         found = manager.read_door.status()
-        for command, reasons in ((found["door"] or {}).get("on_unproven") or {}).items():
-            found["summary"] += f"; {command} is on, and its shadow in this release forbids that: {'; '.join(reasons)}"
-        return {**found, "ingress": manager.ingress.door.status()}
+        door = {**(found["door"] or {})}
+        for command, reasons in (door.get("on_unproven") or {}).items():
+            found["summary"] += f"; {command} is on, and its comparisons in this release forbid that: {'; '.join(reasons)}"
+        for command, gone in (door.get("withdrawn") or {}).items():
+            found["summary"] += (
+                f"; the worker answers {command} since {gone['since']}, because a served reply was wrong and a second read"
+                f" confirmed it ({'; '.join(gone['classes'])}): the door serves it again after its next start, or once"
+                " the owner clears it")
+        ingress = manager.ingress.door.status()
+        for command, rest in (ingress.get("resting") or {}).items():
+            found["summary"] += (
+                f"; {command} rests after repeated {rest['reason']}: the worker answers it at once, and the first read after"
+                f" {rest['until']} tries the door again")
+        # The door keeps what it handed back in shadow, and the ingress what it handed back of the commands that are on.
+        handed_back = read_door.most_costly_first([*door.pop("handed_back", ()), *manager.ingress.door.handed_back()])
+        return {
+            **found, "door": door or None, "handed_back": handed_back, "ingress": ingress,
+        }
     if not read_door.commands_in("on", "shadow"):
         reason = "switch"
     elif manager.read_engine is None:
