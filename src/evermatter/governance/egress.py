@@ -7848,6 +7848,25 @@ def _planned_name_tag(answer: Mapping[str, Any]) -> str | None:
     return read_view.name_tag(draft) if isinstance(draft := answer.get("draft_id"), str) else None
 
 
+#: Why an operation makes no file name from a title that the caller does not read in full. It repeats no word of it.
+TITLE_NOT_READABLE = (
+    "you may not read every part of the title, and a file name made from it would show the rest; "
+    "a caller who reads the whole title can do this"
+)
+
+
+def title_hider(vault_root: Path) -> Callable[[str | None], bool]:
+    """Tells of a stored title whether this caller reads the marker in it, as a page property or as a heading.
+
+    A file name is plain text that every answer about the page repeats. A name made from such a title would show what
+    the marker hides, in the plan and as the page's own name afterwards.
+    """
+    by_view = stored_values_by_view(vault_root)
+    if by_view is None:
+        return lambda _title: False
+    return lambda title: bool(title) and (by_view.frontmatter("title", title) != title or by_view([title]) != [title])
+
+
 def hides_planned_names(vault_root: Path) -> bool:
     """Whether this caller gets the marker for the file name that a rename would give a page.
 

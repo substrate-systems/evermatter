@@ -29,6 +29,7 @@ from evermatter import (
     writer_lease,
 )
 from evermatter.cli_ops import OpError
+from evermatter.governance import egress
 from evermatter.governance.principal import library_scope, request_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
@@ -412,7 +413,7 @@ def test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_th
     ]
     for shown in (listing, planned, applied.value):
         assert "Harbour" not in str(shown) and "closed" not in str(shown)
-    assert relocate.TITLE_NOT_READABLE in str(applied.value)
+    assert egress.TITLE_NOT_READABLE in str(applied.value)
     assert (root_vault / page).is_file()
     with library_scope():
         assert _apply(root_vault, owners)["phase"] == "completed"
@@ -613,6 +614,26 @@ def test_a_restricted_adoption_names_its_note_the_same_whether_a_withheld_page_h
     assert outcome["target_path"] == planned_note["target_path"]
     written = (journal_vault / outcome["target_path"]).read_text(encoding="utf-8")
     assert memory_refs.identity_from_markdown(written) == identity
+
+
+@pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
+def test_a_restricted_caller_imports_no_file_whose_title_hides_something_from_them(journal_vault: Path, title: str) -> None:
+    """An import names the Source and the note after the title of the file, so both paths would show what it hides."""
+    (journal_vault / "Coll/Journal/entry.md").write_text(f'---\ntitle: "{title}"\n---\n# Entry\n\nText.\n', encoding="utf-8")
+    with library_scope():
+        owners_run, owners = _plan_journal(journal_vault)
+    _withhold_from_external(journal_vault, "Insights/Harbour budget.md", "Private/**")
+
+    with request_scope(RESTRICTED_WRITER):
+        with pytest.raises(adoption_run.AdoptionRunError) as applied:
+            _apply_journal(journal_vault, owners_run, owners["plan"]["plan_id"])
+        _run_id, planned = _plan_journal(journal_vault)
+    assert planned["plan"]["items"] == []
+    assert egress.TITLE_NOT_READABLE in str(applied.value) and egress.TITLE_NOT_READABLE in str(planned)
+    assert "arbour" not in str(applied.value) and "arbour" not in str(planned)
+    with library_scope():
+        outcome = _apply_journal(journal_vault, owners_run, owners["plan"]["plan_id"])["outcomes"]["Coll/Journal/entry.md"]
+    assert (journal_vault / outcome["note"]["target_path"]).is_file()
 
 
 def test_a_plan_a_restricted_caller_made_is_refused_stale_when_the_owner_applies_it(journal_vault: Path) -> None:

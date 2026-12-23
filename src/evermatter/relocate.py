@@ -63,11 +63,6 @@ MAX_HALVINGS: Final[int] = 4
 _CARRIES = page_fields.CARRIES_PROJECT_KEY
 #: The refusal code of a page whose planned path cannot be derived, which name drift reports too.
 NO_DESTINATION: Final[str] = "RELOCATE_NO_DESTINATION"
-#: Why a page keeps its file name when its title marks something for the caller. It repeats no word of the title.
-TITLE_NOT_READABLE: Final[str] = (
-    "you may not read every part of the page's title, and the new file name would show it; "
-    "the page keeps its name until a caller who reads the whole title renames it"
-)
 #: How long a paused preparation waits for the same call to go on from it. The calls of one
 #: proposal follow each other at once (`next_action`), so an older one was abandoned.
 PREPARATION_TTL_SECONDS: Final[float] = 900.0
@@ -1116,20 +1111,11 @@ class Names:
         self.folders: dict[Path, Callable[[str], bool]] = {}
 
     @functools.cached_property
-    def _by_view(self) -> Any:
+    def hides_part_of(self) -> Callable[[str | None], bool]:
+        """Whether the caller does not read a title in full (`egress.title_hider`)."""
         from .governance import egress
 
-        return egress.stored_values_by_view(self.root)
-
-    def hides_part_of(self, title: str | None) -> bool:
-        """Whether the caller reads the marker in this page title, as a frontmatter value or as a heading.
-
-        A file name is plain text that every answer about the page repeats, so a name made from
-        such a title would show what the marker hides, also after the rename.
-        """
-        if not title or self._by_view is None:
-            return False
-        return self._by_view.frontmatter("title", title) != title or self._by_view([title]) != [title]
+        return egress.title_hider(self.root)
 
     def claim(self, path: str) -> None:
         """Record that this derivation gave a page this vault path."""
@@ -1273,7 +1259,7 @@ def planned_path(
         except (OpError, ValueError):  # The error can repeat the title.
             follows = False
         if not follows:
-            raise ValueError(TITLE_NOT_READABLE)
+            raise ValueError(egress.TITLE_NOT_READABLE)
     stem = title_stem(root, path, note_type, title) or current.stem
     parent = current.parent.as_posix()
     # `project` is the closed partition value of a type whose folder its project splits.

@@ -4324,6 +4324,7 @@ def apply(
     run's seal no longer holds and the index must be read in full first.
     """
     from . import client_artifacts
+    from .governance import egress
     from .writer_lease import active_manager, active_mutation_recovery_identity
 
     root = Path(root)
@@ -4377,6 +4378,13 @@ def apply(
         plan_items = plan["items"]
         by_path = {it["original_path"]: it for it in plan_items}
         outcomes = dict(run.get("outcomes") or {})
+        # Another caller's plan can hold paths made from a title that this caller does not read in full.
+        hides_part_of = egress.title_hider(root)
+        if any(
+            hides_part_of(item.get("title")) or hides_part_of((item.get("note") or {}).get("title"))
+            for item in plan_items if item["original_path"] not in outcomes
+        ):
+            raise AdoptionRunError("WRITE_REFUSED", egress.TITLE_NOT_READABLE)
         before = {
             "phase": phase, "outcomes": dict(outcomes), "scope": run.get("scope"),
             "cursors": copy.deepcopy(run.get("cursors")), "inflight": run.get("inflight"),
