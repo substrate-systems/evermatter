@@ -179,13 +179,13 @@ class _Cutting:
     """One reply being cut. Each optional block has a level: its fullest form, fewer items below it, and 0 for none."""
 
     def __init__(
-        self, packet: dict[str, Any], reply: Mapping[str, Any], appended: dict[str, Any], limit: int, *,
+        self, packet: dict[str, Any], uncut: Mapping[str, Any], appended: dict[str, Any], limit: int, *,
         turn: str, own_chars: int, grows: bool, policy_in_full: bool,
     ) -> None:
         self.packet, self.appended, self.limit, self.grows = packet, appended, limit, grows
-        self.own = _own_skills(packet, turn, own_chars) if "skills" in reply else []
+        self.own = _own_skills(packet, turn, own_chars) if "skills" in uncut else []
         # Only blocks that the reply carries: one that the projection already left out is not a cut.
-        named = [name for name in reply if name in packet and name not in _STATUS]
+        named = [name for name in uncut if name in packet and name not in _STATUS]
         #: The forms of each block that shortens by form, the shortest first: the policy's shortest is status.
         rest = _POLICY_REST if policy_in_full else ""
         self.forms = {name: forms for name in named if (forms := _forms(name, packet[name], rest))}
