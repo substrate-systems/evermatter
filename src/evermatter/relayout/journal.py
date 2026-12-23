@@ -133,7 +133,9 @@ def _parse(fields: dict) -> Pending:
     for name, value in witnesses.items():
         if value is None:
             disk[name] = None
-        elif isinstance(value, list) and len(value) == 2 and all(type(part) is int for part in value):
+        elif value == []:
+            disk[name] = ()
+        elif isinstance(value, list) and len(value) == 2 and type(value[0]) is int and type(value[1]) in (int, str):
             disk[name] = (value[0], value[1])
         else:
             raise ValueError
@@ -209,6 +211,10 @@ def withdraw(root: Path, pending: Pending, check_authority: Callable[[], None]) 
     gone = [name for name, witness in pending.disk.items() if witness is not None and found[name] is None]
     if gone:
         raise OpError("RELAYOUT_DISK_CHANGED", f"The entry {min(gone)} is no longer at its old place: {together}")
+    # A vault without those entries still has the layout record, which the move writes at its new place.
+    record = f"{layout.schema_folder(pending.target)}/{layout.RECORD_NAME}"
+    if os.path.lexists(root / record):
+        raise OpError("RELAYOUT_DISK_CHANGED", f"The layout record is already at its new place {record}: {together}")
     if pending.takes_back is None:
         clear(root, pending, check_authority)
     else:
