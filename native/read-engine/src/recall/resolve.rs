@@ -11,7 +11,7 @@ use crate::protocol::Reason;
 use crate::search::rank::registry_token;
 
 use super::anchors::{Anchor, Anchors};
-use super::tokens::{name, tokens, unpossessed};
+use super::tokens::{name, script, tokens, unpossessed};
 use super::turn::{breaking, cased_word, cued, Language, Turn};
 
 type Set = BTreeSet<String>;
@@ -162,6 +162,8 @@ impl Lexicon {
 /// The names of every anchor, as this language reads them, in the order of the anchors.
 pub struct Names {
     lexicons: Vec<Lexicon>,
+    /// The names that a longer run of their script may hold.
+    runs: Vec<String>,
     /// The anchors that a phrase for a relationship stands for.
     holders: HashMap<String, Vec<usize>>,
 }
@@ -177,8 +179,11 @@ impl Names {
         let named = |(phrase, (role, _)): (&String, &(String, Vec<String>))| {
             held.get(role.as_str()).map(|holders| (phrase.clone(), holders.clone()))
         };
+        let lexicons: Vec<Lexicon> = anchors.rows.iter().map(|row| Lexicon::of(row, language)).collect();
+        let runs = lexicons.iter().flat_map(|lexicon| &lexicon.names);
         Names {
-            lexicons: anchors.rows.iter().map(|row| Lexicon::of(row, language)).collect(),
+            runs: runs.filter(|name| script(name).is_some() && name.chars().nth(1).is_some()).cloned().collect(),
+            lexicons,
             holders: rules.kin.iter().filter_map(named).collect(),
         }
     }
@@ -337,6 +342,10 @@ pub fn candidates<'a>(
     rules: &Rules,
     lanes: Lanes,
 ) -> Result<Vec<Candidate<'a>>, Reason> {
+    // `_contained_names` is not ported.
+    if turn.tokens.iter().any(|word| names.runs.iter().any(|name| name != word && word.contains(name.as_str()))) {
+        return Err(Reason::NotPorted);
+    }
     let said = Said::of(turn, &names.lexicons, language, rules);
     let mut wanted: HashSet<&str> = HashSet::new();
     for (cues, categories) in &rules.cues {

@@ -359,7 +359,7 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
     asked = ("Who trims the wick of the lantern, and on which night is the beacon lit?", "How is a lantern wick cut?")
     served = same_parts(vault_root, engine, tmp_path, packets, pages, (
         # A whole recall has little room left for the rows that cite a lead.
-        {"turn": "lantern oil mix", "max_chars": 12_000}, "harbour beacon log", asked[0],
+        *({"turn": turn, "max_chars": 12_000} for turn in ("lantern oil mix", "harbour beacon log")), asked[0],
         *({"turn": turn, "max_chars": most} for turn in asked for most in range(800, 2400, 80)),
     ))
     cited = [lead for packet in served for lead in packet["turn_slice"]["items"]]

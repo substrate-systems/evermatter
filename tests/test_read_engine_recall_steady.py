@@ -70,9 +70,11 @@ def test_a_frame_holds_what_the_vault_the_settings_and_the_surface_say_now(
     seen.append(built())
     monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", "off")
     seen.append(built())
-    surface = dataclasses.replace(surface, product_commands=("activate_context", "search_memory"))
+    surface = dataclasses.replace(surface, tool_shape="public")
     seen.append(built())
     kept = [steady(state) for state in (*seen, built())]
-    assert all(one != next_ for one, next_ in zip(kept[:-2], kept[1:-1], strict=True)), "a change did not reach the frame"
+    changes = ("convention", "registry", "setting", "surface")
+    lost = [change for change, before, after in zip(changes, kept, kept[1:-1], strict=False) if before == after]
+    assert not lost, "a change did not reach the frame"
     monkeypatch.setattr(read_engine_recall_steady, "_basis", lambda _root, _pages: None)
     assert steady(built()) == kept[-1] == kept[-2]

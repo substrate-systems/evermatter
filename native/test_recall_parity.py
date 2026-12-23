@@ -8,6 +8,7 @@ Python is the oracle, as in ``test_read_page_parity``.
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import datetime as dt
 import functools
 import json
@@ -16,10 +17,12 @@ import shutil
 import sqlite3
 import sys
 import time
-from contextlib import closing
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
 from difflib import unified_diff
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 import httpx
 import pytest
@@ -40,11 +43,12 @@ from test_read_page_parity import (  # noqa: E402
     store_vault,
     vault_root,  # noqa: F401
 )
-from test_search_parity import serving, settled  # noqa: E402
+from test_search_parity import BENCHMARK, serving, settled  # noqa: E402
 from test_vector_search_parity import embedded, install_encoder  # noqa: E402
 from test_working_set_carry import seed_ordinary_notes  # noqa: E402
 from test_working_set_index import _seed_structure  # noqa: E402
 
+from benchmarks.read_conformance import cases, fixtures  # noqa: E402
 from evermatter import (  # noqa: E402
     capabilities,
     commands,
@@ -55,6 +59,7 @@ from evermatter import (  # noqa: E402
     episode_nudge,
     find,
     hook_cadence_carrier,
+    ranking_config,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
@@ -65,6 +70,7 @@ from evermatter import (  # noqa: E402
     state_migration,
     state_paths,
     vault,
+    working_set,
     working_set_index,
     working_set_runtime,
     writer_lease,
@@ -297,6 +303,11 @@ def recorded(patch) -> list[dict]:
     return kept
 
 
+def committed(root: Path) -> int:
+    with closing(sqlite3.connect(connection.store_path(root))) as store:
+        return int(store.execute("SELECT value FROM store_meta WHERE key = 'commit_seq'").fetchone()[0])
+
+
 def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
     """Ask the engine as the door will."""
     frame = owner_frame(root)
@@ -362,12 +373,32 @@ def loaded(root: Path) -> None:
     assert embeddings.resident_page_scorer(root), (recall_migration.status(root), embeddings.activation_fingerprint())
 
 
+@contextmanager
+def readings_by_meaning(root: Path) -> Iterator[list[dict]]:
+    """What came of each reading that Python makes of a turn's meaning. It reads what lies in memory at that moment, and a
+    packet does not say when that was nothing."""
+    read, readings = working_set._resident_vector_paths, []
+
+    def watched(*args, **named):
+        paths, state = read(*args, **named)
+        index = embeddings.peek_embedding_index(root)
+        readings.append({
+            "state": state, "matrix": index is not None and index.resident_matrix() is not None,
+            "encoder": embeddings.activation_fingerprint(),
+        })
+        return paths, state
+
+    with patch.object(working_set, "_resident_vector_paths", watched):
+        yield readings
+
+
 def same_parts(
-    vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False,  # noqa: F811
+    vault_root, engine, tmp_path, packets, pages, turns, carried=(), meaning=False, hook=False, steps=(),  # noqa: F811
 ) -> list[dict]:
     """The engine's recalls of these turns equal Python's, and it refuses the carried turns.
 
-    A turn may be a recall's whole arguments. A ``hook`` asks at the REST door. Returns Python's packets.
+    A turn may be a recall's whole arguments. A ``hook`` asks at the REST door. The ``steps`` are tool calls that write to
+    the vault before the pages do. Returns Python's packets.
     """
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
@@ -379,6 +410,7 @@ def same_parts(
             await asyncio.to_thread(warmed, vault_root)
             if meaning:
                 await asyncio.to_thread(loaded, vault_root)
+                read.clear()
             # The advice to save a recap follows from the number of recalls, and the engine leaves it to Python.
             episode_nudge.reset_state()
             if hook:
@@ -388,12 +420,19 @@ def same_parts(
                 assert not reply.is_error, reply
             [kept] = packets
             # A packet that ran out of time is asked again. One that ran out of characters is compared like any other.
-            if "request_budget" not in kept["packet"]:
+            cold = [reading for reading in read if meaning and reading["state"] != "ready"]
+            if "request_budget" not in kept["packet"] and not cold:
                 return kept
-        raise AssertionError(kept["packet"]["request_budget"])
+            await asyncio.sleep(0.2)
+        raise AssertionError((kept["packet"].get("request_budget"), cold))
 
     async def scenario() -> None:
         async with serving() as client:
+            reply = {}
+            for tool, args in steps:
+                if args.get("operation") == "files.delete":  # this vault is nested and the scoreboard's is flat
+                    args = {**args, "arguments": {**args["arguments"], "path": reply["path"]}}
+                reply = await call(client, tool, args)
             saved = await asyncio.to_thread(seed, vault_root, pages)
             await settled(vault_root, saved, files=False)
             if meaning:
@@ -441,29 +480,37 @@ def same_parts(
                     refused[turn] = served.reason
                     continue
                 assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
+                # The number by which a page read and a search name the store's state as well.
+                assert served.revision == committed(vault_root)
                 reached += len(packet.get("turn_slice", {}).get("items", ()))
                 if found := difference(packet, at_one_time(packet, served.reply)):
-                    wrong.append(f"{turn!r}\n{found}")
+                    wrong.append(f"{turn!r} {read or ''}\n{found}")
             assert not wrong, "\n".join(wrong)[:9000]
             assert refused == dict.fromkeys(carried, "not_ported")
             assert reached, [packet.get("turn_slice") for packet in compared]
 
     readiness.reset()
     try:
-        asyncio.run(scenario())
+        with readings_by_meaning(vault_root) as read:
+            asyncio.run(scenario())
     finally:
         readiness.reset()
     return compared
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
-@pytest.mark.parametrize("meaning", [False, True], ids=["words", "vectors"])
+@pytest.mark.parametrize("meaning", ["", "uncalibrated", "ready"], ids=["words", "vectors", "vectors_that_tell_chance"])
 def test_the_engine_adds_each_part_of_a_recall_as_python_does(
     vault_root, engine, tmp_path, monkeypatch, packets, meaning,  # noqa: F811
 ):
+    """The few anchors of this vault do not tell chance, and then neither side reads the turn for them."""
     if meaning:
         install_encoder(tmp_path / "model", monkeypatch)
-    same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, meaning)
+    if meaning == "ready":
+        few = dataclasses.replace(ranking_config.DEFAULT_RANKING, working_set_semantic_min_population=3)
+        monkeypatch.setattr(ranking_config, "DEFAULT_RANKING", few)
+    served = same_parts(vault_root, engine, tmp_path, packets, {**LOOSE, **SHUTTERS}, TURNS, CARRIED, bool(meaning))
+    assert not meaning or f'"semantic_evidence":"{meaning}"' in compact(served), served[0]
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -474,3 +521,25 @@ def test_a_collection_in_the_vault_does_not_stop_its_recalls(vault_root, engine,
     register(f"{LEDGER} spare/_collection.md", ledger("Spare ledger", "", "a2"))
     served = compact(same_parts(vault_root, engine, tmp_path, packets, {}, ("What does the Beacon ledger say?", "Beacon ledger")))
     assert "Spare ledger" in served and "status: lit every night" in served, served
+
+
+#: A page whose name a longer word of its script may hold without a space around it.
+GAUGE = {
+    "Knowledge Base/Entities/Organizations/Water office.md":
+        "---\ntype: entity\nentity_type: organization\nstatus: active\nupdated: 2026-09-08\n---\n\n# \u7ba1\u7406\u5c40\n\n"
+        "## Summary\n\nReads the tide gauge \u6f6e\u4f4d at noon.\n",
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_the_public_recalls_are_answered(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
+    """The scoreboard's own turns on its own pages, and words of a script that writes no spaces. A name inside a longer
+    word of such a script, or glued to a Latin word, is Python's to find."""
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    public = [case.args["turn"] for case in cases.load(BENCHMARK / "public_cases.jsonl")
+              if (case.op, case.fixture, set(case.args)) == ("recall", "open", {"turn"})]
+    assert len(public) >= 6 and any(not turn.isascii() for turn in public)
+    glued = ("\u6e2f\u53e3\u7ba1\u7406\u5c40 hours", "harbor\u306e\u6f6e\u4f4d")
+    alone = ("\u7ba1\u7406\u5c40 hours", "\u6f6e\u4f4d", "When does \u6f6e\u4f4d change at the harbor?")
+    same_parts(vault_root, engine, tmp_path, packets, GAUGE, (*public, *alone, *glued), glued,
+               steps=fixtures.FIXTURES["open"].steps)

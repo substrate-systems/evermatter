@@ -465,6 +465,8 @@ class _Readings(list):
         known = measurement_units.units
         self.monkeypatch.setattr(measurement_units, "units", lambda root: {
             name: unit for name, unit in known(root).items() if name != "metre"})
+        # The frame keeps a vocabulary's words until its file changes, and this one changed without its file.
+        self.monkeypatch.setattr(read_engine_recall_steady, "_basis", lambda _root, _pages: None)
         yield from self.last
         for collections, chars in ((1, 3_000), (2, 1_400)):
             self._budgets(records_rows=2, records_scan_rows=5, records_max_collections=collections, records_max_chars=chars)

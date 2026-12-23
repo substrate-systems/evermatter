@@ -60,6 +60,8 @@ impl Reading {
     pub fn of(recall: &Recall, meaning: &Meaning) -> Result<Option<Reading>, Reason> {
         let world = &recall.world;
         let rows = rows(&meaning.matrix, world);
+        // Python encodes the turn before it knows of a row, and the choice of profiles reads that vector.
+        meaning.vector()?;
         if rows.is_empty() {
             return Ok(None);
         }

@@ -12,7 +12,7 @@ use crate::search::query::space;
 use crate::search::words;
 
 use super::anaphora::Grammar;
-use super::tokens::{normalize, readable, singular, tokens, tokens_of, unpossessed, References};
+use super::tokens::{normalize, singular, tokens, tokens_of, run, unpossessed, whole, References};
 
 type Words = HashSet<String>;
 
@@ -56,7 +56,7 @@ pub fn language(sent: &str) -> Result<Arc<Language>, Reason> {
     }
     let mut read: Sent = serde_json::from_str(sent).map_err(|_| Reason::BadFrame)?;
     read.grammar.prepare();
-    // A cue in another script stays as it is: no turn that the engine reads has its characters (`readable`).
+    // A cue in another script stays as it is: no turn that the engine reads holds it inside a word.
     let words = read.phrases.iter().flat_map(|phrase| phrase.split(space)).filter(|word| !word.is_empty());
     let language = Arc::new(Language {
         references: References::new(&read.hosts, &read.roots)?,
@@ -67,7 +67,7 @@ pub fn language(sent: &str) -> Result<Arc<Language>, Reason> {
     Ok(language)
 }
 
-/// `TurnAnalysis`. Its `words` are those inside unspaced scripts, which the engine refuses.
+/// `TurnAnalysis`. A turn that would have `words`, which are those inside a run of an unspaced script, is refused.
 #[derive(Debug, Default)]
 pub struct Turn {
     pub text: String,
@@ -114,9 +114,6 @@ impl Language {
     }
 
     pub fn analyse(&self, written: &str) -> Result<Turn, Reason> {
-        if !readable(written) {
-            return Err(Reason::NotPorted);
-        }
         let subject = self.subject(written);
         let text = normalize(&subject)?;
         let words = tokens(&text);
@@ -133,6 +130,11 @@ impl Language {
             }
         }
         let written_words = if subject == written { words.clone() } else { tokens_of(written)? };
+        // `embedded_words` and `_spell_out_cues` are not ported.
+        let holds = |word: &String| self.sent.phrases.iter().any(|cue| cue != word && word.contains(cue.as_str()));
+        if written_words.iter().any(|word| run(word) && (!whole(word) || holds(word))) {
+            return Err(Reason::NotPorted);
+        }
         let spoken = spaced(&written_words);
         let (surface, local) = self.sent.grammar.surface(written)?;
         let points_back =

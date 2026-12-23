@@ -358,7 +358,7 @@ pub fn serve(
         reply,
         records,
         intents,
-        revision: Some(revision),
+        revision: window.revision,
         timings: Timings::default(),
     })
 }

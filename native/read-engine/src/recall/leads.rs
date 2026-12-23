@@ -23,7 +23,7 @@ use super::conversation::{self, Conversation, Heard, Origins, TURN};
 use super::reach::{self, Contacts, Hits, Reach};
 use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evidence, Lanes, Names, Status};
 use super::slice::{Leads, Match};
-use super::tokens::{name, tokens, tokens_of};
+use super::tokens::{name, run, tokens, tokens_of};
 use super::turn::{Language, Turn};
 use super::work::{ClaimWords, Claims};
 
@@ -200,7 +200,7 @@ impl Basis<'_> {
         let focus = self.conversation.focus(self.language)?;
         if !self.refresh {
             let heard = self.conversation.heard(self, Some(turn), focus.as_ref(), reached)?;
-            return self.reached(turn, &reach, heard, &halves, semantic, leads);
+            return self.reached(turn, &reach, heard, &halves, leads);
         }
         // The turn only says how its own words resolve. What the agent looks for is the focus alone.
         let resolution = resolve(reached, &turn.tokens, turn, self.language, &self.rules.resolution)?;
@@ -213,7 +213,7 @@ impl Basis<'_> {
         let owners = scopes(focus, self.language);
         let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject, &owners);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
-        self.reached(focus, &reach, heard, &BTreeMap::new(), semantic, leads)
+        self.reached(focus, &reach, heard, &BTreeMap::new(), leads)
     }
 
     /// The collection whose claims a text covers, by its manifest's path (`_claims_winner`).
@@ -228,7 +228,6 @@ impl Basis<'_> {
         reach: &Reach,
         heard: Heard,
         halves: &Halves,
-        semantic: &str,
         mut leads: Leads,
     ) -> Result<Leads, Reason> {
         let Heard { reached, origins, words, earlier } = heard;
@@ -303,7 +302,7 @@ impl Basis<'_> {
             }
             senses_of(&resolution, &origins, &mut leads);
             if resolution.anchors.is_empty() && named.is_empty() && !turn.content.is_empty() {
-                for path in self.related(&titled.window, semantic, reach)? {
+                for path in self.related(&titled.window, reach)? {
                     leads.add(&path, Match::Related, Evidence::RETRIEVAL.and(Evidence::VECTOR_BAND), TURN);
                 }
             }
@@ -392,7 +391,7 @@ impl Basis<'_> {
             let mut names: Vec<Vec<String>> = Vec::new();
             for row in linked {
                 for name in [&row.title].into_iter().chain(&row.aliases) {
-                    names.push(tokens_of(name)?);
+                    names.push(apart(name)?);
                 }
             }
             if names.is_empty() {
@@ -409,7 +408,7 @@ impl Basis<'_> {
                 texts.extend([row.get(0).map_err(&fail)?, row.get(1).map_err(&fail)?]);
             }
             for text in texts {
-                let text = tokens_of(&text)?;
+                let text = apart(&text)?;
                 if names.iter().any(|name| !places(&text, name).is_empty()) {
                     return Err(Reason::NotPorted);
                 }
@@ -461,6 +460,15 @@ impl Basis<'_> {
         if stored.as_deref() != Some(meaning.fingerprint) {
             return Ok((none(), "absent"));
         }
+        // Python does not encode the turn for fewer anchors than tell chance.
+        let least = self.rules.band.least_rows as i64;
+        let mut statement =
+            self.activation.prepare_cached("SELECT COUNT(*) FROM (SELECT 1 FROM anchor_vectors LIMIT ?1)").map_err(&fail)?;
+        match statement.query_row([least], |row| row.get::<_, i64>(0)).map_err(&fail)? {
+            0 => return Ok((none(), "absent")),
+            count if count < least => return Ok((none(), "uncalibrated")),
+            _ => {}
+        }
         let mut statement = self
             .activation
             .prepare_cached("SELECT anchor_id, vector FROM anchor_vectors ORDER BY anchor_id")
@@ -469,15 +477,11 @@ impl Basis<'_> {
         let (mut ids, mut scores) = (Vec::new(), Vec::new());
         while let Some(row) = rows.next().map_err(&fail)? {
             let bytes = row.get_ref(1).and_then(|value| Ok(value.as_blob()?)).map_err(&fail)?;
-            // Python keeps the rows as wide as the first one and compares nothing when the turn's is not. Without
-            // a row it does not encode the turn.
+            // Python keeps the rows as wide as the first one and compares nothing when the turn's is not.
             let score = product(bytes, meaning.vector()?).ok_or(Reason::VectorLane)?;
             let length = length(bytes).max(1e-12);
             ids.push(row.get::<_, String>(0).map_err(&fail)?);
             scores.push((f64::from(score) / length) as f32);
-        }
-        if ids.is_empty() {
-            return Ok((none(), "absent"));
         }
         let mut scores = Scores { rough: &scores, loose: 0.0, exact: &mut |at| Ok(scores[at]) };
         Ok(match self.rules.band.cleared(&mut scores)? {
@@ -488,17 +492,12 @@ impl Basis<'_> {
     }
 
     /// `related_pages`: the pages of the window whose text lies nearer to the turn than chance brings a row.
-    fn related(
-        &self,
-        window: &[(String, f64)],
-        semantic: &str,
-        reach: &Reach,
-    ) -> Result<Vec<String>, Reason> {
+    fn related(&self, window: &[(String, f64)], reach: &Reach) -> Result<Vec<String>, Reason> {
         let Some(meaning) = self.meaning else {
             return Ok(Vec::new());
         };
-        // Without the anchors' vectors the worker did not encode the turn.
-        if window.is_empty() || semantic == "absent" {
+        // Python reads the vector that the anchors made it encode, and encodes none here.
+        if window.is_empty() || !meaning.encoded() {
             return Ok(Vec::new());
         }
         let control = self.reader.control;
@@ -542,6 +541,12 @@ impl Basis<'_> {
         listed.truncate(reach.most_pages());
         Ok(listed.into_iter().map(|(rank, ..)| window[rank].0.clone()).collect())
     }
+}
+
+/// The words of a text in which none can hold another without a space around it.
+fn apart(text: &str) -> Result<Vec<String>, Reason> {
+    let words = tokens_of(text)?;
+    if words.iter().any(|word| run(word)) { Err(Reason::NotPorted) } else { Ok(words) }
 }
 
 /// `_listed_anchors`: a page that only a ranking reached is no lead. Returns the paths of the anchors that are.

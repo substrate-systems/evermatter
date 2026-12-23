@@ -11,10 +11,9 @@ use crate::search::query::space;
 use crate::search::words;
 
 /// `normalize`: the one form in which names and turns are compared. Text that the engine folds otherwise than the
-/// worker, or that writes no space between words, is not ported.
+/// worker is not ported.
 pub fn normalize(text: &str) -> Result<String, Reason> {
-    let folded = words::folded(text);
-    if !readable(text) || !readable(&folded) {
+    if !words::portable(text) || !words::portable(&words::folded(text)) {
         return Err(Reason::NotPorted);
     }
     Ok(name(text))
@@ -26,8 +25,36 @@ pub fn name(text: &str) -> String {
     words::folded(text).trim_matches(space).chars().filter(|c| *c != '\u{ad}').map(plain).collect()
 }
 
-pub fn readable(text: &str) -> bool {
-    text.is_ascii() || (words::portable(text) && !text.chars().any(words::unspaced))
+/// `_CONTINUA_RANGES`: the scripts in which a word may hold a name, or another word, without a space around it.
+/// Korean is not among them.
+const GLUED: [(u32, u32, &str); 16] = [
+    (0x0E00, 0x0E7F, "thai"), (0x0E80, 0x0EFF, "lao"), (0x1000, 0x109F, "myanmar"), (0x1780, 0x17FF, "khmer"),
+    (0x19E0, 0x19FF, "khmer"), (0x3005, 0x3007, "cjk"), (0x3040, 0x309F, "cjk"), (0x30A0, 0x30FF, "cjk"),
+    (0x31F0, 0x31FF, "cjk"), (0x3400, 0x4DBF, "cjk"), (0x4E00, 0x9FFF, "cjk"), (0xA9E0, 0xA9FF, "myanmar"),
+    (0xAA60, 0xAA7F, "myanmar"), (0xF900, 0xFAFF, "cjk"), (0xFF66, 0xFF9F, "cjk"), (0x20000, 0x323AF, "cjk"),
+];
+
+fn glued(c: char) -> Option<&'static str> {
+    let point = c as u32;
+    GLUED.iter().find(|(low, high, _)| (*low..=*high).contains(&point)).map(|(.., script)| *script)
+}
+
+/// `_continua_class`: the one such script in which all of `text` is written.
+pub fn script(text: &str) -> Option<&'static str> {
+    let mut chars = text.chars();
+    let first = glued(chars.next()?)?;
+    chars.all(|c| glued(c) == Some(first)).then_some(first)
+}
+
+/// Whether the word holds a character of such a script.
+pub fn run(word: &str) -> bool {
+    !word.is_ascii() && word.chars().any(|c| glued(c).is_some())
+}
+
+/// Whether `embedded_words` finds no word inside this one: it is all in one such script, and has none of the hiragana
+/// that ends a word in Japanese.
+pub fn whole(word: &str) -> bool {
+    !run(word) || (script(word).is_some() && !word.chars().any(|c| ('\u{3040}'..='\u{309f}').contains(&c)))
 }
 
 fn plain(c: char) -> char {
@@ -305,5 +332,17 @@ mod tests {
             assert_eq!(singular(plural), one, "{plural}");
         }
         assert_eq!((unpossessed("gamma's"), unpossessed("gammas'"), unpossessed("x's")), ("gamma", "gammas", "x's"));
+    }
+
+    /// A name inside a run of words would be missed in silence, so only a word that can hold none is read.
+    #[test]
+    fn a_word_that_may_hold_another_is_told_from_one_that_cannot() {
+        for alone in ["tide", "s\u{f5}le", "\u{6e2f}\u{53e3}", "\u{30ab}\u{30ab}", "\u{ac00}\u{ac00}", "\u{e01}\u{e32}"] {
+            assert!(whole(alone), "{alone}");
+        }
+        // A particle ends a name, a Latin word or a digit is glued to one, and two scripts meet.
+        for holding in ["\u{6e2f}\u{306e}\u{6f6e}", "tide\u{6f6e}", "\u{6f6e}2", "\u{6f6e}\u{e01}"] {
+            assert!(!whole(holding), "{holding}");
+        }
     }
 }
