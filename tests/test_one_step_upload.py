@@ -28,7 +28,6 @@ from pathlib import Path
 import httpx
 import pytest
 from _earlier_line import cloud_line, sender_line
-from held_boundary import held_boundary
 from starlette.applications import Starlette
 from starlette.responses import PlainTextResponse
 from starlette.routing import Route
