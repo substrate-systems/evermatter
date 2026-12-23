@@ -12,7 +12,7 @@ A whole-catalogue pass SHALL leave the serving catalogue in use until it publish
 
 ### Requirement: A row that filing could not write is retried without a later save
 
-When filing cannot write the row of a page, the derived worker in that process SHALL try to write it before each pass, until it succeeds or the page is gone. The retry SHALL NOT wait for another save, for the end of a whole-catalogue pass, or for the page's turn in the derived queue. Its wait for the publication barrier SHALL be short, SHALL end when the worker is told to stop, SHALL NOT hold the vault's mutation boundary, and SHALL take no time from the pass.
+When filing cannot write the row of a page, the derived worker in that process SHALL try to write it before each pass until it succeeds. A page whose file is gone stays owed until the next duplicate lookup drops it. The retry SHALL NOT wait for another save, the end of a whole-catalogue pass, or the page's turn in the derived queue. Its wait for the publication barrier SHALL be short, end when the worker is told to stop, and SHALL NOT hold the vault's mutation boundary or take time from the pass.
 
 #### Scenario: The last batch of an import misses the write barrier
 
@@ -31,13 +31,19 @@ When filing cannot write the row of a page, the derived worker in that process S
 
 ### Requirement: Filing brings the row of each page that it writes up to date
 
-Filing SHALL compare the file of each page that it wrote with the content hash of the page's row, and SHALL write the row when they differ. This SHALL include a Source that only gained the path of another file with the same bytes. An equal payload hash SHALL NOT count as proof that the row is current. The row writes and duplicate lookups of one `file` call SHALL share one bounded wait for the index.
+Filing SHALL compare the file of each page that it wrote with the content hash of the page's row, and SHALL write the row when they differ. This SHALL include a Source that filing writes again for a second path, a draft note or a transcript. An equal payload hash SHALL NOT count as proof that the row is current. The row writes and duplicate lookups of one `file` call SHALL share one bounded wait for the index.
 
 #### Scenario: A second copy of an original is filed later
 
 - **WHEN** a later `file` call files a second copy of an original, such as an image, whose Source is found by its words, and the Source gains the second path
 - **THEN** the word index holds the Source's new content hash when the call ends or after the next retry
 - **AND** a search for its words returns the Source while its saves still wait
+
+#### Scenario: An import makes a draft note
+
+- **WHEN** a `file` call makes a draft note from a file, and names the note in the filed Source
+- **THEN** the word index holds the new content hash of the note and of the Source when the call ends or after the next retry
+- **AND** a search for their words returns both while their saves still wait
 
 #### Scenario: The index is busy during a whole call
 

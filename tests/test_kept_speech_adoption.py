@@ -7,6 +7,7 @@ folder is then staged in another vault and adopted through the staged route, in 
 from __future__ import annotations
 
 import datetime as dt
+import hashlib
 import json
 import os
 import shutil
@@ -333,6 +334,29 @@ def test_a_later_window_fills_the_pending_source_of_a_recording_with_its_transcr
     # The only work left is the comparison of the kept text with filed transcripts: no speech job.
     assert [(job.do_ocr, job.do_match) for job in media_jobs.MediaJobStore(vault).pending_jobs()] == [(False, True)]
     _assert_a_repeat_writes_nothing(vault, binary, old_page)
+
+
+def test_each_page_of_a_kept_transcript_gets_its_row_also_when_the_inline_row_writes_miss(
+    duplicate_index: Path, owner: Path, monkeypatch: pytest.MonkeyPatch, long_transcripts: None
+) -> None:
+    """The transcript is written into a Source that was filed before, and its further parts into new pages."""
+    vault = duplicate_index
+    binary, old_page = _transcribed(owner, monkeypatch, "interview.m4a", lines=40)
+    source = _window_one(vault, binary, old_page)
+    _stage(vault, binary, old_page, folder=LATER, carry=("page", "parts"))
+    write = lexstore.LexicalStore.upsert_paths
+    monkeypatch.setattr(
+        lexstore.LexicalStore, "upsert_paths",
+        lambda self, paths, **options: "timeout" in options and write(self, paths, **options),
+    )
+    monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", lambda *_args, **_kwargs: None)
+
+    _adopt(vault, LATER)
+
+    parts = extraction_parts.count_of(_fields(source))
+    pages = [source, *(extraction_parts.part_path(source, number) for number in range(2, parts + 1))]
+    digests = {page.relative_to(vault).as_posix(): hashlib.sha256(page.read_bytes()).hexdigest() for page in pages}
+    assert parts > 2 and lexstore.page_content_hashes(vault, digests) == digests
 
 
 def test_a_transcript_that_the_cell_finished_between_windows_is_replaced_and_kept_on_a_prior_page(

@@ -26,6 +26,7 @@ from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F40
 from test_recall_integration import _PageReadSentinel
 
 from evermatter import (
+    adoption_run,
     commands,
     derived_receipts,
     embedding_index,
@@ -684,10 +685,16 @@ def test_a_replaced_source_that_waits_is_not_served(
     assert _search(tmp_path, "nureplaced") == []
 
 
-def _file_folder(vault: Path, manager: writer_lease.LeaseManager, files: dict[str, bytes]) -> None:
-    """Import a folder with the real `file` operation, as one saved call after the other until it is done."""
+def _file_folder(vault: Path, manager: writer_lease.LeaseManager, files: dict[str, bytes], **rule: str) -> None:
+    """Import a folder with the real `file` operation, as one saved call after the other until it is done.
+
+    With a `rule`, the person chose it for the whole folder before the first `file` call.
+    """
     studio = next(command for command in commands.PRODUCT_COMMANDS if command.name == "adoption_studio")
     staged, reply = _stage(vault, files), {"filing": "working"}
+    if rule:
+        run = adoption_run.start(vault, path=staged)
+        adoption_run.select(vault, run_id=run["run_id"], include=[{"path": staged, **rule}])
     while reply["filing"] == "working":
         arguments = {"action": "file", "path": staged, "continuation": reply.get("continuation")}
         reply = manager.invoke(
@@ -710,17 +717,29 @@ def _sources(vault: Path) -> list[str]:
     return sorted(page.relative_to(vault).as_posix() for page in folder.rglob("*.md") if page.name != "index.md")
 
 
-def test_an_imported_folder_is_found_while_many_pages_wait(
-    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # No other worker writes a row: what search finds, filing itself made findable.
+def _miss_the_inline_row_writes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The row write inside a save gives up at once, as it does while the index is busy."""
+    write = lexstore.LexicalStore.upsert_paths
+    monkeypatch.setattr(
+        lexstore.LexicalStore, "upsert_paths",
+        lambda self, paths, **options: "timeout" in options and write(self, paths, **options),
+    )
+
+
+@pytest.fixture
+def importing(tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, writer_lease.LeaseManager]:
+    """A vault, and the door for its governed calls. No other worker writes a row: filing makes its pages findable."""
     monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", lambda *_args, **_kwargs: None)
     monkeypatch.setenv("EVERMATTER_FAST_DURABLE_ACK", "1")
     vault = tmp_path / "vault"
-    manager = writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state"))
-    picture = b"\x89PNG\r\n\x1a\n" + b"invented bytes of a picture" * 40
     delta._seed_corpus(vault)
     delta._prime(vault)
+    return vault, writer_lease.LeaseManager(writer_lease.LeaseConfig(state_dir=tmp_path / "lease-state"))
+
+
+def test_an_imported_folder_is_found_while_many_pages_wait(importing, monkeypatch: pytest.MonkeyPatch) -> None:
+    vault, manager = importing
+    picture = b"\x89PNG\r\n\x1a\n" + b"invented bytes of a picture" * 40
     _file_folder(vault, manager, {"omicronheld.png": picture})
     [earlier] = _sources(vault)
     _overflow(vault)
@@ -737,16 +756,34 @@ def test_an_imported_folder_is_found_while_many_pages_wait(
         assert f"omicronlog{number}" in commands.op_get(vault, path=hit["path"])["body"]
     assert [hit["path"] for hit in _ask(vault, "omicronheld")] == [earlier]
 
-    # A second copy adds its path to the Source of the first one, and the row write inside that save gives up at once.
-    write = lexstore.LexicalStore.upsert_paths
-    monkeypatch.setattr(
-        lexstore.LexicalStore, "upsert_paths",
-        lambda self, paths, **options: "timeout" in options and write(self, paths, **options),
-    )
+    # A second copy adds its path to the Source of the first one.
+    _miss_the_inline_row_writes(monkeypatch)
     _file_folder(vault, manager, {"again/omicronagain.png": picture})
     assert len(_sources(vault)) == 3 and "omicronagain.png" in delta._read(vault, earlier)
     assert _indexed_hash(vault, earlier) == delta._digest(delta._read(vault, earlier))
     assert [hit["path"] for hit in _ask(vault, "omicronheld")] == [earlier]
+
+
+def test_a_source_and_its_draft_note_are_found_while_many_pages_wait(
+    importing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Making the note writes the filed Source again, to name the note in it."""
+    vault, manager = importing
+    _overflow(vault)
+    _miss_the_inline_row_writes(monkeypatch)
+    _file_folder(
+        vault, manager, {"harbour.md": b"# Harbour\n\nThe harbour log names omicrondraft.\n"},
+        adopt_as="note", note_type="insight",
+    )
+    [source] = _sources(vault)
+    [note] = [
+        page.relative_to(vault).as_posix() for page in (vault / "Knowledge Base" / "Notes").rglob("*.md")
+        if "omicrondraft" in page.read_text(encoding="utf-8")
+    ]
+    assert Path(note).stem in delta._read(vault, source), "the Source names its note"
+    for page in (source, note):
+        assert _waiting(vault, page) >= 1 and _indexed_hash(vault, page) == delta._digest(delta._read(vault, page)), page
+    assert {hit["path"] for hit in _ask(vault, "omicrondraft")} == {source, note}
 
 
 def test_a_unit_hit_of_a_released_page_keeps_its_reference(tmp_path: Path, low_limit: None) -> None:
