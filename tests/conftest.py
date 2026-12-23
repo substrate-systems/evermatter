@@ -1185,6 +1185,9 @@ _VAULT_WALKING_THREAD_NAMES = frozenset(
         "exomem-link-index-warm",
         # The title resolver build that a budgeted page lookup waits for (`find.await_query_resolver_build`).
         "exomem-query-resolver-warm",
+        # The statement matrix load, which outlives a search that stopped waiting for it at its deadline
+        # (`EmbeddingIndex._await_unit_load`).
+        "exomem-unit-matrix-load",
         # Not a vault walk by design, but its readiness probe can reach one
         # (`available()` -> `_disk_vault_freshness`), and it stops only when
         # its runtime stops it: one still alive here leaked from its test.
