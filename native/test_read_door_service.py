@@ -523,17 +523,25 @@ def test_a_shadow_that_the_machine_cannot_keep_up_with_rests(service):
     compared(service, "read_memory", lambda: page_of(service, page), "same")
     resting = lambda: service.door()["ingress"]["shadow"]["resting"]  # noqa: E731
 
-    def rests() -> bool:
+    rest, deadline = None, time.monotonic() + 90
+
+    def looked() -> bool:
         """An engine that hangs for long is replaced, so the new one is suspended too."""
-        if resting() is None:
+        nonlocal rest
+        rest = resting()
+        if rest is None:
             os.kill(service.pid("engine"), signal.SIGSTOP)
-            assert page_of(service, page) == expected
-            time.sleep(1)
-        return resting() is not None
+        return True
 
     try:
-        service.until(rests, 90)
-        assert resting()["reason"] == "deadlines", service.door()
+        service.until(looked, 90)
+        while rest is None:
+            assert time.monotonic() < deadline, service.tail()
+            # Not inside `until`, which goes on after a connection error: a dropped caller has to fail here.
+            assert page_of(service, page) == expected
+            time.sleep(1)
+            service.until(looked, 90)
+        assert rest["reason"] == "deadlines", service.door()
         before = service.door()["ingress"]["shadow"]["not_yet_counted"]
         assert page_of(service, page) == expected
     finally:
