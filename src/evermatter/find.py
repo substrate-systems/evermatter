@@ -4626,10 +4626,13 @@ def _find_semantic_units(
     seek_exhausted = True
     hits_by_ref: dict[str, Any] = {}
 
-    def key_of(record: tuple[Any, Any, int], demoted: bool = False) -> unit_listing_module.Key:
-        # The store row's own order key, which the store's keyset seek compares.
+    def key_of(record: tuple[Any, Any, int], demoted: bool = False) -> tuple[Any, ...]:
+        # The store row's own order key, which the store's keyset seek compares. A widened list
+        # puts the unit's tier in front, so every exact hit lists before any related one.
         hit = hits_by_ref[record[1].unit_ref]
-        return (int(demoted), hit.parent_updated or unit_listing_module.UNDATED, hit.parent_path, hit.source_order)
+        key = (int(demoted), hit.parent_updated or unit_listing_module.UNDATED, hit.parent_path, hit.source_order)
+        tier = None if listing is None else listing.tier_of(hit.resolved_categories)
+        return key if tier is None else (tier, *key)
 
     if exact_eligibility:
         # Exact eligibility is normal-table metadata only. Hybrid/vector
@@ -4644,8 +4647,10 @@ def _find_semantic_units(
             )
             exact_checkpoint = recall_checkpoint
             exact_allow_delta = True if repair is None else repair
+            # A list read whole (a widened list, or an exact count) takes the whole-plan read below.
             bounded_filter_only = (
                 not query.strip() and limit is not None
+                and (listing is None or not listing.reads_whole)
                 and (indexed_dimensions or not algebra.post_filter_required)
             )
             if bounded_filter_only:

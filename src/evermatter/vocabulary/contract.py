@@ -892,6 +892,11 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
                 "inherited": _inherited(spec, snapshot, entry, candidate),
             }
         )
+    # A registry whose entries change what a search returns says what this delta would bring.
+    reply_extra = getattr(spec.adapter, "reply_extra", None)
+    extra = {} if reply_extra is None or blocking else reply_extra(
+        vault_root, spec, candidate, {key: entry for key, entry in touched.items() if key not in removal}
+    )
     return {
         **out,
         "valid": not blocking,
@@ -902,6 +907,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
         "findings": [*blocking, *notices],
         "save": save_contract(spec),
         **({"removal": removal} if removal else {}),
+        **extra,
     }
 
 
@@ -1211,6 +1217,10 @@ def save(
     )
     _mark_committed()
     after = registry._build(spec, rendered)
+    reply_extra = getattr(spec.adapter, "reply_extra", None)
+    extra = {} if reply_extra is None else reply_extra(
+        root, spec, candidate, {key: entry for key, entry in touched.items() if key not in removal}
+    )
     return {
         "subject": spec.name,
         "valid": True,
@@ -1227,6 +1237,7 @@ def save(
             "effective_digest": after.effective_digest,
             "history": history,
         },
+        **extra,
     }
 
 

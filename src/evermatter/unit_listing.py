@@ -12,6 +12,10 @@ start the owner's own list at another point. It is bound to one search by a dige
 and carries the revision of the memory it was cut from, so a save between pages is said, never
 hidden. It is spelled in lower-case base32, url-safe and without the mixed-case runs that the
 egress credential scrubber reads as a secret (as the governed continuation's hex is).
+
+A widened category search (`tiering`) puts the tier in front of every key, so the exact tier
+lists before the related tier, reads its whole list, counts each tier, and carries the tier of
+the last unit shown in its `more` value. An exact `more` value keeps its bytes.
 """
 
 from __future__ import annotations
@@ -24,7 +28,7 @@ import json
 import zlib
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from . import cli_ops
 
@@ -40,16 +44,37 @@ _MAX_TOKEN_CHARS = 4096
 _MAX_PAYLOAD_BYTES = 8192
 _DIGEST_CHARS = 16
 
+#: `(demoted, updated, parent_path, source_order)`; a widened list puts the tier in front.
 Key = tuple[int, str, str, int]
 _Item = TypeVar("_Item")
 
-_REQUESTED: contextvars.ContextVar[bool] = contextvars.ContextVar("unit_listing_requested", default=False)
+
+class Tiering(Protocol):
+    """How a widened search puts a unit in a tier (`category_ties.Expansion`)."""
+
+    def tier(self, categories: Iterable[str]) -> int: ...
+
+    def digest(self) -> str: ...
+
+
+@dataclass(frozen=True)
+class _Request:
+    #: The search asked for a widened category search (`widen_categories`).
+    widen: bool = False
+    #: The list is read whole, so its total is exact on every page.
+    whole: bool = False
+
+
+_REQUESTED: contextvars.ContextVar[_Request | None] = contextvars.ContextVar("unit_listing_requested", default=None)
 
 
 @contextlib.contextmanager
-def requested() -> Iterator[None]:
-    """Ask the searches in this block for a complete list (`search_memory` asks; other readers do not)."""
-    token = _REQUESTED.set(True)
+def requested(*, widen: bool = False, whole: bool = False) -> Iterator[None]:
+    """Ask the searches in this block for a complete list (`search_memory` asks; other readers do not).
+
+    `widen` asks for the tied categories too; `whole` reads every page's list whole, for an exact count.
+    """
+    token = _REQUESTED.set(_Request(widen=widen, whole=whole))
     try:
         yield
     finally:
@@ -57,24 +82,38 @@ def requested() -> Iterator[None]:
 
 
 def is_requested() -> bool:
-    return _REQUESTED.get()
+    return _REQUESTED.get() is not None
 
 
-def follows(key: Key, mark: Key) -> bool:
-    """Whether `key` comes after `mark` in the list's order."""
-    if key[0] != mark[0]:
-        return key[0] > mark[0]
-    if key[1] != mark[1]:
-        return key[1] < mark[1]
-    if key[2] != mark[2]:
-        return key[2] < mark[2]
-    return key[3] > mark[3]
+def widen_requested() -> bool:
+    request = _REQUESTED.get()
+    return request is not None and request.widen
 
 
-def ordered(items: Iterable[_Item], key: Callable[[_Item], Key]) -> list[_Item]:
+def whole_requested() -> bool:
+    request = _REQUESTED.get()
+    return request is not None and request.whole
+
+
+def follows(key: Sequence[Any], mark: Sequence[Any]) -> bool:
+    """Whether `key` comes after `mark` in the list's order.
+
+    The leading parts (the tier, then the demotion) ascend; then the newest page first, then a
+    page's units in source order.
+    """
+    if tuple(key[:-3]) != tuple(mark[:-3]):
+        return tuple(key[:-3]) > tuple(mark[:-3])
+    if key[-3] != mark[-3]:
+        return key[-3] < mark[-3]
+    if key[-2] != mark[-2]:
+        return key[-2] < mark[-2]
+    return key[-1] > mark[-1]
+
+
+def ordered(items: Iterable[_Item], key: Callable[[_Item], Sequence[Any]]) -> list[_Item]:
     """`items` in the list's order of their keys."""
-    listed = sorted(items, key=lambda item: (key(item)[1], key(item)[2], -key(item)[3]), reverse=True)
-    listed.sort(key=lambda item: key(item)[0])
+    listed = sorted(items, key=lambda item: (key(item)[-3], key(item)[-2], -key(item)[-1]), reverse=True)
+    listed.sort(key=lambda item: tuple(key(item)[:-3]))
     return listed
 
 
@@ -93,6 +132,12 @@ class Cursor:
     after: Key
     #: The memory had already changed under an earlier page of this walk.
     changed: bool = False
+    #: A widened list's tier of the last unit shown; None for an exact list.
+    tier: int | None = None
+
+    def mark(self) -> tuple[Any, ...]:
+        """The key of the last unit shown, in the list's own key form."""
+        return self.after if self.tier is None else (self.tier, *self.after)
 
 
 @dataclass
@@ -109,19 +154,40 @@ class UnitListing:
     start: int = 0
     changed: bool = False
     next: Cursor | None = None
+    #: A widened search's tiers; its keys carry the tier in front and its list is read whole.
+    tiering: Tiering | None = None
+    #: Read the list whole, so the total is exact on every page.
+    whole: bool = False
+    #: `(exact, related)` counts of a widened list.
+    tiers: tuple[int, int] | None = None
+
+    @property
+    def reads_whole(self) -> bool:
+        return self.whole or self.tiering is not None
 
     def cache_key(self) -> tuple:
-        return (self.page_size, self.cursor)
+        if self.tiering is None and not self.whole:
+            return (self.page_size, self.cursor)
+        return (self.page_size, self.cursor, self.whole, None if self.tiering is None else self.tiering.digest())
 
     def result(self) -> tuple:
-        return (self.applied, self.total, self.exact, self.start, self.changed, self.next)
+        return (self.applied, self.total, self.exact, self.start, self.changed, self.next, self.tiers)
 
     def restore(self, result: tuple | None) -> None:
         if result is not None:
-            self.applied, self.total, self.exact, self.start, self.changed, self.next = result
+            self.applied, self.total, self.exact, self.start, self.changed, self.next, self.tiers = result
+
+    def tier_of(self, categories: Iterable[str]) -> int | None:
+        """The tier a unit with these categories lists in; None for an exact list."""
+        return None if self.tiering is None else self.tiering.tier(categories)
 
     def observe(self, current: str) -> None:
-        """Record the memory's revision now; a cursor cut at another one marks the walk changed."""
+        """Record the memory's revision now; a cursor cut at another one marks the walk changed.
+
+        A widened list also changes when the ties that decide its tiers do.
+        """
+        if self.tiering is not None:
+            current = revision([current, self.tiering.digest()])
         self.revision = current
         self.changed = self.cursor is not None and (self.cursor.changed or self.cursor.revision != current)
 
@@ -129,7 +195,9 @@ class UnitListing:
         """The `(updated, parent_path, source_order)` after which a store read starts, if any."""
         return None if self.cursor is None else self.cursor.after[1:]
 
-    def place(self, keys: Sequence[Key], *, count: int | None = None, exhausted: bool = True) -> list[int]:
+    def place(
+        self, keys: Sequence[Sequence[Any]], *, count: int | None = None, exhausted: bool = True,
+    ) -> list[int]:
         """The indexes of `keys`, in the list's order, that this page shows, recording the list's state.
 
         Without `count`, `keys` is the whole list: the total and the offset are exact. With `count`,
@@ -137,7 +205,7 @@ class UnitListing:
         (no fewer than the matches): the total is exact only when the read reached the list's end
         (`exhausted`) and the memory did not change since the first page.
         """
-        mark = None if self.cursor is None else self.cursor.after
+        mark = None if self.cursor is None else self.cursor.mark()
         following = [index for index, key in enumerate(keys) if mark is None or follows(key, mark)]
         shown = following[: self.page_size]
         if count is None:
@@ -147,9 +215,16 @@ class UnitListing:
             exact = exhausted and not self.changed
             total = offset + len(following) if exact else max(count, offset + len(following))
         self.applied, self.total, self.exact, self.start = True, total, exact, offset
+        if self.tiering is not None:
+            related = sum(1 for key in keys if key[0] != 0)
+            self.tiers = (len(keys) - related, related)
+        last = keys[shown[-1]] if shown else None
         self.next = (
-            Cursor(offset + len(shown), self.revision, keys[shown[-1]], self.changed)
-            if len(following) > len(shown) else None
+            Cursor(
+                offset + len(shown), self.revision, tuple(last[-4:]), self.changed,  # type: ignore[arg-type]
+                None if self.tiering is None else int(last[0]),
+            )
+            if last is not None and len(following) > len(shown) else None
         )
         return shown
 
@@ -164,6 +239,7 @@ def encode(cursor: Cursor, request: str) -> str:
     payload = {
         "v": _VERSION, "r": request, "p": cursor.position, "g": cursor.revision,
         "a": list(cursor.after), **({"c": 1} if cursor.changed else {}),
+        **({"t": cursor.tier} if cursor.tier is not None else {}),
     }
     raw = zlib.compress(json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii"), 9)
     return _PREFIX + base64.b32encode(raw).decode("ascii").rstrip("=").lower()
@@ -210,6 +286,8 @@ def reply_fields(listing: UnitListing | None) -> dict[str, Any]:
         fields["continuation"] = encode(listing.next, listing.request)
     if listing.changed:
         fields["list_changed"] = True
+    if listing.tiers is not None:
+        fields["tiers"] = {"exact": listing.tiers[0], "related": listing.tiers[1]}
     return fields
 
 
@@ -263,11 +341,13 @@ def decode(token: object, request: str) -> Cursor:
         if (payload["v"] != _VERSION or not isinstance(payload["r"], str) or not isinstance(payload["g"], str)
                 or not isinstance(after, list) or len(after) != 4
                 or not all(isinstance(part, str) for part in after[1:3])
-                or not all(_count(n) for n in (after[0], after[3], payload["p"]))):
+                or not all(_count(n) for n in (after[0], after[3], payload["p"]))
+                or payload.get("t", 0) not in (0, 1) or isinstance(payload.get("t"), bool)):
             raise ValueError
         cursor = Cursor(
             position=payload["p"], revision=payload["g"],
             after=(after[0], after[1], after[2], after[3]), changed=bool(payload.get("c")),
+            tier=payload.get("t"),
         )
     except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError, zlib.error):
         raise not_returned() from None
@@ -276,9 +356,18 @@ def decode(token: object, request: str) -> Cursor:
     return cursor
 
 
-def for_request(fields: Mapping[str, Any], *, limit: int, continuation: str | None) -> UnitListing:
-    """The page request of an owner search: its digest, its page size and, when continued, its cursor."""
+def for_request(
+    fields: Mapping[str, Any], *, limit: int, continuation: str | None, tiering: Tiering | None = None,
+) -> UnitListing:
+    """The page request of an owner search: its digest, its page size and, when continued, its cursor.
+
+    A widened search passes its `tiering`; a `more` value continues only a list of its own kind.
+    """
     request = request_digest(fields)
     page_size = min(max(int(limit), 1), PAGE_CAP)
     cursor = decode(continuation, request) if continuation is not None else None
-    return UnitListing(request=request, page_size=page_size, cursor=cursor)
+    if cursor is not None and (cursor.tier is None) != (tiering is None):
+        raise different_search()
+    return UnitListing(
+        request=request, page_size=page_size, cursor=cursor, tiering=tiering, whole=whole_requested(),
+    )

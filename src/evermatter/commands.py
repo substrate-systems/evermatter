@@ -76,6 +76,7 @@ from . import capture_carrier as capture_carrier_module
 from . import capture_inventory as capture_inventory_module
 from . import capture_scopes as capture_scopes_module
 from . import category_counts as category_counts_module
+from . import category_ties as category_ties_module
 from . import client_config as client_config_module
 from . import cloud_cell as cloud_cell_module
 from . import compile_proposal as compile_proposal_module
@@ -2922,6 +2923,42 @@ def _reads_one_store_snapshot(operation: _Tool) -> _Tool:
     return cast(_Tool, run)
 
 
+#: The filter field that checks a unit's dimension, or groups the hits by one.
+_DIMENSION_FIELD = "unit.dimension"
+
+
+def _names_field(expression: Any, name: str) -> bool:
+    """Whether a structured filter names `name` anywhere in its expression."""
+    if isinstance(expression, Mapping):
+        return any(key == name or _names_field(value, name) for key, value in expression.items())
+    if isinstance(expression, list):
+        return any(_names_field(value, name) for value in expression)
+    return False
+
+
+def _unwidened_reason(
+    query: str, mode: str, result_level: str, relations: Any, relation_of: Any, people: Any,
+    filters: Any,
+) -> str | None:
+    """Why a widened search must run exactly, as the end of a plain clause; None when it can widen.
+
+    The complete list, which orders the tiers, runs only on a unit search in key order whose hits
+    are every eligible unit: a search ranked by its text, a relation, person or dimension check on
+    the hits, or a grouping, keeps the search's ordinary page.
+    """
+    if query.strip() and mode != "keyword":
+        return "a search ranked by its text has no complete list; set mode to keyword to add them"
+    if relations or relation_of:
+        return "of the relation check"
+    if people:
+        return "of the person check"
+    if _names_field(filters, _DIMENSION_FIELD):
+        return "of the dimension check"
+    if result_level != "auto" and result_level != "unit":
+        return "this is a page search"
+    return None
+
+
 @_reads_one_store_snapshot
 @companions.request_byte_proofs()
 def op_find(
@@ -3193,11 +3230,29 @@ def op_find(
     # says more may match and continues through `ranked_paging`. Any other caller keeps its page.
     unit_listing: unit_listing_module.UnitListing | None = None
     ranked_page: ranked_paging_module.RankedPage | None = None
-    if (
+    listable = (
         projection_runtime is None
         and unit_listing_module.is_requested()
         and not egress_module.caller_restricted(vault_root, purpose=purpose)
-    ):
+    )
+    ranked_continuation = continuation if ranked_paging_module.is_token(continuation) else None
+    # `widen_categories` adds the categories that accepted ties join to the asked ones, in one search
+    # over the union, where the complete list runs; elsewhere the search runs exactly and says why.
+    # The choice is made here, before any search runs, so a search that cannot widen runs once.
+    widen = unit_listing_module.widen_requested() and bool(categories)
+    widening: category_ties_module.Expansion | None = None
+    widening_note: str | None = None
+    if widen:
+        unwidened = (
+            "this connection cannot use category ties" if not listable
+            else _unwidened_reason(query, mode, result_level, relations, relation_of, people, filters)
+            or ("this search has no complete list" if ranked_continuation is not None else None)
+        )
+        if unwidened is None:
+            widening = category_ties_module.expand_categories(vault_root, categories or ())
+        else:
+            widening_note = f"Related categories were not added because {unwidened}."
+    if listable:
         listing_request = {
             "query": query, "types": types, "projects": projects, "tags": tags, "speakers": speakers,
             "file_types": file_types, "exclude_file_types": exclude_file_types,
@@ -3208,8 +3263,9 @@ def op_find(
             "prefer_compiled": prefer_compiled, "prefer_source_passages": prefer_source_passages,
             "prefer_active": prefer_active, "prefer_used": prefer_used,
             "widen_outside_kb": widen_outside_kb, "purpose": purpose, "temporal": temporal,
+            # Only when true, so an exact search keeps its digest and its more values.
+            **({"widen_categories": True} if widen else {}),
         }
-        ranked_continuation = continuation if ranked_paging_module.is_token(continuation) else None
         # search_memory refuses `more` under a read view, so a ranked page there mints none.
         if principal_module.effective_principal().read_view is None:
             ranked_page = ranked_paging_module.for_request(
@@ -3223,7 +3279,7 @@ def op_find(
         if ranked_continuation is None:
             # A ranked page's continuation never asks for a complete list.
             unit_listing = unit_listing_module.for_request(
-                listing_request, limit=limit, continuation=continuation,
+                listing_request, limit=limit, continuation=continuation, tiering=widening,
             )
     elif continuation is not None and projection_runtime is None:
         raise projection_runtime_module.ProjectedContinuationUnavailable(
@@ -3294,8 +3350,8 @@ def op_find(
                 "release_when_idle",
             )
         }
-    retrieval_trace = (
-        retrieval_explain_module.RetrievalTrace(
+    def new_retrieval_trace() -> retrieval_explain_module.RetrievalTrace:
+        return retrieval_explain_module.RetrievalTrace(
             requested_mode=mode,
             requested_result_level=result_level,
             rerank_requested=rerank,
@@ -3303,9 +3359,8 @@ def op_find(
             rerank_candidate_limit_requested=rerank_max_candidates,
             compute_profile=compute_profile,
         )
-        if explain
-        else None
-    )
+
+    retrieval_trace = new_retrieval_trace() if explain else None
     # Collected for every MCP call, returned only when asked for. The stage
     # table is what makes a slow row attributable, and a diagnostic nobody
     # turned on is a diagnostic that is never there for the call that needed
@@ -3442,21 +3497,42 @@ def op_find(
                 temporal=temporal,
                 admit_path=admit_path,
             )
-            with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
-                hits = find_module.find(
-                    vault_root,
-                    **find_request,
-                    limit=retrieval_limit,
-                    timings=timings,
-                    degraded_out=degraded,
-                    failed_out=failed,
-                    retrieval_trace=retrieval_trace,
-                    catalog_proof_out=catalog_proof,
-                    dimension_check_out=dimension_check,
-                    dimension_groups_out=dimension_groups,
-                    partial_coverage_out=partial_coverage,
-                    unit_listing=unit_listing,
-                )
+            def run_find(search_categories: list[str] | None) -> list:
+                with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
+                    return find_module.find(
+                        vault_root,
+                        **{**find_request, "categories": search_categories},
+                        limit=retrieval_limit,
+                        timings=timings,
+                        degraded_out=degraded,
+                        failed_out=failed,
+                        retrieval_trace=retrieval_trace,
+                        catalog_proof_out=catalog_proof,
+                        dimension_check_out=dimension_check,
+                        dimension_groups_out=dimension_groups,
+                        partial_coverage_out=partial_coverage,
+                        unit_listing=unit_listing,
+                    )
+
+            hits = run_find(categories if widening is None else list(widening.categories))
+            if (
+                widening is not None and unit_listing is not None
+                and unit_listing.cursor is None and not unit_listing.applied
+            ):
+                # The checks above found no reason the complete list would not run, yet it did not,
+                # so no tier can order the related hits: serve the exact search instead, say so, and
+                # report the timings and trace of that search alone.
+                widening, unit_listing.tiering, unit_listing.tiers = None, None, None
+                widening_note = "Related categories were not added because this search has no complete list."
+                for collected in (degraded, failed, partial_coverage, dimension_groups):
+                    collected.clear()
+                dimension_check.clear()
+                catalog_proof.clear()
+                retrieval_trace = None if retrieval_trace is None else new_retrieval_trace()
+                if timings is not None:
+                    profile, timings = timings.profile, find_module.FindTimings()
+                    timings.profile.update(profile)
+                hits = run_find(categories)
             if unit_listing is not None and unit_listing.cursor is not None and not unit_listing.applied:
                 # Only a search that lists units completely mints a continuation; never serve a first page for one.
                 raise unit_listing_module.not_continuable()
@@ -3466,8 +3542,13 @@ def op_find(
                 # Only an owner's complete list counts: a caller that may be withheld pages has none.
                 if unit_listing is not None and unit_listing.applied:
                     counting.applied = True
-                    with principal_module.declared_purpose_scope(purpose), find_module.reading_within_budget():
-                        _count_categories(vault_root, find_request, unit_listing, counting)
+                    # A widened search already holds the categories its ties add, so it names no near ones.
+                    if widening is None:
+                        with (
+                            principal_module.declared_purpose_scope(purpose),
+                            find_module.reading_within_budget(),
+                        ):
+                            _count_categories(vault_root, find_request, unit_listing, counting)
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
         if (
@@ -3625,6 +3706,17 @@ def op_find(
             compact=(detail == "compact"),
             withheld_paths=release.withheld_paths,
         )
+        if widening is not None:
+            # A related hit says which tie added it: the tie kind's label and the asked category.
+            unit_categories = {
+                hit.unit_ref: list(getattr(hit, "categories", None) or [hit.category])
+                for hit in hits if getattr(hit, "unit_ref", None) and getattr(hit, "category", None)
+            }
+            for hit_dict in hit_dicts:
+                categories_of = unit_categories.get(hit_dict.get("unit_ref"))
+                reason = None if categories_of is None else widening.reason(categories_of)
+                if reason is not None:
+                    hit_dict["related_reason"] = reason
         if restricted:
             # Under a read view the vector lane admits inside selection, so no withheld page holds a
             # candidate position and a vector search keeps its cosine (design D12 of the read views).
@@ -3726,6 +3818,19 @@ def op_find(
     # An exact dimension scan stopped at its designed bound: no lane failed, and more matches may exist.
     partial_coverage_marker = sorted(set(partial_coverage)) or None
     listing_fields = unit_listing_module.reply_fields(unit_listing) | ranked_paging_module.reply_fields(ranked_page)
+    # What a widened search left out or could not add, for the first line of search_memory's reply.
+    widen_notes = [
+        note for note in (
+            widening_note,
+            None if widening is None or not widening.left_out else (
+                f"{widening.left_out} tied "
+                f"{'category was' if widening.left_out == 1 else 'categories were'} left out, because a "
+                f"widened search covers at most {category_ties_module.MAX_CATEGORIES} categories."
+            ),
+        ) if note
+    ]
+    if widen_notes:
+        listing_fields = {**listing_fields, WIDEN_NOTE_KEY: " ".join(widen_notes)}
     if (
         not listing_fields
         and timings_dict is None
@@ -7695,6 +7800,7 @@ def op_ask_memory(
     pending_write_refs: list[str] | None = None,
     temporal: bool = True,
     list_categories: bool = False,
+    widen_categories: bool = False,
 ) -> _RecallOutput:
     """Search compiled knowledge and originals for an evidence gap.
 
@@ -7742,7 +7848,27 @@ def op_ask_memory(
             waiting; a ref it leaves out may be saved or failed, so read that ref to check.
         temporal: Let a query that reads as temporal add recency ranking.
         list_categories: Count the most used categories in the scope, or the ones named in categories, instead of hits.
+        widen_categories: Also find units in the categories tied to `categories`, listed after
+            the exact ones.
     """
+    if widen_categories and not categories:
+        from .cli_ops import OpError
+
+        raise OpError(
+            "INVALID_ARGUMENT",
+            "widen_categories needs the categories to widen.",
+            "Name them in options.categories, or leave out widen_categories.",
+        )
+    if widen_categories and result_level == "passage":
+        raise ValueError("INVALID_PASSAGE_OPTION: remove widen_categories when result_level is passage")
+    if widen_categories and list_categories:
+        from .cli_ops import OpError
+
+        raise OpError(
+            "INVALID_ARGUMENT",
+            "list_categories counts the categories as named, so it does not widen them.",
+            "Leave out widen_categories, or leave out list_categories to search the tied categories too.",
+        )
     list_pool: tuple[list[str], int] | None = None
     if list_categories:
         _refuse_category_list(query, continuation)
@@ -7771,7 +7897,7 @@ def op_ask_memory(
         # search lists its matches completely: a total, and a continuation past the first page.
         with (
             state_paths_module.resolution_scope(),
-            unit_listing_module.requested(),
+            unit_listing_module.requested(widen=widen_categories),
             category_counts_module.requested(listing=list_pool is not None) as counting,
         ):
             result = op_find(
@@ -8119,6 +8245,11 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
+#: op_find's private envelope key for a widened search's sentence; search_memory's reply moves it
+#: into its first line and never sends the key.
+WIDEN_NOTE_KEY = "_widen_note"
+
+
 def _count_categories(
     vault_root: Path,
     find_request: Mapping[str, Any],
@@ -8189,6 +8320,10 @@ def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
         summary = f"Showing matches {offset + 1} to {offset + shown} of {of}."
     else:
         summary = f"No matches left after the first {offset}."
+    tiers = envelope.get("tiers")
+    if isinstance(tiers, Mapping):
+        # A widened list counts each tier in its first line.
+        summary = f"{summary.removesuffix('.')}: {tiers['exact']} exact, {tiers['related']} related."
     if envelope.get("list_changed"):
         summary += " The memory changed since the first page, so a match saved or edited since then may be missing."
     return summary
@@ -8205,6 +8340,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     from .vault_store.read import PARSER_PASS_LANE, PARSER_PASS_SUMMARY
 
     envelope = {"hits": result} if isinstance(result, list) else dict(result)
+    widen_note = envelope.pop(WIDEN_NOTE_KEY, None)
     hits = [
         {key: value for key, value in hit.items() if key not in _SEARCH_HIT_DROPPED}
         if isinstance(hit, dict)
@@ -8252,6 +8388,8 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     if during_parser_pass:
         # Agents can quote just the summary, including on a follow-up that returns a single hit.
         summary = f"{PARSER_PASS_SUMMARY} {summary}"
+    if widen_note:
+        summary = f"{summary} {widen_note}"
     reply: dict[str, Any] = {
         "user_summary": summary,
         "hits": hits,

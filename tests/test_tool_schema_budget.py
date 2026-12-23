@@ -205,7 +205,9 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # statement that both states something and sets a limit under one key. `edit_note.category` points to it.
 # `search_memory` names `list_categories` among its rare settings (D7). The merged wire is 43,704 bytes. Round the
 # total and the add_observation ceiling up to the next 10 bytes.
-TOTAL_BUDGET = 43_710
+# `search_memory` also names `widen_categories` among its rare settings (relate-signals-and-widen-search D6). The
+# merged wire is 43,722 bytes, and the total is set to it.
+TOTAL_BUDGET = 43_722
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
