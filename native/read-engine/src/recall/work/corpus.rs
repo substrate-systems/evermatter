@@ -92,6 +92,76 @@ pub enum Stand {
     Lost,
 }
 
+/// A read of the words of every entry. It takes longer than a recall may, so it runs on no recall's thread, and where its
+/// window ends, it goes on in the next one: a busy machine makes it late, not endless.
+pub struct Load {
+    world: Arc<World>,
+    rules: Arc<methods::Rules>,
+    read: Option<Corpora>,
+    /// The last page whose text was read.
+    row: i64,
+    /// The pages whose units are still to be read, the next one last. None until every text was read.
+    left: Option<Vec<String>>,
+}
+
+impl Load {
+    pub fn new(world: Arc<World>, rules: Arc<methods::Rules>) -> Load {
+        Load { world, rules, read: None, row: i64::MIN, left: None }
+    }
+
+    /// Read on at the snapshot of `conn`.
+    pub fn read(&mut self, conn: &Connection, control: &Control) -> Result<Corpora, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        if let Some(read) = &mut self.read {
+            if read.follow(conn, &self.world, &self.rules, control)? != Stand::Current {
+                *self = Load::new(self.world.clone(), self.rules.clone());
+            }
+        }
+        let read = match &mut self.read {
+            Some(read) => read,
+            none => none.insert(Corpora {
+                at: Position::read(conn).map_err(fail)?.ok_or(Reason::DerivationBehind)?,
+                world: self.world.clone(),
+                rules: self.rules.clone(),
+                pages: Corpus::default(),
+                units: Units::default(),
+                silent: HashSet::new(),
+            }),
+        };
+        let carriers = &self.world.carriers;
+        if self.left.is_none() {
+            let sql = "SELECT p.path, fts.stemmed, fts.rowid FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
+                       WHERE fts.rowid > ? AND p.in_kb = 1 ORDER BY fts.rowid";
+            let mut statement = conn.prepare(sql).map_err(fail)?;
+            let mut rows = statement.query([self.row]).map_err(fail)?;
+            while let Some(row) = rows.next().map_err(fail)? {
+                let text = |at| row.get_ref(at).ok().and_then(|text| text.as_str().ok()).ok_or(Reason::StoreError);
+                if carriers.contains_key(text(0)?) && !read.pages.hold(text(0)?.into(), text(1)?) {
+                    return Err(Reason::MemoryGrant);
+                }
+                self.row = row.get(2).map_err(fail)?;
+            }
+            read.silent = carriers.keys().filter(|path| !read.pages.holds(path.as_str())).cloned().collect();
+            // In the order of the file: by path, a cold file is read at random, and that takes far longer.
+            let sql = "SELECT parent_path FROM semantic_units WHERE in_kb = 1 GROUP BY parent_path ORDER BY MIN(rowid) DESC";
+            let mut statement = conn.prepare(sql).map_err(fail)?;
+            let paths = statement.query_map([], |row| row.get(0)).map_err(fail)?;
+            self.left = Some(paths.collect::<rusqlite::Result<_>>().map_err(fail)?);
+        }
+        let left = self.left.get_or_insert_default();
+        while let Some(path) = left.last() {
+            if carriers.contains_key(path) {
+                let found = methods::read(conn, &self.rules, path, control)?;
+                if !read.units.hold(path, found) {
+                    return Err(Reason::MemoryGrant);
+                }
+            }
+            left.pop();
+        }
+        self.read.take().ok_or(Reason::Warming)
+    }
+}
+
 pub struct Corpora {
     at: Position,
     world: Arc<World>,
@@ -111,42 +181,6 @@ impl Corpora {
 
     pub fn bytes(&self) -> u64 {
         self.pages.bytes() + self.units.bytes()
-    }
-
-    /// Read the words of every entry of `world`. It takes longer than a recall may, so it runs on no recall's thread.
-    pub fn load(
-        conn: &Connection,
-        world: Arc<World>,
-        rules: Arc<methods::Rules>,
-        control: &Control,
-    ) -> Result<Corpora, Reason> {
-        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
-        let at = Position::read(conn).map_err(fail)?.ok_or(Reason::DerivationBehind)?;
-        let (pages, units, silent) = (Corpus::default(), Units::default(), HashSet::new());
-        let mut corpora = Corpora { at, world: world.clone(), rules: rules.clone(), pages, units, silent };
-        let sql = "SELECT p.path, fts.stemmed FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid WHERE p.in_kb = 1";
-        let mut statement = conn.prepare(sql).map_err(fail)?;
-        let mut rows = statement.query([]).map_err(fail)?;
-        while let Some(row) = rows.next().map_err(fail)? {
-            let text = |at| row.get_ref(at).ok().and_then(|text| text.as_str().ok()).ok_or(Reason::StoreError);
-            if world.carriers.contains_key(text(0)?) && !corpora.pages.hold(text(0)?.into(), text(1)?) {
-                return Err(Reason::MemoryGrant);
-            }
-        }
-        corpora.silent = world.carriers.keys().filter(|path| !corpora.pages.holds(path.as_str())).cloned().collect();
-        // In the order of the file: by path, a cold file is read at random, and that takes longer than a load may.
-        let sql = "SELECT parent_path FROM semantic_units WHERE in_kb = 1 GROUP BY parent_path ORDER BY MIN(rowid)";
-        let mut statement = conn.prepare(sql).map_err(fail)?;
-        let paths = statement.query_map([], |row| row.get(0)).map_err(fail)?;
-        for path in paths.collect::<rusqlite::Result<Vec<String>>>().map_err(fail)? {
-            if world.carriers.contains_key(&path) {
-                let read = methods::read(conn, &rules, &path, control)?;
-                if !corpora.units.hold(&path, read) {
-                    return Err(Reason::MemoryGrant);
-                }
-            }
-        }
-        Ok(corpora)
     }
 
     /// Catch up with the snapshot that `conn` reads, whose entries are those of `world`. Nothing is changed unless all
@@ -206,5 +240,88 @@ impl Corpora {
         }
         (self.at, self.world) = (now, world.clone());
         Ok(Stand::Current)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::HashMap;
+    use std::time::Instant;
+
+    use super::*;
+    use crate::recall::catalogue::Carrier;
+
+    fn store() -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages (path TEXT, in_kb INTEGER); CREATE TABLE fts (stemmed TEXT);
+             CREATE TABLE semantic_units (unit_ref TEXT, parent_path TEXT, in_kb INTEGER);
+             CREATE TABLE unit_fts (stemmed TEXT);
+             CREATE TABLE catalogue_changes (seq INTEGER PRIMARY KEY, path TEXT, stamp BLOB DEFAULT x'01');
+             CREATE TRIGGER catalogue_change_pages_insert AFTER INSERT ON pages
+                 BEGIN INSERT INTO catalogue_changes (path) VALUES (new.path); END;
+             CREATE TRIGGER catalogue_change_pages_update AFTER UPDATE ON pages
+                 BEGIN INSERT INTO catalogue_changes (path) VALUES (new.path); END;
+             CREATE TRIGGER catalogue_change_pages_delete AFTER DELETE ON pages
+                 BEGIN INSERT INTO catalogue_changes (path) VALUES (old.path); END;
+             WITH RECURSIVE at (n) AS (VALUES (1) UNION ALL SELECT n + 1 FROM at WHERE n < 600)
+                 INSERT INTO pages SELECT 'page ' || n, 1 FROM at;
+             INSERT INTO fts (rowid, stemmed) SELECT rowid, 'tide ' || path FROM pages;",
+        )
+        .unwrap();
+        conn
+    }
+
+    fn world() -> Arc<World> {
+        let carrier = |at: i32| {
+            let empty = String::new;
+            let (reference, title, status, skill, skill_mode) = (empty(), empty(), empty(), empty(), empty());
+            (format!("page {at}"), Carrier { reference, title, status, collection: false, skill, skill_mode, class: None })
+        };
+        let carriers = (1..=600).map(carrier).collect();
+        let (named, newest) = (HashMap::new(), HashMap::new());
+        Arc::new(World { map: Vec::new(), named, empty: false, carriers, records: Vec::new(), newest, offers: Vec::new() })
+    }
+
+    /// On a busy machine a window ends before the load does. A load that then started anew would never end, and one that
+    /// lost a page there, or kept what a page said before a commit between two windows, would hide it from every recall.
+    #[test]
+    fn a_load_goes_on_where_its_window_ended() {
+        let rules: methods::Rules = methods::Rules {
+            vocabulary: serde_json::from_str(
+                r#"{"format": 1, "headings": {}, "scoped": [], "title_level": 1, "precisions": {}, "precision": "day"}"#,
+            )
+            .unwrap(),
+            methods: serde_json::from_str(
+                r#"{"categories": [], "known": [], "labels": [], "scoped": [], "most": 1, "parser_version": 1}"#,
+            )
+            .unwrap(),
+        };
+        let (mut conn, world, rules) = (store(), world(), Arc::new(rules));
+        let control = Control::until(Instant::now());
+        let mut load = Load::new(world.clone(), rules.clone());
+        let mut windows = 0;
+        let read = loop {
+            conn.progress_handler(2000, Some(|| true)).unwrap();
+            let found = load.read(&conn, &control);
+            conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+            windows += 1;
+            match found {
+                Ok(read) => break read,
+                Err(reason) => assert_eq!(reason, Reason::Deadline),
+            }
+            if windows == 1 {
+                conn.execute_batch(
+                    "UPDATE fts SET stemmed = 'ebb' WHERE rowid = 2; UPDATE pages SET in_kb = 1 WHERE rowid = 2;
+                     DELETE FROM pages WHERE rowid = 3; DELETE FROM fts WHERE rowid = 3;",
+                )
+                .unwrap();
+            }
+        };
+        let whole = Load::new(world, rules).read(&conn, &control).unwrap();
+        assert!(windows > 2, "{windows}");
+        assert!(read.pages.keys().eq(whole.pages.keys()) && read.silent == whole.silent);
+        assert_eq!((read.pages.len(), read.pages.frequency("tide"), read.pages.frequency("ebb")), (599, 598, 1));
+        assert!(read.at == whole.at);
     }
 }

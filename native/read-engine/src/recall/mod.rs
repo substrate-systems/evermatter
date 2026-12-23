@@ -61,7 +61,7 @@ use state::States;
 use turn::Language;
 use work::Claims;
 
-pub use work::{Corpora, Stand, WordRules};
+pub use work::{Corpora, Stand, WordLoad, WordRules};
 
 /// The `recall` part of a request's `state`, as `read_engine_recall_state.recall_frame_state` builds it.
 #[derive(Debug, Deserialize)]

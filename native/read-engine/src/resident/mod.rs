@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 
 use crate::encoder::{Encoder, Settings};
 use crate::protocol::{Reason, StoreRef};
-use crate::recall::{Corpora, Stand, WordRules, World};
+use crate::recall::{Corpora, Stand, WordLoad, WordRules, World};
 use crate::store::{Control, Store, STORE_FILE};
 use matrix::{Matrix, Partial, Token};
 use pictures::Pictures;
@@ -222,27 +222,34 @@ impl Resident {
         let bytes = Matrix::size(conn, width).map_err(fail)?;
         let (store, file) = (only(store, file), file.to_path_buf());
         Err(self.start(PAGES, path, bytes as u64, move |resident| {
-            let mut opened = Instant::now();
-            loop {
-                let found = resident.store.begin(&store, Instant::now() + LOAD, None).and_then(|mut window| {
-                    opened = Instant::now();
-                    let control = window.control();
-                    read.read(window.read(&file)?, bytes, &control)
-                });
-                match found {
-                    // Only the window ended: the next one goes on from the rows that this one read.
-                    Err(Reason::Deadline | Reason::StoreClosed) if opened.elapsed() < 2 * LOAD => std::thread::sleep(CLOSED),
-                    // More rows came meanwhile than the room was made for: the next request makes it anew.
-                    Err(Reason::MemoryGrant) => return Err(Reason::Warming),
-                    found => {
-                        return found.map(|matrix| {
-                            let bytes = matrix.bytes() as u64;
-                            (matrix, bytes)
-                        })
-                    }
-                }
-            }
+            let matrix = resident.windows(&store, &file, |conn, control| read.read(conn, bytes, control));
+            // More rows came meanwhile than the room was made for: the next request makes it anew.
+            let matrix = matrix.map_err(|reason| if reason == Reason::MemoryGrant { Reason::Warming } else { reason })?;
+            let bytes = matrix.bytes() as u64;
+            Ok((matrix, bytes))
         }))
+    }
+
+    /// What `read` makes of `file`, in one store window after another. Where one ends early, to let the worker pass or
+    /// because it lasted too long, `read` goes on in the next from what it has.
+    fn windows<T>(
+        &self,
+        store: &StoreRef,
+        file: &Path,
+        mut read: impl FnMut(&Connection, &Control) -> Result<T, Reason>,
+    ) -> Result<T, Reason> {
+        let mut opened = Instant::now();
+        loop {
+            let found = self.store.begin(store, Instant::now() + LOAD, None).and_then(|mut window| {
+                opened = Instant::now();
+                let control = window.control();
+                read(window.read(file)?, &control)
+            });
+            match found {
+                Err(Reason::Deadline | Reason::StoreClosed) if opened.elapsed() < 2 * LOAD => std::thread::sleep(CLOSED),
+                found => return found,
+            }
+        }
     }
 
     /// The rows of the picture sidecar `file` at the state that `conn` reads. They load in a moment, so another
@@ -292,12 +299,12 @@ impl Resident {
             }
         }
         let bytes = Corpora::size(conn, world).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))? as usize;
-        let (world, rules) = (world.clone(), rules.clone());
-        Err(self.read(WORDS, store, Path::new(STORE_FILE), bytes, move |conn, control| {
-            let words = Corpora::load(conn, world, rules, control)?;
+        let (store, mut load) = (only(store, Path::new(STORE_FILE)), WordLoad::new(world.clone(), rules.clone()));
+        Err(self.start(WORDS, path, bytes as u64, move |resident| {
+            let words = resident.windows(&store, Path::new(STORE_FILE), |conn, control| load.read(conn, control))?;
             // The room was made for so much, and no more.
             let held = words.bytes();
-            if held > bytes as u64 { Err(Reason::MemoryGrant) } else { Ok((held, Mutex::new(words))) }
+            if held > bytes as u64 { Err(Reason::MemoryGrant) } else { Ok((Mutex::new(words), held)) }
         }))
     }
 
