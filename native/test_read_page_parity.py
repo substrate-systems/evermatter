@@ -459,10 +459,10 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
     moved, chart, index = (f"{INSIGHTS}/{name}.md" for name in ("Quay berth plan", "Old tide chart", "Harbour index"))
     now = f"{INSIGHTS}/South berth plan.md"
     texts = {
-        rel: f"---\ntype: insight\ntitle: {title}\nexomem_id: 00000000-0000-4000-8000-0000000000e{at}\n---\n\n{body}\n"
+        rel: f"---\ntype: insight\ntitle: {title}\nexomem_id: {at:08x}-0000-4000-8000-0000000000e0\n---\n\n{body}\n"
         for at, (rel, title, body) in enumerate((
             (moved, "Berth plan of the quay", "Three berths."), (chart, "Tide chart of old", "High water at four."),
-            (index, "Index of the harbour", f"See [[{moved}]], [[Quay berth plan]], [[{chart}]] and [[Tide chart of old]].")))
+            (index, "Index of the harbour", f"See [[{moved}]], [[Quay berth plan]], [[{chart}]] and [[Tide chart of old]].")), 1)
     }
 
     async def scenario():
@@ -503,17 +503,16 @@ def test_a_page_that_moved_or_was_deleted_is_read_where_it_is_now(vault_root, en
             assert await compared({"index": index}) == {"index": [index, "served"]}
 
             await changed("move", moved, now, index, old_path=moved, new_path=now)
-            said = await compared({**names[moved], "new path": now, "new name": "South berth plan", "index": index})
-            assert said == {
-                "path": ["name_unresolved"] * 2, **{shape: [now, "served"] for shape in ("ref", "id", "title", "new path", "new name")},
-                "index": [index, "served"],
-            }
+            after_move = await compared({**names[moved], "new path": now, "new name": "South berth plan", "index": index})
             await changed("delete", chart, index, path=chart, confirm=True, force_orphan=True)
-            said = await compared({**names[chart], "index": index})
-            assert said == {
+            after_deletion = await compared({**names[chart], "index": index})
+            known = ("ref", "id", "title", "new path", "new name")
+            assert (after_move, after_deletion) == ({
+                "path": ["name_unresolved"] * 2, **{shape: [now, "served"] for shape in known}, "index": [index, "served"],
+            }, {
                 "path": ["name_unresolved"] * 2, "ref": ["served"] * 2, "id": ["name_unresolved"] * 2,
                 "title": ["name_unresolved"] * 2, "index": [index, "served"],
-            }
+            })
             assert (await python_read(client, {"page": index}, current=vault_root))["body"] != before
 
     asyncio.run(scenario())
