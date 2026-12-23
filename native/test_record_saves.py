@@ -276,6 +276,9 @@ CASES = [
     add("back_as_it_was", item={"vessel": "Petrel", "crew": 6}, effective_at="2026-01-02"),
     add("a_wrong_row", "args_unported", item={"vessel": "Teal", "crew": "many"}),
     change("the_wrong_row_thrown_away", "discard", "args_unported", held="a_wrong_row"),
+    # The value of the row stays, and Python alone writes a number of that size.
+    add("a_large_number", "args_unported", item={"vessel": "Albatross", "tons": 1e22}, effective_at="2026-02-01"),
+    edit("before_a_large_number", "Albatross", "args_unported", changes={"tons": 2.0}, effective_at="2026-01-20"),
     plan("an_idea", "Dredge the basin"),
     plan("an_outcome", "Open the west pier", kind="outcome", priority="high", window_start="2026-01-02",
          window_end="2026-03-31", **UNDER_WAY),
@@ -383,9 +386,8 @@ def captured(
             if now.get("is_equal"):
                 now["thread"] = threading.get_ident()
                 copied(f"{now['name']}.sqlite")
-                for folder in (RECORDS, PLANNING):
-                    with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
-                        shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder, dirs_exist_ok=True)
+                with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
+                    shutil.copytree(vault_root, held / f"{now['name']}.files", dirs_exist_ok=True)
                 now["queued"] = self.connection.execute(
                     "SELECT EXISTS(SELECT 1 FROM projection_state WHERE pending_sha256 IS NOT NULL)").fetchone()[0] == 1
             return leaf(self, *args, **named)

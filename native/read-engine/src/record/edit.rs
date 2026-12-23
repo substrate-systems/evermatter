@@ -157,6 +157,8 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
         Some(corrected) => timeline::correct(&mut values, &fields, stated, now, &row, corrected)?,
         None => timeline::place(&mut values, &fields, stated, now, Some(&row))?,
     };
+    // A fact of the past leaves the field the value that the row has, which may be one that only Python stores.
+    let values = values::checked(&target.found.fields, values)?;
 
     let payload = target.payload(&before.key, &values, &body)?;
     let natural_key = target.natural_key(&values)?;

@@ -1408,7 +1408,7 @@ fn header(
 }
 
 /// The page's file holds the bytes that the store holds. The store writes it a moment after it saves the page.
-fn in_step(file: &Path, sha256: &str) -> bool {
+pub(crate) fn in_step(file: &Path, sha256: &str) -> bool {
     fs::read(file).is_ok_and(|bytes| sha256::hex_digest(&bytes) == sha256)
 }
 

@@ -97,6 +97,8 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
         }
     });
     let time = timeline::place(&mut values, &placed, call.effective_at.as_deref(), request.given.at_ns, row.as_ref())?;
+    // A row that comes back may keep a value that it had, which may be one that only Python stores.
+    let values = values::checked(&target.found.fields, values)?;
     let payload = target.payload(&key, &values, &body)?;
 
     let mut arguments = vec![

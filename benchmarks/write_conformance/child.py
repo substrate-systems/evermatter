@@ -88,8 +88,8 @@ def _places(work: Path, vault: Path) -> tuple[dict[str, Path], Path]:
 def _look_at_views(vault: Path) -> None:
     """Ask the store thread for one full pass over the files of the record collections.
 
-    It publishes views and looks at their files in turns that end by time, so a view that it published last may stay
-    without its file's identity until the next full pass. `coordinator.store_mode` has put that one off.
+    When it starts, it publishes views and looks at their files in turns that end by time, so a view that it published
+    last may stay without its file's identity until the next full pass. `coordinator.store_mode` has put that one off.
     """
     from evermatter.collection_store import runtime
 
@@ -99,18 +99,28 @@ def _look_at_views(vault: Path) -> None:
         thread._condition.notify_all()
 
 
-def _unlooked(store: Path, vault: Path) -> bool:
-    """Whether a view that the store holds as published has another file than the one that it last looked at."""
+def _announce_views(store: Path, vault: Path) -> bool:
+    """Tell the store thread, as the service's watcher does, of each view that has another file than the one that it last
+    looked at. Returns whether there was one.
+
+    A view that the thread published last is without its file's identity until then, or it keeps the one of the file before.
+    """
+    from evermatter.collection_store import edit_back, runtime
+
     with closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=5)) as conn:
-        held = conn.execute("SELECT path, stat_identity FROM projection_state WHERE state = 'current'").fetchall()
-    for path, identity in held:
+        held = conn.execute("SELECT path, kind, stat_identity FROM projection_state WHERE state = 'current'").fetchall()
+    found = False
+    for path, kind, identity in held:
+        if kind not in edit_back.OBSERVED_KINDS:
+            continue  # the thread never looks at these
         try:
             file = (vault / path).stat()
         except OSError:
             continue  # a view without a file has none to look at
         if identity != f"{file.st_dev}:{file.st_ino}:{file.st_size}:{file.st_mtime_ns}":
-            return True
-    return False
+            runtime.notify_view_change(vault, path)
+            found = True
+    return found
 
 
 def _owed(store: Path, vault: Path, order: Order) -> dict[str, int]:
@@ -368,8 +378,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 await _quiet(camera, store, vault, order)
                 if candidate.settled(at, view.before):
                     await _quiet(camera, store, vault, order)
-                if await asyncio.to_thread(_unlooked, store, vault):
-                    _look_at_views(vault)
+                if await asyncio.to_thread(_announce_views, store, vault):
                     await _quiet(camera, store, vault, order)
                 moved = view.look()
                 if checked and (full := checked.look()) != moved:

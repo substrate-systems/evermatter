@@ -322,6 +322,10 @@ def test_a_save_stores_the_links_and_marks_that_python_stores(served, binary):  
     saves._again(served, "overtaken", "marks_and_links", between=saves.OVERTAKEN["generation"])  # noqa: SLF001
     for name, moved in RENAMED.items():
         saves._again(served, name, "by_title" if name != "title_gone" else "by_a_title_with_a_colon", between=moved)  # noqa: SLF001
+    for name in ("file_gone", "file_changed"):
+        saves._again(served, name, "by_title")  # noqa: SLF001
+        file = served / f"{name}.files/Knowledge Base/Notes/Insights/Quay.md"
+        file.unlink() if name == "file_gone" else file.write_text(file.read_text(encoding="utf-8").replace(PAGE, OTHER), encoding="utf-8")
     _saved(binary, served)
     calls = {case.name: json.loads((served / f"{case.name}.json").read_text(encoding="utf-8")) for case in CASES}
     found = {case.name: compared(calls[case.name], case, served) for case in CASES}
@@ -338,6 +342,10 @@ def test_a_save_stores_the_links_and_marks_that_python_stores(served, binary):  
         with closing(sqlite3.connect(served / f"{name}.sqlite")) as conn:
             vessel = calls["by_title" if name != "title_gone" else "by_a_title_with_a_colon"]["args"]["item"]["vessel"]
             assert conn.execute("SELECT count(*) FROM item_rows WHERE instr(natural_key,?)", (json.dumps(vessel),)).fetchone() == (0,), name
+
+    # Another program came to the page's file, and the store does not know of it yet. Python goes by the file.
+    for name in ("file_gone", "file_changed"):
+        assert json.loads((served / f"{name}.made").read_text(encoding="utf-8")) == {"refused": "name_unresolved"}, name
 
     for name, state in again:
         made = json.loads((served / f"{name}-{state}.made").read_text(encoding="utf-8"))
