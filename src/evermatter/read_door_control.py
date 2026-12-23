@@ -167,8 +167,11 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
         with (command_surface.mcp_request_correlation(intent.pop("request_id", None) or "unknown"),
               principal.library_scope()):
             if kind == "query_log":
-                intent.pop("tool", None)
-                query_log.log_get_call(**intent)
+                # A page read names its tool; a search is the other row that this log keeps.
+                if intent.pop("tool", None) is None:
+                    query_log.log_search(**intent)
+                else:
+                    query_log.log_get_call(**intent)
             elif kind == "heat":
                 label = working_set_heat.client_label(str(client or "").strip().casefold())
                 working_set_heat.note_selection(

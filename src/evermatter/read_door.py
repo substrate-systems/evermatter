@@ -1,8 +1,8 @@
 """The read door's contract: what the service manager, the ingress, the worker and the door itself share.
 
 ``evermatter-door`` is a process of its own beside the worker (design D10 of
-``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads and
-records queries through the Rust read engine. The ingress offers it a matching request first. The door either serves
+``move-the-evermatter-core-to-rust``, which "D10" means throughout the read door). It answers an owner's page reads,
+records queries and searches through the Rust read engine. The ingress offers it a matching request first. The door either serves
 the request whole or *passes*: it writes nothing, and the ingress sends the same request to the worker, which answers
 it as if no door existed. So a door that is off, warming, busy or gone costs the caller time at most, never an answer.
 
@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 #: The commands a door can serve, each with its own switch (``switch``).
-COMMANDS = ("read_memory", "record_memory")  # nosemgrep: ep-word-set -- the commands this protocol ports
+COMMANDS = ("read_memory", "record_memory", "ask_memory")  # nosemgrep: ep-word-set -- the commands this protocol ports
 _SWITCH_PREFIX = "EVERMATTER_READ_DOOR_"
 _SWITCH_MODES = frozenset({"off", "shadow", "on"})  # nosemgrep: ep-word-set -- the setting's own closed set of values
 #: Where the worker listens for its door. Only the service manager sets it, and only while it supervises a door.
@@ -50,8 +50,12 @@ SERVED = b"served"
 #: read once more, the worker also gets the word ``again``, and the door the id of the first copy.
 SHADOW_HEADER = b"x-evermatter-internal-shadow"
 
-#: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting.
+#: What a request may take in the door. Past it, and ``SILENCE_MS`` more, the ingress stops waiting. A caller whose engine
+#: is late waits for both and then for the worker's whole answer, so a longer budget makes the slowest reads slower.
 BUDGET_MS = 1000
+#: The commands with a budget of their own: what a caller may wait for, and what a copy may take. A copy keeps nobody
+#: waiting, and the time that it needed says which budget a caller should have (``read_door_shadow``, ``if_on_ms``).
+BUDGETS_MS = {"ask_memory": (1000, 5000)}
 SILENCE_MS = 200
 #: How long past its own part of the budget the engine may answer before the door gives it up.
 ENGINE_LATE_MS = 100
@@ -90,6 +94,11 @@ def switch(command: str) -> str:
 def commands_in(*modes: str) -> tuple[str, ...]:
     """The commands whose switch is in one of ``modes``."""
     return tuple(command for command in COMMANDS if switch(command) in modes)
+
+
+def budget_ms(command: str | None, *, copy: bool = False) -> int:
+    """What a request for ``command`` may take in the door, or a copy of one."""
+    return BUDGETS_MS.get(command or "", (BUDGET_MS, BUDGET_MS))[copy]
 
 
 @dataclass(frozen=True)
@@ -131,6 +140,8 @@ class Attempt:
     """One request in the door, from its first byte to its outcome."""
 
     started: float = field(default_factory=time.monotonic)
+    #: What it asks for, once that is known.
+    command: str | None = None
     #: True once the reply may leave: every check passed and the receipt, if one was due, is committed.
     served: bool = False
     reason: str = "not_dispatched"
@@ -151,7 +162,7 @@ class Attempt:
         return (time.monotonic() - self.started) * 1000
 
     def remaining_ms(self) -> float:
-        return BUDGET_MS - self.elapsed_ms()
+        return budget_ms(self.command, copy=self.shadow or self.rehearsal) - self.elapsed_ms()
 
     def note_receipt(self, _root: Any, *, event_type: str, payload: Mapping[str, Any], **_how: Any) -> None:
         """Note what a receipt of a shadowed read would say, as ``left_to_record`` marks the worker's own."""
@@ -195,8 +206,18 @@ _left: OrderedDict[str, tuple[list[str], list[float]]] = OrderedDict()
 _COPY = re.compile(rb"([0-9a-f]{16})( again)?")  # nosemgrep: ep-word-regex -- the header's own form
 
 
+#: The scores of a hit that each process computes from the vectors for itself and rounds to this last place, in which two
+#: of them can differ. A search's log row is compared without them. The order of the hits is compared, and so is every
+#: score that a reply shows (``reply_judge``).
+COMPUTED_SCORES, SCORE_PLACE = ("vector_score", "clip_score"), 0.0001
+
+
 def mark(intent: Mapping[str, Any]) -> str:
     """What two processes compare of one thing that a read left to record: its kind and a digest, never its text."""
+    if "top_k" in intent:
+        intent = {**intent, "top_k": [
+            {**row, "signals": {name: value for name, value in row["signals"].items() if name not in COMPUTED_SCORES}}
+            for row in intent["top_k"]]}
     text = json.dumps(intent, sort_keys=True, ensure_ascii=False, separators=(",", ":"), default=str)
     return f"{intent['kind']}:{hashlib.sha256(text.encode('utf-8')).hexdigest()[:16]}"
 
@@ -204,6 +225,9 @@ def mark(intent: Mapping[str, Any]) -> str:
 #: What a worker marks when it holds no current resolver of links: it then shows the stored text of a page's links, and
 #: says that it did not check them for pictures. The engine reads its rows, so it always does both.
 COLD_TITLES = "python_cold_titles"
+#: What a worker marks when its own search was cut: it was still starting up, ran out of time, or one of its methods
+#: failed. It says so to its caller, and its hits are then no measure of the engine's.
+CUT_SEARCH = "python_cut_search"
 
 
 def left_to_record(kind: str, **intent: Any) -> bool:

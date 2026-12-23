@@ -2,7 +2,8 @@
 
 A diff class is where two replies differ, as a JSON path with every array index collapsed to `[]`,
 and how: `missing` (Python has it, the engine does not), `extra` (the engine has it, Python does not),
-`value`, `type`, or `order` (an array holds the same elements in another order). Two classes are special.
+`value`, `type`, `last_place` (a computed score, one unit apart in the place it is rounded to), or `order` (an array
+holds the same elements in another order). Two classes are special.
 Each blocks the switch whatever else matches, so a case carries it beside its path classes:
 
 - `governance`: a page, unit or path that the engine's reply carries and Python's does not.
@@ -30,6 +31,7 @@ from collections.abc import Callable, Iterator
 from dataclasses import dataclass, fields
 from typing import Any
 
+from .read_door import COMPUTED_SCORES, SCORE_PLACE
 from .reply_volatile import normalise
 
 GOVERNANCE = "governance"
@@ -38,7 +40,9 @@ BLOCKING = (GOVERNANCE, TRUTH)
 
 #: The classes that may differ after a switch, each with the reason why no caller is misled by it. A class enters by a
 #: reviewed change that names its cause. The two that block whatever else matches never do.
-EXPLAINED: dict[str, str] = {}
+EXPLAINED: dict[str, str] = {
+    f"$.reply.hits[].signals.{score}:last_place": "each side computes the score from the same vectors and rounds it; "
+    "the hits and their order are the same, or another class says so" for score in COMPUTED_SCORES}
 
 # A reply's own field names. A statement under one of them that only one side makes is a `truth` diff.
 TRUTH_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
@@ -67,7 +71,8 @@ UNNAMED = "*"
 _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter's own closed schemas
     "_meta", "annotations", "id", "isError", "jsonrpc", "result", "structuredContent", "type",
     "intents", "marks", "repeats", "reply",
-    "collections", "epistemic_status", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref",
+    "cited_by_count", "cited_by_count_complete", "cited_by_state", "collections", "epistemic_status", "hash", "incomplete",
+    "message", "pictures", "pictures_unchecked", "ref", "referents", "signals",
 })
 
 
@@ -75,10 +80,13 @@ _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter
 def _names() -> frozenset[str]:
     """The names of a reply's fields, from the types that make one. A name that is missing here costs a path its last
     part, and never shows a key of the owner's."""
-    from . import commands, record_formats, record_page
+    from . import commands, find_types, record_formats, record_page, retrieval_models
 
-    return (TRUTH_FIELDS | _FIELDS | commands.GetResponse.__annotations__.keys()
-            | {field.name for made in (record_formats.RecordQueryResult, record_page.PageInfo) for field in fields(made)})
+    declared = (commands.GetResponse, retrieval_models.FindEnvelope, retrieval_models.PageHit)
+    return (TRUTH_FIELDS | _FIELDS).union(
+        *(shape.__annotations__ for shape in declared),
+        (field.name for made in (record_formats.RecordQueryResult, record_page.PageInfo, find_types.Hit)
+         for field in fields(made)))
 
 
 def name(key: Any) -> str:
@@ -132,7 +140,9 @@ def _compare(python: Any, engine: Any, path: str, name: Callable[[Any], str]) ->
     elif py_type == "array":
         yield from _compare_arrays(python, engine, f"{path}[]", name)
     elif python != engine:
-        yield Diff(f"{path}:value", f"python {_show(python)} / engine {_show(engine)}")
+        rounded = (py_type == "number" and path.rpartition(".")[2] in COMPUTED_SCORES
+                   and abs(python - engine) < 1.5 * SCORE_PLACE)
+        yield Diff(f"{path}:{'last_place' if rounded else 'value'}", f"python {_show(python)} / engine {_show(engine)}")
 
 
 def _unmatched(items: list[Any], others: list[Any]) -> list[Any]:

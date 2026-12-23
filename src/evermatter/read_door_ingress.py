@@ -33,7 +33,8 @@ _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
 #: Ends of a read that no engine had to answer. One between two deadlines is no sign that the machine keeps up: a door
 #: does not even ask an engine again right after it ran out of time.
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
-    "engine_unavailable", "slots", "surface", "not_owner", "not_dispatched", "not_a_read", "saves_pending")
+    "engine_unavailable", "slots", "surface", "not_owner", "not_dispatched", "not_a_read", "saves_pending",
+    "deep_unported", "projects_unported", "reranker")
 
 
 async def held_body(
@@ -132,8 +133,9 @@ class DoorUpstream:
         self._copies: set[asyncio.Task[None]] = set()
         #: The shadowed reads that no door saw, by command and reason, until the next copy tells the door.
         self._unasked: Counter[tuple[str, str]] = Counter()
-        self._late = 0
-        self._rest: tuple[str, float] | None = None
+        #: Each command's deadlines in a row, and why and until when it rests.
+        self._late: Counter[str] = Counter()
+        self._rests: dict[str, tuple[str, float]] = {}
 
     def advertise(self, routes: read_door.Routes | None, shadowed: read_door.Routes | None = None) -> None:
         self.routes, self._shadows = routes, shadowed is not None
@@ -157,10 +159,11 @@ class DoorUpstream:
         comes later goes nowhere.
         """
         started = time.monotonic()
+        budget_ms = read_door.budget_ms(None if self.routes is None else self.routes.command(scope, body))
         request = httpx.Request(
             scope["method"], self._client.base_url.copy_with(raw_path=target), headers=headers, content=body)
         try:
-            async with asyncio.timeout((read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000):
+            async with asyncio.timeout((budget_ms + read_door.SILENCE_MS) / 1000):
                 response = await self._client.send(request, stream=True)
                 try:
                     content = b"".join([chunk async for chunk in response.aiter_raw()])
@@ -192,7 +195,7 @@ class DoorUpstream:
         command = self._shadowed.command(scope, body)
         if command is None:
             return None
-        copy = Copy(body, command, self._unseen(), self._missed)
+        copy = Copy(body, command, self._unseen(command), self._missed)
         if copy.unseen is not None:
             return copy
         kept = [pair for pair in headers if pair[0].lower() != b"content-length"]
@@ -207,12 +210,12 @@ class DoorUpstream:
         if copy.first is None and not copy.canary and copy.status is not None and copy.status not in read_door.NOT_LET_IN:
             self._unasked[copy.command, reason] += 1
 
-    def _unseen(self) -> str | None:
-        """Why the door gets no copy now."""
-        if self._rest is not None:
-            if time.monotonic() < self._rest[1]:
+    def _unseen(self, command: str) -> str | None:
+        """Why the door gets no copy of this command now."""
+        if command in self._rests:
+            if time.monotonic() < self._rests[command][1]:
                 return "resting"
-            self._rest = None
+            del self._rests[command]
         if not self._shadows:
             return "door_not_ready"
         return "slots" if len(self._copies) >= COPIES else None
@@ -267,9 +270,12 @@ class DoorUpstream:
             self._unasked.update(told)
             self._missed(copy, reason)
         if reason not in _UNASKED_REASONS:
-            self._late = self._late + 1 if reason in _DEADLINE_REASONS else 0
-        if reason == "memory" or self._late >= DEADLINES:
-            self._rest = ("memory" if reason == "memory" else "deadlines", time.monotonic() + REST_SECONDS)
+            late = self._late[copy.command] = self._late[copy.command] + 1 if reason in _DEADLINE_REASONS else 0
+            if late >= DEADLINES:
+                self._rests[copy.command] = ("deadlines", time.monotonic() + REST_SECONDS)
+        # Too little memory is no command's own doing. A command that is slow by itself does not end the others' evidence.
+        if reason == "memory":
+            self._rests = dict.fromkeys(read_door.COMMANDS, ("memory", time.monotonic() + REST_SECONDS))
         return reason
 
     def status(self) -> dict[str, Any]:
@@ -281,11 +287,12 @@ class DoorUpstream:
         }
 
     def _shadow_status(self) -> dict[str, Any]:
-        rest = self._rest if self._rest is not None and time.monotonic() < self._rest[1] else None
+        rests = {command: rest for command, rest in self._rests.items() if time.monotonic() < rest[1]}
+        rest = max(rests.values(), key=lambda rest: rest[1], default=None)
         return {
             "advertised": self._shadowed.as_json() if self._shadows else None,
             "resting": None if rest is None else {
-                "reason": rest[0],
+                "reason": rest[0], "commands": sorted(rests),
                 "until": datetime.fromtimestamp(time.time() + rest[1] - time.monotonic(), UTC).isoformat(timespec="seconds"),
             },
             "not_yet_counted": [

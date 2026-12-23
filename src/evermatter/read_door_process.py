@@ -37,7 +37,7 @@ log = logging.getLogger(__name__)
 WAIT_SECONDS = 0.25
 _SAMPLES = 256
 #: How long the reads that run may go on once the door is told to end: the ingress waits no longer for any of them.
-FINISH_SECONDS = (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
+FINISH_SECONDS = (max(map(read_door.budget_ms, read_door.COMMANDS)) + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
 

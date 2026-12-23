@@ -36,6 +36,7 @@ from evermatter import (
     operation_entries,
     procedure_approval,
     read_engine_client,
+    read_engine_unit_state,
     read_gate,
     reserved_paths,
     runtime_state,
@@ -184,12 +185,14 @@ def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
 
 async def call(client, tool: str, args: dict) -> dict:
     """The reply of one tool. A save that is refused only for now is sent again after the wait that its `retry` names."""
-    for _attempt in range(12):
+    for _attempt in range(30):
         reply = (await client.call_tool(*public_call(tool, args), raise_on_error=False)).structured_content
-        wait = (reply.get("error") or {}).get("retry") or {}
-        if "after_s" not in wait:
+        error = reply.get("error") or {}
+        wait = (error.get("retry") or {}).get("after_s")
+        # The service does not know the title of a new collection until it has set the collection up.
+        if wait is None and error.get("code") != "INVALID_COLLECTION_PATH":
             break
-        await asyncio.sleep(wait["after_s"])
+        await asyncio.sleep(wait or 1)
     assert not reply.get("error"), json.dumps(reply)[:1500]
     return reply
 
@@ -207,8 +210,8 @@ async def python_read(client, args: dict, *, current: Path | None = None) -> dic
     return {key: value for key, value in reply.items() if key not in NORMALISED}
 
 
-def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame) -> read_engine_client.EngineReply:
-    """The frame the door will send, computed with the worker's own functions."""
+def owner_frame(root: Path, units: bool = False) -> dict:
+    """The frame the door will send for the owner, computed with the worker's own functions."""
     store = connection.store_path(root)
     index = deferred_index.store_path(root)
     assert index.parent == store.parent, "the frame grants files under one root"
@@ -217,7 +220,9 @@ def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame
     files = {store.name: read_engine_client.file_identity(store)}
     if index.exists():
         files[index.name] = read_engine_client.file_identity(index)
-    request = {
+    with capabilities.active_surface(SURFACE):
+        state = {"read": read_engine_client.read_frame_state(root, units=units)}
+    return {
         "principal": read_engine_client.principal_frame(root, principal.effective_principal()),
         "budget_ms": PATIENT["hard_bound_ms"],
         "guard_reserve_ms": 100,
@@ -226,9 +231,12 @@ def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame
             "gate": read_gate.frame_paths(root, runtime_state.worker_directory()), "files": files,
         },
         "digests": {"connector_boundary": read_engine_client.boundary_digest(root)},
+        "state": state,
     }
-    with capabilities.active_surface(SURFACE):
-        request["state"] = {"read": read_engine_client.read_frame_state(root)}
+
+
+def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame) -> read_engine_client.EngineReply:
+    request = owner_frame(root, read_engine_unit_state.wanted(args))
     for name, change in frame.items():
         request[name] = change(request[name])
     return engine_client.request(op, args, **request)
@@ -385,7 +393,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
                 "history": ({"page": path, "part": "history"}, {}, "args_unported"),
-                "units": ({"page": path, "part": "units"}, {}, "args_unported"),
+                "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
+                    **state["read"], "units": None}}}, "registry_skew"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
                 "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),

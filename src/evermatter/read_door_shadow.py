@@ -46,6 +46,8 @@ KEPT_ROWS = 20_000
 KEPT_BLOCKING = 5000
 #: How many of the last answered reads the times in the status come from.
 _TIMED_ROWS = 1000
+#: The budgets for which the status says what a caller would wait (``read_door.budget_ms``).
+_BUDGETS_MS = (250, 500, 1000, 2000, 4000)
 
 #: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
@@ -84,6 +86,8 @@ JUDGED = ("same", "differs", read_door.COLD_TITLES, ONLY_THE_DOOR)  # nosemgrep:
 #: leaves to record.
 STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
+#: Why a search was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
+WORKER_CUT = "worker_cut"
 #: Those of them after which both read once more.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN)
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
@@ -244,6 +248,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     # Each process writes its rows in its own order.
     left, kept = (sorted(mark for mark in found if not mark.startswith((f"{read_door.WITHHELD}:", f"{read_door.FILTERED}:")))
                   for found in marks or ([], []))
+    if read_door.mark({"kind": read_door.CUT_SEARCH}) in left:
+        alone = _alone(kept_back or {}, marks[0])
+        return Compared("differs" if alone else WORKER_CUT, tuple(alone))
     cold = read_door.mark({"kind": read_door.COLD_TITLES})
     excused = []
     if cold in left:
@@ -563,6 +570,9 @@ class Shadow:
             # From here on only the rows that are still kept: a dropped row can only lower the number of requests.
             "distinct_inputs": inputs,
             "ms": self._times(rows("worker_ms, door_ms, timings", f"AND reason IS NULL ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
+            "if_on_ms": self._waits(rows(
+                "reason IS NULL, worker_ms, door_ms",
+                f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
         }
 
     @staticmethod
@@ -573,8 +583,24 @@ class Shadow:
             for phase, ms in {"worker": worker_ms, "door": door_ms, **json.loads(timings or "{}")}.items():
                 if ms is not None:
                     found[phase].append(ms)
-        return {phase: {share: round(sorted(values)[min(len(values) - 1, int(len(values) * at))], 1)
-                        for share, at in (("p50", 0.5), ("p95", 0.95))} for phase, values in found.items()}
+        return {phase: _shares(values) for phase, values in found.items()}
+
+    @staticmethod
+    def _waits(rows: list[tuple[Any, ...]]) -> dict[str, dict[str, float]]:
+        """What a caller waits now, and would wait for the last reads if the door were asked first, for each budget that it
+        could get. A read that the door hands back, or for which the budget is too short, takes the wait for the door and
+        then the worker's whole time."""
+        if not rows:
+            return {}
+        return {"worker": _shares([worker_ms for _, worker_ms, _ in rows])} | {
+            f"budget_{budget}": _shares([
+                door_ms if served and door_ms <= budget else min(door_ms, budget + read_door.SILENCE_MS) + worker_ms
+                for served, worker_ms, door_ms in rows]) for budget in _BUDGETS_MS}
+
+
+def _shares(values: list[float]) -> dict[str, float]:
+    return {share: round(sorted(values)[min(len(values) - 1, int(len(values) * at))], 1)
+            for share, at in (("p50", 0.5), ("p95", 0.95))}
 
 
 def _forbidding(verdict: str, classes: Iterable[str]) -> list[str]:

@@ -213,7 +213,7 @@ def log_find_call(
     diagnostics) carries total/cache/per-stage milliseconds ONLY — the
     paths-and-signals-never-content rule above applies to it too.
     """
-    if _disabled() or _UNLOGGED.get():
+    if _UNLOGGED.get():
         return
     try:
         top_k = []
@@ -226,26 +226,44 @@ def log_find_call(
                     "signals": d.get("signals", {}),
                 }
             )
-        record = {
-            "ts": _now_iso(),
-            "query": query,
-            "mode": mode,
-            "scope": scope,
-            "filters": {"types": types, "projects": projects, "tags": tags},
-            "limit": limit,
-            "rerank": rerank,
-            "prefer_compiled": prefer_compiled,
-            "prefer_used": prefer_used,
-            "graph": graph,
-            "n_results": len(hits),
-            "top_k": top_k,
-            **_correlation_fields(outcome=outcome, error_code=error_code, duration_ms=duration_ms),
-        }
-        if timing_summary:
-            record["timings"] = timing_summary
-        _append(_target(QUERIES_PATH, "queries.jsonl"), record)
+        log_search(
+            timing_summary=timing_summary, outcome=outcome, error_code=error_code, duration_ms=duration_ms,
+            query=query,
+            mode=mode,
+            scope=scope,
+            filters={"types": types, "projects": projects, "tags": tags},
+            limit=limit,
+            rerank=rerank,
+            prefer_compiled=prefer_compiled,
+            prefer_used=prefer_used,
+            graph=graph,
+            n_results=len(hits),
+            top_k=top_k,
+        )
     except Exception as e:  # noqa: BLE001
         log.debug("log_find_call failed: %s", e)
+
+
+def log_search(
+    *,
+    timing_summary: dict | None = None,
+    outcome: str = "success",
+    error_code: str | None = None,
+    duration_ms: float | None = None,
+    **row: Any,
+) -> None:
+    """Append the row of one search, from this process's own find() or from a read door that answered it. Best-effort."""
+    again = read_door.left_to_record("query_log", **row)
+    if again or _disabled():
+        return
+    record = {
+        "ts": _now_iso(),
+        **row,
+        **_correlation_fields(outcome=outcome, error_code=error_code, duration_ms=duration_ms),
+    }
+    if timing_summary:
+        record["timings"] = timing_summary
+    _append(_target(QUERIES_PATH, "queries.jsonl"), record)
 
 
 def log_write_call(
