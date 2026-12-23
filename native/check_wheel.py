@@ -69,7 +69,7 @@ def check_wheel(crate: Path, wheel: Path, target: str | None) -> None:
 
 
 def _is_script(name: str) -> bool:
-    """A file that the installer puts in the environment's scripts directory, beside its interpreter."""
+    """A file that an install puts in its scripts directory."""
     parts = PurePosixPath(name).parts
     return len(parts) == 3 and parts[0].endswith(".data") and parts[1] == "scripts"
 

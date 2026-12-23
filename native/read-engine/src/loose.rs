@@ -223,12 +223,13 @@ pub fn display_of_bytes(path: &str, bytes: &[u8]) -> Result<Option<String>, Reas
 
 /// Whether a page whose title this port cannot read may have the title that `wanted` keys.
 ///
-/// YAML keeps each run of letters of a string as written, unless an escape or a tag writes it. So a title is ruled
-/// out when its longest run of letters is nowhere in the page or its path. YAML also writes the words below for a
-/// value that is no string.
+/// YAML keeps each run of letters of a string as written, unless an escape or a tag in the header writes it, or an
+/// escaped line end joins it. So a title is ruled out when its longest run of letters is nowhere in the page or its
+/// path. YAML also writes the words below for a value that is no string.
 pub fn may_hold(wanted: &str, path: &str, text: &str) -> bool {
     const WRITTEN: [&str; 5] = ["true", "false", "none", "inf", "nan"];
-    if text.contains('\\') || text.contains("!!") {
+    let header = split_frontmatter(text).map_or(text, |(header, _)| header);
+    if ["\\x", "\\u", "\\U", "\\\n", "\\\r", "!!", "!<"].iter().any(|written| header.contains(written)) {
         return true;
     }
     let letters = wanted
@@ -287,7 +288,19 @@ mod tests {
         assert!(may_hold("harbour log", "a.md", page));
         assert!(!may_hold("tide table", "a.md", page));
         assert!(may_hold("tide table", "a.md", "---\ntitle: \"T\\x69de table\"\n---\n"), "an escape");
+        assert!(may_hold("tide table", "a.md", "---\ntitle: \"Tide ta\\\n  ble\"\n---\n"), "an escaped line end");
+        assert!(!may_hold("tide table", "a.md", "---\ntitle: !odd \"Log\\n\"\n---\nWrite \\x41.\n"), "none of them");
         assert!(may_hold("2026-01-02", "a.md", page), "no word to look for");
         assert!(may_hold("true", "a.md", "---\ntitle: yes\n---\n"), "a value that is no string");
+    }
+
+    /// Catches one file of the vault that stops the engine at every title lookup.
+    #[test]
+    fn a_file_that_nests_too_deep_has_an_unread_title() {
+        for nested in ["[".repeat(10_000), format!("{}1{}", "{a: ".repeat(10_000), "}".repeat(10_000))] {
+            let page = format!("---\ntitle: Deep one\na: {nested}\n---\n");
+            assert_eq!(title_of_bytes("a.md", page.as_bytes()), Title::Unread);
+            assert!(may_hold("deep one", "a.md", &page));
+        }
     }
 }

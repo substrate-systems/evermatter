@@ -21,6 +21,7 @@ use std::time::Instant;
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
+use unicode_normalization::UnicodeNormalization;
 
 use crate::citations::{self, Citations};
 use crate::evidence;
@@ -164,10 +165,9 @@ pub(crate) struct Names {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Registry {
-    /// SHA-256 hex of the shipped note-type pack the worker loaded.
+    /// SHA-256 hex of the shipped note-type pack the worker loaded. A type of the vault's own is in no pack, so its
+    /// pages refuse; it changes no shipped type (`note_types.Basis.resolve`).
     note_types: String,
-    /// The vault-relative note-type overlay (`note_types.overlay_path`); a vault with one refuses.
-    note_types_overlay: String,
 }
 
 /// `reserved_paths`: the exact paths and trees of every internal-state descriptor, lower-case.
@@ -204,6 +204,7 @@ pub struct Admitted {
     state: State,
     name: Name,
     page: String,
+    header_only: bool,
     /// The files outside the store, listed for a bare name.
     loose: Option<Files>,
     deadline: Instant,
@@ -272,16 +273,13 @@ pub(crate) fn admit_owner(request: &Request, doors: &[&str]) -> Result<State, Re
 /// run before the window opens, so a refused read costs no store work.
 pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
     let state = admit_owner(request, &["mcp"])?;
-    let page = page_argument(&request.args)?;
+    let (page, header_only) = page_argument(&request.args)?;
     admit_vault(&state.vault)?;
     if sha256::hex_digest(NOTE_TYPES_PACK.as_bytes()) != state.registry.note_types {
         return Err(Reason::RegistrySkew);
     }
     pack()?;
     governance_inert(&state.vault)?;
-    if present(&Path::new(&state.vault.root).join(&state.registry.note_types_overlay))? {
-        return Err(Reason::RegistrySkew);
-    }
     let name = name_of(&page, &state)?;
     let root = Path::new(&state.vault.root);
     // `page_names._named_file`: each path spelling goes first, so a file at one takes the name.
@@ -300,17 +298,25 @@ pub fn admit(request: &Request, deadline: Instant) -> Result<Admitted, Reason> {
         Name::Bare(_) => Some(Files::list(&state.loose_rule(), deadline)?),
         _ => None,
     };
-    Ok(Admitted { state, name, page, loose, deadline })
+    Ok(Admitted { state, name, page, header_only, loose, deadline })
 }
 
-/// `read_page`'s arguments (`public_tools.ReadPage`): `page`, and `part` text at most.
-fn page_argument(args: &Value) -> Result<String, Reason> {
+/// `read_page`'s arguments (`public_tools.ReadPage`): the page, and whether only its frontmatter is asked for.
+fn page_argument(args: &Value) -> Result<(String, bool), Reason> {
     let args = args.as_object().ok_or(Reason::ArgsUnported)?;
+    let mut header_only = false;
     for (key, value) in args {
         let plain = match key.as_str() {
             "page" => value.is_string(),
             "part" => value.is_null() || value.as_str() == Some("text"),
-            "more" | "options" => value.is_null(),
+            "more" => value.is_null(),
+            "options" => match value.as_object() {
+                Some(options) => {
+                    header_only = options.get("frontmatter_only") == Some(&Value::Bool(true));
+                    options.iter().all(|(key, value)| key == "frontmatter_only" && value.is_boolean())
+                }
+                None => value.is_null(),
+            },
             _ => false,
         };
         if !plain {
@@ -319,7 +325,7 @@ fn page_argument(args: &Value) -> Result<String, Reason> {
     }
     args.get("page")
         .and_then(Value::as_str)
-        .map(str::to_owned)
+        .map(|page| (page.to_owned(), header_only))
         .ok_or(Reason::ArgsUnported)
 }
 
@@ -334,6 +340,7 @@ fn admit_vault(vault: &Vault) -> Result<(), Reason> {
     let prefix = vault.managed_prefix.strip_suffix('/').unwrap_or_default();
     let consistent = root.is_absolute()
         && !prefix.is_empty()
+        && prefix.is_ascii()
         && plain_segment(prefix)
         && Path::new(&vault.managed) == root.join(prefix);
     if vault.layout != "nested"
@@ -414,18 +421,21 @@ fn unapproved(vault: &Vault, id: &str) -> Result<(), Reason> {
     }
 }
 
-/// The characters of a name this port reads: ASCII letters, digits, space, `_` and `-`. A name in
-/// them needs no case folding or Unicode normalisation to compare as Python compares it.
+/// The characters of the plainest names: ASCII letters, digits, space, `_` and `-`.
 fn name_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, ' ' | '_' | '-')
 }
 
-/// A folder or file stem this port serves: `name_char`s only, starting with a letter or digit and not
-/// ending with a space (vault.py:740 drops a trailing space, so the name on disk would differ).
+/// A folder or file stem this port serves: letters, digits and the marks below, starting with an ASCII letter or
+/// digit and not ending with a space (vault.py:740 drops a trailing space, so the name on disk would differ). It has
+/// no dot, which each reserved name pattern needs, and no mark that a link or a path reads. Python compares names in
+/// their NFKC form (`reserved_paths._fold`), so a name with another form refuses.
 pub(crate) fn plain_segment(segment: &str) -> bool {
-    segment.chars().all(name_char)
+    let letter = |c: char| !c.is_ascii() && c.is_alphanumeric();
+    segment.chars().all(|c| name_char(c) || letter(c) || "'(),;&+\u{2013}\u{2014}".contains(c))
         && segment.starts_with(|c: char| c.is_ascii_alphanumeric())
         && !segment.ends_with(' ')
+        && segment.nfkc().eq(segment.chars())
 }
 
 /// Python's `str.strip()`: `str.isspace` is Rust's `char::is_whitespace` plus U+001C to U+001F.
@@ -529,8 +539,9 @@ fn served_path(path: &str, state: &State) -> bool {
     let under = |base: &str, value: &str| {
         value == base || value.strip_prefix(base).is_some_and(|rest| rest.starts_with('/'))
     };
-    let folded_below = below.to_ascii_lowercase();
-    let folded_path = path.to_ascii_lowercase();
+    let (Some(folded_below), Some(folded_path)) = (fold::name_key(below), fold::name_key(path)) else {
+        return false;
+    };
     let reserved = state.reserved.exact.iter().chain(&state.reserved.trees).any(|entry| {
         under(entry.as_str(), &folded_below) || under(entry.as_str(), &folded_path)
     });
@@ -675,6 +686,7 @@ impl Page {
         mtime_ns: i64,
         revision: i64,
         state: &State,
+        control: &Control,
     ) -> Result<Page, Reason> {
         if sha256::hex_digest(&bytes) != sha256 {
             return Err(Reason::PageUnported);
@@ -684,7 +696,8 @@ impl Page {
             return Err(Reason::PageUnported);
         }
         let (header, body) = split_frontmatter(&text).ok_or(Reason::PageUnported)?;
-        let frontmatter = yaml::parse(header, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
+        let frontmatter = yaml::parse_while(header, Mode::Frontmatter, &|| !control.late())
+            .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?;
         if state
             .refuse_keys
             .iter()
@@ -923,7 +936,7 @@ impl Reader<'_> {
             .optional()
             .map_err(self.fail(Reason::StoreError))?;
         row.map(|(body, sha256, mtime_ns, revision)| {
-            Page::parse(path.to_owned(), body, sha256, mtime_ns, revision, self.state)
+            Page::parse(path.to_owned(), body, sha256, mtime_ns, revision, self.state, self.control)
         })
         .transpose()
     }
@@ -1242,9 +1255,6 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     };
     reader.parser_current()?;
     reader.backlog_readable()?;
-    if reader.stored(&state.registry.note_types_overlay)? {
-        return Err(Reason::RegistrySkew);
-    }
     let resolved = match &admitted.name {
         Name::Path(path) => Resolved::Page(reader.page(path)?.ok_or(Reason::NameUnresolved)?),
         Name::Ref(id) => {
@@ -1305,7 +1315,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         }
     }
     let raw = raw_type(&page.frontmatter)?;
-    if raw && !state.sources.whole(&page.body) {
+    if raw && !admitted.header_only && !state.sources.whole(&page.body) {
         return Err(Reason::PageUnported);
     }
     if reader.superseded(&page.path)? || !reader.stored_frontmatter_lacks(&page.path, &reader.state.refuse_keys)? {
@@ -1333,10 +1343,16 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             if owners.len() != 1 || !owners.contains(&page.path) || (derived && duplicated(&reader, &id)?) {
                 return Err(Reason::PageUnported);
             }
-            unapproved(&state.vault, &id)?;
             Some(id)
         }
     };
+    if admitted.header_only {
+        control.stop_reason().map_or(Ok(()), Err)?;
+        return header(request, &page, reference.as_deref(), state, revision);
+    }
+    if let Some(id) = &reference {
+        unapproved(&state.vault, id)?;
+    }
     let cited = match &reference {
         None => None,
         Some(id) => {
@@ -1399,7 +1415,7 @@ fn render(
     // Python takes the title from the reply, so a heading with a link gives it as shown.
     let title = display_title(&page.path, Some(&page.frontmatter), &shown.body)?;
     let id = page_id(reference, &page.path, &page.sha256);
-    let memory_ref = reference.map(|id| format!("{}{id}", state.names.ref_prefix));
+    let memory_ref = memory_ref(reference, state);
     let mut fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
     if let Some(memory_ref) = &memory_ref {
         fields.push(("ref".to_owned(), J::str(memory_ref)));
@@ -1415,6 +1431,56 @@ fn render(
         let version = evidence::version(&page.frontmatter, &page.body);
         fields.extend(version.map(|version| ("evidence_version".to_owned(), J::Str(version))));
     }
+    let mut records = shown.records;
+    if let Some((reply, citing)) = cited {
+        fields.push(("cited_by".to_owned(), reply));
+        records.extend(citing);
+    }
+    Ok(served(request, page, memory_ref, fields, records, false, revision))
+}
+
+/// The reply to `frontmatter_only`. It has no content hash, so Python names the page as it does in a write's reply: title
+/// and short id in place of the path, both of the page's file (`page_names._name_write`).
+fn header(
+    request: &Request,
+    page: &Page,
+    reference: Option<&str>,
+    state: &State,
+    revision: Option<i64>,
+) -> Result<Reply, Reason> {
+    if !in_step(&Path::new(&state.vault.root).join(&page.path), &page.sha256) {
+        return Err(Reason::DerivationBehind);
+    }
+    let memory_ref = memory_ref(reference, state);
+    let mut fields = vec![
+        ("title".to_owned(), J::Str(display_title(&page.path, Some(&page.frontmatter), &page.body)?)),
+        ("id".to_owned(), J::Str(page_id(reference, &page.path, &page.sha256))),
+        ("frontmatter".to_owned(), page.frontmatter.to_json()),
+        ("has_frontmatter".to_owned(), J::Bool(true)),
+    ];
+    fields.extend(memory_ref.as_deref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
+    Ok(served(request, page, memory_ref, fields, Vec::new(), true, revision))
+}
+
+/// The page's file holds the bytes that the store holds. The store writes it a moment after it saves the page.
+fn in_step(file: &Path, sha256: &str) -> bool {
+    fs::read(file).is_ok_and(|bytes| sha256::hex_digest(&bytes) == sha256)
+}
+
+fn memory_ref(reference: Option<&str>, state: &State) -> Option<String> {
+    reference.map(|id| format!("{}{id}", state.names.ref_prefix))
+}
+
+/// The reply with what the door does for it: the release of the page and of `others`, and what Python logs.
+fn served(
+    request: &Request,
+    page: &Page,
+    memory_ref: Option<String>,
+    fields: Vec<(String, J)>,
+    others: Vec<Record>,
+    header_only: bool,
+    revision: Option<i64>,
+) -> Reply {
     let mut records = vec![Record {
         path: page.path.clone(),
         unit: memory_ref.unwrap_or_else(|| page.path.clone()),
@@ -1422,12 +1488,8 @@ fn render(
         fragment: String::new(),
         whole: false,
     }];
-    records.extend(shown.records);
-    if let Some((reply, citing)) = cited {
-        fields.push(("cited_by".to_owned(), reply));
-        records.extend(citing);
-    }
-    Ok(Reply {
+    records.extend(others);
+    Reply {
         id: Some(request.id.clone()),
         status: Status::Served,
         reason: None,
@@ -1439,7 +1501,7 @@ fn render(
                 ("kind", J::str("query_log")),
                 ("tool", J::str("get")),
                 ("read_path", J::str(&page.path)),
-                ("frontmatter_only", J::Bool(false)),
+                ("frontmatter_only", J::Bool(header_only)),
                 ("include_history", J::Bool(false)),
             ]),
             J::obj([
@@ -1450,7 +1512,7 @@ fn render(
         ],
         revision,
         timings: Timings::default(),
-    })
+    }
 }
 
 /// The refusal Python answers for a ref no page holds: `memory_refs.ReferenceError`
@@ -1538,8 +1600,10 @@ mod tests {
             "vault": {
                 "root": "/v", "managed": "/v/Knowledge Base", "managed_prefix": "Knowledge Base/",
                 "store_mode": true, "layout": "nested", "governance": "/v/Knowledge Base/_Governance",
-                "policy_empty": true, "access": {"file": "/v/Knowledge Base/_access.yaml", "harmless": null},
-                "approvals": "/v/Knowledge Base/_Approvals", "conflict_markers": [".sync-conflict-"], "custody": false, "held_fs": true,
+                "policy_empty": true,
+                "conflict_markers": [".sync-conflict-"],
+                "access": {"file": "/v/Knowledge Base/_access.yaml", "harmless": null},
+                "approvals": "/v/Knowledge Base/_Approvals", "custody": false, "held_fs": true,
                 "layer_roots": ["Knowledge Base/Records"],
             },
             "store": {
@@ -1554,7 +1618,7 @@ mod tests {
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
             "sources": {"corrections": "/none", "beside": [".parts"], "extracted": "## Extracted text", "window": 5},
-            "registry": {"note_types": "", "note_types_overlay": "Knowledge Base/_Schema/note-types.yaml"},
+            "registry": {"note_types": ""},
             "refuse_keys": ["media_type"],
             "reserved": {"exact": ["collections.sqlite"], "trees": ["face-deletion"]},
             "scan_skip": {"names": ["_trash"], "prefixes": [".exomem-batch-"]},
@@ -1571,6 +1635,38 @@ mod tests {
     }
 
     #[test]
+    fn only_a_stated_frontmatter_only_asks_for_the_frontmatter() {
+        let read = |args: Value| page_argument(&args);
+        for (options, header_only) in [
+            (serde_json::json!(null), false),
+            (serde_json::json!({}), false),
+            (serde_json::json!({"frontmatter_only": false}), false),
+            (serde_json::json!({"frontmatter_only": true}), true),
+        ] {
+            assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Ok(("a".into(), header_only)));
+        }
+        for options in [
+            serde_json::json!({"frontmatter_only": "true"}),
+            serde_json::json!({"frontmatter_only": true, "links": true}),
+            serde_json::json!({"for_edit": true}),
+            serde_json::json!("frontmatter_only"),
+        ] {
+            assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Err(Reason::ArgsUnported));
+        }
+    }
+
+    /// Catches a frontmatter reply with the new version's id while Python still takes the id from the old file.
+    #[test]
+    fn a_page_is_in_step_only_while_its_file_holds_the_stored_bytes() {
+        let file = std::env::temp_dir().join(format!("evermatter-in-step-{}.md", std::process::id()));
+        fs::write(&file, "# Tides\n").unwrap();
+        assert!(in_step(&file, &sha256::hex_digest(b"# Tides\n")));
+        assert!(!in_step(&file, &sha256::hex_digest(b"# Tides, corrected\n")));
+        fs::remove_file(&file).unwrap();
+        assert!(!in_step(&file, &sha256::hex_digest(b"# Tides\n")), "no file");
+    }
+
+    #[test]
     fn a_name_is_a_canonical_ref_a_short_id_or_a_plain_stored_path() {
         let state = state();
         let id = "181aed12-961a-4507-a291-5121428bc89e";
@@ -1584,6 +1680,9 @@ mod tests {
         for spelled in ["Notes/Insights/Retry policy.md", "Notes/Insights/Retry policy", path.trim_end_matches(".md")] {
             assert_eq!(name_of(spelled, &state), Ok(Name::Path(path.into())));
         }
+        // Catches a title's usual marks sending every read of its page to Python.
+        let marked = "Knowledge Base/Notes/Caf\u{e9} \u{2014} it's (now) open, a & b; c + d.md";
+        assert_eq!(name_of(marked, &state), Ok(Name::Path(marked.into())));
         for refused in [
             "Retry policy#Limits",
             "[[Retry policy]]",
@@ -1593,7 +1692,10 @@ mod tests {
             "Knowledge Base/Notes/a .md",
             "Knowledge Base/_Schema/a.md",
             "Knowledge Base/Notes/v1.2.md",
-            "Knowledge Base/Notes/Caf\u{e9}.md",
+            "Knowledge Base/Notes/Cafe\u{301}.md",
+            "Knowledge Base/Notes/a\u{ff0e}b.md",
+            "Knowledge Base/Notes/a#b.md",
+            "Knowledge Base/Face-Deleti\u{ba}n/a.md",
             "Knowledge Base/Notes/CON.md",
             "Knowledge Base/Notes/skill.md",
             "Knowledge Base/Face-Deletion/a.md",

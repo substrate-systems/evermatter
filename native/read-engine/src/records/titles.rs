@@ -5,7 +5,7 @@
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
 
-use super::{age_members, header_text, header_value, text_of, Collection, Kept, Kind, Lacks, Name, Query, Shown, PENDING_CREATE};
+use super::{age_members, header_text, header_value, text_of, Collection, Kept, Kind, Name, Query, Shown, PENDING_CREATE};
 use crate::filters::{Filter, Op};
 use crate::json::J;
 use crate::links;
@@ -186,7 +186,6 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
         searched.push((collection, name, field, details));
     }
 
-    let mut lacks = Lacks::new(state.pending_saves);
     if searched.is_empty() {
         let (code, summary) = match (not_set_up, unsupported) {
             (0, 0) => {
@@ -195,7 +194,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
                     ("coverage", J::str("complete")),
                     ("matches", J::Arr(Vec::new())),
                 ];
-                return Ok((J::obj(lacks.member().into_iter().chain(reply)), Vec::new()));
+                return Ok((J::obj(reply), Vec::new()));
             }
             (0, _) => ("TITLE_LOOKUP_UNSUPPORTED", &lookup.unsupported),
             _ => ("TITLE_LOOKUP_NOT_SET_UP", &lookup.not_set_up),
@@ -206,17 +205,13 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
             ("matches", J::Arr(Vec::new())),
             ("diagnostics", J::obj([("code", J::str(code))])),
         ];
-        return Ok((J::obj(lacks.member().into_iter().chain(reply)), Vec::new()));
+        return Ok((J::obj(reply), Vec::new()));
     }
 
     let (mut matches, mut records, mut size) = (Vec::new(), Vec::new(), 2);
-    let mut unread = Vec::new();
     for (collection, name, field, details) in &searched {
         let filter = Filter::new(field.clone(), Op::Eq, &title, true).map_err(|_| Reason::ArgsUnported)?;
         let found = query.select(collection, &[filter], None, false, 0..limit + 1 - matches.len(), 0)?;
-        if found.cut_after.is_some() {
-            unread.push(J::str(name.as_str()));
-        }
         // The next page needs a cursor that only Python can make.
         if matches.len() + found.page.len() > limit {
             return Err(Reason::PageUnported);
@@ -261,20 +256,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
         }
     }
 
-    if unread.len() == searched.len() && matches.is_empty() {
-        return Err(Reason::Deadline);
-    }
-    let partial = not_set_up + unsupported + unread.len() > 0;
-    if !unread.is_empty() {
-        lacks.add(
-            format!(
-                "The time for this call ended before {} collections were searched in full, so a row with this title can \
-                 be missing. Name one of them in `collection` to search it alone.",
-                unread.len()
-            ),
-            ("unsearched", J::Arr(unread)),
-        );
-    }
+    let partial = not_set_up + unsupported > 0;
     let said = if matches.is_empty() {
         "Found no matching title in the collections checked."
     } else {
@@ -285,7 +267,7 @@ pub(super) fn serve(query: &Query, lookup: &Lookup, wanted: &Wanted) -> Result<(
         ("coverage", J::str(if partial { "partial" } else { "complete" })),
         ("matches", J::Arr(matches)),
     ];
-    Ok((J::obj(lacks.member().into_iter().chain(reply)), records))
+    Ok((J::obj(reply), records))
 }
 
 /// A matching row's key and its details, in the order that the store keeps its fields in.

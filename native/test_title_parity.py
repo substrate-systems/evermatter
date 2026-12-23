@@ -10,7 +10,7 @@ import asyncio
 import pytest
 from fastmcp import Client
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
     derived,
@@ -36,7 +36,7 @@ def page(title: str) -> str:
 
 def test_a_page_is_found_by_its_name_exactly_when_python_finds_that_one_page(vault_root, engine, monkeypatch):  # noqa: F811
     _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
 
     async def scenario():

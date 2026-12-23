@@ -45,6 +45,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from . import read_door
 from .logging_config import resolve_log_dir
 
 log = logging.getLogger(__name__)
@@ -291,7 +292,10 @@ def log_get_call(
     stronger recency signal than a find-surfacing). Logs ONLY the canonical
     path, never the body.
     """
-    if _disabled():
+    again = read_door.left_to_record(
+        "query_log", tool="get", read_path=read_path, frontmatter_only=frontmatter_only,
+        include_history=include_history)
+    if again or _disabled():
         return
     try:
         _append(

@@ -23,7 +23,7 @@ from _public_call import public_call
 from fastmcp import Client
 from test_collection_store_migration import OPERATOR, stop_writer
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
-from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_vault_store_default_migration import RELEASED, _lease_environment
 
 from evermatter import (
@@ -63,6 +63,9 @@ NORMALISED = {
 
 INSIGHTS = "Knowledge Base/Notes/Insights"
 
+#: The option of a read that returns a page's frontmatter alone.
+HEADER = {"options": {"frontmatter_only": True}}
+
 #: The surface that the server in this process answers on.
 SURFACE = capabilities.ActiveSurfaceDescriptor(
     surface="mcp", profile="product", tier2_enabled=False, product_commands=(),
@@ -70,7 +73,8 @@ SURFACE = capabilities.ActiveSurfaceDescriptor(
 )
 
 #: Frontmatter that PyYAML types in every way the engine's parser must match: dates and times, base and
-#: sexagesimal integers, floats, booleans, nulls, quoting, flow and block collections and block scalars.
+#: sexagesimal integers, floats, booleans, nulls, quoting, flow and block collections, block scalars and wrapped
+#: scalars.
 ODD = """---
 type: insight
 title: Odd scalars
@@ -123,6 +127,16 @@ lit: |
 fold: >-
   one
   two
+wrapped: a value that
+  goes on
+
+  after a blank line
+wrapped_dq: "a value \\
+  \\ that goes
+  on"
+wrapped_list:
+- an item that
+  goes on
 sources: []
 tags: [alpha, beta]
 ---
@@ -193,10 +207,14 @@ async def call(client, tool: str, args: dict) -> dict:
 async def python_read(client, args: dict, *, current: Path | None = None) -> dict:
     """Python's reply. With `current`, the vault whose links resolve first: Python shows a link by its title only
     while a background pass has the pages of the newest save, and the engine always does."""
-    if current is not None:
-        await asyncio.to_thread(find._get_query_resolver, current)  # noqa: SLF001
-    result = await client.call_tool(*public_call("read_page", args), raise_on_error=False)
-    return {key: value for key, value in result.structured_content.items() if key not in NORMALISED}
+    for _attempt in range(20):
+        if current is not None:
+            await asyncio.to_thread(find._get_query_resolver, current)  # noqa: SLF001
+        reply = (await client.call_tool(*public_call("read_page", args), raise_on_error=False)).structured_content
+        # A commit of the service's own between the two calls makes the names old again, and the reply says so.
+        if current is None or "pictures_unchecked" not in reply:
+            break
+    return {key: value for key, value in reply.items() if key not in NORMALISED}
 
 
 def owner_frame(root: Path) -> dict:
@@ -213,7 +231,7 @@ def owner_frame(root: Path) -> dict:
         state = {"read": read_engine_client.read_frame_state(root)}
     return {
         "principal": read_engine_client.principal_frame(root, principal.effective_principal()),
-        "budget_ms": 5000,
+        "budget_ms": PATIENT["hard_bound_ms"],
         "guard_reserve_ms": 100,
         "store": {
             "root": str(store.parent), "store_id": identity["store_id"], "instance_id": identity["instance_id"],
@@ -277,7 +295,7 @@ def save(root: Path, rel: str, text: str) -> None:
 
 def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_root, engine, monkeypatch):  # noqa: F811
     _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
 
     async def scenario():
@@ -289,10 +307,15 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             })
             assert "path" in created, created
             path = created["path"]
+            # A file outside the store whose header the engine cannot read: it stops no link that it cannot answer.
+            unread = "---\nkinds: [a,\n  b]\n---\n\nWrite \\x41 for A.\n"
+            (vault_root / "Tide table.md").write_text(unread, encoding="utf-8")
             odd = f"{INSIGHTS}/Odd scalars.md"
             await asyncio.to_thread(save, vault_root, odd, ODD + LINKS)
             await asyncio.to_thread(save, vault_root, path, await asyncio.to_thread(stored, vault_root, path) + LINKS)
-            for rel in (path, odd):
+            marked = f"{INSIGHTS}/L'été — harbour, quay (old) & b; c + d.md"
+            await asyncio.to_thread(save, vault_root, marked, "---\ntype: insight\n---\n\nSee [[Odd scalars]].\n")
+            for rel in (path, odd, marked):
                 await derived(vault_root, rel)
 
             read = await python_read(client, {"page": path}, current=vault_root)
@@ -309,6 +332,15 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "title": {"page": "Retry policy"},
                 "path below the managed root": {"page": path.removeprefix("Knowledge Base/")},
                 "path without its extension": {"page": path.removesuffix(".md")},
+                "frontmatter": {"page": path, **HEADER},
+                "frontmatter by title": {"page": "Retry policy", **HEADER},
+                "frontmatter of a page without an id": {"page": odd, **HEADER},
+                "frontmatter of a ref no page holds": {"page": missing, **HEADER},
+                "path with the marks of a title": {"page": marked},
+                "file name with the marks of a title": {"page": marked.rpartition("/")[2].removesuffix(".md")},
+                "frontmatter of a path with marks": {"page": marked, **HEADER},
+                "no option": {"page": path, "options": {}},
+                "the option, off": {"page": path, "options": {"frontmatter_only": False}},
             }
             for shape, args in claimed.items():
                 oracle = await python_read(client, args, current=vault_root)
@@ -320,6 +352,9 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             assert [(record["path"], record["unit"]) for record in served.records] == [(path, read["ref"]), (odd, odd)]
             assert [intent["kind"] for intent in served.intents] == ["query_log", "heat"]
             assert served.revision is not None
+            served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path, **HEADER})
+            assert [(record["path"], record["unit"]) for record in served.records] == [(path, read["ref"])]
+            assert [intent.get("frontmatter_only") for intent in served.intents] == [True, None]
 
             # An approval decides the one page that it names, from the next read on.
             steps = {name: f"{INSIGHTS}/{name}.md" for name in ("Release steps", "Rollback steps")}
@@ -339,6 +374,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 assert (await python_read(client, {"page": rel}))["approval"] == "approved"
                 served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": rel})
                 assert (served.status, served.reason) == ("not_served", "approval"), name
+                same_reply(await python_read(client, {"page": rel, **HEADER}),
+                           await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": rel, **HEADER}), name)
             same_reply(await python_read(client, {"page": path}, current=vault_root),
                        await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path}), "beside approvals")
 
@@ -352,10 +389,11 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 fresh_read = await python_read(client, {"page": fresh})
                 assert underived(vault_root, fresh), "the case reads a page its derivation has not reached"
                 for shape in ("path", "ref", "id"):
-                    args = {"page": fresh_read[shape]}
-                    oracle = await python_read(client, args)
-                    served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
-                    same_reply(oracle, served, f"fresh page by {shape}")
+                    for extra in ({}, HEADER):
+                        args = {"page": fresh_read[shape], **extra}
+                        oracle = await python_read(client, args)
+                        served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                        same_reply(oracle, served, f"fresh page by {shape} {extra}")
 
             refused = {
                 "missing path": ({"page": f"{INSIGHTS}/No such page.md"}, {}, "name_unresolved"),
@@ -364,7 +402,7 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "history": ({"page": path, "part": "history"}, {}, "args_unported"),
                 "units": ({"page": path, "part": "units"}, {}, "args_unported"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
-                "options": ({"page": path, "options": {"links": True}}, {}, "args_unported"),
+                "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),
                 "a ceiling": (
                     {"page": path},
@@ -391,8 +429,11 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             rules = kbdir.managed_root(vault_root) / access.ACCESS_FILENAME
             for text, reason in (("excluded: [Archive]", "governance"), ("readonly: [Notes]", None), (": [", None)):
                 rules.write_text(f"{text}\n", encoding="utf-8")
+                oracle = await python_read(client, {"page": path}, current=vault_root)
                 reply = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
                 assert reply.reason == reason, text
+                if reason is None:
+                    same_reply(oracle, reply, text)
             rules.unlink()
             served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
             assert served.served, "with both gone the engine serves again"

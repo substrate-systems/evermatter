@@ -16,7 +16,6 @@ probe. Nothing here creates the file for a prober: no door has ever run when the
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import os
 import time
 from collections.abc import Iterator
@@ -24,6 +23,9 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import runtime_state
+
+if os.name != "nt":  # Windows has no fcntl, and no door either: `runtime_state.worker_directory` is None there.
+    import fcntl
 
 
 def _path(vault_root: os.PathLike[str] | str, runtime_dir: os.PathLike[str] | str | None, *, create: bool) -> Path | None:
@@ -53,8 +55,10 @@ def flight(vault_root: os.PathLike[str] | str, runtime_dir: os.PathLike[str] | s
         yield
     finally:
         if descriptor is not None:
+            # The time is named: the kernel's own for a file runs some milliseconds behind the clock that a prober reads.
+            now = time.time_ns()
             with contextlib.suppress(OSError):
-                os.utime(descriptor)
+                os.utime(descriptor, ns=(now, now))
             os.close(descriptor)
 
 

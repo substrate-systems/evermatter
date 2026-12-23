@@ -507,7 +507,7 @@ class EvermatterFastMCP(FastMCP):
 
             app.add_middleware(Gate)
         elif os.environ.get(read_door.CONTROL_ENV):
-            app.add_middleware(read_door.PassNoted)
+            app.add_middleware(read_door.DoorNoted)
         if isinstance(self.auth, CloudCellTokenVerifier) and proof_only:
             from fastmcp.server.auth.middleware import RequireAuthMiddleware
 
@@ -1082,6 +1082,7 @@ def _record_ledger_row(
         mcp_retry_scope,
     )
     from .governance.principal import resolve_mcp_principal
+    from .recall_canary import CANARY_CLIENT_NAME
 
     # Snapshot diagnostics under the request. The worker needs its call token,
     # not its credential, HTTP request, or FastMCP session.
@@ -1092,6 +1093,9 @@ def _record_ledger_row(
     fields = None
     try:
         identity = mcp_caller_identity()
+        if read_door.asked_again():
+            # The shadow repeats a read. Its row counts as the service's own probe, not as the client's use.
+            identity = {**identity, "client_name": CANARY_CLIENT_NAME}
         try:
             features = mcp_protocol_features()
         except Exception:  # noqa: BLE001 - a missing census must not lose the row
@@ -1134,6 +1138,8 @@ def _record_ledger_row(
         )
     except Exception:  # noqa: BLE001 - the ledger must never break a call
         pass
+    if passed is not None and passed["name"] != f"door.pass.{read_door.NOT_A_READ}":
+        call_ledger.note_implementation("fallback")
     snapshot_ms = (time.perf_counter() - started) * 1000
     if (attempt := read_door.ATTEMPT.get()) is not None:
         # This is the read door. The ledger is one hash chain, so only the worker appends to it.

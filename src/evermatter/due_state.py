@@ -308,7 +308,7 @@ _SCHEDULE_LOCK = threading.Lock()
 
 #: Emission governance state, keyed by (session, audience, vault, scope). It is
 #: per-conversation presentation state, not a durable fact about the vault, so it
-#: lives in memory, or, for a worker that a service manager supervises, in the
+#: lives in memory, or, for a worker with a read door beside it, in the
 #: vault's shared file (`session_emission`), which the manager forgets when the
 #: service starts: a restart of the service changes what an agent is told, a
 #: restart of the worker does not. The vault is in the key because one process can
@@ -5943,8 +5943,8 @@ def claim(
     """Replace the carrier's value only while the ledger still holds what it read.
 
     A late delivery cannot overwrite a claim another reply recorded after its
-    preparation. In a supervised worker the ledger is a file that the read door
-    also claims against; a claim never waits on it, and a file another process
+    preparation. Beside a read door the ledger is a file that the door also
+    claims against; a claim never waits on it, and a file another process
     holds is a lost claim.
     """
     key = (*emission_key(vault_root, session=session), scope)

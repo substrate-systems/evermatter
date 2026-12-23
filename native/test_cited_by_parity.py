@@ -23,7 +23,7 @@ from test_query_records_parity import (
     collection,
     pages,
 )
-from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     engine_read,
     landed,
@@ -34,7 +34,7 @@ from test_read_page_parity import (  # noqa: F401
     vault_root,
 )
 
-from evermatter import read_engine_client
+from evermatter import freshness, read_engine_client, semantic_contract
 from evermatter import server as server_module
 from evermatter.collection_store import capability, reference_index
 from evermatter.governance import egress
@@ -75,7 +75,7 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
     monkeypatch.setattr(
         capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1, capability.COLLECTION_VIEWS_V1})
     _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
 
     def ref(page: str) -> str:
@@ -128,6 +128,12 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
             quay, records = await compare("Quay")
             assert quay["count"] == 13 and len(quay["items"]) == 10 and quay["more"], quay
             assert len(records) == 1 + 1 + 10, "the page, the collection and each shown row"
+            # Python needs its published index only to find the cited page. The citations come from the store on both sides.
+            freshness.clear()
+            semantic_contract.reset_corpus_context_cache()
+            oracle, served = await both("Quay")
+            assert oracle["cited_by"] == {"state": "unavailable"}
+            assert served.reply["cited_by"] == quay
             mole, _ = await compare("Mole")
             assert mole["count"] == 5 and mole["more"] is None, mole
             spit, records = await compare("Spit")

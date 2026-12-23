@@ -14,6 +14,7 @@ import logging
 import math
 import os
 import socket
+import subprocess
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -48,12 +49,13 @@ class ReadDoorSupervisor(ReadEngineSupervisor):
         python: Callable[[], str | None],
         command: Callable[[str], list[str]],
         environment: Callable[[], dict[str, str]],
-        advertise: Callable[[read_door.Routes | None], None],
+        advertise: Callable[..., None],
         memory_bytes: int,
         **options: Any,
     ):
         """``command`` gives the door module's command line under one interpreter, and ``environment`` the worker's
-        environment. ``advertise`` hands the ingress the door's routes, or None when no door asks for any."""
+        environment. ``advertise`` hands the ingress the requests that the door asks for and those that it asks copies
+        of, or None for each while no door is ready."""
         # The door waits for its worker as long as that takes, and only a door that answered can fail a probe.
         super().__init__(
             runtime_dir / read_door.SOCKET_NAME, binary=lambda: _path(python()), memory_bytes=memory_bytes,
@@ -69,7 +71,7 @@ class ReadDoorSupervisor(ReadEngineSupervisor):
         ]
 
     def _environment(self) -> dict[str, str]:
-        return self._child_environment()
+        return read_door.environment(self._child_environment())
 
     def _probe(self) -> dict[str, Any]:
         connection = _UnixConnection(self.socket_path, 1.0)
@@ -85,15 +87,17 @@ class ReadDoorSupervisor(ReadEngineSupervisor):
             raise read_engine_client.EngineFailure("door_protocol")
         return found
 
-    async def _watch(self, *args: Any) -> str:
+    async def _watch(self, process: subprocess.Popen, *args: Any) -> str:
         try:
-            return await super()._watch(*args)
+            outcome = await super()._watch(process, *args)
         finally:
             self._advertise(None)
+        # A busy machine can bring this end about repeatedly, so the status counts it by its own name.
+        return "worker_slow" if outcome == "exited" and process.returncode == read_door.WORKER_SLOW else outcome
 
     def _answered(self, found: dict[str, Any]) -> None:
         self.reason = found.get("waiting")
-        self._advertise(read_door.Routes.from_json(found["routes"]) if found.get("routes") else None)
+        self._advertise(*(read_door.Routes.from_json(found.get(asked)) for asked in ("routes", "shadowed")))
 
 
 def _path(python: str | None) -> Path | None:
@@ -111,7 +115,7 @@ def attach(manager: Any, directory: Path, *, host: str, port: int) -> None:
     runtime = manager.runtime
     # An engine runs, so its supervisor already read this policy.
     memory = None if manager.read_engine is None else runtime_resources.resolve_policy().read_door_memory_bytes
-    if memory is None or not read_door.served_commands():
+    if memory is None or not read_door.commands_in("on", "shadow"):
         return
     manager.ingress.door = upstream = DoorUpstream(directory / read_door.SOCKET_NAME)
     manager.read_door = ReadDoorSupervisor(
@@ -129,8 +133,11 @@ def attach(manager: Any, directory: Path, *, host: str, port: int) -> None:
 
 def status(manager: Any) -> dict[str, Any]:
     if manager.read_door is not None:
-        return {**manager.read_door.status(), "ingress": manager.ingress.door.status()}
-    if not read_door.served_commands():
+        found = manager.read_door.status()
+        for command, reasons in ((found["door"] or {}).get("on_unproven") or {}).items():
+            found["summary"] += f"; {command} is on, and its shadow in this release forbids that: {'; '.join(reasons)}"
+        return {**found, "ingress": manager.ingress.door.status()}
+    if not read_door.commands_in("on", "shadow"):
         reason = "switch"
     elif manager.read_engine is None:
         reason = "no_read_engine"

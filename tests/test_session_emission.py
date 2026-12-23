@@ -1,4 +1,4 @@
-"""A supervised worker keeps what each conversation was told in a file that its read door shares.
+"""A worker beside a read door keeps what each conversation was told in a file that the door shares.
 
 Each test runs the worker's own `due_state` and `pending_recall` functions over a real runtime directory, and the
 cross-process cases use real processes.
@@ -8,8 +8,8 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import textwrap
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,14 +24,13 @@ SESSION = "conversation-1"
 
 
 @pytest.fixture
-def runtime(tmp_path, monkeypatch):
-    """The runtime directory a service manager hands its worker."""
-    directory = tmp_path / "runtime"
-    directory.mkdir(mode=0o700)
-    monkeypatch.setattr(runtime_state, "worker_directory", lambda: directory)
-    due_state.reset_emission_state()
-    yield directory
-    due_state.reset_emission_state()
+def runtime(monkeypatch):
+    """The runtime directory a service manager hands its worker. Its path stays short, as a Unix socket needs it."""
+    with tempfile.TemporaryDirectory(prefix="se-") as name:
+        monkeypatch.setattr(runtime_state, "worker_directory", lambda: Path(name))
+        due_state.reset_emission_state()
+        yield Path(name)
+        due_state.reset_emission_state()
 
 
 @pytest.fixture
@@ -98,12 +97,11 @@ def test_a_file_that_another_process_is_writing_is_a_lost_claim_at_once(runtime,
     holder = sqlite3.connect(path, isolation_level=None)
     holder.execute("BEGIN IMMEDIATE")  # another process is in the middle of a write
     try:
-        started = time.monotonic()
         won = due_state.claim(SCOPE, "second", previous="first", vault_root=vault, session=SESSION)
         released = due_state.release(SCOPE, "first", previous=None, vault_root=vault, session=SESSION)
-        elapsed = time.monotonic() - started
         assert (won, released) == (False, False)
-        assert elapsed < 0.5, f"a busy file is a lost claim, never a wait ({elapsed:.2f} s)"
+        patience = session_emission.shared(vault)._open().execute("PRAGMA busy_timeout").fetchone()
+        assert patience == (0,), "a busy file is a lost claim at once, never a wait"
         assert due_state.acknowledged(SCOPE, vault_root=vault, session=SESSION) == "first", "readers are not blocked"
     finally:
         holder.execute("ROLLBACK")

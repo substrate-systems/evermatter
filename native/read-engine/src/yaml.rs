@@ -2,11 +2,11 @@
 //! with PyYAML's safe loader (`vault.yaml_safe_load`, vault.py:9227): libyaml parses, and PyYAML's
 //! YAML 1.1 resolvers and SafeConstructor type each plain scalar. This module ports those resolvers and
 //! constructors (yaml/resolver.py, yaml/constructor.py) for a block-structured subset, and answers
-//! `Outside` for anything past it: tabs, multi-line plain or quoted scalars, tags, merges, directives,
+//! `Outside` for anything past it: tabs, flow collections over several lines, tags, merges, directives,
 //! duplicate keys, and the block-scalar forms it does not port. The engine then refuses the page; it
 //! never guesses what PyYAML would have built.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::json::J;
 
@@ -68,6 +68,34 @@ pub struct Outside(pub &'static str);
 
 type Parsed<T> = Result<T, Outside>;
 
+/// The answer of `parse_while` when its caller has no time left.
+pub const STOPPED: Outside = Outside("stopped");
+
+#[cfg(test)]
+thread_local! {
+    static READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Count `characters` as read, so that a test sees what a header costs without a clock. Nothing outside a test.
+#[inline(always)]
+fn read(_characters: usize) {
+    #[cfg(test)]
+    READ.with(|read| read.set(read.get() + _characters));
+}
+
+/// The deepest nesting of collections this port reads. Each level costs the thread stack, whose end stops the whole
+/// process. Python reads some deeper texts, so a deeper one is refused, not decided.
+const MAX_DEPTH: usize = 64;
+
+/// The depth of a collection inside one at `depth`.
+fn below(depth: usize) -> Parsed<usize> {
+    if depth < MAX_DEPTH {
+        Ok(depth + 1)
+    } else {
+        Err(Outside("collections nest too deep"))
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Line<'a> {
     indent: usize,
@@ -79,15 +107,25 @@ struct Parser<'a> {
     lines: Vec<Line<'a>>,
     pos: usize,
     mode: Mode,
+    /// How many open collections hold the line at `pos`.
+    depth: usize,
     anchors: HashMap<String, Y>,
+    /// Whether the caller still has time, asked before each entry.
+    live: &'a dyn Fn() -> bool,
 }
 
 /// Load `text` as one block mapping.
 pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
+    parse_while(text, mode, &|| true)
+}
+
+/// The same, while `live` holds: the caller's deadline ends the reading between two entries, with `STOPPED`.
+pub fn parse_while(text: &str, mode: Mode, live: &dyn Fn() -> bool) -> Parsed<Y> {
     let mut lines = Vec::new();
     for raw in text.split('\n') {
-        if raw.contains('\t') || raw.contains('\r') {
-            return Err(Outside("tab or carriage return"));
+        // libyaml ends a line at each of the last four.
+        if raw.contains(['\t', '\r', '\u{85}', '\u{2028}', '\u{2029}']) {
+            return Err(Outside("tab or unusual line end"));
         }
         if raw.starts_with("---") || raw.starts_with("...") || raw.starts_with('%') {
             return Err(Outside("document marker or directive"));
@@ -102,7 +140,9 @@ pub fn parse(text: &str, mode: Mode) -> Parsed<Y> {
         lines,
         pos: 0,
         mode,
+        depth: 0,
         anchors: HashMap::new(),
+        live,
     };
     parser.skip();
     match parser.current() {
@@ -144,6 +184,10 @@ impl<'a> Parser<'a> {
         }
     }
 
+    fn go_on(&self) -> Parsed<()> {
+        if (self.live)() { Ok(()) } else { Err(STOPPED) }
+    }
+
     fn block(&mut self, indent: usize) -> Parsed<Y> {
         match self.current() {
             Some(line) if is_seq_item(line.text) => self.seq(indent),
@@ -153,8 +197,12 @@ impl<'a> Parser<'a> {
     }
 
     fn map(&mut self, indent: usize) -> Parsed<Y> {
+        let inside = below(self.depth)?;
+        let outer = std::mem::replace(&mut self.depth, inside);
         let mut entries: Vec<(String, Y)> = Vec::new();
+        let mut keys = HashSet::new();
         loop {
+            self.go_on()?;
             self.skip();
             let Some(line) = self.current() else { break };
             if line.indent < indent {
@@ -165,19 +213,23 @@ impl<'a> Parser<'a> {
             }
             self.pos += 1;
             let (key, rest) = split_key(line.text)?;
-            if entries.iter().any(|(name, _)| *name == key) {
+            if !keys.insert(key.clone()) {
                 // PyYAML keeps the last of two equal keys; a page that repeats one is refused instead.
                 return Err(Outside("duplicate key"));
             }
             let value = self.value(indent, rest, true)?;
             entries.push((key, value));
         }
+        self.depth = outer;
         Ok(Y::Map(entries))
     }
 
     fn seq(&mut self, indent: usize) -> Parsed<Y> {
+        let inside = below(self.depth)?;
+        let outer = std::mem::replace(&mut self.depth, inside);
         let mut items = Vec::new();
         loop {
+            self.go_on()?;
             self.skip();
             let Some(line) = self.current() else { break };
             if line.indent != indent || !is_seq_item(line.text) {
@@ -209,6 +261,7 @@ impl<'a> Parser<'a> {
                 items.push(self.value(indent, body, false)?);
             }
         }
+        self.depth = outer;
         Ok(Y::Seq(items))
     }
 
@@ -231,6 +284,9 @@ impl<'a> Parser<'a> {
                 return Err(Outside("anchor"));
             }
             let (name, after) = anchored.split_once(' ').unwrap_or((anchored, ""));
+            if after.trim_start_matches(' ').starts_with('&') {
+                return Err(Outside("two anchors on one value"));
+            }
             let value = self.value(parent, after, in_map)?;
             self.anchors.insert(name.to_owned(), value.clone());
             return Ok(value);
@@ -253,7 +309,7 @@ impl<'a> Parser<'a> {
             return self.block_scalar(parent, rest);
         }
         let value = if rest.starts_with('[') || rest.starts_with('{') {
-            let mut cursor = Cursor { text: rest, at: 0 };
+            let mut cursor = Cursor { text: rest, at: 0, depth: self.depth };
             let value = cursor.flow()?;
             let after = &rest[cursor.at..];
             if !after.is_empty() && !comment_or_empty(after) {
@@ -261,15 +317,50 @@ impl<'a> Parser<'a> {
             }
             value
         } else if rest.starts_with('\'') || rest.starts_with('"') {
-            let (text, after) = quoted(rest)?;
-            if !after.is_empty() && !comment_or_empty(after) {
-                return Err(Outside("text after a quoted scalar"));
-            }
-            Y::Str(text)
+            Y::Str(self.quoted_value(rest)?)
         } else {
-            resolve(plain(rest)?)?
+            resolve(&self.plain_value(parent, rest)?)?
         };
         self.end_of_value(parent, value)
+    }
+
+    /// A quoted scalar, over as many lines as it takes to its closing quote, whatever their indentation.
+    fn quoted_value(&mut self, rest: &str) -> Parsed<String> {
+        let (text, after) = match quoted(rest) {
+            Err(OPEN) => {
+                // Only the lines up to the closing quote: a header can hold many such values.
+                let quote = rest.chars().next().unwrap_or_default();
+                let below = &self.lines[self.pos..];
+                let last = below.iter().position(|line| closes(line.text, quote)).ok_or(OPEN)?;
+                let lines = below[..=last].iter().map(|line| line.text);
+                let joined = std::iter::once(rest).chain(lines).collect::<Vec<_>>().join("\n");
+                read(joined.len());
+                self.pos += last + 1;
+                let (text, after) = quoted(&joined)?;
+                (text, after.to_owned())
+            }
+            found => found.map(|(text, after)| (text, after.to_owned()))?,
+        };
+        if !after.is_empty() && !comment_or_empty(&after) {
+            return Err(Outside("text after a quoted scalar"));
+        }
+        Ok(text)
+    }
+
+    /// A plain scalar and the deeper lines that continue it. A comment ends it.
+    fn plain_value(&mut self, parent: usize, rest: &str) -> Parsed<String> {
+        let mut text = plain(rest)?.to_owned();
+        let mut ended = rest.contains(" #");
+        while !ended {
+            let blank = self.lines[self.pos..].iter().take_while(|line| line.text.is_empty()).count();
+            let next = self.lines.get(self.pos + blank);
+            let Some(line) = next.filter(|line| line.indent > parent && !line.text.starts_with('#')) else { break };
+            text.push_str(&fold(blank));
+            text.push_str(uncommented(line.text)?);
+            ended = line.text.contains(" #");
+            self.pos += blank + 1;
+        }
+        Ok(text)
     }
 
     /// A scalar or flow value ends its line: a deeper line after it would continue it.
@@ -324,8 +415,11 @@ impl<'a> Parser<'a> {
 /// Whether `text` (a sequence item's body) is a mapping entry: a key and then `:` with a space or the end.
 fn opens_map_entry(text: &str) -> Parsed<bool> {
     if text.starts_with('\'') || text.starts_with('"') {
-        let (_, after) = quoted(text)?;
-        return Ok(after == ":" || after.starts_with(": "));
+        return match quoted(text) {
+            // A key ends on its line.
+            Err(OPEN) => Ok(false),
+            found => found.map(|(_, after)| after == ":" || after.starts_with(": ")),
+        };
     }
     if text.starts_with(['[', '{', '&', '*']) {
         return Ok(false);
@@ -347,6 +441,10 @@ pub fn split_key(text: &str) -> Parsed<(String, &str)> {
         }
         return Ok((key, rest));
     }
+    // At the start of a line libyaml drops the mark or refuses the text, and the older loader keeps it.
+    if text.starts_with('\u{feff}') {
+        return Err(Outside("byte-order mark before a key"));
+    }
     if text.starts_with(INDICATORS) {
         return Err(Outside("key starts with an indicator"));
     }
@@ -365,90 +463,129 @@ pub fn split_key(text: &str) -> Parsed<(String, &str)> {
     }
 }
 
-/// A plain scalar on one line in block context, without its trailing comment.
-fn plain(text: &str) -> Parsed<&str> {
-    let end = text.find(" #").unwrap_or(text.len());
-    let value = text[..end].trim_end_matches(' ');
-    let mut chars = value.chars();
-    let first = chars.next().ok_or(Outside("empty plain scalar"))?;
-    let second = chars.next();
-    let starts_indicator = INDICATORS.contains(&first)
-        && !(first == '-' && second.is_some_and(|next| next != ' '));
-    if starts_indicator || value.contains(": ") || value.ends_with(':') {
+/// What a flow scalar holds for the break between two of its lines: a line break for each blank line between
+/// them, else a space.
+fn fold(blank: usize) -> String {
+    if blank == 0 { " ".to_owned() } else { "\n".repeat(blank) }
+}
+
+/// One line of a plain scalar in block context, without its trailing comment.
+fn uncommented(text: &str) -> Parsed<&str> {
+    let value = text[..text.find(" #").unwrap_or(text.len())].trim_end_matches(' ');
+    if value.contains(": ") || value.ends_with(':') {
         return Err(Outside("plain scalar shape"));
     }
     Ok(value)
 }
 
-/// A single-line quoted scalar at the start of `text`, and the text after its closing quote.
-fn quoted(text: &str) -> Parsed<(String, &str)> {
-    let mut chars = text.char_indices();
-    let (_, quote) = chars.next().ok_or(Outside("empty"))?;
-    let mut out = String::new();
-    while let Some((at, c)) = chars.next() {
-        if quote == '\'' {
-            if c == '\'' {
-                if text[at + 1..].starts_with('\'') {
-                    chars.next();
-                    out.push('\'');
-                    continue;
-                }
-                return Ok((out, &text[at + 1..]));
-            }
-            out.push(c);
-            continue;
-        }
-        match c {
-            '"' => return Ok((out, &text[at + 1..])),
-            '\\' => {
-                let (_, escape) = chars.next().ok_or(Outside("escape at the end of a line"))?;
-                // The escapes libyaml reads in a double-quoted scalar (scanner.c, yaml_parser_scan_flow_scalar).
-                let simple = match escape {
-                    '0' => Some('\0'),
-                    'a' => Some('\x07'),
-                    'b' => Some('\x08'),
-                    't' => Some('\t'),
-                    'n' => Some('\n'),
-                    'v' => Some('\x0b'),
-                    'f' => Some('\x0c'),
-                    'r' => Some('\r'),
-                    'e' => Some('\x1b'),
-                    ' ' => Some(' '),
-                    '"' => Some('"'),
-                    '\\' => Some('\\'),
-                    'N' => Some('\u{85}'),
-                    '_' => Some('\u{a0}'),
-                    'L' => Some('\u{2028}'),
-                    'P' => Some('\u{2029}'),
-                    _ => None,
-                };
-                if let Some(simple) = simple {
-                    out.push(simple);
-                    continue;
-                }
-                let width = match escape {
-                    'x' => 2,
-                    'u' => 4,
-                    'U' => 8,
-                    _ => return Err(Outside("escape")),
-                };
-                let mut code = 0u32;
-                for _ in 0..width {
-                    let (_, digit) = chars.next().ok_or(Outside("short escape"))?;
-                    code = code * 16 + digit.to_digit(16).ok_or(Outside("escape digit"))?;
-                }
-                out.push(char::from_u32(code).ok_or(Outside("escape outside Unicode"))?);
-            }
-            _ => out.push(c),
+/// The first line of a plain scalar in block context, without its trailing comment.
+fn plain(text: &str) -> Parsed<&str> {
+    let value = uncommented(text)?;
+    let mut chars = value.chars();
+    let first = chars.next().ok_or(Outside("empty plain scalar"))?;
+    let second = chars.next();
+    let starts_indicator = INDICATORS.contains(&first)
+        && !(first == '-' && second.is_some_and(|next| next != ' '));
+    if starts_indicator {
+        return Err(Outside("plain scalar shape"));
+    }
+    Ok(value)
+}
+
+const OPEN: Outside = Outside("quoted scalar without its closing quote");
+
+/// Whether a quoted scalar that is open at the start of `line` ends on it.
+fn closes(line: &str, quote: char) -> bool {
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        read(1);
+        let pair = if quote == '"' { c == '\\' } else { c == quote && chars.peek() == Some(&quote) };
+        if pair {
+            chars.next();
+        } else if c == quote {
+            return true;
         }
     }
-    Err(Outside("quoted scalar spans lines"))
+    false
+}
+
+/// A quoted scalar at the start of `text`, and the text after its closing quote. The lines of a longer one come
+/// without their indentation.
+fn quoted(text: &str) -> Parsed<(String, &str)> {
+    let mut chars = text.char_indices().peekable();
+    let (_, quote) = chars.next().ok_or(Outside("empty"))?;
+    let mut out = String::new();
+    // The length of `out` without the spaces that a line break would drop. An escaped space is none of them.
+    let mut written = 0;
+    while let Some((at, c)) = chars.next() {
+        read(1);
+        let blank = |chars: &mut Characters| std::iter::from_fn(|| chars.next_if(|(_, next)| *next == '\n')).count();
+        match c {
+            ' ' => {
+                out.push(c);
+                continue;
+            }
+            '\n' => {
+                out.truncate(written);
+                out.push_str(&fold(blank(&mut chars)));
+            }
+            _ if c == quote => {
+                if quote == '"' || chars.next_if(|(_, next)| *next == quote).is_none() {
+                    return Ok((out, &text[at + 1..]));
+                }
+                out.push(c);
+            }
+            // An escaped line break is dropped, with the indentation after it.
+            '\\' if quote == '"' && chars.next_if(|(_, next)| *next == '\n').is_some() => {
+                out.push_str(&"\n".repeat(blank(&mut chars)));
+            }
+            '\\' if quote == '"' => out.push(escaped(&mut chars)?),
+            _ => out.push(c),
+        }
+        written = out.len();
+    }
+    Err(OPEN)
+}
+
+type Characters<'a> = std::iter::Peekable<std::str::CharIndices<'a>>;
+
+/// The character that an escape of a double-quoted scalar writes (scanner.c, yaml_parser_scan_flow_scalar).
+fn escaped(chars: &mut Characters) -> Parsed<char> {
+    let (_, escape) = chars.next().ok_or(OPEN)?;
+    let width = match escape {
+        '0' => return Ok('\0'),
+        'a' => return Ok('\x07'),
+        'b' => return Ok('\x08'),
+        't' => return Ok('\t'),
+        'n' => return Ok('\n'),
+        'v' => return Ok('\x0b'),
+        'f' => return Ok('\x0c'),
+        'r' => return Ok('\r'),
+        'e' => return Ok('\x1b'),
+        ' ' | '"' | '\\' => return Ok(escape),
+        'N' => return Ok('\u{85}'),
+        '_' => return Ok('\u{a0}'),
+        'L' => return Ok('\u{2028}'),
+        'P' => return Ok('\u{2029}'),
+        'x' => 2,
+        'u' => 4,
+        'U' => 8,
+        _ => return Err(Outside("escape")),
+    };
+    let mut code = 0u32;
+    for _ in 0..width {
+        let (_, digit) = chars.next().ok_or(Outside("short escape"))?;
+        code = code * 16 + digit.to_digit(16).ok_or(Outside("escape digit"))?;
+    }
+    char::from_u32(code).ok_or(Outside("escape outside Unicode"))
 }
 
 /// A flow collection on one line: `[a, b]` or `{k: v}`, nested, without trailing commas.
 struct Cursor<'a> {
     text: &'a str,
     at: usize,
+    /// How many open collections hold the text at `at`.
+    depth: usize,
 }
 
 impl<'a> Cursor<'a> {
@@ -477,6 +614,7 @@ impl<'a> Cursor<'a> {
             Some('{') => {
                 self.at += 1;
                 let mut entries: Vec<(String, Y)> = Vec::new();
+                let mut keys = HashSet::new();
                 self.items('}', |cursor| {
                     let key = match cursor.scalar()? {
                         Y::Str(key) => key,
@@ -487,7 +625,7 @@ impl<'a> Cursor<'a> {
                     }
                     cursor.at += 1;
                     let value = cursor.flow()?;
-                    if entries.iter().any(|(name, _)| *name == key) {
+                    if !keys.insert(key.clone()) {
                         return Err(Outside("duplicate key"));
                     }
                     entries.push((key, value));
@@ -506,6 +644,8 @@ impl<'a> Cursor<'a> {
             self.at += 1;
             return Ok(());
         }
+        let inside = below(self.depth)?;
+        let outer = std::mem::replace(&mut self.depth, inside);
         loop {
             item(self)?;
             self.spaces();
@@ -519,6 +659,7 @@ impl<'a> Cursor<'a> {
                 }
                 Some(c) if c == close => {
                     self.at += 1;
+                    self.depth = outer;
                     return Ok(());
                 }
                 _ => return Err(Outside("flow collection shape")),
@@ -960,6 +1101,74 @@ mod tests {
         );
     }
 
+    /// Catches a value that joins the whole rest of the header, whose cost then grows with the square of its length.
+    #[test]
+    fn a_header_of_many_long_values_costs_no_more_than_its_length() {
+        let reads = |entry: fn(usize) -> String, count: usize| {
+            let header: String = (0..count).map(entry).collect();
+            READ.with(|read| read.set(0));
+            let loaded = parse(&header, Mode::Frontmatter);
+            (loaded.is_ok(), READ.with(std::cell::Cell::get), header.len())
+        };
+        let entries: [fn(usize) -> String; 3] = [
+            |n| format!("k{n}: \"one\n  two\"\n"),
+            |n| format!("k{n}: 'one\n\n  it''s'\n"),
+            |n| format!("{}- \"one\n  two\"\n", if n == 0 { "key:\n" } else { "" }),
+        ];
+        for entry in entries {
+            let (_, few, _) = reads(entry, 200);
+            let (loaded, many, length) = reads(entry, 2000);
+            assert!(loaded && many < 11 * few && many < 4 * length, "{few} and {many} of {length}: {}", entry(0));
+        }
+        // An open one is searched once, and ends the reading.
+        let (loaded, read, length) = reads(|n| if n == 0 { "k: \"open\n".into() } else { "  more\n".into() }, 2000);
+        assert!(!loaded && read < 2 * length, "{read} of {length}");
+    }
+
+    /// Catches a header that is read to its end after the request's deadline.
+    #[test]
+    fn a_reading_stops_between_two_entries_when_its_caller_has_no_time_left() {
+        for text in ["a: 1\nb: 2\nc: 3\n", "key:\n- 1\n- 2\n- 3\n"] {
+            let asked = std::cell::Cell::new(0);
+            let live = || asked.replace(asked.get() + 1) < 2;
+            assert_eq!(parse_while(text, Mode::Frontmatter, &live), Err(STOPPED), "{text}");
+            assert_eq!(asked.get(), 3);
+        }
+    }
+
+    /// The answers are those of PyYAML's CSafeLoader. Catches a wrapped value that loses or joins a word.
+    #[test]
+    fn a_scalar_over_several_lines_folds_as_libyaml_folds_it() {
+        let cases = [
+            ("a: one  \n    two \n\n\n  three # said\nb: 1", "one two\n\nthree"),
+            ("a: one\n  - two\n  \"three\nb: 1", "one - two \"three"),
+            ("a: one\n\nb: 1", "one"),
+            ("a: one\n  # said\nb: 1", "one"),
+            ("a: \"one \\\n  \\ two\\\n  three\"\nb: 1", "one  twothree"),
+            ("a: \"one  \n\n  two \\u00e9\n  \"\nb: 1", "one\ntwo \u{e9} "),
+            ("a: \"one\\\n\n  two\"\nb: 1", "one\ntwo"),
+            ("a: \"one\\ \n  two\"\nb: 1", "one  two"),
+            ("a: 'one  \n  it''s\n\n\n  two' # said\nb: 1", "one it's\n\ntwo"),
+            ("a: 'one\\\n  two'\nb: 1", "one\\ two"),
+            ("a: \"one\ntwo\"\nb: 1", "one two"),
+            ("a: \"one\n  # two\"\nb: 1", "one # two"),
+            ("a: \"\n  one\"\nb: 1", " one"),
+        ];
+        for (text, expected) in cases {
+            let page = load(text);
+            assert_eq!((page.get("a"), page.get("b")), (Some(&Y::Str(expected.into())), Some(&Y::Int(1))), "{text:?}");
+        }
+        let items = load(
+            "items:\n- \"one\n  two: x\"\n- three\n  four\n- x: y\n  z: five\n    six\nb: 2026-01-02\n  10:00:00",
+        );
+        assert_eq!(
+            serde_json::to_value(items.to_json()).unwrap(),
+            serde_json::json!({
+                "items": ["one two: x", "three four", {"x": "y", "z": "five six"}], "b": "2026-01-02T10:00:00",
+            }),
+        );
+    }
+
     #[test]
     fn text_outside_the_subset_is_refused_rather_than_guessed() {
         for text in [
@@ -967,19 +1176,55 @@ mod tests {
             "a: &x 1",
             "a: !!str 1",
             "a: b: c",
-            "a: one\n  two",
+            "a: one\n  two: x",
+            "a: one\n  two:",
+            "a: one # said\n  two",
+            "a: one\n  # said\n  two",
+            "a: one\ntwo",
+            "a: one\u{2028}  two",
+            "a: \"one\n  two\" x",
+            "a: \"one\n  two\"\n  x",
+            "\"a\n  b\": 1",
             "a: \"open",
+            "a: \"open\nb: 1",
             "a: [1, 2,]",
             "a: |+\n  x\nb: 1",
             "a: |\n  x\n\n  y\nb: 1",
             "a: |\n  x",
             "\tz: 1",
+            "\u{feff}a: 1",
+            "a: 1\n\u{feff}b: 2",
             "1: x",
             "yes: x",
             "- a",
         ] {
             assert!(parse(text, Mode::Frontmatter).is_err(), "{text:?}");
         }
+    }
+
+    /// Catches a header whose nesting ends the thread's stack, which stops the engine for every caller.
+    #[test]
+    fn a_text_that_nests_too_deep_is_refused() {
+        let nested = |shape: &str, depth: usize| match shape {
+            "sequences" => format!("a: {}{}", "[".repeat(depth), "]".repeat(depth)),
+            "open sequences" => format!("a: {}", "[".repeat(depth)),
+            "mappings" => format!("a: {}1{}", "{a: ".repeat(depth), "}".repeat(depth)),
+            "blocks" => (0..depth).map(|at| format!("{}key:\n", " ".repeat(at))).collect::<String>(),
+            "items" => format!("key:\n{}x", "- ".repeat(depth)),
+            _ => format!("key:\n{}b: [[1]]", "- ".repeat(depth)),
+        };
+        for shape in ["sequences", "open sequences", "mappings", "blocks", "items", "items over a flow"] {
+            for mode in [Mode::Frontmatter, Mode::Pack] {
+                let refused = parse(&nested(shape, 10_000), mode);
+                assert_eq!(refused, Err(Outside("collections nest too deep")), "{shape}");
+            }
+            if shape != "open sequences" {
+                assert!(parse(&nested(shape, 40), Mode::Frontmatter).is_ok(), "{shape}");
+            }
+        }
+        let wide = format!("a: [{}]\nb:\n{}", "[1], ".repeat(500) + "[1]", "- [1]\n".repeat(500));
+        assert!(parse(wide.trim_end(), Mode::Frontmatter).is_ok(), "a wide text is not a deep one");
+        assert!(parse(&format!("a: {}1", "&x ".repeat(10_000)), Mode::Pack).is_err());
     }
 
     #[test]

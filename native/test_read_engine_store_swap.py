@@ -21,6 +21,7 @@ from test_collection_store_migration import (  # noqa: F401
 )
 from test_collection_store_s1_gate import _handoff_on_b, ab, abc, run_host  # noqa: F401
 from test_read_engine import (  # noqa: F401
+    PATIENT,
     UNREAD,
     ask,
     built_engine,
@@ -39,7 +40,7 @@ def idle_engine(engine, tmp_path, monkeypatch):  # noqa: F811
     """Has this process, as the worker, serve the engine, which then keeps a read connection on ``root``'s store."""
     process, socket_path = engine
     monkeypatch.setenv(read_engine_client.SOCKET_ENV, str(socket_path))
-    monkeypatch.setattr(read_engine_client, "_client", read_engine_client.ReadEngineClient(socket_path))
+    monkeypatch.setattr(read_engine_client, "_client", read_engine_client.ReadEngineClient(socket_path, **PATIENT))
     monkeypatch.setattr(runtime_state, "worker_directory", lambda: tmp_path / "gate")
 
     def hold(root):

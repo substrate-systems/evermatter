@@ -21,7 +21,7 @@ from fastmcp import Client
 from test_collection_claims import _write_observation
 from test_governance_egress import write_rule, write_scope
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
     call,
@@ -43,10 +43,11 @@ from evermatter import (
     structured_collections,
 )
 from evermatter import server as server_module
-from evermatter.collection_store import capability, served_import
+from evermatter.collection_store import capability, ownership, served_import
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.vault_store import mode
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -228,12 +229,31 @@ async def collection(client, path: str, manifest: str, rows: list[dict]) -> None
         await call(client, "record_memory", {"action": "append", "collection": path, "item": row, "why": "Register a row"})
 
 
+async def published(root: Path) -> None:
+    """Wait until every new collection is published. A slow create answers before that, and until then the engine
+    refuses a list."""
+    async with asyncio.timeout(120):
+        while True:
+            owned = await asyncio.to_thread(ownership.current, root)
+            if len(owned.admitted) == len(owned.entries):
+                return
+            await asyncio.sleep(0.1)
+
+
 def import_files(root: Path) -> None:
     """Take the vault's file collections into its store, as the owner's import job does."""
     with request_scope(owner_principal(surface="mcp")):
         plan = served_import.preview(root, {})["plan_id"]
         done = served_import.apply(root, plan_id=plan, why="Keep the old registers in the store")
     assert {row["status"] for row in done["collections"]} == {"admitted"}, done
+
+
+async def written(root: Path) -> None:
+    """Wait until the store has written its files out. The import reads the log of changes from its file, and refuses a
+    collection whose last change is not there yet."""
+    async with asyncio.timeout(120):
+        while await asyncio.to_thread(mode.projections_queued, root):
+            await asyncio.sleep(0.1)
 
 
 async def pages(root: Path, names: dict[str, str]) -> None:
@@ -323,7 +343,7 @@ def ask(vault_root, engine, monkeypatch):  # noqa: F811
     monkeypatch.setattr(
         capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1, capability.COLLECTION_VIEWS_V1})
     _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
 
     async def run(scenario):
@@ -371,6 +391,7 @@ def test_rows_with_files_keep_their_order_their_sources_and_the_note_on_what_a_b
                     "calls": [{"ship": "Dunlin", "hour": "06:00"}] * (day % 3)}
                    for day in (5, 2, 9) for berth in ("north", "south")]
         await collection(client, LOG, WATCH, [{name: value for name, value in row.items() if value} for row in entries])
+        await written(vault_root)
         await asyncio.to_thread(import_files, vault_root)
 
         sorting = {"sort_by": "crew"}
@@ -648,36 +669,32 @@ def test_a_query_that_the_engine_does_not_port_is_refused_by_name(ask):
     ask(scenario)
 
 
-def test_an_answer_that_lacks_rows_says_so_and_counts_none_that_it_did_not_read(ask):
-    """A cut answer that looks whole, or a count of 0, makes the caller say that a row does not exist."""
+def test_a_read_whose_time_ends_is_refused_whole(ask):
+    """The first rows of a sort over a part of the collection, or an answer without a save that the caller just sent,
+    read as the whole answer."""
     async def scenario(client, asker):
         await collection(client, WORKS, HARBOR, [{"vessel": f"Hull {n:02}", "note": "\u00c9 " * 900} for n in range(24)])
         # The scan has to outlast the start of a window, so that some window ends within it.
-        slow = {"collection": CID, "columns": ["vessel"], "filters": [{"column": "note", "op": "icontains", "value": "\u00e9"}] * 100}
-        whole = await asker.compare(slow, "in time")
-        window, cut = 1.0, 0
+        slow = {"collection": CID, "columns": ["vessel"], "sort_by": "vessel", "descending": True, "limit": 3,
+                "filters": [{"column": "note", "op": "icontains", "value": "\u00e9"}] * 20}
+        # A busy machine can need more than the usual window for the whole of it.
+        asker.query.args[0].hard_bound_ms = 60_000
+        whole, served = await asker.both(slow, budget_ms=lambda _: 60_000)
+        same_bytes(whole, served, "in time")
+        window, refused = 1, 0
         while True:
-            budget = GUARD_AND_REPLY_MS + int(window)
+            budget = GUARD_AND_REPLY_MS + window
             served = await asyncio.to_thread(asker.query, slow, budget_ms=lambda _, budget=budget: budget)
-            if served.status == "not_served":
-                assert served.reason == "deadline"
-            elif "incomplete" not in served.reply:
+            if served.status == "served":
                 same_bytes(whole, served, budget)
                 break
-            else:
-                cut += 1
-                reply = dict(served.reply)
-                assert next(iter(reply)) == "incomplete" and str(reply["incomplete"]["rows_read"]) in reply["incomplete"]["message"]
-                assert 0 < reply["incomplete"]["rows_read"] < 24
-                assert (reply["total_matched"], reply["truncated"], reply["continuation"]) == (None, True, None)
-                assert [row for row in reply["rows"] if row not in whole["rows"]] == []
-            window *= 1.4
-        assert cut, "no window ended within the scan"
+            assert (served.status, served.reason, served.reply) == ("not_served", "deadline", None), budget
+            refused += 1
+            window *= 2
+        assert refused, "no window ended within the read"
 
-        served = await asyncio.to_thread(asker.query, slow, change=lambda state: {**state, "pending_saves": 2})
-        lacks = served.reply.pop("incomplete")
-        assert lacks["pending_saves"] == 2 and "2" in lacks["message"]
-        same_bytes(whole, served, "every committed row is still there")
+        for args in ({}, {"title": "Hull 01"}, {"collection": CID}, {"collection": CID, "options": {"aggregate": "count"}}):
+            assert await asker.agree(args, change=lambda state: {**state, "pending_saves": 2}) == "saves_pending", args
 
     ask(scenario)
 
@@ -719,6 +736,11 @@ def test_the_list_of_collections_is_pythons_list(ask, vault_root, tmp_path, monk
         await collection(client, WORKS, HARBOR, VESSELS[:3])
         await collection(client, PILOTS, LINKS.replace("lifecycle: active\n", (
             "lifecycle: active\nclaims:\n  terms: [account, subscriptions]\n  match: {tags: [subscriptions]}\n")), [])
+        await published(vault_root)
+        # While a create is finishing, the client sends the list without its collection among the admitted ones.
+        creating = {"change": lambda state: {**state, "admitted": state["admitted"][1:]}}
+        assert await asker.agree({}, **creating) == "store_closed"
+        assert await asker.agree({}) is None, "the create has finished"
         for withdrawn, reason in {f"{INSIGHTS}/Gone.md": None, WORKS: "governance"}.items():
             with monkeypatch.context() as patched:
                 patched.setattr(lifecycle, "tombstoned_paths", lambda _root, value=withdrawn: frozenset({value}))
@@ -730,6 +752,7 @@ def test_the_list_of_collections_is_pythons_list(ask, vault_root, tmp_path, monk
         await call(client, "add_record", {
             "collection": "Tide readings", "item": {"mark": "Pier", "read": "2026-01-02"}, "why": "A first reading",
             "new_collection": {"natural_key": ["mark", "read"]}})
+        await published(vault_root)
         for name, text in {
             "Old tracker.md": "---\ntype: tracker\ntitle: Old tracker\n---\n\n| day | mark |\n|---|---|\n| 1 | low |\n",
             "Broken/_collection.md": "---\ntype: collection\n---\n",
@@ -750,14 +773,9 @@ def test_the_list_of_collections_is_pythons_list(ask, vault_root, tmp_path, monk
         assert rows["Pilots"]["unreflected"] == 1 and rows["Harbor works"]["unreflected"] is None
         assert listed["unreadable_manifests"] and listed["legacy_trackers"]
 
-        def late(state: dict) -> dict:
-            return {**state, "list": {**state["list"], "unreflected": None}}
-
-        served = await asyncio.to_thread(asker.query, {}, change=late)
-        lacks = served.reply.pop("incomplete")
-        assert lacks["uncompared"] == 1, "the one collection that declares which notes it is compared with"
-        rows["Pilots"]["unreflected"] = None
-        same_bytes(listed, served, "the comparison was not ready")
+        # The door's time ended before it had compared the notes with the rows.
+        late = {"change": lambda state: {**state, "list": {**state["list"], "unreflected": None}}}
+        assert await asker.agree({}, **late) == "deadline"
 
     ask(scenario)
 

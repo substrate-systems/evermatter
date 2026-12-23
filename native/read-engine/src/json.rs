@@ -363,6 +363,19 @@ mod tests {
         assert_eq!(serde_json::to_string(&serde_json::from_str::<J>(text).unwrap()).unwrap(), text);
     }
 
+    /// Catches a depth limit that the stack of an engine thread does not hold.
+    #[test]
+    fn json_at_the_depth_limit_is_read_and_written_and_deeper_json_is_refused() {
+        let nested = |depth: usize| "{\"a\":[".repeat(depth / 2) + "1" + &"]}".repeat(depth / 2);
+        assert!(J::from_canonical(&nested(10_000)).is_none());
+        let written = std::thread::spawn(move || {
+            let value = J::from_canonical(&nested(MAX_DEPTH)).unwrap();
+            assert_eq!(value.canonical(), value.mcp_text());
+            assert_eq!(serde_json::to_string(&value.clone()).unwrap(), value.canonical());
+        });
+        written.join().unwrap();
+    }
+
     #[test]
     fn a_small_float_takes_the_room_that_pydantic_gives_it() {
         for (value, text) in [

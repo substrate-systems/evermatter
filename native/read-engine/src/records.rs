@@ -59,7 +59,7 @@ pub(crate) struct State {
     /// `record_governance._BROWSE_HINT`.
     browse_hint: String,
     /// Saves of the caller's own login that were still queued when the door stopped waiting for them.
-    pub(crate) pending_saves: usize,
+    pending_saves: usize,
     /// For a list of the collections, what it takes from files. None when a collection itself is kept in files.
     pub(crate) list: Option<list::Files>,
     /// For a lookup of a title, what it reads by.
@@ -165,6 +165,9 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         .ok_or(Reason::BadFrame)?;
     if !state.flat {
         return Err(Reason::Surface);
+    }
+    if state.pending_saves > 0 {
+        return Err(Reason::SavesPending);
     }
     if !state.store_mode {
         return Err(Reason::FileMode);
@@ -598,8 +601,6 @@ struct Shown {
 
 /// What the scan of a collection found.
 struct Selection {
-    /// The rows that the scan read when its time ended before the collection did.
-    cut_after: Option<usize>,
     matched: usize,
     /// The rows of the page, in answer order.
     page: Vec<i64>,
@@ -839,11 +840,11 @@ impl Query<'_> {
     }
 
     /// `query_engine.sqlite.scan`: show `visit` the id and the place of each current row, and the value of `column` in
-    /// a row that the filters select. When the time ends before the last row, it returns how many rows it read.
+    /// a row that the filters select.
     fn scan(
         &self, collection: &Collection, filters: &[Filter], column: Option<&str>,
         mut visit: impl FnMut(i64, Place<&str>, Option<J>) -> Result<(), Reason>,
-    ) -> Result<Option<usize>, Reason> {
+    ) -> Result<(), Reason> {
         let mut roots: Vec<&str> = filters.iter().map(|filter| filter.column.as_str()).collect();
         roots.extend(column);
         roots.sort_unstable();
@@ -860,12 +861,10 @@ impl Query<'_> {
             ))
             .map_err(|error| self.failed(error))?;
         let mut rows = statement.query([&collection.id]).map_err(|error| self.failed(error))?;
-        let mut read = 0;
         while let Some(row) = rows.next().map_err(|error| self.failed(error))? {
-            if self.control.answer_now() {
-                return Ok(Some(read));
+            if self.control.late() {
+                return Err(Reason::Deadline);
             }
-            read += 1;
             let (row_id, key) = self.header(row)?;
             let place = self.place(collection, row, key, row_id)?;
             let cells = stored
@@ -885,7 +884,7 @@ impl Query<'_> {
             let shown = if selected { Some(column.map_or(Ok(J::Null), value)?) } else { None };
             visit(row_id, place, shown)?;
         }
-        Ok(None)
+        Ok(())
     }
 
     /// `query_engine.sqlite.execute_legacy`: decide every current row, and keep the page's.
@@ -895,7 +894,7 @@ impl Query<'_> {
     ) -> Result<Selection, Reason> {
         let (mut page, mut leading) = (Smallest::new(window.end), Smallest::new(lead));
         let mut matched = 0;
-        let cut_after = self.scan(collection, filters, sort_by, |row_id, place, value| {
+        self.scan(collection, filters, sort_by, |row_id, place, value| {
             leading.push((None, place, row_id));
             let Some(value) = value else { return Ok(()) };
             matched += 1;
@@ -911,7 +910,7 @@ impl Query<'_> {
         })?;
         let mut page = page.finish();
         page.drain(..window.start.min(page.len()));
-        Ok(Selection { cut_after, matched, page, leading: leading.finish() })
+        Ok(Selection { matched, page, leading: leading.finish() })
     }
 
     /// A scanned row's id and key. The stored cells must be of the row's own version.
@@ -933,9 +932,6 @@ impl Query<'_> {
             return Err(Reason::ArgsUnported);
         }
         let first = self.select(collection, &[], None, false, 0..0, self.state.limits.inference_rows)?;
-        if first.cut_after.is_some() {
-            return Err(Reason::Deadline);
-        }
         let read: Vec<&str> = std::iter::once(DATE).chain(collection.linked()).collect();
         match self.held(collection, &read, &first.leading)?[0] {
             Some(_) => Ok(DATE),
@@ -1266,40 +1262,6 @@ fn filters_of(collection: &Collection, raw: &[Value], max_bytes: usize) -> Optio
     Some((filters, written))
 }
 
-/// What an answer lacks, as its first member: what the engine did not read, said and counted. Python has no such
-/// answer: it ends the read with an error.
-#[derive(Default)]
-pub(crate) struct Lacks {
-    said: Vec<String>,
-    counted: Vec<(&'static str, J)>,
-}
-
-impl Lacks {
-    pub(crate) fn new(pending_saves: usize) -> Lacks {
-        let mut lacks = Lacks::default();
-        if pending_saves > 0 {
-            lacks.add(
-                format!(
-                    "Saves from this login that are still being written, and are not in this answer: {pending_saves}."
-                ),
-                ("pending_saves", J::Int(pending_saves as i64)),
-            );
-        }
-        lacks
-    }
-
-    pub(crate) fn add(&mut self, said: String, counted: (&'static str, J)) {
-        self.said.push(said);
-        self.counted.push(counted);
-    }
-
-    pub(crate) fn member(self) -> Option<(&'static str, J)> {
-        let message = J::Str(self.said.join(" "));
-        (!self.said.is_empty())
-            .then(|| ("incomplete", J::obj([("message", message)].into_iter().chain(self.counted))))
-    }
-}
-
 /// The reply around a page's rows (`record_governance.project_query_result`).
 struct Envelope<'a> {
     collection: &'a Collection,
@@ -1308,16 +1270,15 @@ struct Envelope<'a> {
     /// The long-text columns that a browse left out, and what it says about them.
     omitted: Vec<&'a str>,
     browse_hint: &'a str,
-    incomplete: Option<(&'static str, J)>,
     /// The page's columns whose field declares a unit, in their order, and the symbols by key.
     measured: Vec<&'a str>,
     symbols: &'a BTreeMap<String, String>,
 }
 
 impl Envelope<'_> {
-    /// `sources` are those of the rows, beside the manifest. `total_matched` is none when not every row was read.
+    /// `sources` are those of the rows, beside the manifest.
     fn reply(
-        &self, snapshot: &str, rows: Vec<J>, sources: Vec<J>, total_matched: Option<usize>, next: Option<usize>,
+        &self, snapshot: &str, rows: Vec<J>, sources: Vec<J>, total_matched: usize, next: Option<usize>,
     ) -> J {
         let continuation = next.map_or(J::Null, |offset| {
             J::Str(page::continuation(&self.collection.id, snapshot, &self.fingerprint, offset))
@@ -1331,7 +1292,7 @@ impl Envelope<'_> {
         let units = self.units(&rows);
         let query = J::obj([("fingerprint", J::str(self.fingerprint.as_str()))]);
         let reply = reply_of(self.collection, snapshot, rows, sources, total_matched, continuation, J::Null, query);
-        let reply = self.incomplete.iter().cloned().chain(reply).chain(units);
+        let reply = reply.into_iter().chain(units);
         J::obj(reply.chain([("projection", J::obj(projection))]))
     }
 
@@ -1353,18 +1314,18 @@ impl Envelope<'_> {
 /// The members that every reply over one collection has, before its notes.
 #[allow(clippy::too_many_arguments)]
 fn reply_of(
-    collection: &Collection, snapshot: &str, rows: Vec<J>, sources: Vec<J>, total_matched: Option<usize>,
+    collection: &Collection, snapshot: &str, rows: Vec<J>, sources: Vec<J>, total_matched: usize,
     continuation: J, aggregate: J, query: J,
 ) -> [(&'static str, J); 12] {
     let manifest = source(&collection.path, &collection.manifest_hash);
-    let truncated = continuation != J::Null || total_matched.is_none();
+    let truncated = continuation != J::Null;
     let returned = J::Int(rows.len() as i64);
     [
         (COLLECTION_ID, J::str(collection.id.as_str())),
         ("snapshot", J::str(snapshot)),
         ("rows", J::Arr(rows)),
         ("returned", returned),
-        ("total_matched", total_matched.map_or(J::Null, |total| J::Int(total as i64))),
+        ("total_matched", J::Int(total_matched as i64)),
         ("truncated", J::Bool(truncated)),
         ("continuation", continuation),
         ("derived", J::Bool(true)),
@@ -1530,7 +1491,6 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         mode,
         omitted: Vec::new(),
         browse_hint: &state.browse_hint,
-        incomplete: None,
         // The columns that the caller names, or those that the first rows show, once they are read.
         measured: columns
             .unwrap_or_default()
@@ -1557,22 +1517,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let infers = columns.is_none() && !inferred.is_empty();
     let lead = if infers { limits.inference_rows } else { 0 };
     let found = query.select(&collection, &filters, sort_by, descending, offset..offset + limit, lead)?;
-    // Nothing was read, or the page would go on from pages that ordered all rows.
-    if found.cut_after.is_some_and(|read| read == 0 || offset > 0) {
-        return Err(Reason::Deadline);
-    }
-    let mut lacks = Lacks::new(state.pending_saves);
-    if let Some(read) = found.cut_after {
-        lacks.add(
-            format!(
-                "The time for this call ended after {read} rows of the collection were read, so this answer can lack \
-                 rows. The same query can read them all when the store is less busy."
-            ),
-            ("rows_read", J::Int(read as i64)),
-        );
-    }
-    envelope.incomplete = lacks.member();
-    let total = found.cut_after.is_none().then_some(found.matched);
+    let total = found.matched;
     // The columns of the page are those of the leading rows, whatever rows it shows.
     let held = query.held(&collection, &inferred, &found.leading)?;
     let (held_out, held) = held.split_at(left_out.len());
@@ -1591,7 +1536,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let budget = limits.page_bytes.saturating_sub(limits.reserve);
     let links_reserve =
         if collection.fields.iter().any(|(_, spec)| spec.is_link()) { limits.links_reserve } else { 0 };
-    let empty = envelope.reply(&"0".repeat(64), Vec::new(), Vec::new(), Some(1_000_000), Some(1_000_000));
+    let empty = envelope.reply(&"0".repeat(64), Vec::new(), Vec::new(), 1_000_000, Some(1_000_000));
     let mut fill = Fill {
         room: budget as i64 - links_reserve as i64 - page::mcp_bytes(&empty) as i64,
         row_overhead: limits.row_overhead,
@@ -1601,6 +1546,9 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
     let mut parts = Vec::new();
     let mut whole_row = query.whole_row(&collection)?;
     for row_id in found.page {
+        if control.late() {
+            return Err(Reason::Deadline);
+        }
         let mut shown = query.row(&mut whole_row, &collection, columns, row_id)?;
         for (name, omitted) in left_out.iter().zip(&mut omitted) {
             *omitted |= shown.row.iter().any(|(held, _)| held == name);
@@ -1612,7 +1560,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         let source = if fresh { page::copy_cost(&source(path, version)) + 2 } else { 0 };
         let more = fill.take(J::Obj(shown.row.clone()), source);
         parts.push(shown);
-        if !more || control.answer_now() {
+        if !more {
             break;
         }
     }
@@ -1647,7 +1595,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
             row
         })
         .collect();
-    let next = |count: usize| total.filter(|total| offset + count < *total).map(|_| offset + count);
+    let next = |count: usize| Some(offset + count).filter(|next| *next < total);
     let age = age_bytes(&collection);
     let fitting = fill
         .fitting(budget, |count| {

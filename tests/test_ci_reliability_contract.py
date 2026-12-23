@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import ast
 import importlib.util
 import json
 import os
@@ -950,6 +951,40 @@ def test_only_crate_and_scoreboard_changes_add_a_rust_build_to_pull_requests(tmp
     assert _guard_scope_decision(tmp_path, path)["native"] == native
 
 
+def _package_modules(node: ast.ImportFrom, name: str) -> Path:
+    """The file in the package that a relative import binds ``name`` to, or takes it from."""
+    parent = ROOT.joinpath("src/evermatter", *(node.module or "").split("."))
+    return next(path for path in (parent / f"{name}.py", parent / name / "__init__.py", parent.with_suffix(".py"))
+                if path.is_file())
+
+
+def test_a_change_to_what_the_engine_embeds_or_its_frame_is_built_from_builds_the_engine() -> None:
+    """Catches a Python or data file that can break the engine while the pull request that changes it builds none."""
+    needed = {ROOT / "src/evermatter/read_engine_client.py", ROOT / "src/evermatter/session_emission.py"}
+    for source in (ROOT / "native").rglob("*.rs"):
+        for embedded in re.findall(r'\binclude(?:_str|_bytes)?!\(\s*"([^"]+)"', source.read_text(encoding="utf-8")):
+            needed.add((source.parent / embedded).resolve())
+    embedded_pack = ROOT / "src/evermatter/vocabulary/packs/core/note-types.yaml"
+    assert embedded_pack in needed, "the engine embeds the note types; the search above no longer finds it"
+
+    # The function that sends the frame, and each module of the package that it takes a part of the frame from.
+    door = ast.parse((ROOT / "src/evermatter/read_door_serve.py").read_text(encoding="utf-8"))
+    (sender,) = [
+        function for function in ast.walk(door) if isinstance(function, ast.FunctionDef)
+        and any(isinstance(call, ast.Call) and {"store", "digests", "state"} <= {word.arg for word in call.keywords}
+                for call in ast.walk(function))
+    ]
+    used = {name.id for name in ast.walk(sender) if isinstance(name, ast.Name)}
+    for node in ast.walk(door):
+        if isinstance(node, ast.ImportFrom) and node.level and (node in door.body or node in ast.walk(sender)):
+            needed |= {_package_modules(node, name.name) for name in node.names if name.name in used}
+    assert ROOT / "src/evermatter/read_gate.py" in needed, "the frame names the read gate's files"
+
+    prefixes = _load_change_scope().NATIVE_PATHS
+    paths = {path.relative_to(ROOT.resolve()).as_posix() for path in needed}
+    assert sorted(path for path in paths if not path.startswith(prefixes)) == [], "add these to NATIVE_PATHS"
+
+
 def test_a_pull_request_that_changes_no_test_still_runs_the_guard_modules(tmp_path: Path) -> None:
     """Catches a change to source breaking a repository-wide invariant that no changed test covers."""
     decision = _guard_scope_decision(tmp_path, "src/runtime.py")
@@ -1294,6 +1329,7 @@ def test_native_held_filesystem_has_a_required_ntfs_gate() -> None:
     assert "--python 3.13" in command
     assert "tests/test_held_fs_contract.py" in command
     assert "tests/test_held_fs_windows.py" in command
+    assert "tests/test_windows_read_engine_absent.py" in command, "the only required check that imports the package on Windows"
     assert "--session-timeout=600" in command
     assert "windows-held-filesystem" in workflow["jobs"]["gate"]["needs"]
 
@@ -1430,6 +1466,112 @@ def test_python_qualification_does_not_wait_for_image_publication() -> None:
     producer = next(step for step in build["steps"] if step.get("id") == "producer")
     assert producer["run"] == 'echo "attempt=$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"'
     assert job["steps"][-1]["with"]["name"] == "python-qualification-${{ github.run_id }}-${{ github.run_attempt }}"
+
+
+def test_the_read_engine_cannot_hold_up_or_fail_a_release() -> None:
+    """The engine is optional, so a build that fails or a package name that PyPI refuses must cost only the engine."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]
+    build, keep, publish = jobs["build-engine"], jobs["keep-engine"], jobs["publish-engine"]
+    engine = {"build-engine", "keep-engine", "publish-engine", "engine-differs"}
+    for name, job in jobs.items():
+        needs = {job["needs"]} if isinstance(job.get("needs"), str) else set(job.get("needs", ()))
+        assert name in engine or not needs & engine, name
+    for job in (build, keep, publish):
+        assert job["continue-on-error"] is True and job["timeout-minutes"] <= 40
+        assert "publish-pypi" in job["needs"]
+        assert "needs.publish-pypi.result == 'success' || needs.plan.outputs.pypi_present == 'true'" in job["if"]
+    assert build["strategy"]["fail-fast"] is False
+    # A retry can have nothing to build, or one target that failed again. The other wheels still go out.
+    assert "build-engine" not in keep["if"]
+    # Dependency build scripts run in the build job, so it holds no write token and no PyPI identity.
+    assert build["permissions"] == {"contents": "read"} and "environment" not in build
+    assert keep["permissions"] == {"contents": "write"} and "environment" not in keep
+    assert all("needs.plan.outputs.dry_run != 'true'" in job["if"] for job in (keep, publish))
+    fetch = next(step for step in keep["steps"] if "download-artifact" in step.get("uses", ""))
+    built = next(step for step in build["steps"] if "upload-artifact" in step.get("uses", ""))
+    assert fetch["with"]["pattern"] == "engine-wheel-*" and "'dry-run-engine-wheel'" in built["with"]["name"]
+
+
+def test_the_job_with_the_engine_s_pypi_identity_runs_only_code_named_by_its_hash() -> None:
+    """Catches a moved tag or a new release of a tool that would run with the right to publish."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]
+    publish, keep = jobs["publish-engine"], jobs["keep-engine"]
+    assert publish["permissions"] == {"id-token": "write"}
+    assert [re.sub(r"@[0-9a-f]{40}$", "", step["uses"]) for step in publish["steps"]] == [
+        "actions/download-artifact", "pypa/gh-action-pypi-publish"
+    ]
+    handed = next(step for step in keep["steps"] if "upload-artifact" in step.get("uses", ""))
+    assert publish["steps"][0]["with"]["name"] == handed["with"]["name"]
+    [install] = [step["run"] for step in keep["steps"] if "pip install" in step.get("run", "")]
+    assert "--require-hashes" in install and re.search(r"packaging==[\d.]+ --hash=sha256:[0-9a-f]{64}", install)
+
+
+def test_an_engine_file_on_pypi_that_is_not_the_release_s_copy_fails_the_run() -> None:
+    """The plan only warns about the engine, so another file under the release's name would pass unseen."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]
+    job = jobs["engine-differs"]
+    assert job["needs"] == "plan" and "continue-on-error" not in job
+    assert job["if"] == "${{ !cancelled() && needs.plan.outputs.engine_differs != '' }}"
+    [step] = job["steps"]
+    result = subprocess.run(
+        ["bash", "-c", step["run"]],
+        env={"PATH": os.environ["PATH"], "DIFFERS": "a.whl b.whl", "TAG": "v1.2.3"}, capture_output=True, text=True,
+    )
+    assert result.returncode == 1 and result.stdout.startswith("::error::") and "a.whl b.whl" in result.stdout
+
+
+def test_the_two_pypi_jobs_never_share_an_environment() -> None:
+    """PyPI refuses the token of a new project that it cannot create, for each job that matches its publisher."""
+    jobs = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())["jobs"]
+    environments = {
+        name: job.get("environment")
+        for name, job in jobs.items()
+        if any("gh-action-pypi-publish" in step.get("uses", "") for step in job.get("steps", ()))
+    }
+    assert environments == {"publish-pypi": "pypi", "publish-engine": "pypi-core"}
+
+
+@pytest.mark.parametrize(
+    ("answer", "event", "dry_run", "enabled", "expected"),
+    [
+        ("missing", "workflow_dispatch", "false", "true", "true missing=1 unknown=0"),
+        # Every merge pushes. A package name that PyPI refuses must not make each one start another publish run.
+        ("missing", "push", "false", "true", "true missing=0 unknown=0"),
+        ("present", "workflow_dispatch", "false", "true", "false missing=0 unknown=0"),
+        # `unknown` stops the whole release for the main package. For the engine it only warns.
+        (None, "workflow_dispatch", "false", "true", "false missing=0 unknown=0"),
+        ("dry run", "workflow_dispatch", "true", "false", "true missing=0 unknown=0"),
+        ("missing", "workflow_dispatch", "false", "false", "false missing=0 unknown=0"),
+        # Not published, and the main package still goes out. The job `engine-differs` fails the run.
+        ("differs", "workflow_dispatch", "false", "true", "false missing=0 unknown=0 a.whl b.whl"),
+    ],
+)
+def test_the_plan_never_stops_a_release_for_the_read_engine(
+    answer: str | None, event: str, dry_run: str, enabled: str, expected: str, tmp_path: Path
+) -> None:
+    workflow = yaml.safe_load((ROOT / ".github/workflows/release-please.yml").read_text())
+    plan_step = next(step for step in workflow["jobs"]["plan"]["steps"] if step.get("id") == "plan")["run"]
+    track = plan_step[plan_step.index("rows=()") : plan_step.index("asset_state=")]
+    start = plan_step.index("engine=false")
+    decision = plan_step[start : plan_step.index("\nfi\n", start) + 4]  # the plan's own lines, run as they are
+    reply = {"state": answer, "build": [], "differs": ["a.whl", "b.whl"] if answer == "differs" else []}
+    stub = tmp_path / "python3"
+    stub.write_text("#!/bin/bash\n" + (f"echo '{json.dumps(reply)}'\n" if answer else "exit 1\n"))
+    stub.chmod(0o755)
+
+    result = subprocess.run(
+        ["bash", "-c", f'set -euo pipefail\n{track}\n{decision}\necho "$engine missing=${{#missing[@]}} unknown=${{#unknown[@]}} $engine_differs"'],
+        env={
+            "PATH": f"{tmp_path}:{os.environ['PATH']}", "tag": "v1.2.3", "version": "1.2.3",
+            "EVENT": event, "DRY_RUN": dry_run, "PYPI_ENABLED": enabled,
+        },
+        capture_output=True, text=True, check=True,
+    )
+
+    assert result.stdout.splitlines()[-1].strip() == expected
+    assert ("::warning::" in result.stdout) == (answer is None)
+    assert workflow["jobs"]["plan"]["outputs"]["engine_differs"] == "${{ steps.plan.outputs.engine_differs }}"
+    assert 'echo "engine_differs=$engine_differs"' in plan_step
 
 
 @pytest.mark.parametrize(

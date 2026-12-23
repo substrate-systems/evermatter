@@ -21,8 +21,10 @@ pub enum Reason {
     StoreClosed,
     /// The door closed its socket, so nothing will read the reply.
     DoorGone,
-    /// The engine reached its own deadline before it could reply.
+    /// The engine reached its own deadline before it could reply, or the door did with a part of the reply.
     Deadline,
+    /// Saves of the caller's own login are still queued, so the store does not hold what the caller wrote.
+    SavesPending,
     /// The engine does not serve this operation yet.
     NotPorted,
     BadFrame,
@@ -132,6 +134,7 @@ impl Reason {
             Reason::IdentityMismatch => "identity_mismatch",
             Reason::StoreClosed => "store_closed",
             Reason::Deadline => "deadline",
+            Reason::SavesPending => "saves_pending",
             Reason::NotPorted => "not_ported",
             Reason::BadFrame => "bad_frame",
             Reason::HandshakeRequired => "handshake_required",

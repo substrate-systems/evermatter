@@ -7,6 +7,9 @@ that changed. Nothing is mocked: the rows are the ones Python wrote into the tem
 A derived sidecar (an index, a graph, a catalogue) is rebuilt on first use and is not a write
 intent, so `DERIVED` names each one with its reason. A changed file that no rule names is reported
 as `unclassified`: a sink that appears here is visible, never dropped.
+
+The collection store is reported by its rows like any other database. No read writes there, so a row that
+appears is a defect of the read or work that the store thread still owed when the case began.
 """
 
 from __future__ import annotations
@@ -35,10 +38,11 @@ DERIVED: Mapping[str, str] = {
     ".write-intake.sqlite": "the write path's intake journal, never a read's",
     ".state-migration": "the state manifest and its lock, written at start-up",
 }
-# The collection store is what the engine reads: a read that changes it is a defect to see, not an intent.
-_SIGNATURE_ONLY = ("collections.sqlite",)
 _SQLITE_SIDES = ("-wal", "-shm", "-journal")
 _MAX_DUMPED_BYTES = 256 << 20
+# The collection store of a real vault holds the whole vault, whose rows would fill the memory: above this size its
+# file's digest stands for it, which moves only when SQLite folds the log into the file.
+_MAX_STORE_BYTES = 32 << 20
 
 
 def _derived(name: str) -> bool:
@@ -54,7 +58,7 @@ class Signature:
     @staticmethod
     def of(path: Path) -> Signature:
         parts = []
-        for suffix in ("", *_SQLITE_SIDES):
+        for suffix in ("", "-wal", "-journal"):  # a reader alone moves the shared-memory file
             try:
                 info = os.stat(f"{path}{suffix}")
                 parts.append((info.st_size, info.st_mtime_ns))
@@ -68,11 +72,15 @@ def _plain(value: Any) -> Any:
 
 
 def _dump(path: Path) -> dict[str, list[str]]:
-    """Every table's rows as sorted JSON lines, read through a read-only connection."""
+    """Every table's rows as sorted JSON lines, read through a read-only connection.
+
+    SQLite's own tables are left out: `sqlite_sequence` restates the last row number of a table whose rows are here,
+    and its row for a table appears with the first of those, so only the first write to a table would show it.
+    """
     tables: dict[str, list[str]] = {}
     connection = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=5)
     try:
-        names = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")]
+        names = [row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT GLOB 'sqlite_*'")]
         for name in sorted(names):
             cursor = connection.execute(f'SELECT * FROM "{name}"')
             columns = [column[0] for column in cursor.description]
@@ -139,7 +147,8 @@ class Recorder:
             start = self._offsets.get(sink, 0)
             self._offsets[sink] = len(data)
             return [json.loads(line) for line in data[start:].decode("utf-8").splitlines() if line.strip()]
-        if path.suffix == ".sqlite" and path.name not in _SIGNATURE_ONLY and path.stat().st_size <= _MAX_DUMPED_BYTES:
+        most = _MAX_STORE_BYTES if path.name == "collections.sqlite" else _MAX_DUMPED_BYTES
+        if path.suffix == ".sqlite" and path.stat().st_size <= most:
             before = self._tables.get(sink, {})
             after = self._tables[sink] = _dump(path)
             rows: list[Any] = []

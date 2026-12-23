@@ -3,7 +3,7 @@
 
 use serde::Deserialize;
 
-use super::{reply_of, units_of, Collection, Lacks, Place, Query, Spec};
+use super::{reply_of, units_of, Collection, Place, Query, Spec};
 use crate::filters::{self, Filter};
 use crate::fold;
 use crate::json::J;
@@ -68,7 +68,7 @@ pub(super) fn serve(
 
     let mut selected: Vec<(Place<String>, J)> = Vec::new();
     let mut matched = 0;
-    let cut_after = query.scan(collection, filters, column.as_deref(), |_, (file, key, added, row), value| {
+    query.scan(collection, filters, column.as_deref(), |_, (file, key, added, row), value| {
         if let Some(value) = value {
             matched += 1;
             if spec.is_some() {
@@ -77,10 +77,6 @@ pub(super) fn serve(
         }
         Ok(())
     })?;
-    // A value over some of the rows is a wrong value, whatever is said beside it.
-    if cut_after.is_some() {
-        return Err(Reason::Deadline);
-    }
     // Float sums, first occurrences and ties depend on the order.
     selected.sort_unstable_by(|left, right| left.0.cmp(&right.0));
     let values = selected.iter().map(|(_, value)| value);
@@ -139,8 +135,8 @@ pub(super) fn serve(
     });
     let units = units_of(unit.map(|key| (function.as_str(), key)), &query.state.units);
     let (rows, sources) = (Vec::new(), Vec::new());
-    let reply = reply_of(collection, &collection.snapshot, rows, sources, Some(matched), J::Null, answer, repeated);
-    let reply = J::obj(Lacks::new(query.state.pending_saves).member().into_iter().chain(reply).chain(units));
+    let reply = reply_of(collection, &collection.snapshot, rows, sources, matched, J::Null, answer, repeated);
+    let reply = J::obj(reply.into_iter().chain(units));
     // Python cuts or refuses an answer near its cap, which it measures on another rendering.
     if reply.canonical().len() > reduction.response_bytes / 4 {
         return Err(Reason::PageUnported);

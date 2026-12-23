@@ -115,17 +115,20 @@ def maximal_due_state() -> dict:
 
 
 def _maximal_items() -> list[dict]:
-    """An open item for every sub-second command, deep and plain, each figure at its widest."""
+    """Two open items for every sub-second command, each figure at its widest."""
     rows = []
     for command in sorted(latency_watch.sub_second_commands(), key=len, reverse=True):
-        for deep in (False, True):
+        for implementation in ("fallback", "core"):
             row = {
-                "command": command, "public": command, "deep": deep, "startup": True,
-                "implementation": "fallback", "longest_stage": "recall.working_set.catalogue.graph",
+                "command": command, "public": "inspect_memory", "deep": False, "startup": True,
+                "implementation": implementation, "longest_stage": "recall.working_set.catalogue.graph",
                 "work_ms": 99_999, "waiting_ms": 99_999, "last_good_release": "9999.99.99",
+                "last_good_implementation": "python", "since": "9999-12-31T23:59:59+00:00",
+                "since_calls": 999_999, "since_slow": 999_999,
+                "unjudged": "the last 60 counted calls had no such call", "counting": True,
                 "calls": latency_watch.BLOCK_CALLS, "slow": latency_watch.BLOCK_CALLS, "limit_ms": 5000,
             }
-            rows.append(row | {"verdict": "miss", "says": latency_watch._says(row, True)})
+            rows.append(row | {"verdict": "slow", "open": True, "says": latency_watch._says(row)})
     return rows
 
 

@@ -44,6 +44,14 @@ use std::process::ExitCode;
 const USAGE: &str = "usage: evermatter-read --socket PATH [--memory-grant-bytes N] [--watch-stdin]
        evermatter-read prove-operands COPY_OF_A_STORE_FILE";
 
+/// The release version. Only `pyproject.toml` carries it, so a release changes neither `Cargo.toml` nor `Cargo.lock`.
+fn version() -> &'static str {
+    include_str!("../pyproject.toml")
+        .lines()
+        .find_map(|line| line.strip_prefix("version = \"")?.split('"').next())
+        .expect("pyproject.toml has a version line")
+}
+
 struct Options {
     socket: PathBuf,
     memory_grant_bytes: Option<u64>,
@@ -65,7 +73,7 @@ fn options() -> Result<Options, String> {
             }
             Some("--watch-stdin") => watch_stdin = true,
             Some("--version") => {
-                println!("evermatter-read {}", env!("CARGO_PKG_VERSION"));
+                println!("evermatter-read {}", version());
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown argument {argument:?}")),

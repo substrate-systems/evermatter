@@ -809,12 +809,15 @@ class Supervisor:
 
         if self.read_engine is not None:
             return self.read_engine.status()
-        return read_engine_supervisor.unsupervised_status(self.serving_python())
+        return read_engine_supervisor.unsupervised_status(*self.serving_release())
+
+    def serving_release(self) -> tuple[str | None, str | None]:
+        """The serving release's interpreter and version, which also locate that release's read engine."""
+        target = self.records.active() or self.initial_target
+        return tuple(str(value) if value else None for value in (target.get("python"), target.get("version")))
 
     def serving_python(self) -> str | None:
-        """The serving release's interpreter, which also locates that release's read engine."""
-        python = (self.records.active() or self.initial_target).get("python")
-        return str(python) if python else None
+        return self.serving_release()[0]
 
     def _recent_restarts(self) -> deque[float]:
         now = self.clock()
@@ -3784,7 +3787,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             from .read_engine_supervisor import ReadEngineSupervisor
 
-            supervisor.read_engine = ReadEngineSupervisor.for_service(directory, python=supervisor.serving_python)
+            supervisor.read_engine = ReadEngineSupervisor.for_service(directory, release=supervisor.serving_release)
             if supervisor.read_engine is not None:
                 runtime.read_engine_socket = supervisor.read_engine.socket_path
                 runtime.outside_worker.register(supervisor.read_engine)

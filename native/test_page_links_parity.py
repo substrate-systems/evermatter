@@ -8,11 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import random
+import sqlite3
+from contextlib import closing
 
 import pytest
 from fastmcp import Client
+from test_frontmatter_link_targets import _derive_as_before
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
     derived,
@@ -26,7 +29,8 @@ from test_read_page_parity import (  # noqa: F401
 
 from evermatter import read_engine_client, vault
 from evermatter import server as server_module
-from evermatter.vault_store import derivation
+from evermatter.collection_store import connection
+from evermatter.vault_store import derivation, projector, rederive
 from evermatter.vault_store import media as store_media
 
 pytestmark = pytest.mark.timeout(400)
@@ -90,7 +94,7 @@ def scrap(seed: int) -> str:
 
 def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypatch):  # noqa: F811
     _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
     scraps = {f"scrap-{seed}": page(scrap(seed)) for seed in range(40)}
 
@@ -157,5 +161,63 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
                 await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/tide-table.md", page("# Heading", title="Ebb table"))
                 assert underived(vault_root, f"{INSIGHTS}/tide-table.md")
                 await refused("beside", "derivation_behind")
+
+    asyncio.run(scenario())
+
+
+def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(vault_root, engine, monkeypatch):  # noqa: F811
+    """Catches a page read that changes with the version of the graph's rows. Version 16 of the owners' rows ends the
+    edge of a short frontmatter link at the page that it names, and a release starts on the rows of the build before."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    pages = {
+        "Harbour/spit": page("Plain.", title="Spit of land", exomem_id="00000000-0000-4000-8000-0000000000c2"),
+        "short": page("See [[spit]].", title="Short links", sources="['[[spit]]']"),
+    }
+
+    def of_the_store(sql: str, *values: str) -> list:
+        with closing(sqlite3.connect(f"file:{connection.store_path(vault_root)}?mode=ro", uri=True)) as store:
+            return [value for (value,) in store.execute(sql, values)]
+
+    def ends() -> list[str]:
+        return of_the_store("SELECT dst_key FROM graph_edges WHERE source_path = ? AND origin = 'frontmatter'",
+                            f"{INSIGHTS}/short.md")
+
+    def of_the_build_before(writer) -> None:
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_meta SET value = ? WHERE key = ?",
+                       (str(rederive.FRONTMATTER_LINKS_OWNER_VERSION - 1), rederive.OWNER_SCHEMA))
+            tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.REGISTRY_REVISION,))
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+
+            async def both() -> list[dict]:
+                replies = []
+                for name in pages:
+                    args = {"page": f"{INSIGHTS}/{name}.md"}
+                    replies.append(await python_read(client, args, current=vault_root))
+                    same_reply(replies[-1], await asyncio.to_thread(engine_read, engine_client, vault_root, args), name)
+                return replies
+
+            with monkeypatch.context() as held:
+                held.setattr(rederive, "pending", lambda *_a, **_k: rederive.IDLE)
+                with monkeypatch.context() as before:
+                    _derive_as_before(before)
+                    for name, text in pages.items():
+                        await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/{name}.md", text)
+                        await derived(vault_root, f"{INSIGHTS}/{name}.md")
+                run = projector.store_thread_runner(vault_root, operation="test_older_store")
+                await asyncio.to_thread(run, of_the_build_before)
+                assert ends() == ["file:spit.md"]
+                older = await both()
+                assert "[[Spit of land]]" in older[1]["body"]
+            async with asyncio.timeout(120):
+                while of_the_store("SELECT value FROM store_meta WHERE key = ?", rederive.OWNER_SCHEMA) != [
+                        str(rederive.OWNER_SCHEMA_VERSION)]:
+                    await asyncio.sleep(0.1)
+            assert ends() == [f"file:{INSIGHTS}/Harbour/spit.md"]
+            assert await both() == older
 
     asyncio.run(scenario())

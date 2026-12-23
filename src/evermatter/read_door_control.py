@@ -1,12 +1,15 @@
 """The socket between the worker and its read door: the door's lease one way, the worker's bookkeeping the other.
 
-Only the worker writes the vault's state, so the door asks and tells over this socket (design D12):
+Only the worker writes the vault's state, so the door asks and tells over this socket (design D10):
 
 - **lease.** The door renews it about once a second and names its oldest open window. The worker answers with
   ``LeaseManager.door_lease``, or none while it serves no admitted store. The connection is the lease: when it ends,
   whichever side ended, the worker ends the lease and the door exits, so no door outlives the worker that let it in.
+  A door that leaves between two receipts says goodbye. After any other end, and before it lets the next door in, the
+  worker counts the receipt that a killed door may have left half recorded (``receipts.close_exit_gap``).
 - **intents.** What a served request leaves to record (its log rows, its ledger row), sent after the reply left. The
   door keeps at most ``QUEUE`` of them and counts what it drops; a lost one loses a log row, never a reply.
+- **marks.** For a shadowed read, the door asks what the worker's own read left to record (``read_door.marks_of``).
 
 One JSON object per line. The door names its release first, and the worker refuses another release's door.
 """
@@ -33,6 +36,8 @@ RENEW_SECONDS = 1.0
 QUEUE = 256
 #: How long the door waits for the worker's answer to one renewal. The lease it holds expires by itself.
 REPLY_SECONDS = 5.0
+#: How long a door that leaves waits for room to say so. One that could not is checked as a killed one.
+GOODBYE_SECONDS = 0.1
 
 
 def _line(message: dict[str, Any]) -> bytes:
@@ -48,13 +53,14 @@ def _send(sock: socket.socket, message: dict[str, Any]) -> None:
 
 
 def listen(manager: Any, vault_root: Callable[[], Path]) -> threading.Thread | None:
-    """Serve this worker's door on the socket the service manager named, or None when it supervises no door.
+    """Serve this worker's door on the socket the service manager named, or None when it supervises no door. Always None
+    on Windows, where no door runs, whatever the setting says.
 
     Called once this process owns the writer lease. The socket replaces the previous worker's: its door still
     holds a connection to that worker and exits with it.
     """
     path = os.environ.get(read_door.CONTROL_ENV)
-    if not path or read_door.in_door():
+    if os.name == "nt" or not path or read_door.in_door():
         return None
     listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     try:
@@ -92,7 +98,10 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
                 return
             _send(sock, {"release": __version__})
             if hello.get("link") == "lease":
-                _serve_lease(sock, lines, manager)
+                _serve_lease(sock, lines, manager, vault_root)
+            elif hello.get("link") == "marks":
+                for line in lines:
+                    _send(sock, {"marks": read_door.marks_of(json.loads(line)["copy"])})
             else:
                 for line in lines:
                     _record(vault_root(), json.loads(line))
@@ -102,18 +111,33 @@ def _serve(sock: socket.socket, manager: Any, vault_root: Callable[[], Path]) ->
             log.warning("the read door's link failed", exc_info=True)
 
 
-def _serve_lease(sock: socket.socket, lines: Any, manager: Any) -> None:
+def _count_half_recorded(vault_root: Callable[[], Path]) -> None:
+    from .governance import receipts
+
+    try:
+        receipts.close_exit_gap(vault_root())
+    except Exception:  # noqa: BLE001 - what it could not check stays refused, as before
+        log.warning("the receipts were not checked after a read door's end", exc_info=True)
+
+
+def _serve_lease(sock: socket.socket, lines: Any, manager: Any, vault_root: Callable[[], Path]) -> None:
     from . import read_engine_client
 
-    held = None
+    held, left_well = None, False
+    # The door before this one is gone, and it may have ended together with the worker that served it.
+    _count_half_recorded(vault_root)
     try:
         for line in lines:
+            asked = json.loads(line)
+            if asked.get("goodbye"):
+                left_well = True
+                return
             granted = manager.door_lease(read_door.SLOTS)
             if held is not None:
                 held.end()
             held = granted
             if granted is not None:
-                granted.report(json.loads(line).get("oldest_window"))
+                granted.report(asked.get("oldest_window"))
                 # The engine starts closed, and one that restarted is closed again.
                 read_engine_client.open_store()
             lease = None if granted is None else granted.lease
@@ -121,6 +145,8 @@ def _serve_lease(sock: socket.socket, lines: Any, manager: Any) -> None:
     finally:
         if held is not None:
             held.end()
+        if not left_well:
+            _count_half_recorded(vault_root)
 
 
 def _record(root: Path, intent: dict[str, Any]) -> None:
@@ -135,7 +161,7 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
     )
     from .governance import principal
 
-    kind = intent.pop("kind", None)
+    kind, client = intent.pop("kind", None), intent.pop("client", None)
     try:
         # A door serves the owner only, so what it leaves to record is the owner's.
         with (command_surface.mcp_request_correlation(intent.pop("request_id", None) or "unknown"),
@@ -144,9 +170,9 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                 intent.pop("tool", None)
                 query_log.log_get_call(**intent)
             elif kind == "heat":
-                client = working_set_heat.client_label(str(intent.get("client") or "").strip().casefold())
+                label = working_set_heat.client_label(str(client or "").strip().casefold())
                 working_set_heat.note_selection(
-                    root, intent["paths"], intent["reason"], attribution=working_set_heat.Attribution(client=client))
+                    root, intent["paths"], intent["reason"], attribution=working_set_heat.Attribution(client=label))
             elif kind == "call":
                 row = intent["row"]
                 call_ledger.record_call(**row, facts=intent["facts"])
@@ -167,6 +193,10 @@ class Link:
         self._path, self._oldest_window = path, oldest_window
         self._lease_sock = self._connect("lease")
         self._intents_sock = self._connect("intents")
+        self._marks_sock = self._connect("marks")
+        #: None once a question went unanswered.
+        self._marks_lines: Any = self._marks_sock.makefile("rb")
+        self._marks_lock = threading.Lock()
         self._queue: queue.Queue[bytes] = queue.Queue(QUEUE)
         self.lease: read_gate.Lease | None = None
         self.dropped = 0
@@ -192,17 +222,21 @@ class Link:
             raise RuntimeError("the worker runs another release")
         return sock
 
-    def start(self, ended: Callable[[], None]) -> None:
-        """Renew and send until the worker goes; then call ``ended`` once per link."""
+    def start(self, ended: Callable[[int], None]) -> None:
+        """Renew and send until the worker goes; then call ``ended`` once per link, with the status to exit with."""
         for name, run in (("read-door-lease", self._renew), ("read-door-intents", self._send_intents)):
             def body(run: Callable[[], None] = run) -> None:
+                status = 0
                 try:
                     run()
+                except TimeoutError:
+                    log.warning("the worker took more than %.0f s to renew this door's lease", REPLY_SECONDS)
+                    status = read_door.WORKER_SLOW
                 except (OSError, ValueError):
                     log.info("the worker ended this door's link")
                 finally:
                     self.lease = None
-                    ended()
+                    ended(status)
 
             threading.Thread(target=body, name=name, daemon=True).start()
 
@@ -216,10 +250,34 @@ class Link:
                 self.lease = None if granted["lease"] is None else read_gate.Lease(*granted["lease"])
                 time.sleep(RENEW_SECONDS)
 
+    def goodbye(self) -> None:
+        """Tell the worker that no receipt of this door is half recorded. The caller holds the receipt lock and exits."""
+        with contextlib.suppress(OSError):
+            self._lease_sock.settimeout(GOODBYE_SECONDS)
+            _send(self._lease_sock, {"goodbye": True})
+
     def _send_intents(self) -> None:
         self._intents_sock.settimeout(None)
         while True:
             self._intents_sock.sendall(self._queue.get())
+
+    def marks(self, copy: str) -> list[str] | None:
+        """What the worker's own read of a shadowed request left to record, or None when the worker cannot say."""
+        with self._marks_lock:
+            try:
+                if self._marks_lines is None:
+                    self._marks_sock = self._connect("marks")
+                    self._marks_lines = self._marks_sock.makefile("rb")
+                _send(self._marks_sock, {"copy": copy})
+                line = self._marks_lines.readline()
+                if not line:
+                    raise OSError("the worker closed the marks")
+                return json.loads(line)["marks"]
+            except (OSError, ValueError, RuntimeError):
+                # The answer to this question may still come, so the next one is asked over a new connection.
+                self._marks_lines = None
+                self._marks_sock.close()
+                return None
 
     def record(self, intents: list[dict[str, Any]]) -> None:
         """Queue what a served request left to record. Never waits: a full queue drops and counts."""

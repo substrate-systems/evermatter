@@ -15,6 +15,7 @@ import signal
 import subprocess
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -35,6 +36,9 @@ BACKOFF_MAX_SECONDS = 30.0
 #: An engine that stayed healthy this long resets the back-off.
 BACKOFF_RESET_SECONDS = 60.0
 STOP_SECONDS = 2.0
+#: What a native program needs of its environment: where to find things, how to write text and time, and crash output.
+_ENGINE_ENVIRONMENT = (
+    "HOME", "LANG", "LC_ALL", "LC_CTYPE", "LD_LIBRARY_PATH", "PATH", "RUST_BACKTRACE", "TMPDIR", "TZ", "XDG_RUNTIME_DIR")
 #: Between two looks for an exit where Python cannot wait for one without reaping it.
 REAP_POLL_SECONDS = 0.2
 
@@ -82,6 +86,8 @@ class ReadEngineSupervisor:
         #: Held while the engine is reaped and while its pid is read, so ``pid`` never names a reaped process.
         self._reap_lock = threading.Lock()
         self.restarts = 0
+        #: How many of the restarts each reason caused.
+        self.restarts_by_reason: Counter[str] = Counter()
         self.last_exit: dict[str, Any] | None = None
         self.engine: dict[str, Any] | None = None
         self.rss_bytes: int | None = None
@@ -89,20 +95,20 @@ class ReadEngineSupervisor:
 
     @classmethod
     def for_service(
-        cls, runtime_dir: Path, *, python: Callable[[], str | None], **options: Any
+        cls, runtime_dir: Path, *, release: Callable[[], tuple[str | None, str | None]], **options: Any
     ) -> ReadEngineSupervisor | None:
         """The service's supervisor, or None when no engine may run: absent, switched off or granted no memory.
 
-        ``python`` names the serving release's interpreter; the engine comes from that release, so its protocol
-        always matches the worker's client.
+        ``release`` names the serving release's interpreter and version; the engine comes from that release, so its
+        protocol always matches the worker's client.
         """
-        found, policy = _availability(python())
+        found, policy = _availability(*release())
         if found.state is not None:
             log.info("read engine %s: %s", found.state, found.reason)
             return None
         return cls(
             runtime_dir / read_engine_client.SOCKET_NAME,
-            binary=lambda: _installed(read_engine_client.engine_binary(python())),
+            binary=lambda: _installed(read_engine_client.engine_binary(*release())),
             memory_bytes=policy.read_engine_memory_bytes,
             **options,
         )
@@ -138,6 +144,7 @@ class ReadEngineSupervisor:
             "memory_grant_bytes": self.memory_bytes,
             "rss_bytes": self.rss_bytes,
             "restarts": self.restarts,
+            "restarts_by_reason": dict(self.restarts_by_reason),
             "last_exit": self.last_exit,
             self.NAME: self.engine,
         }
@@ -153,9 +160,10 @@ class ReadEngineSupervisor:
             "--watch-stdin",
         ]
 
-    def _environment(self) -> dict[str, str] | None:
-        """The child's environment, or None for this manager's own."""
-        return None
+    def _environment(self) -> dict[str, str]:
+        """The child's environment. The engine reads the vault's text and signs nobody in, so it gets no setting of the
+        service, and with them none of its secrets."""
+        return {name: os.environ[name] for name in _ENGINE_ENVIRONMENT if name in os.environ}
 
     def _probe(self) -> dict[str, Any]:
         """The child's own report. Raises ``EngineFailure`` when it does not answer."""
@@ -196,6 +204,7 @@ class ReadEngineSupervisor:
             if outcome == "release_changed":
                 continue
             self.restarts += 1
+            self.restarts_by_reason[outcome] += 1
             self.state, self.reason = "restarting", outcome
             backoff = self.backoff_first if healthy_for >= BACKOFF_RESET_SECONDS else backoff
             log.warning("read %s restarting in %.1f s: %s", self.NAME, backoff, outcome)
@@ -317,19 +326,19 @@ def _installed(binary: Path) -> Path | None:
     return binary if os.access(binary, os.X_OK) else None
 
 
-def _availability(python: str | None) -> tuple[read_engine_client.Availability, Any]:
+def _availability(python: str | None, version: str | None) -> tuple[read_engine_client.Availability, Any]:
     from . import runtime_resources
 
     try:
         policy = runtime_resources.resolve_policy()
     except Exception:  # noqa: BLE001 - a policy the worker refuses must not stop the manager or its status
         return read_engine_client.Availability("off", "policy_unreadable"), None
-    return read_engine_client.availability(python=python, policy=policy), policy
+    return read_engine_client.availability(python=python, version=version, policy=policy), policy
 
 
-def unsupervised_status(python: str | None) -> dict[str, Any]:
+def unsupervised_status(python: str | None, version: str | None = None) -> dict[str, Any]:
     """The manager's report when it runs no engine: why not, for the serving release."""
-    found = _availability(python)[0]
+    found = _availability(python, version)[0]
     if found.state is None:
         # The manager decides once, when it starts; a setting or release that allows an engine since then
         # takes effect at the next service start.

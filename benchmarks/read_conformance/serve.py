@@ -1,18 +1,23 @@
 """The product's public tool door, served in process on one vault, as the oracle for every case.
 
 A call goes through the MCP middleware that translates a public tool call into its grouped command,
-so what comes back is what a client of the served door gets. Nothing is mocked.
+so what comes back is what a client of the served door gets. Only the
+sign-in is left out: a call is the owner's, or that of the audience that it names.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+import sqlite3
 import threading
-from collections.abc import Mapping
+import time
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager, closing
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 
 
 @dataclass(frozen=True)
@@ -29,10 +34,12 @@ class Outcome:
 class Door:
     """An in-process MCP client on one vault. Use as ``async with Door(vault) as door``."""
 
-    def __init__(self, vault: Path, *, initialise: bool = True) -> None:
+    def __init__(self, vault: Path, *, initialise: bool = True, layout: str | None = None) -> None:
         self._vault = vault
         self._initialise = initialise
-        self._client: Any = None
+        self._layout = layout
+        self._server: Any = None
+        self._clients: dict[str | None, Any] = {}
 
     async def __aenter__(self) -> Door:
         import os
@@ -46,23 +53,47 @@ class Door:
         if self._initialise:  # a copy of a real vault is served as it is
             # Store-mode init migrates the new vault, which only the owner may do.
             with principal_module.library_scope():
-                init_module.init_vault(self._vault)
+                init_module.init_vault(self._vault, vault_layout=self._layout)
         os.environ["EVERMATTER_VAULT_PATH"] = str(self._vault)
         # The service loads a dotenv file at build time; a scoreboard run must read none.
         server_module.load_dotenv = lambda *args, **kwargs: None
         # The scope is set before the client connects: the server's tasks copy the context that exists then.
         self._scope = principal_module.request_scope(principal_module.owner_principal(surface="mcp"))
         self._scope.__enter__()
-        self._client = Client(server_module.build_server(require_auth=False))
-        await self._client.__aenter__()
+        self._server = server_module.build_server(require_auth=False)
+        self._clients[None] = await Client(self._server).__aenter__()
         return self
 
     async def __aexit__(self, *exc: object) -> None:
-        await self._client.__aexit__(*exc)
+        for client in reversed(self._clients.values()):
+            await client.__aexit__(*exc)
         self._scope.__exit__(*exc)
 
-    async def call(self, tool: str, arguments: Mapping[str, Any]) -> Outcome:
-        result = await self._client.call_tool(tool, dict(arguments), raise_on_error=False)
+    @asynccontextmanager
+    async def _signed_in(self, audience: str | None) -> AsyncIterator[Any]:
+        """The owner's client, or while the block runs a second client that signed in as ``audience``.
+
+        The server asks who calls on every request and takes a call without a token for the owner's, so the answer to
+        that question is what changes here.
+        """
+        from fastmcp import Client
+
+        from evermatter.governance import principal as principal_module
+
+        if audience is None:
+            yield self._clients[None]
+            return
+        who = principal_module.RequestPrincipal(audience_id=audience, surface="mcp", issuer_family="mcp-oauth:conformance")
+        with patch.object(principal_module, "resolve_mcp_principal", lambda: who):
+            if audience not in self._clients:
+                self._clients[audience] = await Client(self._server).__aenter__()
+            yield self._clients[audience]
+
+    async def call(self, tool: str, arguments: Mapping[str, Any], audience: str | None = None,
+                   meta: dict[str, Any] | None = None) -> Outcome:
+        """Call a public tool as the owner, or as ``audience`` when one is named."""
+        async with self._signed_in(audience) as client:
+            result = await client.call_tool(tool, dict(arguments), raise_on_error=False, meta=meta)
         structured = result.structured_content
         if isinstance(structured, dict) and set(structured) == {"result"}:
             structured = structured["result"]
@@ -87,27 +118,55 @@ class Door:
         graph = False
         if not thread.is_alive():
             # A store vault has no graph sidecar and refuses a whole-vault rebuild: its graph rows are
-            # derived into the store with every other row, so the wait is for that derivation.
+            # derived into the store with every other row, so the wait is for the store's own work.
             if mode.store_mode_active(self._vault):
-                graph = await self._await_derivation(timeout) and epistemic_graph.graph_enabled()
+                graph = await self._await_quiet(timeout) and epistemic_graph.graph_enabled()
             elif epistemic_graph.graph_enabled():
                 graph = await self._rebuild_graph(timeout)
         reserved_paths.schedule_identity_catalogue_warm(self._vault)
         identity = await asyncio.to_thread(reserved_paths.await_identity_catalogue_warm, self._vault, timeout)
         return {"warm_finished": not thread.is_alive(), "graph": graph, "identity": bool(identity)}
 
-    async def _await_derivation(self, timeout: float) -> bool:
-        """Wait until the store thread has derived the rows of the fixture's writes."""
+    async def rest(self, timeout: float = 180.0) -> None:
+        """Wait until the store owes nothing to the writes so far. A vault that keeps its pages in files has no such work."""
         from evermatter.collection_store import connection
+        from evermatter.vault_store import mode
 
-        from . import engine
+        from . import coordinator
 
-        deadline = asyncio.get_running_loop().time() + timeout
-        while engine.derivation_pending(connection.store_path(self._vault)):
-            if asyncio.get_running_loop().time() >= deadline:
-                return False
+        deadline = time.monotonic() + timeout
+        while mode.store_mode_active(self._vault) and (owed := coordinator.owed(connection.store_path(self._vault), self._vault)):
+            if time.monotonic() > deadline:
+                raise RuntimeError(f"after {timeout:.0f} s the store still owes {owed}")
             await asyncio.sleep(0.1)
-        return True
+
+    async def _await_quiet(self, timeout: float) -> bool:
+        """Wait until the store thread has done all that the fixture's writes left it.
+
+        That is the derived rows, the page files, the views of the records and the passes over the whole vault. A case
+        that is asked sooner reads an unfinished store, and the rest of the work looks like something that it wrote.
+        """
+        from evermatter.collection_store import connection, edit_back
+
+        from . import coordinator
+
+        store, clock = connection.store_path(self._vault), asyncio.get_running_loop().time
+        # A file that the thread has just published waits this long until the thread looks at it again.
+        quiet = 2 * edit_back.SETTLE_SECONDS
+        deadline = clock() + timeout
+        while coordinator.publishing(store) and clock() < deadline:
+            await asyncio.sleep(0.1)
+        coordinator.stop_publishing()
+        with closing(sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=5)) as link:
+            seen, since = None, clock()
+            while clock() < deadline:
+                version = link.execute("PRAGMA data_version").fetchone()[0]  # moves with each commit of another connection
+                if version != seen or coordinator.owed(store, self._vault):
+                    seen, since = version, clock()
+                elif clock() - since >= quiet:
+                    return True
+                await asyncio.sleep(0.1)
+        return False
 
     async def _rebuild_graph(self, timeout: float) -> bool:
         """Build the graph sidecar once the product's own background rebuild, queued by the fixture's writes, ends."""

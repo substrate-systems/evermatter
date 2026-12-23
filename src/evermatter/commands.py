@@ -164,6 +164,7 @@ from . import promotions as promotions_module
 from . import provenance as provenance_module
 from . import public_tools as public_tools_module
 from . import query_data as query_data_module
+from . import read_door as read_door_module
 from . import readiness as readiness_module
 from . import readings_schema as readings_schema_module
 from . import recall_request as recall_request_module
@@ -2030,9 +2031,9 @@ def op_bootstrap(
                 "identify supporting Sources/ or Evidence/ pages for `sources:`; each receives an `ingested_into:` back-reference",
                 f"run {call_text('connect_memory', {'operation': 'suggest-links'})} and, when directional meaning matters, suggest-relations on the draft",
                 (
-                    "write accepted note-level edges under `## Relations`, for example "
+                    "write accepted edges under `## Relations`, e.g. "
                     f"`- supports [[{layout_module.example_note_path('Research', 'example-target')}]]`; "
-                    "Dataview-style `supports:: [[...]]` fields are not relation syntax"
+                    "Dataview `supports:: [[...]]` is not relation syntax"
                 ),
                 f"write with create_note, {tools_text('observe_memory', 'write')}, edit_note, supersede_note, capture_source, preserve_evidence, or {tools_text('connect_memory', 'write')}",
                 (
@@ -3733,6 +3734,8 @@ def _withheld_page_refusal(vault_root: Path, path: str, page_path: str) -> Excep
     exists and the wait ends on its own; `preview.import_finishing` keeps that notice from anyone else.
     """
     from .collection_store import preview as collection_preview
+
+    read_door_module.left_to_record(read_door_module.WITHHELD, path=page_path)
 
     finishing = collection_preview.import_finishing(vault_root, page_path)
     if finishing is not None:
@@ -10134,6 +10137,7 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
     visible = egress_module.visible_page_filter(vault_root)
     resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
     if resolver is None:
+        read_door_module.left_to_record(read_door_module.COLD_TITLES)
         return result
 
     def shown(text: str) -> str:

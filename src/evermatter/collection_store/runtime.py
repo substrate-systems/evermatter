@@ -594,7 +594,7 @@ class CollectionStoreRuntime:
         # The (code, reason) of a routine create's last failed cutover, which its collection refuses with
         # until a cutover succeeds (`admission.create_refusal`).
         self.create_failure = None
-        # Before this worker opens the store, so no door window of the last one admits a release (D12 correction 3).
+        # Before this worker opens the store, so no door window of the last one admits a release (``read_gate``).
         read_gate.reset(self.root)
         if not (_bootstrap and not self.path.exists()):
             # Only a producer adopting a copied vault starts before its live store exists.
@@ -2210,6 +2210,19 @@ def _same_writer(request, via, client):
     return request.client == client
 
 
+def owed_to_request(vault_root, collection):
+    """How many saves of this request's login on ``collection`` the worker's store thread still owes, as a read door
+    sees them; None when the worker's word is absent."""
+    from .. import client_saves
+
+    owed = client_saves.owed(vault_root)
+    if owed is None:
+        return None
+    read = client_saves.save(_request_connection(), reader_gate.request_client(), collection)
+    return sum(_same_writer(written, read.connection, read.client)
+               and _may_share_collection(written.collection, read.collection) for written in owed)
+
+
 def _may_share_collection(written, read):
     """Whether a write naming the selector ``written`` may change the collection ``read`` names."""
     from ..memory_refs import normalize_id
@@ -2427,6 +2440,7 @@ class StoreServer:
         self._occupant = None
         self._closed = False
         self._condition = threading.Condition()
+        self._tell_door()  # nothing owed: a saves file that an ended worker left would hold every read of its logins
         self.thread = threading.Thread(target=self._run, name="exomem-collection-store", daemon=True)
         self.thread.start()
 
@@ -2703,6 +2717,8 @@ class StoreServer:
                         self._record_requests.add(request)
                     request.queued_at = time.monotonic()
                     self._requests.append(request)
+                    if client_write:
+                        self._tell_door()
                     self._condition.notify_all()
         if refusal is not None:
             raise refuse(refusal)
@@ -2716,9 +2732,7 @@ class StoreServer:
                 if withdraw_when is not None and not self._closed and withdraw_when():
                     # Only the empty admission unit passes this. Untaken, it never ran, so
                     # dropping it changes nothing.
-                    if request in self._requests:
-                        self._requests.remove(request)
-                        self._record_requests.discard(request)
+                    self._withdraw(request)
                     withdrawn = True
                     break
                 now = time.monotonic()
@@ -2730,17 +2744,13 @@ class StoreServer:
                         later = extend(completion_deadline)
                     except BaseException:
                         # A caller that sees an error must leave nothing queued to run later.
-                        if request in self._requests:
-                            self._requests.remove(request)
-                            self._record_requests.discard(request)
+                        self._withdraw(request)
                         raise
                     if later is not None and later > deadline:
                         deadline = min(later, take_before) if take_before is not None else later
                         continue
                 if remaining <= 0 or self._closed:
-                    if request in self._requests:
-                        self._requests.remove(request)
-                        self._record_requests.discard(request)
+                    self._withdraw(request)
                     # Built here, where the queue is stable; journaled below, off the lock the store thread takes.
                     wait_name = "intake wait" if intake_expired else "mutation timeout"
                     if terminal_read:
@@ -3895,11 +3905,32 @@ class StoreServer:
         or without, until task 6.1's block names it: that receipt promises the outcome on the next call.
         """
         with self._condition:
-            return [request for request in (self._running, *self._requests)
-                    if request is not None and request.client_write and not request.outcome_named
-                    and not request.done.is_set()
-                    and _same_writer(request, via, client)
+            return [request for request in self._owed_writes()
+                    if _same_writer(request, via, client)
                     and _may_share_collection(request.collection, collection)]
+
+    def _owed_writes(self):
+        """Every write that a read of its connection waits for (`_own_writes`), under the condition."""
+        return [request for request in (self._running, *self._requests)
+                if request is not None and request.client_write and not request.outcome_named
+                and not request.done.is_set()]
+
+    def _withdraw(self, request):
+        """Take ``request`` off the queue, under the condition, unless the store thread already took it."""
+        if request in self._requests:
+            self._requests.remove(request)
+            self._record_requests.discard(request)
+            if request.client_write:
+                self._tell_door()
+
+    def _tell_door(self):
+        """Tell a read door which writes this thread owes, under the condition, each time that they change."""
+        from .. import client_saves
+
+        if client_saves.told():
+            client_saves.publish(self.root, [
+                client_saves.save(request.connection, request.client, request.collection)
+                for request in self._owed_writes()])
 
     def _await_own_writes(self, until, collection):
         """Wait beside the store thread until the writes of the caller's connection end (design D9).
@@ -4665,6 +4696,8 @@ class StoreServer:
             with self._condition:
                 self._running = None
                 request.done.set()
+                if request.client_write:
+                    self._tell_door()
             self._after_request(request)
 
     @contextmanager
@@ -5278,7 +5311,8 @@ class StoreServer:
                 with (principal.library_scope(), preview_store(self.root, self.runtime) as writer,
                       state_paths.outside_resolution_scope(), policy.outside_request_policy_snapshot(),
                       derivation.scope(self.root)):
-                    outcome = sensitivity_lineage.settle(self.root, writer)
+                    outcome = sensitivity_lineage.settle(
+                        self.root, writer, deadline=time.monotonic() + derivation.SLICE_SECONDS, stop=self._window_stop())
         except Exception:  # noqa: BLE001 - a refused batch leaves the debt rows, and a later tick retries
             logger.warning("the sensitivity lineage of the vault store could not advance; retrying later", exc_info=True)
             return IMPORT_RETRY_SECONDS
@@ -5312,7 +5346,7 @@ class StoreServer:
             return _mutate(self.root, method, *args, _holder_kind="background", **kwargs)
 
     def _window_stop(self):
-        """The stop test of one views window: `_aside`, but only once the window has run its minimum.
+        """The stop test of one views window or lineage batch: `_aside`, but only once it has run its minimum.
 
         The clock starts at the first question, which a window asks at its entry, so a window that
         starts always does its first rows however busy the store is (`VIEWS_WINDOW_MIN_SECONDS`).
@@ -5610,6 +5644,7 @@ class StoreServer:
                 request.done.set()
                 self._record_requests.discard(request)
             self._requests.clear()
+            self._tell_door()
             self._condition.notify_all()
         with _SERVERS_LOCK:
             if _SERVERS.get(self.root) is self:

@@ -20,7 +20,7 @@ import secrets
 import signal
 import socket
 import struct
-import sysconfig
+import sys
 import threading
 import time
 from collections import Counter
@@ -40,6 +40,8 @@ SOCKET_NAME = "read-engine.sock"
 PROTOCOL_VERSION = 1
 #: How long past the request's own budget the client waits before it gives the request up.
 HARD_BOUND_MS = 1000
+#: How long before its budget ends the engine stops reading (`REPLY_GRACE_MS` in ``native/read-engine/src/engine.rs``).
+REPLY_GRACE_MS = 500
 #: How long ``close_store`` waits for the engine's acknowledgement before it kills the engine.
 CLOSE_BOUND_SECONDS = 2.0
 MAX_REPLY_BYTES = 64 << 20
@@ -69,7 +71,8 @@ class Availability:
     reason: str | None = None
 
     def status(self) -> dict[str, Any]:
-        return {"state": self.state, "reason": self.reason, "summary": f"engine {self.state}: {self.reason}"}
+        said = "not available on this platform" if self.reason == "platform" else self.reason
+        return {"state": self.state, "reason": self.reason, "summary": f"engine {self.state}: {said}"}
 
 
 @dataclass(frozen=True)
@@ -99,21 +102,25 @@ def switch(environ: Any = None) -> str:
     return value if value in _SWITCH_MODES else "invalid"
 
 
-def engine_binary(python: str | os.PathLike[str] | None = None) -> Path:
-    """Where a release installs the engine: beside its interpreter, in its scripts directory.
+def engine_binary(python: str | os.PathLike[str] | None = None, version: str | None = None) -> Path:
+    """Where the engine of a release goes: a folder of its own in the directory of that release, named after its version.
 
-    The interpreter path is not resolved: a virtual environment's ``python`` links to the base interpreter, whose
-    directory is not the release's.
+    The service imports nothing from that folder and runs only this binary of it. An upgrade in place looks for another
+    folder, so no release finds the engine of the one before. The interpreter path is not resolved: a virtual
+    environment's ``python`` links to the base interpreter, whose directory is not the release's.
     """
-    directory = Path(python).parent if python else Path(sysconfig.get_path("scripts"))
-    return directory / BINARY_NAME
+    from . import __version__
+
+    directory = Path(python).parent.parent if python else Path(sys.prefix)
+    return directory / f"read-engine-{version or __version__}" / "bin" / BINARY_NAME
 
 
-def availability(*, environ: Any = None, python: str | os.PathLike[str] | None = None, policy: Any = None) -> Availability:
+def availability(*, environ: Any = None, python: str | os.PathLike[str] | None = None, version: str | None = None,
+                 policy: Any = None) -> Availability:
     """Decide, without starting anything, whether an engine may run here and why not."""
-    if os.name != "posix":
+    if not sys.platform.startswith("linux"):  # no other platform has a build
         return Availability("absent", "platform")
-    binary = engine_binary(python)
+    binary = engine_binary(python, version)
     if not os.access(binary, os.X_OK):
         return Availability("absent", "not_installed")
     mode = switch(environ)
@@ -204,6 +211,7 @@ class _Connection:
         engine = hello.get("engine") if isinstance(hello.get("engine"), dict) else {}
         self.pid = _peer_pid(sock, engine.get("pid"))
         self.started = _process_start(self.pid) if self.pid else None
+        self.release = engine.get("version")
 
     def call(
         self, frame: dict[str, Any], deadline: float, answer: Callable[[str, Any], Any] | None = None,
@@ -307,10 +315,13 @@ class ReadEngineClient:
         retry_after: float = 1.0,
         idle_limit: int = 8,
         grants: bool = True,
+        release: str | None = None,
     ):
         self.socket_path = Path(socket_path)
         #: Whether this client's process grants the store. The read door only asks; its worker grants.
         self.grants = grants
+        #: The one release whose engine may answer this client; None takes an engine of any release.
+        self.release = release
         self.hard_bound_ms = hard_bound_ms
         self.connect_timeout = connect_timeout
         self.retry_after = retry_after
@@ -348,6 +359,8 @@ class ReadEngineClient:
                 raise EngineFailure("engine_unavailable")
         connection = _connect(self.socket_path, min(deadline, time.monotonic() + self.connect_timeout))
         try:
+            if self.release is not None and connection.release != self.release:
+                raise EngineFailure("engine_version")
             if self.grants:
                 with self._grant_lock:
                     self._reconcile(connection, deadline)
@@ -395,14 +408,16 @@ class ReadEngineClient:
         store: dict[str, Any],
         digests: dict[str, Any] | None = None,
         state: dict[str, Any] | None = None,
+        wait_ms: int | None = None,
         answer: Callable[[str, Any], Any] | None = None,
     ) -> EngineReply:
-        """Send one read request. Past its budget plus the hard bound, the request is given up.
+        """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up.
 
         ``answer`` takes a question that the engine asks before it replies, and what the question is about. None from
         it, or an exception, says that nobody could look.
         """
-        deadline = time.monotonic() + (budget_ms + self.hard_bound_ms) / 1000
+        wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
+        deadline = time.monotonic() + wait_ms / 1000
         frame = {
             "v": PROTOCOL_VERSION,
             "id": f"r{os.getpid()}-{next(self._ids)}",
@@ -540,10 +555,12 @@ def client() -> ReadEngineClient | None:
             return _client
         if availability().state is not None:
             return None
-        from . import read_door
+        from . import __version__, read_door
 
         if read_door.in_door():
-            _client = ReadEngineClient(path, grants=False, hard_bound_ms=read_door.ENGINE_LATE_MS)
+            # An engine that an upgrade left running, or that came from another package, speaks for another release.
+            _client = ReadEngineClient(
+                path, grants=False, hard_bound_ms=read_door.ENGINE_LATE_MS, release=__version__)
         else:
             _client = ReadEngineClient(path)
         return _client
@@ -764,7 +781,6 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
         },
         "registry": {
             "note_types": hashlib.sha256(pack).hexdigest(),
-            "note_types_overlay": note_types.overlay_path(root).relative_to(root).as_posix(),
         },
         "refuse_keys": list(UNPORTED_FRONTMATTER_KEYS),
         "reserved": {
@@ -903,8 +919,9 @@ def records_frame_state(
     query uses, and ``native/read-engine/src/records.rs`` names what it does with each. ``flat`` is
     `command_surface.serves_no_rendered` for the call: only the public `query_records` tool pages by the budget that the
     engine ports. ``pending_saves`` counts the saves of the caller's login that were still queued when the caller stopped
-    waiting (`StoreServer._await_own_writes`): the engine does not wait, and its reply says that it lacks them.
-    ``unreflected`` is, for a list, the `unreflected_counts` that are ready: the reply says so when they are not.
+    waiting (`StoreServer._await_own_writes`): the engine does not wait, and refuses while there are any
+    (``saves_pending``). ``unreflected`` is, for a list, the `unreflected_counts`: the engine refuses a list without
+    them (``deadline``).
     """
     from . import (
         collection_profiles,
@@ -931,9 +948,9 @@ def records_frame_state(
         files = collections.discover_file_manifests(
             root, owned, lambda path: record_governance._authorize(root, path),  # noqa: SLF001
             unreadable, listing=listing)
-        whole = args.get("action") == "inspect" and not files and all(
-            entry["collection_id"] in owned.admitted for entry in owned.entries)
-        members = _list_members(root, listing, unreadable) if whole else None
+        # The engine lists the store's collections and refuses while one of them is not admitted yet.
+        listed = args.get("action") == "inspect" and not files
+        members = _list_members(root, listing, unreadable) if listed else None
     day = record_currency.owner_day(root)
     return {
         "flat": flat,

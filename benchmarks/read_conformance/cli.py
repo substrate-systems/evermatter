@@ -17,6 +17,7 @@ from recall_parity import private
 
 from . import environment, report
 from .cases import OPS, Case, CaseError, load
+from .fixtures import in_each_layout
 from .score import Scored, score
 
 PACKAGE = Path(__file__).resolve().parent
@@ -66,7 +67,7 @@ def _results(path: Path) -> list[dict[str, Any]]:
 
 
 def selected(cases: list[Case], ids: Sequence[str], cls: str | None, previous: Path | None) -> list[Case]:
-    """The cases a porting lane named: the ids it gave, plus every case that carried ``cls`` in ``previous``.
+    """The cases that porting work named: the ids it gave, plus every case that carried ``cls`` in ``previous``.
 
     ``previous`` is an earlier ``scoreboard.json``; its rows are the only place a diff class lists its cases.
     """
@@ -87,26 +88,23 @@ def selected(cases: list[Case], ids: Sequence[str], cls: str | None, previous: P
 
 
 def run_public(
-    cases: Path, engine: str | None, out: Path, fixture: str | None = None, profile: str = environment.LEXICAL,
-    only: list[Case] | None = None,
+    cases: list[Case], engine: str | None, out: Path, fixture: str | None = None, profile: str = environment.LEXICAL,
 ) -> list[Scored]:
     """Serve every case in its fixture's vault, in Python and in the engine, and score it.
 
-    ``only`` limits the run to those cases; their fixtures are still built whole.
+    A fixture is built whole, however few of its cases are asked.
     """
-    loaded = only if only is not None else load(cases)
-    if only is not None:
-        cases = out / "selected.jsonl"
-        out.mkdir(parents=True, exist_ok=True)
-        cases.write_text("".join(json.dumps(case.row(), sort_keys=True, ensure_ascii=False) + "\n" for case in loaded), encoding="utf-8")
-    fixtures = list(dict.fromkeys(case.fixture for case in loaded))
+    asked = out / "cases.jsonl"
+    out.mkdir(parents=True, exist_ok=True)
+    asked.write_text("".join(json.dumps(case.row(), sort_keys=True, ensure_ascii=False) + "\n" for case in cases), encoding="utf-8")
+    fixtures = list(dict.fromkeys(case.fixture for case in cases))
     if fixture:
         fixtures = [name for name in fixtures if name == fixture]
     scored: list[Scored] = []
     for name in fixtures:
         raw = out / "raw" / f"{name}.jsonl"
         raw.parent.mkdir(parents=True, exist_ok=True)
-        arguments = ["--workdir", str(out / "work" / name), "--cases", str(cases), "--fixture", name, "--out", str(raw),
+        arguments = ["--workdir", str(out / "work" / name), "--cases", str(asked), "--fixture", name, "--out", str(raw),
                      "--profile", profile]
         if engine:
             arguments += ["--engine", engine]
@@ -174,8 +172,10 @@ def main(argv: Sequence[str]) -> int:
                                       "profile": args.profile}
         else:
             out = (args.out or Path(tempfile.mkdtemp(prefix="rc-"))).resolve()
-            only = selected(load(args.cases), args.case, args.cls, args.previous) if args.case or args.cls else None
-            scored = run_public(args.cases, engine, out, args.fixture, args.profile, only)
+            cases = in_each_layout(load(args.cases))
+            if args.case or args.cls:
+                cases = selected(cases, args.case, args.cls, args.previous)
+            scored = run_public(cases, engine, out, args.fixture, args.profile)
             source = {"cases": args.cases.name, "engine": engine_name, "profile": args.profile}
             shutil.rmtree(out / "work", ignore_errors=True)
     except (RunError, CaseError, private.PrivateDirError, OSError) as error:
@@ -185,11 +185,17 @@ def main(argv: Sequence[str]) -> int:
     data, table = report.write(board, out)
     print(table.read_text(encoding="utf-8"))
     print(f"scoreboard: {data}")
+    failures = []
     if args.write_baseline:
-        args.write_baseline.write_text(json.dumps(report.baseline_of(board), indent=1, sort_keys=True) + "\n", encoding="utf-8")
+        # A run that fails against its own cases would leave a baseline that no run can hold, or one that holds nothing.
+        failures = report.ratchet(board, report.baseline_of(board))
+        if not failures:
+            args.write_baseline.write_text(json.dumps(report.baseline_of(board), indent=1, sort_keys=True) + "\n", encoding="utf-8")
     if args.compare:
-        failures = report.ratchet(board, json.loads(args.compare.read_text(encoding="utf-8")))
-        for failure in failures:
-            print(f"ratchet: {failure}", file=sys.stderr)
-        return 1 if failures else 0
-    return 0
+        baseline = json.loads(args.compare.read_text(encoding="utf-8"))
+        failures += report.ratchet(board, baseline)
+        for case_id in report.compared_now(board, baseline):
+            print(f"ratchet: {case_id} matches now: take it off the baseline's not_compared list")
+    for failure in dict.fromkeys(failures):
+        print(f"ratchet: {failure}", file=sys.stderr)
+    return 1 if failures else 0

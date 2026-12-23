@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any
 
 from .classify import BLOCKING, GOVERNANCE, TRUTH
-from .score import DIFF, MATCHED, NOT_PORTED, UNCOMPARED, Scored, has_class
+from .score import DIFF, MATCHED, NOT_SERVED, UNCOMPARED, Scored, has_class
 
 SCHEMA = 1
 EXAMPLES_PER_ROW = 3
@@ -32,11 +32,10 @@ def build(scored: list[Scored], source: dict[str, Any]) -> dict[str, Any]:
         by_op[op] = {
             "total": len(mine),
             MATCHED: kinds[MATCHED],
-            NOT_PORTED: kinds[NOT_PORTED],
+            NOT_SERVED: kinds[NOT_SERVED],
             DIFF: kinds[DIFF],
             UNCOMPARED: dict(sorted(Counter(item.outcome.partition(":")[2] for item in mine if item.kind == UNCOMPARED).items())),
             "classes": dict(sorted(diffs.items(), key=lambda pair: (pair[0] not in BLOCKING, pair[0]))),
-            "matched_ids": sorted(item.id for item in mine if item.kind == MATCHED),
         }
     return {
         "schema": SCHEMA,
@@ -51,7 +50,7 @@ def build(scored: list[Scored], source: dict[str, Any]) -> dict[str, Any]:
 
 
 def markdown(board: dict[str, Any]) -> str:
-    """The table a porting lane reads: one summary, then one section per operation."""
+    """The table that porting work reads: one summary, then one section per operation that the read door serves."""
     lines = ["# Read-path conformance scoreboard", ""]
     governance = board["governance_cases"]
     if governance:
@@ -68,18 +67,21 @@ def markdown(board: dict[str, Any]) -> str:
     source = board["source"]
     lines += [f"Cases: `{source.get('cases')}`; engine: `{source.get('engine') or 'none'}`; "
               f"profile: `{source.get('profile')}`.", ""]
-    lines += ["| op | total | matched | not ported | diff | uncompared |", "|---|---:|---:|---:|---:|---:|"]
+    lines += ["| op | total | matched | not served | diff | uncompared |", "|---|---:|---:|---:|---:|---:|"]
     for op in OPS:
         entry = board["by_op"][op]
-        lines.append(f"| {op} | {entry['total']} | {entry[MATCHED]} | {entry[NOT_PORTED]} | {entry[DIFF]} "
+        lines.append(f"| {op} | {entry['total']} | {entry[MATCHED]} | {entry[NOT_SERVED]} | {entry[DIFF]} "
                      f"| {sum(entry[UNCOMPARED].values())} |")
     lines.append(f"| **all** | {board['total']} | {board['matched']} | "
-                 f"{sum(e[NOT_PORTED] for e in board['by_op'].values())} | {sum(e[DIFF] for e in board['by_op'].values())} "
+                 f"{sum(e[NOT_SERVED] for e in board['by_op'].values())} | {sum(e[DIFF] for e in board['by_op'].values())} "
                  f"| {sum(sum(e[UNCOMPARED].values()) for e in board['by_op'].values())} |")
     for op in OPS:
         entry = board["by_op"][op]
+        if entry[NOT_SERVED]:
+            lines += ["", f"## {op}", "", "Not served: the read door gives this operation to no engine, so Python answers it."]
+            continue
         lines += ["", f"## {op}", "", "| outcome | cases | examples |", "|---|---:|---|",
-                  f"| matched | {entry[MATCHED]} | |", f"| not ported | {entry[NOT_PORTED]} | |"]
+                  f"| matched | {entry[MATCHED]} | |"]
         for cls, data in entry["classes"].items():
             label = f"**{cls}**" if cls in BLOCKING else f"`{cls}`"
             lines.append(f"| diff {label} | {data['cases']} | {', '.join(data['examples'])} |")
@@ -88,36 +90,51 @@ def markdown(board: dict[str, Any]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _outcomes(board: dict[str, Any]) -> dict[str, tuple[str, str]]:
+    """Each case's kind and what follows it: the class of a diff, or the reason of a case without a comparison."""
+    return {row["id"]: row["outcome"].partition(":")[::2] for row in board["cases"]}
+
+
 def baseline_of(board: dict[str, Any]) -> dict[str, Any]:
-    """What the ratchet keeps: the matched case ids, per operation, and the counts they add up to."""
+    """What the ratchet keeps: the cases that must match, and each case that the engine refused or that could not be
+    compared, with the reason. It holds no count, since each run counts its own cases."""
+    outcomes = _outcomes(board)
     return {
-        "schema": SCHEMA,
         "profile": board["source"]["profile"],
-        "total": board["total"],
-        "matched": board["matched"],
-        "by_op": {op: {"total": entry["total"], MATCHED: entry[MATCHED], "matched_ids": entry["matched_ids"]}
-                  for op, entry in board["by_op"].items()},
+        "must_match": sorted(case_id for case_id, (kind, _) in outcomes.items() if kind == MATCHED),
+        "not_compared": {case_id: reason for case_id, (kind, reason) in outcomes.items() if kind == UNCOMPARED},
     }
 
 
 def ratchet(board: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
-    """The reasons the run is worse than the baseline; empty when it holds. Any blocking diff is one."""
+    """The reasons the run is worse than the baseline; empty when it holds.
+
+    Any difference is one, whatever the baseline holds, and so is a case without a comparison that the baseline does not
+    name. So is an operation that the door serves and of which the engine answered no case: a baseline from such a run
+    names every case as not compared, and would pass an engine that refuses all.
+    """
     failures = []
     if baseline["profile"] != board["source"]["profile"]:
         failures.append(f"the baseline is for the {baseline['profile']} profile, this run used {board['source']['profile']}")
-    for cls in BLOCKING:
-        if cases := board[f"{cls}_cases"]:
-            failures.append(f"{cls} diffs in {len(cases)} case(s): {', '.join(cases[:EXAMPLES_PER_ROW])}")
-    if board["matched"] < baseline["matched"]:
-        failures.append(f"matched fell from {baseline['matched']} to {board['matched']}")
-    for op, kept in baseline["by_op"].items():
-        now = board["by_op"].get(op, {}).get("matched_ids", [])
-        if len(now) < kept[MATCHED]:
-            failures.append(f"{op}: matched fell from {kept[MATCHED]} to {len(now)}")
-        lost = sorted(set(kept["matched_ids"]) - set(now))
-        if lost:
-            failures.append(f"{op}: no longer matched: {', '.join(lost[:EXAMPLES_PER_ROW])}")
+    outcomes = _outcomes(board)
+    failures += [f"{case_id} differs: {cls}" for case_id, (kind, cls) in outcomes.items() if kind == DIFF]
+    for op, entry in board["by_op"].items():
+        if entry["total"] and not (entry[MATCHED] or entry[DIFF] or entry[NOT_SERVED]):
+            failures.append(f"the engine answered no {op} case: {', '.join(entry[UNCOMPARED])}")
+    named = {*baseline["must_match"], *baseline["not_compared"]}
+    failures += [f"{case_id} was not compared ({reason}), and the baseline does not name it"
+                 for case_id, (kind, reason) in outcomes.items() if kind == UNCOMPARED and case_id not in named]
+    for case_id in baseline["must_match"]:
+        kind, more = outcomes.get(case_id, ("not in the run", ""))
+        if kind not in (MATCHED, DIFF):
+            failures.append(f"{case_id} must match and is {kind}{more and f' ({more})'}")
     return failures
+
+
+def compared_now(board: dict[str, Any], baseline: dict[str, Any]) -> list[str]:
+    """The cases that the baseline names as not compared and that match in this run: the list can lose them."""
+    outcomes = _outcomes(board)
+    return [case_id for case_id in baseline["not_compared"] if outcomes.get(case_id, ("",))[0] == MATCHED]
 
 
 def write(board: dict[str, Any], directory: Path) -> tuple[Path, Path]:

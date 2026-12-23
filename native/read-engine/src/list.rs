@@ -1,6 +1,6 @@
 //! `query_records` with no argument: the vault's records collections, with their counts. Python's path is
 //! `record_governance.inventory_collections`. It also sweeps the vault's files and compares notes with rows; the
-//! door hands those parts over, and a part that it does not hand over is named in the reply.
+//! door hands those parts over, and without one of them Python serves the list.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -12,7 +12,7 @@ use crate::json::J;
 use crate::links;
 use crate::protocol::{Reason, Record};
 use crate::read;
-use crate::records::{Lacks, State, PENDING_CREATE};
+use crate::records::{State, PENDING_CREATE};
 use crate::store::{Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
@@ -23,7 +23,7 @@ pub(crate) struct Files {
     /// The reply's last members as compact JSON text, which keeps the order of their keys.
     members: String,
     /// The notes that wait for a row, by manifest path: null for a collection that Python counts none of. Null as a
-    /// whole when the door did not count them.
+    /// whole when the door's time ended before it had them.
     unreflected: Option<BTreeMap<String, Option<i64>>>,
 }
 
@@ -71,6 +71,7 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Option<Row>>> {
 
 pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record>), Reason> {
     let files = state.list.as_ref().ok_or(Reason::FileMode)?;
+    let counts = files.unreflected.as_ref().ok_or(Reason::Deadline)?;
     let control = window.control();
     let conn = window.read(Path::new(STORE_FILE))?;
     let failed = |_: rusqlite::Error| control.stop_reason().unwrap_or(Reason::StoreError);
@@ -100,8 +101,10 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
     };
     let mut records = Vec::new();
     let mut listed = Vec::new();
-    let (mut uncounted, mut uncompared) = (Vec::new(), 0);
     for row in rows {
+        if control.late() {
+            return Err(Reason::Deadline);
+        }
         let member = |path: &[&str]| {
             path.iter()
                 .try_fold(&row.manifest, |value, name| value.get(name))
@@ -113,22 +116,12 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
         if !links::untouched(tombstones, &row.id, &[folder, &row.source]) {
             return Err(Reason::Governance);
         }
-        let (committed, held) = if control.answer_now() {
-            uncounted.push(title.clone());
-            (J::Null, J::Null)
-        } else {
-            (count("items", &row.id)?, count("held_candidates", &row.id)?)
-        };
+        let (committed, held) = (count("items", &row.id)?, count("held_candidates", &row.id)?);
         // A held row can have a path of its own, which the check above did not see.
         if !tombstones.is_empty() && held != J::Int(0) {
             return Err(Reason::Governance);
         }
-        let compared = row.manifest.get("claims").is_some_and(|claims| claims.get("match").is_some());
-        let unreflected = match &files.unreflected {
-            Some(counts) => *counts.get(&row.path).ok_or(Reason::DerivationBehind)?,
-            None => None,
-        };
-        uncompared += usize::from(compared && files.unreflected.is_none());
+        let unreflected = *counts.get(&row.path).ok_or(Reason::DerivationBehind)?;
         records.push(Record {
             path: row.path.clone(),
             unit: row.id.clone(),
@@ -151,29 +144,11 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
         ]));
     }
 
-    let mut lacks = Lacks::new(state.pending_saves);
-    if !uncounted.is_empty() {
-        lacks.add(
-            format!(
-                "The time for this call ended before the rows of {} collections were counted, so their counts are null.",
-                uncounted.len()
-            ),
-            ("uncounted", J::Arr(uncounted)),
-        );
-    }
-    if uncompared > 0 {
-        lacks.add(
-            format!(
-                "The notes that wait for a row were not counted for {uncompared} collections, so that count is null."
-            ),
-            ("uncompared", J::Int(uncompared as i64)),
-        );
-    }
     let Some(J::Obj(members)) = J::from_compact(&files.members) else {
         return Err(Reason::BadFrame);
     };
     let head = [("kind", J::str("records_inventory")), ("report_only", J::Bool(true)), ("collections", J::Arr(listed))];
-    let J::Obj(mut reply) = J::obj(lacks.member().into_iter().chain(head)) else {
+    let J::Obj(mut reply) = J::obj(head) else {
         unreachable!("an object is built as one")
     };
     reply.extend(members);

@@ -1,12 +1,12 @@
 """The read gate: what a read door checks before it admits a release, and the lock that makes a worker transition
-wait for the door's open windows (design D12: D2a for a door process, and D4.3).
+wait for the door's open windows (design D10 of ``move-the-evermatter-core-to-rust``).
 
 Each vault has a lock file and a state file in its folder of the managed runtime directory (``runtime_state``).
 Only the worker writes them.
 
 - **State.** ``epoch``, ``store_id``, ``instance_id``, the writer's ``fencing_token`` and ``open``. A door and an
   engine start a window only on an open state. The door admits a release only while the epoch is still its
-  window's, the token is its lease's and the lease has not expired (D4.3). A transition and a withdrawn admission
+  window's, the token is its lease's and the lease has not expired. A transition and a withdrawn admission
   get a fresh random epoch: any change is enough, and a counter could repeat after a second worker's write or a
   cleared directory. The file is replaced whole, so no reader sees half of it, and so the lock is on a file of its
   own.
@@ -15,14 +15,13 @@ Only the worker writes them.
   open ones can still commit), asks for the lock exclusively, and after at most half of the bound that transition
   already has goes on without it: the worker never blocks on a door. Either way it then writes the new epoch.
 
-The lock is a ``flock``, so a process that dies frees it at once. A worker without a runtime directory (no service
-manager) has no gate, and every call here then does nothing.
+The lock is a ``flock``, so a process that dies frees it at once. A worker without a read door beside it has
+no gate, and every call here then does nothing.
 """
 
 from __future__ import annotations
 
 import contextlib
-import fcntl
 import json
 import logging
 import os
@@ -35,6 +34,9 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import runtime_state
+
+if os.name != "nt":  # Windows has no fcntl, and no gate either: `runtime_state.worker_directory` is None there.
+    import fcntl
 
 logger = logging.getLogger(__name__)
 
@@ -92,18 +94,10 @@ def _state(served: Served | None, epoch: int) -> State:
 
 def _write(folder: Path, state: State) -> None:
     """Replace the state file. A state that cannot be written is removed: the old one would pass the recheck."""
-    target = folder / runtime_state.GATE_FILE
-    temporary = folder / f"{runtime_state.GATE_FILE}.{os.getpid()}.tmp"
-    try:
+    with contextlib.suppress(OSError):
         folder.mkdir(mode=0o700, parents=True, exist_ok=True)
         (folder / runtime_state.GATE_LOCK_FILE).touch(mode=0o600)  # a door finds it from the first state on
-        with open(temporary, "w", encoding="utf-8", opener=lambda name, flags: os.open(name, flags, 0o600)) as out:
-            json.dump(asdict(state), out)
-        os.replace(temporary, target)
-    except OSError:
-        logger.warning("the read gate state could not be written; it is removed", exc_info=True)
-        with contextlib.suppress(OSError):
-            target.unlink()
+    runtime_state.replace(folder / runtime_state.GATE_FILE, asdict(state))
 
 
 def _worker_folder(vault_root: os.PathLike[str] | str) -> Path | None:
@@ -261,7 +255,7 @@ class Window:
     instance_id: str
 
     def admits(self, lease: Lease) -> bool:
-        """D4.3, asked just before the receipt: the epoch and the store are the window's, the token the lease's,
+        """Asked just before the receipt: the epoch and the store are the window's, the token the lease's,
         and the lease has not expired. False means pass: no receipt, and Python serves."""
         now = read_state(self.state_path)
         return (now is not None and now.epoch == self.epoch
@@ -273,7 +267,7 @@ class Window:
 def window(
     vault_root: os.PathLike[str] | str, runtime_dir: os.PathLike[str] | str, lease: Lease
 ) -> Iterator[Window | None]:
-    """The door's hold on the gate from a window's start until its receipt commits (D12 correction 3).
+    """The door's hold on the gate from a window's start until its receipt commits (D10).
 
     It never waits. None means Python serves: a transition holds the gate or has announced itself, the store is not
     served, or the lease is not for this writer or has expired.

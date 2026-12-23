@@ -99,7 +99,7 @@ _UNREADABLE: Final = object()
 
 _STATE_LOCK = threading.RLock()
 _STATES: dict[str, _VaultState] = {}
-#: Vaults whose pending custody this process has seen. A supervised worker keeps the mark in the vault's
+#: Vaults whose pending custody this process has seen. A worker beside a read door keeps the mark in the vault's
 #: shared file instead (`session_emission`): the read engine reads it there, and a restart of the worker keeps it.
 _OBSERVED_CUSTODY: set[str] = set()
 #: Bodies already proven against their receipt, by vault key and path. Every
@@ -749,7 +749,7 @@ def publish(vault_root: Path, receipt: object) -> bool:
 def _note_custody(key: str) -> None:
     """Record, under `_STATE_LOCK`, that pending custody was seen for the vault.
 
-    This process always remembers it; a supervised worker also records it in the shared file, so that the read
+    This process always remembers it; a worker beside a read door also records it in the shared file, so that the read
     engine and the next worker find it.
     """
     _OBSERVED_CUSTODY.add(key)
@@ -769,7 +769,7 @@ def custody_observed(vault_root: Path) -> bool:
     """Whether pending custody has been seen for the vault.
 
     Once it has, an empty snapshot at generation 0 means custody was lost (``_accept_custody_snapshot``).
-    A supervised worker keeps the mark in a file that the read engine reads inside its own read window, and
+    A worker beside a read door keeps the mark in a file that the engine reads inside its own read window, and
     that a restart of the worker keeps; the service manager forgets it when the service starts.
     """
     with _STATE_LOCK:
@@ -979,7 +979,7 @@ def reset(vault_root: Path | None = None) -> None:
 
     A restart is exactly this state: no process global survives, and the next
     request hydrates the whole bounded projection from Lane 1's receipts before
-    managed recall may be declared ready. The custody mark of a supervised worker
+    managed recall may be declared ready. The custody mark of a worker beside a read door
     lives in the vault's shared file and stays: a restart of the worker keeps it.
     """
     with _STATE_LOCK:

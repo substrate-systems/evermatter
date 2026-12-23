@@ -1,0 +1,248 @@
+"""How a read door ends (design D10): it leaves between two receipts, and what a killed one left half recorded is
+counted, so that the vault's next receipt is taken."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import socket
+import sqlite3
+import subprocess
+import sys
+import threading
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from evermatter import __version__, read_door, read_door_control
+from evermatter.governance import receipts, store
+from evermatter.read_door_process import FINISH_SECONDS, LEAVE_SECONDS, Door
+from evermatter.read_door_supervisor import ReadDoorSupervisor
+
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
+
+#: A door that stops in the middle of its first receipt for as long as it is told.
+_DOOR = """
+import signal, sys, threading, time
+from pathlib import Path
+from evermatter import read_door_process as process
+from evermatter.governance import receipts
+
+def half_done(point):
+    if point == "before_sidecar_commit":
+        print("half done", flush=True)
+        time.sleep(float(sys.argv[2]))
+
+receipts._crash_point = half_done
+process.DOOR.vault = Path(sys.argv[1])
+if sys.argv[3] == "signal":
+    signal.signal(signal.SIGTERM, process._end_on_a_signal)
+threading.Thread(target=process._exit_with_the_manager, daemon=True).start()
+receipts.append_event(process.DOOR.vault, event_type="disclosure", payload={"outcomes": []})
+time.sleep(600)
+"""
+
+
+def _append(vault: Path) -> int:
+    return receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})["seq"]
+
+
+def _half_done(vault: Path, end, *, hold: float = 0.5, how: str = "stdin") -> None:
+    """Run a door until its first receipt is written and not counted, and then ``end`` it."""
+    door = subprocess.Popen(
+        [sys.executable, "-c", _DOOR, str(vault), str(hold), how], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        assert door.stdout.readline() == b"half done\n"
+        end(door)
+        door.wait(timeout=60)
+    finally:
+        door.kill()
+        door.wait()
+        door.stdin.close()
+        door.stdout.close()
+
+
+@pytest.mark.parametrize(("how", "end"), [
+    ("stdin", lambda door: door.stdin.close()), ("signal", lambda door: door.terminate())])
+def test_a_door_that_ends_in_the_middle_of_a_receipt_finishes_it(vault: Path, how, end) -> None:
+    """Catches an end that leaves the receipt written and not counted, which refuses every later one."""
+    _half_done(vault, end, how=how)
+    assert _append(vault) == 2
+    assert receipts.verify_chain(vault)["valid"] is True
+
+
+def test_the_receipt_of_a_killed_door_is_counted_and_an_open_write_is_left_open(vault: Path) -> None:
+    receipts.begin_event(vault, operation="delete", prior="a" * 64, target="b" * 64)
+    _half_done(vault, lambda door: door.kill(), hold=600)
+    with pytest.raises(receipts.ReceiptError, match="anchor is stale"):
+        _append(vault)
+
+    assert receipts.close_exit_gap(vault) is True
+    assert receipts.close_exit_gap(vault) is False
+    assert _append(vault) == 3
+    assert {issue["code"] for issue in receipts.verify_chain(vault)["issues"]} == {"unresolved_intent"}
+
+
+def _head(vault: Path, change: str = "", *values) -> tuple:
+    with closing(sqlite3.connect(store.sidecar_path(vault))) as conn, conn:
+        if change:
+            conn.execute(f"UPDATE receipts_head SET {change}", values)
+        return conn.execute("SELECT durable_seq, durable_hash, observed_seq, observed_hash FROM receipts_head").fetchone()
+
+
+def _tear(vault: Path) -> None:
+    month = next(receipts._events_root(vault).glob("*/*.jsonl"))
+    month.write_bytes(month.read_bytes()[:-10])
+
+
+@pytest.mark.parametrize("found", ["two lines", "a durable line", "a line of another chain", "a lost durable head",
+                                   "a torn line", "a changed line"])
+def test_no_other_line_past_the_head_is_counted(vault: Path, found: str) -> None:
+    """Catches a repair that hides what no killed door can leave."""
+    receipts.begin_event(vault, operation="delete", prior="a" * 64, target="b" * 64)
+    _append(vault)
+    durable, durable_hash, seq, last = _head(vault)
+    if found == "a durable line":
+        receipts.begin_event(vault, operation="delete", prior="c" * 64, target="d" * 64)
+        _head(vault, "durable_seq = ?, durable_hash = ?, observed_seq = ?, observed_hash = ?", durable, durable_hash, seq, last)
+    else:
+        for _ in range(2 if found == "two lines" else 1):
+            _append(vault)
+        _head(vault, "observed_seq = ?, observed_hash = ?", seq, "f" * 64 if found == "a line of another chain" else last)
+    if found == "a lost durable head":
+        _head(vault, "durable_hash = ?", "f" * 64)
+    if found == "a torn line":
+        _tear(vault)
+    if found == "a changed line":
+        month = next(receipts._events_root(vault).glob("*/*.jsonl"))
+        month.write_bytes(month.read_bytes().replace(b'"seq":2', b'"seq":7'))
+    before = _head(vault)
+
+    try:
+        assert receipts.close_exit_gap(vault) is False
+    except receipts.ReceiptError:
+        assert found == "a torn line"
+    assert _head(vault) == before
+    with pytest.raises(receipts.ReceiptError):
+        _append(vault)
+
+
+@pytest.mark.parametrize(("last", "checks"), [({"goodbye": True}, 1), ({"oldest_window": None}, 2)])
+def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path, monkeypatch, last, checks) -> None:
+    """Catches a killed door's receipt that no worker looks at, neither when its link ends nor when the next begins."""
+    checked = []
+    monkeypatch.setattr(receipts, "close_exit_gap", lambda root: checked.append(root))
+    door, worker = socket.socketpair()
+    serving = threading.Thread(
+        target=read_door_control._serve, args=(worker, SimpleNamespace(door_lease=lambda _slots: None), lambda: vault))
+    serving.start()
+    with door, door.makefile("rb") as lines:
+        read_door_control._send(door, {"link": "lease", "release": __version__})
+        assert json.loads(lines.readline()) == {"release": __version__}
+        read_door_control._send(door, {"oldest_window": None})
+        assert json.loads(lines.readline()) == {"lease": None}
+        assert checked == [vault], "the next door is let in only after the check"
+        read_door_control._send(door, last)
+    serving.join(timeout=60)
+    assert checked == [vault] * checks
+
+
+def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs() -> None:
+    door = Door()
+    door.routes = SimpleNamespace(command=lambda _scope, _body: "read_memory")
+    assert door.takes({}, b"") and not door.idle()
+    door.close()
+    assert not door.takes({}, b"") and not door.idle()
+    door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
+    assert door.idle()
+    assert FINISH_SECONDS < LEAVE_SECONDS
+
+
+class _Worker:
+    """A worker's end of a door's links that answers a lease as ``renewals`` says, and marks as ``asked`` says: None
+    for a question that it leaves open."""
+
+    def __init__(self, renewals=(), asked=()) -> None:
+        # A socket's path must be short, so the test runs in its own folder.
+        self.path, self._renewals, self._asked = Path("door.sock"), iter(renewals), iter(asked)
+        self._listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        self._listener.bind(str(self.path))
+        self._listener.listen()
+        self._open: list[socket.socket] = []
+        threading.Thread(target=self._accept, daemon=True).start()
+
+    def _accept(self) -> None:
+        while True:
+            try:
+                sock, _ = self._listener.accept()
+            except OSError:
+                return
+            self._open.append(sock)
+            threading.Thread(target=self._serve, args=(sock,), daemon=True).start()
+
+    def _serve(self, sock: socket.socket) -> None:
+        with sock.makefile("rb") as lines:
+            link = json.loads(lines.readline())["link"]
+            read_door_control._send(sock, {"release": __version__})
+            for _ in lines if link != "intents" else ():
+                answer = next(self._renewals if link == "lease" else self._asked, "gone")
+                if answer == "gone":
+                    sock.shutdown(socket.SHUT_RDWR)
+                    return
+                if answer is not None:
+                    read_door_control._send(sock, answer)
+
+    def close(self) -> None:
+        for sock in (self._listener, *self._open):
+            sock.close()
+
+
+@pytest.mark.parametrize(("renewals", "status"), [((None,), read_door.WORKER_SLOW), ((), 0)], ids=["busy", "gone"])
+def test_a_door_tells_a_busy_worker_from_one_that_is_gone(tmp_path, monkeypatch, renewals, status) -> None:
+    """Catches a status that hides a machine too busy for the door behind the ordinary end of a worker."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.5)
+    ended: list[int] = []
+    done = threading.Event()
+    with closing(_Worker(renewals)) as worker:
+        link = read_door_control.Link(worker.path, oldest_window=lambda: None)
+        link.start(lambda found: (ended.append(found), done.set()))
+        assert done.wait(30)
+    assert ended[0] == status and link.lease is None
+
+
+def test_one_slow_answer_does_not_cost_the_next_reads_their_marks(tmp_path, monkeypatch) -> None:
+    """Catches a link that stays dead after one question: every later read that the door hands back would then count as
+    a governance difference."""
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(read_door_control, "REPLY_SECONDS", 0.5)
+    with closing(_Worker(asked=[{"marks": ["a"]}, None, {"marks": ["b"]}])) as worker:
+        link = read_door_control.Link(worker.path, oldest_window=lambda: None)
+        assert [link.marks("1"), link.marks("2"), link.marks("3")] == [["a"], None, ["b"]]
+
+
+def test_the_status_counts_each_restart_of_a_door_by_its_reason(tmp_path) -> None:
+    ends = iter([read_door.WORKER_SLOW, 0, read_door.WORKER_SLOW])
+    advertised = []
+
+    async def scenario() -> dict:
+        door = ReadDoorSupervisor(
+            tmp_path, python=lambda: sys.executable, environment=lambda: dict(os.environ), memory_bytes=1,
+            command=lambda python: [python, "-c", f"raise SystemExit({next(ends, 0)})"],
+            advertise=lambda *routes: advertised.append(routes), backoff_first=0.01, backoff_max=0.01)
+        door.start()
+        try:
+            async with asyncio.timeout(50):
+                while door.restarts < 3:
+                    await asyncio.sleep(0.01)
+            return door.status()
+        finally:
+            await door.stop()
+
+    found = asyncio.run(scenario())
+    assert found["restarts_by_reason"] == {"worker_slow": 2, "exited": 1}
+    assert found["last_exit"] == {"reason": "worker_slow", "returncode": read_door.WORKER_SLOW}
+    assert set(advertised) == {(None,)}, "the ingress sends such a door nothing"

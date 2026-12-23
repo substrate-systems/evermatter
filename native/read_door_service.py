@@ -32,7 +32,29 @@ SOURCE = Path(__file__).resolve().parents[1]
 ISSUER = "https://memory.example"
 SIGNING_KEY = "read-door-service-signing-key"
 REST_KEY = "read-door-owner-rest-key"
+#: How long a process of the service may take to become ready. A limit against a hang, not a measure of speed.
+READY_SECONDS = 400
 HEADERS = {"accept": "application/json, text/event-stream", "content-type": "application/json"}
+#: In the door's process alone, the keys of ``engine-fault.json`` replace the ones of each engine reply, while that file
+#: is there. A test writes it to see what the door makes of an engine that is wrong.
+FAULT_FILE = "engine-fault.json"
+#: Settings that the door's process alone starts with, while this file is there.
+DOOR_SETTINGS_FILE = "door-settings.json"
+FAULT = f"""
+import dataclasses, json, os, pathlib, sys
+if "evermatter.read_door_process" in sys.orig_argv:
+    settings = pathlib.Path(__file__).with_name({DOOR_SETTINGS_FILE!r})
+    if settings.exists():
+        os.environ.update(json.loads(settings.read_text()))
+    from evermatter import read_engine_client
+    ask, fault = read_engine_client.ReadEngineClient.request, pathlib.Path(__file__).with_name({FAULT_FILE!r})
+    def request(*args, **frame):
+        answer = ask(*args, **frame)
+        if answer.reply is None or not fault.exists():
+            return answer
+        return dataclasses.replace(answer, reply={{**answer.reply, **json.loads(fault.read_text())}})
+    read_engine_client.ReadEngineClient.request = request
+"""
 DAEMON = """
 import sys
 from evermatter import service_manager
@@ -42,16 +64,21 @@ raise SystemExit(service_manager.main(sys.argv[1:]))
 
 
 def make_release(directory: Path, engine: Path) -> Path:
-    """A release directory: an interpreter that finds the package in isolated mode, with the engine beside it."""
+    """A release directory: an interpreter that finds the package in isolated mode, with its engine."""
     venv.create(directory, with_pip=False, symlinks=True)
     packages = next(directory.glob("lib/python*/site-packages"))
     (packages / "source.pth").write_text(f"{SOURCE / 'src'}\n{sysconfig.get_path('purelib')}\n")
+    (packages / "z_engine_fault.pth").write_text("import engine_fault\n")
+    (packages / "engine_fault.py").write_text(FAULT)
     version = tomllib.loads((SOURCE / "pyproject.toml").read_text())["project"]["version"]
     metadata = packages / f"evermatter-{version}.dist-info"
     metadata.mkdir()
     (metadata / "METADATA").write_text(f"Metadata-Version: 2.1\nName: evermatter\nVersion: {version}\n")
-    (directory / "bin" / read_engine_client.BINARY_NAME).symlink_to(engine)
-    return directory / "bin" / "python"
+    python = directory / "bin" / "python"
+    installed = read_engine_client.engine_binary(python, version)
+    installed.parent.mkdir(parents=True)
+    installed.symlink_to(engine)
+    return python
 
 
 def free_port() -> int:
@@ -110,7 +137,7 @@ class Service:
                 env={**self.environment, "EVERMATTER_LOCAL_PORT": str(self.local_port), **settings},
                 stdout=log, stderr=log, start_new_session=True,
             )
-        self.until(lambda: self.get("/health/ready").status_code == 200, 120)
+        self.until(lambda: self.get("/health/ready").status_code == 200, READY_SECONDS)
 
     def stop(self) -> None:
         """Stop the manager, then every process that it leaves, as the installed unit's control group does."""
@@ -131,11 +158,14 @@ class Service:
                 time.sleep(0.1)
 
     def left(self) -> list[int]:
-        """The live processes that carry this service's private log directory in their environment."""
+        """The live processes of this service: its private log directory is in their environment, or, for an engine, which
+        gets no setting of the service, its release is in their command."""
         mark, found = f"EVERMATTER_LOG_DIR={self.root / 'logs'}".encode(), []
+        release = f"{self.python.parents[1]}/".encode()
         for entry in Path("/proc").glob("[0-9]*/environ"):
             try:
-                if mark in entry.read_bytes().split(b"\0") and " Z " not in (entry.parent / "stat").read_text():
+                ours = mark in entry.read_bytes().split(b"\0") or (entry.parent / "cmdline").read_bytes().startswith(release)
+                if ours and " Z " not in (entry.parent / "stat").read_text():
                     found.append(int(entry.parent.name))
             except OSError:
                 continue
@@ -154,7 +184,15 @@ class Service:
             time.sleep(0.05)
 
     def tail(self) -> str:
-        return self.log.read_text(errors="replace")[-6000:]
+        """What each process of the service wrote last, and what the manager says of them."""
+        found = []
+        for log in (self.log, *sorted((self.root / "logs").glob("*.log"))):
+            lines = log.read_text(errors="replace").splitlines()[-15:] if log.exists() else []
+            found += [f"== {log.name}", *(f"{line[:250]} ... {line[-250:]}" if len(line) > 500 else line for line in lines)]
+        try:
+            return "\n".join([*found, "== status", json.dumps(self.status())])
+        except (OSError, ValueError) as error:
+            return "\n".join([*found, f"== no status: {error!r}"])
 
     def status(self) -> dict[str, Any]:
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as control:
@@ -178,11 +216,28 @@ class Service:
 
     def run(self, code: str) -> Any:
         """What ``code`` prints as JSON, run by the release's interpreter with the service's own settings."""
-        done = subprocess.run([self.python, "-c", code], env=self.environment, capture_output=True, text=True, check=False)
+        done = subprocess.run([self.python, "-c", code], env=self.environment, capture_output=True, text=True, check=False,
+                              timeout=READY_SECONDS)
         assert done.returncode == 0, done.stderr
         return json.loads(done.stdout.splitlines()[-1])
 
-    def wait_for_door(self, seconds: float = 90) -> None:
+    def fault(self, keys: dict[str, Any] | None) -> None:
+        """Make the engine wrong in these keys of every reply, or right again."""
+        self._plant(FAULT_FILE, keys)
+
+    def door_settings(self, settings: dict[str, str] | None) -> None:
+        """Give the next door that starts settings that its worker does not have, or the worker's again."""
+        self._plant(DOOR_SETTINGS_FILE, settings)
+
+    def _plant(self, name: str, content: dict[str, Any] | None) -> None:
+        file = next(self.python.parents[1].glob("lib/python*/site-packages")) / name
+        file.unlink(missing_ok=True) if content is None else file.write_text(json.dumps(content))
+
+    def shadow(self, command: str = "read_memory") -> dict[str, Any]:
+        """What the service's status says of one command in shadow."""
+        return self.door()["door"]["shadow"][command]
+
+    def wait_for_door(self, seconds: float = READY_SECONDS) -> None:
         self.until(lambda: self.door()["ingress"]["advertised"]["tools"], seconds)
 
     def running(self, **settings: str) -> None:
@@ -193,6 +248,8 @@ class Service:
             self.settings = settings
         if "on" in settings.values():
             self.wait_for_door()
+        if "shadow" in settings.values():
+            self.until(lambda: self.door()["ingress"]["shadow"]["advertised"]["tools"], READY_SECONDS)
 
     # -- the callers --------------------------------------------------------------------------------------------
 
@@ -210,17 +267,28 @@ class Service:
             client_id="read-door-test", scopes=scopes,
             identity=SessionIdentity(github_user_id=42, github_login="fixture-owner")))[0]
 
+    def ask(self, method: str, url: str, seconds: float = 120, **request: Any) -> httpx.Response:
+        """One whole reply, or a ``TimeoutError`` that names the call. The limit is on the whole call: each ping of an
+        event stream would start a limit on a single read again."""
+        async def whole() -> httpx.Response:
+            async with asyncio.timeout(seconds), httpx.AsyncClient(timeout=None, trust_env=False) as client:
+                return await client.request(method, url, **request)
+
+        try:
+            return asyncio.run(whole())
+        except TimeoutError as error:
+            raise TimeoutError(f"no whole reply to {method} {url} within {seconds} s\n{self.tail()}") from error
+
     def get(self, path: str) -> httpx.Response:
-        return httpx.get(f"http://127.0.0.1:{self.port}{path}", timeout=10, trust_env=False)
+        return self.ask("GET", f"http://127.0.0.1:{self.port}{path}", 30)
 
     def post_mcp(
         self, tool: str, arguments: dict[str, Any], token: str, *, local: bool = True, **headers: str,
     ) -> httpx.Response:
         port = self.local_port if local else self.port
-        return httpx.post(
-            f"http://127.0.0.1:{port}/mcp", headers={**HEADERS, "authorization": f"Bearer {token}", **headers},
-            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}},
-            timeout=60, trust_env=False)
+        return self.ask(
+            "POST", f"http://127.0.0.1:{port}/mcp", headers={**HEADERS, "authorization": f"Bearer {token}", **headers},
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": tool, "arguments": arguments}})
 
     def through(self, call: Callable[[], Any]) -> tuple[Any, str]:
         """What ``call`` returns, and ``served`` or the reason why the door passed it on."""
@@ -238,6 +306,6 @@ class Service:
         return result_of(response)["structuredContent"]
 
     def post_rest(self, command: str, arguments: dict[str, Any]) -> httpx.Response:
-        return httpx.post(
-            f"http://127.0.0.1:{self.port}/api/{command}", json=arguments,
-            headers={"authorization": f"Bearer {REST_KEY}"}, timeout=60, trust_env=False)
+        return self.ask(
+            "POST", f"http://127.0.0.1:{self.port}/api/{command}", json=arguments,
+            headers={"authorization": f"Bearer {REST_KEY}"})

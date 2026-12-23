@@ -51,6 +51,7 @@ from . import (
     identity_change_log,
     mutation_journal,
     mutation_lock,
+    read_door,
     read_gate,
     request_budget,
     save_answer,
@@ -3463,6 +3464,9 @@ class LeaseCoordinatorClient:
             connection.close()
 
     def _json_request(self, method: str, route: str, body: dict | None) -> urllib.request.Request:
+        """The only place that adds the credential to a request. In the read door it builds the status read alone."""
+        if read_door.in_door() and (method, route) != ("GET", self._lease_route()):
+            raise RuntimeError("the read door asks the lease coordinator for its status only")
         url = f"{self.config.url}{route}"
         headers = {"Accept": "application/json", "User-Agent": _COORDINATOR_USER_AGENT}
         data = None
@@ -7243,7 +7247,7 @@ class LeaseManager:
             read_gate.publish(runtime.root, runtime.door_state())
 
     def door_lease(self, slots: int):
-        """A read door's lease on the served store (design D12, D2a): ``slots`` windows that expire no later than
+        """A read door's lease on the served store (``read_gate``): ``slots`` windows that expire no later than
         this grant stays fresh. None while no admitted store is served or no grant is fresh. The control socket's
         handler reports the door's oldest window on it and ends it when that socket ends."""
         from .collection_store import reader_gate

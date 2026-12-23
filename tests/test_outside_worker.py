@@ -18,10 +18,10 @@ from evermatter import service_manager
 pytestmark = pytest.mark.skipif(not os.path.isdir("/proc"), reason="the exit proof reads /proc")
 
 _SLEEP = [sys.executable, "-c", "import time; time.sleep(60)"]
-#: A worker that takes its time to leave, so the proof loops while the test replaces a sibling.
+#: A worker that leaves when its stdin closes, so the proof loops while the test replaces a sibling.
 _SLOW_WORKER = [
     sys.executable, "-c",
-    "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(1.2)",
+    "import signal, sys; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); sys.stdin.read()",
 ]
 
 
@@ -31,6 +31,8 @@ class Beside:
     def __init__(self, process: subprocess.Popen):
         self.lock = threading.Lock()
         self.process = process
+        #: Set by each look of the proof at this provider.
+        self.asked = threading.Event()
 
     def outside_worker(self) -> frozenset[int]:
         with self.hold_outside_worker() as pids:
@@ -38,6 +40,7 @@ class Beside:
 
     @contextlib.contextmanager
     def hold_outside_worker(self):
+        self.asked.set()
         with self.lock:
             yield frozenset({self.process.pid})
 
@@ -69,14 +72,22 @@ def test_the_exit_proof_spares_every_registered_provider_even_when_one_restarts_
 
     async def scenario():
         worker = await asyncio.create_subprocess_exec(
-            *_SLOW_WORKER, start_new_session=True, stdout=asyncio.subprocess.PIPE
+            *_SLOW_WORKER, start_new_session=True, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
         )
         assert await worker.stdout.readline() == b"ready\n"
-        restart = threading.Timer(0.3, lambda: replaced.append(sibling.replace()))
+        loop = asyncio.get_running_loop()
+        sibling.asked.clear()
+
+        def replace_once_the_proof_looks():
+            if sibling.asked.wait(50):
+                replaced.append(sibling.replace())
+            loop.call_soon_threadsafe(worker.stdin.close)
+
+        restart = threading.Thread(target=replace_once_the_proof_looks)
         restart.start()
         try:
             await service_manager.stop_owned_process(
-                worker, timeout=20, include_adopted=True, ignore_sessions=unrelated, outside=outside
+                worker, timeout=50, include_adopted=True, ignore_sessions=unrelated, outside=outside
             )
         finally:
             restart.join()

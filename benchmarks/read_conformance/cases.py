@@ -1,4 +1,8 @@
-"""The case file: one JSON object per line, the same shape for the public and the private half."""
+"""The case file: one JSON object per line, the same shape for the public and the private half.
+
+A public page read may name its page as ``{"ref": <title>}`` or ``{"id": <title>}``: the child puts in what the page has
+in the vault that it built.
+"""
 
 from __future__ import annotations
 

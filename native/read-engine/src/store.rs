@@ -30,16 +30,11 @@ const CUSTODY_TABLE: &str = "custody";
 /// SQLite calls the progress handler about every this many virtual machine steps; each call reads the clock.
 const PROGRESS_STEPS: i32 = 1000;
 
-/// The most time a window keeps to write an answer from a part of what it was to read.
-const MAX_ANSWER_TIME: Duration = Duration::from_millis(150);
-
 /// What a window's work checks: its own deadline, whether a `close` cancelled it, and whether the peer
 /// that asked has hung up.
 #[derive(Debug)]
 pub struct Control {
     deadline: Instant,
-    /// From here on, work that can answer from a part ends and answers.
-    answer_by: Instant,
     cancelled: AtomicBool,
     /// The request's connection: a peer that hung up reads no reply.
     door: Option<RawFd>,
@@ -50,10 +45,8 @@ pub struct Control {
 
 impl Control {
     fn new(deadline: Instant, door: Option<RawFd>, gate: Option<PathBuf>) -> Control {
-        let left = deadline.saturating_duration_since(Instant::now());
         Control {
             deadline,
-            answer_by: deadline - (left / 4).min(MAX_ANSWER_TIME),
             cancelled: AtomicBool::new(false),
             door,
             gate,
@@ -66,16 +59,17 @@ impl Control {
         Control::new(deadline, None, None)
     }
 
-    /// Whether the time for reading is over and only the time to answer from what was read is left.
-    pub fn answer_now(&self) -> bool {
-        Instant::now() >= self.answer_by
+    /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
+    /// progress handler. Work that stops here refuses, for Python knows no answer from a part.
+    pub fn late(&self) -> bool {
+        Instant::now() >= self.deadline
     }
 
     /// The reason to stop now, if any. A cancellation wins: the worker is waiting on it.
     pub fn stop_reason(&self) -> Option<Reason> {
         if self.cancelled.load(Ordering::Acquire) {
             Some(Reason::StoreClosed)
-        } else if Instant::now() >= self.deadline {
+        } else if self.late() {
             Some(Reason::Deadline)
         } else if self.door.is_some_and(hung_up) {
             Some(Reason::DoorGone)

@@ -4,8 +4,8 @@ The ledger records what each conversation was last told (``due_state``). The cus
 has seen pending custody for the vault (``pending_recall``). The read engine runs in its own process, so it reads
 the mark from this file inside each read window, and the read door claims against the ledger from its own process.
 
-Only a worker that a service manager supervises has a runtime directory, and only it uses the file
-(``runtime_state``). Any other worker keeps its in-process state. The file is derived presentation state, so:
+Only a worker with a read door beside it uses the file (``runtime_state.worker_directory``). Any other worker keeps
+its in-process state. The file is derived presentation state, so:
 
 - a worker restart or upgrade keeps it, which keeps a conversation from being told the same thing again;
 - the service manager removes it when the service starts (``runtime_state.clear_emission``), so a new service
@@ -205,7 +205,7 @@ _BY_SPELLING: dict[tuple[str, str], Shared] = {}
 def shared(vault_root: os.PathLike[str] | str | None) -> Shared | None:
     """The vault's shared file, or None when this worker keeps its state in process.
 
-    That is the case for a worker no service manager supervises, and for a call that names no vault.
+    That is the case for a worker without a read door beside it, and for a call that names no vault.
     """
     if not vault_root:
         return None

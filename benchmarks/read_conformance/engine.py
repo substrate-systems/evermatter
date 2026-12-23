@@ -1,7 +1,8 @@
 """The Rust read engine, started as the supervisor starts it and asked through the worker's own client.
 
-The engine reads the collection store through a window that the worker grants. This module pins that
-window on the fixture's store, asks one case at a time and reports the engine's reply and its revision.
+The engine reads the collection store through a window that the worker grants. The read door's own function asks it
+(`read_door_serve._ask`), one case at a time, so the frame here is the frame of a served read. This module reports the
+engine's reply as the door would send it on, with its revision.
 """
 
 from __future__ import annotations
@@ -10,19 +11,41 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import threading
 import time
+from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest import mock
 
-from evermatter import read_engine_client
-from evermatter.collection_store import connection, schema, views
+from evermatter import (
+    capabilities,
+    command_surface,
+    find,
+    find_results,
+    memory_refs,
+    read_door,
+    read_door_serve,
+    read_engine_client,
+    read_gate,
+    reply_judge,
+    reporting_detail,
+    runtime_state,
+)
+from evermatter import vault as vault_module
+from evermatter.collection_store import connection, schema
+from evermatter.governance import principal
 
-OWNER = {"kind": "owner", "is_owner": True, "hash": "owner"}
-# The engine serves the owner principal only, first. A case names its principal so a later class can join.
-PRINCIPALS = {"owner": OWNER}
-BUDGET_MS = 5000
-GUARD_RESERVE_MS = 100
+# The surface that serves the public tools: which spelling a reply uses for its links depends on it.
+_PUBLIC = capabilities.ActiveSurfaceDescriptor(
+    surface="mcp", profile="product", tier2_enabled=True, product_commands=(), tool_shape="public")
+# The commands whose reads the door gives to an engine, by the engine's name for the operation. It serves no other.
+_COMMANDS = {op: SimpleNamespace(name=name) for name, (op, _) in read_door_serve._OPERATIONS.items()}  # noqa: SLF001
+SERVED = frozenset(_COMMANDS)
+# How long a case may take past the door's own bound: a loaded machine is not a difference between two replies.
+SPARE_SECONDS = 5.0
 GRANT_EPOCH = 1
 START_BOUND_SECONDS = 10.0
 STOP_BOUND_SECONDS = 5.0
@@ -41,26 +64,54 @@ def revision(store: Path) -> int | None:
     return None if row is None else int(row[0])
 
 
-def derivation_pending(store: Path) -> bool:
-    """Whether the store still owes derived rows for a committed write; an intent that failed is not owed."""
-    link = sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=5)
-    try:
-        return link.execute("SELECT 1 FROM store_derivation_queue WHERE failed_code IS NULL LIMIT 1").fetchone() is not None
-    finally:
-        link.close()
+def references(vault: Path, paths: list[str], reply: Any) -> dict[str, list[str]]:
+    """The values by which Python's ``reply`` can name each page when it leaves the path out.
+
+    That is the index's reference, a collection's identity in the store, as a reference or by itself, and each text of
+    the reply with a link that Python resolves to the page.
+    """
+    names = {path: [ref] if ref else [] for path, ref in memory_refs.ReferenceIndex(vault).refs_for_paths(paths).items()}
+    with closing(sqlite3.connect(f"file:{connection.store_path(vault)}?mode=ro", uri=True, timeout=5)) as link:
+        for path, identity in link.execute("SELECT manifest_path, collection_id FROM collections"):
+            if path in paths:
+                names[path] = [memory_refs.memory_ref(identity), identity]
+    resolver = find._get_query_resolver(vault)  # noqa: SLF001
+    for text in dict.fromkeys(reply_judge._strings(reply)):  # noqa: SLF001
+        for target in find_results.wikilink_targets(text):
+            page, unresolved = vault_module.normalize_wikilink(target, vault, resolver=resolver)
+            path = f"{page.partition('#')[0]}.md"
+            if unresolved is None and path in names:
+                names[path].append(text)
+    return names
 
 
-def pin(store: Path) -> dict[str, Any]:
-    """The frame's ``store``: which store, at which grant, with which file."""
-    link = sqlite3.connect(f"file:{store}?mode=ro", uri=True, timeout=5)
-    try:
-        identity = views.store_identity(link)
-    finally:
-        link.close()
-    return {
-        "root": str(store.parent), "store_id": identity["store_id"], "instance_id": identity["instance_id"],
-        "epoch": GRANT_EPOCH, "files": {connection.STORE_FILENAME: read_engine_client.file_identity(store)},
-    }
+def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.EngineReply:
+    """What the door gets from the engine for a call whose leaf arguments are ``leaf``, or the door's own ``Pass``.
+
+    The process must have joined a runtime directory (`runtime_state.join`), where its worker keeps the read gate.
+    """
+    runtime = runtime_state.worker_directory()
+    state = read_gate.read_state(runtime_state.vault_file(runtime_state.GATE_FILE, vault, runtime))
+    if state is None:
+        raise read_door_serve.Pass("gate_closed")
+    attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS)
+    lease = read_gate.Lease(1, time.monotonic() + 2 * SPARE_SECONDS, state.fencing_token)
+    with read_gate.window(vault, runtime, lease) as window:
+        if window is None:
+            raise read_door_serve.Pass("gate_closed")
+        held = read_door_serve._Held(  # noqa: SLF001
+            window, lease, read_engine_client.boundary_digest(vault),
+            read_engine_client.governance_digest(vault) if op == "records" else None)
+        return read_door_serve._ask(  # noqa: SLF001
+            attempt, held, _COMMANDS[op], vault, leaf, time.monotonic())
+
+
+def sent_on(vault: Path, reply: Any) -> Any:
+    """``reply`` with what the server adds to every reply after the read, whichever side served it."""
+    reply = command_surface.with_store_block(reply, vault)
+    if reporting_detail.is_outcome(reply):
+        reply = reporting_detail.with_guidance(reply, reporting_detail.guidance(vault))
+    return reply
 
 
 @dataclass(frozen=True)
@@ -81,11 +132,11 @@ class Answer:
 
 
 class Engine:
-    """One engine process with its window open on one store. Use as a context manager."""
+    """One engine process with its window open on one vault's store. Use as a context manager."""
 
-    def __init__(self, binary: Path, store: Path) -> None:
+    def __init__(self, binary: Path, vault: Path) -> None:
         self._binary = binary
-        self._store = store
+        self._vault = vault
         self._runtime = Path(tempfile.mkdtemp(prefix="re-"))  # a Unix socket path is length-limited
         self._process: subprocess.Popen[bytes] | None = None
         self._client: read_engine_client.ReadEngineClient | None = None
@@ -107,14 +158,24 @@ class Engine:
         self._client.reopen_store(GRANT_EPOCH)
         return self
 
-    def ask(self, op: str, args: dict[str, Any], principal: str = "owner") -> Answer:
-        assert self._client is not None
-        reply = self._client.request(
-            op, args, principal=PRINCIPALS[principal], budget_ms=BUDGET_MS, guard_reserve_ms=GUARD_RESERVE_MS,
-            store=pin(self._store),
-        )
-        return Answer(reply.status, reply.reason, reply.reply, reply.records, reply.intents, reply.revision,
-                      reply.timings)
+    def ask(self, op: str, leaf: dict[str, Any]) -> Answer:
+        """The engine's answer to the owner, the only caller whose reads the door gives to an engine."""
+        asking = threading.get_ident()
+
+        def client() -> read_engine_client.ReadEngineClient | None:
+            """The engine for this thread alone: the store's own thread would grant it the store under another epoch."""
+            return self._client if threading.get_ident() == asking else None
+
+        with (principal.request_scope(principal.owner_principal(surface="mcp")),
+              capabilities.active_surface(_PUBLIC),
+              command_surface.rendering_scope(read_door_serve._tool(_COMMANDS[op].name)),  # noqa: SLF001
+              mock.patch.object(read_engine_client, "client", client)):
+            try:
+                answer = _asked(self._vault, op, leaf)
+            except read_door_serve.Pass as passed:
+                return Answer("fallback", passed.reason, None, [], [], None, {})
+            return Answer(answer.status, answer.reason, sent_on(self._vault, answer.reply), answer.records,
+                          answer.intents, answer.revision, answer.timings)
 
     def __exit__(self, *exc: object) -> None:
         # The engine ends with its stdin; one that ignores that is killed so no process outlives the run.

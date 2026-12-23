@@ -1,6 +1,6 @@
 [package]
 name = "evermatter-read-engine"
-# Only the companion wheel ships this binary; its pyproject.toml carries the release version.
+# Only the companion wheel ships this binary. Its pyproject.toml carries the release version, which the binary reports.
 version = "0.0.0"
 edition = "2021"
 rust-version = "1.90"

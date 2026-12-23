@@ -16,8 +16,11 @@ from pathlib import Path
 # warm-up is not switched off: recall serves its lanes only after it, so `serve.Door.warm` runs it.
 _SWITCHED_OFF = (
     "EMBEDDINGS", "RELEVANCE_CHECK", "RANKING_CONFIG", "MEDIA_EXTRACTION", "CLIP", "FILE_WATCHER",
-    "MODE_WATCH", "CORPUS_CACHE", "RESOLVER_WARM", "ORIGINAL_FIXITY",
+    "MODE_WATCH", "ORIGINAL_FIXITY",
 )
+# What a server keeps resident of the vault's pages. A page read that finds neither says that its citations are
+# unavailable and shows its links as they are stored.
+_RESIDENT = ("CORPUS_CACHE", "RESOLVER_WARM")
 # The oracle's two rankings. `lexical` serves with the encoder off: fast, deterministic, no model on disk,
 # and what CI runs. `production` leaves the encoder on, so recall and search rank as the served product
 # does; it needs the encoder's runtime and its cached artefact, and it never downloads either.
@@ -45,11 +48,15 @@ def locations(root: Path, state_root: Path | None = None) -> Locations:
     return Locations(root, root / "home", state_root or root / "state", root / "logs", root / "ledger")
 
 
-def isolate(root: Path, state_root: Path | None = None, profile: str = LEXICAL) -> Locations:
+def isolate(
+    root: Path, state_root: Path | None = None, profile: str = LEXICAL, *, resident: bool = True,
+) -> Locations:
     """Point every product location at ``root`` and fix the switches that keep a read deterministic.
 
     ``state_root`` names an existing state root for a run on a copy of a real store; a public run keeps
     its own, so the process never reaches the operator's. ``profile`` picks the ranking (see PROFILES).
+    ``resident`` keeps the pages in memory as a server does. The save oracle goes without: its saves read the files
+    instead, so no background warm-up can decide what one answers.
     """
     if profile not in PROFILES:
         raise ValueError(f"profile must be one of {', '.join(PROFILES)}")
@@ -73,9 +80,10 @@ def isolate(root: Path, state_root: Path | None = None, profile: str = LEXICAL) 
     }
     os.environ.update({name: str(path) for name, path in settings.items()})
     # The journals are compared as intents, so an ambient opt-out (the test suite sets one) must not silence them.
-    for name in ("WARMUP", "QUERY_LOG"):
+    for name in ("WARMUP", "QUERY_LOG", *_RESIDENT):
         os.environ.pop(f"EVERMATTER_DISABLE_{name}", None)
     off = [name for name in _SWITCHED_OFF if profile == LEXICAL or name != "EMBEDDINGS"]
+    off += () if resident else _RESIDENT
     os.environ.update({f"EVERMATTER_DISABLE_{name}": "1" for name in off})
     if profile == PRODUCTION:
         # An ambient lexical switch must not decide the ranking; the load stays offline and in the real cache.

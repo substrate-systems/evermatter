@@ -37,6 +37,13 @@ def worker(tmp_path, monkeypatch):
     return runtime, vault
 
 
+def _ended_earlier(vault: Path, seconds: float) -> None:
+    """Move the end of the door's last request into the past, in place of waiting."""
+    file = runtime_state.vault_file(runtime_state.FOREGROUND_FILE, vault)
+    then = time.time() - seconds
+    os.utime(file, (then, then))
+
+
 def _door(runtime: Path, vault: Path) -> subprocess.Popen:
     door = subprocess.Popen(
         [sys.executable, "-c", _DOOR, str(runtime), str(vault)],
@@ -55,35 +62,33 @@ def test_a_door_request_in_flight_is_foreground_work_in_the_worker_and_its_end_s
         assert foreground_activity.idle_seconds(vault) == 0.0
         assert foreground_activity.foreground_since(vault, time.monotonic() + 3600)
     finally:
+        ending = time.monotonic()
         door.stdin.close()
         assert door.stdout.readline().strip() == "ended"
-        door.wait(timeout=10)
-    ended = time.monotonic()
+        door.wait(timeout=50)
     assert not foreground_activity.foreground_active(vault)
-    first = foreground_activity.idle_seconds(vault)
-    time.sleep(0.3)
-    second = foreground_activity.idle_seconds(vault)
-    assert 0.0 <= first < 5.0 and second >= first + 0.25, "idle time follows the file's modification time"
     # A background tick that began before the request ended must stop; one that began after it may go on.
-    assert foreground_activity.foreground_since(vault, ended - 1.0)
-    assert not foreground_activity.foreground_since(vault, time.monotonic())
+    assert foreground_activity.foreground_since(vault, ending)
+    assert 0.0 <= foreground_activity.idle_seconds(vault) <= time.monotonic() - ending + 0.1
+    _ended_earlier(vault, 100)
+    assert foreground_signal.idle_seconds(vault) >= 100, "idle time follows the file's modification time"
+    assert not foreground_activity.foreground_since(vault, time.monotonic() - 50)
 
 
-def test_idle_time_is_the_later_of_this_process_and_the_door(worker):
+def test_idle_time_is_the_later_of_this_process_and_the_door(worker, monkeypatch):
     runtime, vault = worker
     with foreground_signal.flight(vault, runtime):
         pass
-    time.sleep(0.2)
+    _ended_earlier(vault, 1000)
     with foreground_activity.foreground_scope(vault):
         pass
-    time.sleep(0.1)
-    own_after_door = foreground_activity.idle_seconds(vault)
-    assert own_after_door < 0.25, "this process's own request, ended later, is the one that counts"
-    foreground_signal_idle = foreground_signal.idle_seconds(vault)
-    assert foreground_signal_idle is not None and foreground_signal_idle >= 0.25
+    assert foreground_signal.idle_seconds(vault) >= 1000
+    assert foreground_activity.idle_seconds(vault) < 500, "this process's own request, ended later, is the one that counts"
+    monkeypatch.setitem(
+        foreground_activity._LAST_EXIT, foreground_activity._canonical(vault), time.monotonic() - 1000)
     with foreground_signal.flight(vault, runtime):
         pass
-    assert foreground_activity.idle_seconds(vault) < 0.1, "the door's request, ended later, is the one that counts"
+    assert foreground_activity.idle_seconds(vault) < 500, "the door's request, ended later, is the one that counts"
 
 
 def test_a_door_that_dies_mid_request_frees_the_vault_at_once(worker):
@@ -91,7 +96,7 @@ def test_a_door_that_dies_mid_request_frees_the_vault_at_once(worker):
     door = _door(runtime, vault)
     assert foreground_activity.foreground_active(vault)
     door.send_signal(signal.SIGKILL)
-    door.wait(timeout=10)
+    door.wait(timeout=50)
     assert not foreground_activity.foreground_active(vault)
 
 

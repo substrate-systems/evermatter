@@ -13,8 +13,9 @@ import asyncio
 import pytest
 from fastmcp import Client
 from test_managed_collections_migration import coordinator_url  # noqa: F401
-from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
+from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
+    HEADER,
     LINKS,
     ODD,
     call,
@@ -48,6 +49,16 @@ PAGES = {
     "Knowledge Base/Notes/Insights/Odd scalars.md": ODD,
 }
 
+#: A type of the vault's own, which leaves the shipped types as they are.
+OVERLAY = """schema_version: 1
+entries:
+  tide-table:
+    label: Tide table
+    description: The high and low water of one harbour.
+    attributes: {role: compiled, folder: Notes/Tides, sources: optional}
+"""
+TIDES = "Knowledge Base/Notes/Tides/north.md"
+
 #: Pages that Python shows only a part of.
 WINDOWED = {
     f"{SOURCES}/long.md":
@@ -58,36 +69,41 @@ WINDOWED = {
 
 def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
     _, socket_path = engine
-    engine_client = read_engine_client.ReadEngineClient(socket_path)
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
+    (vault_root / "Knowledge Base/_Schema/note-types.yaml").write_text(OVERLAY, encoding="utf-8")
 
     async def scenario():
         async with Client(server_module.build_server(require_auth=False)) as client:
 
-            async def both(page: str):
-                args = {"page": page}
+            async def both(page: str, **extra):
+                args = {"page": page, **extra}
                 return (await python_read(client, args, current=vault_root),
                         await asyncio.to_thread(engine_read, engine_client, vault_root, args))
 
-            async def refused(page: str, reason: str) -> dict:
-                oracle, served = await both(page)
+            async def refused(page: str, reason: str, **extra) -> dict:
+                oracle, served = await both(page, **extra)
                 assert (served.status, served.reason, served.reply) == ("not_served", reason, None), page
                 return oracle
 
-            for rel, text in {**PAGES, **WINDOWED}.items():
+            tides = {TIDES: "---\ntype: tide-table\n---\n\n# North tides\n"}
+            for rel, text in {**PAGES, **WINDOWED, **tides}.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
-            for rel in (*PAGES, *WINDOWED):
+            for rel in (*PAGES, *WINDOWED, *tides):
                 await derived(vault_root, rel)
             replies = {}
             for rel in PAGES:
                 replies[rel], served = await both(rel)
                 same_reply(replies[rel], served, rel)
+                same_reply(*await both(rel, **HEADER), rel)
             versioned = [rel.rsplit("/", 1)[-1] for rel, reply in replies.items() if "evidence_version" in reply]
             assert versioned == ["plain.md", "bound.md", "extracted.md", "letter.md"]
             assert "[[Odd scalars.md]] -->" in replies[f"{SOURCES}/bound.md"]["body"], "a source keeps its links as captured"
             for rel in WINDOWED:
                 # Python answers with a window of the first; the second names a part that is not there.
                 await refused(rel, "page_unported")
+            same_reply(*await both(f"{SOURCES}/long.md", **HEADER), "the frontmatter of a page with windows")
+            assert (await refused(TIDES, "page_unported"))["title"] == "North tides"
 
             # A saved source, by each name, until a correction takes its place. Nothing in the old page says so.
             first = await call(client, "save_source", {
@@ -109,14 +125,16 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
             })
             # At once, while the save's rows are still to be derived: a refusal, whatever its name.
             for name in names:
-                early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name})
-                assert (early.status, early.reply) == ("not_served", None), name
+                for extra in ({}, HEADER):
+                    early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": name, **extra})
+                    assert (early.status, early.reply) == ("not_served", None), (name, extra)
             assert corrected["path"] != path, corrected
             await derived(vault_root, corrected["path"])
             assert await asyncio.to_thread(stored, vault_root, path) == before, "the replaced page is as it was"
             for name in names:
-                oracle = await refused(name, "replaced")
-                assert oracle["source_resolution"]["selected_path"] == corrected["path"], name
+                for extra in ({}, HEADER):
+                    oracle = await refused(name, "replaced", **extra)
+                    assert oracle["source_resolution"]["selected_path"] == corrected["path"], (name, extra)
             same_reply(*await both(corrected["path"]), "the corrected source")
 
             # A page that links the old one shows the link as stored, for the old title can hold what was taken back. A

@@ -79,6 +79,40 @@
 {"args": {"collection": "Harbor deliveries", "filters": [{"column": "item", "op": "eq", "value": "anchor"}]}, "fixture": "open", "id": "records-filter-no-match", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": [{"column": "no_such_column", "op": "eq", "value": "x"}]}, "fixture": "open", "id": "records-filter-unknown-column", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": {"item": "rope"}}, "fixture": "open", "id": "records-filter-wrong-shape", "op": "records", "principal": "owner"}
+{"args": {"title": "Breakwater chart"}, "fixture": "open", "id": "records-title", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor charts", "title": "Inner basin chart"}, "fixture": "open", "id": "records-title-in-one-collection", "op": "records", "principal": "owner"}
+{"args": {"title": "Outer reef chart"}, "fixture": "open", "id": "records-title-no-match", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "title": "rope"}, "fixture": "open", "id": "records-title-collection-without-titles", "op": "records", "principal": "owner"}
+{"args": {"collection": "No such collection", "title": "Breakwater chart"}, "fixture": "open", "id": "records-title-missing-collection", "op": "records", "principal": "owner"}
+{"args": {"limit": 1, "title": "Breakwater chart"}, "fixture": "open", "id": "records-title-first-page", "op": "records", "principal": "owner"}
+{"args": {"title": "Breakwater chart"}, "fixture": "governed", "id": "records-title-in-governed-vault", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "count"}}, "fixture": "open", "id": "records-count", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "filters": [{"column": "item", "op": "eq", "value": "rope"}], "options": {"aggregate": "count"}}, "fixture": "open", "id": "records-count-filtered", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "filters": [{"column": "item", "op": "eq", "value": "anchor"}], "options": {"aggregate": "count"}}, "fixture": "open", "id": "records-count-no-match", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "sum:quantity"}}, "fixture": "open", "id": "records-sum", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor charts", "options": {"aggregate": "sum:depth"}}, "fixture": "open", "id": "records-sum-of-fractions-with-a-gap", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "avg:quantity"}}, "fixture": "open", "id": "records-average", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "max:date"}}, "fixture": "open", "id": "records-max-of-a-date", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "distinct:item"}}, "fixture": "open", "id": "records-distinct", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "group:item"}}, "fixture": "open", "id": "records-group", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "sum:no_such_column"}}, "fixture": "open", "id": "records-sum-unknown-column", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "options": {"aggregate": "median:quantity"}}, "fixture": "open", "id": "records-unknown-aggregate", "op": "records", "principal": "owner"}
+{"args": {"collection": "Harbor deliveries", "filters": [{"column": "item", "op": "eq", "value": "rope"}], "options": {"aggregate": "sum:quantity"}}, "fixture": "governed", "id": "records-sum-in-governed-vault", "op": "records", "principal": "owner"}
+{"args": {"page": {"ref": "Harbor tide log"}}, "fixture": "nested", "id": "nested-read-ref", "op": "read", "principal": "owner"}
+{"args": {"page": {"id": "Harbor tide log"}}, "fixture": "nested", "id": "nested-read-id", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Insights/Lighthouse keeper roster.md"}, "fixture": "nested", "id": "nested-read-linking-page", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Insights/Long fog watch journal.md"}, "fixture": "nested", "id": "nested-read-long-page", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Insights/Naïve café — 港口 notes.md"}, "fixture": "nested", "id": "nested-read-unicode-path", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Patterns/Dockside mooring checklist.md"}, "fixture": "nested", "id": "nested-read-pattern", "op": "read", "principal": "owner"}
+{"args": {"page": {"ref": "Marlowe Tide Cooperative"}}, "fixture": "nested", "id": "nested-read-entity", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Insights/Dockside memo.md"}, "fixture": "nested", "id": "nested-read-just-saved", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Insights/Old tide chart.md"}, "fixture": "nested", "id": "nested-read-trashed", "op": "read", "principal": "owner"}
+{"args": {"page": "harbor TIDE log"}, "fixture": "nested", "id": "nested-read-title-in-other-case", "op": "read", "principal": "owner"}
+{"args": {"page": "Keeper's letter"}, "fixture": "nested", "id": "nested-read-source", "op": "read", "principal": "owner"}
+{"args": {"page": "No such page"}, "fixture": "nested", "id": "nested-read-missing-title", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Insights/No such page.md"}, "fixture": "nested", "id": "nested-read-missing-path", "op": "read", "principal": "owner"}
+{"args": {"page": "evermatter://memory/00000000-0000-4000-8000-0000000000ff"}, "fixture": "nested", "id": "nested-read-missing-ref", "op": "read", "principal": "owner"}
+{"args": {"page": "Knowledge Base/Notes/Insights/../../../../outside.md"}, "fixture": "nested", "id": "nested-read-traversal-inside-path", "op": "read", "principal": "owner"}
 {"args": {"page": "Harbor tide log"}, "fixture": "file", "id": "file-mode-read", "op": "read", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries"}, "fixture": "file", "id": "file-mode-records", "op": "records", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "file", "id": "file-mode-search", "op": "search", "principal": "owner"}

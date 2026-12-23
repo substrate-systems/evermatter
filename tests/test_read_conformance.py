@@ -6,6 +6,9 @@ import asyncio
 import copy
 import json
 import os
+import sqlite3
+import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -16,14 +19,16 @@ from read_conformance import (
     engine,
     environment,
     fixtures,
+    intents,
     report,
     score,
     serve,
     volatile,
 )
-from read_conformance.child import _grouped
+from read_conformance.child import _carried_out
 
-from evermatter.read_engine_client import EngineReply
+from evermatter import read_door_serve, state_paths
+from evermatter.read_engine_client import PROTOCOL_VERSION, EngineReply
 
 REPOSITORY = Path(__file__).resolve().parent.parent
 HEAT = "state:.working-set-heat.sqlite"
@@ -40,21 +45,19 @@ PYTHON_INTENTS = {
 }
 
 
-def _engine_reply(reply: Any, *, intents: list[Any] | None = None, records: list[dict[str, Any]] | None = None,
-                  status: str = "served", reason: str | None = None, revision: int | None = 0) -> dict[str, Any]:
-    """What the child records for the engine: the client's reply as `Answer.wire()` writes it."""
-    heat = {"sink": HEAT, "row": {"table": "heat_events", "insert": {"path": "Insights/Harbor tide log.md",
-                                                                   "seq": 99, "ts_ns": 1}}}
-    served = EngineReply(status=status, reason=reason, reply=reply, records=records or [],
-                         intents=[heat] if intents is None else intents, revision=revision)
+def _engine_reply(reply: Any, *, records: list[dict[str, Any]] | None = None, status: str = "served",
+                  reason: str | None = None, revision: int | None = 0) -> dict[str, Any]:
+    """What the child records for the engine: the client's reply as `Answer.wire()` writes it, and the rows it left."""
+    heat = {"table": "heat_events", "insert": {"path": "Insights/Harbor tide log.md", "seq": 99, "ts_ns": 1}}
+    served = EngineReply(status=status, reason=reason, reply=reply, records=records or [], revision=revision)
     wire = engine.Answer(served.status, served.reason, served.reply, served.records, served.intents,
                          served.revision, served.timings).wire()
-    return {**wire, "intents": _grouped(wire["intents"])}
+    return {**wire, "intents": {HEAT: [heat]}}
 
 
 def _result(engine_answer: dict[str, Any] | None, **changes: Any) -> dict[str, Any]:
     result = {
-        "id": "case", "op": "read", "fixture": "open", "principal": "owner",
+        "id": "case", "op": "read", "fixture": "open", "principal": "owner", "served": True,
         "translated": {"tool": "read_page", "leaf": {"page": "Harbor tide log"}},
         "python": {"error": False, "reply": copy.deepcopy(PYTHON_REPLY), "intents": copy.deepcopy(PYTHON_INTENTS)},
         "engine": engine_answer, "revision": {"before": 0, "after": 0},
@@ -71,6 +74,14 @@ def test_the_public_cases_load_and_every_case_names_a_fixture_and_an_operation()
     loaded = cases.load(cli.PUBLIC_CASES)
     assert {case.op for case in loaded} == set(cases.OPS)
     assert {case.fixture for case in loaded} <= set(fixtures.FIXTURES)
+
+
+def test_a_case_of_the_root_vault_is_asked_of_the_nested_one_by_the_paths_that_it_has_there() -> None:
+    """A twin that kept its root path would compare two refusals, and call a nested page compared that nobody read."""
+    every = {case.id: case for case in fixtures.in_each_layout(cases.load(cli.PUBLIC_CASES))}
+    twin = every["read-path@nested"]
+    assert (twin.fixture, twin.args) == ("nested", {"page": "Knowledge Base/Notes/Insights/Harbor tide log.md"})
+    assert {case.op for case in every.values() if case.fixture == "nested"} == set(cases.OPS)
 
 
 def test_a_journal_stamp_and_a_governance_chain_hash_are_noise_but_a_chain_position_is_not() -> None:
@@ -94,11 +105,11 @@ def test_a_journal_stamp_and_a_governance_chain_hash_are_noise_but_a_chain_posit
         pytest.param({"title": "Harbor tide notes"}, "diff:$.reply.title:value", ("$.reply.title:value",), id="changed value"),
         pytest.param({"title": 7}, "diff:$.reply.title:type", ("$.reply.title:type",), id="changed type"),
         pytest.param({"extra_note": "x"}, "diff:$.reply.extra_note:extra", ("$.reply.extra_note:extra",), id="extra non-path field"),
-        pytest.param({"hits": list(reversed(PYTHON_REPLY["hits"]))}, "diff:$.reply.hits[]:order", ("$.reply.hits[]:order",),
+        pytest.param({"hits": list(reversed(PYTHON_REPLY["hits"]))}, "diff:truth", ("truth", "$.reply.hits[]:order"),
                      id="reordered list"),
         pytest.param(
             {"hits": [*PYTHON_REPLY["hits"], {"path": "Patterns/Dockside mooring checklist.md", "rank": 3}]},
-            "diff:governance", ("governance", "$.reply.hits[]:extra"), id="a page python does not carry",
+            "diff:governance", ("governance", "truth", "$.reply.hits[]:extra"), id="a page python does not carry",
         ),
         pytest.param({"hits": PYTHON_REPLY["hits"][:1]}, "diff:truth", ("truth", "$.reply.hits[]:missing"),
                      id="a page the engine drops"),
@@ -117,10 +128,28 @@ def test_a_page_in_the_engines_records_that_python_does_not_carry_is_a_governanc
     assert "Dockside mooring checklist" in scored.examples["governance"]
 
 
+def test_a_record_may_name_the_page_that_a_reply_names_by_its_reference_and_no_other_page() -> None:
+    """A lookup's reply leaves the path out; an engine that recorded another page's path would have its release misjudged."""
+    path, ref = "Records/Harbor charts/_collection.md", "evermatter://memory/00000000-0000-4000-8000-0000000000c1"
+    answer = {**_engine_reply(_doctored(collection=ref), records=[{"path": path, "unit": None}]), "refs": {path: [ref]}}
+    row = _result(answer)
+    row["python"]["reply"]["collection"] = ref
+    assert score.score(row).outcome == "matched"
+    answer["records"] = [{"path": path, "unit": path}]
+    assert score.score(row).outcome == "matched"
+    answer["records"] = [{"path": path, "unit": f"{path}#unit-1"}]
+    assert score.score(row).outcome == "diff:governance"
+    answer["records"] = [{"path": path, "unit": path}]
+    answer["refs"] = {path: ["evermatter://memory/00000000-0000-4000-8000-0000000000c2"]}
+    assert score.score(row).outcome == "diff:governance"
+
+
 @pytest.mark.parametrize(
     ("engine_answer", "changes", "outcome"),
     [
-        pytest.param(_engine_reply(None, status="not_served", reason="not_ported"), {}, "not_ported:read", id="not ported"),
+        pytest.param(None, {"served": False}, "not_served:read", id="an operation that the door gives to no engine"),
+        pytest.param(_engine_reply(None, status="not_served", reason="not_ported"), {}, "uncompared:engine_not_ported",
+                     id="an engine without an operation that the door gives it"),
         pytest.param(_engine_reply(None, status="not_served", reason="deadline"), {}, "uncompared:engine_deadline", id="deadline"),
         pytest.param(_engine_reply(_doctored(), revision=3), {}, "uncompared:revision_skew", id="engine at another revision"),
         pytest.param(_engine_reply(_doctored()), {"revision": {"before": 0, "after": 1}}, "uncompared:revision_skew",
@@ -130,6 +159,8 @@ def test_a_page_in_the_engines_records_that_python_does_not_carry_is_a_governanc
                      "uncompared:door_refusal", id="the door refused the call"),
         pytest.param(_engine_reply(_doctored()), {"python": {"crash": "OSError: x", "intents": {}}},
                      "uncompared:python_crash", id="the oracle crashed"),
+        pytest.param(_engine_reply(_doctored()), {"python": {"reply": {"error": {"code": "QUERY_TIMEOUT"}}, "intents": {}}},
+                     "uncompared:python_timeout", id="the oracle ran out of time"),
     ],
 )
 def test_a_case_without_a_comparable_pair_gets_its_own_outcome(engine_answer: dict[str, Any] | None,
@@ -146,6 +177,13 @@ def test_a_case_without_a_comparable_pair_gets_its_own_outcome(engine_answer: di
         pytest.param({"claims": [{"text": "x", "source": "Harbor tide log"}]}, {"claims": [{"text": "x"}]}, id="a lost source"),
         pytest.param({"context": {"limits": ["part was not read"]}}, {}, id="a dropped block that said what was not read"),
         pytest.param({"items": []}, {"items": [], "truncated": True}, id="a gap that only the engine reports"),
+        pytest.param({"body": "Ship on Friday"}, {"body": "Ship on Monday"}, id="another body"),
+        pytest.param({"rows": [{"fields": {"depth": 3}}]}, {"rows": [{"fields": {"depth": 4}}]}, id="another value in a row"),
+        pytest.param({"aggregate": {"value": 7}}, {"aggregate": {"value": 8}}, id="another aggregate"),
+        pytest.param({"total_rows": 7}, {"total_rows": 8}, id="another total"),
+        pytest.param({"content_hash": "a"}, {"content_hash": "b"}, id="another version of the page"),
+        pytest.param({"links": [{"label": "a"}, {"label": "b"}]}, {"links": [{"label": "b"}, {"label": "a"}]}, id="another order"),
+        pytest.param({"links": [{"label": "a"}]}, {"links": [{"label": "a"}, {"label": "b"}]}, id="one entry too many"),
     ],
 )
 def test_a_reply_that_is_less_true_blocks_the_switch_however_close_its_text_is(stated: dict[str, Any],
@@ -157,42 +195,99 @@ def test_a_reply_that_is_less_true_blocks_the_switch_however_close_its_text_is(s
     scored = score.score(result)
     assert scored.outcome == "diff:truth"
     board = report.build([scored], {"cases": "test", "engine": None, "profile": "lexical"})
-    held = {**report.baseline_of(board), "matched": 0}
-    assert any(failure.startswith("truth diffs in 1 case") for failure in report.ratchet(board, held))
+    held = report.baseline_of(board)
+    assert report.ratchet(board, held) == [f"{scored.id} differs: truth"]
 
 
-def test_a_reordered_or_reworded_reply_is_a_diff_but_not_a_truth_diff() -> None:
+def test_a_reworded_title_is_a_diff_but_not_a_truth_diff() -> None:
     """Catches a class so wide that it marks every diff, which would hide the ones that matter."""
-    reply = _doctored(title="Harbor tide notes", hits=list(reversed(PYTHON_REPLY["hits"])))
-    assert "truth" not in score.score(_result(_engine_reply(reply))).classes
+    scored = score.score(_result(_engine_reply(_doctored(title="Harbor tide notes"))))
+    assert scored.classes == ("$.reply.title:value",)
 
 
-def _board(matched: dict[str, list[str]], governance: tuple[str, ...] = ()) -> dict[str, Any]:
+def _board(matched: dict[str, list[str]], governance: tuple[str, ...] = (), **others: str) -> dict[str, Any]:
+    """The scoreboard of a run in which these cases matched, these differed by governance, and ``others`` as they say."""
+    outcomes = {"other": "uncompared:engine_deadline", **others, **dict.fromkeys(governance, "diff:governance")}
     rows = [score.Scored(case_id, op, "open", score.MATCHED) for op, ids in matched.items() for case_id in ids]
-    rows += [score.Scored("other", "read", "open", "not_ported:read")]
-    rows += [score.Scored(case_id, "read", "open", "diff:governance", ("governance",), {"governance": "x"}) for case_id in governance]
+    for case_id, outcome in outcomes.items():
+        kind, _, cls = outcome.partition(":")
+        rows.append(score.Scored(case_id, "read", "open", outcome, *(((cls,), {cls: "x"}) if kind == score.DIFF else ())))
     return report.build(rows, {"cases": "test", "engine": None, "profile": "lexical"})
 
 
 @pytest.mark.parametrize(
-    ("current", "governance", "fails"),
+    ("matched", "others", "failures"),
     [
-        pytest.param({"read": ["a", "b"], "search": ["s"]}, (), False, id="held"),
-        pytest.param({"read": ["a", "b", "c"], "search": ["s"]}, (), False, id="improved"),
-        pytest.param({"read": ["a"], "search": ["s"]}, (), True, id="matched count fell"),
-        pytest.param({"read": ["a", "c"], "search": ["s"]}, (), True, id="same count, a matched case lost"),
-        pytest.param({"read": ["a", "b"], "search": ["s"]}, ("leak",), True, id="a governance diff"),
+        pytest.param(["a", "b"], {}, [], id="held"),
+        pytest.param(["a", "b", "c"], {}, [], id="improved"),
+        pytest.param(["a", "b"], {"c": "not_served:read"}, [], id="an operation that Python answers"),
+        pytest.param(["a", "c"], {}, ["b must match and is not in the run"], id="same count, a named case is not in the run"),
+        pytest.param(["a"], {"b": "uncompared:engine_busy"}, ["b must match and is uncompared (engine_busy)"], id="a refusal of a case that matched"),
+        pytest.param(["a", "b"], {"c": "uncompared:engine_args_unported"},
+                     ["c was not compared (engine_args_unported), and the baseline does not name it"], id="a refusal that nobody named"),
+        pytest.param(["a", "b"], {"c": "diff:governance"}, ["c differs: governance"], id="a governance diff"),
+        pytest.param(["a", "b"], {"c": "diff:$.reply.title:value"}, ["c differs: $.reply.title:value"], id="any other diff"),
+        pytest.param(["a", "b"], {"other": "diff:$.reply.title:value"}, ["other differs: $.reply.title:value"],
+                     id="a diff in a case that was refused before"),
     ],
 )
-def test_the_ratchet_fails_on_a_drop_a_lost_case_or_a_governance_diff(current: dict[str, list[str]],
-                                                                      governance: tuple[str, ...], fails: bool) -> None:
+def test_the_ratchet_fails_on_a_lost_case_a_diff_or_a_refusal_that_nobody_named(
+        matched: list[str], others: dict[str, str], failures: list[str]) -> None:
     baseline = report.baseline_of(_board({"read": ["a", "b"], "search": ["s"]}))
-    assert bool(report.ratchet(_board(current, governance), baseline)) is fails
+    assert baseline["not_compared"] == {"other": "engine_deadline"}
+    assert report.ratchet(_board({"read": matched, "search": ["s"]}, **others), baseline) == failures
+
+
+def test_a_refused_case_that_matches_now_passes_and_is_named_to_leave_the_list() -> None:
+    baseline = report.baseline_of(_board({"read": ["a"]}))
+    now = _board({"read": ["a"]}, other=score.MATCHED)
+    assert report.ratchet(now, baseline) == [] and report.compared_now(now, baseline) == ["other"]
+    assert report.compared_now(_board({"read": ["a"]}), baseline) == []
+
+
+def test_the_shipped_baseline_names_every_case_that_the_door_gives_the_engine_once() -> None:
+    """Catches a new public case that no list names, which only the scoreboard's own run would find."""
+    baseline = json.loads((Path(cli.PACKAGE) / "baseline.json").read_text(encoding="utf-8"))
+    served = {operation for operation, _ in read_door_serve._OPERATIONS.values()}
+    asked = [case.id for case in fixtures.in_each_layout(cases.load(cli.PUBLIC_CASES)) if case.op in served]
+    assert sorted([*baseline["must_match"], *baseline["not_compared"]]) == sorted(asked)
+    assert all(baseline["not_compared"].values())
 
 
 def test_the_ratchet_refuses_a_baseline_of_another_profile() -> None:
     baseline = {**report.baseline_of(_board({"read": ["a"]})), "profile": "production"}
     assert any("production profile" in failure for failure in report.ratchet(_board({"read": ["a"]}), baseline))
+
+
+def test_a_store_that_only_folds_its_log_in_did_not_change_and_a_row_that_only_the_log_holds_did(tmp_path: Path) -> None:
+    """A digest of the store's file blames the read that a checkpoint falls into, and misses a row that a read wrote."""
+    with closing(sqlite3.connect(tmp_path / "collections.sqlite", isolation_level=None)) as store:
+        store.execute("PRAGMA journal_mode=WAL")
+        store.execute("CREATE TABLE pages (path TEXT)")
+        recorder = intents.Recorder({"state": tmp_path})
+        store.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        assert recorder.delta() == {}
+        store.execute("INSERT INTO pages VALUES ('Harbor tide log.md')")
+        assert recorder.delta() == {
+            "state:collections.sqlite": [{"table": "pages", "insert": {"path": "Harbor tide log.md"}}]}
+
+
+def test_what_an_engine_leaves_to_record_is_read_back_as_pythons_rows_are(
+    vault: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without it no page read can match, the first one differs by SQLite's own counter, or a new kind goes unseen."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_QUERY_LOG", raising=False)
+    monkeypatch.setenv("EVERMATTER_LOG_DIR", str(tmp_path))
+    recorder = intents.Recorder({"state": state_paths.vault_state_dir(vault), "log": tmp_path})
+    page = "Knowledge Base/Notes/Insights/progressive-disclosure-without-mode-fragmentation.md"
+
+    rows = _carried_out(vault, [{"kind": "query_log", "tool": "get", "read_path": page},
+                                {"kind": "heat", "paths": [page], "reason": "read"}, {"kind": "new"}], recorder)
+
+    assert rows["log:reads.jsonl"][0]["read_path"] == page
+    assert [row["insert"]["path"] for row in rows[HEAT] if row["table"] == "heat_events"] == [page]
+    assert not [row for row in rows[HEAT] if row["table"].startswith("sqlite_")]
+    assert rows["unclassified"] == [{"kind": "new"}]
 
 
 def test_the_markdown_table_names_a_governance_diff_before_anything_else() -> None:
@@ -260,7 +355,8 @@ def test_the_production_profile_leaves_the_encoder_on_and_never_reaches_the_netw
         environment.isolate(tmp_path / "other", profile="fast")
 
 
-def test_a_fixture_write_is_resent_only_for_warming_because_another_refusal_may_have_saved() -> None:
+def test_a_fixture_write_is_resent_only_when_the_store_could_not_take_it_yet() -> None:
+    """Another refusal may stand for a save that landed, and a resend would save it twice."""
     def replies(*refusals: str) -> tuple[list[str], Any]:
         queue, sent = list(refusals), []
 
@@ -273,42 +369,82 @@ def test_a_fixture_write_is_resent_only_for_warming_because_another_refusal_may_
 
         return sent, call
 
-    steps = len(fixtures.FIXTURES["file"].steps)
-    sent, call = replies("MUTATION_WARMING")
-    assert len(asyncio.run(fixtures.build(call, "file"))) == steps and len(sent) == steps + 1
+    steps = len(fixtures.steps("file"))
+    sent, call = replies("MUTATION_WARMING", "COLLECTION_STORE_BUSY")
+    assert len(asyncio.run(fixtures.build(call, "file"))) == steps and len(sent) == steps + 2
     sent, call = replies("MUTATION_ACKNOWLEDGEMENT_PENDING")
     with pytest.raises(RuntimeError, match="MUTATION_ACKNOWLEDGEMENT_PENDING"):
         asyncio.run(fixtures.build(call, "file"))
     assert len(sent) == 1
 
 
+# An engine that takes every connection and every grant, and refuses each read, as one does whose frame has drifted.
+_REFUSES_ALL = """#!{python}
+import json, socket, struct, sys, threading
+
+def serve(link):
+    stream = link.makefile("rwb")
+    while header := stream.read(4):
+        frame = json.loads(stream.read(struct.unpack(">I", header)[0]))
+        answer = {{"id": frame["id"], "v": {version}, "status": "ok"}}
+        if frame["op"] not in ("hello", "reopen", "close"):
+            answer |= {{"status": "error", "reason": "bad_frame"}}
+        body = json.dumps(answer).encode()
+        stream.write(struct.pack(">I", len(body)) + body)
+        stream.flush()
+
+def listen():
+    while True:
+        threading.Thread(target=serve, args=(listener.accept()[0],), daemon=True).start()
+
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(sys.argv[sys.argv.index("--socket") + 1])
+listener.listen()
+threading.Thread(target=listen, daemon=True).start()
+sys.stdin.read()
+"""
+
+
 @pytest.mark.timeout(600)
-def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_a_drop(
+def test_a_run_serves_cases_through_the_door_and_the_ratchet_fails_an_engine_that_refuses_everything(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """The real path: a child builds the vault and serves two cases through the public tool door."""
-    monkeypatch.delenv(cli.ENGINE_ENV, raising=False)
-    wanted = {"read-title", "records-all-rows", "file-mode-read"}
+    """The real path: a child builds the vault and serves the cases through the public tool door.
+
+    Catches a comparison that compares nothing: its baseline names every case as not compared, so it would pass any engine.
+    """
+    # One vault proves the path; the same cases in the nested layout would build another.
+    monkeypatch.setattr(fixtures, "NESTED_TWIN", {})
+    refuses = tmp_path / "evermatter-read"
+    refuses.write_text(_REFUSES_ALL.format(python=sys.executable, version=PROTOCOL_VERSION))
+    refuses.chmod(0o700)
+    wanted = {"read-title": "uncompared:engine_bad_frame", "records-all-rows": "uncompared:engine_bad_frame",
+              "file-mode-read": "uncompared:engine_no_store", "search-query": "not_served:search"}
     chosen = [case for case in cases.load(cli.PUBLIC_CASES) if case.id in wanted]
     case_file = tmp_path / "cases.jsonl"
     case_file.write_text("".join(json.dumps(case.row()) + "\n" for case in chosen))
     baseline = tmp_path / "baseline.json"
-    baseline.write_text(json.dumps({"schema": 1, "profile": "lexical", "total": 2, "matched": 1,
-                                    "by_op": {"read": {"total": 1, "matched": 1, "matched_ids": ["read-title"]}}}))
-    out = tmp_path / "out"
+    baseline.write_text(json.dumps({"profile": "lexical", "must_match": [], "not_compared": {
+        case_id: outcome.removeprefix("uncompared:") for case_id, outcome in wanted.items() if outcome.startswith("uncompared:")}}))
+    out, unwritten = tmp_path / "out", tmp_path / "new-baseline.json"
 
-    code = cli.main(["--cases", str(case_file), "--out", str(out), "--compare", str(baseline)])
+    code = cli.main(["--cases", str(case_file), "--out", str(out), "--engine", str(refuses), "--compare", str(baseline),
+                     "--write-baseline", str(unwritten)])
 
-    assert code == 1
-    assert "matched fell from 1 to 0" in capsys.readouterr().err
+    assert code == 1 and not unwritten.exists()
+    failures = capsys.readouterr().err.splitlines()
+    assert failures == ["ratchet: the engine answered no read case: engine_bad_frame, engine_no_store",
+                        "ratchet: the engine answered no records case: engine_bad_frame"]
     board = json.loads((out / "scoreboard.json").read_text())
-    assert {row["id"]: row["outcome"] for row in board["cases"]} == dict.fromkeys(wanted, "uncompared:engine_absent")
+    assert {row["id"]: row["outcome"] for row in board["cases"]} == wanted
     raw = {row["id"]: row for row in map(json.loads, (out / "raw" / "open.jsonl").read_text().splitlines())}
     assert raw["read-title"]["python"]["reply"]["title"] == "Harbor tide log"
     assert raw["records-all-rows"]["python"]["reply"]["total_matched"] == 3
     assert any(sink.startswith("state:") for sink in raw["read-title"]["python"]["intents"])
     # The suite switches the journals off for its own runs; the child must write them anyway, with the encoder off.
     assert "log:reads.jsonl" in raw["read-title"]["python"]["intents"]
+    # The store had done its own work before the first case, so no read is blamed for it.
+    assert not [case_id for case_id, row in raw.items() if "state:collections.sqlite" in row["python"]["intents"]]
     # A store-mode fixture has the collection store the engine reads, with a revision; the file-mode one has none.
     assert isinstance(raw["read-title"]["revision"]["before"], int)
     file_mode = json.loads((out / "raw" / "file.jsonl").read_text().splitlines()[0])

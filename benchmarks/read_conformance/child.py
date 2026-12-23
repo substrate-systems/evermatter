@@ -11,11 +11,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import resource
 import sys
 import time
 from collections.abc import Sequence
 from contextlib import AsyncExitStack, nullcontext
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -26,24 +28,54 @@ PYTHON_CALL_SECONDS = 120.0
 # The engine's own answer when no store exists to pin: the window cannot open, so nothing is asked.
 NO_STORE = {"status": "fallback", "reason": "no_store", "reply": None, "records": [], "intents": [],
             "revision": None, "timings": {}}
+# What an engine leaves for the worker to record; the door itself adds the third kind that the worker knows (`call`).
+_RECORDED = ("query_log", "heat")
 
 
-def _grouped(intents: list[Any]) -> dict[str, list[Any]]:
-    """An engine's intents as sink to rows, the shape the recorder reports Python's in."""
-    sinks: dict[str, list[Any]] = {}
-    for intent in intents:
-        if isinstance(intent, dict) and isinstance(intent.get("sink"), str):
-            sinks.setdefault(intent["sink"], []).append(intent.get("row"))
+def _carried_out(vault: Path, asked: list[Any], recorder: Any) -> dict[str, list[Any]]:
+    """The rows that an engine's intents become, in the shape the recorder reports Python's in.
+
+    The worker records what a door's engine left to record, so its own function writes the rows here too. An intent
+    that it would not know is reported as it is.
+    """
+    from mcp.client.session import DEFAULT_CLIENT_INFO
+
+    from evermatter import read_door_control
+
+    unknown = []
+    for intent in asked:
+        kind = intent.get("kind") if isinstance(intent, dict) else None
+        if kind in _RECORDED:
+            # The door adds who called, which here is the oracle's own client. Only a heat row names it.
+            who = {"client": DEFAULT_CLIENT_INFO.name} if kind == "heat" else {}
+            read_door_control._record(vault, {**intent, **who})  # noqa: SLF001
         else:
-            sinks.setdefault("unclassified", []).append(intent)
-    return sinks
+            unknown.append(intent)
+    rows = recorder.delta()
+    return {**rows, "unclassified": unknown} if unknown else rows
 
 
-async def _serve_case(door: Any, engine: Any, recorder: Any, store: Path, case: Case) -> dict[str, Any]:
+async def _named(door: Any, case: Case) -> Case:
+    """The case with a page that it names as ``{"ref": <title>}`` or ``{"id": <title>}`` by that value.
+
+    Every vault gives a page a new identity, so the case file cannot hold one. Python's own read of the title gives it.
+    """
+    page = case.args.get("page")
+    if not isinstance(page, dict):
+        return case
+    (field, title), = page.items()
+    reply = (await door.call("read_page", {"page": title})).reply
+    return replace(case, args={**case.args, "page": reply[field]})
+
+
+async def _serve_case(
+    door: Any, engine: Any, recorder: Any, vault: Path, store: Path, case: Case,
+) -> dict[str, Any]:
     from . import engine as engine_module
     from . import translate
 
-    row: dict[str, Any] = {"id": case.id, "op": case.op, "fixture": case.fixture, "principal": case.principal}
+    row: dict[str, Any] = {"id": case.id, "op": case.op, "fixture": case.fixture, "principal": case.principal,
+                           "served": case.op in engine_module.SERVED}
     leaf: dict[str, Any] | None = None
     try:
         tool, arguments = translate.public_call(case)
@@ -54,12 +86,12 @@ async def _serve_case(door: Any, engine: Any, recorder: Any, store: Path, case: 
         row["translated"] = {"refused": {"code": refusal.code, "message": str(refusal)}}
     before = engine_module.revision(store)
     # The engine goes first: it writes nothing, and Python's read moves heat that the next ask would see.
-    if leaf is None or engine is None:
+    if leaf is None or engine is None or not row["served"]:
         row["engine"] = None
     elif not store.exists():
         row["engine"] = NO_STORE
     else:
-        row["engine"] = engine.ask(case.op, leaf, case.principal).wire()
+        row["engine"] = engine.ask(case.op, leaf).wire()
     recorder.delta()
     started = time.perf_counter()
     try:
@@ -70,12 +102,15 @@ async def _serve_case(door: Any, engine: Any, recorder: Any, store: Path, case: 
     row["python"]["seconds"] = round(time.perf_counter() - started, 4)
     row["revision"] = {"before": before, "after": engine_module.revision(store)}
     if row["engine"] is not None:
-        row["engine"]["intents"] = _grouped(row["engine"]["intents"])
+        row["engine"]["intents"] = _carried_out(vault, row["engine"]["intents"], recorder)
+        paths = list(dict.fromkeys(record["path"] for record in row["engine"]["records"]))
+        row["engine"]["refs"] = engine_module.references(vault, paths, row["python"].get("reply")) if paths else {}
     return row
 
 
 async def run(arguments: argparse.Namespace) -> int:
-    from evermatter import state_paths
+    from evermatter import find, read_door, runtime_state, state_paths
+    from evermatter.governance import policy
 
     from . import coordinator, fixtures, intents, serve
 
@@ -86,25 +121,42 @@ async def run(arguments: argparse.Namespace) -> int:
     cases = [case for case in cases if arguments.fixture is None or case.fixture == arguments.fixture]
     if arguments.limit:
         cases = cases[: arguments.limit]
+    # The worker of a service that runs a read door: it keeps its read gate and its shared marks here, and states each
+    # save that it still owes. The door asks the engine only when it can read both. No door listens on the socket.
+    runtime = work / "runtime"
+    runtime.mkdir(mode=0o700, exist_ok=True)
+    runtime_state.join(runtime)
+    os.environ[read_door.CONTROL_ENV] = str(runtime / "no-door.sock")
     async with AsyncExitStack() as stack:
         if not arguments.vault and fixtures.FIXTURES[arguments.fixture].mode == fixtures.STORE:
             stack.enter_context(coordinator.store_mode(work))
-        door = await stack.enter_async_context(serve.Door(vault, initialise=not arguments.vault))
+        layout = None if arguments.vault else fixtures.FIXTURES[arguments.fixture].layout
+        door = await stack.enter_async_context(serve.Door(vault, initialise=not arguments.vault, layout=layout))
         if arguments.fixture and not arguments.vault:
-            await fixtures.build(door.call, arguments.fixture)
+            async def call(tool: str, step: dict[str, Any]) -> Any:
+                if tool == "manage_memory":
+                    await door.rest()  # the preview of a policy reads page files, and crashes on one that is being replaced
+                return await door.call(tool, step)
+
+            await fixtures.build(call, arguments.fixture)
         warm = await door.warm()
+        if not arguments.vault and not all(warm.values()):
+            # Work that an earlier write left would look like something that a case wrote.
+            raise SystemExit(f"the {arguments.fixture} vault did not come to rest: {warm}")
+        # Python shows a page's links as they are stored until a background pass has read the newest save.
+        await asyncio.to_thread(find._get_query_resolver, vault)  # noqa: SLF001
         store = state_paths.vault_state_dir(vault) / "collections.sqlite"
         locations = environment.locations(work, Path(arguments.state_root) if arguments.state_root else None)
         recorder = intents.Recorder({
             "state": state_paths.vault_state_dir(vault), "log": locations.log_dir, "ledger": locations.ledger_dir,
-            "governance": vault / "_Governance",
+            "governance": policy.governance_root(vault),
         })
         from . import engine as engine_module
 
-        context = engine_module.Engine(Path(arguments.engine), store) if arguments.engine else nullcontext()
+        context = engine_module.Engine(Path(arguments.engine), vault) if arguments.engine else nullcontext()
         with context as engine, Path(arguments.out).open("w", encoding="utf-8") as out:
             for case in cases:
-                result = await _serve_case(door, engine, recorder, store, case)
+                result = await _serve_case(door, engine, recorder, vault, store, await _named(door, case))
                 out.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")
                 out.flush()
     # The child's own high-water mark, in MiB (ru_maxrss is KiB on Linux): what a profile costs in memory.

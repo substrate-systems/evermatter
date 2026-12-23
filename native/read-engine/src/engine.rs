@@ -169,7 +169,7 @@ impl Engine {
     fn hello(&self, id: Option<String>) -> Value {
         json!({
             "id": id, "op": "hello", "status": "ok", "v": PROTOCOL_VERSION,
-            "engine": {"version": env!("CARGO_PKG_VERSION"), "pid": std::process::id()},
+            "engine": {"version": crate::version(), "pid": std::process::id()},
             "store": self.store_state(),
             "memory_grant_bytes": self.memory_grant_bytes,
         })

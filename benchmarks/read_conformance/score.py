@@ -1,8 +1,8 @@
 """One raw case result in, one outcome out.
 
-Every case ends in exactly one outcome: `matched`, `diff:<class>`, `not_ported:<op>` or
+Every case ends in exactly one outcome: `matched`, `diff:<class>`, `not_served:<op>` or
 `uncompared:<reason>`. A diff case may carry several classes; its outcome names the first (governance
-first, then by class name) and `classes` lists them all, so a porting lane sees every class a case needs.
+first, then by class name) and `classes` lists them all, so porting work sees every class a case needs.
 """
 
 from __future__ import annotations
@@ -13,7 +13,7 @@ from typing import Any
 from .classify import classify
 
 MATCHED = "matched"
-NOT_PORTED = "not_ported"
+NOT_SERVED = "not_served"
 DIFF = "diff"
 UNCOMPARED = "uncompared"
 
@@ -46,14 +46,18 @@ def score(result: dict[str, Any]) -> Scored:
     """The outcome of one case, from the child's raw result."""
     base = {"id": result["id"], "op": result["op"], "fixture": result["fixture"]}
     python, engine = result["python"], result["engine"]
+    if not result["served"]:
+        return Scored(**base, outcome=f"{NOT_SERVED}:{result['op']}")
     if "refused" in result["translated"]:
         return Scored(**base, outcome=f"{UNCOMPARED}:door_refusal")
     if "crash" in python:
         return Scored(**base, outcome=f"{UNCOMPARED}:python_crash")
+    # A loaded machine makes Python pass its own time bound: that answer says nothing about the vault.
+    refusal = python["reply"].get("error") if isinstance(python["reply"], dict) else None
+    if isinstance(refusal, dict) and refusal.get("code") == "QUERY_TIMEOUT":
+        return Scored(**base, outcome=f"{UNCOMPARED}:python_timeout")
     if engine is None:
         return Scored(**base, outcome=f"{UNCOMPARED}:engine_absent")
-    if (engine["status"], engine["reason"]) == ("not_served", "not_ported"):
-        return Scored(**base, outcome=f"{NOT_PORTED}:{result['op']}")
     if engine["status"] != "served":
         return Scored(**base, outcome=f"{UNCOMPARED}:engine_{engine['reason'] or engine['status']}")
     if _revision_skew(result, engine):

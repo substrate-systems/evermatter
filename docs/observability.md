@@ -38,6 +38,8 @@ directory independently.
 | `ledger.jsonl`           | One record per **MCP tool call** — the call ledger (below).       |
 | `ledger-archive/`        | The call ledger's rotated segments, content-addressed.           |
 | `ledger.gap`             | Empty; its mtime marks the latest call whose row failed to append. |
+| `latency-judge.json`     | The latency judge's counters and the last ledger sequence it read. |
+| `latency-judge-closed.json` | The items that the owner closed by name; the judge reads it each minute. |
 | `archive/exomem-*.log`   | Prior sessions' `exomem.log`, archived (not deleted) on restart.  |
 
 Each JSONL file rotates at a size cap (`EVERMATTER_JSONL_MAX_MB`, default 64MB),
@@ -51,6 +53,13 @@ default 5).
 Windows cannot share a single `RotatingFileHandler` across processes, which is
 why the server, CLI, and media worker each get their own file instead of one
 shared `exomem.log`.
+
+`queries.jsonl`, `writes.jsonl` and `reads.jsonl` hold the words of each search and
+the paths of the pages that were found, saved or read, and never the text of a page.
+They stay in the log directory on this machine. Every personal install keeps them,
+also one without embeddings (`EVERMATTER_DISABLE_EMBEDDINGS`).
+`EVERMATTER_DISABLE_QUERY_LOG=1` turns all three off, together with
+`activations.jsonl`. A hosted cell or a cloud cell never writes them.
 
 ## Derived graph recovery
 
@@ -221,8 +230,14 @@ it with `evermatter logs verify`.
 `session_id`, `client_name`, `client_version`, `transport`,
 `caller_principal_hash`, `principal_kind`, `tool`, `arg_names`, `args`,
 `target_paths`, `outcome`, `error_code`, `duration_ms`, `total_ms`,
-`request_bytes`, `truncated`, `access`, `item_count`, and, when the request says,
-`protocol_version` and `client_extensions`.
+`request_bytes`, `truncated`, `access`, `item_count`, `implementation`,
+`release`, and, when the request says, `protocol_version` and
+`client_extensions`.
+
+- **`implementation` / `release`** say what served the call: `python`, `core`, or
+  `fallback` when the core refused and Python served, and the running release.
+  A row also carries `startup` within ten minutes of the process's start, `deep`
+  for a deep search, and `probe` for the service's own probe client.
 
 - **Latency, on every call — read, write, success, refusal.** `duration_ms` is
   the tool leaf, the number the prose trace and `evermatter_tool_duration_ms` have
@@ -750,6 +765,7 @@ evermatter logs tail --file server -n 50 [-f]
 evermatter logs grep --file mutations 'MUTATION_BUSY'
 evermatter logs grep --file ledger '"outcome":"refused"'
 evermatter logs verify
+evermatter logs close-item read_old_page
 ```
 
 `--file` accepts
@@ -789,7 +805,7 @@ reports it, because a hold belongs to no client.
 
 A store-mode vault's reads have load bars of their own: `store-load-owner-first-read` (300 ms), `store-load-caller-first-read` (2 s), `store-load-caller-later-read` (1 s) and `store-load-warm-up` (30 s). The bars are provisional and never label live traffic. The store load drill (`.github/workflows/store-load-drill.yml`, run by manual dispatch at most weekly) builds a vault of 20,000 pages with a hub of 10,000 links. It runs `find`, the hub's relation read and `recall_context` as an owner and as restricted callers, and judges the median of each `find` and relation-read cell against its bar. `recall_context` has no store-load bar, because its activation bars judge it, so its drill cells are reported as `unbudgeted`. The bar's reference lists the callers and states that it covers; a cell that no bar covers, such as an owner's later request, is reported as `unbudgeted`. The cold service state runs the warm-up that a service runs at its start, the background warm and then the request-path warm, in a new process. A run below the target size reports `target_reached: false` and certifies nothing.
 
-`read_instructions` (the `bootstrap` command) reports only the calling client's breaches. Structured breach events
+`read_instructions` (the `bootstrap` command) reports only the calling client's breaches, and the core command judge's open items to every client. Structured breach events
 omit caller identities. `doctor` reads the ledger and activation log independently,
 including their archived or rotated segments, and also reports the process ring.
 A failed segment does not hide older samples. Each source exposes malformed rows,
@@ -809,6 +825,87 @@ its legacy inner-timing boundary and reports full acceptance as not measured.
 The owning task 6.1 remains open until reference, principal, encoder, contention
 and stage evidence cover its current contract. Missed diagnostic targets fail
 neither a ceiling nor a release.
+
+## Core command judge
+
+The serving HTTP runtime judges each sub-second command from its real calls in the
+call ledger (`latency-judge` thread, one pass a minute). The class is the list of
+operations of the `programme-public-warm` bar. The limit is 1,000 ms at p95
+(`core-live`), and 5,000 ms for a deep search (`core-live-deep`).
+
+A name is the internal command, the public name and the deep flag. Where one public
+name stands for several commands, each text shows the command behind it, such as
+`edit_note (edit_memory)`. A name that is gone also shows its command. Under one name,
+the calls that Python served, that the core served, and that the core refused and
+Python served are judged apart. The calls of one kind form blocks of 60:
+
+- 5 slow calls among the first 20, or 8 among 60, confirm a miss when the slow
+  calls span at least ten minutes. A new block then starts.
+- A block passes when it is full and has fewer than 8 slow calls. It lasts at most
+  14 days, or until it is full while a miss stands.
+- Calls within ten minutes of a start form their own blocks. A call that failed
+  or was refused within the limit does not count.
+- The time that a refused call waited at the core counts as part of that call.
+
+Each name has one state, shown with its calls and its slow calls. The first one that
+fits is shown:
+
+| State | Meaning |
+|---|---|
+| `slow` | One kind has a confirmed miss that nothing has closed. |
+| `slow in bursts` | The running block of one kind, or its last ended one, has the slow calls of a miss, but they came within ten minutes. |
+| `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
+| `not known yet` | Anything else, so also a name with few calls or none. |
+
+An open item holds the state until it closes. A burst, or a miss without an item, holds
+it only while its kind still serves the name.
+
+Beside the states, `doctor` counts every slow call and every call that the core
+refused in the last 14 days, whichever block it was in. Its details split the counts
+by kind (`served`) and list every served name. Evidence lasts 14 days. With the
+ledger off, the open items stay and every other name is `not known yet`, without
+counts. A call without a row is unknown, not absent. So for 14 days after the ledger is
+on again, or after a write to it failed, `doctor` says which calls the counts can miss.
+
+The core opens an item from its first miss, and so do the calls that it refused.
+Python opens one only after three passed blocks with no miss between them. Until then
+it reads `slow` without an item. An item never closes for its age. It closes in one of
+three ways:
+
+- A full block of the same kind passes. A miss just after a start needs a passed block
+  of such calls.
+- For calls that the core refused: a full block of the core's own calls passes, with no
+  counted refused call during it. A refused call that failed within the limit does not
+  count.
+- The owner runs `evermatter logs close-item NAME`. This works only when no call
+  decides about the item any more, and the item then says why: the name can get no
+  call, no call of that kind was counted for 14 days, or none of the name's last 60
+  counted calls was of that kind. The last case is what a core that is switched off
+  looks like. While the ledger is off, only the first case holds. The 14 days start
+  again when the ledger is on again, and after a write to it failed. A miss after the
+  closing opens a new item.
+
+Each open item names the command, the kind, the counts, the longest stage, the work
+and waiting time of the slow calls, the date of the miss, the slow calls since then,
+and the last release that met the limit. Work is the CPU of the command's own thread;
+other time is waiting. `doctor` fails its `latency` check while an item is open,
+without failing the preflight of an upgrade or restart.
+
+`read_instructions` tells every client about open items. The compact core names
+the oldest slow command and counts the others. The compact sections give the
+oldest item in one sentence and name the next four. The `full` and `diagnostics`
+profiles give every item's figures.
+
+The judge reads only rows past the sequence number in `latency-judge.json`, and
+a first read goes back 14 days. The file therefore keeps what an older row told
+it: the older items, the last release that met the limit, and whether Python passed
+three blocks. It also holds whether the service's ledger is on, and since when it is on
+again. Only the HTTP service writes the file. When it is lost, cannot be read or
+is of another version, the service notes that at its first pass after a start, and `doctor` says for
+14 days what is gone. Never delete the file to clear an item. Where only stdio servers
+run there is no file, so `doctor` says that no service judges calls here and shows the
+last 14 days.
+Calls that arrive over REST or the CLI have no ledger row and are not judged.
 
 ## Recall availability
 
@@ -851,7 +948,8 @@ diagnostic metadata does not change the failed result.
 The `observability` check covers log-directory writes, rotation sizes, and
 metrics-snapshot freshness. It reports those conditions separately from latency.
 
-`evermatter doctor` reports observation coverage beside each measured percentile.
+`evermatter doctor` reports the core command judge's verdicts first, then
+observation coverage beside each measured percentile.
 It reports unavailable or partial sources independently and preserves healthy
 request results when observation fails. Consult `sources` and each row's
 `coverage` before using a percentile. The latency check does not contact a

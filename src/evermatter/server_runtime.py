@@ -142,7 +142,7 @@ def initialize_runtime(
     A placement setting that the process environment or the file sets under two
     names refuses the start.
     """
-    from . import cloud_cell, managed_runtime, managed_stop
+    from . import cloud_cell, managed_runtime, managed_stop, read_door
 
     env_compat.refuse_process_conflicts()
     cloud_cell.resource_policy()
@@ -180,6 +180,8 @@ def initialize_runtime(
             else:
                 load_dotenv_func(dotenv_path=dotenv_path, override=True, use_placement=False)
     env_compat.promote_legacy()
+    if read_door.in_door():
+        read_door.forget_secrets()
     from .writer_lease import refuse_unsupported_settings
 
     # The first point where the `.env` settings are in place, and before any vault work: a standby starts no

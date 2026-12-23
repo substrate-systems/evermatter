@@ -85,9 +85,10 @@ SECTION_BYTE_CEILINGS = {
     "epistemics": 5_800,
     # Raised from 2,200 to 2,450 for the `store` block's `vault_id` and read-only fields
     # (name-the-serving-vault): a store id adds 38 bytes and a read-only vault about 50.
-    # Raised from 2,450 to 3,000 for the open core-command items (keep-core-commands-under-their-bar):
-    # the oldest one's sentence, a count and four more names, at every command slow (2,731 bytes).
-    "diagnostics_reading": 3_000,
+    # Raised from 2,450 to 3,100 for the open items (judge-core-commands-on-the-installed-service):
+    # the oldest one in words with its date and how it closes, a count and four more names, at every
+    # command slow.
+    "diagnostics_reading": 3_100,
 }
 
 #: `cloud` is the reduced surface an Evermatter Cloud cell serves: the product surface

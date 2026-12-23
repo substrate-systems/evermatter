@@ -41,6 +41,8 @@ from pathlib import Path
 
 import pytest
 
+from evermatter.service_python import REQUEST
+
 ROOT = Path(__file__).resolve().parents[1]
 COMMON = ROOT / "scripts" / "_service-common.ps1"
 PWSH = shutil.which("pwsh")
@@ -74,9 +76,11 @@ def _write_executable(path: Path, body: str) -> None:
 # fatal under 5.1. The fakes reproduce it exactly.
 _UV_SH = """
     #!/bin/sh
+    [ -z "${UV_PYTHON_INSTALL_DIR:-}" ] || echo "uv python directory $UV_PYTHON_INSTALL_DIR" >> "$FAKE_UV_TRACE"
     echo "uv $*" >> "$FAKE_UV_TRACE"
     echo "Using Python 3.13.11 environment at: fake-venv" >&2
     case " $* " in
+      *" --managed-python "*) exit ${FAKE_UV_VENV_EXIT:-0} ;;
       *" --dry-run "*)
         echo "Resolved 135 packages in 1.20s" >&2
         if [ -n "$FAKE_UV_TARGET" ]; then
@@ -127,6 +131,7 @@ _UV_CMD = """
 # `<python> -c "import importlib.metadata ..."` and reads one line of stdout.
 _PYTHON_SH = """
     #!/bin/sh
+    case "$*" in *service_python.py) echo 3.50.4; exit ${FAKE_SQLITE_EXIT:-0} ;; esac
     if [ -s "$FAKE_VENV_VERSION" ]; then cat "$FAKE_VENV_VERSION"; exit 0; fi
     exit 1
 """
@@ -193,6 +198,7 @@ def _fixture(tmp_path: Path, *, installed: str | None) -> tuple[Path, Path, dict
     python = bin_dir / ("python.cmd" if os.name == "nt" else "python")
 
     env = os.environ.copy()
+    env.pop("UV_PYTHON_INSTALL_DIR", None)  # The trace shows only the directory that the script itself names.
     env.update(
         {
             "PATH": f"{bin_dir}{os.pathsep}{env['PATH']}",
@@ -217,10 +223,12 @@ def _install(
     uv_exit: str = "0",
     dry_run_exit: str = "0",
     package_version: str = "",
+    **fakes: str,
 ) -> tuple[subprocess.CompletedProcess[str], Path]:
     python, trace, env = _fixture(tmp_path, installed=installed)
     env.update(
         {
+            **fakes,
             "FAKE_UV_TARGET": resolves_to,
             "FAKE_UV_INSTALLS": actually_installs,
             "FAKE_UV_EXIT": uv_exit,
@@ -282,6 +290,26 @@ def test_install_that_lands_the_target_is_accepted(shell: str, tmp_path: Path) -
     assert "--dry-run" in calls
     # A target resolved through uv's cached index would agree with a stale install.
     assert calls.count("--refresh-package exomem") == 2
+
+
+@pytest.mark.skipif(PWSH is None or os.name == "nt", reason="the stand-in for the old interpreter is a shell script")
+@pytest.mark.parametrize("venv_exit", ["0", "2"])
+def test_an_old_sqlite_moves_the_environment_before_the_install(tmp_path: Path, venv_exit: str) -> None:
+    """An exit code of 3 must not abort the upgrade under the Stop preference, and neither must a uv that has no
+    newer Python. A download into uv's shared directory would change other programs' Python."""
+    (tmp_path / "pyvenv.cfg").write_text("version_info = 3.13\n", encoding="utf-8")
+    result, trace = _install(
+        PWSH, tmp_path, installed="0.52.2", resolves_to="0.52.3", actually_installs="0.52.3",
+        FAKE_SQLITE_EXIT="3", FAKE_UV_VENV_EXIT=venv_exit,
+    )
+
+    assert "DRIVER-COMPLETED" in result.stdout, (result.stdout, result.stderr)
+    calls = trace.read_text(encoding="utf-8").splitlines()
+    assert calls[:2] == [
+        f"uv python directory {tmp_path}-python", f"uv venv {tmp_path} --allow-existing --managed-python --python {REQUEST}",
+    ]
+    assert calls[-1].startswith("uv pip install") and sum("python directory" in call for call in calls) == 1
+    assert ("uv self update" in _flat(result)) == (venv_exit == "2")
 
 
 @pytest.mark.parametrize("shell", SHELLS)

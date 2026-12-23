@@ -1,4 +1,4 @@
-"""The read gate between the worker and a read door (design D12: D2a, D4.3 and corrections 3 and 6).
+"""The read gate between the worker and a read door (design D10 of ``move-the-evermatter-core-to-rust``).
 
 The door is a real second process that holds the gate shared, so each worker transition meets the lock it meets
 in service, and the door's recheck reads what another process wrote.
@@ -10,8 +10,8 @@ import os
 import signal
 import subprocess
 import sys
-import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,7 +24,14 @@ from evermatter.collection_store import connection, export, migration, reader_ga
 from evermatter.collection_store.runtime import CollectionStoreRuntime
 from evermatter.writer_lease import LeaseConfig, LeaseManager
 
-# The door's side: one window held from its start until the test ends it, asked for its D4.3 verdict in between.
+pytestmark = pytest.mark.skipif(os.name == "nt", reason="the read gate is a POSIX flock")
+
+#: Longer than any step takes on a busy machine, so that only a hang meets it.
+HANG_SECONDS = 50
+#: The bound of each transition below. The test moves the gate's clock, so nothing waits for it.
+BOUND = 600.0
+
+# The door's side: one window held from its start until the test ends it, asked for its verdict in between.
 DOOR = """
 import sys
 from evermatter import read_gate
@@ -45,7 +52,7 @@ class Door:
         source = str(Path(read_gate.__file__).parents[1])
         path = os.pathsep.join(filter(None, [source, os.environ.get("PYTHONPATH")]))
         self.process = subprocess.Popen(
-            [sys.executable, "-c", DOOR, str(vault_root), str(runtime_dir), str(token), str(time.monotonic() + 60)],
+            [sys.executable, "-c", DOOR, str(vault_root), str(runtime_dir), str(token), str(time.monotonic() + BOUND)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, env={**os.environ, "PYTHONPATH": path},
         )
         self.started = self._line()
@@ -59,7 +66,33 @@ class Door:
 
     def end(self) -> None:
         if self.process.poll() is None:
-            self.process.communicate("end\n", timeout=30)
+            self.process.communicate("end\n", timeout=HANG_SECONDS)
+
+
+class Clock:
+    """The gate's clock. It stands still until the test moves it, so the door's share of a bound ends when the test
+    says so. The transition reads the real clock for its own work."""
+
+    def __init__(self):
+        self.now, self.reads = time.monotonic(), 0
+
+    def monotonic(self) -> float:
+        self.reads += 1
+        return self.now
+
+
+def until(condition) -> None:
+    deadline = time.monotonic() + HANG_SECONDS
+    while not condition():
+        assert time.monotonic() < deadline, "the condition never held"
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    stopped = Clock()
+    monkeypatch.setattr(read_gate, "time", stopped)
+    return stopped
 
 
 @pytest.fixture
@@ -78,7 +111,7 @@ def worker(tmp_path, runtime_dir):
     (root / "Knowledge Base").mkdir(parents=True)
     manager = LeaseManager(LeaseConfig(
         url="https://lease.example", vault_id="vault", replica_id="local",
-        state_dir=tmp_path / "lease", idle_release_seconds=1, ttl_seconds=30,
+        state_dir=tmp_path / "lease", idle_release_seconds=1, ttl_seconds=BOUND,
     ), client=Client())
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True):
         pass
@@ -111,8 +144,7 @@ def gate(vault_root: Path) -> read_gate.State:
     return read_gate.read_state(runtime_state.vault_file(runtime_state.GATE_FILE, vault_root))
 
 
-# Each transition is run with the bound it already has, of which the door may use half. A lease release
-# publishes the replica after the wait, so it needs the longer bound.
+# Each transition is run with the bound it already has, of which the door may use half.
 def release_the_lease(runtime, bound: float) -> None:
     manager = runtime.manager
     manager._mutation_timeout_seconds = bound
@@ -131,56 +163,63 @@ def close_for_a_copy(runtime, bound: float) -> None:
         assert not gate(runtime.root).open, "no door window starts during the copy"
 
 
-@pytest.mark.parametrize(("transition", "bound", "open_after"), [
-    (release_the_lease, 8.0, False), (retire_the_writer, 2.0, True), (close_for_a_copy, 2.0, True),
+@pytest.mark.parametrize(("transition", "open_after"), [
+    (release_the_lease, False), (retire_the_writer, True), (close_for_a_copy, True),
 ], ids=["lease-release", "writer-retire", "copy"])
 def test_a_window_past_the_bound_delays_a_transition_and_then_refuses_its_receipt(
-    worker, doors, transition, bound, open_after
+    worker, doors, clock, transition, open_after
 ):
     door = doors()
     assert door.started == "window" and door.admits() == "admits"
     before = gate(worker.root)
 
-    started = time.monotonic()
-    transition(worker, bound)
-    waited = time.monotonic() - started
+    def look_again() -> None:
+        looks = clock.reads
+        until(lambda: clock.reads > looks + 1 or moving.done())
 
-    assert bound / 2 - 0.1 <= waited < bound + 5, "the transition waits its share for the door, and never for good"
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        moving = pool.submit(transition, worker, BOUND)
+        try:
+            look_again()
+            assert not moving.done() and not gate(worker.root).open, "it announced itself and waits for the door"
+            clock.now += BOUND / 2 - 1
+            look_again()
+            assert not moving.done(), "the transition waits its share for the door"
+        finally:
+            clock.now += BOUND / 4
+        moving.result(HANG_SECONDS)  # and never for good: the window is still open
+
     assert door.admits() == "refuses", "the receipt of a window that outlived the transition must not be written"
     after = gate(worker.root)
     assert after.epoch != before.epoch and after.open is open_after
 
 
-def test_a_window_that_ends_in_time_commits_before_the_transition_and_no_window_starts_meanwhile(worker, doors):
+def test_a_window_that_ends_in_time_commits_before_the_transition_and_no_window_starts_meanwhile(
+    worker, doors, clock
+):
     door = doors()
     before = gate(worker.root)
-    retired = []
-    thread = threading.Thread(target=lambda: retired.append(worker.retire_idle_handle(drain_seconds=20)))
-    thread.start()
-    deadline = time.monotonic() + 5
-    while gate(worker.root).open:
-        assert time.monotonic() < deadline, "the transition never announced itself"
-        time.sleep(0.01)
-
-    assert door.admits() == "admits", "the open window may still commit its receipt"
-    assert doors().started == "pass", "a steady stream of windows would hold the transition off for good"
-    assert not retired
-
-    door.end()
-    thread.join(5)
-    assert retired == [True]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        retiring = pool.submit(worker.retire_idle_handle, drain_seconds=BOUND)
+        try:
+            until(lambda: not gate(worker.root).open)
+            assert door.admits() == "admits", "the open window may still commit its receipt"
+            assert doors().started == "pass", "a steady stream of windows would hold the transition off for good"
+            assert not retiring.done()
+        finally:
+            door.end()
+        assert retiring.result(HANG_SECONDS)
     assert gate(worker.root).epoch != before.epoch
 
 
-def test_a_killed_door_holds_no_transition_back(worker, doors):
+def test_a_killed_door_holds_no_transition_back(worker, doors, clock):
     door = doors()
     assert door.started == "window"
     door.process.send_signal(signal.SIGKILL)
-    door.process.wait(10)
+    door.process.wait(HANG_SECONDS)
 
-    started = time.monotonic()
-    assert worker.retire_idle_handle(drain_seconds=20)
-    assert time.monotonic() - started < 5, "a dead door's lock is free at once"
+    # The gate's clock stands still, so the door's share never ends: only a free lock lets the transition go on.
+    assert worker.retire_idle_handle(drain_seconds=BOUND)
 
 
 def test_a_restarted_worker_refuses_the_windows_of_the_last_one_even_without_a_coordinator(tmp_path, runtime_dir):
