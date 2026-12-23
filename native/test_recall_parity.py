@@ -187,8 +187,8 @@ def coordinator_url(tmp_path, tmp_path_factory):
 
 
 def seed(root: Path, pages: dict[str, str]) -> list[str]:
-    """Write these pages with one batch through the store's own write path, and vocabulary files as a person does."""
-    filed = [path for path in pages if "/_Schema/" in path]
+    """Write these pages with one batch through the store's own write path, and the vault's settings as a person does."""
+    filed = [path for path in pages if path.endswith(".yaml")]
     store_media.on_store_thread(root, lambda: vault.batch_atomic_write(
         [vault.PlannedWrite(path=root / path, content=text) for path, text in pages.items() if path not in filed],
         vault_root=root,

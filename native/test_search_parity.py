@@ -77,6 +77,8 @@ REFUSED = {
     "search-junk-continuation": "args_unported",
     "search-unknown-option": "args_unported",
     "search-metadata-filter": "args_unported",
+    # Python then says how many matches belong to no project (`commands._unfiled_matches_notice`).
+    "search-by-project": "args_unported",
 }
 
 #: Pages that the fixture has no like of: one that only a link reaches, one with a status, one without a type.
@@ -805,7 +807,7 @@ def test_no_search_is_answered_from_a_source_that_another_page_replaced(vault_ro
             old = await tool("read_page", {"page": first["path"]})
             link = f"[[{first['path'].removesuffix('.md')}]]"
             await asyncio.to_thread(save, vault_root, bell, file_page(
-                301, "Quay bell", f"The bell rang at dawn, see {link}.\n\n## Relations\n\n- supports: {link}\n"))
+                301, "Quay bell", f"See {link}: the bell rang at dawn.\n\n## Relations\n\n- supports: {link}\n"))
             await settled(vault_root, [first["path"], bell])
             assert (await asked("lantern fee", limit=1))[0] == [told]
             titles, reply = await asked("bell rang dawn")

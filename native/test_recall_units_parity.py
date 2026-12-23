@@ -94,11 +94,12 @@ def test_the_stance_and_the_rules_in_force_are_python_s(vault_root, engine, tmp_
     reply that says that no rule is in force when nobody looked, and a folder closed to writes that stops every recall
     or whose units are served."""
     folder = f"{NOTES}/Closed"
-    (vault_root / "Knowledge Base/_access.yaml").write_text(
-        f"readonly:\n  - {folder.partition('/')[2]}/\n  - {NOTES.partition('/')[2][:-2]}\n", encoding="utf-8")
-    [(name, text)] = page("Closed habits", "type: insight\nstatus: active\nstance: true\n", "- [rule] A closed habit.\n").items()
-    served = same_parts(
-        vault_root, engine, tmp_path, packets, PAGES | {f"{folder}/{Path(name).name}": text}, TURNS)
+    [closed] = page("Closed habits", "type: insight\nstatus: active\nstance: true\n", "- [rule] A closed habit.\n").values()
+    served = same_parts(vault_root, engine, tmp_path, packets, PAGES | {
+        f"{folder}/closed-habits.md": closed,
+        "Knowledge Base/_access.yaml":
+            f"readonly:\n  - {folder.partition('/')[2]}/\n  - {NOTES.partition('/')[2][:-2]}\n",
+    }, TURNS)
     stance = served[0]["stance"]
     assert "A closed habit" not in str(served) and stance["items"], stance
     assert stance["expired"] == 1 and any("review_due" in item for item in stance["items"]), stance
