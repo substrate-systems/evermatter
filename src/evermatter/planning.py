@@ -2177,6 +2177,7 @@ def _status_needs(
         needs += ["horizon inbox"] if horizon != "inbox" else []
     elif status == "planned":
         needs = lacking("considering", "committed", live=True)
+    # nosemgrep: ep-word-membership -- shipped statuses, which are fixed; a vault status takes its class rule below.
     elif status in {"active", "blocked", "completed"}:
         needs = lacking("committed", live=status != "completed")
     reasons = [f"status {status} needs " + " and ".join(needs)] if needs else []
