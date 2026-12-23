@@ -1,0 +1,276 @@
+"""No file name is made from a text in which the caller reads the marker (OpenSpec gate-withheld-links-in-restricted-reads).
+
+A file name is plain text that every answer about the page repeats. `test_root_unique_names.py` covers renames, created
+pages and the plan of an import; this file covers collection rows, stored proposals and the ways to continue a run.
+"""
+
+from __future__ import annotations
+
+import ast
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from test_adoption_proposals import (
+    _applied_run,
+    _imported_paths,
+    _legacy_vault,
+    _submit_compilation,
+)
+from test_artifact_census_publication import _withhold_from_external
+from test_collection_store_structured_files import _apply as _apply_filenames
+from test_collection_store_structured_files import _drifted, _views
+from test_collection_store_writer import CID, KEY, OTHER, create, manifest_path
+from test_collection_store_writer import store as store
+from test_root_unique_names import (
+    ADOPTION_DAY,
+    LINKED_TITLE,
+    MAINTAIN,
+    RESTRICTED_WRITER,
+    _apply,
+    _apply_journal,
+    _plan_journal,
+    _relocation,
+    _retitled,
+)
+from test_root_unique_names import journal_vault as journal_vault
+from test_root_unique_names import root_vault as root_vault
+from test_structured_file_migration import FIRST_ID, _seed, _update_title
+
+from evermatter import (
+    adoption_proposals,
+    adoption_run,
+    curation,
+    find,
+    records,
+    structured_files,
+    writer_lease,
+)
+from evermatter import structured_collections as collections
+from evermatter.cli_ops import OpError
+from evermatter.governance import egress
+from evermatter.governance.principal import library_scope, request_scope
+
+HIDDEN = "Insights/Harbour budget.md"
+
+
+def test_a_restricted_caller_renames_no_store_row_whose_name_field_hides_something(store) -> None:
+    _drifted(store, [(KEY, LINKED_TITLE, ""), (OTHER, "Write the runbook", "")])
+    owners = store.preview_filenames(CID)
+    before = _views(store)
+    _withhold_from_external(store.root, HIDDEN)
+
+    with request_scope(RESTRICTED_WRITER):
+        planned = store.preview_filenames(CID)
+        with pytest.raises(collections.CollectionError) as refused:
+            _apply_filenames(store, planned)
+        with pytest.raises(collections.CollectionError):
+            _apply_filenames(store, owners)
+    assert [blocker["code"] for blocker in planned["blockers"]] == [collections.HIDDEN_NAME]
+    assert [move["item_key"] for move in planned["moves"]] == [OTHER]
+    assert "arbour" not in str(planned) and "arbour" not in str(refused.value)
+    assert _views(store) == before
+    assert _apply_filenames(store, owners)["outcome"] == "committed"
+
+
+def test_a_restricted_caller_still_renames_store_rows_that_they_read_whole(store) -> None:
+    _drifted(store, [(KEY, "Ship the importer", "")])
+    _withhold_from_external(store.root, HIDDEN)
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _apply_filenames(store, store.preview_filenames(CID))["outcome"] == "committed"
+
+
+def test_a_restricted_caller_renames_no_file_row_whose_name_field_hides_something(tmp_path: Path) -> None:
+    collection, _first, _second = _seed(tmp_path)
+    _update_title(tmp_path, collection, FIRST_ID, LINKED_TITLE)
+    owners = structured_files.preview(tmp_path, collection)
+    assert owners["blockers"] == [] and "Harbour" in str(owners["moves"])
+    _withhold_from_external(tmp_path, HIDDEN)
+
+    with request_scope(RESTRICTED_WRITER):
+        planned = structured_files.preview(tmp_path, collection)
+    assert [blocker["code"] for blocker in planned["blockers"]] == [collections.HIDDEN_NAME]
+    assert FIRST_ID not in [move["item_key"] for move in planned["moves"]] and "arbour" not in str(planned["moves"])
+
+
+def test_a_restricted_caller_finishes_no_held_row_whose_name_field_hides_something(store) -> None:
+    """The caller that finishes a held row sends only the corrected field. The rest is what another caller held."""
+    create(store, "planning")
+    manifest = replace(
+        collections.load_manifest(store.root, manifest_path("planning")), item_filename=collections.ItemFilename(1, ("title",)))
+    held = {"title": LINKED_TITLE, "status": "open"}
+    _withhold_from_external(store.root, HIDDEN)
+    with request_scope(RESTRICTED_WRITER):
+        with pytest.raises(collections.CollectionError) as refused:
+            records._held_item(store.root, manifest, held, {"status": "done"})
+        assert records._held_item(store.root, manifest, held, {"title": "Own words"})["title"] == "Own words"
+    assert refused.value.code == collections.HIDDEN_NAME and "arbour" not in str(refused.value)
+    assert records._held_item(store.root, manifest, held, {"status": "done"})["title"] == LINKED_TITLE
+
+
+def test_a_restricted_caller_applies_no_proposal_whose_title_hides_something(tmp_path: Path) -> None:
+    vault = _legacy_vault(tmp_path)
+    applied = _applied_run(vault)
+    submitted = _submit_compilation(
+        vault, applied["run_id"], applied["inventory_fingerprint"], _imported_paths(applied), title=LINKED_TITLE)
+    _withhold_from_external(vault, HIDDEN)
+
+    def approve() -> dict:
+        proposal = adoption_run.AdoptionRunStore(vault).load_proposals(applied["run_id"])["proposals"][0]
+        return adoption_proposals.apply_proposal(
+            vault, ref=submitted["ref"], expected_fingerprint=proposal["fingerprint"], why="Approved")
+
+    with request_scope(RESTRICTED_WRITER), pytest.raises(adoption_proposals.AdoptionProposalError) as refused:
+        approve()
+    assert refused.value.code == "WRITE_REFUSED" and "arbour" not in str(refused.value)
+    stored = adoption_run.AdoptionRunStore(vault).load_proposals(applied["run_id"])["proposals"][0]
+    assert stored["status"] == "proposed"
+    with library_scope():
+        assert approve()["applied"] is True
+
+
+@pytest.mark.parametrize("status", ["failed", "source-applied"])
+def test_a_restricted_caller_continues_no_import_whose_title_hides_something(journal_vault: Path, status: str) -> None:
+    """A failed item and a Source whose note is still owed have an outcome already, so the check passed over both."""
+    entry = "Coll/Journal/entry.md"
+    (journal_vault / entry).write_text(f'---\ntitle: "{LINKED_TITLE}"\n---\n# Entry\n\nText.\n', encoding="utf-8")
+    with library_scope():
+        run_id, planned = _plan_journal(journal_vault)
+    store = adoption_run.AdoptionRunStore(journal_vault)
+    run = store.load(run_id)
+    run["outcomes"] = {entry: {"status": status}}
+    store.save(run)
+    _withhold_from_external(journal_vault, HIDDEN)
+    pages = sorted(journal_vault.rglob("*.md"))
+
+    with request_scope(RESTRICTED_WRITER), pytest.raises(adoption_run.AdoptionRunError) as refused:
+        adoption_run.apply(journal_vault, run_id=run_id, plan_id=planned["plan"]["plan_id"], today=ADOPTION_DAY,
+                           retry_failed=status == "failed")
+    assert egress.TITLE_NOT_READABLE in str(refused.value)
+    assert store.load(run_id)["outcomes"] == {entry: {"status": status}}
+    assert sorted(journal_vault.rglob("*.md")) == pages
+
+
+def test_a_restricted_caller_still_retries_an_import_that_they_read_whole(journal_vault: Path) -> None:
+    with library_scope():
+        run_id, planned = _plan_journal(journal_vault)
+    _withhold_from_external(journal_vault, HIDDEN)
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _apply_journal(journal_vault, run_id, planned["plan"]["plan_id"])["outcomes"]
+
+
+def test_a_restricted_caller_resumes_no_run_that_would_make_a_hidden_name(root_vault: Path, monkeypatch) -> None:
+    """The owner approved the plan and its budget ended after one page. The rest took the hidden names on a resume."""
+
+    class OneStep:
+        def can_afford(self, _seconds: float) -> bool:
+            return False
+
+        def remaining(self) -> float:
+            return 0.0
+
+    with library_scope():
+        first = _retitled(root_vault, "Old plan", "Retry budget")
+        second = _retitled(root_vault, "Older plan", "Placeholder")
+        page = root_vault / second
+        page.write_text(
+            page.read_text(encoding="utf-8").replace("title: Placeholder", f'title: "{LINKED_TITLE}"'), encoding="utf-8")
+        find.clear_cache()
+        plan = _relocation(root_vault, first, second)
+        with monkeypatch.context() as patch:
+            patch.setattr(curation, "_call_budget", OneStep)
+            assert _apply(root_vault, plan)["phase"] == "executing"
+    _withhold_from_external(root_vault, HIDDEN)
+
+    def resume() -> dict:
+        return writer_lease.invoke_command(MAINTAIN, root_vault, mode="curation", curation_action="resume",
+                                           run_id=plan["run_id"], plan_id=plan["plan_id"])
+
+    with request_scope(RESTRICTED_WRITER):
+        try:
+            answer = str(resume())
+        except (OpError, ValueError) as error:
+            answer = str(error)
+    assert egress.TITLE_NOT_READABLE in answer and "arbour" not in answer
+    assert page.is_file()
+    with library_scope():
+        assert resume()["phase"] == "completed"
+    assert not page.is_file()
+
+
+#: The helpers that turn a text into a file name.
+NAMING = {"resolve_filename_slug", "title_filename", "sanitize_title_filename", "slugify_with_truncation_check",
+          "corrected_title_name", "render_item_path", "title_stem", "planned_path", "planned_destination"}
+
+#: Every function that calls one, by why a restricted caller reads no hidden name through it. A new caller is added
+#: here with its reason: whose text it is, and where `egress.title_hider` is asked when the text is a stored one.
+CALLERS = {
+    "asks before it names": {
+        "adoption_plan.py:allocate_source",
+        "adoption_plan.py:plan_note",
+        "collection_store/filenames.py:_targets",
+        "name_drift.py:judge",
+        "relocate.py:_derive",
+        "relocate.py:planned_path",
+        "structured_files.py:_build_plan",
+    },
+    "the caller's own argument, or a stored text that the operation above it asked about": {
+        "add.py:prepare_source_metadata",
+        "collection_store/bulk_inputs.py:acquire",
+        "collection_store/writer.py:CollectionWriter._append",
+        "layout.py:place",
+        "link.py:link",
+        "note.py:_legacy_note",
+        "note.py:note",
+        "note.py:planned_destination",
+        "project_keys.py:require_portable_folder",
+        "records.py:_new_item_path",
+        "source_capture.py:capture_digest",
+        "title_occupancy.py:TitleCheck.__init__",
+        "workflow_contracts.py:prepare_contract_save",
+    },
+    "makes no file; the answer shows the name as a path, which the gate marks": {
+        "automatic_collection.py:minimal_manifest",
+        "automatic_collection.py:usable_title",
+        "collection_store/import_draft.py:_create_draft",
+        "collection_store/import_draft.py:_unused_title",
+        "record_formats.py:inspection_contribution",
+        "relayout/alternatives.py:drift",
+    },
+    "a title that the package ships": {"source_refresh.py:_create"},
+    "a helper of these helpers": {
+        "relocate.py:title_stem",
+        "structured_collections.py:disambiguate_item_path",
+        "structured_collections.py:render_item_path",
+        "vault.py:corrected_title_name",
+        "vault.py:filename_adjusted_warning",
+        "vault.py:resolve_filename_slug",
+        "vault.py:safe_name_parts",
+        "vault.py:title_filename",
+    },
+}
+
+
+def _naming_callers() -> set[str]:
+    source = Path(collections.__file__).parent
+    found: set[str] = set()
+
+    def visit(node: ast.AST, inside: tuple[str, ...], file: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            named = isinstance(child, ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef)
+            if isinstance(child, ast.Call):
+                called = child.func.attr if isinstance(child.func, ast.Attribute) else getattr(child.func, "id", None)
+                if called in NAMING:
+                    found.add(f"{file}:{'.'.join(inside)}")
+            visit(child, (*inside, child.name) if named else inside, file)
+
+    for path in source.rglob("*.py"):
+        visit(ast.parse(path.read_text(encoding="utf-8")), (), path.relative_to(source).as_posix())
+    return found
+
+
+def test_each_function_that_makes_a_file_name_is_in_the_list() -> None:
+    listed = set().union(*CALLERS.values())
+    assert (_naming_callers() - listed, listed - _naming_callers()) == (set(), set())

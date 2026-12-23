@@ -341,7 +341,7 @@ A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed
 
 ### Requirement: No file name is made from a title that hides something
 
-An operation SHALL make no file name for a restricted caller from a title in which that caller reads `[unavailable]`, neither when it plans the name nor when it applies a plan that another caller made. Its refusal SHALL repeat no word of the title. A planned file name in an answer to a restricted caller SHALL read as `[unavailable]`.
+An operation that a restricted caller runs SHALL make no file name from a stored text in which that caller reads `[unavailable]`, neither when it plans the name nor when it applies, resumes or retries what another caller planned. Its refusal SHALL repeat no word of the text. A file name that was planned from a stored text SHALL read as `[unavailable]` in an answer to a restricted caller. A name from the caller's own argument takes no such rule.
 
 #### Scenario: A rename after a title that links a hidden page
 
@@ -354,6 +354,17 @@ An operation SHALL make no file name for a restricted caller from a title in whi
 - **WHEN** a restricted caller applies a stored plan of the owner that renames, creates or imports a page after such a title
 - **THEN** the plan is refused with the fixed reason, and nothing changes
 - **AND** the owner can still apply it
+
+#### Scenario: A run that the owner began
+
+- **WHEN** a restricted caller resumes a run that the owner approved, retries its failed import or finishes a row that another caller held, and what is left names a page after such a text
+- **THEN** the call is refused with a fixed reason and makes no such page
+- **AND** the owner can still finish it
+
+#### Scenario: A collection row whose name field links a hidden page
+
+- **WHEN** a restricted caller previews the filename maintenance of a collection with a row that would move to such a name
+- **THEN** the plan is blocked with a fixed reason that names no row, and the row keeps its file name
 
 #### Scenario: A rename after a title that the caller reads in full
 

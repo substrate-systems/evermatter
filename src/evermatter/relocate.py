@@ -1148,19 +1148,34 @@ class Names:
 def names_a_hidden_title(root: Path, steps: Iterable[Mapping[str, Any]]) -> bool:
     """Whether one of these steps names a page after a title that the caller does not read in full.
 
-    A step that creates a page brings its title, and a move that changes the file name follows the
-    title of the page. Another caller's stored plan can hold such a name. Its preview shows the
+    A step that creates a page brings its title, one that adds a collection row brings the fields that
+    name its page, and a move that changes the file name follows the title of the page. Another caller's stored plan can hold such a name. Its preview shows the
     marker, and applying it would give the name back as the page's own. A name that the caller
-    wrote counts too: an exception for it would tell a guess from a miss.
+    wrote counts too: an exception for it would tell a guess from a miss. A step on a page or a
+    collection that the caller may not see is left to the step's own checks, which answer as for
+    one that is absent.
     """
+    from . import record_governance, structured_collections
+    from .governance import egress
+
     names = Names(root)
+    if not egress.caller_restricted(root):
+        return False
     for step in steps:
         args = step.get("args") or {}
+        if isinstance(args.get("item"), Mapping):
+            try:
+                manifest = record_governance.resolve_collection(root, args["collection"])
+            except (structured_collections.CollectionError, KeyError):
+                continue
+            if structured_collections.names_hidden_text(manifest, args["item"], names.hides_part_of):
+                return True
         created = curation._CREATED_TITLE_ARGUMENT.get(step.get("kind"), "title")  # noqa: SLF001
         if isinstance(args.get(created), str) and names.hides_part_of(args[created]):
             return True
         old, new = args.get("old_path"), args.get("new_path")
-        if step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name:
+        if (step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name
+                or egress.write_target_withheld(root, old)):
             continue
         try:
             _path, text = curation._read_page(root, old)  # noqa: SLF001

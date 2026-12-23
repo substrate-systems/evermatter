@@ -7855,13 +7855,13 @@ TITLE_NOT_READABLE = (
 )
 
 
-def title_hider(vault_root: Path) -> Callable[[str | None], bool]:
+def title_hider(vault_root: Path, *, policy: policy_module.Policy | None = None) -> Callable[[str | None], bool]:
     """Tells of a stored title whether this caller reads the marker in it, as a page property or as a heading.
 
     A file name is plain text that every answer about the page repeats. A name made from such a title would show what
     the marker hides, in the plan and as the page's own name afterwards.
     """
-    by_view = stored_values_by_view(vault_root)
+    by_view = stored_values_by_view(vault_root, policy=policy)
     if by_view is None:
         return lambda _title: False
     return lambda title: bool(title) and (by_view.frontmatter("title", title) != title or by_view([title]) != [title])

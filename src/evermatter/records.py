@@ -378,7 +378,7 @@ def append_record(
         if resumed is None:
             item = overrides
         else:
-            item = _apply_held_overrides(_held_mapping(resumed.candidate, "item"), overrides)
+            item = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), overrides)
             _refuse_excluded_authored_names(item)
         body = _resumed_body(resumed, body)
         _validate_body(body)
@@ -2136,7 +2136,7 @@ def file_save_value_refusal(root, manifest, action, arguments, *, declared=None)
             return deferred
         _validate_append_body(manifest, body)
         resumed = _load_held_candidate(root, stored, held_id)
-        values = _apply_held_overrides(_held_mapping(resumed.candidate, "item"), values)
+        values = _held_item(root, manifest, _held_mapping(resumed.candidate, "item"), values)
         _refuse_excluded_authored_names(values)
         _validate_append_body(manifest, _resumed_body(resumed, body))
         try:
@@ -6014,6 +6014,22 @@ def resume_with(action: str, held_id: str, issues: Sequence[Mapping[str, Any]]) 
     if overrides:
         resume["changes" if action == "update" else "item"] = overrides
     return resume
+
+
+def _held_item(
+    root: Path, manifest: collections.CollectionManifest, held: Mapping[str, Any], overrides: Mapping[str, Any]
+) -> dict[str, Any]:
+    """The item of a held add with this caller's overrides.
+
+    Another caller may have held it. Its page takes its file name from the held fields that this
+    caller leaves as they are, so each of those must be one that the caller reads in full.
+    """
+    from .governance import egress
+
+    kept = {name: value for name, value in held.items() if name not in overrides}
+    if collections.names_hidden_text(manifest, kept, egress.title_hider(root)):
+        raise collections.CollectionError(collections.HIDDEN_NAME, collections.HIDDEN_NAME_REASON)
+    return _apply_held_overrides(held, overrides)
 
 
 def _apply_held_overrides(

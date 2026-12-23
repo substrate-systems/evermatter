@@ -252,7 +252,7 @@ def append(writer, row, manifest, declared, arguments):
         resumed = {**resumed, "candidate": edit_back.resumed_append(writer, resumed, manifest)}
     if (item is None and resumed is None) or (item is not None and not isinstance(item, Mapping)):
         raise collections.CollectionError("INVALID_ITEM", "item must be an object")
-    values = (records._apply_held_overrides(resumed["candidate"].get("item", {}), {} if item is None else item)
+    values = (records._held_item(writer.root, manifest, resumed["candidate"].get("item", {}), item or {})
               if resumed else item)
     if resumed and resumed["candidate"]["action"] != "append":
         raise records._held_not_found()

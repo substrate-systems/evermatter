@@ -1157,6 +1157,12 @@ def apply_proposal(
             f"refresh and inspect {ref} again",
         )
 
+    # A proposal is often another caller's, and the page takes its file name from this text.
+    from .governance import egress
+
+    if egress.title_hider(root)(payload.get("name" if kind == "entity" else "title")):
+        raise AdoptionProposalError("WRITE_REFUSED", egress.TITLE_NOT_READABLE)
+
     # Persist the transient `applying` marker BEFORE the governed mutation so a
     # crash between the mutation and its completion record stays visible and a
     # blind retry cannot duplicate the write (mirrors the run's `applying`).

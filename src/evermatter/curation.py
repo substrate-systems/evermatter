@@ -5199,6 +5199,18 @@ def _episode_invocation(vault_root: Path, plan: Mapping, binding: Mapping, run: 
             _ACTIVE_EPISODE_INVOCATION.reset(token)
 
 
+def _require_readable_names(root: Path, steps: Sequence[Mapping[str, Any]]) -> None:
+    """Refuse steps that name a page after a title that this caller does not read in full.
+
+    An episode's steps are a direct write of the caller that saves it, in that caller's own words.
+    """
+    from . import relocate
+    from .governance import egress
+
+    if _ACTIVE_EPISODE_INVOCATION.get() is None and relocate.names_a_hidden_title(root, steps):
+        raise _error(relocate.NO_DESTINATION, egress.TITLE_NOT_READABLE)
+
+
 def _join_episode_invocation(vault_root: Path, plan: Mapping, binding: Mapping, run: str, operation: str) -> dict | None:
     metadata = binding.get("prepared", {}).get("episode")
     if metadata is None:
@@ -5647,6 +5659,9 @@ def _execute_step(
             retryable=False,
         )
         raise _error(blocker["code"], blocker["reason"])
+    if not compensation:  # An inverse step takes a name that the page had, or a fixed one.
+        # Asked again for each step: another caller may have approved the plan. No receipt, so that caller can go on.
+        _require_readable_names(root, [step])
     execution_binding, prepared_effect, runtime_args = _runtime_execution_binding(
         vault_root, step, binding
     )
@@ -6132,9 +6147,6 @@ def apply(
     expected_plan_fingerprint: str,
     why: str,
 ) -> dict[str, Any]:
-    from . import relocate
-    from .governance import egress
-
     root = Path(vault_root)
     with _run_claim(root, run_id):
         store = CurationStore(root)
@@ -6146,11 +6158,10 @@ def apply(
                 raise _error("CURATION_PLAN_IDENTITY_MISMATCH", "apply identity does not match stored plan")
             _require_string(why, "approval.why", max_chars=MAX_WHY_CHARS)
             _require_plan_relocation_history(root, plan)
-            if relocate.names_a_hidden_title(root, plan["steps"]):
-                raise _error(relocate.NO_DESTINATION, egress.TITLE_NOT_READABLE)
             blockers = _blockers_for_uncommitted(root, plan, set())
             if blockers:
                 raise _error(blockers[0]["code"], blockers[0]["reason"])
+            _require_readable_names(root, plan["steps"])
             store.create_approval(
                 run_id,
                 plan_id=plan_id,

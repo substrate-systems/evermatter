@@ -4338,6 +4338,8 @@ class CollectionWriter:
 
     def _filename_plan(self, row, manifest):
         """This collection's filename plan, read inside the caller's snapshot or mutation."""
+        from ..governance import egress
+
         if not _renders_rows(manifest):
             raise collections.CollectionError(
                 "UNSUPPORTED_STORAGE", "structured-file migration requires a collection with one view per item")
@@ -4377,6 +4379,7 @@ class CollectionWriter:
             referrers=lambda paths: {path: [hit.path for hit in hits] for path, hits in
                                      vault.find_inbound_wikilinks_many(self.root, paths).items()},
             regenerated=history.__contains__, blockers=blockers,
+            hides_part_of=egress.title_hider(self.root, policy=self._operation.policy),
         )
         return plan, {item["item_key"]: item for item in items}
 

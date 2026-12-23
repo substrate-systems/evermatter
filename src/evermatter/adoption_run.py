@@ -4378,13 +4378,6 @@ def apply(
         plan_items = plan["items"]
         by_path = {it["original_path"]: it for it in plan_items}
         outcomes = dict(run.get("outcomes") or {})
-        # Another caller's plan can hold paths made from a title that this caller does not read in full.
-        hides_part_of = egress.title_hider(root)
-        if any(
-            hides_part_of(item.get("title")) or hides_part_of((item.get("note") or {}).get("title"))
-            for item in plan_items if item["original_path"] not in outcomes
-        ):
-            raise AdoptionRunError("WRITE_REFUSED", egress.TITLE_NOT_READABLE)
         before = {
             "phase": phase, "outcomes": dict(outcomes), "scope": run.get("scope"),
             "cursors": copy.deepcopy(run.get("cursors")), "inflight": run.get("inflight"),
@@ -4427,6 +4420,14 @@ def apply(
                     "another interrupted invocation holds this chunk; reconcile its original mutation identity first",
                 )
         run["outcomes"] = outcomes
+        # Another caller's plan can hold paths made from a title that this caller does not read in full. Asked of the
+        # items that this call files: a retried item and a note still owed count, and nothing is saved before.
+        hides_part_of = egress.title_hider(root)
+        if any(
+            hides_part_of(item.get("title")) or hides_part_of((item.get("note") or {}).get("title"))
+            for item in _pending(run)
+        ):
+            raise AdoptionRunError("WRITE_REFUSED", egress.TITLE_NOT_READABLE)
         if identity is not None and not reconciling:
             invocation = {
                 "identity_digest": identity[0], "command_digest": identity[1], "plan_id": plan_id,

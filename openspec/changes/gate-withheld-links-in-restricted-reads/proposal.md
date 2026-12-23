@@ -95,27 +95,35 @@ The gate marks text. A file name is no reference, so it cannot mark one that an 
 
 The rule has two halves:
 
-- **No name is made.** An operation that names a page after a stored title asks first whether the caller reads that title in full, as a page property and as a heading. When the caller reads a marker in it, the operation refuses that page. The refusal has one fixed reason and repeats no word of the title. It is the same whether a withheld page answers the reference or no page does.
-- **A name that another caller planned stays hidden, and only a caller who reads the title applies it.** A stored plan can hold a name that the owner's view made. A restricted caller reads the marker in the place of every planned file name, also one that hides nothing, because deciding case by case failed twice. The apply asks the same question again for the caller that applies.
+- **No name is made.** An operation that names a page after a stored text asks first whether the caller that runs it reads that text in full, as a page property and as a heading. When the caller reads a marker in it, the operation refuses. The refusal has one fixed reason and repeats no word of the text. It is the same whether a withheld page answers the reference or no page does.
+- **A name that was planned from a stored text stays hidden.** A stored plan can hold a name that the owner's view made. A restricted caller reads the marker in the place of each such file name, also one that hides nothing, so the marker does not tell which title hides something. A place that the caller's own words name keeps its text.
 
-These are the operations that make a file name, and where each is decided:
+A plan can be made, approved and finished by three callers. So the question is asked when the plan is made, again when it is approved, and again before each step or item that makes a name. An approval by the owner does not carry over to another caller who goes on with the run: that caller is refused, no receipt is written, and the owner can finish it.
 
-| Operation | Title that names the page | When it is planned | When it is applied |
-| --- | --- | --- | --- |
-| A relocation, by title or into another project | The stored title of the page | The page is refused | The plan is refused |
-| The rename that a retitling write suggests, and the list of stale names | The stored title of the page | No suggestion; the list shows the page as refused | By a relocation |
-| An import of a folder | The title in the file, for the Source and for the note | The file is refused | The run is refused |
-| A stored plan that creates a page or replaces one | The title that the plan's author wrote | The author's own words | The plan is refused |
-| A direct write that creates a page | The caller's own argument | No rule: the caller wrote it | No rule |
-| Recovery from the trash, and the undo of a relocation | None: the page gets a name that it had | No rule | No rule |
+These are the operations that make a file name:
 
-A page whose file name follows its title already is not refused, because nothing new is made. A move that keeps the file name is not refused either.
+| Operation | Text that names the page | Where the caller is asked |
+| --- | --- | --- |
+| A relocation, by title or into another project | The stored title of the page | When it is planned, the page is refused. When it is approved, the plan is refused. Before each step, also on a resume, the step is refused. |
+| The rename that a retitling write suggests, and the list of stale names | The stored title of the page | No suggestion; the list shows the page as refused. The rename itself is a relocation. |
+| An import of a folder | The title in the file, for the Source and for the note | When it is planned, the file is refused. A call that files items asks for each item it will file, a retried item and a note that is still owed included, and is refused whole. |
+| A stored plan that creates a page, replaces one or adds a collection row | The title or the name fields that the plan's author wrote | When it is approved and before each step, also on a resume |
+| A stored import proposal that creates or replaces a page or an entity | The title or the name in the proposal | When it is applied, before anything is saved |
+| The filename maintenance of a collection | The row's stored values in the fields of the filename recipe | When it is planned, the plan is blocked. Applying makes the plan again for the caller, so another caller's plan is refused as stale. |
+| Finishing a row that a refused add held | The held values that the caller leaves as they are | When it is finished |
+| A direct write that creates a page or a row, an episode included | The caller's own argument | No rule: the caller wrote it |
+| Recovery from the trash, and the undo of a relocation or of a replaced page | None: the page gets a name that it had, or a fixed one | No rule |
+
+A test holds the list of the functions that call a helper which turns a text into a file name, each with the reason why it is safe. A new caller fails that test until it is listed.
+
+A page whose file name is exactly the one that its title gives is not refused, because nothing new is made. A move that keeps the file name is not refused either. A step on a page or a collection that the caller may not see is left to the step's own checks, which answer as for an absent one.
 
 Costs:
 
-- A restricted caller cannot rename or import a page with such a title, also when the title only links a page that nobody has written yet. A caller who reads the whole title can. A stored plan is refused whole, not page by page, because a plan is approved whole.
-- An apply reads each page that it renames once more.
-- A restricted caller that wrote a hidden reference into a title of its own plan cannot apply that plan. An exception would tell a right guess from a wrong one.
+- A restricted caller cannot rename or import a page with such a title, also when the title only links a page that nobody has written yet. A caller who reads the whole title can. A stored plan is refused whole, not page by page, because a plan is approved whole. One such row blocks the filename maintenance of its whole collection for that caller.
+- A restricted caller cannot finish a run of the owner that still has such a step or item.
+- For a restricted caller, an apply reads each page that it renames twice more, the list of stale names decides every title, and each call of an import decides the title of every item that is left.
+- A restricted caller that wrote a hidden reference into a title of its own stored plan, or a name of its own choice for a page with such a title, cannot apply that plan. An exception would tell a right guess from a wrong one.
 
 A page that a caller with full view renames gets the name, and a restricted caller who may open the page reads it. That caller chose the name.
 
@@ -188,4 +196,4 @@ The gate needs the census of the vault's files for an answer that holds a refere
 
 ## Impact
 
-`governance/egress.py` (the dispatcher's terminal gate and the reference gate), `governance/shipped_references.py` (the product's own references), `governance/connector_boundary.py` (the write check), `query_engine/sql_copy.py` and `governed_sql.py` (the SQL copy), `query_engine/route.py`, `query_engine/reference_rows.py`, `record_governance.py`, `query_data.py`, `structured_filters.py`, `lexstore.py`, `item_keys.py`, `collection_store/field_admission.py` and `query_engine/reference_resolution.py` (item keys and row labels), `collection_store/timeline_query.py` and `title_lookup.py` (filters, sorts and groups), `extraction_parts.py` (windows of long sources), `artifact_recovery.py` and `server_transfer.py` (the download refusal), `set_take.py` and `observe_memory.py` (the place of an edit), `page_names.py` (titles after the dispatcher and near titles), `overview.py`, `vault.py`, `vault_store/targets.py` and `commands.py` (one answer for a guessed path), `working_set_learning.py`, `edit.py` and `semantic_writes.py` (the preview), and the collection writes that ask it (`records.py`, `collection_store/`, `query_engine/sql_views.py`). Each restricted answer now takes one reference-gate pass over its strings and over the stored text of the pages it prints. The write check reads the stored text once per restricted write and takes a gate pass only when the write adds a line with the marker or its frontmatter holds one; a bulk upsert decides all its replaced rows in one gate. A restricted download of a text file, each restricted SQL statement, each restricted record filter and each window of a long source take a gate pass too. No cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.
+`governance/egress.py` (the dispatcher's terminal gate and the reference gate), `governance/shipped_references.py` (the product's own references), `governance/connector_boundary.py` (the write check), `query_engine/sql_copy.py` and `governed_sql.py` (the SQL copy), `query_engine/route.py`, `query_engine/reference_rows.py`, `record_governance.py`, `query_data.py`, `structured_filters.py`, `lexstore.py`, `item_keys.py`, `collection_store/field_admission.py` and `query_engine/reference_resolution.py` (item keys and row labels), `collection_store/timeline_query.py` and `title_lookup.py` (filters, sorts and groups), `extraction_parts.py` (windows of long sources), `artifact_recovery.py` and `server_transfer.py` (the download refusal), `set_take.py` and `observe_memory.py` (the place of an edit), `page_names.py` (titles after the dispatcher and near titles), `overview.py`, `vault.py`, `vault_store/targets.py` and `commands.py` (one answer for a guessed path), `working_set_learning.py`, `edit.py` and `semantic_writes.py` (the preview), the collection writes that ask it (`records.py`, `collection_store/`, `query_engine/sql_views.py`), and the operations that make a file name (`relocate.py`, `name_drift.py`, `curation.py`, `adoption_plan.py`, `adoption_run.py`, `adoption_proposals.py`, `structured_files.py`, `structured_collections.py`, `collection_store/filenames.py`). Each restricted answer now takes one reference-gate pass over its strings and over the stored text of the pages it prints. The write check reads the stored text once per restricted write and takes a gate pass only when the write adds a line with the marker or its frontmatter holds one; a bulk upsert decides all its replaced rows in one gate. A restricted download of a text file, each restricted SQL statement, each restricted record filter and each window of a long source take a gate pass too. No cost has been measured; task 2.2 measures it. The owner's reads and writes do not pay either.
