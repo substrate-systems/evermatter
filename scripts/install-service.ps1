@@ -259,8 +259,7 @@ function Install-ReleaseVenv {
     $venvPython = Join-Path $root ".venv\Scripts\python.exe"
     if (-not (Test-Path $venvPython)) {
         Write-Host "Creating release service venv at $root\.venv..."
-        $code = Invoke-LoggedNative @("uv", "venv", (Join-Path $root ".venv"), "--python", "3.13")
-        if ($code -ne 0) { throw "uv venv failed" }
+        New-EvermatterServiceVenv -Path (Join-Path $root ".venv")
     }
 
     Install-EvermatterPackage -Python $venvPython -Profile $Profile -PackageVersion $PackageVersion

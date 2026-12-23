@@ -1,0 +1,609 @@
+"""The read door in a real managed service: each test runs the shipped manager, ingress, worker, engine and door.
+
+Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest native/test_read_door_service.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+import re
+import shutil
+import signal
+import sqlite3
+import time
+from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing, contextmanager
+from pathlib import Path
+
+import pytest
+import record_fixtures
+from fastmcp import Client
+from fastmcp.client.transports import StreamableHttpTransport
+from mcp.types import Implementation
+from read_door_service import READY_SECONDS, Service, make_release, result_of
+from test_collection_store_migration import OPERATOR, stop_writer
+from test_managed_collections_migration import OPERATOR_SECRET, loopback_coordinator
+from test_read_engine import built_engine, store_files_open  # noqa: F401
+from test_vault_store_default_migration import _lease_environment
+
+from evermatter import (
+    access,
+    kbdir,
+    read_door_supervisor,
+    write_intake_kept,
+    write_intake_notice,
+    writer_lease,
+)
+from evermatter.collection_store import capability, connection, custody
+from evermatter.governance.principal import library_scope
+from evermatter.init import init_vault
+from evermatter.read_door import BODY_BYTES
+from evermatter.recall_canary import CANARY_CLIENT_NAME
+from evermatter.vault_store import mode
+
+# By signal: a test that is out of time still stops its service.
+pytestmark = pytest.mark.timeout(1500, method="signal")
+
+ON = {"EVERMATTER_READ_DOOR_READ_MEMORY": "on", "EVERMATTER_READ_DOOR_RECORD_MEMORY": "on"}
+SHADOW = dict.fromkeys(ON, "shadow")
+#: A save notice that a process had no time to finish: no count, or a count and then no name.
+UNFINISHED_NOTICE = re.compile(re.escape(write_intake_notice.UNKNOWN_LINE) + r"|see review\.\\*\"")
+#: What the lease coordinator of these services wants, and another value. Both are made up.
+LEASE_CREDENTIAL, WRONG_CREDENTIAL = "invented-credential-of-the-lease", "another-credential-of-the-lease"
+SECRET = "sk-proj-" + "9dQm2XvKpLzR4wTnBcYeF8aHgJ1sVuNiO0rEyMdA"  # a made-up value of a scrubbed form
+
+
+@contextmanager
+def store_mode_service(root, engine, layout: str | None = "nested") -> Iterator[Service]:
+    """A service over a new store-mode vault, not started. The engine reads the pages of a nested layout only, so far;
+    without a ``layout`` the vault has a new vault's own, the root layout."""
+    with loopback_coordinator(root, LEASE_CREDENTIAL) as url, pytest.MonkeyPatch.context() as patch:
+        settings = {**_lease_environment(root, url), "EVERMATTER_WRITER_LEASE_TOKEN": LEASE_CREDENTIAL,
+                    "EVERMATTER_STATE_ROOT": str(root / "state"), OPERATOR: OPERATOR_SECRET}
+        patch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
+        for name, value in settings.items():
+            patch.setenv(name, value)
+        patch.setattr(capability, "RELEASED", capability.RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+        with library_scope():
+            made = init_vault(root / "vault", vault_layout=layout)
+            assert made["store_mode"] is True and mode.store_mode_active(root / "vault")
+        stop_writer()
+        writer_lease.reset_managers_for_tests()
+        found = Service(root, make_release(root / "release", engine), settings)
+        try:
+            yield found
+        finally:
+            found.stop()
+            shutil.rmtree(found.runtime_dir, ignore_errors=True)
+
+
+#: When a records query was answered, which its REST reply states.
+CLOCK = re.compile(r'generated_at[\\": ]+[0-9T:.-]+Z')
+
+
+@pytest.fixture(scope="module")
+def service(tmp_path_factory, built_engine):  # noqa: F811
+    with store_mode_service(tmp_path_factory.mktemp("door"), built_engine) as found:
+        found.running(**ON)
+        found.owner = found.token()
+        found.page = created(found, "Retry policy", "Keep retries bounded #reliability")
+        yield found
+
+
+def created(service: Service, title: str, constraint: str) -> dict:
+    """A new note as the worker reads it by its title, once it is saved."""
+    service.mcp("create_note", {
+        "title": title, "type": "insight", "unlinked_reason": "standalone",
+        "content": f"# {title}\n\n## Observations\n\n- [operating constraint] {constraint}\n"}, service.owner)
+    pages: list[dict] = []
+
+    def settled() -> bool:
+        """The save derives in a commit of its own a moment later, and that moves the page's ``mtime``."""
+        pages.append(page_of(service, title))
+        time.sleep(1)
+        return "body" in pages[-1] and len(pages) > 1 and pages[-1] == pages[-2]
+
+    service.until(settled, 120)
+    return pages[-1]
+
+
+def page_of(service: Service, page: str) -> dict:
+    """One owner's page read over MCP, without the notice of failed saves, which a busy process can leave open. The
+    first test compares that notice."""
+    reply = service.mcp("read_page", {"page": page}, service.owner)
+    return {name: value for name, value in reply.items() if name != "save_notice"}
+
+
+def read(service: Service, page: str) -> tuple[dict, str]:
+    """``page_of``, and which process answered it."""
+    return service.through(lambda: page_of(service, page))
+
+
+def in_time(service: Service, call) -> tuple:
+    """``service.through``, asked again for a while when a busy machine left the door or the engine too little time.
+    No way at all is among these: the worker asks nothing of a door that was silent until it answers a probe."""
+    for _attempt in range(20):
+        reply, way = service.through(call)
+        if way not in ("budget", "deadline", "receipt", "late", "slots", "door_silent", ""):
+            break
+        time.sleep(0.2)
+    return reply, way
+
+
+def answered(call) -> tuple[int, list[str], str]:
+    """What a caller gets of one reply, asked for again while a busy process had no time to count the failed saves, or
+    to name them."""
+    while UNFINISHED_NOTICE.search((response := call()).text):
+        time.sleep(0.2)
+    return response.status_code, sorted(response.headers), CLOCK.sub("", response.text)
+
+
+def same_from_both(service: Service, calls: dict) -> dict:
+    """The replies to ``calls``, once each went the way it names and the worker alone gave the same reply."""
+    def replies():
+        return {name: answered(call) for name, (_, call) in calls.items()}
+
+    service.running(**ON)
+    ways = {name: in_time(service, call)[1] for name, (_, call) in calls.items()}
+    assert ways == {name: way for name, (way, _) in calls.items()}
+    through_the_door = replies()
+    service.running()
+    assert service.door() == {"state": "off", "reason": "switch", "summary": service.door()["summary"]}
+    for name, reply in replies().items():
+        for by_the_worker, before in zip(reply, through_the_door[name], strict=True):
+            if by_the_worker != before:
+                at = max(0, len(os.path.commonprefix([str(by_the_worker), str(before)])) - 200)
+                pytest.fail(f"{name}: the worker {str(by_the_worker)[at:at + 500]!r}, "
+                            f"the door {str(before)[at:at + 500]!r}")
+    return through_the_door
+
+
+def test_a_page_read_through_the_door_is_the_workers_reply(service):
+    """Catches a field, a redaction or a header that only one of the two processes adds, such as the notice of a
+    failed save, and a caller who learns from the reply which of them answered."""
+    service.running(**ON)
+    refused = lambda: service.post_mcp(  # noqa: E731
+        "add_plan_item", {"collection": "Planning/Roadmap", "item": "no object", "why": "x"}, service.owner)
+    refused()
+
+    def aged() -> bool:
+        with closing(sqlite3.connect(service.state() / ".write-intake.sqlite")) as intake, intake:
+            if intake.execute("UPDATE intake SET told_at = told_at - ? WHERE told_at IS NOT NULL",
+                              (write_intake_kept.GRACE_SECONDS + 1,)).rowcount:
+                return True
+            kept = intake.execute("SELECT count(*) FROM intake").fetchone()[0]
+        if not kept:  # a busy worker had no time to keep it
+            refused()
+        return False
+
+    service.until(aged, 120)  # a busy worker answers a save before it has failed
+    page = service.page
+    ask = lambda **arguments: lambda: service.post_mcp("read_page", arguments, service.owner)  # noqa: E731
+    replies = same_from_both(service, {
+        "path": ("served", ask(page=page["path"])),
+        "id": ("served", ask(page=page["id"], part="text")),
+        "title": ("served", ask(page="Retry policy")),
+        "a name that nothing holds": ("name_unresolved", ask(page="None")),
+        "an id that nothing holds": ("refused", ask(page="evermatter://memory/12345678-90ab-4def-9234-567890abcdef")),
+        "a body over the ingress's limit": ("", ask(page="x" * BODY_BYTES)),
+        "REST": ("", lambda: service.post_rest("read_memory", {"path": page["path"]})),
+    })
+    assert "1 save failed; see review." in replies["path"][2]
+
+    # Once the save is old, both only count it, and say when to tell the person.
+    with closing(sqlite3.connect(service.state() / ".write-intake.sqlite")) as intake, intake:
+        intake.execute("UPDATE intake SET told_at = told_at - :old, finished_at = finished_at - :old, "
+                       "updated_at = updated_at - :old WHERE told_at IS NOT NULL",
+                       {"old": write_intake_notice.naming_window_seconds() + 60})
+    read = ask(page=page["path"])
+    service.until(lambda: write_intake_notice.PAST_IS_NOT_NEWS in answered(read)[2], 60)
+    by_the_worker = answered(read)
+    service.running(**ON)
+    assert in_time(service, read)[1] == "served"
+    assert answered(read) == by_the_worker
+    assert "record was not kept" not in (service.root / "logs/exomem.log").read_text(encoding="utf-8")
+
+
+def test_a_caller_who_is_not_the_owner_gets_the_workers_answer(service):
+    """Catches a door that treats every signed-in caller as the owner."""
+    service.running(**ON)
+    remote = service.token(local=False)
+    reply, way = in_time(
+        service, lambda: service.mcp("read_page", {"page": service.page["path"]}, remote, local=False))
+    assert way == "not_owner"
+    assert reply["body"] == service.page["body"]
+
+
+def test_a_change_of_policy_or_session_holds_from_the_next_call(service):
+    """Catches a door that decides a release, or accepts a session, from what an earlier request left in it."""
+    service.running(**ON)
+    page = service.page["path"]
+    ask_page = lambda: page_of(service, page)  # noqa: E731
+    before, way = in_time(service, ask_page)
+    assert way == "served"
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    folder = page.removeprefix("Knowledge Base/").rpartition("/")[0]
+    rules.write_text(f"excluded: [{folder!r}]\n", encoding="utf-8")
+    try:
+        withheld, way = in_time(service, ask_page)
+        assert way == "governance"
+        assert "body" not in withheld and "Keep retries bounded" not in str(withheld)
+    finally:
+        rules.unlink()
+    assert in_time(service, ask_page) == (before, "served")
+
+    bearer = service.token()
+    ask = lambda: service.post_mcp("read_page", {"page": page}, bearer).status_code  # noqa: E731
+    assert in_time(service, ask) == (200, "served")
+    assert asyncio.run(service.authority().revoke_bearer(bearer, reason="test"))
+    assert service.through(ask) == (401, "not_dispatched")
+
+
+def test_an_idle_door_holds_no_store_file(service):
+    """Catches a door whose own connection makes every restore and takeover refuse while it runs."""
+    service.running(**ON)
+    assert in_time(service, lambda: page_of(service, service.page["path"]))[1] == "served"
+    store = service.state() / connection.STORE_FILENAME
+    assert store_files_open(service.pid("engine"), store), "the read engine keeps its connection"
+    assert not store_files_open(service.pid("door"), store)
+
+
+@contextmanager
+def suspended(pid: int) -> Iterator[None]:
+    os.kill(pid, signal.SIGSTOP)
+    try:
+        yield
+    finally:
+        try:
+            os.kill(pid, signal.SIGCONT)
+        except ProcessLookupError:
+            pass
+
+
+def test_a_door_or_engine_that_dies_or_hangs_mid_request_costs_the_caller_only_time(service):
+    """Catches a lost request, a second execution's error, and a door that never comes back or never finds the
+    restarted engine while reads keep coming."""
+    service.running(**ON)
+    page = service.page["path"]
+    expected, way = in_time(service, lambda: page_of(service, page))
+    assert way == "served"
+    with ThreadPoolExecutor(1) as caller:
+        for victim, reason in (("door", "door_unreachable"), ("engine", "engine_exit")):
+            # A busy machine may leave the door too little time to notice what killed its engine, so ask a few times.
+            for _attempt in range(5):
+                with suspended(service.pid("engine")):
+                    waiting = caller.submit(read, service, page)
+                    time.sleep(0.3)
+                    os.kill(service.pid(victim), signal.SIGKILL)
+                    reply, way = waiting.result()
+                assert reply == expected
+                service.until(lambda: read(service, page) == (expected, "served"), READY_SECONDS)
+                if way == reason:
+                    break
+            assert way == reason
+        with suspended(service.pid("door")):
+            assert read(service, page) == (expected, "door_silent")
+            assert read(service, page) == (expected, ""), "a silent door is asked nothing until it answers a probe"
+        service.until(lambda: read(service, page) == (expected, "served"), READY_SECONDS)
+
+
+def test_a_new_worker_gets_a_new_door(service):
+    """Catches a door that serves on under the lease of a worker that is gone."""
+    service.running(**ON)
+    expected, _ = read(service, service.page["path"])
+    door, worker = service.pid("door"), service.pid("worker")
+    os.kill(worker, signal.SIGKILL)
+    service.until(lambda: service.pid("worker") not in (None, worker)
+                  and service.get("/health/ready").status_code == 200, READY_SECONDS)
+    assert read(service, service.page["path"])[0] == expected
+    service.until(lambda: read(service, service.page["path"]) == (expected, "served"), READY_SECONDS)
+    assert service.pid("door") != door
+
+
+def receipt_count(service) -> int:
+    """How many receipts say that something was released. A worker's own warm-up leaves some that name nothing."""
+    logs = (service.root / "vault/Knowledge Base/_Governance/events").glob("*/*.jsonl")
+    return sum(bool(json.loads(line).get("outcomes")) for log in logs for line in log.read_text(encoding="utf-8").splitlines())
+
+
+@pytest.fixture(scope="module")
+def query(service):
+    """A query of a collection with six records. The tests before the first that asks for it expect no collection."""
+    if service.process is None:
+        service.running(**ON)
+    ledger = {"collection": "Publications ledger"}
+    query = lambda **more: lambda: service.post_mcp("query_records", {**ledger, **more}, service.owner)  # noqa: E731
+    service.mcp("manage_memory", {"operation": "records.create", "arguments": {
+        "manifest_path": record_fixtures.LEDGER_COLLECTION_PATH, "scaffold": True,
+        "manifest_text": record_fixtures.LEDGER_MANIFEST_TEXT.replace("strategy: markdown-items", "strategy: sqlite"),
+        "why": "Track published entries"}}, service.owner)
+    service.until(lambda: "error" not in result_of(query()())["structuredContent"], 60)
+    items = [record_fixtures.ledger_item(published_on=f"2026-09-0{day}", slug=f"note-{day}", word_count=day * 10)
+             for day in range(1, 6)] + [record_fixtures.ledger_item()]
+    added = [service.mcp("add_record", {**ledger, "item": item, "why": "Log an entry"}, service.owner) for item in items]
+    unseen = lambda: [item["slug"] for item in items if item["slug"] not in query()().text]  # noqa: E731
+    if any("error" in reply for reply in added):
+        # A busy service may only queue a save, and says so.
+        service.until(lambda: not unseen(), 90)
+    assert unseen() == [], f"a query misses a confirmed save of its login's: {added}"
+    return query
+
+
+def test_a_records_query_gets_the_workers_reply(service, query):
+    """Catches a records query that the door answers wrongly or loses."""
+    service.running(**ON)
+    ledger = {"collection": "Publications ledger"}
+    first = result_of(query(sort_by="slug", limit=2)())["structuredContent"]
+    listed = lambda: service.post_mcp("query_records", {}, service.owner)  # noqa: E731
+    titled = lambda title: lambda: service.post_mcp("query_records", {"title": title}, service.owner)  # noqa: E731
+    receipts = receipt_count(service)
+    replies = same_from_both(service, {
+        "columns": ("served", query(columns=["slug"])),
+        "whole rows": ("served", query()),
+        "filter": ("served", query(filters=[{"column": "word_count", "op": "gte", "value": 30}])),
+        "no row": ("served", query(filters=[{"column": "slug", "value": "gannet"}])),
+        "a later page": ("served", query(sort_by="slug", limit=2, more=first["continuation"])),
+        "sum": ("served", query(options={"aggregate": "sum:word_count"})),
+        "title": ("served", titled("quarterly-note")),
+        "title miss": ("served", titled("gannet")),
+        "list": ("served", listed),
+        "an unknown column": ("args_unported", query(columns=["gannet"])),
+        "REST": ("", lambda: service.post_rest("record_memory", {"action": "query", **ledger})),
+        "a page beside a collection": ("served", lambda: service.post_mcp(
+            "read_page", {"page": service.page["path"]}, service.owner)),
+    })
+    assert "quarterly-note" in replies["columns"][2] and "quarterly-note" in replies["REST"][2]
+    assert "Publications ledger" in replies["list"][2]
+    assert receipt_count(service) == receipts, "the worker releases these rows without a receipt, so the door does too"
+
+
+def wake(service: Service) -> None:
+    """Start the service again when its shadow rests. A busy machine is soon late three times in a row, and the rest is
+    longer than a test may wait."""
+    if service.door()["ingress"]["shadow"]["resting"] is not None:
+        service.stop()
+        service.running(**SHADOW)
+
+
+def compared(service: Service, command: str, call, *verdicts: str) -> dict:
+    """The shadow's count for ``command`` once it holds one more read with one of ``verdicts``. A busy machine leaves
+    the door too little time for some, so the read is asked for again."""
+    def count() -> int:
+        found = service.door()["door"]["shadow"].get(command, {})
+        return sum(found.get(verdict, {}).get("count", 0) for verdict in verdicts)
+
+    before = count()
+
+    def more() -> bool:
+        wake(service)
+        call()
+        time.sleep(1.2)  # the manager asks the door for its counts once a second
+        return count() > before
+
+    service.until(more, 2 * READY_SECONDS)
+    return service.shadow(command)
+
+
+def handed_back(service: Service, reason: str, call) -> dict:
+    """The shadow's count for page reads once the door handed one more back for ``reason``."""
+    def count() -> int:
+        return service.shadow()["handed_back"].get(reason, {}).get("count", 0)
+
+    before = count()
+
+    def more() -> bool:
+        wake(service)
+        if count() == before:
+            call()
+        time.sleep(1.2)
+        return count() > before
+
+    service.until(more, 2 * READY_SECONDS)
+    return service.shadow()
+
+
+def canary_reads(service: Service, page: str) -> None:
+    """Read ``page`` as the installed canary does: through its own client, under its own name."""
+    async def read() -> None:
+        transport = StreamableHttpTransport(
+            f"http://127.0.0.1:{service.local_port}/mcp", headers={"Authorization": f"Bearer {service.owner}"})
+        async with Client(transport, client_info=Implementation(name=CANARY_CLIENT_NAME, version="1")) as client:
+            await client.call_tool("read_page", {"page": page})
+
+    asyncio.run(read())
+
+
+def test_a_door_whose_credential_the_coordinator_refuses_says_so_and_passes_every_read(service, query):
+    """Catches a door that starts for ever without a word of why, and a lease credential in a log, in the status or in
+    the engine's hands. The door that got the right one served the records queries of the test above."""
+    calls = {"on": lambda: service.post_mcp("read_page", {"page": service.page["path"]}, service.owner),
+             "shadow": query(columns=["slug"])}
+    service.running()
+    alone = {mode: answered(call) for mode, call in calls.items()}
+    service.door_settings({"EVERMATTER_WRITER_LEASE_TOKEN": WRONG_CREDENTIAL})
+    try:
+        service.stop()
+        service.start(**dict(zip(ON, calls, strict=True)))
+        service.until(lambda: "coordinator_refused" in service.door()["summary"], READY_SECONDS)
+        assert service.door()["door"]["waiting"] == "coordinator_refused"
+        for mode, call in calls.items():
+            assert service.through(lambda call=call: answered(call)) == (alone[mode], ""), mode
+        found = service.door()
+        for routes in (found["ingress"]["advertised"], found["ingress"]["shadow"]["advertised"]):
+            assert not any((routes or {}).values()), found
+        assert found["door"]["served"] == 0 and found["door"]["shadow"] == {}, found
+        said = service.log.read_bytes() + b"".join(log.read_bytes() for log in (service.root / "logs").iterdir())
+        said += json.dumps(service.status()).encode() + Path(f"/proc/{service.pid('engine')}/environ").read_bytes()
+        assert b"did not warm: coordinator_refused" in said
+        assert LEASE_CREDENTIAL.encode() not in said and WRONG_CREDENTIAL.encode() not in said
+    finally:
+        service.door_settings(None)
+        service.stop()
+
+
+def test_a_shadowed_read_gets_the_workers_reply_and_is_compared(service, query):
+    """Catches a caller who gets anything of the door's, a receipt or a row that a shadow leaves, a difference that is
+    lost or kept with its text, and a share that hides the reads that the engine hands back."""
+    service.running()
+    page = service.page["path"]
+    linking = created(service, "Backoff policy", "Cap the wait as in [[Retry policy]] #reliability")["path"]
+    masked = created(service, "Deploy token", f"Authorization: Bearer {SECRET}")["path"]
+    calls = {
+        "page": lambda: service.post_mcp("read_page", {"page": page}, service.owner),
+        "records": query(columns=["slug"]),
+        "an unknown column": query(columns=["gannet"]),
+        "REST": lambda: service.post_rest("read_memory", {"path": page}),
+        "a stranger": lambda: service.post_mcp("read_page", {"page": page}, service.token(local=False), local=False),
+    }
+    receipts = receipt_count(service)
+    alone = {name: answered(call) for name, call in calls.items()}
+    assert receipt_count(service) == receipts + 1, "the worker leaves a receipt for the stranger's read and for no other"
+    service.running(**SHADOW)
+    # First, while no copy of another read is on its way.
+    counted = lambda: service.door()["door"]["shadow"].get("read_memory", {})  # noqa: E731
+    owners = counted().get("reads", 0)
+    canary_reads(service, page)
+    service.until(lambda: counted().get("canary", {}).get("reads") == 1, 60)
+    assert counted()["reads"] == owners, "the owner's share leaves the canary out"
+    assert {name: answered(call) for name, call in calls.items()} == alone
+    compared(service, "read_memory", calls["page"], "same")
+    # A worker that has just started may still show the stored text of a link.
+    linked = lambda: service.post_mcp("read_page", {"page": linking}, service.owner)  # noqa: E731
+    pages = compared(service, "read_memory", linked, "same", "python_cold_titles")
+    records = compared(service, "record_memory", calls["records"], "same")
+    # Both processes take the credential out of their replies, so nothing differs and nobody kept more back.
+    assert "Deploy token" in str(page_of(service, masked)) and SECRET not in str(page_of(service, masked))
+    pages = compared(service, "read_memory", lambda: page_of(service, masked), "same")
+    assert pages["only_the_door_kept_back"] == 0, pages
+    print("== status", json.dumps({"read_memory": pages, "record_memory": records}))
+    for found in (pages, records):
+        assert found["differs"]["count"] == 0, found
+        # So few reads say nothing of the share that a busy machine left without a comparison.
+        assert [why for why in found["blocks_a_switch"] if not why.startswith("too_many_not_compared: ")] == [
+            f"not known yet: {found['compared']} of the 1000 comparisons that a switch needs",
+            f"not known yet: {found['distinct_inputs']} of the 100 different requests that a switch needs"], found
+        assert "marks_unknown" not in found["not_compared"] and {"engine", "filter", "receipt", "worker", "door"} <= found["ms"].keys()
+        assert found["reads"] == found["answered"]["count"] + sum(part["count"] for part in found["handed_back"].values())
+    assert pages["handed_back"]["surface"]["count"] >= 1 and pages["not_an_owners_read"]["not_owner"] >= 1
+    assert records["handed_back"]["args_unported"]["count"] >= 1
+
+    service.fault({"body": "Text of the engine's own", "truncated": True})
+    try:
+        found = compared(service, "read_memory", lambda: answered(calls["page"]) == alone["page"] or pytest.fail(), "differs")
+    finally:
+        service.fault(None)
+    assert found["blocks_a_switch"][0] == "truth" and "$.reply.body:value" in found["blocks_a_switch"], found
+    assert "$.reply.body:value" in found["classes"]["differs"], found
+    service.fault({"body": f"Authorization: Bearer {SECRET}", "truncated": True})
+    try:
+        found = handed_back(service, "scrubbed", calls["page"])
+    finally:
+        service.fault(None)
+    assert found["only_the_door_kept_back"] >= 1 and found["blocks_a_switch"][:2] == ["governance", "truth"], found
+    store = service.state() / ".read-door-shadow.sqlite"
+    assert store.stat().st_mode & 0o777 == 0o600
+    with closing(sqlite3.connect(store)) as kept:
+        rows = kept.execute("SELECT * FROM reads").fetchall()
+    assert page in str(rows) and "retries bounded" not in str(rows) and "engine's own" not in str(rows)
+    assert SECRET not in str(rows)
+
+    status = service.door()
+    assert status["door"]["served"] == 0 and status["ingress"]["served"] == 0 and status["ingress"]["passes"] == {}
+    assert receipt_count(service) == receipts + 2, "the worker's own for the stranger's second read, and none of a copy's"
+
+
+def test_a_shadow_that_the_machine_cannot_keep_up_with_rests(service):
+    """Catches a shadow that goes on asking an engine that is out of time, and a caller who notices any of it."""
+    service.running(**SHADOW)
+    expected, page = page_of(service, service.page["path"]), service.page["path"]
+    resting = lambda: service.door()["ingress"]["shadow"]["resting"]  # noqa: E731
+    with suspended(service.pid("engine")):
+        for _ in range(8):
+            if resting() is not None:
+                break
+            assert page_of(service, page) == expected
+            time.sleep(1)
+        assert resting()["reason"] == "deadlines", service.door()
+        before = service.door()["ingress"]["shadow"]["not_yet_counted"]
+        assert page_of(service, page) == expected
+    after = service.door()["ingress"]["shadow"]["not_yet_counted"]
+    assert sum(row["count"] for row in after) == sum(row["count"] for row in before) + 1
+
+
+def test_a_shadows_door_that_ends_again_and_again_costs_the_caller_nothing(service):
+    """Catches a caller who sees a door that its worker cannot renew in time, and a status that shows no sign of it."""
+    service.running(**SHADOW)
+    expected, page = page_of(service, service.page["path"]), service.page["path"]
+    restarts = service.door()["restarts"]
+    for end in range(1, 3):
+        os.kill(service.pid("door"), signal.SIGKILL)
+        assert page_of(service, page) == expected
+        service.until(lambda: service.door()["restarts"] == restarts + end and service.pid("door"), READY_SECONDS)  # noqa: B023
+        assert page_of(service, page) == expected
+    status = service.door()
+    assert sum(status["restarts_by_reason"].values()) == status["restarts"]
+    assert status["ingress"]["served"] == 0 and status["ingress"]["passes"] == {}
+
+
+def test_receipts_from_both_processes_make_one_chain(tmp_path, built_engine):  # noqa: F811
+    """Catches two processes that append at once and fork the receipt chain, or a redaction only one of them makes."""
+    with store_mode_service(tmp_path, built_engine) as service:
+        service.running(**ON)
+        service.owner = service.token()
+        page = created(service, "Deploy notes", f"Authorization: Bearer {SECRET}")["path"]
+        before = service.door()["ingress"]["served"]
+        replies: list[dict] = []
+
+        def both_answered() -> bool:
+            """Both processes answered some of these reads, and so wrote receipts at the same time. A busy machine can
+            make the door late for a whole round."""
+            with ThreadPoolExecutor(8) as callers:
+                replies.extend(callers.map(lambda _: page_of(service, page), range(24)))
+            return 0 < service.door()["ingress"]["served"] - before < len(replies)
+
+        service.until(both_answered, 240)
+        assert all(reply == replies[0] for reply in replies) and SECRET not in str(replies[0])
+        chain = service.run(
+            "import json, os; from pathlib import Path; from evermatter.governance import receipts\n"
+            "print(json.dumps(receipts.verify_chain(Path(os.environ['EVERMATTER_VAULT_PATH']))))")
+        assert chain["valid"], chain
+
+
+#: What only a door, its engine or its shadow uses. The test finds each in a service that shadows its reads.
+ONLY_A_DOORS = {
+    "read-door.sock", "door-control.sock", "read-engine.sock", "exomem-door.log", ".read-door-shadow.sqlite",
+    "read-gate.json", "read-gate.lock", "client-saves.json", "foreground.lock", "session-emission.sqlite"}
+
+
+def test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door(tmp_path, built_engine):  # noqa: F811
+    """Catches a switch that is off and still costs something: a process, a copy of a request, or a file that only a
+    door reads. The vault is a new one as shipped too, and the shadow then says that the engine reads none of its pages."""
+    def files(service: Service) -> set[str]:
+        return {file.name for folder in (service.root, service.runtime_dir) for file in folder.rglob("*")}
+
+    def programs(service: Service) -> str:
+        return str([(Path("/proc") / str(pid) / "cmdline").read_bytes().decode() for pid in service.left()])
+
+    with store_mode_service(tmp_path, built_engine, layout=None) as service:
+        shipped = {name: value for name, value in service.environment.items() if "_READ_ENGINE" not in name}
+        with_an_engine, service.environment = service.environment, shipped
+        service.running()
+        service.owner = service.token()
+        page = created(service, "Retry policy", "Keep retries bounded #reliability")["path"]
+        assert service.post_rest("read_memory", {"path": page}).status_code == 200
+        assert service.door() == {"state": "off", "reason": "switch", "summary": "door off: switch"}, "no copy: none to send"
+        assert service.status()["read_engine"]["state"] == "off"
+        assert not files(service) & ONLY_A_DOORS
+        assert read_door_supervisor.MODULE not in programs(service) and "evermatter-read" not in programs(service)
+
+        service.environment = with_an_engine
+        service.running(**SHADOW)
+        created(service, "Backoff policy", "Cap the wait #reliability")
+        service.until(lambda: page_of(service, page) and files(service) >= ONLY_A_DOORS, 120)
+        # The manager starts an engine again that a busy machine kept from its answers.
+        service.until(lambda: all(name in programs(service) for name in (read_door_supervisor.MODULE, "evermatter-read")), 60)
+        pages = handed_back(service, "vault_layout", lambda: page_of(service, page))
+        assert pages["answered"]["count"] == 0, pages
