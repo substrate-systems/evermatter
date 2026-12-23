@@ -40,6 +40,10 @@
         },
         {
           "type": "generic",
+          "path": "native/read-engine/pyproject.toml"
+        },
+        {
+          "type": "generic",
           "path": "src/evermatter/__init__.py"
         },
         {

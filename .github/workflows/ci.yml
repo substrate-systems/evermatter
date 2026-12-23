@@ -56,6 +56,7 @@ jobs:
       python_versions: ${{ steps.docs-scope.outputs.python_versions }}
       core_matrix: ${{ steps.docs-scope.outputs.core_matrix }}
       harness_matrix: ${{ steps.docs-scope.outputs.harness_matrix }}
+      native: ${{ steps.docs-scope.outputs.native }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -606,6 +607,7 @@ jobs:
           tests/test_writer_lease.py::test_concurrent_cold_idempotency_initialization_keeps_both_clients_usable
           tests/test_writer_lease.py::test_concurrent_legacy_idempotency_initialization_preserves_completed_results
           tests/test_windows_path_alias_guard.py
+          tests/test_windows_read_engine_absent.py
           tests/test_corpus_walk_junctions.py
           tests/test_vault_store_case_fold.py::test_a_projected_case_only_move_leaves_one_file_and_no_hold
           tests/test_vault_store_case_fold.py::test_an_outside_case_only_rename_imports_as_a_move_on_a_volume_that_folds_case
@@ -1020,6 +1022,36 @@ jobs:
         run: uv run --frozen python scripts/cloud-plugin.py check
       - name: Validate unpacked build artifacts
         run: python scripts/validate-public-artifacts.py dist
+      # The full run at the release PR's base already built the engine at that tree.
+      - name: Build and verify the optional read engine
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
+        run: |
+          cargo test --locked --manifest-path native/read-engine/Cargo.toml
+          bash native/notices.sh native/read-engine
+          uv build --wheel native/read-engine --out-dir "$RUNNER_TEMP/wheels"
+          wheel=$(echo "$RUNNER_TEMP"/wheels/evermatter_core-*.whl)
+          uv run --no-project --script native/check_wheel.py native/read-engine "$wheel"
+          uv sync --frozen
+          # The engine goes into its own folder beside the release, by the step that docs/release.md gives.
+          folder=$(.venv/bin/python -c 'from evermatter import read_engine_client as c; print(c.engine_binary().parents[1])')
+          uv pip install --python .venv/bin/python --target "$folder" --no-deps --no-index "$wheel"
+          export EVERMATTER_READ_ENGINE_BINARY="$folder/bin/evermatter-read"
+          echo "EVERMATTER_READ_ENGINE_BINARY=$EVERMATTER_READ_ENGINE_BINARY" >> "$GITHUB_ENV"
+          EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
+            'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
+          .venv/bin/python -m pytest -q native/test_read_engine.py
+          # The comparisons with Python build their stores and vaults with the service tests' fixtures.
+          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
+              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py
+          # The read door in the real service, and the owner steps that replace a store the engine holds open.
+          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_engine_store_swap.py
+      # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.
+      - name: Compare the read engine's replies with Python's
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        timeout-minutes: 30
+        run: PYTHONPATH=benchmarks .venv/bin/python -m read_conformance --compare benchmarks/read_conformance/baseline.json
 
   capabilities:
     needs: scope

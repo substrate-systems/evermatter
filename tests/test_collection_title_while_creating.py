@@ -9,6 +9,7 @@ import pytest
 from test_collection_field_admission import GUEST
 from test_collection_store_service import (
     A_PATH,
+    B_PATH,
     DAILY_PATH,
     ON,
     OWNER,
@@ -24,9 +25,17 @@ from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_governance_egress import write_rule, write_scope
 
-from evermatter import cli_ops, commands, writer_lease
+from evermatter import cli_ops, commands, read_engine_client, writer_lease
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import admission, authority, capability, replica, runtime, writer
+from evermatter.collection_store import (
+    admission,
+    authority,
+    capability,
+    ownership,
+    replica,
+    runtime,
+    writer,
+)
 from evermatter.collection_store.connection import CollectionStoreError
 from evermatter.governance import egress
 from evermatter.governance.principal import request_scope
@@ -181,6 +190,17 @@ def test_a_title_lookup_reads_only_the_pending_collection_it_names(pending, monk
     assert read == []
     heard(pending, "record_memory", action="query", collection="Daily")
     assert set(read) == {DAILY_PATH}
+
+
+def test_a_list_during_a_pending_create_still_goes_to_the_engine_as_a_list(pending):
+    """Catches a store whose engine says that the vault keeps collections in files, when one is only being created."""
+    for path in (A_PATH, B_PATH):
+        (pending / path).unlink()
+    assert operational(create_daily(pending))["status"] == "committed"
+    with request_scope(OWNER):
+        state = read_engine_client.records_frame_state(pending, {"action": "inspect"}, flat=True, pending_saves=0)
+    unfinished = {entry["collection_id"] for entry in ownership.current(pending).entries} - set(state["admitted"])
+    assert len(unfinished) == 1 and state["list"] is not None
 
 
 @pytest.mark.parametrize("state", ["held", "not-routine"])

@@ -2698,7 +2698,7 @@ def _logs_main(argv: list[str]) -> int:
     choices = obs_cli.file_aliases()
     parser = argparse.ArgumentParser(
         prog="evermatter logs",
-        description="Tail, grep, or verify the per-process JSONL log files.",
+        description="Tail, grep, or verify the per-process JSONL log files, or close a latency item of the call ledger.",
     )
     subcommands = parser.add_subparsers(dest="command", required=True)
 
@@ -2715,6 +2715,11 @@ def _logs_main(argv: list[str]) -> int:
         "verify",
         help="check the call ledger's hash chain for dropped, reordered, or edited rows",
     )
+    close = subcommands.add_parser(
+        "close-item",
+        help="close the open latency item of a name when no call decides about it any more",
+    )
+    close.add_argument("name", help="the name as `evermatter doctor` shows it, with ` (deep)` for a deep search")
 
     args = parser.parse_args(argv)
 
@@ -2726,6 +2731,13 @@ def _logs_main(argv: list[str]) -> int:
         for problem in problems:
             print(problem, file=sys.stderr)
         return 1
+
+    if args.command == "close-item":
+        from . import latency_watch
+
+        closed, told = latency_watch.close_item(args.name)
+        print(told, file=sys.stdout if closed else sys.stderr)
+        return 0 if closed else 1
 
     path = obs_cli.resolve_log_file(args.file)
     if args.command == "tail":
