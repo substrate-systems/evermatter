@@ -76,8 +76,14 @@ installed interpreter/package identity in `provenance.json` beside it.
 ```
 
 `<operator-python>` must come from a tested checkout or newly installed
-interpreter that contains this staging feature; the manager's existing launcher
-interpreter stays unchanged and is used only to create the release environment.
+interpreter that contains this staging feature. The manager's existing launcher
+interpreter creates the release environment, unless its SQLite is too old for
+two processes that write one store. Staging then asks uv for the Python that
+`src/evermatter/service_python.py` names, in `.venv-python` beside the
+launcher's environment. uv's shared Pythons, which other programs start
+through, do not change. Staging keeps the launcher's Python when uv cannot
+provide the newer one. `evermatter doctor` reports the SQLite that the service
+runs as `service.sqlite`; an old one is a warning, never a failure.
 `--wheel` and `--package-version` are mutually exclusive. A local wheel is a
 candidate, not a public release; it uses the same managed handoff once staging
 has verified it. `scripts/upgrade.sh` does not forward wheel sources yet.
@@ -99,6 +105,14 @@ itself -- a per-profile error, such as the installer's own refusal of a
 group-writable config, is reported under `hook_refresh` in the upgrade result
 and surfaced by `evermatter doctor` (`upgrade.hook_refresh`), not raised. Set
 `EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH` to opt out.
+
+The installers do not ask for the optional read engine, `evermatter-core`, yet. Without it the service reads through
+Python. To run its shadow on a Linux service, add the engine by hand after each upgrade:
+[Add the read engine to a service by hand](release.md#add-the-read-engine-to-a-service-by-hand).
+
+The engine reads pages only in a vault of the nested layout so far. A new vault has the root layout unless you chose
+the other one, and Python then answers its page reads. The service status counts each of them under `vault_layout`.
+Records queries have no such limit.
 
 For status or recovery, read the runtime directory from the rendered unit's
 `--runtime-dir` argument and use the launcher's interpreter:

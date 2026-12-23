@@ -7,10 +7,9 @@ walk only through ``iter_owned``, so none of them takes another's files for crea
 from __future__ import annotations
 
 import functools
-import json
 import os
 from collections.abc import Callable, Iterable, Iterator
-from dataclasses import astuple, dataclass
+from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 
@@ -190,11 +189,11 @@ def _ownership_key(managed: Managed | None) -> tuple[Managed, str, int, int]:
 
 def portable_ownership_key(managed: Managed | None = None) -> list:
     """The parts of ``_ownership_key`` that another interpreter on the vault reproduces, as JSON values: the bound
-    `Managed` and the managed root's name. The profiles and the registry are named by object identity, which
+    layout with its unmanaged entries and the managed root's name. The profiles and the registry are named by object identity, which
     differs in every interpreter; a caller that compares across interpreters also compares the release that
     fixes them."""
     bound, kb, _profiles, _registry = _ownership_key(managed)
-    return [json.loads(json.dumps(astuple(bound))), kb]
+    return [[bound.layout.value, list(bound.unmanaged)], kb]
 
 
 # Pure-function memo, keyed by its whole input. It shares an assumption with the reserved-path LRU

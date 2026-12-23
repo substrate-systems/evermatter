@@ -95,6 +95,7 @@ class MembershipOutcome:
         "artifact_mismatch",
         "companion_ambiguous",
         "lineage_unproven",
+        "place_unproven",
     ] | None = None
     # Includes the proven scopes. None means this outcome has no bound on unresolved membership.
     possible_scope_ids: frozenset[str] | None = None
@@ -102,9 +103,8 @@ class MembershipOutcome:
     def require_classified(self) -> frozenset[str]:
         if self.state == "classified":
             return self.scope_ids
-        # ClassesUnproven is defined below; the method runs only after the module has loaded.
-        unresolved = ClassesUnproven if self.reason == _LINEAGE_UNPROVEN else MembershipUnresolved
-        raise unresolved(
+        # `_UNPROVEN` is defined below; the method runs only after the module has loaded.
+        raise _UNPROVEN.get(self.reason, MembershipUnresolved)(
             f"non-Markdown membership is unresolved: {self.reason or 'unknown'}"
         )
 
@@ -156,6 +156,7 @@ class MetadataSubject:
 
 #: The reason of a binary's outcome whose classes the store cannot prove.
 _LINEAGE_UNPROVEN = "lineage_unproven"
+_PLACE_UNPROVEN = "place_unproven"
 
 
 class ClassesUnproven(MembershipUnresolved):
@@ -163,6 +164,22 @@ class ClassesUnproven(MembershipUnresolved):
 
     A decision for a caller from whom nothing is withheld may treat the item as unclassified; any other withholds it.
     """
+
+
+class PlaceUnproven(ClassesUnproven):
+    """The item lies where the managed folder was before a relayout (`layout.at_former_place`), so no scope can place it.
+
+    Nobody settles this but the owner, who moves or deletes the item, so a caller from whom nothing is withheld
+    reads it everywhere until then.
+    """
+
+
+_UNPROVEN = {_LINEAGE_UNPROVEN: ClassesUnproven, _PLACE_UNPROVEN: PlaceUnproven}
+
+
+def _require_current_place(rel_path: str) -> None:
+    if layout.at_former_place(rel_path):
+        raise PlaceUnproven("the item lies in the folder that the vault was moved out of")
 
 
 def class_scopes(policy: Policy, classes: tuple[str, ...] | None) -> frozenset[str]:
@@ -432,6 +449,9 @@ def evaluate_subject(
     *, translated_for: layout.Layout | None = None, public_storage: bool | None = None,
 ) -> frozenset[str]:
     """The page's scopes. A planner can supply a policy already translated for another layout."""
+    if translated_for is None:
+        # Before the empty policy: a batch of stored pages then sends this page to the chain that asks who reads it.
+        _require_current_place(subject.path)
     if policy.empty or not policy.scopes:
         return frozenset()
     if assigned is _ASSIGNMENT_UNSET:
@@ -456,8 +476,10 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
     from . import connector_boundary  # imports this module, so it loads on use
 
     requirement = json.dumps(connector_boundary.read_requirement(root), sort_keys=True)
-    return (str(root), policy.fingerprint, managed_root_rel(), hashlib.sha256(requirement.encode()).hexdigest(),
-            layout.selector_areas())
+    inputs = (str(root), policy.fingerprint, managed_root_rel(), hashlib.sha256(requirement.encode()).hexdigest(),
+              layout.selector_areas())
+    # Only a vault that moved has a former folder, so no other vault derives its rows again.
+    return (*inputs, former) if (former := layout.former_folder()) else inputs
 
 
 def _page_membership(
@@ -513,6 +535,7 @@ def evaluate_path_selectors(
     """
     if policy.empty or not policy.scopes:
         return frozenset()
+    _require_current_place(rel_path)
     assigned = _registry_assignment(vault_root, rel_path, policy)
     matched = frozenset(
         {key for key, scope in policy.scopes.items()
@@ -676,6 +699,11 @@ def _path_only_outcome(
     """
     if policy.empty or not policy.scopes:
         return MembershipOutcome("classified", frozenset())
+    if layout.at_former_place(rel_path):
+        return MembershipOutcome(
+            "unresolved", frozenset(), _PLACE_UNPROVEN,
+            possible_scope_ids=frozenset(policy.scopes) if include_possible_scopes else None,
+        )
 
     dependency = None
     inherited = frozenset()
@@ -985,8 +1013,9 @@ def held_scope_basis(
     The split must give the same scopes as the full rule today, so a later change to one rule that
     misses the other sends the row to full verification instead of a held release.
     """
-    if policy.class_scope_ids:
+    if policy.class_scope_ids or layout.at_former_place(page.rel_path):
         # A held basis keeps own scopes with the page's bytes, and a class scope moves without them.
+        # A page at a former place has no own scopes to keep.
         return None
     basis = _split_scope_basis(page, policy, content_hash=content_hash)
     if basis is None or basis[1] is None or page.vault_root is None:
@@ -1081,6 +1110,7 @@ def evaluate(page: ParsedPage, policy: Policy) -> frozenset[str]:
     """Return the set of scope ids `page` belongs to under `policy`, memoized."""
     if policy.empty or not policy.scopes:
         return frozenset()
+    _require_current_place(page.rel_path)
     edge = _edge_of(page)
     inherited = _inherited_page_scopes(page, edge, policy) if edge is not None else frozenset()
     classes = effective_classes(page.vault_root, page.rel_path, policy, page.snapshot_hash)
@@ -1143,6 +1173,7 @@ def cached_snapshot_membership(
     """Reuse byte-bound membership, with current registry assignment, or miss."""
     if policy.empty or not policy.scopes:
         return None
+    _require_current_place(rel_path)
     if document_containers.in_payload_tree(rel_path):
         return None  # Parent authority is mutable even when child bytes are unchanged.
     key = _snapshot_key(vault_root, rel_path, policy, content_hash)
@@ -1164,6 +1195,7 @@ def evaluate_snapshot(
     """
     if policy.empty or not policy.scopes:
         return frozenset()
+    _require_current_place(page.rel_path)
     if (edge := _edge_of(page)) is not None:
         inherited = _inherited_page_scopes(page, edge, policy)
         classes = () if authored else effective_classes(page.vault_root, page.rel_path, policy, content_hash)

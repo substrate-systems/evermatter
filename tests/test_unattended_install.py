@@ -279,6 +279,8 @@ def launcher_or_active(which, args):
         # The serving worker can carry another lock than the artifact a refresh installs.
         print(CONFIG.get(f"{which}_release_lock", CONFIG.get("release_lock", "")))
         return 0
+    if args[:1] == ["-I"] and args[1].endswith("service_python.py"):
+        return 0  # The SQLite of the Python that runs these tests must not decide the trace.
     if args[:1] == ["-I"] and args[1].endswith("managed_stop.py"):
         action, *values = args[2:]
         if action == "assert-cgroup-empty":

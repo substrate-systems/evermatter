@@ -46,6 +46,7 @@ CLI_SYNC="auto"
 UNIT_FILE=""
 # The descriptor of the unit-name lock that managed_hold_unit_names takes.
 MANAGED_UNIT_LOCK_FD=""
+SERVICE_PYTHON_STATUS=""   # evermatter_fetch_service_python's status, once it ran
 UNATTENDED=0
 REFRESH_LAUNCHER=0
 # The unattended run re-executes this script inside a transient unit with the same arguments.
@@ -308,6 +309,11 @@ managed_change_operator() (
     evermatter_assert_no_launcher_recovery "$VENV_PYTHON" "$RUNTIME_DIR" \
         || die "finish the launcher refresh with: $(unattended_resume_command)"
     protocol="$("$VENV_PYTHON" -I "$EXOMEM_MANAGED_STOP_TOOL" capability)" || return 1
+    # An operator that predates service_python.py stages on the launcher's Python, so an old SQLite would stay.
+    if [[ "$protocol" == supported ]] && ! "$VENV_PYTHON" -I "$EXOMEM_SERVICE_PYTHON_TOOL" >/dev/null 2>&1 \
+        && ! "$VENV_PYTHON" -I -c 'import exomem.service_python' 2>/dev/null; then
+        protocol=legacy
+    fi
     cd "$REPO_ROOT" || return 1
     case "$protocol" in
         supported) exec "$VENV_PYTHON" -m exomem.service_upgrade "$@" ;;
@@ -481,6 +487,8 @@ else
     die "service must be running with a capturable worker for first entry; use --resume-stopped-transition only after a failed transition left it proven stopped"
 fi
 
+evermatter_fetch_service_python "$VENV_PYTHON" || SERVICE_PYTHON_STATUS=$?
+
 TRANSITION_BEGAN=0
 TRANSITION_SUCCEEDED=0
 cleanup_transition() {
@@ -565,6 +573,7 @@ TARGET="$(evermatter_resolve_target_version "$VENV_PYTHON" "$REQUIREMENT" "$BEFO
 [[ -z "$TARGET" && -n "$PACKAGE_VERSION" ]] && TARGET="$PACKAGE_VERSION"
 echo "  target:    ${TARGET:-unresolved}"
 
+[[ "$SERVICE_PYTHON_STATUS" != 1 ]] || evermatter_move_service_venv "$VENV_PYTHON"
 echo "Installing $REQUIREMENT into the service venv..."
 uv pip install --upgrade --refresh-package exomem --python "$VENV_PYTHON" "$REQUIREMENT" --compile-bytecode
 

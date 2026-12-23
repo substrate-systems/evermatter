@@ -1,0 +1,143 @@
+## Context
+
+`request_latency_contract.json` holds the latency bars. `programme-public-warm` names every sub-second command, but the service does not observe that bar. At the live boundary, search and page read have a threshold, activation has its own, and every other command falls to `mcp-observed`, which has none.
+
+`latency_watch.py` keeps recent samples in memory, so a restart loses them. The call ledger is on disk, and the doctor check reads it through the same module. A judge of both languages also needs to know what served each call, so this change adds that to the ledger row.
+
+## Goals / Non-Goals
+
+**Goals**
+- A core command that gets slow on an installed service is noticed there, in either language, and stays visible until it is fixed.
+- Every state says only what the calls show. What is unknown reads as unknown, never as met and never as zero.
+
+**Non-Goals**
+- The judge turns no switch, returns no command to Python, and stops no release or pull request.
+- No judgement of ancillary commands.
+
+## Decisions
+
+### D1. An installed service judges every sub-second command
+
+- **Source.** The judge reads the call ledger, so a restart loses nothing. It stores its counters and the last sequence number that it read, so a start reads only newer rows. Each row has `implementation`: `python`, `core`, or `fallback` when the core refused and Python served.
+- **Name.** The internal command, the public name, and whether the search is deep. The internal command gives the latency class. One internal command can serve a read and a write, one public name can cover a fast and a slow command, and a deep search has its own bar. None of these may share a state, a line in a text, or a target of `close-item`. So a text shows the command too, unless the public name stands for that command alone.
+- **Side.** Under one name, the calls of `python`, `core` and `fallback` are three sides. Each side has its own blocks, misses and item. Rows of the sides mix while the core serves a name, so the calls of one side neither reset nor cover the evidence of another. A refused call waited at the core first, and that time counts in its total.
+- **Bar.** The contract gains two live bars at the dispatch boundary: 1000 ms at p95 for all sub-second commands, and 5000 ms for a deep search.
+- **Blocks.** The calls of one side form blocks of 60. A miss is confirmed at 5 slow calls among the first 20 of a block, or at 8 among 60, when the slow calls span at least ten minutes. A block ends there, at its 60th call, or when it is 14 days old. A block passed when it is full and has fewer than 8 slow calls.
+- **Start-up.** Calls in the ten minutes after a start form their own blocks. They can open an item, and they never read `met`.
+- **Left out.** A call that failed or was refused within the bar does not count, because it did not do the work. Probe clients stay out.
+
+| State | When | Counts shown |
+|---|---|---|
+| `slow` | A side has a confirmed miss that nothing has closed. | The block that missed, for each such side. |
+| `slow in bursts` | The running block of a side, or its last ended one, has the slow calls of a miss, but they came within ten minutes. | That block. |
+| `met` | The last ended block passed, outside the start-up time. It is a block of the side that served most of the name's last 60 calls. | That block. |
+| `not known yet` | Anything else. | The calls and the slow calls of the last 14 days. |
+
+The first state that fits is shown. So `met` also needs that no other side has an open item, a miss or a burst. An open item holds the state until it closes. A burst, or a miss without an item, holds it only while its side still serves the name, as D2 defines that. Otherwise a slow Python would keep a name at `slow` after the core took it over.
+
+A block decides a state, and slow calls outside that block must not stay unseen. So the doctor also names every slow call of the last 14 days, whichever block or side it was in, and every call that the core refused. These counts come from a count per day, which no block and no closing changes.
+
+Each name that the service serves has a state, also beside a used name of the same command. Without a call it is `not known yet`, with zero calls. Evidence lasts 14 days. With the ledger off, the open items stay, and every other name is `not known yet` without counts.
+
+A missing row says that no call came only for a time in which each call got its row. The service's judge stores whether the ledger is on for its calls, and when it was on again. A reader such as the doctor uses what is stored, and its own setting only where nothing is. A failed write to the ledger leaves its own mark. While the ledger is off, no rule reads anything from missing rows. After that, 14 days without a call begin at the later of the two times.
+
+The limits come from the binomial distribution. Each cell is the chance that a block has at least that many slow calls:
+
+| True share of slow calls | 5 of 20 | 8 of 60 |
+|---|---|---|
+| 2% | 0.004% | 0.003% |
+| 5%, exactly at the bar | 0.3% | 1.0% |
+| 20% | 37% | 93% |
+| 50% | 99% | 100% |
+
+The table assumes that each call is slow or fast on its own. Calls that wait for the same cause are slow together, so a service can confirm more misses than the table says. The ten-minute span keeps a single burst from opening an item. The burst is still shown, because a command can be one that is called only in bursts.
+
+A p95 over 30 calls would rest on the second slowest call. A command with 4% slow calls would then miss a third of its windows.
+
+### D2. A confirmed miss opens one item, and only evidence closes it
+
+A caller waits for whichever side serves the call, so a miss of any side opens an item. The service keeps one item for each side of a name, updates it, and does not repeat it.
+
+- **Where it shows.** The doctor check fails while an item is open, and the bootstrap names it to every client. The failed check does not fail the preflight of an upgrade or a restart, because the fix ships by one.
+- **What it says.** The command, the side, the counts of the block that missed, the longest stage, and the split between work and waiting. It gives the date of the miss and the slow calls since then, such as 30 of 90. It names the last release that is known to have met the bar. A block with calls of two releases proves neither.
+- **When it opens.** At the first miss of the core, or of the calls that the core refused. Python needs three passed blocks first, with no miss between them. Before that its miss reads `slow` without an item, so a new installation does not start with an alarm. A miss just after a start does not break the three blocks, because start-up calls form their own blocks. It becomes an item when the third block passes.
+
+An item closes in one of three ways:
+1. A full block of the same side passes. While the miss stands, that block has no time limit. So a command that people stop using keeps its item, and a rarely used one can still show that it recovered. A miss in the start-up time needs a passed block of start-up calls.
+2. For calls that the core refused: a full block of the core's own calls passes, with no counted refused call during it. No block of refused calls would fill once the refusals are fixed. A refused call that then failed within the bar does not count (D1). A block that began before the ledger was on again does not close this item. Python's own calls say nothing about refusals, so their blocks do not close it either.
+3. No call decides about it any more, and the owner runs `evermatter logs close-item NAME`. There are three such cases:
+   - The name can get no call, because it was renamed or left the class.
+   - No call of the side was counted for 14 days in which each call got its row.
+   - None of the name's last 60 counted calls came from the side. A core that is switched off shows in this way. These calls can be from before a time without counting. If the owner then closes the item of a core that was switched on meanwhile and is still slow, a new item opens, and only the first date is lost.
+
+The item says which case holds, and gives the command. The command refuses an item that calls still decide. The judge reads the last two cases from the rows and not from the switch, because the doctor and the command line can run with another environment than the service. While the ledger is off, neither of these two cases holds, and the item says that new calls are not counted. The serving process holds the state, so the command writes the closing to a file that the judge's next pass reads. A closing ends only what came before it. A later miss opens a new item, also when a replay reads the calls from before and after the closing together.
+
+The doctor's advice states the first two rules.
+
+Alternatives rejected:
+- **Closing an item for its age.** A slow command that people avoid would look repaired.
+- **A command that closes any item.** An item could then go away while its command is still slow.
+- **One block over all sides.** A fast Python would hide a core that is slow for every sixth caller, and an item could not say what to fix.
+
+### D3. Limits of the judge
+
+- **A save of files includes their transfer.** `preserve_artifacts` and `capture_source` can fetch a file's bytes inside the call, and the judge reads the time of the whole call. `move-the-evermatter-core-to-rust` counts only the commit of `preserve_artifacts`. So an item for these commands can mean a slow transfer, and its longest stage does not name the transfer yet.
+- **An abandoned call is not seen.** A call that the client cancels before it ends leaves no ledger row. A command that is so slow that clients give up therefore shows fewer slow calls than people had.
+- **Only MCP calls are judged.** A call over REST or the command line has no ledger row.
+- **Rare refusals go on after their item closes.** 60 calls of the core without a refusal between them close the item for refused calls. A core that refuses one call in a hundred passes such blocks. The doctor still counts those refusals and their slow calls for 14 days.
+- **A name with few calls shows a switched-off core late.** Below 60 calls, only 14 days without a call of the core show it. Until then the owner cannot close the item.
+- **An item from just after a start can stay for months.** It closes after a passed block of 60 start-up calls, and a service that rarely restarts gets few of them. The owner cannot close it while its side still serves the name. A block of other calls does not close it, because it says nothing about a cold start.
+- **A lost state file loses what is older than 14 days.** The judge then reads the last 14 days of the ledger again. Older items are gone, and so is the last release that met the bar. The judge also forgets that Python passed three blocks. A slow Python then reads `slow` without an item until it passes them again. A time with the ledger off is forgotten too, so a block of the core over that time can close the item for refused calls. The service notes at its first pass that the file was missing, could not be read, or came from another version, and the doctor says so for 14 days. When the ledger has no older judged row of an HTTP service, nothing is said. A file that is deleted beside a running service is written again at the next pass, and nothing is lost.
+- **Without a service, only the doctor judges.** Where only stdio servers run, nobody stores a state. The doctor then says that no service judges calls here, and shows the last 14 days. An item from before that time is gone.
+- **The setting of a stdio server is not known.** The service stores whether the ledger is on for its own calls. A stdio server that runs with the ledger off leaves out its calls, and nothing says so. What the service stored last holds until a service runs again.
+- **The judge does not protect its files.** `close-item` does not check who runs it, and any program with write access to the state folder can change the judge's files. The rules for closing prevent a mistake, not a deliberate change.
+- **An item waits for a reader.** Nothing is sent to the owner. The item shows when someone runs the doctor, or when a client starts a session and its agent tells the owner. Only the HTTP service runs the judge, so a client that starts its own stdio server is told no items.
+
+### D4. Every place that leaves out a call or ends a count
+
+The judge may leave something out only where the reader can tell. This table lists each place where the code does so, and what the reader of the doctor check then sees. A change to the judge updates the table.
+
+| Place | What goes | What the reader sees |
+|---|---|---|
+| **Calls** | | |
+| No ledger row: the client cancelled the call, or it came over REST or the command line | The call | Nothing. D3 names this limit. |
+| Row of a probe, or of a command outside the class | The call | Nothing. No person waited, or the bar is not for that command. |
+| Call that failed or was refused within the bar | The call | Nothing. A command whose calls all fail at once looks like one without calls. |
+| Row that cannot be read | The call | The source coverage of the doctor counts recent rows of this kind. |
+| Call without a total time | The call | Nothing. |
+| A write to the ledger failed | The call | The doctor names the day of the last failed write for 14 days. The calls of that time can also be missing from a block that closes the item for refused calls. |
+| The ledger is off | Every new call | The doctor says so, and each open item whose name can still get calls. Counts are absent, not zero. |
+| The ledger is on again | The calls from while it was off, for good | The doctor says for 14 days up to which day calls can be missing. A running block goes on over the gap. |
+| First pass of the judge | Calls older than 14 days | Nothing on a first start. For a lost state, see the last group. |
+| A command joins the class, or gets a new public name | Its earlier calls | `not known yet` under the new name. The old name keeps its item. |
+| **Blocks** | | |
+| A miss is confirmed | The running block, and the ended one before it | `slow`, with the counts of that block and of the calls since. |
+| Another miss follows | The counts of the earlier block | The new block. The date and the calls since are still those of the first miss. |
+| A block ends for its age | Its calls from before the last 14 days | The 14-day counts have the others. |
+| A new block ends | The ended one before it, also a burst | The state of the new block. The 14-day counts have the slow calls of the old one. |
+| A block has calls of two releases | The proof for either release | The last release that is known to have met the bar. |
+| Slow calls without a CPU time | Their share of the work and waiting times | The two averages are of the other slow calls. |
+| **States** | | |
+| The first state that fits is shown | A burst or a passed block of another side | The slow side. The 14-day counts add up all sides, and the doctor's details split them. |
+| One side has a miss just after a start and another miss | The one just after a start, until the other closes | The other miss. The 14-day counts have both. |
+| Python has a miss before it passed three blocks | The item | `slow`, with the reason why it has no item. |
+| Evidence turns 14 days old | A burst, a passed block, or a miss without an item | `not known yet`. An open item stays. |
+| A side serves none of the name's last 60 calls | Its burst, or its miss without an item | The state of the side that serves. The 14-day counts have the slow calls. |
+| A name that is no longer served has no call for 14 days | Its row | Nothing, unless it has an open item. |
+| **Items** | | |
+| A passed block closes an item | The item | The new state. The 14-day counts have the slow calls. |
+| The core's block closes the item for refused calls | The item | The 14-day count of refused calls. A refused call that failed within the bar is not in that count. |
+| The owner closes an item | The item | The 14-day counts. A new miss opens a new item. |
+| **What is kept** | | |
+| The state file is lost, cannot be read, or is of another version | Items older than 14 days, the last good release, Python's three passed blocks, and the note of a time with the ledger off | The doctor says so for 14 days, once the service has noted it. |
+| The state file and the ledger are lost together | Everything | The same as on a first start. |
+| No HTTP service runs | Everything older than 14 days | The doctor says that no service judges calls here. |
+| A release changes a bar | Nothing, and nothing is counted again | Older calls stay slow or fast by the bar of their time. |
+| The latency line of the compact core | The public name, and the items after the first | The command, and how many more items there are. Several names can share that command. The section that the line points to has the full name. |
+| The compact bootstrap | The items after the first five | The oldest item in words, four names, and how many more there are. The full profiles have all. |
+
+## Risks / Trade-offs
+
+- **A busy machine can cause a miss that no code change caused.** The item shows waiting apart from work.
+- **A small installation rarely fills a block.** Its commands stay `not known yet`, and the doctor names the slow calls among them.
+- **A rename or a switched-off core leaves work for the owner.** The item stays until the owner closes it, and its text gives the command.

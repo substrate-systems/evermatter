@@ -572,6 +572,57 @@ def _staging_uv(tmp_path: Path, *, install_exit: int = 0) -> Path:
     return fake_uv
 
 
+@pytest.mark.parametrize(
+    ("sqlite", "uv_has_python", "expected"),
+    [((3, 50, 4), True, ["service"]), ((3, 50, 4), False, ["service", "launcher"]),
+     ((3, 53, 1), True, ["launcher"]), (None, True, ["launcher"])],
+)
+def test_a_release_leaves_a_launcher_python_whose_sqlite_is_too_old(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, sqlite, uv_has_python: bool, expected: list[str]
+) -> None:
+    """Staging on the launcher's Python would carry the old SQLite into every release, a download into uv's shared
+    directory would change other programs' Python, and a uv that cannot download must not stop the upgrade."""
+    from evermatter import service_python, service_upgrade
+
+    requests = []
+
+    def run_uv(command: list[str], env: dict[str, str] | None = None) -> None:
+        asked = "service" if service_python.REQUEST in command else "launcher"
+        assert (env or {}).get("UV_PYTHON_INSTALL_DIR") == (str(tmp_path / ".venv-python") if asked == "service" else None)
+        assert ("--managed-python" in command) == (asked == "service")
+        requests.append(asked)
+        if asked == "service" and not uv_has_python:
+            raise RuntimeError("release staging failed (uv exit 2)")
+
+    monkeypatch.setattr(service_python, "sqlite_of", lambda _python: sqlite)
+    monkeypatch.setattr(service_upgrade, "_run_uv", run_uv)
+    service_upgrade._create_environment("uv", tmp_path / "launcher", tmp_path / "release", tmp_path)
+    assert requests == expected
+    assert ("keeps the launcher's Python" in capsys.readouterr().err) == (len(expected) == 2)
+
+
+def test_a_uv_that_takes_too_long_stops_no_upgrade(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    """Catches a download that hangs and ends the upgrade, or leaves a directory in which no release can be built."""
+    from evermatter import service_python, service_upgrade
+
+    uv = tmp_path / "uv"
+    uv.write_text(
+        "#!/bin/sh\n"
+        "for last; do :; done\n"
+        "case \"$*\" in\n"
+        "  *--managed-python*) mkdir -p \"$5\"; touch \"$5/half\"; exec sleep 60;;\n"
+        "  venv*) rmdir \"$last\" && mkdir \"$last\";;\n"
+        "  *) exec sleep 60;;\n"
+        "esac\n")
+    uv.chmod(0o700)
+    monkeypatch.setattr(service_upgrade, "_UV_SECONDS", 1)
+    monkeypatch.setattr(service_python, "sqlite_of", lambda _python: (3, 50, 4))
+    service_upgrade._create_environment(str(uv), tmp_path / "launcher", tmp_path / "release", tmp_path)
+    assert (tmp_path / "release").is_dir() and not (tmp_path / "release" / "half").exists()
+    said = capsys.readouterr().err
+    assert "keeps the launcher's Python: release staging failed (uv took more than 1 seconds)" in said
+
+
 def _old_release(releases: Path) -> Path:
     release = releases / uuid.uuid4().hex
     (release / "bin").mkdir(parents=True)
@@ -617,6 +668,21 @@ def test_verified_promotion_keeps_only_serving_rollback_and_recorded_releases(tm
     assert set(retention["removed"]) == stale
     assert 2 * 8192 <= retention["bytes_freed"] < 1 << 20
     assert retention["failures"] == []
+
+
+def test_a_staged_release_asks_for_no_read_engine_yet(tmp_path: Path) -> None:
+    """The engine goes beside a release by hand until the installers fetch it (docs/release.md)."""
+    uv = _staging_uv(tmp_path)
+    uv.write_text(uv.read_text(encoding="utf-8").replace(
+        "exit 0\n", 'echo "$*" >> "$0.calls"\nexit 0\n'), encoding="utf-8")
+    requests, thread = _control(tmp_path)
+    result = _operator(tmp_path, "--package-version", "0.2.0", "--profile", "lean", env={"EVERMATTER_UV": str(uv)})
+    thread.join(3)
+
+    assert result.returncode == 0, result.stderr
+    assert [request["command"] for request in requests] == ["status", "upgrade"]
+    calls = Path(f"{uv}.calls").read_text(encoding="utf-8")
+    assert "pip install" in calls and "evermatter-core" not in calls
 
 
 def test_failed_staging_leaves_no_release_directory(tmp_path: Path) -> None:
