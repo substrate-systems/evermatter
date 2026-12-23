@@ -1031,7 +1031,7 @@ def test_a_batch_that_stops_for_a_request_resumes_after_its_last_page_and_derive
         if outcomes[-1] != rederive.ADVANCED:
             break
 
-    assert len(derived[0]) == rederive.PIECE_PAGES and outcomes[0] == rederive.ADVANCED, "it stopped after one piece"
+    assert len(derived[0]) == 1 and outcomes[0] == rederive.ADVANCED, "the first batch stopped after one page"
     assert outcomes[-1] == rederive.DONE
     assert [rel for piece in derived for rel in piece] == pages
     assert mode.status(stored)["registry"] == rederive.CURRENT
@@ -1091,7 +1091,7 @@ def test_a_parser_batch_that_stops_early_counts_only_the_pages_it_derived(stored
     assert rederive.settle(stored, writer, deadline=time.monotonic() + 60, stop=lambda: True) == rederive.ADVANCED
 
     progress = read.parser_pass_now(stored)
-    assert progress.pages_done == rederive.PIECE_PAGES < progress.pages_total
+    assert progress.pages_done == 1 < progress.pages_total
 
 
 class Clock:
@@ -1109,32 +1109,51 @@ class Clock:
         monkeypatch.setattr(derive, "rederive_pages", cost)
 
 
+def batch_pieces(clock, root, bound, slice_seconds, stop=None) -> list[int]:
+    """The pages of each piece that one batch of ``slice_seconds`` derives."""
+    clock.pieces.clear()
+    paths = [f"page {number:02d}" for number in range(rederive.BATCH_PAGES)]
+    with bound.handle.transaction() as tx:
+        derived, _ = rederive._derive_pieces(
+            tx, root, bound, paths, (0, 0, ""), deadline=clock.now + slice_seconds, stop=stop,
+        )
+    assert derived == sum(clock.pieces)
+    return list(clock.pieces)
+
+
 def test_a_piece_has_four_pages_or_more_and_leaves_the_fixed_cost_out_of_a_pages_cost(
     stored, writer, monkeypatch  # noqa: F811
 ):
     """Defect that this guards: a pace that divides the whole derivation by its pages. After a piece of one page it
     finds that not one more page fits, so the pass goes on one page per batch."""
-    clock = Clock(monkeypatch, fixed=0.25, page=0.0625)
-    paths = [f"page {number:02d}" for number in range(rederive.BATCH_PAGES)]
+    batch = functools.partial(batch_pieces, Clock(monkeypatch, fixed=0.25, page=0.0625), stored, writer)
 
-    def batch(slice_seconds, stop=None) -> list[int]:
-        clock.pieces.clear()
-        with writer.handle.transaction() as tx:
-            derived, _ = rederive._derive_pieces(
-                tx, stored, writer, paths, (0, 0, ""), deadline=clock.now + slice_seconds, stop=stop,
-            )
-        assert derived == sum(clock.pieces)
-        return list(clock.pieces)
-
-    # Nothing is measured yet: four pages, then the four that fit beside the fixed cost in the half second left.
+    # Nothing is measured yet: one page, then the seven that fit beside the fixed cost in the time left.
     writer.handle.registry_pace = None
-    assert batch(1.0) == [4, 4]
+    assert batch(1.0) == [1, 7]
     assert batch(1.0) == [12]
     assert batch(0.0625) == [4], "a busy store still moves the pass"
     assert batch(1.0, stop=lambda: True) == [12], "a waiting request ends the batch after its piece"
     # Three more pages would fit, but a piece of fewer than four does not pay for the fixed cost.
     writer.handle.registry_pace = None
-    assert batch(0.9375) == [4]
+    assert batch(0.75) == [1]
+
+
+@pytest.mark.parametrize("fixed, page, pieces", [
+    pytest.param(4.0, 0.5, [4], id="a fixed cost above the slice"),
+    pytest.param(0.0625, 0.75, [2], id="pages of which two fit into two seconds"),
+    pytest.param(0.0625, 2.0, [1], id="pages that fill two seconds"),
+    pytest.param(0.0625, 8.0, [1], id="pages longer than two seconds"),
+])
+def test_a_piece_has_fewer_pages_only_when_the_pages_themselves_are_slow(
+    stored, writer, monkeypatch, fixed, page, pieces  # noqa: F811
+):
+    """Defect that this guards: four slow pages in one piece, which hold a waiting save until all four are derived."""
+    batch = functools.partial(batch_pieces, Clock(monkeypatch, fixed=fixed, page=page), stored, writer)
+    writer.handle.registry_pace = None
+    assert batch(1.0) == [1], "one page measures the pace"
+
+    assert batch(1.0) == pieces
 
 
 def test_a_derivation_reports_the_cost_of_the_registries_and_the_resolver_as_fixed(stored, writer, monkeypatch):  # noqa: F811
@@ -1162,30 +1181,6 @@ def test_a_derivation_reports_the_cost_of_the_registries_and_the_resolver_as_fix
         delta = derive.rederive_pages(tx, stored, [ALPHA, BETA])
 
     assert delta.fixed_seconds == 31.0 and clock.now >= 1200.0
-
-
-def test_the_owner_objects_are_compared_once_per_writer_and_again_when_one_is_missing(
-    stored, writer, monkeypatch  # noqa: F811
-):
-    """Defect that this guards: a comparison in every batch, or one that a writer never makes again, which leaves a
-    store without an object that another process dropped."""
-    filler_pages(writer, stored, 20)
-    with writer.handle.transaction() as tx:
-        rederive._set(tx, rederive.OWNER_SCHEMA, str(rederive.OWNER_SCHEMA_VERSION - 1))
-    calls = []
-    create = rederive._create_owner_objects
-    monkeypatch.setattr(rederive, "_create_owner_objects", lambda tx, root: calls.append(1) or create(tx, root))
-    monkeypatch.setattr(rederive, "BATCH_PAGES", 4)
-    writer.handle.owner_objects_cookie = None  # as a writer that has not compared them yet
-    for _ in range(3):
-        assert rederive.settle(stored, writer) == rederive.ADVANCED
-    assert len(calls) == 1
-
-    with writer.handle.transaction() as tx:
-        tx.execute("DROP TABLE prior_paths")
-    assert rederive.settle(stored, writer) == rederive.ADVANCED
-    assert len(calls) == 2
-    assert rows(stored, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'prior_paths'") == [(1,)]
 
 
 def _settle_and_die(environment, root, nth):

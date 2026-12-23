@@ -128,8 +128,9 @@ READY = "ready"
 ADVANCED = "advanced"
 DONE = "done"
 BATCH_PAGES = 32
-#: The fewest pages of one piece of a batch (``_derive_pieces``).
+#: The fewest pages of one piece of a batch (``_derive_pieces``), unless they would take longer than ``PIECE_SECONDS``.
 PIECE_PAGES = 4
+PIECE_SECONDS = 2.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -466,7 +467,8 @@ def settle(
     if due != READY or target is None:
         return due
     with writer.handle.transaction() as tx:
-        cookie = _owner_objects(tx, root, writer) if registry.owner_schema_behind else None
+        if registry.owner_schema_behind:
+            _create_owner_objects(tx, root)
         cursor = _resumed(tx, registry)
         target, found = (cursor["target"], cursor["after"]) if cursor else (target, "")
         paths = [
@@ -537,9 +539,6 @@ def settle(
         if delta is not None:
             indexed = len(delta.catalogue[0]) if delta.catalogue is not None else None
         after = vault_triple(tx, revision + 1, indexed_pages=indexed)
-    if cookie is not None:
-        # Only now: a rolled-back batch leaves the store without the objects that it created.
-        writer.handle.owner_objects_cookie = cookie
     # After the commit, as a drain does: a rolled-back batch leaves the catalogue where it stood. A batch
     # with no page writes no catalogue row, so its resolver only moves to the new triple.
     if delta is None:
@@ -603,12 +602,14 @@ def _derive_pieces(
     Return how many it derived and the last derivation's delta, whose catalogue covers every page
     derived, or None when there was no page. Without a deadline it derives them all in one derivation.
     With one, each piece takes the pages that fit in the time left at the pace of the last piece on this
-    writer, and the pieces stop once ``PIECE_PAGES`` more do not fit or ``stop`` is true.
+    writer, and the pieces stop once the fewest pages of a piece (``_least_pages``) do not fit or ``stop``
+    is true.
 
-    The first piece takes ``PIECE_PAGES`` even when they do not fit. Every piece first repeats work that no
+    The first piece takes its fewest pages even when they do not fit. Every piece first repeats work that no
     page adds to, such as loading the registries, and that work costs as much as several pages. A piece of
     one page would spend nearly all its time there, and beside other work in the process the pass would go on
-    one page per batch. A few pages share that cost and hold up a waiting request only a little longer.
+    one page per batch. So a piece has ``PIECE_PAGES``, which share that cost and hold up a waiting request
+    only a little longer. Where the pages themselves are slow or not yet measured, it has fewer.
     """
     if not paths:
         return 0, None
@@ -616,12 +617,12 @@ def _derive_pieces(
         return len(paths), derive.rederive_pages(tx, root, paths, before=before)
     derived, delta = 0, None
     while derived < len(paths):
-        fit = _pages_that_fit(writer, deadline - time.monotonic())
-        if derived and (fit < PIECE_PAGES or (stop is not None and stop())):
+        fit, least = _pages_that_fit(writer, deadline - time.monotonic()), _least_pages(writer)
+        if derived and (fit < least or (stop is not None and stop())):
             break
         # One derivation per piece, not per page: each derivation loads again the registries and claim
         # rules that it derives under, so pieces of one page would repeat that work for every page.
-        piece = paths[derived:derived + max(fit, PIECE_PAGES)]
+        piece = paths[derived:derived + max(fit, least)]
         began = time.monotonic()
         # The resident catalogue stands at ``before`` until the batch commits, so a later piece starts
         # from the catalogue that the piece before it left, never from the resident one.
@@ -643,21 +644,17 @@ def _pages_that_fit(writer, seconds: float) -> int:
     return min(BATCH_PAGES, int((seconds - fixed) / page)) if page > 0 else BATCH_PAGES
 
 
-def _owner_objects(tx: Connection, root: Path, writer) -> int:
-    """Create the owner objects that the store lacks, and return the schema cookie at which it has them all.
+def _least_pages(writer) -> int:
+    """The fewest pages of a piece: ``PIECE_PAGES``, or fewer slow ones, so that they fit in ``PIECE_SECONDS``.
 
-    SQLite moves the cookie with every change of the schema, so a writer that saw every object in place at this
-    cookie does not compare them again. The caller keeps the cookie on the writer once its transaction commits.
+    One page while the writer has no pace: on an overloaded machine four could hold a request for many seconds.
     """
-    from . import canonicity
-
-    if writer.handle.owner_objects_cookie != _schema_cookie(tx) or canonicity.fill_pending(tx):
-        _create_owner_objects(tx, root)
-    return _schema_cookie(tx)
-
-
-def _schema_cookie(conn: Connection) -> int:
-    return conn.execute("PRAGMA schema_version").fetchone()[0]
+    pace = writer.handle.registry_pace
+    if pace is None:
+        return 1
+    if PIECE_PAGES * pace[1] <= PIECE_SECONDS:
+        return PIECE_PAGES
+    return max(1, int(PIECE_SECONDS / pace[1]))
 
 
 def _create_owner_objects(tx: Connection, root: Path) -> None:

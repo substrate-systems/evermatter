@@ -394,8 +394,6 @@ class WriterConnection:
         # The registry pass's own pace (``rederive``), as its last piece of pages measured it: the seconds that no page
         # of the piece added to, and the seconds of each page beside them. Its pages re-derive whole, not from intents.
         self.registry_pace: tuple[float, float] | None = None
-        # The schema cookie at which this writer last saw every owner object of this build in place (``rederive``).
-        self.owner_objects_cookie: int | None = None
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's
         # proofs of bound source bytes, the store refusal blocking a running job, and

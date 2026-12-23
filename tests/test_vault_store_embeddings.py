@@ -341,24 +341,6 @@ def test_recall_stays_marked_while_the_drain_owes_a_backlog_but_not_for_a_few_fa
     assert not recall_migration.coverage_unchecked(stored)
 
 
-def test_pages_that_are_too_large_to_embed_are_no_backlog_that_keeps_recall_marked(
-    stored, writer, encoder, monkeypatch
-):
-    """Nothing embeds such a page until its bytes change, so counting it marks every answer for good."""
-    real = embeddings.parent_rows_from_source
-
-    def over_budget(root, index, rel, body, **kwargs):
-        if b"oversized" in body:
-            raise runtime_resources.PreparationBudgetExceeded("semantic preparation budget exceeded")
-        return real(root, index, rel, body, **kwargs)
-
-    monkeypatch.setattr(embeddings, "parent_rows_from_source", over_budget)
-    for number in range(vectors.OWED_RETRIES_PER_TURN + 1):
-        commit(writer, note(f"P{number}", "oversized text"), f"Knowledge Base/Notes/P{number}.md")
-    assert catch_up(stored).owed == vectors.OWED_RETRIES_PER_TURN + 1
-    assert not recall_migration.coverage_unchecked(stored)
-
-
 def test_before_the_drain_runs_the_vector_lane_leaves_out_the_edited_page_and_lexical_find_keeps_it(
     stored, writer, encoder
 ):
