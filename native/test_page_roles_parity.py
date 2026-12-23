@@ -28,7 +28,7 @@ from test_read_page_parity import (  # noqa: F401
     vault_root,
 )
 
-from evermatter import extraction_parts, read_engine_client, source_corrections
+from evermatter import extraction_parts, page_ids, read_engine_client, source_corrections
 from evermatter import server as server_module
 
 pytestmark = pytest.mark.timeout(400)
@@ -39,7 +39,41 @@ BOUND = ODD.replace("inf: .inf\n", "").replace("title:", "ingested_into: [a note
 #: The page of a file that was kept, which has the file's whole name.
 KEPT, KEPT_ID = "Knowledge Base/Evidence/Harbour/moorings.v2.txt.md", "00000000-0000-4000-8000-0000000000b1"
 
+#: The pages of kept files with their whole headers: what was heard in a recording, and a picture that was not read yet,
+#: with the place that it was taken at.
+FILED = """---
+type: source
+evidence_file: {file}
+binary_sha256: '{digest}'
+binary_size: 12
+stored_object: {{version: 1, algorithm: sha256}}
+governance_companion:
+  version: 1
+  artifact_path: {file}
+  artifact_size: 12
+  semantics: {{projects: [], tags: [harbour]}}
+media_type: {media}
+{more}---
+
+# {title}
+
+## Extracted text
+
+{text}
+"""
+RECORDING = FILED.format(
+    file="Knowledge Base/Evidence/Harbour/watch.mp4", digest="ab" * 32, media="video", title="The watch",
+    more="extracted_by: whisper-v3\nprocessing_state: completed\ncaptured_at: 2026-12-21T01:30:05.5+02:00\n",
+    text="[00:00:01] The tide turns at four.\n",
+)
+PICTURE = FILED.format(
+    file="Knowledge Base/Evidence/Harbour/quay.png", digest="cd" * 32, media="image", title="The quay",
+    more="processing_state: queued\ncapture_lat: 10.5\ncapture_lon: 20.25\n", text="",
+)
+
 PAGES = {
+    "Knowledge Base/Evidence/Harbour/watch.mp4.md": RECORDING,
+    "Knowledge Base/Evidence/Harbour/quay.png.md": PICTURE,
     f"{SOURCES}/plain.md": "---\ntype: source\nsource_type: document\ntitle: Plain source\n---\n\nPlain text.\n",
     f"{SOURCES}/bound.md": BOUND.replace("type: insight", "type: source") + LINKS,
     f"{SOURCES}/unbound.md": ODD.replace("type: insight", "type: source"),
@@ -74,7 +108,32 @@ PHOTO = (
     "---\ntype: source\nevidence_file: Knowledge Base/Evidence/photo.png\nbinary_sha256: '0'\nbinary_size: 12\n"
     "media_type: image\nextracted_by: ocr-v1:1:tesseract\nprocessing_state: {}\n---\n\n# Quay photo\n"
 )
-PHOTOS = {f"{SOURCES}/{state}-photo.md": PHOTO.format(state) for state in ("queued", "completed")}
+READ_PHOTO, READINGS = f"{SOURCES}/completed-photo.md", f"{SOURCES}/readings.md"
+PHOTOS = {
+    READ_PHOTO: PHOTO.format("completed"),
+    # Python leaves the readings out of the text.
+    READINGS: PHOTO.format("queued") + "\n## Readings\n\n```json\n[]\n```\n\n## Extracted text\n\nNorth quay.\n",
+}
+
+SKILLS = "Knowledge Base/Skills"
+TIDE_LOG, WATCH = f"{SKILLS}/tide-log/SKILL.md", f"{SKILLS}/watch/SKILL.md"
+WATCH_ID = "00000000-0000-4000-8000-0000000000b2"
+#: Skill pages, and files by a skill's name that are none.
+SKILLED = {
+    TIDE_LOG: "---\nname: tide  log\ndescription: Write the tides down.\n---\n\n# Reading tides\n\n"
+              "See [[Knowledge Base/Notes/Insights/Odd scalars]], not `[[watch]]`.\n",
+    WATCH: f"---\nname: watch\ndescription: Keep a watch.\ntitle: The night watch\nexomem_id: {WATCH_ID}\n---\n\nStand by.\n",
+    f"{SKILLS}/draft/SKILL.md": "---\nname: draft\n---\n\n# A draft\n",
+    f"{SKILLS}/bare/SKILL.md": "# No header\n",
+}
+#: Skills that Python says more about, or shows less of: what it says beside the field that each of them has.
+OTHER_SKILLS = {
+    "retired": ("status: archived\n", "Stay ashore.", "switched_off"),
+    "asked": ("disable-model-invocation: true\n", "Only when asked.", "explicit_only"),
+    "steps": ("", f"First [[{WATCH}]].", "skills"),
+    "titled": ("", "First [[The night watch]].", "skills"),
+    "filed": ("", "Read the table.", "files"),
+}
 
 
 def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
@@ -107,21 +166,33 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 same_reply(replies[rel], served, rel)
                 same_reply(*await both(rel, **HEADER), rel)
             versioned = [rel.rsplit("/", 1)[-1] for rel, reply in replies.items() if "evidence_version" in reply]
-            assert versioned == ["plain.md", "bound.md", "extracted.md", "letter.md", "moorings.v2.txt.md"]
+            assert versioned == [
+                "watch.mp4.md", "quay.png.md", "plain.md", "bound.md", "extracted.md", "letter.md", "moorings.v2.txt.md"]
             assert "[[Odd scalars.md]] -->" in replies[f"{SOURCES}/bound.md"]["body"], "a source keeps its links as captured"
             same_reply(*await both(f"evermatter://memory/{KEPT_ID}"), "the page of a kept file by its ref")
             same_reply(*await both(KEPT.removeprefix("Knowledge Base/")), "the page of a kept file below the managed root")
+            # The hash of its path does not name a page that holds an id.
+            hashed = {"page": page_ids.page_id(None, KEPT, "0" * 64)}
+            early = await asyncio.to_thread(engine_read, engine_client, vault_root, hashed)
+            assert (early.status, early.reason, early.reply) == ("not_served", "name_unresolved", None)
             # Without `.md` it is the name of the file itself.
             file = KEPT.removesuffix(".md")
             await asyncio.to_thread((vault_root / file).write_text, "North quay: 4\n")
             await refused(file, "name_unresolved")
             for rel in (*WINDOWED, *PHOTOS):
-                # Python answers with a window of the first, names a missing part of the second, and shows a picture's file.
+                # Python answers with a window of the first, names a missing part of the second, says whether the text of
+                # a picture was found, and leaves the readings of the last out.
                 await refused(rel, "page_unported")
-            read_photo = f"{SOURCES}/completed-photo.md"
-            for rel in {*WINDOWED, *PHOTOS} - {read_photo}:
+            # A page that holds no id is named by its path, whatever version the short id names.
+            unnamed = [rel for rel, reply in replies.items() if "ref" not in reply]
+            assert len(unnamed) > 5
+            for rel in unnamed:
+                head, _, version = replies[rel]["id"].partition(".")
+                for name in (f"{head}.{version}", f"{head}.aaaa"):
+                    same_reply(*await both(name), f"{rel} by a short id")
+            for rel in {*WINDOWED, *PHOTOS} - {READ_PHOTO}:
                 same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
-            assert (await refused(read_photo, "page_unported", **HEADER))["ocr_text_available"] is True
+            assert (await refused(READ_PHOTO, "page_unported", **HEADER))["ocr_text_available"] is True
             assert (await refused(TIDES, "page_unported"))["title"] == "North tides"
 
             # A saved source, by each name, until a correction takes its place. Nothing in the old page says so.
@@ -161,5 +232,51 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
             await asyncio.to_thread(receipt.write_text, "not a receipt")
             early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
             assert (early.status, early.reason, early.reply) == ("not_served", "replaced", None)
+
+    asyncio.run(scenario())
+
+
+def test_a_skill_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
+    """A skill without its field is read and not followed, and a skill that is off must never read as one that is on."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+
+            async def both(page: str, **extra):
+                args = {"page": page, **extra}
+                return (await python_read(client, args, current=vault_root),
+                        await asyncio.to_thread(engine_read, engine_client, vault_root, args))
+
+            others = {
+                f"{SKILLS}/{name}/SKILL.md": f"---\nname: {name}\ndescription: Do it.\n{keys}---\n\n{text}\n"
+                for name, (keys, text, _) in OTHER_SKILLS.items()
+            }
+            filed = {f"{SKILLS}/filed/references/table.md": "# Depth table\n", "Knowledge Base/Notes/Insights/Odd scalars.md": ODD}
+            captured = {f"{SOURCES}/SKILL.md": "---\ntype: source\nname: copy\ndescription: A copy.\n---\n\n# Spare copy\n"}
+            for rel, text in {**SKILLED, **others, **filed, **captured}.items():
+                await asyncio.to_thread(save, vault_root, rel, text)
+            for rel in (*SKILLED, *others, *filed, *captured):
+                await derived(vault_root, rel)
+            replies = {}
+            for rel in SKILLED:
+                replies[rel], served = await both(rel)
+                same_reply(replies[rel], served, rel)
+                for name in (rel.removeprefix("Knowledge Base/").removesuffix(".md"), replies[rel]["id"]):
+                    same_reply(*await both(name), f"{rel} as {name}")
+                same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
+            assert [reply["title"] for reply in replies.values()] == ["tide log", "The night watch", "A draft", "No header"]
+            assert ["skill" in reply for reply in replies.values()] == [True, True, False, False]
+            same_reply(*await both("tide log"), "a skill by its name")
+            same_reply(*await both(f"evermatter://memory/{WATCH_ID}"), "a skill by its ref")
+            same_reply(*await both(WATCH, part="units"), "a skill with its units")
+            for rel, (_, _, field) in zip(others, OTHER_SKILLS.values(), strict=True):
+                oracle, served = await both(rel)
+                assert oracle["skill"].get(field), (rel, oracle["skill"])
+                assert (served.status, served.reason, served.reply) == ("not_served", "page_unported", None), rel
+            _, served = await both(f"{SOURCES}/SKILL.md")
+            assert (served.status, served.reason, served.reply) == ("not_served", "page_unported", None)
 
     asyncio.run(scenario())

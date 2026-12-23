@@ -582,21 +582,18 @@ def status() -> dict[str, Any]:
 # decides from them; none is the result of a read stage (plan D1). The engine refuses any value it does not
 # handle, so a new configuration reads as `not_served`, never as a wrong reply.
 
-#: Frontmatter keys whose presence makes a page read add fields or windows that the engine does not render:
-#: evidence and data files, governance companions, raw protection, binary artifacts and media, reading units,
-#: document containers (`document_containers._remembered_unclaimed` is a per-process cache), processing state
-#: (`ocr_text_available`) and a text that goes on in further pages (`extraction_parts.count_of`). The engine's
-#: port boundary, not vocabulary: a page that names one is refused.
+#: Frontmatter keys whose presence makes a page read add fields or windows that the engine does not render, or that
+#: decide whether the page may be read: raw protection, reading units, document containers
+#: (`document_containers._remembered_unclaimed` is a per-process cache) and a text that goes on in further pages
+#: (`extraction_parts.count_of`). The engine's port boundary, not vocabulary: a page that names one is refused. The
+#: engine tells by itself when Python adds `ocr_text_available` or leaves the readings of a picture out.
 UNPORTED_FRONTMATTER_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed refusal set, see above
-    "evidence_file", "data_file", "governance_companion", "raw_protection", "artifact_path", "binary_sha256",
-    "binary_size", "media_type", "reading_units", "ocr_confidence", "container_member", "processing_state",
-    "extraction_parts",
+    "raw_protection", "reading_units", "container_member", "extraction_parts",
 )
 
-#: Those of them that also change a read of the frontmatter alone: what decides whether the page may be read. The
-#: engine tells by itself when Python adds `ocr_text_available`.
+#: Those of them that also change a read of the frontmatter alone: what decides whether the page may be read.
 UNPORTED_HEADER_KEYS = (  # nosemgrep: ep-word-set -- a part of the closed set above
-    "governance_companion", "raw_protection", "container_member",
+    "raw_protection", "container_member",
 )
 
 
@@ -688,6 +685,7 @@ def read_frame_state(
         deferred_index,
         extraction_parts,
         kbdir,
+        media_readings,
         memory_refs,
         note_types,
         picture_pointers,
@@ -699,8 +697,10 @@ def read_frame_state(
         semantic_index,
         sensing,
         session_emission,
+        skill_block,
         source_corrections,
         vault,
+        vault_skills,
     )
     from .collection_store import ownership
     from .governance import authorization_custody, policy
@@ -764,6 +764,14 @@ def read_frame_state(
             "corrections": str(source_corrections.receipt_root(root)),
             "extracted": preserve._EXTRACTED_HEADING,  # noqa: SLF001
             "window": extraction_parts.WINDOW_CHARS,
+            "readings": media_readings.HEADING,
+        },
+        "skills": {
+            "follow": skill_block.FOLLOW,
+            "mode": vault_skills.MODE_DEFAULT,
+            "mode_change": skill_block.MODE_CHANGE,
+            # A key that is there may give the skill another mode, whatever its value.
+            "mode_keys": [vault_skills.DISABLE_MODEL_INVOCATION, vault_skills.USER_INVOCABLE, vault_skills.STATUS],
         },
         "registry": {
             "note_types": hashlib.sha256(pack).hexdigest(),

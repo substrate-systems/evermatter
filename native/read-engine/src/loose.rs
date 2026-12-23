@@ -19,7 +19,8 @@ use unicode_normalization::UnicodeNormalization;
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::{display_title, split_frontmatter};
-use crate::yaml::{self, Mode, Y};
+use crate::skill;
+use crate::yaml::{self, Mode};
 
 /// Which names a walk of the vault meets as loose files.
 pub struct Rule<'a> {
@@ -67,9 +68,6 @@ type Titles = HashMap<String, Kept>;
 /// The titles read so far, of the one vault this process serves.
 static KEPT: Mutex<Option<Arc<Titles>>> = Mutex::new(None);
 
-/// `vault_skills.SKILL_FILE`, by its exact name.
-const SKILL_FILE: &str = "SKILL.md";
-
 /// A file edited twice within the file system's clock tick keeps its signature.
 const TICK: Duration = Duration::from_secs(2);
 
@@ -80,7 +78,7 @@ impl Rule<'_> {
 
     /// Whether a file is certainly no captured text (`vault.in_append_only_tree` finds no tree). Python compares the
     /// names in their case-folded form, so a name with other letters than ASCII is not certain.
-    fn authored(&self, path: &str) -> bool {
+    pub(crate) fn authored(&self, path: &str) -> bool {
         let mut names = path.split('/');
         let mut head = names.next().unwrap_or_default();
         if head.eq_ignore_ascii_case(self.managed) {
@@ -231,32 +229,20 @@ fn title_in(path: &str, bytes: &[u8], named: bool) -> Result<Option<String>, Rea
     let Ok(text) = std::str::from_utf8(bytes) else {
         return Ok(None);
     };
-    let skill = path.rsplit('/').next() == Some(SKILL_FILE);
+    let skill = skill::is_file(path);
     if skill && !named {
         return Err(Reason::PageUnported);
     }
     // `vault.markdown_lf`: a text read translates each line end.
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     if !text.trim_start_matches('\u{feff}').starts_with("---") {
-        return display_title(path, None, &text).map(Some);
+        return display_title(path, None, None, &text).map(Some);
     }
     let (header, body) =
         split_frontmatter(text.strip_prefix('\u{feff}').unwrap_or(&text)).ok_or(Reason::PageUnported)?;
     let frontmatter = yaml::parse(header, Mode::Frontmatter).map_err(|_| Reason::PageUnported)?;
-    let written = |key: &str| match frontmatter.get(key) {
-        Some(Y::Str(text)) => Some(text.as_str()).filter(|text| !text.chars().all(fold::is_space)),
-        _ => None,
-    };
-    // `vault_skills.recognise`: a skill has a name and a description. A title that is no text refuses below.
-    let untitled = matches!(frontmatter.get("title"), None | Some(Y::Null | Y::Str(_))) && written("title").is_none();
-    if let (true, Some(name), Some(_)) = (skill && untitled, written("name"), written("description")) {
-        if name.contains("[[") {
-            return Err(Reason::PageUnported);
-        }
-        let words: Vec<&str> = name.split(fold::is_space).filter(|word| !word.is_empty()).collect();
-        return Ok(Some(words.join(" ")));
-    }
-    display_title(path, Some(&frontmatter), body).map(Some)
+    let name = if skill { skill::name(&frontmatter)? } else { None };
+    display_title(path, name.as_deref(), Some(&frontmatter), body).map(Some)
 }
 
 /// Whether a page whose title this port cannot read may have the title that `wanted` keys.

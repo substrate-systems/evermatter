@@ -504,6 +504,15 @@ fn links_of(body: &str) -> Result<Vec<Span>, Reason> {
     Ok(links)
 }
 
+/// The page that each link of a body names, as written, without its anchor and its label.
+pub(crate) fn targets(body: &str) -> Result<Vec<&str>, Reason> {
+    let page = |(start, end): Span| {
+        let target = body[start + 2..end - 2].split('|').next().unwrap_or_default();
+        strip(target.split('#').next().unwrap_or_default())
+    };
+    Ok(links_of(body)?.into_iter().map(page).collect())
+}
+
 /// Each `<!-- exomem-origin` comment at its longest: to the first `-->`, else to the end (`provenance.reserved_spans`).
 fn origins(body: &str) -> Vec<Span> {
     let mut spans: Vec<Span> = Vec::new();

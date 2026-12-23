@@ -31,6 +31,7 @@ use crate::loose::{self, Files, Title, Wanted};
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::sha256;
 use crate::shown::{self, Links, Shown};
+use crate::skill;
 use crate::store::{Control, Window, STORE_FILE};
 use crate::units::{self, Units};
 use crate::yaml::{self, Mode, Y};
@@ -71,6 +72,7 @@ pub struct State {
     store: StoreNames,
     names: Names,
     links: shown::Rules,
+    skills: skill::Rules,
     sources: Sources,
     registry: Registry,
     /// Frontmatter keys that make a read add fields or windows this port does not render.
@@ -245,6 +247,8 @@ struct Sources {
     extracted: String,
     /// `extraction_parts.WINDOW_CHARS`.
     window: usize,
+    /// `media_readings.HEADING`, the start of the readings of a kept picture.
+    readings: String,
 }
 
 impl Sources {
@@ -252,6 +256,13 @@ impl Sources {
     /// follows the text on the page counts here too, so a page near the limit can refuse without need.
     fn whole(&self, body: &str) -> bool {
         body.split_once(self.extracted.as_str()).is_none_or(|(_, text)| text.chars().count() <= self.window)
+    }
+
+    /// Python may leave a part of this text out: the readings that a kept file's page can hold
+    /// (`media_readings.served_body`).
+    fn has_readings(&self, page: &Page) -> bool {
+        ["media_type", "ocr_confidence"].iter().any(|key| page.frontmatter.get(key).is_some())
+            && page.body.contains(&self.readings)
     }
 }
 
@@ -556,7 +567,7 @@ fn spellings(raw: &str, state: &State) -> Vec<String> {
 }
 
 /// A path this port reads: a Markdown page below the managed root whose every name is plain, which
-/// no reserved name, scan skip, collection layer or skill rule touches. Python answers such a path
+/// no reserved name, scan skip or collection layer touches. Python answers such a path
 /// from the store row as written (page_names.py:153 `resolve_reference`, reserved_paths.classify_logical).
 fn served_path(path: &str, state: &State) -> bool {
     !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && !layered(path, state)
@@ -600,7 +611,8 @@ fn plain_path(path: &str, state: &State) -> bool {
     }
     // Windows reads a device name up to the first dot.
     let device = stem.split('.').next().unwrap_or_default().to_ascii_lowercase();
-    if state.names.device_names.contains(&device) || leaf.eq_ignore_ascii_case("SKILL.md") {
+    // A skill has this one spelling of its file name.
+    if state.names.device_names.contains(&device) || (leaf.eq_ignore_ascii_case(skill::FILE) && *leaf != skill::FILE) {
         return false;
     }
     let under = |base: &str, value: &str| {
@@ -779,8 +791,10 @@ impl Page {
     }
 }
 
-/// `vault.resolve_display_title` (vault.py:1100) for a page that is no skill.
-pub(crate) fn display_title(path: &str, frontmatter: Option<&Y>, body: &str) -> Result<String, Reason> {
+/// `vault.resolve_display_title` (vault.py:1100). `skill` is the name of the skill that the page is.
+pub(crate) fn display_title(
+    path: &str, skill: Option<&str>, frontmatter: Option<&Y>, body: &str,
+) -> Result<String, Reason> {
     match frontmatter.and_then(|frontmatter| frontmatter.get("title")) {
         None | Some(Y::Null) => {}
         Some(Y::Str(title)) => {
@@ -791,6 +805,9 @@ pub(crate) fn display_title(path: &str, frontmatter: Option<&Y>, body: &str) -> 
         }
         // `str()` of a date, number or collection is not text this port renders.
         Some(_) => return Err(Reason::PageUnported),
+    }
+    if let Some(name) = skill {
+        return Ok(name.to_owned());
     }
     // `_H1_PATTERN` (vault.py:140) on the body: the first "# " line with one more character.
     let heading = body
@@ -1072,24 +1089,44 @@ impl Reader<'_> {
         Ok(())
     }
 
+    /// Every derived page is in the index of titles.
+    fn titles_whole(&self) -> Result<(), Reason> {
+        let whole: bool = self
+            .conn
+            .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
+            .map_err(self.fail(Reason::DerivationBehind))?;
+        if whole { Ok(()) } else { Err(Reason::DerivationBehind) }
+    }
+
+    fn paths(&self, sql: &str, key: &str) -> Result<BTreeSet<String>, Reason> {
+        let mut rows = self.conn.prepare(sql).map_err(self.fail(Reason::StoreError))?;
+        let paths = rows.query_map([key], |row| row.get(0)).and_then(Iterator::collect);
+        paths.map_err(self.fail(Reason::StoreError))
+    }
+
+    /// The one page whose path has the hash `head`: the short id of a page that holds no id
+    /// (`page_names._paths_for_head`). Python looks through the pages that it finds titles in, loose files too.
+    fn hashed(&self, head: &str, loose: &Files) -> Result<String, Reason> {
+        self.titles_whole()?;
+        let mut pages = self.paths(
+            "SELECT path FROM wikilink_keys UNION SELECT path FROM store_derivation_queue WHERE operation = ?",
+            "derive",
+        )?;
+        pages.retain(|path| id_head(None, path) == head);
+        match (pages.pop_first(), pages.is_empty()) {
+            (Some(path), true) if !loose.paths().any(|path| id_head(None, path) == head) => Ok(path),
+            _ => Err(Reason::NameUnresolved),
+        }
+    }
+
     /// The one page with the title `page`, else the one with that file name (`page_names.resolve_page`).
     ///
     /// The index holds every page its derivation has reached; a page still waiting is judged by its bytes, as
     /// Python's corpus advances with each save. Any loose file that has the name refuses: Python would answer
     /// that file, or that the name is ambiguous.
     fn named(&self, page: &str, wanted: &Wanted, loose: &Files) -> Result<String, Reason> {
-        let listed = |sql: &str, key: &str| -> Result<BTreeSet<String>, Reason> {
-            let mut rows = self.conn.prepare(sql).map_err(self.fail(Reason::StoreError))?;
-            let paths = rows.query_map([key], |row| row.get(0)).and_then(Iterator::collect);
-            paths.map_err(self.fail(Reason::StoreError))
-        };
-        let whole: bool = self
-            .conn
-            .query_row("SELECT (SELECT count(*) FROM pages) = (SELECT count(*) FROM wikilink_keys)", [], |row| row.get(0))
-            .map_err(self.fail(Reason::DerivationBehind))?;
-        if !whole {
-            return Err(Reason::DerivationBehind);
-        }
+        self.titles_whole()?;
+        let listed = |sql: &str, key: &str| self.paths(sql, key);
         let waiting = listed("SELECT path FROM store_derivation_queue WHERE operation = ?", "derive")?;
         let mut titled = listed("SELECT path FROM wikilink_keys WHERE title_key = ?", &wanted.title)?;
         let mut filed = listed("SELECT path FROM wikilink_keys WHERE stem_key = ?", &wanted.stem)?;
@@ -1322,12 +1359,20 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 }
                 paths.extend(owners);
             }
-            if paths.len() != 1 {
-                // None holds the head: Python then tries pages without an id, by their path hash, in the broad resolver.
-                return Err(Reason::NameUnresolved);
+            if let Some(path) = paths.pop_first() {
+                if !paths.is_empty() {
+                    return Err(Reason::NameUnresolved);
+                }
+                Resolved::Page(reader.found(&path)?)
+            } else {
+                let files = Files::list(&state.loose_rule(), admitted.deadline)?;
+                let page = reader.found(&reader.hashed(head, &files)?)?;
+                // A page that holds an id answers to that id alone.
+                if identity(&page.frontmatter, &state.names.identity_keys)? != Identity::Missing {
+                    return Err(Reason::NameUnresolved);
+                }
+                Resolved::Page(page)
             }
-            let path = paths.into_iter().next().expect("one path");
-            Resolved::Page(reader.found(&path)?)
         }
     };
     let page = match resolved {
@@ -1348,12 +1393,12 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         return Err(Reason::PageUnported);
     }
     let raw = raw_page(&page, state)?;
-    if raw && !header_only && !state.sources.whole(&page.body) {
+    if !header_only && ((raw && !state.sources.whole(&page.body)) || state.sources.has_readings(&page)) {
         return Err(Reason::PageUnported);
     }
     let refused = if header_only { &state.refuse_header_keys } else { &state.refuse_keys };
     if refused.iter().any(|key| page.frontmatter.get(key).is_some())
-        || (header_only && ocr_told(&page.frontmatter))
+        || ocr_told(&page.frontmatter)
         || reader.superseded(&page.path)?
         || !reader.stored_frontmatter_plain(&page.path, refused)?
     {
@@ -1384,9 +1429,10 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             Some(id)
         }
     };
+    let skill = skill_of(&page, state)?;
     if header_only {
         control.stop_reason().map_or(Ok(()), Err)?;
-        return header(request, &page, reference.as_deref(), state, revision);
+        return header(request, &page, skill.as_deref(), reference.as_deref(), state, revision);
     }
     if let Some(id) = &reference {
         unapproved(&state.vault, id)?;
@@ -1431,7 +1477,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let (shown, listed) = shown_text(&reader, admitted, &page, titled, units.as_ref())?;
     control.stop_reason().map_or(Ok(()), Err)?;
     // Python takes the title from the reply, so a heading with a link gives it as shown.
-    let title = display_title(&page.path, Some(&page.frontmatter), &shown.body)?;
+    let title = display_title(&page.path, skill.as_deref(), Some(&page.frontmatter), &shown.body)?;
     let id = page_id(reference.as_deref(), &page.path, &page.sha256);
     let mut fields = vec![("title".to_owned(), J::Str(title)), ("id".to_owned(), J::Str(id))];
     fields.extend(memory_ref.as_ref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
@@ -1448,6 +1494,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if let Some((reply, citing)) = cited {
         fields.push(("cited_by".to_owned(), reply));
         records.extend(citing);
+    }
+    if skill.is_some() {
+        fields.push(("skill".to_owned(), skill_block(state, &page, Some(&page.body))?));
     }
     Ok(served(request, &page, memory_ref, fields, records, false, revision))
 }
@@ -1467,6 +1516,21 @@ fn steady_file(path: &Path) -> Option<(Vec<u8>, f64)> {
 /// Whether the page is a captured Source, which a manifest never is.
 fn raw_page(page: &Page, state: &State) -> Result<bool, Reason> {
     Ok(!manifest_path(&page.path, state) && raw_type(&page.frontmatter)?)
+}
+
+/// The name of the skill that the page is.
+fn skill_of(page: &Page, state: &State) -> Result<Option<String>, Reason> {
+    if !skill::is_file(&page.path) {
+        return Ok(None);
+    }
+    if !state.loose_rule().authored(&page.path) {
+        return Err(Reason::PageUnported);
+    }
+    skill::name(&page.frontmatter)
+}
+
+fn skill_block(state: &State, page: &Page, body: Option<&str>) -> Result<J, Reason> {
+    skill::block(&state.skills, Path::new(&state.vault.root), &page.path, &page.frontmatter, body)
 }
 
 /// Whether Python may add `ocr_text_available`, which it does for a picture whose text was taken out of it.
@@ -1538,6 +1602,7 @@ fn duplicated(reader: &Reader, id: &str) -> Result<bool, Reason> {
 fn header(
     request: &Request,
     page: &Page,
+    skill: Option<&str>,
     reference: Option<&str>,
     state: &State,
     revision: Option<i64>,
@@ -1546,13 +1611,21 @@ fn header(
         return Err(Reason::DerivationBehind);
     }
     let memory_ref = memory_ref(reference, state);
+    // Python names this reply as it names a write's (`PageIdentity.write_title`): a skill by its name, titled or not.
+    let title = match skill {
+        Some(name) => name.to_owned(),
+        None => display_title(&page.path, None, Some(&page.frontmatter), &page.body)?,
+    };
     let mut fields = vec![
-        ("title".to_owned(), J::Str(display_title(&page.path, Some(&page.frontmatter), &page.body)?)),
+        ("title".to_owned(), J::Str(title)),
         ("id".to_owned(), J::Str(page_id(reference, &page.path, &page.sha256))),
         ("frontmatter".to_owned(), page.frontmatter.to_json()),
         ("has_frontmatter".to_owned(), J::Bool(page.headed)),
     ];
     fields.extend(memory_ref.as_deref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
+    if skill.is_some() {
+        fields.push(("skill".to_owned(), skill_block(state, page, None)?));
+    }
     Ok(served(request, page, memory_ref, fields, Vec::new(), true, revision))
 }
 
@@ -1711,7 +1784,8 @@ mod tests {
                 "ref_prefix": "evermatter://memory/",
             },
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
-            "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5},
+            "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5, "readings": "## Readings"},
+            "skills": {"follow": "Follow it.", "mode": "default", "mode_change": "Set a key.", "mode_keys": ["status"]},
             "registry": {"note_types": ""},
             "refuse_keys": ["media_type"], "refuse_header_keys": [],
             "reserved": {"exact": ["collections.sqlite"], "trees": ["face-deletion"]},
@@ -1803,6 +1877,7 @@ mod tests {
             "Knowledge Base/Face-Deleti\u{ba}n/a.md",
             "Knowledge Base/Notes/CON.md",
             "Knowledge Base/Notes/skill.md",
+            "Knowledge Base/Notes/Skill.md",
             "Knowledge Base/Face-Deletion/a.md",
             "Knowledge Base/Records/Books/a.md",
             "evermatter://memory/181AED12-961A-4507-A291-5121428BC89E",
@@ -1865,7 +1940,7 @@ mod tests {
     }
 
     fn title(page: Page) -> Result<String, Reason> {
-        display_title(&page.path, Some(&page.frontmatter), &page.body)
+        display_title(&page.path, None, Some(&page.frontmatter), &page.body)
     }
 
     #[test]

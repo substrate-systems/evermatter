@@ -25,6 +25,7 @@ mod records;
 mod rows;
 mod sha256;
 mod shown;
+mod skill;
 mod store;
 mod units;
 mod yaml;
