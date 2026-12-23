@@ -32,7 +32,7 @@ from relayout_fixture import (
 from test_collection_store_migration import vault_bytes
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_relayout_plan import PART_PAGE
-from test_sensitivity_lineage import withheld_from_external
+from test_sensitivity_lineage import settle_lineage, withheld_from_external
 from test_vault_store_migration import (  # noqa: F401
     ALPHA,
     BETA,
@@ -51,8 +51,11 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from evermatter import __main__ as cli
 from evermatter import (
     commands,
+    context_refs,
+    epistemic_graph,
     extraction_parts,
     find,
+    kbdir,
     layout,
     memory_refs,
     records,
@@ -1240,12 +1243,21 @@ def _settle_in_store(root: Path, change: relationships.Change | None = None, put
     """Commit `change` with `puts` to the store-mode vault at `root` as its owner, and finish the store thread's
     work."""
 
-    def settle(_session, _token, owner):
+    def connect(owner):
         settle_generated_collection(root, owner)
         if change is not None:
             write.commit(owner, write.StoreChange(
                 write.Origin.GOVERNED, "Connect the observations.", puts=puts, relationship_change=change,
             ))
+
+    _as_owner(root, connect)
+
+
+def _as_owner(root: Path, work) -> None:
+    """Run `work` with the owner's writer of the store-mode vault at `root`, and finish the store thread's work."""
+
+    def settle(_session, _token, owner):
+        work(owner)
         assert not projector.drain(root, owner)
         assert not derivation.drain(root, owner).failed
         store_change.settle(owner)
@@ -1343,68 +1355,92 @@ def _moved(path: str) -> str:
 
 
 def _alias_landings(root: Path) -> set[tuple[str, str]]:
+    """Each page that reaches a unit through an earlier reference, with the reference: by a link, and by a typed
+    relation as a reader gets it."""
     with closing(connection.open_reader(store_path(root), governed=False)) as store:
-        return set(store.execute(
+        links = set(store.execute(
             "SELECT source_path, fragment FROM graph_unit_links "
-            "WHERE fragment = '^old-lamp' AND resolution = 'unit'"
+            "WHERE fragment LIKE '^old-%' AND resolution = 'unit'"
         ).fetchall())
+    with library_scope():
+        edges = epistemic_graph.EpistemicGraphIndex(root).edges()
+    return links | {
+        (edge["source_path"], f"supports {edge['metadata']['target_fragment']}") for edge in edges
+        if edge["relation_type"] == "supports" and edge["metadata"].get("target_fragment", "").startswith("^old-")
+        and edge["metadata"]["fragment_resolution"] == "unit"
+    }
+
+
+DELTA = f"{KB}/Notes/Delta.md"
 
 
 def _relate_three_pages(root: Path, variant: str) -> None:
     """Alpha, Beta and Gamma in a store-mode vault, with the stored relationships that `variant` names.
 
-    "chain" runs from Alpha through Beta to Gamma and names Gamma once more as a whole page. "lost" gives Gamma
-    one relationship, whose target unit its page does not hold. "alias" gives Beta an identity and an earlier
-    reference to its unit, and adds a relation from Gamma through that reference in the same commit.
+    "chain" runs from Alpha through Beta to Gamma and names Gamma once more as a whole page. Beta's unit stood on
+    Gamma before, and Delta still links to it there. "lost" gives Gamma one relationship, whose target unit its page
+    does not hold. "alias" gives a unit of Beta and one of Gamma an earlier reference: Gamma has a typed relation
+    through the first, and Alpha links through the second, whose page has no identity but its path.
     """
-    beta_id = memory_refs.new_id() if variant == "alias" else None
-    beta = (root / BETA).read_text() + "\n- [rule] Light the lamp. ^lamp\n"
-    if beta_id is not None:
-        beta, _ = memory_refs.add_id_to_markdown(beta, beta_id)
-    (root / ALPHA).write_text((root / ALPHA).read_text() + "\n- [rule] Check the tide. ^tide\n")
-    (root / BETA).write_text(beta)
-    (root / GAMMA).write_text("---\ntitle: Gamma\ntype: note\n---\n# Gamma\n\n- [rule] Ring the bell. ^bell\n")
-    beta_ref = memory_refs.memory_ref(beta_id) if beta_id is not None else None
+    texts = {
+        ALPHA: (root / ALPHA).read_text() + "\n- [rule] Check the tide. ^tide\n",
+        BETA: (root / BETA).read_text() + "\n- [rule] Light the lamp. ^lamp\n",
+        GAMMA: "---\ntitle: Gamma\ntype: note\n---\n# Gamma\n\n- [rule] Ring the bell. ^bell\n",
+    }
+    refs: dict[str, str] = {}
+    if identified := {"chain": GAMMA, "alias": BETA}.get(variant):
+        identity = memory_refs.new_id()
+        texts[identified], _ = memory_refs.add_id_to_markdown(texts[identified], identity)
+        refs[identified] = memory_refs.memory_ref(identity)
+    for path, text in texts.items():
+        (root / path).write_text(text)
     identities = [
         relationships.UnitIdentity("tide-id", ALPHA, "tide"),
-        relationships.UnitIdentity("lamp-id", BETA, "lamp", beta_ref),
-        relationships.UnitIdentity("bell-id", GAMMA, "bell"),
+        relationships.UnitIdentity("lamp-id", BETA, "lamp", refs.get(BETA)),
+        relationships.UnitIdentity("bell-id", GAMMA, "bell", refs.get(GAMMA)),
     ]
     added = [relationships.Relationship("link-id", "tide-id", "supports", "lamp-id")]
-    aliases = ()
+    aliases, linking = {}, {}
     if variant == "chain":
         added += [
             relationships.Relationship("next-id", "lamp-id", "supports", "bell-id"),
             relationships.Relationship("page-link", "tide-id", "refines", target_page_path=GAMMA),
         ]
+        aliases = {f"{refs[GAMMA]}#old-lamp": "lamp-id"}
+        linking = {DELTA: "---\ntitle: Delta\ntype: note\n---\n# Delta\n\nSee [[Gamma#^old-lamp]].\n"}
     elif variant == "lost":
         identities.append(relationships.UnitIdentity("gone-id", BETA, "gone"))
         added.append(relationships.Relationship("gone-link", "bell-id", "supports", "gone-id"))
     else:
-        aliases = (unit_anchors.AliasRebinding(f"{beta_ref}#old-lamp", before=None, after="lamp-id"),)
+        aliases = {f"{refs[BETA]}#old-lamp": "lamp-id", f"{context_refs.vault_ref(GAMMA)}#old-bell": "bell-id"}
+        linking = {
+            GAMMA: texts[GAMMA] + "\n## Claim\n- id: follow\n- relations: supports: [[Beta#^old-lamp]]\n\n"
+                                  "The lamp guides the boats.\n",
+            ALPHA: texts[ALPHA] + "\nSee [[Gamma#^old-bell]].\n",
+        }
     build_indexes(root)
     assert migrate_apply(root) == 0
-    # A relation lands through an earlier reference only when its page is derived after the store holds the alias.
-    follow = b"\n## Claim\n- category: rule\n- id: follow\n- relations: supports: [[Beta#^old-lamp]]\n"
-    puts = (write.PagePut(GAMMA, (root / GAMMA).read_bytes() + follow),) if aliases else ()
+    # A link lands through an earlier reference only when its page is derived after the store holds the alias.
     _settle_in_store(root, relationships.Change(
-        actor="owner", identities=tuple(identities), added=tuple(added), aliases=aliases,
-    ), puts)
+        actor="owner", identities=tuple(identities), added=tuple(added),
+        aliases=tuple(unit_anchors.AliasRebinding(old, before=None, after=unit) for old, unit in aliases.items()),
+    ), tuple(write.PagePut(path, text.encode()) for path, text in linking.items()))
 
 
 @pytest.mark.timeout(230)
-@pytest.mark.parametrize(("variant", "expected"), [
-    ("chain", [("link-id", ALPHA, BETA), ("next-id", BETA, GAMMA), ("page-link", ALPHA, GAMMA)]),
-    ("lost", [("link-id", ALPHA, BETA)]),
-    ("alias", [("link-id", ALPHA, BETA)]),
-], ids=["a chain and a page target", "a lost target unit", "a unit alias"])
+@pytest.mark.parametrize(("variant", "expected", "through_alias"), [
+    ("chain", [("link-id", ALPHA, BETA), ("next-id", BETA, GAMMA), ("page-link", ALPHA, GAMMA)],
+     {(DELTA, "^old-lamp")}),
+    ("lost", [("link-id", ALPHA, BETA)], set()),
+    ("alias", [("link-id", ALPHA, BETA)],
+     {(GAMMA, "^old-lamp"), (GAMMA, "supports ^old-lamp"), (ALPHA, "^old-bell")}),
+], ids=["a chain and a unit from another page", "a lost target unit", "a unit alias"])
 def test_a_relayout_and_its_revert_keep_stored_relationships(
-    vault, tmp_path, monkeypatch, capsys, variant, expected,  # noqa: F811
+    vault, tmp_path, monkeypatch, capsys, variant, expected, through_alias,  # noqa: F811
 ):
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     _relate_three_pages(vault, variant)
     nested = [(f"stored:{link}", source, target) for link, source, target in expected]
-    through_alias = {(GAMMA, "^old-lamp")} if variant == "alias" else set()
     assert _stored_edges(vault) == nested
     assert _alias_landings(vault) == through_alias
     answered = _supporting(vault)
@@ -1416,11 +1452,18 @@ def test_a_relayout_and_its_revert_keep_stored_relationships(
     assert _supporting(vault) == sorted(_moved(path) for path in answered)
     assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
     capsys.readouterr()
+    # `[[Alpha]]` is a full path now that the page stands at the top of the vault, and the revert keeps it one.
+    later = b'---\ntitle: Later\ntype: insight\nsources: ["[[Alpha]]"]\n---\n# Later\n'
+    _as_owner(vault, lambda owner: write.commit(owner, write.StoreChange(
+        write.Origin.GOVERNED, "Cite a page after the move.", puts=(write.PagePut("Insights/Later.md", later),),
+    )))
 
     back = _relayout_flags(vault, tmp_path, capsys, revert=True)
 
     assert _stored_edges(vault) == nested
+    assert _alias_landings(vault) == through_alias
     assert _supporting(vault) == answered
+    assert f'sources: ["[[{ALPHA.removesuffix(".md")}]]"]' in (vault / KB / "Notes/Insights/Later.md").read_text()
     assert cli.main([*back, "--verify"]) == 0, capsys.readouterr().err
     assert json.loads(capsys.readouterr().out)["status"] == "verified"
 
@@ -1497,10 +1540,14 @@ def _stopped_after_the_commit(root: Path, tmp_path: Path, capsys) -> list[str]:
 
     with library_scope():
         assert admission.store_mode_route(root, "relayout", interrupt)["lease_reason"] == "RELAYOUT_HANDOFF_PENDING"
-    client = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
-    _until(lambda: (client.status().expires_at or 0) < time.time(), seconds=30)
+    _until_the_lease_ends()
     capsys.readouterr()
     return flags
+
+
+def _until_the_lease_ends() -> None:
+    client = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
+    _until(lambda: (client.status().expires_at or 0) < time.time(), seconds=30)
 
 
 @pytest.mark.timeout(230)
@@ -1540,22 +1587,224 @@ def test_a_relayout_moves_a_pages_inherited_class_with_it(
     assert withheld_from_external(vault, [MOVED_SUMMARY, MOVED_SCAN]) == {MOVED_SUMMARY, MOVED_SCAN}
 
 
+HEALTH_SCAN = f"{KB}/Evidence/Clinic/a/Scan.md"
+READING = f"{KB}/Notes/Insights/Reading.md"
+VISIT = f"{KB}/Evidence/Clinic/Visit.md"
+FOLLOW_UP = f"{KB}/Notes/Insights/Follow-up.md"
+CLINIC_CHART = f"{KB}/Evidence/Clinic/a/chart.png"
+GALLERY = f"{KB}/Notes/Insights/Gallery.md"
+CLIP_FILE = CLIP.removesuffix(".md")
+
+
+def _page_text(title: str, body: str = "", *, label: str = "") -> bytes:
+    sensitivity = f"sensitivity: [{label}]\n" if label else ""
+    return f"---\ntitle: {title}\ntype: note\n{sensitivity}---\n# {title}\n\n{body}\n".encode()
+
+
+def _save(root: Path, pages: dict[str, bytes]) -> None:
+    _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(
+        write.Origin.GOVERNED, "Edit the pages.", puts=tuple(write.PagePut(path, body) for path, body in pages.items()),
+    )))
+
+
+def _classes(root: Path, paths) -> dict[str, tuple[str, ...] | None]:
+    return {path: sensitivity_lineage.file_classes(root, path) for path in paths}
+
+
+def _reach_classes_through_names(root: Path) -> dict[str, str]:
+    """A store-mode vault in which classes travel along spellings that a relayout changes, and no scope selects a
+    class. Return each page's and file's path after the move.
+
+    Reading cites a labelled page whose file name a page outside the managed folder shares. Follow-up cites a labelled
+    page that was removed, and an unlabelled one with another title took its path. Gallery shows an image whose file
+    name another image shares. A labelled video has a frame.
+    """
+    pages = {
+        "Scan.md": b"# Scan\n",
+        HEALTH_SCAN: _page_text("Scan", label="health"),
+        READING: _page_text("Reading", f"## Relations\n\n- cites [[{HEALTH_SCAN.removesuffix('.md')}]]"),
+        VISIT: _page_text("Visit", label="health"),
+        FOLLOW_UP: _page_text("Follow-up", f"## Relations\n\n- cites [[{VISIT.removesuffix('.md')}]]"),
+        CLINIC_CHART: b"one chart",
+        CLINIC_CHART.replace("/a/", "/b/"): b"another chart",
+        GALLERY: _page_text("Gallery", f"![[{CLINIC_CHART}]]"),
+        CLIP_FILE: b"not a real video",
+        CLIP: _page_text("Clip", label="health"),
+        CLIP_FRAME: f"---\ntitle: Frame\ntype: source\nparent_media: {CLIP_FILE}\n---\n\nA frame.\n".encode(),
+    }
+    for path, body in pages.items():
+        (root / path).parent.mkdir(parents=True, exist_ok=True)
+        (root / path).write_bytes(body)
+    build_indexes(root)
+    assert migrate_apply(root) == 0
+    _settle_in_store(root)
+    _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(
+        write.Origin.GOVERNED, "Remove the visit.", deletes=(write.PageDelete(VISIT),),
+    )))
+    _save(root, {VISIT: _page_text("Walk")})
+    held = _classes(root, (HEALTH_SCAN, READING, VISIT, FOLLOW_UP, CLINIC_CHART, CLIP, CLIP_FILE, CLIP_FRAME))
+    assert held == {**dict.fromkeys(held, ("health",)), VISIT: (), CLINIC_CHART: ()}
+    return plan(root).moved
+
+
 @pytest.mark.timeout(140)
-@pytest.mark.parametrize(("refusal", "damage"), [
-    ('"table":"sensitivity_support"',
-     "DELETE FROM sensitivity_support WHERE item_id IN "
-     "(SELECT item_id FROM sensitivity_items WHERE key = 'Insights/Summary.md')"),
-    ('"table":"sensitivity_items"', "INSERT INTO sensitivity_owed(key) VALUES ('Insights/Summary.md')"),
-], ids=["a lost class", "a page whose lineage is owed"])
-def test_the_relayout_verify_refuses_lineage_that_it_cannot_prove(
-    vault, tmp_path, monkeypatch, capsys, refusal, damage,  # noqa: F811
+def test_a_relayout_keeps_every_spelling_along_which_a_class_travels(vault, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """Defect: the relayout wrote names and link texts by which the lineage finds nothing. A class was lost at once, or
+    a label that the owner set after the move did not reach what it covers."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    moved = _reach_classes_through_names(vault)
+
+    flags = _relayout_flags(vault, tmp_path, capsys)
+
+    assert cli.main([*flags, "--verify"]) == 0, capsys.readouterr().err
+    # The owner labels the page that shows the image, and takes the label off the video.
+    _save(vault, {
+        moved[path]: (vault / moved[path]).read_bytes().replace(old, new)
+        for path, old, new in (
+            (GALLERY, b"type: note\n", b"type: note\nsensitivity: [health]\n"),
+            (CLIP, b"sensitivity: [health]\n", b""),
+        )
+    })
+    pages = {GALLERY: ("health",), READING: ("health",), FOLLOW_UP: ("health",), CLIP: (), CLIP_FRAME: ()}
+    expected = {**pages, CLINIC_CHART: ("health",), CLIP_FILE: ()}
+    assert _classes(vault, (moved[path] for path in expected)) == {
+        moved[path]: classes for path, classes in expected.items()
+    }
+    restrict_external(vault, 'sensitivity: ["health"]')
+    assert withheld_from_external(vault, [moved[path] for path in pages]) == {
+        moved[path] for path, classes in pages.items() if classes
+    }
+
+
+def _facts(root: Path, paths) -> dict[str, set]:
+    """What the pages at `paths` say, the classes that the items there hold, and what the graph connects them to."""
+    wanted = json.dumps(sorted(paths))
+    with closing(connection.open_reader(store_path(root), governed=False)) as store:
+        return {
+            "pages": set(store.execute(
+                "SELECT path, body FROM store_pages WHERE path IN (SELECT value FROM json_each(?))", (wanted,),
+            )),
+            "classes": set(_classes(root, paths).items()),
+            "edges": set(store.execute(
+                "SELECT source_path, src_key, relation_type, origin, dst_key FROM graph_edges "
+                "WHERE source_path IN (SELECT value FROM json_each(?))", (wanted,),
+            )),
+        }
+
+
+@pytest.mark.timeout(230)
+def test_a_relayout_a_revert_and_a_relayout_leave_the_vault_as_one_that_never_moved(
+    vault, tmp_path, monkeypatch, capsys,  # noqa: F811
 ):
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    moved = _reach_classes_through_names(vault)
+    paths = [ALPHA, BETA, HEALTH_SCAN, READING, VISIT, FOLLOW_UP, CLINIC_CHART, GALLERY, CLIP, CLIP_FILE, CLIP_FRAME]
+    never_moved = _facts(vault, paths)
+    _relayout_flags(vault, tmp_path, capsys)
+    moved_once = _facts(vault, [moved[path] for path in paths])
+    assert len(moved_once["pages"]) == len(never_moved["pages"]) and moved_once["edges"]
+    _relayout_flags(vault, tmp_path, capsys, revert=True)
+
+    assert _facts(vault, paths) == never_moved
+    _relayout_flags(vault, tmp_path, capsys)
+    assert _facts(vault, [moved[path] for path in paths]) == moved_once
+
+
+@pytest.mark.timeout(230)
+def test_a_resumed_relayout_that_lost_a_class_keeps_readers_out_until_its_revert(
+    vault, tmp_path, monkeypatch, capsys,  # noqa: F811
+):
+    """The commit records the classes from before the move, so a stop between the commit and the check hides no loss."""
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    follow_up = _reach_classes_through_names(vault)[FOLLOW_UP]
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
+    flags = _stopped_after_the_commit(vault, tmp_path, capsys)
+    with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+        # The names that the move wrote for the removed page: its replacement at the same path has the title Walk.
+        tx.execute(f"DELETE FROM {sensitivity_lineage.RETIRED} WHERE lookup_key LIKE '%walk%'")
+
+    assert cli.main([*flags, "--apply", "--why", "Move the generated vault"]) == 1
+
+    error = capsys.readouterr().err
+    assert "RELAYOUT_CLASS_LOST" in error and follow_up in error and "--revert" in error, error
+    with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
+        layout.of(vault)
+    _until_the_lease_ends()
+    assert cli.main([
+        "store-mode", "relayout", "--vault", str(vault), "--backup", str(tmp_path / "before the revert.sqlite3"),
+        "--revert", "--why", "Return to the layout that holds the class",
+    ]) == 0, capsys.readouterr().err
+    assert layout.of(vault) is layout.Layout.NESTED
+    assert _classes(vault, (READING, FOLLOW_UP)) == {READING: ("health",), FOLLOW_UP: ("health",)}
+
+
+@pytest.mark.timeout(140)
+def test_the_relayout_verify_refuses_lineage_that_it_cannot_prove(vault, tmp_path, monkeypatch, capsys):  # noqa: F811
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     _cite_a_classed_page(vault, "relationship")
     flags = _relayout_flags(vault, tmp_path, capsys)
-    with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
-        assert tx.execute(damage).rowcount > 0
 
-    assert cli.main([*flags, "--verify"]) == 1
-    error = capsys.readouterr().err
-    assert refusal in error, error
+    def refusal(damage: str, *values) -> str:
+        with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+            assert tx.execute(damage, values).rowcount > 0
+        assert cli.main([*flags, "--verify"]) == 1
+        return capsys.readouterr().err
+
+    with closing(connection.open_reader(store_path(vault), governed=False)) as store:
+        (file, row), = store.execute(
+            "SELECT min(key) FILTER (WHERE key LIKE '/binary/%'), min(key) FILTER (WHERE key LIKE '/row/%') "
+            "FROM sensitivity_items WHERE retired = 0"
+        )
+    owed = refusal("INSERT INTO sensitivity_owed(key) VALUES (?), (?), (?)", MOVED_SCAN, file, row)
+    assert '"table":"sensitivity_items"' in owed, owed
+    assert all(name in owed for name in (MOVED_SCAN, file.removeprefix("/binary/"), '"record ')), owed
+    lost = refusal(
+        "DELETE FROM sensitivity_support WHERE item_id IN (SELECT item_id FROM sensitivity_items WHERE key = ?)",
+        MOVED_SUMMARY,
+    )
+    assert "RELAYOUT_CLASS_LOST" in lost and MOVED_SUMMARY in lost, lost
+
+
+@pytest.mark.timeout(60)
+def test_a_class_that_a_removal_still_awaits_reaches_the_new_name_of_its_path(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: a removal that waited for the store thread kept the old names only, so its class did not reach a page
+    whose link the relayout had rewritten."""
+    scan, visit, walk, follow_up, tide = (
+        f"{KB}/Notes/{title}.md" for title in ("Scan", "Visit", "Walk", "Follow-up", "Tide")
+    )
+
+    def cite(title: str, path: str) -> bytes:
+        return _page_text(title, f"## Relations\n\n- cites [[{path.removesuffix('.md')}]]")
+
+    def commit(why: str, *puts, **change) -> None:
+        write.commit(writer, write.StoreChange(
+            write.Origin.GOVERNED, why, puts=tuple(write.PagePut(*put) for put in puts), **change,
+        ))
+
+    def settle() -> None:
+        assert not projector.drain(stored, writer)
+        derivation.drain(stored, writer)
+        while rederive.settle(stored, writer) == rederive.ADVANCED:
+            pass
+        settle_lineage(stored, writer)
+
+    commit("Add the pages.", (scan, _page_text("Scan", label="health")), (visit, _page_text("Visit")),
+           (follow_up, cite("Follow-up", visit)))
+    settle()
+    assert sensitivity_lineage.page_classes(stored, follow_up) == ()
+    with monkeypatch.context() as paused:
+        # Two saves wait for indexing, so the removal cannot tell yet which class the cited page brings.
+        paused.setattr(derivation, "committed", lambda *_arguments: None)
+        commit("Cite the scan.", (visit, cite("Visit", scan)), (tide, _page_text("Tide")))
+        commit("Remove the visit.", deletes=(write.PageDelete(visit),))
+        commit("Reuse its path.", (visit, _page_text("Walk")))
+    with read.snapshot(stored) as view:
+        revision = view.revision
+    nested = kbdir.Managed(layout.Layout.NESTED)
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "Name the file after its title.", moves=(write.PageMove(visit, walk),),
+        puts=(write.PagePut(follow_up, cite("Follow-up", walk)),),
+    ), layout_transfer=write.LayoutTransfer(nested, nested, revision, {visit: walk}))
+    settle()
+
+    assert sensitivity_lineage.page_classes(stored, follow_up) == ("health",)
