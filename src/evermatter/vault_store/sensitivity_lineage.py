@@ -67,6 +67,9 @@ OWED = "sensitivity_owed"
 #: The `store_meta` keys of this module.
 READY = "sensitivity_lineage_ready"
 DIGEST = "sensitivity_claim_rules"
+#: Its value is the naming rule that every stored item and every retired name follows, or owes a derivation under
+#: (`prove_name_rule`). A trigger deletes it with each lineage write, and only a release that knows it writes it back.
+NAME_PROOF = "sensitivity_name_rule"
 PAGES_STAMP = "sensitivity_pages_stamp"
 #: A rows stamp is kept for each collection, under this prefix and the collection id.
 ROWS_STAMP = "sensitivity_rows_stamp:"
@@ -340,9 +343,8 @@ def _claim(claims: Claims, target: str, *, reverse: bool = False, both: bool = F
 
 
 #: The version of the rule that matches a claim to an item: the item's names (`page_names`) and the claim's keys
-#: (`claim_keys`). The claim-rules digest and the registry pass's cursor carry it, so a store derives every item again
-#: once after a release that changes the rule. 2: an item answers to every trailing path of its path, and a claim by a
-#: full path names that path alone.
+#: (`claim_keys`). The store records it as `NAME_PROOF`, so it derives every item again after a release that changes the
+#: rule. 2: an item answers to every trailing path of its path, and a claim by a full path names that path alone.
 NAME_RULE = 2
 
 
@@ -397,8 +399,7 @@ class ClaimRules:
         return definition is not None and definition.direction == "symmetric"
 
     def digest(self) -> str:
-        """The claim-rules digest (design D7): `NAME_RULE`, then the hash of the inheriting relations, their aliases
-        and the bound fields. The digest of the first naming rule is the hash alone."""
+        """The claim-rules digest (design D7): the inheriting relations, their aliases and the bound fields."""
         definitions = (*self.registry.core.values(), *self.registry.extensions.values())
         relations = sorted(
             (item.key, item.direction) for item in definitions if self.inherits(item.key)
@@ -408,17 +409,7 @@ class ClaimRules:
             for name, binding in self.registry.frontmatter_fields().items() if self.inherits(binding.relation)
         )
         aliases = sorted((alias, key) for alias, key in self.registry.aliases.items() if self.inherits(key))
-        return f"{NAME_RULE}:{hashlib.sha256(json.dumps([relations, aliases, fields]).encode()).hexdigest()}"
-
-    def renamed(self, stored: str) -> bool:
-        """Whether only the naming rule changed since the lineage under the digest `stored` was derived."""
-        today = self.digest()
-        return stored != today and stored.rpartition(":")[2] == today.rpartition(":")[2]
-
-
-def _name_rule(digest: str) -> int:
-    """The naming rule of a stored claim-rules digest."""
-    return int(digest.partition(":")[0]) if ":" in digest else 1
+        return hashlib.sha256(json.dumps([relations, aliases, fields]).encode()).hexdigest()
 
 
 def claim_rules(root: Path) -> ClaimRules:
@@ -534,6 +525,38 @@ class _Batch:
     tx: sqlite3.Connection
     #: Items whose effective classes changed in this transaction.
     changed: set[int] = field(default_factory=set)
+    #: Whether the store held the proof of today's naming rule before this batch wrote. `_finish` writes it back then.
+    named: bool = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.named = _follows_name_rule(self.tx)
+
+
+def _name_rule_triggers() -> list[tuple[str, str]]:
+    """The name and event of each trigger that deletes `NAME_PROOF`.
+
+    An item takes its names and claims together with its `content`. A release that deletes an item before it derived
+    it writes only a retired name or a pending removal, from its own rule.
+    """
+    return [
+        ("sensitivity_name_rule_item", "UPDATE OF content ON sensitivity_items"),
+        ("sensitivity_name_rule_retired", f"INSERT ON {RETIRED}"),
+        ("sensitivity_name_rule_removal", f"INSERT ON {REMOVALS}"),
+    ]
+
+
+def _follows_name_rule(conn: sqlite3.Connection) -> bool:
+    """Whether the store proves that every item and every retired name follows `NAME_RULE` or owes a derivation.
+
+    The key alone proves nothing: a store that lost a trigger with its table, or a copy without it, may keep the key
+    while an earlier release writes.
+    """
+    triggers = [name for name, _event in _name_rule_triggers()]
+    return bool(conn.execute(
+        "SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ? AND value = ?) AND (SELECT COUNT(*) FROM sqlite_master "
+        f"WHERE type = 'trigger' AND name IN ({', '.join('?' for _ in triggers)})) = ?",
+        (NAME_PROOF, str(NAME_RULE), *triggers, len(triggers)),
+    ).fetchone()[0])
 
 
 def _item(tx: sqlite3.Connection, key: str) -> int:
@@ -870,6 +893,7 @@ def keep_deleted_inputs(tx: sqlite3.Connection, root: Path, paths: Iterable[str]
         "SELECT p.path, NULL, 0, p.body FROM json_each(?) j CROSS JOIN store_pages p ON p.path = j.value", (wanted,),
     )
     stored: dict[str, Claims] | None = None
+    batch = _Batch(tx)
     for path, item, retired, body in rows:
         live = item is not None and not retired
         if body is None:
@@ -907,6 +931,7 @@ def keep_deleted_inputs(tx: sqlite3.Connection, root: Path, paths: Iterable[str]
             )
     if ready:
         tx.execute("UPDATE sensitivity_items SET retired = 1 WHERE key IN (SELECT value FROM json_each(?))", (wanted,))
+    _finish(batch)
 
 
 #: The names of a removal, from its JSON list of [lookup key, reverse] pairs.
@@ -1216,6 +1241,7 @@ def keep_removed_binaries(tx: sqlite3.Connection, root: Path, paths: Iterable[st
         with _owner_lineage_inputs(root):
             digest = claim_rules(root).digest()
         exact = _resolvable(tx, digest) and not derivation.queued(tx)
+    batch = _Batch(tx)
     for path in removed:
         key = BINARY_KEY + path
         row = tx.execute("SELECT item_id, retired FROM sensitivity_items WHERE key = ?", (key,)).fetchone() if ready else None
@@ -1253,6 +1279,7 @@ def keep_removed_binaries(tx: sqlite3.Connection, root: Path, paths: Iterable[st
             "UPDATE sensitivity_items SET retired = 1 WHERE key IN (SELECT ? || value FROM json_each(?))",
             (BINARY_KEY, json.dumps(removed)),
         )
+    _finish(batch)
 
 
 _REMOVED_NAMES = (
@@ -1301,8 +1328,13 @@ def _rekey(tx: sqlite3.Connection, old: str, new: str) -> bool:
 
 
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
-    """Raise the generation of each changed item, queue its scope-set row, and move the stamp that names it."""
+    """Raise the generation of each changed item, queue its scope-set row, and move the stamp that names it.
+
+    It also writes back the naming proof that the batch's own writes deleted. A batch that ends early leaves the store
+    without the proof, so the store derives its lineage again."""
     tx = batch.tx
+    if batch.named:
+        tx.execute("INSERT OR IGNORE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, str(NAME_RULE)))
     if batch.changed:
         changed = json.dumps(sorted(batch.changed))
         tx.execute(
@@ -1963,14 +1995,17 @@ def page_debt(conn: sqlite3.Connection, limit: int) -> list[str]:
     )]
 
 
-def rebuild(tx: sqlite3.Connection, root: Path) -> None:
+def rebuild(tx: sqlite3.Connection, root: Path, *, temp: bool = False) -> None:
     """Derive the lineage of stored pages and binaries, queue Records rows, and set the readiness mark.
 
-    Migration and a claim-rules change run it. Retired names stay: they are durable store data.
+    Migration and a claim-rules change run it. Retired names stay: they are durable store data. `temp` says that the
+    tables are private copies (`create_schema`), which carry no naming proof.
     """
     for table in TABLES:
         tx.execute(f"DELETE FROM {table}")  # noqa: S608 - closed table names
     tx.execute(f"DELETE FROM {OWED} WHERE key < '/' OR key >= '0'")
+    if not temp:
+        prove_name_rule(tx)
     rules = claim_rules(root)
     held = frozenset(sensitivity_classes.held_keys(root))
     paths = [row[0] for row in tx.execute("SELECT path FROM store_pages ORDER BY path")]
@@ -1978,11 +2013,11 @@ def rebuild(tx: sqlite3.Connection, root: Path) -> None:
     # Chunks bound the bytes held at once; a claim between chunks resolves when its target takes its names.
     for start in range(0, len(paths), _REBUILD_PAGES):
         derive_pages(tx, root, paths[start:start + _REBUILD_PAGES], source, rules=rules, held=held)
-    mark_ready(tx, rules.digest())  # before the binaries, because it can owe each of them a new proof
     owe_every_binary(tx)
     while binaries := _binary_debt(tx, _REBUILD_PAGES):
         _derive_binaries(tx, binaries)
     owe_every_row(tx)
+    mark_ready(tx, rules.digest())
 
 
 _REBUILD_PAGES = 256
@@ -2093,19 +2128,47 @@ def _name_retired_again(tx: sqlite3.Connection) -> None:
             )
 
 
+def prove_name_rule(tx: sqlite3.Connection) -> None:
+    """Record that the lineage follows `NAME_RULE`, once every item is new or owes a derivation under it.
+
+    The retired names get the names of the rule here, because nothing derives them again. The triggers then make every
+    later lineage write delete the proof, also a write of a release that knows neither the proof nor the rule.
+    """
+    _name_retired_again(tx)
+    for name, event in _name_rule_triggers():
+        tx.execute(
+            f"CREATE TRIGGER IF NOT EXISTS {name} AFTER {event} "
+            f"BEGIN DELETE FROM store_meta WHERE key = '{NAME_PROOF}'; END"
+        )
+    tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (NAME_PROOF, str(NAME_RULE)))
+
+
+def _name_rule_due(conn: sqlite3.Connection) -> bool:
+    """Whether a store whose first pass has ended lacks the proof of today's naming rule."""
+    ready = conn.execute("SELECT 1 FROM store_meta WHERE key = ? AND value = '1'", (READY,)).fetchone()
+    return ready is not None and not _follows_name_rule(conn)
+
+
+def _derive_all_again(tx: sqlite3.Connection) -> None:
+    """Owe every item a new derivation under `NAME_RULE`, and record that proof.
+
+    The naming rule changes no search row and no graph row, so the ticks derive the lineage alone, from the stored pages
+    and their graph rows, and wait for no overlay file. A filtering read under a class policy refuses until they have
+    derived every page.
+    """
+    tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT path FROM store_pages")
+    owe_every_binary(tx)
+    owe_every_row(tx)
+    prove_name_rule(tx)
+
+
 def mark_ready(tx: sqlite3.Connection, digest: str) -> None:
-    """Record that every page derived under the claim rules of `digest`; rows and binaries derived under others owe a
-    new proof, and retired names take the names of the current rule."""
+    """Record that every page derived under the claim rules of `digest`; rows derived under others owe a new one."""
     if not owner_tables_present(tx):
         return
     before = tx.execute("SELECT value FROM store_meta WHERE key = ?", (DIGEST,)).fetchone()
-    renamed = before is None or _name_rule(before[0]) != NAME_RULE
-    if renamed:
-        _name_retired_again(tx)
     if before is not None and before[0] != digest:
         owe_every_row(tx)
-        if renamed:  # a binary claims its owners by exact path, so no change of the relations reaches it
-            owe_every_binary(tx)
     tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (DIGEST, digest))
     tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, '1')", (READY,))
 
@@ -2137,7 +2200,7 @@ def pending(conn: sqlite3.Connection, root: Path) -> str:
 
     if not owner_tables_present(conn):
         return rederive.IDLE
-    if _due(conn) or _collections_moved(conn) or _rules_moved(conn, root):
+    if _due(conn) or _name_rule_due(conn) or _collections_moved(conn) or _rules_moved(conn, root):
         return rederive.READY
     if not _removals_waiting(conn):
         return rederive.IDLE
@@ -2153,36 +2216,18 @@ def _collections_moved(conn: sqlite3.Connection) -> bool:
     ).fetchone()[0])
 
 
-def _settled_digest(conn: sqlite3.Connection) -> str | None:
-    """The claim-rules digest that every page was derived under, or None while the first pass has yet to end."""
+def _rules_moved(conn: sqlite3.Connection, root: Path) -> bool:
+    """Whether a settled store's claim rules differ from the registry's while no registry pass will derive them."""
+    from . import rederive
+
     meta = dict(conn.execute(
         "SELECT key, value FROM store_meta WHERE key IN (?, ?)", (READY, DIGEST),
     ).fetchall())
-    return meta.get(DIGEST, "") if meta.get(READY) == "1" else None
-
-
-def _rules_moved(conn: sqlite3.Connection, root: Path) -> bool:
-    """Whether a settled store's claim rules differ from the registry's while no registry pass will derive them. A
-    change of the naming rule alone never waits for that pass (`_derive_all_again`)."""
-    from . import rederive
-
-    stored = _settled_digest(conn)
-    if stored is None:
+    if meta.get(READY) != "1":
         return False
     with _owner_lineage_inputs(root):
-        rules = claim_rules(root)
-    return stored != rules.digest() and (rules.renamed(stored) or rederive.read(conn).state == rederive.CURRENT)
-
-
-def _derive_all_again(tx: sqlite3.Connection, digest: str) -> None:
-    """Owe every item a new proof under `NAME_RULE`, and give the retired names the names of that rule.
-
-    The naming rule changes no search row and no graph row, so the ticks derive the lineage alone, from the stored pages
-    and their graph rows, and wait for no overlay file. A filtering read under a class policy refuses until they have
-    derived every page.
-    """
-    tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT path FROM store_pages")
-    mark_ready(tx, digest)
+        changed = meta.get(DIGEST) != claim_rules(root).digest()
+    return changed and rederive.read(conn).state == rederive.CURRENT
 
 
 def settle(root: Path, writer) -> str:
@@ -2190,7 +2235,7 @@ def settle(root: Path, writer) -> str:
 
     A claim-rules change that no registry pass will reach, such as a release that changes the pack's
     inheriting relations, asks the registry pass for one; it derives every page again and sets the mark.
-    A release that changes only the naming rule needs no such pass: the ticks derive all lineage again.
+    A store without the proof of today's naming rule needs no such pass: the ticks derive all lineage again.
     Pending removals that wait for other saves answer `waiting`, so the store thread does not spin on them.
     """
     from ..governance import policy
@@ -2204,10 +2249,10 @@ def settle(root: Path, writer) -> str:
     # classes may spread to rows of any collection, and the batch drops them all.
     current = policy.load(root)
     with writer.handle.transaction(collection_free=not current.class_scope_ids and not current.blocked) as tx:
-        rules = claim_rules(root)
-        if rules.renamed(_settled_digest(tx) or ""):
-            _derive_all_again(tx, rules.digest())
+        if _name_rule_due(tx):
+            _derive_all_again(tx)
             return rederive.ADVANCED
+        rules = claim_rules(root)
         removals = _removals_waiting(tx)
         # Removals cannot resolve under stale claim rules, so moved rules ask for the registry pass first.
         if not _due(tx) and not _collections_moved(tx) and (not removals or _rules_moved(tx, root)):
@@ -2420,6 +2465,8 @@ def unsettled(conn: sqlite3.Connection, digest: str | None) -> str | None:
     ).fetchall())
     if meta.get(READY) != "1":
         return "the store has not derived lineage for every item yet"
+    if not _follows_name_rule(conn):
+        return "stored items can lack a name that this release gives them, and the store is deriving lineage again"
     if digest is not None and meta.get(DIGEST) != digest:
         return "the relations that carry a class changed, and the store is deriving lineage again"
     if conn.execute(f"SELECT {_OWNED_PAGE_DEBT}").fetchone()[0]:
@@ -2694,16 +2741,14 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
         ).fetchone()[0]
         create_outside_tables(conn, temp=True)
         create_schema(conn, temp=True)
-        # The two store tables outside lineage that a derivation writes. It reads one value back: the digest says whether
-        # the retired names follow today's naming rule already (`mark_ready`).
+        # The two store tables outside lineage that a derivation writes; it reads no value back from either.
         conn.execute("CREATE TEMP TABLE store_meta(key TEXT PRIMARY KEY, value TEXT)")
-        conn.execute("INSERT INTO temp.store_meta SELECT key, value FROM main.store_meta WHERE key = ?", (DIGEST,))
         conn.execute("CREATE TEMP TABLE scope_set_queue(path TEXT PRIMARY KEY)")
         conn.execute(
             f"INSERT INTO temp.{RETIRED}(lookup_key, class, reverse, name_id) "
             f"SELECT lookup_key, class, reverse, name_id FROM main.{RETIRED}",
         )
-        rebuild(conn, root)
+        rebuild(conn, root, temp=True)
         while rows := row_debt(conn, TICK_ITEMS):
             derive_rows(conn, root, rows)
         held = {}
