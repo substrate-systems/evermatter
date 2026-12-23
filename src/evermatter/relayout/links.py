@@ -1,11 +1,13 @@
 """The second pass: every wikilink of a page, rewritten to the text that resolves after the relayout.
 
-Today's resolver is built once. A link that it resolves to a page the plan moves gets the
-shortest link text that Obsidian's rule resolves to that page's new path
-(`obsidian_links.link_form`). A link text that ends in a file extension other than `.md`
-names a file by its full name, so it resolves against the files that are not Markdown by the
-same rule, and its new text comes from the same link-form rule over those files after the move.
-A frontmatter link written as a path gets the new full path instead: the page graph reads a
+Today's resolver is built once. A link that it resolves to a page the plan moves gets that page's
+file name when Obsidian's rule resolves the name to the page's new path (`obsidian_links.link_form`),
+and else the page's full new path. It never gets a trailing part of the path: sensitivity lineage
+finds a page by its full path, its file name or its title, so a class would not reach the page that
+holds such a link. A link text that ends in a file extension other than `.md` names a file by its
+full name, so it resolves against the files that are not Markdown by the same rule, and its new text
+comes from the same link-form rule over those files after the move.
+A frontmatter link written as a path always gets the new full path: the page graph reads a
 frontmatter link as written and resolves no short name there.
 A link that it leaves unresolved or ambiguous keeps its bytes and is counted. Each planned text
 is then resolved again under Obsidian's rule over the vault as it will be, and a text that does
@@ -22,6 +24,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from .. import kbdir, layout, obsidian_links, provenance, vault
+from ..held_fs import vault_name_key
 
 if TYPE_CHECKING:
     from .reverse_links import RecordedLinks
@@ -55,8 +58,8 @@ class LinkEdit:
     """A link whose text changes. `old` and `new` are the text between the brackets, alias included.
 
     `region` is `body` or `frontmatter`. `start` locates the first inner character in the page.
-    `full_path` says the new text is a full vault path: no shorter text is unique, or a frontmatter
-    link keeps a path.
+    `full_path` says the new text is a full vault path: the file name is not unique, or a frontmatter link
+    keeps a path.
     `recorded` says `new` is the exact text an audit recorded for this place, already written for its quoting.
     `unlinks` says the edit turns the whole link, brackets included, into plain text: `old` and `new` are then
     the link's whole text and `start` locates its first bracket, so the revert can find the plain text again.
@@ -271,14 +274,23 @@ class LinkRewriter:
         form = (self._attachment_forms if target.attachment else self._forms).get(new_path)
         if form is None:
             return None
-        if frontmatter and "/" in vault.split_wikilink_target(inner)[0]:
+        if "/" in form.text or form.full_path or (frontmatter and self._written_as_path(inner, path)):
             full = obsidian_links.literal_page_text(new_path)
-            return obsidian_links.link_text(inner, full), "/" in full
+            return obsidian_links.link_text(inner, full), form.full_path or "/" in full
         if not target.attachment and obsidian_links.names_attachment(form.text):
             if self._post_attachments.resolve(form.text).outcome is not obsidian_links.Resolution.UNRESOLVED:
                 # The attachment and its companion share a name. Keep the companion's Markdown extension.
                 return obsidian_links.link_text(inner, new_path), True
         return obsidian_links.link_text(inner, form.text), form.full_path
+
+    def _written_as_path(self, inner: str, path: str) -> bool:
+        """Whether a link names its page by path. The path of a page at the top of a root holds no folder."""
+        page = vault.split_wikilink_target(inner)[0]
+        named = vault_name_key(obsidian_links.without_suffix(page))
+        return "/" in page or named in {
+            vault_name_key(obsidian_links.without_suffix(spelled))
+            for spelled in (path, kbdir.managed_relative(path, layout=self._source.layout))
+        }
 
     def _match(self, text: str, *, attachment: bool) -> obsidian_links.LinkMatch:
         """What Obsidian's rule over the post-relayout vault makes of the link text, answered once per page part."""
