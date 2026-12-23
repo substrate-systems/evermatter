@@ -46,6 +46,9 @@ EQUIVALENCE_TEXTS = [
 #: still does.
 MIN_COSINE = 0.9999
 
+#: What every text session gets, whatever its weights do.
+NO_SPINNING = {"session.intra_op.allow_spinning": "0", "session.inter_op.allow_spinning": "0"}
+
 
 def test_explicit_backend_wins_over_detection(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(embedding_backend.BACKEND_ENV, "onnx")
@@ -244,8 +247,8 @@ def test_cloud_weight_sharing_is_applied_to_the_served_onnx_path(
         )
 
     assert encoder.share_weights is True
-    assert options.entries == {"session.disable_prepacking": "1"}
-    assert entries_at_session_creation == {"session.disable_prepacking": "1"}
+    assert options.entries == {**NO_SPINNING, "session.disable_prepacking": "1"}
+    assert entries_at_session_creation == {**NO_SPINNING, "session.disable_prepacking": "1"}
     runtime_records = [
         record for record in caplog.records
         if getattr(record, "event", None) == "onnx_runtime_shape"
@@ -315,8 +318,8 @@ def test_served_onnx_keeps_prepacking_when_weight_sharing_is_off(
     )
 
     assert encoder.share_weights is False
-    assert options.entries == {}
-    assert entries_at_session_creation == {}
+    assert options.entries == NO_SPINNING
+    assert entries_at_session_creation == NO_SPINNING
 
 
 def test_cloud_weight_sharing_is_not_applied_to_a_hub_onnx_path(
@@ -330,8 +333,8 @@ def test_cloud_weight_sharing_is_not_applied_to_a_hub_onnx_path(
     )
 
     assert encoder.share_weights is False
-    assert options.entries == {}
-    assert entries_at_session_creation == {}
+    assert options.entries == NO_SPINNING
+    assert entries_at_session_creation == NO_SPINNING
 
 
 @pytest.mark.skipif(not RUN_EQUIVALENCE, reason="set RUN_EMBED_EQUIVALENCE_TEST=1")
