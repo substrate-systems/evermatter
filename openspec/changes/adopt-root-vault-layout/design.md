@@ -204,6 +204,7 @@ The Hosted gateway and its protected-tree guard retired in #1691. The shared com
 
 **`--apply`.** It runs with the service stopped. It refuses and names itself on each failed precondition:
 - Store mode is active, no item is held, and the projection and derivation queues are empty, so the backup's derived graph matches its pages.
+- Each file of the vault is still the one that the store last wrote or took in, and each page derives. The table "Every refusal names its repair" gives the reason.
 - The owner supplies `--why` and `--backup` from the current store revision. The backup sits outside the vault and store directory. The store volume has at least one store's worth of free space.
 - no page is unmappable and the disclosure diff is zero;
 - every path ref to a renamed page is converted to an id ref;
@@ -225,10 +226,10 @@ While the marker stands, the service start and every CLI read refuse with a code
 
 **The class comparison.** The store change records the classes that each page, file and record held before the move, the unknown marker included. A revert of a move that admitted no reader records the classes from before that forward move, not those that the unfinished move left. A resumed run reads the same record.
 - A move to `root` stops while an item lacks one of those classes, and the refusal names `--revert`. A later `--apply` on the same build repeats the refusal.
-- A move back gives an item its lost class again and reports it. A refusal there would leave no command that leads on. The item takes the class under the names that only it has, so later derivations and moves keep it. The cost is that the item keeps a known class for good, also when the page that brought it loses its label. The unknown marker stays open to the owner's review.
+- A move back gives an item its lost class again and reports it. A refusal there would leave no command that leads on. The item takes the class under the names that only it has, so later derivations and moves keep it. This has three costs. The item keeps a known class for good, also when the page that brought it loses its label. No owner operation removes the class again; only the unknown marker stays open to the owner's review. A page that is written at that path later takes the class too, because the path is one of those names.
 - A move back still refuses if the store no longer holds the item. The way back is then the vault tree and the store from before the move, restored together. For an interrupted run, these are the copies from before the forward move, because the revert's own backup is taken after it.
 - An added class withholds more, so it never refuses. The result gives the number of added classes and a sample.
-- An owner can release a class after the move by assessing a removed item. The comparison leaves out a class that such an assessment released. `--verify` applies the same rules.
+- An owner can release a class after the move by assessing a removed item. The comparison then leaves out that class for every item, because the class had reached every item that cites the removed one, directly or through others. So after such an assessment `--verify` cannot show that the move itself lost this class. The run of the move compares before readers return, so it is not affected. `--verify` applies the same rules otherwise.
 
 **Every state has one way on.** A marker without its commit has changed nothing, so it gives way at any store revision. A service start refuses with `RELAYOUT_PENDING` while any marker stands.
 
@@ -237,16 +238,34 @@ While the marker stands, the service start and every CLI read refuse with a code
 | None, layout `nested` | moves to `root` | refuses: nothing to do | starts |
 | None, layout `root` | refuses: nothing to do | moves back | starts |
 | Move to `root`, no commit | removes the marker and starts a new move | removes the marker; the vault keeps `nested` | refuses |
-| Move to `root`, committed | finishes the move | finishes the move, then moves back; needs an unused `--backup` | refuses |
+| Move to `root`, committed | finishes the move | finishes the move, then moves back; each run needs another unused `--backup` name | refuses |
 | Move to `root`, refused for a lost class | repeats the refusal | moves back and gives the class again | refuses |
 | Move back, no commit | removes the marker; the vault keeps `root` | removes the marker and starts a new move back | refuses |
-| Move back over an unfinished move to `root`, no commit | restores that move's marker and finishes that move | restores that move's marker, then finishes that move and moves back | refuses |
+| Move back over an unfinished move to `root`, no commit | restores that move's marker and finishes that move | restores that move's marker, then finishes that move and moves back; needs another unused `--backup` name | refuses |
 | Move back over an unfinished move to `root`, refused for a digest | finishes the move to `root` | moves back with the `--preview-digest` that the refusal names | refuses |
 | Move back, committed | finishes the move back | finishes the move back | refuses |
 
-The apply settles owed derivation only when no marker stands, so a stop during that work leaves a readable vault. Before a command removes a marker, it checks that each disk entry in the marker is still at its old place. If one is not, the store is older than the vault tree, and the command asks for both from the same time.
+The apply settles owed derivation only when no marker stands, so a stop during that work leaves a readable vault. Before a command removes a marker, it checks that each disk entry in the marker is still at its old place and that no layout record stands at the new place. If either check fails, the store is older than the vault tree, and the command asks for both from the same time. A vault without policy files and collection folders has only the layout record to show this. The record is written with the pages, so the check misses one case: the move stopped before it wrote that page, and somebody then restored the store alone. The steps below forbid a restore of the store alone.
 
-The table covers stops and class losses. Any other refusal behind a marker, such as a page that does not derive or a file that another tool changed, names what to repair. The same command then goes on.
+**Every refusal names its repair.** The repair of a page needs the running service, and a marker keeps the service out. So a command makes each check that only the service can repair before it writes a marker. Behind a marker, a refusal names a repair that needs no service, or the full restore.
+
+| Finding | No marker stands | Behind a marker |
+|---|---|---|
+| Another program changed or removed the file of a page or its relations file | refuses: start the service, stop it, back up again, run again | the move holds a file that it did not write yet: move that file out of the vault, and the same command writes the stored version. A later change does not stop `--apply`, and the service takes it in; `--revert` asks for that file to be moved out too |
+| Another program changed or removed a binary | refuses in the same way when the file is gone or has another size | does not stop the move; `--verify` compares every digest |
+| Another program changed a collection view | refuses in the same way | refuses only before it would write that view: move the file out of the vault |
+| Another program replaced or changed what only the disk holds: `_access.yaml`, `_Governance/`, a collection folder, a declaration that no store owns, or an extraction part | takes it as it is, and the move records it | goes on when the content is the recorded one; else put it back from the tree copy of step 3 |
+| A page does not derive | refuses: start the service, repair the page, stop, back up again, run again | in a move to `root`: `--revert` passes over it. In a move back: the full restore |
+| Scope, tier or binding members differ, and no file changed | refuses | the full restore |
+| The store no longer holds an item that lost a class, or the store, the audit or the marker is damaged | refuses | the full restore |
+
+The full restore is the vault tree and the store from before the move, together. One more state needs it: somebody changed a file that only the disk holds after step 3 and before the command, and then again behind the marker. The tree copy then lacks the recorded content. No other state needs it.
+
+- An edit that somebody makes after step 2 and before a command is the common case, because step 10 opens the vault in an editor. `--apply` and `--revert` both refuse it before they write a marker.
+- A hold ends when its file is gone or when the projector would no longer hold it. The service offers a person more choices, but it cannot run here. The changed file stays outside the vault, and the person brings the change back later.
+- An entry is compared by kind, and a file also by its size and digest. A program that saves by rename gives a file a new inode, and no repair could restore the old one. The content of a folder has its own proof: the disclosure basis for `_Governance/`, and the recorded digests for collection declarations and extraction parts.
+- `--revert` may pass over a page that does not derive, because no reader sees the vault between the two moves. The revert compares with the classes from before the unfinished move, so no class can get lost that way. The pages derive again at their old places. A move that a release before this comparison committed recorded no classes. There `--revert` needs every page to derive, and otherwise only the full restore helps.
+- Every page derived just before a move back, so a failure after it is not expected. The same command tries again first.
 
 **`--verify --backup <source-backup>`.** It compares the completed move with its source backup. The checks use one store revision and collection head. It proves:
 - every continuing owned page maps to a single path with its identity unchanged. The retired or restored hub's bytes match the audit, including any identity it held.
@@ -255,7 +274,7 @@ The table covers stops and class losses. Any other refusal behind a marker, such
 - page bytes equal the old bytes with the planned link and pointer-field edits applied, and binaries keep their hashes;
 - every page, file and record has proven lineage and holds each class that it held before the move;
 - rows that no page states equal the backup's rows under the new paths: what a file derives from, the reviews of detached links, and the earlier references to units. The origin, format, revision and size in a custody row are not compared, because the page commit writes them;
-- a fresh derivation equals the stored rows. Graph edges are equal by identity after excluding edges incident to the hub on the side where it exists.
+- a fresh derivation equals the stored rows. Graph edges are equal by identity after excluding edges incident to the hub on the side where it exists. A revert that passed over a page that does not derive has a backup with an incomplete graph. `--verify` then reports the comparison of edges as not made, and the fresh derivation alone proves the graph.
 
 The rehearsal adds two checks that `--verify` does not run. It compares the recall canary case by case with 95% intervals. Exact equality is not the claim, because link text and filename-derived titles change search tokens. It also runs the revert and the rollback drills on the relaid-out vault.
 
@@ -266,7 +285,7 @@ The rehearsal adds two checks that `--verify` does not run. It compares the reca
 - a `nested` layout record in the wrapper `_Schema/` replaces the root record in the same store change;
 - a relayout record of the revert's own moves is written in that change, so root-layout paths keep resolving.
 
-Revert runs offline under the same marker sequence. To revert a completed move, supply `--why`, the current root-layout `--backup`, and `--preview-digest` if the reverse preview reports one. The table above says what it does with a marker. If an interrupted forward transaction committed, supply an unused `--backup` path. Revert finishes the forward move first, without its class comparison, and compares its own result with the classes from before the forward move. If the reverse move needs pointer approval, the refusal names the digest to pass with `--preview-digest`. The marker stays until the revert's own marker replaces it, so readers wait throughout. After revert, verify against the pre-revert backup. Run revert before a store-mode rollback to return to `nested`.
+Revert runs offline under the same marker sequence. To revert a completed move, supply `--why`, the current root-layout `--backup`, and `--preview-digest` if the reverse preview reports one. The table above says what it does with a marker. If an interrupted forward transaction committed, supply an unused `--backup` path, and another one for each further run. Revert finishes the forward move first, without its class comparison and without the pages that do not derive. It compares its own result with the classes from before the forward move. If the reverse move needs pointer approval, the refusal names the digest to pass with `--preview-digest`. The marker stays until the revert's own marker replaces it, so readers wait throughout. After revert, verify against the pre-revert backup. Run revert before a store-mode rollback to return to `nested`.
 
 **Outside content stays unmanaged.** D12 made vault-root Markdown outside the old wrapper owned. That would give Exomem write authority over content it never managed: store custody, held outside edits and governed writes. `_access.yaml` read-only trees and excluded sibling trees sit outside the wrapper today. D12 also did not handle name collisions at the root, such as a foreign `Sources/`, `index.md` or `log.md` beside an area of the same name. By the owner's answer (O4), the layout record lists, as `unmanaged`, the top-level entries that sat outside the old wrapper at relayout time. They keep today's meaning: indexed for search where they are today, never written. `--plan` lists them and their links into the managed tree, which the relayout cannot repoint. A top-level entry whose name clashes with an area, `index.md` or `log.md` refuses `--apply` until the owner renames or removes it. Ownership treats the vault root as the managed root, minus dot names, `_Imports` and the unmanaged list.
 
@@ -280,9 +299,9 @@ Revert runs offline under the same marker sequence. To revert a completed move, 
 - A derived name identifies a single page in a `root` vault. Where names collide (fixed names, outside-edit imports), the shortest trailing path identifies the page. A title does not identify a page, so a tool that shows titles must disambiguate them.
 - An old path still resolves through the prior-path index, for a caller who may see the page.
 
-**How an existing vault moves.** The store-mode switch is a separate decision, and the relayout runs after it, in its own maintenance window (O6). After the relayout ships:
-1. Upgrade every host to a build that knows the layout record.
-2. Pause file sync and stop services on all hosts.
+**How an existing vault moves.** The store-mode switch is a separate decision, and the relayout runs after it, in its own maintenance window (O6). It waits for two releases: the relayout, and the change of `derive-sensitivity-lineage` that lets an item answer to every trailing path of its path. Without that change, a page that cites a classed page by a trailing path holds no class before the move, so the comparison cannot miss it. After both ship:
+1. Upgrade every host to a build that has both and that knows the layout record. Start the service once, and wait until it has derived the sensitivity lineage again.
+2. Pause file sync and stop services on all hosts. Close every editor that has the vault open.
 3. Keep a recoverable copy of the complete vault tree at the source layout.
 4. Run `evermatter collections backup --to <source-backup>` to keep the matching store snapshot outside the vault.
 5. Run `evermatter store-mode relayout --plan --full` to check paths, disclosure, and pointer edits.
@@ -290,7 +309,7 @@ Revert runs offline under the same marker sequence. To revert a completed move, 
 7. Run `evermatter store-mode relayout --apply --backup <source-backup> --why <reason>` with the reviewed `--preview-digest` when required. Expect `relayout_complete`.
 8. Run `evermatter store-mode relayout --verify --backup <source-backup>`. Expect `verified`.
 9. If the plan reports `.obsidian` inside the wrapper, move it to the vault root.
-10. Open the root in Obsidian and check ordinary Markdown links that use moved paths. The relayout leaves their destinations as written.
+10. Open the root in Obsidian and check ordinary Markdown links that use moved paths. The relayout leaves their destinations as written. The service takes an edit in when it starts. If you run a relayout command before that, it refuses and names the edited file.
 11. Start the service and resume sync after the editor check passes.
 12. After every host runs a build that knows the layout record, run `evermatter doctor --vault <vault> --remove-retained-replica`. Expect `removed`. The old wrapper folder goes too, unless it holds a file that the relayout did not move or a dot-named folder of another tool.
 13. Never delete `Notes/index.md` when `kept_in_notes` names it. A vault with sensitivity class scopes, or whose hub holds a class, keeps its Notes hub there on purpose, so the plan counts it as expected, and restricted reads rebuild it from released content. That hub, its link in the top index and the `Notes/` folder stay. For every other page that `kept_in_notes` lists, such as a log, delete it with `evermatter delete` once you no longer need its text. The command moves it to the trash. Then remove the top index's link to it with `edit_memory`, and remove the `Notes/` folder if it is now empty. In a vault without class scopes whose hub holds no class, the relayout retires the hub itself.
@@ -314,7 +333,7 @@ No area or folder name enters code. Areas come from the note-type `folder` attri
 - The facts, which no page states: pages and their identities and prior paths, unit ids and stored relationships, unit aliases, link reviews, custody rows, admission, the queues, and the names and classes of the sensitivity lineage.
 - The rows that the derivation reads or updates in place: catalogue, unit, inbound-link, scope-set and block-name rows.
 
-It then derives the rows of every page again from the stored bytes, behind the marker. That pass replaces the rows of each stored page, so an old path in those rows does not survive it. The pass does not visit a row that belongs to no stored page. The list must therefore be complete for the facts and for such rows, and `--verify` checks that. It compares pages, stored relationships, aliases, reviews, custody rows and classes with the backup or the audit, and each derived table with a fresh derivation. It does not compare prior paths. The batches resume after a crash, and unchanged page text needs no new vector.
+It then derives the rows of every page again from the stored bytes, behind the marker. That pass replaces the rows of each stored page, so an old path in those rows does not survive it. The pass does not visit a row that belongs to no stored page. The list must therefore be complete for the facts and for such rows, and `--verify` checks that. It compares pages, stored relationships, aliases, reviews, custody rows and classes with the backup or the audit, and each derived table with a fresh derivation. It does not compare prior paths. The fresh derivation copies the unit ids from the store under test, because no page states them. So `--verify` does not compare the unit ids themselves with the backup. It compares the relationships, aliases and earlier references that name them. The batches resume after a crash, and unchanged page text needs no new vector.
 
 **Load target.** The product's load target is recorded in the design of `make-vault-store-canonical`: 20,000 pages, about 100,000 units and 120,000 edges, with a hub of 10,000 links. In `root` a writer checks each candidate filename and looks up the basename group of each emitted link. The relayout runs offline. The plan over a generated 20,000-page vault must finish within twice a cold lexical build on the same host, with bounded memory. The drill `tests/test_relayout_drill.py` checks both on a generated vault: the plan takes at most twice a cold lexical build, and its allocation peak stays below the size of the page bodies. It runs only when `EVERMATTER_RELAYOUT_DRILL_PAGES` is set, so CI does not run it; it passed when task 2.10 was delivered.
 
@@ -328,7 +347,7 @@ Evidence comes first. Each step names what it waits on. The sizes are judgments,
 | Read-only plan and layout model | Layout record resolution (called by the plan only), `translate_path`, `link_form`, the Obsidian rule and `store-mode relayout --plan`. No behaviour change. | nothing | done (this change's PR A) |
 | Owner choices | O1 to O7 decided from the plan's counts on a disposable real-vault copy, 2026-11-16. | the plan | done |
 | Root layout for new vaults | `exomem init` creates a `root` vault, and file mode and store mode serve it. | the plan's layout model and link rule; `add-note-type-registry` task 2.4 for overlay-defined areas | done |
-| Relayout apply, verify and revert | A store-mode `nested` vault moves to `root` and can move back. | the plan, the root layout and the decided owner choices; the prior-path index and the governed pointer write of `add-curation-relocation-protocol`; the offline projector entry and per-effect writer authority that #2805 and #2818 delivered | this change's PR D |
+| Relayout apply, verify and revert | A store-mode `nested` vault moves to `root` and can move back. | the plan, the root layout and the decided owner choices; the prior-path index and the governed pointer write of `add-curation-relocation-protocol`; the trailing-path names of `derive-sensitivity-lineage`, which merge first; the offline projector entry and per-effect writer authority that #2805 and #2818 delivered | this change's PR D |
 | Cloud | Cloud import maps `nested` trees to `root` through the planner, and export emits the cell's own layout. | the relayout and Cloud task 6.2 of `make-vault-store-canonical` | 4 to 6 days |
 
 The read-only plan ships no behaviour change. Only the plan calls the layout resolution, `translate_path`, `link_form` and the naming corrections, and the plan computes the trailing-path resolution. Group 4 wires the layout resolution into vault resolution and service start, and wires link form and naming corrections into `root` vaults. Group 4 also adds the resolver's new last step to both layouts (O7). New title-derived names in `nested` vaults follow the naming-and-organisation work. No link or name that exists today changes before then, apart from links that resolve nowhere today.
