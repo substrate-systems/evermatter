@@ -603,7 +603,8 @@ def add(
     claimed URL (`document_identity`), kept on the page as read. `ingested_into` seeds the page's backlinks, which a
     metadata-only correction carries over from its predecessor.
 
-    `correction` is the call's correction, or the `CorrectionPlan` a caller already prepared for it. Preparing scans
+    `correction` is the call's correction, or the `CorrectionPlan` a caller already prepared for it. The text that
+    replaces a conversation recap is filed as a recap of that conversation. Preparing scans
     every canonical Source, so a caller that read the predecessor first passes its plan; the plan's guards still fail
     the commit when the predecessor page or its receipt changed since.
 
@@ -625,6 +626,23 @@ def add(
         correction if isinstance(correction, source_corrections.CorrectionPlan)
         else source_corrections.prepare_correction(vault_root, correction) if correction is not None else None
     )
+    recap_warnings: list[str] = []
+    if correction_plan is not None and artifact is None and not raw_protection and extra_frontmatter is None:
+        from . import episode_capture
+
+        recap = episode_capture.replacement(
+            correction_plan.old_path, parse_frontmatter(correction_plan.old_source)[0],
+            title=title, content=content, when=dt.datetime.now(dt.UTC),
+        )
+        if recap is not None:
+            # Filed as the recorder files it, so the conversation keeps its place and its next recap lands here.
+            if domain or slug or (source_type or "").strip() not in ("", source_taxonomy.EPISODE_KIND):
+                recap_warnings.append(
+                    "This replaces a conversation recap, so it is filed as one: its kind, domain and file name are the "
+                    "recap's, not the ones in this call."
+                )
+            source_type, domain = source_taxonomy.EPISODE_KIND, None
+            slug, extra_frontmatter = recap
     if expected_sha256 is not None:
         source_capture.validate_sha256(expected_sha256)
         if artifact is None:
@@ -1056,7 +1074,9 @@ def add(
         dated=True,
         date_prefix=name_prefix,
     )
-    warnings: list[str] = list(slug_warnings) + ([adjusted] if adjusted else []) + tag_warnings + identity_warnings
+    warnings: list[str] = (
+        recap_warnings + list(slug_warnings) + ([adjusted] if adjusted else []) + tag_warnings + identity_warnings
+    )
     # Vocabulary notices are plain per-write warnings, not dismissible advisories:
     # "registered 'field-notebook'" reports what the write did, so routing it
     # through the suppression channel would let a dismissal hide a fact.

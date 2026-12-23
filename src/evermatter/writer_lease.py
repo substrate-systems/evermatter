@@ -705,6 +705,13 @@ def _in_cause_chain(error: BaseException, kinds: tuple[type[BaseException], ...]
     return False
 
 
+def _corpus_trails(error: BaseException) -> bool:
+    """Whether the store thread refused a write because its corpus trails a change too wide to derive there."""
+    from .semantic_contract import CorpusBehind
+
+    return _in_cause_chain(error, (CorpusBehind,))
+
+
 #: How many times one request runs a write again after a shared file moved during its commit.
 #: The race is a single collision, so a third one means another writer keeps winning; the
 #: write is then refused as busy and its save is kept.
@@ -9631,6 +9638,8 @@ class LeaseManager:
                     with mutation_lock.on_boundary_acquired(wait.release_turn):
                         result = attempt()
                 except OpError as error:
+                    # Before `absorbable`, which can spend time that the next attempt does not.
+                    wait.last_attempt_seconds = time.monotonic() - attempt_started
                     if not absorbable(error):
                         raise
                     from .semantic_writes import SharedFileMoved
@@ -9650,7 +9659,6 @@ class LeaseManager:
                             error, "hold_exceeds_answer_budget", _CAPTURE_WAIT_EXHAUSTED_REMEDIATION
                         ) from None
                     remaining = wait.deadline - time.monotonic()
-                    wait.last_attempt_seconds = time.monotonic() - attempt_started
                     if remaining <= 0 or not wait.fits_another_attempt():
                         raise refuse(
                             error,
@@ -9740,6 +9748,8 @@ class LeaseManager:
             elif error.code == "REFERENCE_PREPARATION_UNAVAILABLE":
                 if before_commit and attempt.preparation_retry_wanted:
                     attempt.handed_off = error
+            elif before_commit and eligible and _corpus_trails(error):
+                attempt.handed_off = error
             raise
         finally:
             _ACTIVE_CAPTURE_PREPARATION_RETRY.reset(retry_token)
@@ -9836,7 +9846,32 @@ class LeaseManager:
                 return False
             # The journal row, if any, of the refusal the caller would see now.
             refusal_journal[:] = [] if current.deferred_refusal is None else [current.deferred_refusal]
+            if _corpus_trails(error) and not advance_corpus():
+                journal_refusal(error)
+                mutation_journal.claim_refusal(error)
+                return False
             return True
+
+        def advance_corpus() -> bool:
+            """Derive a change too wide for the store thread here, within this write's wait. The corpus lock
+            lets one waiting write derive it for all."""
+            from . import semantic_contract
+
+            # The derivation can take seconds, and the writes in line do not need it.
+            wait.release_turn()
+            seconds = wait.deadline - time.monotonic()
+            if seconds <= 0 or not wait.take_slot():
+                return False
+            checkpoint = request_budget.ReadCheckpoint(
+                request_budget.RequestBudget(seconds=seconds), bound_store_reads=True,
+                waits_for_store_locks=True, parent=request_budget.current_checkpoint(),
+            )
+            try:
+                with request_budget.checking(checkpoint):
+                    return semantic_contract.advance_corpus_to_audit_point(routed.root, for_reader=True)
+            except (Exception, request_budget.ReadBudgetExhausted):  # noqa: BLE001 - the refusal stands.
+                logger.info("corpus advance for a waiting write ended early", exc_info=True)
+                return False
 
         def journal_refusal(_error: OpError) -> None:
             for journal in refusal_journal:

@@ -47,11 +47,15 @@ def op_read_guarded_note(
         history_limit: Revision-history entries in this page.
         history_continuation: The continuation of the previous history page.
     """
-    from . import compiled_history, lifecycle_statuses, memory_refs
+    from . import compiled_history, lifecycle_statuses, memory_refs, source_corrections
     from . import page_names as page_names_module
     from .commands import _withheld_page_refusal, op_get
 
     resolved = page_names_module.resolve_page(vault_root, path, serve_stale=True)
+    try:
+        resolved = source_corrections.speaking_path(vault_root, resolved)
+    except source_corrections.SourceCorrectionUnavailable:
+        raise _withheld_page_refusal(vault_root, path, resolved) from None
     # The history and the links are read below, once each; the read itself is the page alone.
     page = op_get(
         vault_root, path=resolved, frontmatter_only=False, include_history=False, links=False,

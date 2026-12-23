@@ -35,6 +35,7 @@ from . import (
     semantic_index,
     semantic_units,
     skill_block,
+    source_corrections,
     vault,
     vault_skills,
     working_set,
@@ -1107,8 +1108,12 @@ def compile_context(
             needed = reserve + estimated_cost if projected else reserve
             return reserve if budget.can_afford(needed) else None
 
+        # A turn can still reach a Source that a correction replaced, through its thread or an earlier reply.
+        replaced = source_corrections.silence(root)
         for candidate in discovered:
             path = candidate["source_ref"]
+            if replaced.covers(path):
+                continue
             cache_hit = path in sources
             reserve = projection_hold(
                 path, default_cost=0.0 if cache_hit else request_budget.ACTIVATION_STAGE_RESERVE_SECONDS,
