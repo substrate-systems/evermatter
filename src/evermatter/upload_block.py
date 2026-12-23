@@ -111,42 +111,22 @@ def fill(markdown: str) -> str:
     return markdown
 
 
-#: The reference's file name; every shipped copy of the block lives in a file of this name, or beside one in `SCRIPT_NAME`.
+#: The reference's file name; every shipped copy of the block lives in a file of this name.
 REFERENCE_NAME = "upload-block.md"
-#: Where the Claude directory edition ships the block, relative to the skill: a file that the agent runs in place.
-SCRIPT_NAME = "scripts/upload-block.sh"
-_COPIED = "The skill copies this text to a private file and runs it as"
-_COPIED_RUN = "T='TICKET' sh -c \"$s\" evermatter 'URL' 'FILE' ['LANE' ['NAME']]"
 
 
-def script(markdown: str) -> str:
-    """The block as a script file: the same code, with a comment that says how the file is run."""
-    text = block(markdown)
-    for old, new in ((_COPIED, "The skill runs this file as"),
-                     (_COPIED_RUN, "T='TICKET' sh scripts/upload-block.sh 'URL' 'FILE' ['LANE' ['NAME']]")):
-        if text.count(old) != 1:
-            raise RuntimeError(f"the upload block no longer says {old!r}, which its script form replaces")
-        text = text.replace(old, new)
-    return text
-
-
-def stale_copies(root: Path, built: str) -> list[str]:
+def stale_copies(root: Path, built: str, *, without_block: str) -> list[str]:
     """Each copy of the reference under `root` whose block differs from `built`, as a path relative to `root`.
 
-    `built` is the filled reference of this build. A copy that holds no block, or two, is stale too, unless the skill
-    ships the block as a script file: then that file is the copy.
+    `built` is the filled reference of this build. A copy that holds no block, or two, is stale too, unless its whole
+    text is `without_block`: the reference of the edition that ships no uploader.
     """
     expected = block(built)
-    expected_script = script(built)
     stale = []
     for path in sorted(Path(root).rglob(REFERENCE_NAME)):
-        packaged = path.parent.parent / SCRIPT_NAME
-        if packaged.is_file():
-            if packaged.read_bytes() != expected_script.encode("utf-8"):
-                stale.append(packaged.relative_to(root).as_posix())
-            continue
         try:
-            current = block(path.read_text(encoding="utf-8"))
+            text = path.read_text(encoding="utf-8")
+            current = expected if text == without_block else block(text)
         except (RuntimeError, UnicodeDecodeError):
             current = None
         if current != expected:
