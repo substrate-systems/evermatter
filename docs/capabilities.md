@@ -8,12 +8,12 @@ Run `uv run python scripts/generate-capabilities.py --check` to verify it is cur
 
 ## Summary
 
-- Product commands: 53
-- Tier 1 commands: 48
+- Product commands: 54
+- Tier 1 commands: 49
 - Tier 2 commands: 5
-- Public MCP tools: 39
-- REST commands: 49
-- CLI commands: 48
+- Public MCP tools: 40
+- REST commands: 50
+- CLI commands: 49
 - Hand-registered MCP tools: none
 
 ## Hosted Cell Capability Boundary
@@ -51,6 +51,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | dismiss_saves | Direct inputs | dismiss_saves |
 | edit_note | Direct inputs | edit_memory |
 | episode_memory | Direct inputs | episode_memory |
+| find_statement | Direct inputs | find_statement |
 | govern_memory | Direct inputs | govern_memory |
 | import_memory | file, start, select, plan, apply, cancel, finish, propose, apply-proposal, acknowledge | adoption_studio |
 | inspect_name_drift | Direct inputs | inspect_name_drift |
@@ -92,6 +93,7 @@ REST and CLI calls keep the grouped commands in the following registry.
 | erase_captured_source | 1 | MCP, REST, CLI | write | no | - | - | operation_id*, source_identity*, expected_source_ref*, expected_source_hash*, response_detail | Advance retirement of one captured Source incarnation and report each component's progress. |
 | inspect_source_url | 1 | MCP, REST, CLI | read | no | - | inspect_source_url | url*, sha256 | List the Sources you may read that hold one web address, at most five, and the largest file the service accepts. |
 | inspect_name_drift | 1 | MCP, REST, CLI | read | no | - | inspect_name_drift | cursor, limit | List pages whose file name no longer follows their title, with the name each would get today. |
+| find_statement | 1 | MCP, REST, CLI | read | no | - | find_statement | wordings*, known, next | Find every stored place that still holds a statement the owner wants forgotten. Changes nothing. |
 | coordination_status | 1 | MCP, REST, CLI | read | no | - | coordination_status | - | Read writer-lease health during outages. |
 | bootstrap | 1 | MCP, REST, CLI | read | no | - | bootstrap | profile, workflow, skill_contract, section, topic | Read Evermatter's contract and live settings when missing or changed; reuse while current. |
 | search_memory | 1 | MCP, REST, CLI | read | no | query | search, find | query, types, projects, tags, speakers, file_types, exclude_file_types, categories, kinds, source_kinds, domains, relations, relation_of, relation_direction, filters, people, result_level, limit, continuation, scope, mode, detail, deep, graph, rerank, rerank_max_candidates, prefer_compiled, prefer_active, prefer_used, widen_outside_kb, graph_enrich, include_timings, explain, purpose, pending_write_refs, temporal | Search compiled knowledge and originals for an evidence gap. |

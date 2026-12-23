@@ -94,6 +94,7 @@ SAMPLES = {
     "search": {"query": "lighthouse"},
     "fetch": {"id": CLAIM},
     "find": {"query": "lighthouse", "rerank": False},
+    "find_statement": {"wordings": ["lighthouse"]},
     "suggest_links": {"path": CLAIM},
     "graph_context": {"path": CLAIM, "depth": 2},
     "viewer_map": {},
@@ -774,11 +775,19 @@ def store_read_violations(events):
 STORE_READ_GAPS: dict[str, tuple[str, frozenset[str]]] = {}
 
 
+#: Each registered read that has to read the files themselves, and why. `STORE_READ_GAPS` holds reads that a fix
+#: can bring to the store; for these the contract below would be a defect. Their own tests cover both layouts.
+READS_EVERY_FILE = {
+    "find_statement": "a page file that the store no longer answers from still holds the words "
+                      "(test_forget_find.py: a memory whose pages the store holds)",
+}
+
+
 @pytest.mark.parametrize("sample", [
     pytest.param(key, marks=pytest.mark.xfail(
         strict=True, raises=ReadSurfaceViolation, reason=STORE_READ_GAPS[key][0]
     )) if key in STORE_READ_GAPS else key
-    for key in sorted(READ_INVOCATIONS)
+    for key in sorted(READ_INVOCATIONS.keys() - READS_EVERY_FILE)
 ])
 def test_each_registered_read_uses_the_store(vault, monkeypatch, record_property, request, sample):  # noqa: F811
     """Lost content, changed refusals, projection I/O, sidecars, extra snapshots and repairs."""

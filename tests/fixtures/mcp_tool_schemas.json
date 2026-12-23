@@ -773,6 +773,7 @@
             "writer.status",
             "maintenance.name_drift",
             "sources.by_url",
+            "forget.find",
             "graph.map",
             "files.overview",
             "files.folders",

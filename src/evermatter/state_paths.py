@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import unicodedata
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -45,6 +46,7 @@ ENV_HOSTED_STATE_ROOT = "EVERMATTER_HOSTED_STATE_ROOT"
 
 #: Length cap for the human-navigability slug in a vault state key.
 _SLUG_MAX = 24
+_VAULT_STATE_KEY_RE = re.compile(r".+-[0-9a-f]{16}", re.DOTALL)
 
 
 # --------------------------------------------------------------------------- #
@@ -369,6 +371,11 @@ def vault_state_key(vault_root: Path) -> str:
     text = unicodedata.normalize("NFC", text)
     digest = hashlib.sha256(text.encode("utf-8")).hexdigest()[:16]
     return f"{_slug(resolved.name)}-{digest}"
+
+
+def is_vault_state_key(name: str) -> bool:
+    """Whether a folder name below the state root has the form of `vault_state_key`, so that it is one vault's own."""
+    return _VAULT_STATE_KEY_RE.fullmatch(name) is not None
 
 
 def validate_vault_state_directory(vault_root: Path, directory: Path) -> Path:

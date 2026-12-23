@@ -10,12 +10,12 @@
 
 ## 2. Piece 1: find
 
-- [ ] 2.1 Build twenty invented forget cases, an invented family and a generated memory of a thousand pages. No model run is needed here.
-- [ ] 2.2 Write failing tests for the walk of the searched folders, the helper folders in the user's cache among them, the unpacking of JSON, base64 and gzip, and the letter comparison with NFC and the file-name form.
-- [ ] 2.3 Build the three lists, the parts of fifty with the count not read and the call for the next part, and the count of files not checked.
-- [ ] 2.4 Serve it to the owner with full access only, with one refusal for everyone else.
-- [ ] 2.5 Keep the wordings out of the past-search list, the save queue, the logs and the stored replies and claims.
-- [ ] 2.6 Put the choosing steps and the strongest allowed answer in the reply and in the generic skill scaffold.
+- [x] 2.1 Build twenty invented forget cases, an invented family and a generated memory of a thousand pages. No model run is needed here.
+- [x] 2.2 Write failing tests for the walk of the searched folders, the helper folders in the user's cache among them, the unpacking of JSON, base64 and gzip, and the letter comparison with NFC and the file-name form.
+- [x] 2.3 Build the three lists, the parts of fifty with the count not read and the call for the next part, and the count of files not checked.
+- [x] 2.4 Serve it to the owner with full access only, with one refusal for everyone else.
+- [x] 2.5 Keep the wordings out of the past-search list, the save queue, the logs and the stored replies and claims.
+- [x] 2.6 Put the choosing steps and the strongest allowed answer in the reply and in the generic skill scaffold.
 - [ ] 2.7 Get two independent reviews.
 
 ## 3. Piece 2: remove

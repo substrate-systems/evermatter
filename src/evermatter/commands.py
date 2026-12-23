@@ -17838,6 +17838,28 @@ def op_inspect_name_drift(
     return name_drift_module.listing(vault_root, cursor=cursor, limit=limit)
 
 
+def op_find_statement(
+    vault_root: Path,
+    wordings: list[str],
+    known: list[str] | None = None,
+    next: str | None = None,
+) -> dict:
+    """Find every stored place that still holds a statement the owner wants forgotten. Changes nothing.
+
+    Owner only. Give one to ten wordings, in every form you can think of: names, short forms, other
+    languages. The reply lists the places that hold them, linked texts that you must read yourself, and how
+    many files could not be checked, then the steps to take. This release can find but not yet remove.
+
+    Args:
+        wordings: The words to look for. Case and line breaks do not matter; accents do.
+        known: Pages you already know hold the statement: refs or paths.
+        next: The value of to_read.next, for the next texts to read. Repeat the other arguments.
+    """
+    from .forget.find import find
+
+    return find(vault_root, wordings, known, next)
+
+
 def op_inspect_capture_erasure_policy(
     vault_root: Path,
     system: Annotated[str, Field(min_length=1)],
@@ -18332,6 +18354,7 @@ _SIMPLE_ACTION_DEFS: dict[str, dict] = {
             "prepare_note",
             "coordination_status",
             "inspect_name_drift",
+            "find_statement",
         ],
     },
     "connect": {
@@ -19748,6 +19771,7 @@ _SPEC: tuple[tuple, ...] = (
     ("inspect_captured_sources", op_inspect_captured_sources, 1, False, False, None, _MCRC),
     ("inspect_source_url", op_inspect_source_url, 1, False, False, None, _MCRC),
     ("inspect_name_drift", op_inspect_name_drift, 1, False, False, None, _MCRC),
+    ("find_statement", op_find_statement, 1, False, False, None, _MCRC),
     ("bootstrap", op_bootstrap, 1, False, False, None, _MCRC),
     ("search", op_search, 1, False, False, "query", _MCRC),
     ("fetch", op_fetch, 1, False, False, "id", _MCRC),
@@ -19886,6 +19910,16 @@ _PRODUCT_SPEC: tuple[tuple, ...] = (
         ("inspect_name_drift",),
         {
             "public_title": "Inspect stale file names",
+            "surface": "advanced",
+            "actions": ("review",),
+            "first_run_safe": True,
+        },
+    ),
+    (
+        "find_statement", op_find_statement, 1, False, False, None, _MCRC,
+        ("find_statement",),
+        {
+            "public_title": "Find what holds a statement to forget",
             "surface": "advanced",
             "actions": ("review",),
             "first_run_safe": True,
