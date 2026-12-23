@@ -9,6 +9,7 @@ create, the rebuild and the store thread are the real ones, and events decide th
 from __future__ import annotations
 
 import logging
+import queue
 import threading
 import time
 from contextlib import nullcontext
@@ -519,6 +520,140 @@ def test_an_inline_rebuild_that_a_read_bound_ends_can_start_again(tmp_path, monk
         projection.request_rebuild()
 
     assert len(tries) == 2 and not projection.rebuilding
+
+
+class _Builds:
+    """The builds of a projection whose drainer is the test. Each build waits until the test lets it end."""
+
+    def __init__(self, monkeypatch, root):
+        self.projection = due_state_queue._Projection(root)
+        self.before = set(threading.enumerate())
+        self.begun, self.end = queue.Queue(), queue.Queue()
+        self.by = []
+        monkeypatch.setattr(due_state_queue, "_sync", lambda: False)
+        monkeypatch.setattr(self.projection, "_build_served", self._build)
+
+    def _build(self, _build):
+        self.by.append(threading.current_thread())
+        self.begun.put(True)
+        fault = self.end.get(timeout=60)
+        if fault is not None:
+            raise fault
+        return None, {}
+
+    def threads(self):
+        return [thread for thread in threading.enumerate() if thread.name == REBUILD and thread not in self.before]
+
+    def finish(self):
+        """Let the running build end, and publish it as the drainer does."""
+        self.end.put(None)
+        _until(lambda: self.projection.handed is not None, seconds=60)
+        self.projection._round()
+
+    def close(self):
+        self.projection.stopping = True
+        for _ in self.threads():
+            self.end.put(None)
+        with self.projection.lock:
+            self.projection.lock.notify_all()
+        for thread in self.threads():
+            thread.join(60)
+
+
+@pytest.fixture
+def builds(monkeypatch, tmp_path):
+    made = _Builds(monkeypatch, tmp_path)
+    yield made
+    made.close()
+
+
+@pytest.mark.parametrize("read", ["the lost update", "nothing of it"])
+def test_a_build_handed_over_before_a_rebuild_began_starts_no_second_one(builds, read):
+    """Defect: the publish of an older build cleared the mark of the rebuild that ran, and then started another one
+    beside it for the update that the first one was there to read."""
+    projection = builds.projection
+    older = projection.lost_count
+    projection._mark_lost()
+    builds.begun.get(timeout=60)
+    projection._publish_build({}, None, older if read == "nothing of it" else projection.lost_count, 0)
+    assert len(builds.threads()) == 1 and projection.rebuilding
+    projection._mark_lost()
+    assert len(builds.threads()) == 1, "a later loss waits for the rebuild that runs"
+    builds.finish()
+    builds.begun.get(timeout=60)
+    builds.finish()
+    _until(lambda: not builds.threads(), seconds=60)
+
+    assert len(builds.by) == 2 and not projection.lost and not projection.rebuilding
+
+
+def test_a_rebuild_that_answers_the_loss_ends_after_one_build(builds):
+    """An older build that publishes meanwhile asks for no further pass over the vault."""
+    projection = builds.projection
+    projection._mark_lost()
+    builds.begun.get(timeout=60)
+    projection._publish_build({}, None, 0, 0)
+    builds.finish()
+    _until(lambda: not builds.threads(), seconds=60)
+
+    assert len(builds.by) == 1 and not projection.lost and not projection.rebuilding
+
+
+@pytest.mark.parametrize("request_of", ["a lost update", "a refused repair"])
+def test_a_request_after_the_running_build_took_its_points_gets_a_build_of_the_same_thread(
+        builds, monkeypatch, request_of):
+    """Defect: a loss that the running build could not hold got a second thread, and a refused repair got none."""
+    projection = builds.projection
+    projection._mark_lost()
+    builds.begun.get(timeout=60)
+    if request_of == "a lost update":
+        projection._mark_lost()
+    else:
+        build = projection._build_served
+
+        def refused(_build):
+            raise due_state_queue._Refused
+
+        monkeypatch.setattr(projection, "_build_served", refused)
+        with pytest.raises(due_state_queue._Refused):
+            projection.rebuild_now(dict)
+        monkeypatch.setattr(projection, "_build_served", build)
+    builds.finish()
+    builds.begun.get(timeout=60)
+    assert projection.lost is (request_of == "a lost update")
+    builds.finish()
+    _until(lambda: not builds.threads(), seconds=60)
+
+    assert len(builds.by) == 2 and len(set(builds.by)) == 1
+    assert not projection.lost and not projection.rebuilding
+
+
+@pytest.mark.parametrize("ends", ["it cannot start", "a fault that no retry follows"])
+def test_the_next_request_starts_a_rebuild_after_a_thread_that_did_not_run_to_its_end(builds, monkeypatch, ends):
+    """Defect: a rebuild whose thread did not start, or died, stayed marked as running, so none started again."""
+    projection = builds.projection
+    if ends == "it cannot start":
+        def full(_thread):
+            raise RuntimeError("can't start new thread")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(threading.Thread, "start", full)
+            projection._mark_lost()
+    else:
+        monkeypatch.setattr(threading, "excepthook", lambda _args: None)
+        projection._mark_lost()
+        builds.begun.get(timeout=60)
+        builds.end.put(SystemExit())
+        _until(lambda: not builds.threads(), seconds=60)
+    assert projection.lost and not projection.rebuilding
+    assert not projection.keep, "no build runs that needs the later items"
+    assert str(projection.root) not in due_state._WARMING
+    projection._mark_lost()
+    builds.begun.get(timeout=60)
+    builds.finish()
+    _until(lambda: not builds.threads(), seconds=60)
+
+    assert not projection.lost and not projection.rebuilding
 
 
 @pytest.mark.parametrize("cause", ["the store refuses", "a fault"])
