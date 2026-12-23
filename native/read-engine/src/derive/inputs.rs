@@ -8,8 +8,8 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 
 use super::parse::Grammar;
-use super::unicode::{casefold, strip};
-use super::{linkify_tables, lineage, media, scopes, stem, unicode_tables, units, Derived, Refusal};
+use super::unicode::{casefold, strip, Version};
+use super::{linkify_tables, lineage, media, scopes, stem, units, Derived, Refusal};
 
 #[derive(Deserialize)]
 pub struct Inputs {
@@ -173,7 +173,7 @@ impl Places {
 /// The tables and rules that this engine shares with the Python that wrote the rows.
 #[derive(Deserialize)]
 pub struct Versions {
-    pub unicode: String,
+    pub unicode: Version,
     pub stemmer: String,
     pub linkify: String,
     /// `semantic_index.PARSER_VERSION` and `page_admission.FACTS_VERSION`: the rules that this engine follows.
@@ -448,7 +448,6 @@ impl Inputs {
     pub fn checked(self) -> Result<Inputs, String> {
         let inputs = self;
         for (name, theirs, ours) in [
-            ("Unicode", &inputs.versions.unicode, unicode_tables::VERSION),
             ("stemmer", &inputs.versions.stemmer, stem::VERSION),
             ("link matcher", &inputs.versions.linkify, linkify_tables::VERSION),
         ] {
@@ -478,6 +477,7 @@ impl Inputs {
             attributes: place.lane.is_none(),
             compact_kind: &self.compact_kind,
             read_by_model: &self.media.read_by_model,
+            unicode: self.versions.unicode,
         }
     }
 }

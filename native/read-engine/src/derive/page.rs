@@ -6,7 +6,7 @@ use super::inputs::{Inputs, Place};
 use super::parse::{declared_title, first_heading, Reading};
 use super::pyjson::{dumps, UNICODE_COMPACT_SORTED};
 use super::temporal;
-use super::unicode::{split_space, strip};
+use super::unicode::{require_assigned, split_space, strip};
 use super::value::V;
 use super::{Derived, Refusal};
 use crate::json::J;
@@ -46,6 +46,7 @@ pub struct Identity {
 
 impl<'a> Page<'a> {
     pub fn new(path: &'a str, place: &'a Place, reading: &'a Reading, inputs: &'a Inputs) -> Derived<Page<'a>> {
+        require_assigned(inputs.versions.unicode, path)?;
         let fields = &reading.fields;
         if fields.has("part_of") {
             return Err(Refusal("a part of an extraction"));

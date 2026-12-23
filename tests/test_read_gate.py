@@ -18,7 +18,7 @@ from types import SimpleNamespace
 import pytest
 from test_collection_store_runtime import Client
 
-from evermatter import read_gate, runtime_state
+from evermatter import managed_stop, read_door, read_engine_client, read_gate, runtime_state
 from evermatter.cli_ops import OpError
 from evermatter.collection_store import connection, export, migration, reader_gate
 from evermatter.collection_store.runtime import CollectionStoreRuntime
@@ -243,6 +243,25 @@ def test_a_restarted_worker_refuses_the_windows_of_the_last_one_even_without_a_c
         assert door.admits() == "refuses", "after the successor serves again"
     finally:
         door.end()
+
+
+def test_a_worker_with_an_engine_and_no_door_keeps_a_gate_and_one_with_neither_writes_no_file(tmp_path, monkeypatch):
+    """Catches an engine that can make no save because its worker keeps no gate: it checks the gate at each commit."""
+    root, directory = tmp_path / "vault", tmp_path / "runtime"
+    directory.mkdir()
+    monkeypatch.setattr(managed_stop, "worker_directory", lambda: directory)
+    for name in (read_door.CONTROL_ENV, read_engine_client.SOCKET_ENV):
+        monkeypatch.delenv(name, raising=False)
+    served = ("store", "instance", 1)
+    read_gate.publish(root, served)
+    assert read_gate.frame_paths(root, runtime_state.gate_directory()) is None
+    assert not list(directory.iterdir())
+
+    monkeypatch.setenv(read_engine_client.SOCKET_ENV, str(directory / "read-engine.sock"))
+    read_gate.publish(root, served)
+    named = read_gate.frame_paths(root, runtime_state.gate_directory())
+    assert read_gate.read_state(Path(named["state"])).open and Path(named["lock"]).exists()
+    assert runtime_state.worker_directory() is None, "the other files are for a door alone"
 
 
 def test_a_receipt_needs_the_window_s_epoch_and_store_and_a_live_lease_of_the_same_token(

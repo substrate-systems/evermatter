@@ -142,10 +142,11 @@ pub struct Grammar<'a> {
     pub compact_kind: &'a str,
     /// The media whose text a model writes.
     pub read_by_model: &'a BTreeSet<String>,
+    pub unicode: unicode::Version,
 }
 
 pub fn read(stored: String, grammar: Grammar) -> Derived<Reading> {
-    unicode::require_assigned(&stored)?;
+    unicode::require_assigned(grammar.unicode, &stored)?;
     let text = line_feeds(&stored);
     let Split { header, body } = split(&text);
     let is_unclosed = header.is_none() && opens_fence(&text);
@@ -290,7 +291,9 @@ mod tests {
 
     fn read_text(text: &str) -> Reading {
         let read_by_model = BTreeSet::new();
-        read(text.to_owned(), Grammar { attributes: false, compact_kind: "", read_by_model: &read_by_model }).unwrap()
+        let unicode = unicode::Version::newest();
+        let grammar = Grammar { attributes: false, compact_kind: "", read_by_model: &read_by_model, unicode };
+        read(text.to_owned(), grammar).unwrap()
     }
 
     /// A page with `.nan` in its header that loses the proof of its scopes, because a NaN equals nothing.

@@ -342,7 +342,7 @@ impl Request {
         let mut inputs: Inputs = self.stated("inputs")?;
         inputs.unplaced = self.unplaced.clone();
         let inputs = inputs.checked().map_err(|_| Reason::RegistrySkew)?;
-        require_assigned(&self.args.to_string()).map_err(|_| Reason::ArgsUnported)?;
+        require_assigned(inputs.versions.unicode, &self.args.to_string()).map_err(|_| Reason::ArgsUnported)?;
         Ok(inputs)
     }
 

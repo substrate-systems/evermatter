@@ -19,7 +19,7 @@ use crate::derive::mentions::Index;
 use crate::derive::resolve::title_key;
 use crate::derive::rows::{Cell, Row};
 use crate::derive::tokens::Tokenizer;
-use crate::derive::unicode::casefold;
+use crate::derive::unicode::{casefold, Version};
 use crate::derive::{Derivation, Source};
 use crate::protocol::Reason;
 
@@ -41,6 +41,10 @@ pub struct Known {
 impl Known {
     pub fn of(inputs: Arc<Inputs>) -> Known {
         Known { entities: Index::new(&inputs.entity_names), inputs }
+    }
+
+    pub fn unicode(&self) -> Version {
+        self.inputs.versions.unicode
     }
 }
 

@@ -11,7 +11,7 @@ use super::review::Previewed;
 use super::rules::{New, NewType, Projects, Rules};
 use super::{back, require};
 use crate::derive::inputs::Inputs;
-use crate::derive::unicode::{casefold, is_space, lower, nfkc, require_assigned, strip};
+use crate::derive::unicode::{casefold, is_space, lower, nfkc, strip};
 use crate::derive::{carriers, text, units};
 use crate::protocol::Reason::{ArgsUnported, VaultLayout};
 use crate::save::Refusal;
@@ -129,7 +129,6 @@ pub fn read(args: &Value, inputs: &Inputs, rules: &Rules) -> Result<Call, Refusa
     }
     let links = links(wire.links.unwrap_or_default())?;
     let reason = reason(wire.unlinked_reason)?;
-    require_assigned(&wire.note)?;
     let review = wire.review.map(Previewed::read).transpose()?;
     Ok(Call { note: wire.note, observation, dates, anchor: named(wire.anchor)?, links, reason, review })
 }
@@ -139,7 +138,7 @@ pub fn words(text: &str, context: Option<String>, rules: &Rules) -> Result<(Stri
     let content = strip(text).to_owned();
     let context = named(context)?;
     for text in context.iter().chain([&content]) {
-        require(is_plain(text, rules)? && !text.is_empty(), ArgsUnported)?;
+        require(is_plain(text, rules) && !text.is_empty(), ArgsUnported)?;
     }
     require(!context.as_ref().is_some_and(|context| context.contains("[[")), ArgsUnported)?;
     Ok((content, context))
@@ -206,7 +205,7 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
     let (key, made) = new.types.get_key_value(key).ok_or_else(|| back(ArgsUnported))?;
     let title = strip(&wire.title).to_owned();
     for text in [&title, &wire.content] {
-        require(is_plain(text, rules)? && !strip(text).is_empty(), ArgsUnported)?;
+        require(is_plain(text, rules) && !strip(text).is_empty(), ArgsUnported)?;
     }
     // A line of the log or of the index would hold the link of such a title, and Python writes a link anew.
     require(!title.contains("[["), ArgsUnported)?;
@@ -217,7 +216,6 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
     let tags = clean_tags(wire.tags.unwrap_or_default(), rules)?;
     let (cited, mut sources) = (wire.sources.unwrap_or_default(), Vec::new());
     for source in &cited {
-        require_assigned(source)?;
         let source = strip(source);
         let inner = source.strip_prefix("[[").and_then(|rest| rest.strip_suffix("]]")).unwrap_or(source);
         let word = strip(inner.split('|').next().unwrap_or_default());
@@ -227,7 +225,7 @@ pub fn created<'a>(args: &Value, rules: &Rules, new: &'a New) -> Result<NewCall<
         }
     }
     let reason = reason(wire.unlinked_reason)?;
-    require(reason.as_ref().map_or(Ok(true), |reason| is_plain(reason, rules))?, ArgsUnported)?;
+    require(reason.as_ref().is_none_or(|reason| is_plain(reason, rules)), ArgsUnported)?;
     Ok(NewCall { key, made, folder, title, content: wire.content, projects, warning, cited, sources, tags, reason })
 }
 
@@ -262,7 +260,7 @@ fn projects(
 pub fn clean_tags(written: Vec<String>, rules: &Rules) -> Result<Vec<String>, Refusal> {
     let mut tags = Vec::new();
     for raw in written {
-        require(is_plain(&raw, rules)?, ArgsUnported)?;
+        require(is_plain(&raw, rules), ArgsUnported)?;
         let tag = lower(strip(&raw)).replace([' ', '_'], "-");
         if !tag.is_empty() && !tags.contains(&tag) {
             tags.push(tag);
@@ -280,9 +278,8 @@ pub fn reason(written: Option<String>) -> Result<Option<String>, Refusal> {
 }
 
 /// Whether Python stores the text as it is: it takes a secret out, and reads an origin comment as attribution.
-pub fn is_plain(text: &str, rules: &Rules) -> Result<bool, Refusal> {
-    require_assigned(text)?;
-    Ok(!rules.may_hold_a_secret(text) && !carriers::may_carry(text))
+pub fn is_plain(text: &str, rules: &Rules) -> bool {
+    !rules.may_hold_a_secret(text) && !carriers::may_carry(text)
 }
 
 /// A value that Python counts as absent when it is blank (`_resolve_governed_value` without a unit to keep it from).
@@ -305,14 +302,12 @@ pub fn categories(labels: Labels) -> Result<Vec<String>, Refusal> {
         Labels::Many(labels) if labels.iter().any(|label| label.contains(',')) => return Err(back(ArgsUnported)),
         Labels::Many(labels) => labels.join(", "),
     };
-    require_assigned(&written)?;
     let read = units::categories(&written).ok_or_else(|| back(ArgsUnported))?;
     Ok(read.into_iter().map(|(_, key)| key).collect())
 }
 
 pub fn kind(written: Option<String>, inputs: &Inputs, rules: &Rules) -> Result<Option<String>, Refusal> {
     let Some(written) = named(written)? else { return Ok(None) };
-    require_assigned(&written)?;
     let label = units::registry_label(&written);
     if label == inputs.compact_kind {
         return Ok(None);
@@ -325,7 +320,6 @@ pub fn kind(written: Option<String>, inputs: &Inputs, rules: &Rules) -> Result<O
 pub fn tags(written: Vec<String>) -> Result<Vec<String>, Refusal> {
     let mut tags: Vec<String> = Vec::new();
     for raw in written {
-        require_assigned(&raw)?;
         let tag = casefold(&nfkc(strip(&raw)));
         require(units::is_valid_tag(&tag), ArgsUnported)?;
         if !tags.contains(&tag) {
@@ -361,8 +355,6 @@ pub fn verdict(written: Option<String>, inputs: &Inputs) -> Result<Option<String
 pub fn links(written: Vec<WireLink>) -> Result<Vec<(String, String)>, Refusal> {
     let (mut links, mut seen) = (Vec::new(), BTreeSet::new());
     for link in written {
-        require_assigned(&link.relation)?;
-        require_assigned(&link.page)?;
         let link = (units::registry_label(&link.relation), strip(&link.page).to_owned());
         let is_named = !link.0.is_empty() && !link.1.is_empty() && !link.1.contains(|c| is_space(c) && c != ' ');
         require(is_named, ArgsUnported)?;

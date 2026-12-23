@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 
 use crate::derive::tokens::{is_unspaced, normalized};
-use crate::derive::unicode::{casefold, is_alnum, is_letter, is_mark, is_space, nfkc, require_assigned, strip};
+use crate::derive::unicode::{casefold, is_alnum, is_letter, is_mark, is_space, nfkc, require_assigned, strip, Version};
 use crate::derive::units::is_py_digit;
 use crate::derive::work;
-use crate::derive::Derived;
+use crate::derive::{Derived, Refusal};
 
 /// The word lists of the comparison, which Python keeps.
 #[derive(Deserialize)]
@@ -18,6 +18,9 @@ pub struct Words {
     glue: BTreeSet<String>,
     /// Words that end as a plural does and are none.
     singular: BTreeSet<String>,
+    /// The worker's version, which the state holds beside the rules. Without it only ASCII compares.
+    #[serde(skip)]
+    pub unicode: Option<Version>,
 }
 
 impl Words {
@@ -25,7 +28,7 @@ impl Words {
     pub fn terms<'a>(&self, texts: impl IntoIterator<Item = &'a str>) -> Derived<BTreeSet<String>> {
         let mut terms = BTreeSet::new();
         for text in texts {
-            require_assigned(text)?;
+            self.require_assigned(text)?;
             for word in words(&casefold(&plain(text))).iter().filter(|word| self.is_term(word)) {
                 let folded = self.fold(word);
                 if self.is_term(&folded) {
@@ -38,14 +41,22 @@ impl Words {
 
     /// `collection_claims.fold_value`: one whole value as a key.
     pub fn value(&self, text: &str) -> Derived<String> {
-        require_assigned(text)?;
+        self.require_assigned(text)?;
         Ok(self.fold(&plain(text)))
     }
 
     /// `vocabulary_fold.fold_term`: what the forms of one tag have in common.
     pub fn key(&self, text: &str) -> Derived<String> {
-        require_assigned(text)?;
+        self.require_assigned(text)?;
         Ok(self.fold(text))
+    }
+
+    fn require_assigned(&self, text: &str) -> Derived<()> {
+        match self.unicode {
+            Some(version) => require_assigned(version, text),
+            None if text.is_ascii() => Ok(()),
+            None => Err(Refusal("words without the worker's Unicode version")),
+        }
     }
 
     /// `structure_promotion._is_term`.
