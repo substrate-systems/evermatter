@@ -6,7 +6,15 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from . import context_pack, epistemic_graph, get_page, memory_refs, note_types, vault
+from . import (
+    context_pack,
+    epistemic_graph,
+    get_page,
+    memory_refs,
+    note_types,
+    source_corrections,
+    vault,
+)
 from . import find as find_module
 from .find_types import Hit, ParsedPage
 from .governance import egress
@@ -201,11 +209,17 @@ def assemble_context(
 
 
 def _canonical_path(vault_root: Path, path: str, keep: Any) -> str:
-    """The page `path` names, refused exactly as a missing page when withheld."""
+    """The page that speaks for `path`, refused exactly as a missing page when withheld."""
     try:
         canonical_path = get_page.get_page(vault_root, path=path).path
+        # A corrected Source is answered by its replacement, as a page read is.
+        canonical_path = source_corrections.speaking_path(vault_root, canonical_path)
     except get_page.GetError as exc:
         raise ValueError(f"{exc.code}: {exc.reason}") from exc
+    except source_corrections.SourceCorrectionUnavailable:
+        raise ValueError(
+            f"NOT_FOUND: file does not exist: {get_page.missing_path_for(path)}"
+        ) from None
     if keep is not None and not keep(canonical_path):
         raise ValueError(f"NOT_FOUND: file does not exist: {get_page.missing_path_for(path)}")
     return canonical_path

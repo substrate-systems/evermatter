@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from . import vault
+from . import source_corrections, vault
 from .cli_ops import OpError
 from .vault import find_body_wikilinks
 
@@ -28,7 +28,8 @@ def link_summary(vault_root: Path, rel_path: str, body: str) -> dict:
     saved pages wait for their rows than one check reads.
     Inbound links resolve over the reader's view: for a reader other than the
     owner a bare link counts as inbound when this page's basename is unique
-    among the pages it may see.
+    among the pages it may see. A Source that a correction replaced is no inbound link; an
+    outbound link to one stays, because it is this page's own text.
     """
     from .governance import egress
     from .vault_store import read as store_read
@@ -46,6 +47,7 @@ def link_summary(vault_root: Path, rel_path: str, body: str) -> dict:
             if error.code != store_read.DERIVED_BEHIND:
                 raise
             matches = None  # pages still waiting for their rows: unknown, and the page read stands
-    inbound = None if matches is None else [match.as_dict() for match in matches]
+    replaced = source_corrections.silence(vault_root)
+    inbound = None if matches is None else [match.as_dict() for match in matches if not replaced.covers(match.path)]
     prose = egress.prose_for_caller(vault_root, body, owner_path=rel_path)
     return {"inbound": inbound, "outbound": outbound_link_targets(prose)}

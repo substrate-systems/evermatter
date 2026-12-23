@@ -102,6 +102,7 @@ from . import (
     owner_relation_review,
     page_ids,
     published_admission,
+    source_corrections,
 )
 from . import promotions as promotions_module
 from . import review_state as review_state_module
@@ -4531,6 +4532,9 @@ def served_entries(
         vault_root, today=today, now=now, principal=principal, purpose=purpose,
         paths=paths, recover=recover, payload=payload,
     )
+    # The projection may still hold an item on a Source that a correction replaced since it was written.
+    if replaced := source_corrections.silence(vault_root):
+        rows = [row for row in rows if not replaced.covers(str(row.get("path") or ""))]
     return rows if include_triaged else [row for row in rows if not row.get(TRIAGED)]
 
 

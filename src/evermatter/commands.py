@@ -3573,19 +3573,10 @@ def op_find(
                 refs = ref_index.refs_for_paths(
                     [str(hit.get("path") or "") for hit in hit_dicts]
                 )
-            basis = note_types.Basis(vault_root)
-            source_refs: dict[str, str] = {}
             for hit in hit_dicts:
                 ref = refs.get(str(hit.get("path") or ""))
                 if ref:
                     hit["ref"] = ref
-                    if basis.selects(hit.get("type"), note_types.captured_source):
-                        source_refs[str(hit["path"])] = ref
-            # One receipt lookup per Source hit, so a reader of a stale Source learns its successor.
-            successors = source_corrections.corrected_by(vault_root, source_refs) if source_refs else {}
-            for hit in hit_dicts:
-                if successor := successors.get(str(hit.get("path") or "")):
-                    hit["corrected_by"] = successor
         if retrieval_trace is not None:
             retrieval_explain_module.attach_hit_explanations(retrieval_trace, hit_dicts)
         # Notices occupy only the slots the over-fetch pool could not backfill.
@@ -3820,7 +3811,6 @@ def _search_result_from_hit(hit: dict) -> SearchResult:
         capture_date_source=hit.get("capture_date_source"),
         label=hit.get("label"),
         ref=hit.get("ref"),
-        corrected_by=hit.get("corrected_by"),
     )
     return {"id": path, "title": title, "url": _citation_url(path), "metadata": metadata}
 
@@ -4212,6 +4202,9 @@ def op_graph_context(
         # A memory ref is resolved over the pages this caller may see for the purpose it declares.
         with principal_module.declared_purpose_scope(purpose):
             path = _resolve_memory_identifier(vault_root, path)
+            # A corrected Source is answered by its replacement; one that nobody may read stays a page without seeds.
+            with suppress(source_corrections.SourceCorrectionUnavailable):
+                path = source_corrections.speaking_path(vault_root, path)
     with governed_reads(vault_root, purpose=purpose) as restricted_store:
         context = epistemic_graph_module.graph_context(
             vault_root,
@@ -7376,6 +7369,9 @@ def op_list_inbound_links(
                 vault_root, target_norm, visible=visible, governed=restricted,
             )
             payload = result.as_dict()
+            if replaced := source_corrections.silence(vault_root):
+                payload["inbound"] = [row for row in payload["inbound"] if not replaced.covers(row["path"])]
+                payload["count"] = len(payload["inbound"])
     for row in payload.get("inbound", ()):
         row["origin"] = "wikilink"
     admitted = [] if refused else [page for page in pages if visible is None or visible(page)]
@@ -10118,17 +10114,18 @@ def _show_links_by_title(vault_root: Path, result: dict) -> dict:
         return vault.render_title_links(text, vault_root, resolver=resolver, visible=visible).text
 
     shown_result = dict(result)
-    if isinstance(body, str):
-        shown_result["body"] = shown(body)
-        # `include_raw` also returns the whole file; its body ends the file, so it reads like `body`.
-        content = result.get("content")
-        if isinstance(content, str) and content.endswith(body):
-            shown_result["content"] = content[: len(content) - len(body)] + shown_result["body"]
-    if isinstance(units, list):
-        shown_result["units"] = [
-            {**unit, "text": shown(unit["text"])} if isinstance(unit, dict) and isinstance(unit.get("text"), str) else unit
-            for unit in units
-        ]
+    with source_corrections.one_request():
+        if isinstance(body, str):
+            shown_result["body"] = shown(body)
+            # `include_raw` also returns the whole file; its body ends the file, so it reads like `body`.
+            content = result.get("content")
+            if isinstance(content, str) and content.endswith(body):
+                shown_result["content"] = content[: len(content) - len(body)] + shown_result["body"]
+        if isinstance(units, list):
+            shown_result["units"] = [
+                {**unit, "text": shown(unit["text"])} if isinstance(unit, dict) and isinstance(unit.get("text"), str) else unit
+                for unit in units
+            ]
     return shown_result
 
 
