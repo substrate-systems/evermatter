@@ -304,7 +304,9 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             await asyncio.to_thread(save, vault_root, path, await asyncio.to_thread(stored, vault_root, path) + LINKS)
             marked = f"{INSIGHTS}/L'été — harbour, quay (old) & b; c + d.md"
             await asyncio.to_thread(save, vault_root, marked, "---\ntype: insight\n---\n\nSee [[Odd scalars]].\n")
-            for rel in (path, odd, marked):
+            bare = f"{INSIGHTS}/bare-page.md"
+            await asyncio.to_thread(save, vault_root, bare, "# A page with no header\n\nSee [[Odd scalars]].\n")
+            for rel in (path, odd, marked, bare):
                 await derived(vault_root, rel)
 
             read = await python_read(client, {"page": path}, current=vault_root)
@@ -328,6 +330,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "path with the marks of a title": {"page": marked},
                 "file name with the marks of a title": {"page": marked.rpartition("/")[2].removesuffix(".md")},
                 "frontmatter of a path with marks": {"page": marked, **HEADER},
+                "page with no header": {"page": bare},
+                "frontmatter of a page with no header": {"page": bare, **HEADER},
                 "no option": {"page": path, "options": {}},
                 "the option, off": {"page": path, "options": {"frontmatter_only": False}},
             }

@@ -593,6 +593,12 @@ UNPORTED_FRONTMATTER_KEYS = (  # nosemgrep: ep-word-set -- the port's own closed
     "extraction_parts",
 )
 
+#: Those of them that also change a read of the frontmatter alone: what decides whether the page may be read. The
+#: engine tells by itself when Python adds `ocr_text_available`.
+UNPORTED_HEADER_KEYS = (  # nosemgrep: ep-word-set -- a part of the closed set above
+    "governance_companion", "raw_protection", "container_member",
+)
+
 
 def principal_frame(vault_root: str | os.PathLike[str], who: Any) -> dict[str, Any]:
     """The frame's ``principal``: who asks, and whether anything could be withheld from them."""
@@ -759,6 +765,7 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
             "note_types": hashlib.sha256(pack).hexdigest(),
         },
         "refuse_keys": list(UNPORTED_FRONTMATTER_KEYS),
+        "refuse_header_keys": list(UNPORTED_HEADER_KEYS),
         "reserved": {
             "exact": sorted({name.lower() for descriptor in descriptors for name in descriptor.exact}),
             "trees": sorted({name.lower() for descriptor in descriptors for name in descriptor.trees}),

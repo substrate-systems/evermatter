@@ -68,6 +68,8 @@ pub struct State {
     registry: Registry,
     /// Frontmatter keys that make a read add fields or windows this port does not render.
     refuse_keys: Vec<String>,
+    /// Those of them that also change a read of the frontmatter alone.
+    refuse_header_keys: Vec<String>,
     reserved: Reserved,
     scan_skip: ScanSkip,
 }
@@ -646,6 +648,8 @@ struct Page {
     sha256: String,
     mtime_ns: i64,
     revision: i64,
+    /// Whether the page has a header. One without it reads as an empty mapping.
+    headed: bool,
     frontmatter: Y,
     body: String,
 }
@@ -690,7 +694,6 @@ impl Page {
         sha256: String,
         mtime_ns: i64,
         revision: i64,
-        state: &State,
         control: &Control,
     ) -> Result<Page, Reason> {
         if sha256::hex_digest(&bytes) != sha256 {
@@ -700,22 +703,21 @@ impl Page {
         if !plain_text(&text) {
             return Err(Reason::PageUnported);
         }
-        let (header, body) = split_frontmatter(&text).ok_or(Reason::PageUnported)?;
-        let frontmatter = yaml::parse_while(header, Mode::Frontmatter, &|| !control.late())
-            .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?;
-        if state
-            .refuse_keys
-            .iter()
-            .any(|key| frontmatter.get(key).is_some())
-        {
-            return Err(Reason::PageUnported);
-        }
-        let body = body.to_owned();
+        let headed = text.starts_with("---");
+        let (frontmatter, body) = if headed {
+            let (header, body) = split_frontmatter(&text).ok_or(Reason::PageUnported)?;
+            let read = yaml::parse_while(header, Mode::Frontmatter, &|| !control.late())
+                .map_err(|error| if error == yaml::STOPPED { Reason::Deadline } else { Reason::PageUnported })?;
+            (read, body.to_owned())
+        } else {
+            (Y::Map(Vec::new()), text)
+        };
         Ok(Page {
             path,
             sha256,
             mtime_ns,
             revision,
+            headed,
             frontmatter,
             body,
         })
@@ -936,7 +938,7 @@ impl Reader<'_> {
             .optional()
             .map_err(self.fail(Reason::StoreError))?;
         row.map(|(body, sha256, mtime_ns, revision)| {
-            Page::parse(path.to_owned(), body, sha256, mtime_ns, revision, self.state, self.control)
+            Page::parse(path.to_owned(), body, sha256, mtime_ns, revision, self.control)
         })
         .transpose()
     }
@@ -1112,8 +1114,8 @@ impl Reader<'_> {
             .map_err(self.fail(Reason::StoreError))
     }
 
-    /// The stored frontmatter (`store_pages.frontmatter_json`) names no key the port refuses.
-    fn stored_frontmatter_plain(&self, path: &str) -> Result<bool, Reason> {
+    /// The stored frontmatter (`store_pages.frontmatter_json`) names no key of `refused`.
+    fn stored_frontmatter_plain(&self, path: &str, refused: &[String]) -> Result<bool, Reason> {
         // The column is Python's `json.dumps`, which writes `Infinity` and `NaN`: SQLite reads them as JSON5,
         // where serde_json refuses the row and would refuse every page with a `.inf` value.
         let shape: Option<String> = self
@@ -1141,7 +1143,7 @@ impl Reader<'_> {
             .query_map([path], |row| row.get::<_, String>(0))
             .and_then(|rows| rows.collect::<Result<Vec<_>, _>>())
             .map_err(self.fail(Reason::StoreError))?;
-        Ok(!keys.iter().any(|key| self.state.refuse_keys.contains(key)))
+        Ok(!keys.iter().any(|key| refused.contains(key)))
     }
 }
 
@@ -1259,11 +1261,17 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if let Identity::Valid(id) = &held {
         state.current(id)?;
     }
+    let header_only = admitted.header_only;
     let raw = raw_type(&page.frontmatter)?;
-    if raw && !admitted.header_only && !state.sources.whole(&page.body) {
+    if raw && !header_only && !state.sources.whole(&page.body) {
         return Err(Reason::PageUnported);
     }
-    if reader.superseded(&page.path)? || !reader.stored_frontmatter_plain(&page.path)? {
+    let refused = if header_only { &state.refuse_header_keys } else { &state.refuse_keys };
+    if refused.iter().any(|key| page.frontmatter.get(key).is_some())
+        || (header_only && ocr_told(&page.frontmatter))
+        || reader.superseded(&page.path)?
+        || !reader.stored_frontmatter_plain(&page.path, refused)?
+    {
         return Err(Reason::PageUnported);
     }
     let derived = !reader.pending(&page.path)?;
@@ -1291,7 +1299,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             Some(id)
         }
     };
-    if admitted.header_only {
+    if header_only {
         control.stop_reason().map_or(Ok(()), Err)?;
         return header(request, &page, reference.as_deref(), state, revision);
     }
@@ -1313,6 +1321,13 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let shown = shown_body(&reader, admitted, &page, state.surface.links_by_title && !raw)?;
     control.stop_reason().map_or(Ok(()), Err)?;
     render(request, &page, reference.as_deref(), shown, cited, state, revision)
+}
+
+/// Whether Python may add `ocr_text_available`, which it does for a picture whose text was taken out of it.
+fn ocr_told(frontmatter: &Y) -> bool {
+    let is = |key: &str, value: &str| matches!(frontmatter.get(key), Some(Y::Str(text)) if text == value);
+    let untyped = matches!(frontmatter.get("media_type"), None | Some(Y::Null));
+    is("processing_state", "completed") && (untyped || is("media_type", "image"))
 }
 
 /// The body with its links shown by title where Python shows them, and the linked pages that decided it.
@@ -1400,7 +1415,7 @@ fn header(
         ("title".to_owned(), J::Str(display_title(&page.path, Some(&page.frontmatter), &page.body)?)),
         ("id".to_owned(), J::Str(page_id(reference, &page.path, &page.sha256))),
         ("frontmatter".to_owned(), page.frontmatter.to_json()),
-        ("has_frontmatter".to_owned(), J::Bool(true)),
+        ("has_frontmatter".to_owned(), J::Bool(page.headed)),
     ];
     fields.extend(memory_ref.as_deref().map(|memory_ref| ("ref".to_owned(), J::str(memory_ref))));
     Ok(served(request, page, memory_ref, fields, Vec::new(), true, revision))
@@ -1563,7 +1578,7 @@ mod tests {
             "links": {"title_refused": ["#", "/"], "picture": "image", "budget": 200},
             "sources": {"corrections": "/none", "extracted": "## Extracted text", "window": 5},
             "registry": {"note_types": ""},
-            "refuse_keys": ["media_type"],
+            "refuse_keys": ["media_type"], "refuse_header_keys": [],
             "reserved": {"exact": ["collections.sqlite"], "trees": ["face-deletion"]},
             "scan_skip": {"names": ["_trash"], "prefixes": [".exomem-batch-"]},
         }))
@@ -1590,6 +1605,7 @@ mod tests {
             assert_eq!(read(serde_json::json!({"page": "a", "options": options})), Ok(("a".into(), header_only)));
         }
         for options in [
+            serde_json::json!({"include_raw": true}),
             serde_json::json!({"frontmatter_only": "true"}),
             serde_json::json!({"frontmatter_only": true, "links": true}),
             serde_json::json!({"for_edit": true}),
@@ -1697,6 +1713,7 @@ mod tests {
             sha256: String::new(),
             mtime_ns: 1_797_874_478_403_852_000,
             revision: 1,
+            headed: true,
             frontmatter: yaml::parse(frontmatter, Mode::Frontmatter).unwrap(),
             body: body.into(),
         }

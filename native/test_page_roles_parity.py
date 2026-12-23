@@ -66,6 +66,13 @@ WINDOWED = {
     f"{SOURCES}/parted.md": "---\ntype: source\nextraction_parts: 2\n---\n\n## Extracted text\n\nThe first part.\n",
 }
 
+#: The page of a picture, before and after the text in it was read.
+PHOTO = (
+    "---\ntype: source\nevidence_file: Knowledge Base/Evidence/photo.png\nbinary_sha256: '0'\nbinary_size: 12\n"
+    "media_type: image\nextracted_by: ocr-v1:1:tesseract\nprocessing_state: {}\n---\n\n# Quay photo\n"
+)
+PHOTOS = {f"{SOURCES}/{state}-photo.md": PHOTO.format(state) for state in ("queued", "completed")}
+
 
 def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # noqa: F811
     _, socket_path = engine
@@ -87,9 +94,9 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
                 return oracle
 
             tides = {TIDES: "---\ntype: tide-table\n---\n\n# North tides\n"}
-            for rel, text in {**PAGES, **WINDOWED, **tides}.items():
+            for rel, text in {**PAGES, **WINDOWED, **PHOTOS, **tides}.items():
                 await asyncio.to_thread(save, vault_root, rel, text)
-            for rel in (*PAGES, *WINDOWED, *tides):
+            for rel in (*PAGES, *WINDOWED, *PHOTOS, *tides):
                 await derived(vault_root, rel)
             replies = {}
             for rel in PAGES:
@@ -99,10 +106,13 @@ def test_a_page_of_each_role_reads_as_python_shows_it(vault_root, engine):  # no
             versioned = [rel.rsplit("/", 1)[-1] for rel, reply in replies.items() if "evidence_version" in reply]
             assert versioned == ["plain.md", "bound.md", "extracted.md", "letter.md"]
             assert "[[Odd scalars.md]] -->" in replies[f"{SOURCES}/bound.md"]["body"], "a source keeps its links as captured"
-            for rel in WINDOWED:
-                # Python answers with a window of the first; the second names a part that is not there.
+            for rel in (*WINDOWED, *PHOTOS):
+                # Python answers with a window of the first, names a missing part of the second, and shows a picture's file.
                 await refused(rel, "page_unported")
-            same_reply(*await both(f"{SOURCES}/long.md", **HEADER), "the frontmatter of a page with windows")
+            read_photo = f"{SOURCES}/completed-photo.md"
+            for rel in {*WINDOWED, *PHOTOS} - {read_photo}:
+                same_reply(*await both(rel, **HEADER), f"the frontmatter of {rel}")
+            assert (await refused(read_photo, "page_unported", **HEADER))["ocr_text_available"] is True
             assert (await refused(TIDES, "page_unported"))["title"] == "North tides"
 
             # A saved source, by each name, until a correction takes its place. Nothing in the old page says so.
