@@ -101,7 +101,15 @@ class Filed(NamedTuple):
     """Does for a terminal of the core what this process does after it kept such files itself."""
 
 
-_FILED: dict[str, Callable[[LeaseManager, Path, Mapping[str, Any]], AbstractContextManager[Filed]]] = {}
+def _source_files(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> AbstractContextManager[Filed]:
+    from . import save_state_files
+
+    return save_state_files.hold(manager, root, wire)
+
+
+_FILED: dict[str, Callable[[LeaseManager, Path, Mapping[str, Any]], AbstractContextManager[Filed]]] = {
+    "save_source": _source_files,
+}
 """Who holds the files of a save, by its public command. It stands around both writers, so that no file is claimed twice."""
 
 
