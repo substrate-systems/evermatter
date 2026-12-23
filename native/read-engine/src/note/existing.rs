@@ -251,7 +251,7 @@ impl Sides<'_> {
     ) -> Result<Plan, Refusal> {
         let Sides { request, store, held, .. } = *self;
         let Note { side: note, units, .. } = self.note;
-        let (inputs, rules, given) = (&*self.vault.inputs, &*self.vault.rules, &request.given);
+        let (inputs, rules, given) = (&*self.vault.inputs, &self.vault.rules, &request.given);
         require(!is_shared(store, &note.id, &held.path)?, PageUnported)?;
         // The owner sees a change of a profile before it is saved.
         let is_profile = note_type(self.after, rules)?.1.is_profile;

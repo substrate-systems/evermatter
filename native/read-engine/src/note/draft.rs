@@ -75,7 +75,7 @@ pub fn draft<'a>(
     given: &Given,
     call: NewCall<'a>,
 ) -> Result<Draft<'a>, Refusal> {
-    let (inputs, rules, made) = (&*vault.inputs, &*vault.rules, call.made);
+    let (inputs, rules, made) = (&*vault.inputs, &vault.rules, call.made);
     settled(store, inputs, rules)?;
     tags::check(store, &call.tags, new, &rules.routing.words)?;
     let mut names = Resolver::over(store, inputs, rules)?;
@@ -186,7 +186,7 @@ impl Draft<'_> {
 }
 
 /// Whether the page keeps its name and its title from a new one.
-pub fn holds_name(vault: &Vault, store: &Connection, path: &str) -> Result<bool, Refusal> {
+fn holds_name(vault: &Vault, store: &Connection, path: &str) -> Result<bool, Refusal> {
     match vault.rules.loose.get(path) {
         Some((_, holds)) => Ok(*holds),
         None => Ok(vault.inputs.place(store, path)?.holds_name),

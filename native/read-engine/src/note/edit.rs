@@ -203,7 +203,7 @@ impl Writer<'_, '_> {
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules) = (&*vault.inputs, &*vault.rules);
+    let (inputs, rules) = (&*vault.inputs, &vault.rules);
     let call = read(&request.args, rules)?;
     settled(store, inputs, rules)?;
     // Python brings the index pages up to date on every edit.

@@ -3238,6 +3238,8 @@ class Admission:
         except Exception:  # noqa: BLE001 - an intake fault must not stop an ordinary save
             log.warning("write intake could not read its queue", exc_info=True)
             backlog = False
+        if backlog and self._key_is_claimed():
+            return self._answer_from_claim(call, started)
         if backlog and self.certain_refusal() is not None:
             # Refused whether it runs after the queue or never: waiting would only delay the answer.
             raise self.refusal
@@ -3258,20 +3260,64 @@ class Admission:
         except OpError as error:
             if error.code not in ACCEPTED_REFUSALS or error.details.get("committed") is not False:
                 raise
-            if self.certain_refusal() is not None:
-                raise self.refusal from error
-            try:
-                # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
-                # the queued row says why it waited and the cause can be counted.
-                return self._accept(reason=str(error.details.get("cause") or error.code), started=started)
-            except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal, _HeldDuringAdmission):
-                raise
-            except Exception:  # noqa: BLE001 - an intake that cannot write leaves today's refusal
-                log.warning("write intake could not accept a %s save", self.command.name, exc_info=True)
-                raise error from None
+            # A full line or a busy store refuses a call before anything reads the claim of its key, so that refusal
+            # speaks of this send alone.
+            if not self._key_is_claimed():
+                if self.certain_refusal() is not None:
+                    raise self.refusal from error
+                try:
+                    # The refusal's cause when it names one (a spent call budget, a moved auxiliary), so
+                    # the queued row says why it waited and the cause can be counted.
+                    return self._accept(reason=str(error.details.get("cause") or error.code), started=started)
+                except (_ReceiptUnavailable, _ScopedRetryUnavailable, _IntakeCapacityRefusal, _HeldDuringAdmission):
+                    raise
+                except Exception:  # noqa: BLE001 - an intake that cannot write leaves today's refusal
+                    log.warning("write intake could not accept a %s save", self.command.name, exc_info=True)
+                    raise error from None
         finally:
             _QUEUEABLE.reset(queueable)
             _WAIT_CAP.reset(token)
+        return self._answer_from_claim(call, started)
+
+    def _key_is_claimed(self) -> bool:
+        """Whether a save of this call's own key exists, still runs or cannot be ruled out in time. The queue runs a call
+        under its receipt's key, so it would save such a call again."""
+        from .writer_lease import get_manager
+
+        if self.identity is None:
+            return False
+        try:
+            return get_manager().idempotency.has_retained_claim(self.identity)
+        except (OSError, sqlite3.Error, OpError, RuntimeError):
+            log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)
+            return True
+
+    def _answer_from_claim(self, call: Callable[[], Any], started: float) -> Any:
+        """Answer a call whose key has a save already; never queue it.
+
+        The call's own route answers from the claim, with its ordinary wait. Where a busy refusal ends that wait too,
+        nothing on the route has read the claim, so the claim says here what became of the save.
+        """
+        from .write_intake_kept import already_landed_answer
+        from .writer_lease import get_manager
+
+        note_resend()
+        try:
+            return self._with_open_receipt(call, started)
+        except OpError as error:
+            if error.code not in ACCEPTED_REFUSALS or error.details.get("committed") is not False:
+                raise
+            claims, landed = get_manager().idempotency, None
+            try:
+                if claims.completed_claim(self.identity) is not None:
+                    return already_landed_answer()
+                landed = claims.earlier_attempt_committed(self.identity.key, self.identity.digest)
+            except (OSError, sqlite3.Error, OpError, RuntimeError):
+                log.warning("write intake could not read the claim of a %s save", self.command.name, exc_info=True)
+            # A claim that is gone by now proves nothing either: the call may have replaced one of unknown outcome.
+            error.details["committed"] = landed or None
+            error.remediation = "An earlier send of this save may have landed. Send the same save again to learn it."
+            raise
 
     def _with_open_receipt(self, call: Callable[[], Any], started: float) -> Any:
         """Run the save; an uncertain outcome answers "Not confirmed yet" with an open receipt that settles it.

@@ -104,10 +104,9 @@ impl From<crate::derive::Refusal> for Refusal {
 }
 
 /// What the registries and the layout of the vault say, as Python states it.
-#[derive(Clone)]
 struct Vault {
     inputs: Arc<Inputs>,
-    rules: Arc<Rules>,
+    rules: Rules,
 }
 
 impl Vault {
@@ -122,7 +121,7 @@ impl Vault {
         request.agrees(!rules.has_contracts, "the vault has contracts of its own")?;
         request.agrees(rules.routing.fits(store)?, "the store's collections are not the ones of the state")?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
-        Ok(Vault { inputs: Arc::new(inputs), rules: Arc::new(rules) })
+        Ok(Vault { inputs: Arc::new(inputs), rules })
     }
 }
 
@@ -159,7 +158,7 @@ fn changed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 /// One unit of a stored note that is new, takes the place of an older one or gets other words.
 fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules, given) = (&*vault.inputs, &*vault.rules, &request.given);
+    let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     let (mut call, claim) = match Act::of(&request.args) {
         Some(act) => claim::read(act, &request.args, inputs, rules).map(|(call, claim)| (call, Some(claim)))?,
         None => (args::read(&request.args, inputs, rules)?, None),

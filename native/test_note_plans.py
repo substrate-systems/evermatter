@@ -40,7 +40,7 @@ STEPS[ADD] = {
     "plain": {0: None},
     "unicode": {0: None},
     "linked": {0: None},
-    "linked_unit": {1: "name_unresolved"},  # the unit has no name yet, and Python writes one into its page
+    "linked_unit": {1: "page_unported"},  # the unit has no name yet, and Python writes one into its page
     "twice": {0: None, 1: None},
     "preview": {0: "args_unported"},  # nothing is saved
     "long_page": {0: None},

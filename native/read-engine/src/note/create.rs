@@ -5,10 +5,9 @@ use rusqlite::Connection;
 
 use super::args;
 use super::created::{Ground, Saved};
-use super::draft::{draft, holds_name, named_page, Draft};
+use super::draft::{draft, named_page, Draft};
 use super::links::repr;
 use super::logged::Record;
-use super::naming::named;
 use super::page::stored;
 use super::terminal::{texts, Note, Route};
 use super::{back, intents, require, units_in, Vault};
@@ -32,7 +31,7 @@ const COUNTS: &str = "## Counts";
 
 pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
-    let (inputs, rules, given) = (&*vault.inputs, &*vault.rules, &request.given);
+    let (inputs, rules, given) = (&*vault.inputs, &vault.rules, &request.given);
     let new = rules.new.as_ref().ok_or_else(|| back(VaultLayout))?;
     let draft = draft(&vault, new, store, given, args::created(&request.args, rules, new)?)?;
     let units = units_in(&draft.reading, inputs)?;
@@ -92,8 +91,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // Python's log of the writes names this save and its sources in words of its own.
     let logged = J::obj([("tool", J::str(LOGGED)), ("cited_sources", texts(&call.cited))]);
     intents.push(J::obj([("logged", logged)]));
-    let (stated, entities, stem) = (vault.clone(), rules.entities.clone(), named.stem);
-    let is_vault_wide = new.names.is_vault_wide;
+    let entities = rules.entities.clone();
     Ok(Plan {
         operation: COMMAND.to_owned(),
         writes,
@@ -102,16 +100,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         landings: Vec::new(),
         entities,
         meta: Vec::new(),
-        records: Some(Box::new(move |store, _| {
-            // Another save may have taken the name since.
-            let rivals = if is_vault_wide { self::named(store, &stem)? } else { Vec::new() };
-            for path in rivals {
-                if holds_name(&stated, store, &path)? {
-                    return Err(Refusal::Conflict);
-                }
-            }
-            Ok(J::Bool(basis.stands(store)?))
-        })),
+        records: Some(Box::new(move |store, _| Ok(J::Bool(basis.stands(store)?)))),
         derived: Some(vault.inputs.clone()),
         collection_free: true,
         intents,
@@ -128,7 +117,7 @@ fn activity(
     day: &str,
     record: String,
 ) -> Result<Vec<Write>, Refusal> {
-    let (inputs, rules, call, second) = (&*vault.inputs, &*vault.rules, &draft.call, &draft.second);
+    let (inputs, rules, call, second) = (&*vault.inputs, &vault.rules, &draft.call, &draft.second);
     let (made, title, cited) = (call.made, &call.title, draft.sources.len());
     let listing = rules.listing.as_ref().ok_or_else(|| back(VaultLayout))?;
     // One more is right only while the pages are as many as Python found.
