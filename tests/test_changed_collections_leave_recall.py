@@ -8,6 +8,7 @@ before the file follows. So each case is asked in a vault of files, and in a sto
 from __future__ import annotations
 
 import uuid
+from contextlib import closing
 
 import pytest
 import test_deleted_pages_leave_recall as pages
@@ -22,8 +23,9 @@ from test_vault_store_migration import vault  # noqa: F401 - the store fixtures'
 from test_vault_store_served import store_thread
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import context_views
+from evermatter import context_catalogue, context_views, working_set_index
 from evermatter.collection_store import capability, runtime, views
+from evermatter.governance import principal
 from evermatter.vault_store import derivation, projector
 
 pytestmark = pytest.mark.timeout(300)  # a store with its whole service starts slowly on a busy machine
@@ -237,3 +239,27 @@ def test_a_state_is_not_said_again_once_its_row_changed(kept, monkeypatch, calle
     kept.warm()
     state = _state(_recall(kept.root, "", caller), CRANE)
     assert CRACKED not in state and (REPAIRED in state) == (quoted and change == "edited")
+
+
+@pytest.mark.parametrize("kept", ["store"], indirect=True)
+def test_a_store_tells_a_changed_collection_from_the_others_before_its_file_follows(kept, monkeypatch):
+    """The index signs a stored collection by its manifest's hash, so a comparison of files would take each for changed.
+
+    A recall reads a bounded number of changed pages again, and the unchanged collections would use it up.
+    """
+    kept.warm()
+    _freeze(monkeypatch)
+
+    def changed() -> tuple[dict[str, bool], set[str]]:
+        with (
+            principal.request_scope(OWNER),
+            closing(context_catalogue.ContextCatalogue(kept.root)) as catalogue,
+            closing(working_set_index.WorkingSetIndex(kept.root)) as index,
+        ):
+            index.follow_the_vault(collections=True)
+            return context_catalogue.pages_behind(kept.root, catalogue.collection_signatures()), set(index._moved)
+
+    assert changed() == ({}, set())
+    kept.revise(CRANE, kept.manifest(HOIST_TITLE, HOISTS, name=CRANE_TITLE))
+    for files in kept.states_of_files():
+        assert changed() == ({CRANE: True}, {CRANE}), files
