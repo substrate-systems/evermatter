@@ -72,7 +72,7 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
    - The names in a call hold at most 600 characters, so that the reply can repeat it. The best ranked rows are kept, and the entry says that the call leaves rows out. A key that cannot be shown gives the collection's plain call, and the entry says that too.
    - Its order is the date order where a declared index leads with that date, else the query's default order.
    - At most 50 matching rows of a collection are read and checked. The entry counts further ones as the index gave them.
-   - An entry without room for its rows still counts them and says how to read them. So `limits` does not call them unchecked. When no entry has room, `user_summary` says that recall reached Records, not that nothing matched.
+   - An entry without room for its rows still counts them and says how to read them. So `limits` does not call them unchecked. When no entry has room and recall found nothing else, `user_summary` says that recall reached Records, not that nothing matched.
    - An entry with another strong route keeps the call that it has today. That call has no filter, so it returns the matching rows among all others.
 
 13. **The next step.** *Reached by words* means that no strong route but words reached the collection. Such an entry never gives `records_query`. The turn gets the move that it would get without the entry, with one exception: a recall that ran out of time says that it did not finish, and not that it found nothing.

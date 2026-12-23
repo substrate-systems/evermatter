@@ -94,6 +94,7 @@ _SERVED_ABOVE = "Its sums are served in subject_records above."
 _SKIPPED = "The recall budget was spent before its rows could be read."
 _CAPPED = "Rows are served for the first {n} collections only."
 _NO_ROOM_ROWS = "Its rows did not fit this reply."
+_NO_ROOM_MATCHED = "Its rows that hold words of this message did not fit this reply."
 _NO_ROOM = "This reply had no room left for it."
 _BLOCK_SKIPPED = "The recall budget was spent before any rows could be read; read each collection with its call."
 _BLOCK_UNAVAILABLE = "No rows could be read this time; read each collection with its call."
@@ -785,7 +786,9 @@ def _header(item: _Item, reason: str, state: str = records_rows.HEADER, *,
     """
     sentence, members = views
     matched = item.read.matched if item.read is not None else None
-    call = "Read it with" if matched is None else _how_to_read(item, matched)
+    if matched is not None and reason in (_NO_ROOM_ROWS, _NO_ROOM):
+        reason = _NO_ROOM_MATCHED
+    call = "Read it with" if matched is None and item.reach.route != WORDS else _how_to_read(item, matched)
     summary = " ".join(part for part in (f"{item.title}: {reason} {call}: {_call(item)}.", sentence) if part)
     return _entry(item, summary, state, **_counted(matched), **members)
 
@@ -795,9 +798,9 @@ def _counted(matched: records_rows.Matched | None) -> dict[str, Any]:
     return {} if matched is None else {"matched": {"rows": matched.rows, "words": list(matched.words)}}
 
 
-def _how_to_read(item: _Item, matched: records_rows.Matched) -> str:
+def _how_to_read(item: _Item, matched: records_rows.Matched | None) -> str:
     """What the entry's call returns of the rows that hold words of the turn, and whether one page holds it."""
-    if item.reach.route != WORDS or not matched.where:
+    if item.reach.route != WORDS or matched is None or not matched.where:
         return "Read the collection page by page with"
     if matched.wide:
         return f"Read {'them' if matched.whole else 'some of them, not all'}, perhaps among others, page by page with"

@@ -135,7 +135,7 @@ When the `records` block serves a row that matched by words, `user_summary` SHAL
 
 ### Requirement: An entry says how to read the rows that it does not show
 
-When the matching rows may not all stand on the first page of the entry's call, the entry SHALL say to read page by page. An entry without room for its rows SHALL still count them, and `limits` SHALL NOT call them unchecked. When the reply has no room for any entry, `user_summary` SHALL say that recall reached Records.
+When the matching rows may not all stand on the first page of the entry's call, the entry SHALL say to read page by page. An entry without room for its rows SHALL still count them, and `limits` SHALL NOT call them unchecked. When the reply has no room for any entry and recall found nothing else, `user_summary` SHALL say that recall reached Records.
 
 #### Scenario: The rows lack room
 

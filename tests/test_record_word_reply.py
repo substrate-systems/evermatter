@@ -142,7 +142,8 @@ def rows_that_lack_room_are_never_called_unchecked_or_absent(world, monkeypatch,
         for entry in packet.get("records", {}).get("entries", []):
             if entry["collection"]["title"] == COLLECTIONS["gear"]["title"] and not entry.get("rows"):
                 without_rows += 1
-                assert entry["matched"]["rows"] == 3 and "Read them whole with" in entry["summary"], (room, entry)
+                assert entry["matched"]["rows"] == 3, (room, entry)
+                assert "hold words of this message did not fit this reply. Read them whole with" in entry["summary"], (room, entry)
     assert without_rows, "no room here left the rows out"
 
 
@@ -171,6 +172,8 @@ def rows_that_may_not_be_shown_are_never_called_missing(world, monkeypatch):
     monkeypatch.setattr(records_rows, "_key_parts", lambda session, lookup: None)
     packet, _cuts = recalled(world, CABLE)
     assert packet["user_summary"].startswith("Memory found rows in Workshop gear") and "this reply does not show them" in packet["user_summary"]
+    # Without a filter the call returns the whole collection, whose first page need not hold a row that was found.
+    assert "Read the collection page by page with" in entry_of(packet, "gear")["summary"]
 
 
 @check()

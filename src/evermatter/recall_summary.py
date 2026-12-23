@@ -26,7 +26,7 @@ from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
-_SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Ask again with a larger max_chars, or use query_records."
+_SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Use query_records."
 _SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but this reply does not show them. Run the call in their entry."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
