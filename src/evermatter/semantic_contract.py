@@ -4662,6 +4662,13 @@ def publish_store_corpus(vault_root: Path, *, wait: bool = False) -> bool:
     language = semantic_language_registry.core_registry()
     if _store_resident_entry(root, key, registry, language) is not None:
         return True
+    if _worker_writes() and _store_census_owns(root) is not None:
+        # A commit's hook left the corpus behind a change wider than its own bound. The delta costs a share of a
+        # whole build. Saves wait for it and it holds the corpus lock, so it gives way to no request.
+        with foreground_priority.foreground():
+            advanced = advance_corpus_to_audit_point(root, for_reader=True)
+        if advanced and _store_resident_entry(root, key, registry, language) is not None:
+            return True
     flight, owns_flight = _claim_corpus_context_flight(key, None, registry, language)
     if not owns_flight:
         if not wait:
@@ -5052,12 +5059,16 @@ def advance_corpus_to_audit_point(
     lends without a walk. It leaves other such files to the next reader. A reader whose store-hit missed (``for_reader``) advances
     to its own pin, never past it, and also patches each of those files that its walk finds
     changed, so that it pays a page delta where it would otherwise reconcile every stored page
-    (task 2.4). The log names a commit by any writer of this store, this release or another. Any
-    other change is left to the builder: more than ``_PAGE_DELTA_LIMIT`` Markdown pages, a log that
+    (task 2.4). The log names a commit by any writer of this store, this release or another. A hook,
+    or a reader on the store thread, derives at most ``_PAGE_DELTA_LIMIT`` Markdown pages and no
+    whole corpus, because every save waits behind it. A reader on another thread takes up to
+    ``_page_delta_limit``, and derives the whole corpus from the states that it holds when the delta
+    is not local. Any other change is left to the builder: more pages than that, a log that
     cannot name them (``read.StoreSnapshot.pages_changed_since``), or a changed registry, overlay,
     policy or store lineage. An advance that loses the entry to another thread derives again from the
     newer one; only a reader off the store thread takes the corpus lock (``_corpus_update_turn``).
     """
+    from .collection_store import runtime
     from .vault_store import read
 
     def declined(reason: str) -> bool:
@@ -5069,6 +5080,7 @@ def advance_corpus_to_audit_point(
     root = Path(vault_root)
     cache_key = _corpus_cache_key(root)
     committed = tuple(rel for rel in named if PurePosixPath(rel).suffix.casefold() == ".md")
+    holds_saves = not for_reader or runtime.on_store_thread(root)
     for _ in range(_CORPUS_SWAP_ATTEMPTS):
         moved = committed
         if for_reader:
@@ -5097,8 +5109,9 @@ def advance_corpus_to_audit_point(
             ) != (relation_definitions.core_version, relation_definitions.extension_hash):
                 return declined("registries_changed")
             # A commit's hook reads past its caller's preflight pin, which can predate the commit.
+            limit = _PAGE_DELTA_LIMIT if holds_saves else _page_delta_limit(len(entry[1].pages))
             with read.snapshot(root, join_request=for_reader) as view, read.pinned(root, view):
-                named = view.pages_changed_since(point)
+                named = view.pages_changed_since(point, rows=max(read.AUDIT_ROWS_PER_READ, limit))
                 config = _config_census(root)
                 if (
                     named is None or config is None
@@ -5108,13 +5121,14 @@ def advance_corpus_to_audit_point(
                     return declined("too_many_audit_rows" if named is None else "census_moved")
                 delta = set(named[1])
                 delta.update(moved)
-                if len(delta) > _PAGE_DELTA_LIMIT:
+                if len(delta) > limit:
                     return declined("too_many_pages_named")
                 changed = tuple(sorted(delta))
                 if changed:
                     context = _reconcile_markdown_delta(
                         root, entry[1], changed,
-                        relation_definitions=relation_definitions, language=language, patch_only=True,
+                        relation_definitions=relation_definitions, language=language,
+                        patch_only=holds_saves,
                     )
                 else:
                     # Derivation changes the inventory's raw revision witness while its inputs stay
@@ -5430,13 +5444,34 @@ def warm_corpus_context(vault_root: Path) -> None:
         publish_capture_inventory(root, witness, census=not witness.seeded)
 
 
+class CorpusBehind(OpError):
+    """`MUTATION_WARMING` on the store thread while the resident corpus trails a change too wide to derive there.
+
+    An advance off that thread can bring the corpus up to the store (`writer_lease._attempt_store_write`).
+    After a start there is no corpus to advance, so that refusal is a plain `OpError`.
+    """
+
+
+def _rereading(cache_key: tuple[str, str]) -> dict[str, str]:
+    """The cause that a warming refusal states when a change, and not a start, has the notes read again."""
+    with _CORPUS_CONTEXT_CACHE_LOCK:
+        resident = cache_key in _CORPUS_CONTEXT_CACHE
+    return {"lead": "Memory is re-reading the notes after a change that affects many of them."} if resident else {}
+
+
 def _store_corpus_warming(root: Path) -> OpError:
     from .collection_store.runtime import request_corpus_warm
 
+    cause = _rereading(_corpus_cache_key(root))
     request_corpus_warm(root)
+    details = {"status": "retryable", "committed": False, "retry_after_ms": 750, **cause}
+    if cause:
+        return CorpusBehind(
+            "MUTATION_WARMING", "the store's semantic corpus trails a large change; retry the same save",
+            "Retry after Evermatter has read the changed notes again.", details=details,
+        )
     return OpError(
-        "MUTATION_WARMING", "the store's semantic corpus is warming; retry the same save",
-        details={"status": "retryable", "committed": False, "retry_after_ms": 750},
+        "MUTATION_WARMING", "the store's semantic corpus is warming; retry the same save", details=details,
     )
 
 
@@ -6206,6 +6241,7 @@ def _build_corpus_context_with_census(
                         "status": "retryable",
                         "committed": False,
                         "retry_after_ms": 2000,
+                        **_rereading(cache_key),
                     },
                 )
             if not same_inputs or flight.discarded:
@@ -6791,9 +6827,18 @@ def _stable_topology_replacement(
     )
 
 
-# Past this many changed pages a patch gains little over a full derivation:
-# each page widens the set of authors to re-derive. A performance limit only.
+# The most changed pages that an advance derives on the store thread, where every save behind it
+# waits. A performance limit only.
 _PAGE_DELTA_LIMIT = 64
+
+
+def _page_delta_limit(pages: int) -> int:
+    """The most changed or re-derived pages of a corpus of `pages` that a patch takes.
+
+    A patch reads each changed page, so its cost grows with them and nears a full derivation's
+    only when most of the corpus changed. A performance limit only.
+    """
+    return max(_PAGE_DELTA_LIMIT, pages // 2)
 
 
 def _activation_candidate(state: SemanticPageState) -> activation_manifest.ActivationCandidate:
@@ -6871,7 +6916,8 @@ def _context_with_page_delta(
     """
     old = base.pages
     delta = tuple(path for path in delta if old.get(path) is not pages.get(path))
-    if len(delta) > _PAGE_DELTA_LIMIT:
+    limit = _page_delta_limit(len(pages))
+    if len(delta) > limit:
         log.debug("page delta declined: %d changed pages exceed the limit", len(delta))
         return None
     if (registry.core_version, registry.extension_hash) != (
@@ -6990,7 +7036,7 @@ def _context_with_page_delta(
             if page.identity_kind == "exomem_id" and page.identity in shared_ids:
                 affected.add(page.path)
                 stale_authors.add(page.path)
-    if len(affected) > max(_PAGE_DELTA_LIMIT, len(pages) // 2):
+    if len(affected) > limit:
         log.debug("page delta declined: %d re-derived pages exceed the limit", len(affected))
         return None
     candidate_facts = _derive_relation_facts(
