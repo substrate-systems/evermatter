@@ -1,4 +1,4 @@
 ---
 title: Old failed saves stay out of other answers
 ---
-A save that failed a while ago no longer turns up in your assistant's answers about something else.
+Your assistant no longer brings up an old failed save in an unrelated answer. It tells you after it saves something for you, or when you ask.

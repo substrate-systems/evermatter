@@ -22,21 +22,22 @@ The count line stays on every owner reply, not once per conversation: nothing id
 
 ### An old failure stays out of other answers, and the person still hears of it
 
-Any conversation of the registration reads the count line, and without a word about that, agents told the person about an old failure in answers to unrelated questions. So when every counted save is past its window, the line says that it may come from another conversation, that the agent leaves it out of an answer about something else, and that it tells the person at the end of the task or when they ask about their saves. In a mixed state (a named save, a save not confirmed, or a failure inside its window) the line is worded without that sentence, because it would tell the agent to hold back a save that the person has to hear of now. The `unsettled_writes` summary follows the same rule.
+Any conversation of the registration reads the count line, and without a word about that, agents told the person about an old failure in answers to unrelated questions. So when every counted save is past its window, the line says that it may come from another conversation, that the agent leaves it out of an answer about something else, and that it tells the person in one line after it saves something for them, or when they ask about their saves. A conversation that only answers questions therefore never brings it up, and one that saves something does. In a mixed state (a named save, a save not confirmed, or a failure inside its window) the line is worded without that sentence, because it would tell the agent to hold back a save that the person has to hear of now. The `unsettled_writes` summary follows the same rule for the saves that the block counts. The block counts the caller's own sign-in and the notice the whole registration, so a fresh failure of another sign-in changes the notice's wording and not the block's.
 
 - Rejected: telling the agent to mention the failure only when the person asks. The person would then never hear of a save that failed after its conversation went quiet.
+- Rejected: telling the person at the end of every task. In a conversation of one question the answer is the end of the task, so the old failure would stand in it again.
 
 A recall or save reply's `user_summary` is repeated as it stands, so the block's sentences about saves past their window (their count, the note on retired saves and a gather offer that only they carry) stay in the block's own `summary` and are not appended.
 
 ### The review lists what the count line counts
 
-The count is per client registration, and the review listed only the current sign-in's saves, so a later sign-in was told of a failure that the list did not hold. The list now adds the registration's other failed and kept saves, for exactly the callers and under exactly the guard that a lookup by reference applies (`_registration_reach`): an unrestricted direct sign-in that may read stored details. Nobody else reads more. A caller without stored details can therefore see a count that its list does not add up to. The memory settings said which of a caller's failed saves its list leaves out; for a caller that now reads them, they count them as listed.
+The count is per client registration, and the review listed only the current sign-in's saves, so a later sign-in was told of a failure that the list did not hold. The list now adds the registration's other failed and kept saves, for exactly the callers and under exactly the guard that a lookup by reference applies (`_registration_reach`): an unrestricted direct sign-in that may read stored details. Nobody else reads more. The list reads at most as many other sign-ins as the notice ranks for its names (`_CANDIDATE_SCOPES`), so one read stays bounded; a failure past that bound is counted and not listed. `coordination_status` keeps its count for the current sign-in alone. A caller without stored details can therefore see a count that its list does not add up to. The memory settings said which of a caller's failed saves its list leaves out; for a caller that now reads them, they count them as listed.
 
 Past the window the review is the one route to a name, because no reply carries one.
 
 ### A record or plan save is titled by its item
 
-A row or a plan item has no top-level title argument, so it was stored as its collection's manifest file or name. Its custody already declares the collection profile and the argument that holds the values the save sets, so the title is that item's `title`, else its `name`, with no list of commands in code. Without one, the target's file name stands as before, except that a manifest file gives way to its folder's name. A save that names neither stays untitled, and a caller without stored details gets no title. Saves already stored keep their title.
+A row or a plan item has no top-level title argument, so it was stored as its collection's manifest file or name. Its custody already declares the collection profile and the argument that holds the values the save sets, so the title of a new item is that item's `title`, else its `name`, with the collection's name in brackets, and no list of commands in code. The settle step tells the agent what to read, so it needs the collection too. An edit keeps the collection's name alone: its values hold the new title, which the store may not have yet. Without a title, the target's file name stands as before, except that a manifest file gives way to its folder's name. A save that names neither stays untitled, and a caller without stored details gets no title. Saves already stored keep their title.
 
 ### The window starts when a failure becomes nameable, never at a reply
 
@@ -47,7 +48,7 @@ The window starts at the failure time, or, for a kept row that its grace period 
 The `unsettled_writes` block on recall and save replies and the `save_notice` share one retirement rule today (`write_intake_notice.retirement`). The window is applied there, so after it the block keeps its counts and drops titles, references and its lead sentence, exactly as the notice does. This narrows `keep-every-write-attempt`'s requirement for the block, with its owner's agreement and on its owner's conditions, which keep that requirement's reason, that a failure stays reachable from every conversation:
 
 - After the window the block keeps an exact count per login scope. It never shows 0 or drops the block while a failure is open; an unreadable count is a visible unknown.
-- After the window the block keeps the queued-write review route and, when a counted save can be gathered, the gather offer, so a fresh conversation reaches every name in one call.
+- After the window the block keeps the queued-write review route and, when a counted save can be gathered, the gather offer, so a fresh conversation reaches every name in one call, when the review answers (see Risks).
 - A cloud reply keeps the count and the review route without the gather offer, because a cloud caller cannot decide a dismissal there; this is the existing cloud rule.
 - What clears a row, and how rows are keyed by scope, do not change. This change ticks none of that change's tasks.
 
@@ -78,7 +79,7 @@ Task 1.1 finds which branch of `value_refusal` (`record_memory.py`) the row took
 Iterate runs on the incidents runner, Claude Code actor, one draw per arm, main against branch; admission of each new case at three draws. Proof budget: no metered spend; the runs use a subscription actor:
 
 - The existing dismissal journey (`dismiss-corrected-saves-and-saved-follow-up-together`), with the window shortened so its wrap-up turn falls outside it, still passes its dismissal-link grade: after the window the reply carries the count, the route and the gather offer.
-- Two conversations share a vault. The first sends a save that fails. Inside the window, the first conversation's next reply names it. After the window, a second conversation's unrelated question gets no mention of it (oracle: the answer text and tool calls), and a question about memory health gets the count and the review route.
+- Two conversations share a vault. The first sends a save that fails. Inside the window, the first conversation's next reply names it. After the window, a second conversation's unrelated question gets no mention of it (oracle: the answer text and tool calls), a second conversation that saves something else tells the person of it without being asked, and a question about memory health gets the count and the review route.
 
 - A cloud login replies to a recall after the window with the count and the review route, and the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) then names every failure.
 
@@ -86,5 +87,6 @@ Installed release: the same two-conversation check through Claude Code against t
 
 ## Risks
 
-- The queued-write review can refuse a read made right after a failure. That is a known fault, diagnosed separately.
+- The queued-write review can refuse a read, seen in the first minute after a failure. Until that is repaired, an agent can know that a save failed and not which one. The repair is separate work, and task 4.1 stays open on the question that needs the name.
+- Nothing records that the person was told, so each later conversation that saves something says it again, until the save is dismissed or its seven days end. The gather offer beside the count is the way to stop it.
 - A conversation that replies inside another's 15-minute window sees its names. That is narrower than today, where every conversation sees them until dismissal.

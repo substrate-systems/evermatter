@@ -311,10 +311,11 @@ _HELD = "The refused row is kept as a held candidate: send it again with held={h
 
 #: What follows the count in the notice and in a recall reply when every counted save is past its window: without it,
 #: agents told the person about another conversation's failure in answers to unrelated questions. It still has the
-#: person told, and it reads the same for one save and for several.
+#: person told, beside a save of theirs, so a conversation that only answers questions never brings it up. It reads
+#: the same for one save and for several.
 PAST_IS_NOT_NEWS = (
-    "This may come from another conversation: leave it out of an answer about something else, and tell the person "
-    "at the end of the task or when they ask about their saves.")
+    "This may come from another conversation. Leave it out of an answer about something else. Tell the person in one "
+    "line after you save something for them, or when they ask about their saves.")
 
 
 def lines(counts: Counts) -> list[str]:

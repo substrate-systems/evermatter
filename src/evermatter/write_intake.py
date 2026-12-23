@@ -614,8 +614,10 @@ _TITLE_CHARS = 200
 def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     """The save's title, else the file name of the first place its custody declares as its target.
 
-    A record or plan save carries its title in the item it sets: the custody declares the collection profile and the
-    argument that holds those values. A collection's manifest file name says nothing, so its folder stands for it.
+    A new row or plan item carries its title in the item it adds: the custody declares the collection profile and the
+    argument that holds the item. Its collection stands beside it, so a reader knows where to look. An edit keeps the
+    collection alone, because its values hold the new title, which the store may not have yet. A collection's manifest
+    file name says nothing, so its folder stands for it.
     """
     title = arguments.get("title")
     if isinstance(title, str) and title.strip():
@@ -628,15 +630,15 @@ def _stored_title(arguments: Mapping[str, Any], command: Any) -> str | None:
     except Exception:  # noqa: BLE001 - a save that names no target stays untitled and still queues
         log.debug("write intake could not read the target of a %s save", command.name, exc_info=True)
         return None
-    if custody is not None and custody.profile is not None and custody.values is not None:
-        item = arguments.get(custody.values)
-        if isinstance(item, Mapping):
-            for value in (item.get("title"), item.get("name")):
-                if isinstance(value, str) and value.strip():
-                    return value.strip()[:_TITLE_CHARS]
     # The target is a vault path; the person knows the note by its file name, not by the folders above it.
     path = PurePosixPath(target.strip() if isinstance(target, str) else "")
     name = path.parent.name if path.name == "_collection.md" else path.name
+    if custody is not None and custody.effect == "append" and custody.profile is not None and custody.values is not None:
+        item = arguments.get(custody.values)
+        for value in (item.get("title"), item.get("name")) if isinstance(item, Mapping) else ():
+            if isinstance(value, str) and value.strip():
+                beside = f" ({name})" if name else ""
+                return f"{value.strip()[:_TITLE_CHARS - len(beside)]}{beside}"[:_TITLE_CHARS]
     return name[:_TITLE_CHARS] or None
 
 
@@ -6057,9 +6059,11 @@ def read(
     cap = max(1, min(int(limit or _LIST_LIMIT), _LIST_LIMIT))
     details = _stored_details_admitted(vault_root, principal)
     # The save notice counts the failed and kept saves of the whole registration and names this list, so a caller that
-    # may look one of them up by reference (`_registration_reach`) finds it here too.
+    # may look one of them up by reference (`_registration_reach`) finds it here too, from as many other sign-ins as
+    # the notice reads for its names.
     reach = _registration_reach(principal, details) if scopes is not None else None
     from .write_intake_kept import KEPT
+    from .write_intake_notice import _CANDIDATE_SCOPES
 
     position = 0
     try:
@@ -6067,8 +6071,9 @@ def read(
             counts = _counts(conn, scopes)
             registration = () if reach is None else tuple(scope for (scope,) in conn.execute(
                 "SELECT DISTINCT scope FROM intake_receipt_counts "
-                "WHERE scope >= ? AND scope < ? AND state IN (?, ?) AND n > 0", (*reach, FAILED, KEPT),
-            ) if scope not in scopes)
+                "WHERE scope >= ? AND scope < ? AND state IN (?, ?) AND n > 0 ORDER BY scope LIMIT ?",
+                (*reach, FAILED, KEPT, _CANDIDATE_SCOPES + len(scopes)),
+            ) if scope not in scopes)[:_CANDIDATE_SCOPES]
             for scope in registration:
                 for state, n in conn.execute(
                     "SELECT state, n FROM intake_receipt_counts WHERE scope = ? AND state IN (?, ?)",

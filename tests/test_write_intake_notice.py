@@ -2037,12 +2037,14 @@ def test_a_newer_save_keeps_the_notice_and_the_recall_reply_about_itself(
 
 @pytest.mark.parametrize(("command", "arguments", "title"), [
     ("record_memory", {"action": "append", "collection": "Health/Weight", "item": {"name": "Morning weigh-in"}},
-     "Morning weigh-in"),
+     "Morning weigh-in (Weight)"),
     ("plan_memory", {"action": "add", "collection": "Plans/Launch/_collection.md",
-                     "item": {"title": "Ship the beta"}}, "Ship the beta"),
+                     "item": {"title": "Ship the beta"}}, "Ship the beta (Launch)"),
     ("record_memory", {"action": "append", "collection": "Health/Weight/_collection.md", "item": {"value": 3}},
      "Weight"),
-], ids=["record", "plan", "item without a title"])
+    ("record_memory", {"action": "update", "collection": "Health/Weight/_collection.md", "item_id": "a1",
+                       "changes": {"title": "Evening weigh-in"}}, "Weight"),
+], ids=["record", "plan", "item without a title", "rename of an item"])
 def test_a_record_or_plan_save_is_titled_by_its_item(command: str, arguments: dict, title: str) -> None:
     """Defect: a failed row or plan item was named after its collection or its manifest file, so nobody could tell
     which save had failed."""
