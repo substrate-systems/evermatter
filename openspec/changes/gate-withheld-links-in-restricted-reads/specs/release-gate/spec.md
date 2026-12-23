@@ -361,6 +361,12 @@ An operation that a restricted caller runs SHALL make no file name from a stored
 - **THEN** every field that names the new page reads `[unavailable]`, whatever the title holds
 - **AND** the owner's preview names the page
 
+#### Scenario: A plan of the owner on a page that the caller cannot see
+
+- **WHEN** a restricted caller applies or resumes a stored plan whose next step edits, moves or replaces a page that is withheld from it
+- **THEN** the call is refused with the code and the reason of a page that is gone, names no path, and writes no approval and no receipt
+- **AND** the owner can still finish the plan
+
 #### Scenario: A run that the owner began
 
 - **WHEN** a restricted caller resumes a run that the owner approved, retries its failed import or finishes a row that another caller held, and what is left names a page after such a text

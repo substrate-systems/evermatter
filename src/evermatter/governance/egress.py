@@ -7943,6 +7943,24 @@ def _read_by_view(location: tuple[Any, ...], *, own_rows: bool) -> bool:
     return location[-1] == "frontmatter" or _holds_rows(location, own_rows=own_rows)
 
 
+def _unseen_places(answer: Any, gate: _ArtifactReferenceGate) -> set[str]:
+    """The paths by which an answer names its own items, less those that a file answers which the caller may see."""
+    found: set[str] = set()
+
+    def walk(value: Any, place: tuple[Any, ...]) -> None:
+        if isinstance(value, Mapping):
+            for key, item in value.items():
+                walk(item, (*place, key))
+        elif isinstance(value, (list, tuple)):
+            for index, item in enumerate(value):
+                walk(item, (*place, index))
+        elif isinstance(value, str) and value not in found and _names_own_item(place) and gate.hides_whole_path(value, place=True):
+            found.add(value)
+
+    walk(answer, ())
+    return found
+
+
 def _with_unseen_paths_marked(
     result: Any, gate: _ArtifactReferenceGate, *, own_rows: bool = False, plans_moves: bool = False, stored_plan: bool = False,
 ) -> Any:
@@ -7959,8 +7977,8 @@ def _with_unseen_paths_marked(
     place where a relocation would put a page is always the marker (`plans_moves`): a title can hold a link to a hidden
     page, a number says that a page holds the name, and another caller's plan can name a hidden folder.
 
-    In the answer about a stored plan (`stored_plan`) a `path` can name a page that the plan has not made yet, so there
-    the marker stands over each path that no file answers which the caller may see.
+    In the answer about a stored plan (`stored_plan`) a `path` can name a page that the plan has not made yet. There the
+    marker stands over each such path that no file answers which the caller may see, wherever the answer repeats it.
 
     The store proved the paths of a sealed answer that its evidence lists, and nothing else in it, so the rest is read
     here as in any other answer.
@@ -7969,6 +7987,21 @@ def _with_unseen_paths_marked(
 
     if not isinstance(result, (Mapping, list, tuple)) or not gate.judges_view():
         return result
+
+    unseen = sorted(_unseen_places(result, gate), key=len, reverse=True) if stored_plan else ()
+
+    def without_unseen(value: Any) -> Any:
+        if not unseen:
+            return value
+        if isinstance(value, str):
+            for path in unseen:
+                value = value.replace(path, UNAVAILABLE_REFERENCE)
+            return value
+        if isinstance(value, Mapping):
+            return {without_unseen(key): without_unseen(item) for key, item in value.items()}
+        if isinstance(value, (list, tuple)):
+            return [without_unseen(item) for item in value]
+        return value
 
     def hides(text: Any) -> bool:
         if not isinstance(text, str) or (path := _names_a_file(text)) is None or _kb_stripped(path) != path:
@@ -7983,7 +8016,7 @@ def _with_unseen_paths_marked(
         if plans_moves and place[-1:] == ("to",) and tuple(name for name in place if isinstance(name, str)) == _PLANNED_MOVE:
             return UNAVAILABLE_REFERENCE if isinstance(value, str) else value
         if isinstance(value, str):
-            return UNAVAILABLE_REFERENCE if hides(value) else value
+            return UNAVAILABLE_REFERENCE if hides(value) else without_unseen(value)
         if isinstance(value, Mapping):
             shown = {}
             for key, item in value.items():
@@ -7992,9 +8025,9 @@ def _with_unseen_paths_marked(
                     item = gate.without_whole_paths(item)
                 elif not _holds_rows(here, own_rows=own_rows) and (not _names_own_item(here) or isinstance(item, Mapping)):
                     item = walked(item, here, proven)
-                elif stored_plan and here not in proven:
-                    item = gate.without_whole_paths(item)
-                shown[UNAVAILABLE_REFERENCE if hides(key) else key] = item
+                elif here not in proven:
+                    item = without_unseen(item)
+                shown[UNAVAILABLE_REFERENCE if hides(key) else without_unseen(key)] = item
             same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
             return value if same else shown
         if isinstance(value, (list, tuple)):
@@ -11934,10 +11967,10 @@ class _ArtifactReferenceGate:
             return [shown(item) for item in value]
         return shown(value) if isinstance(value, str) else value
 
-    def hides_whole_path(self, text: Any) -> bool:
+    def hides_whole_path(self, text: Any, *, place: bool = False) -> bool:
         """Whether `text` is nothing but the path of a page or an attachment, and no file that the caller may see
-        answers it."""
-        if not isinstance(text, str) or (path := _names_a_file(text)) is None:
+        answers it (`_names_a_file`)."""
+        if not isinstance(text, str) or (path := _names_a_file(text, place=place)) is None:
             return False
         # An anchor or a label may follow a page's path, or belong to the file's name.
         return not any(self._answered(end, True) for end in (path, *_entry_page_paths(path)))
@@ -14052,14 +14085,15 @@ _ATTACHMENT_ENDINGS = tuple(sorted({
     *media_types.AUDIO_EXTS, *media_types.VIDEO_EXTS, *media_types.IMAGE_EXTS, *media_types.PDF_EXTS, *media_types.DOC_EXTS}))
 
 
-def _names_a_file(text: str) -> str | None:
+def _names_a_file(text: str, *, place: bool = False) -> str | None:
     """The path that a stored `text` is, when it is nothing but the path of a page or an attachment, else None.
 
-    A sentence can hold a slash and end in a file name too, so a space in the first folder's name makes a text of it.
+    A sentence can hold a slash and end in a file name too, so a space in the first folder's name makes a text of it,
+    unless the caller knows that the text is a `place`.
     """
     if "\n" in text or "[[" in text or "://" in text or (path := _path_like(text)) is None:
         return None
-    if re.search(r"\s", path.split("/", 1)[0]) and _kb_stripped(path) == path:
+    if not place and re.search(r"\s", path.split("/", 1)[0]) and _kb_stripped(path) == path:
         return None
     name = path.split("#", 1)[0].split("|", 1)[0].rstrip().lower()
     endings = (obsidian_links.MARKDOWN_SUFFIX, *_ATTACHMENT_ENDINGS)

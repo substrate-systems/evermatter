@@ -17,6 +17,7 @@ from test_adoption_proposals import (
     _legacy_vault,
     _submit_compilation,
 )
+from test_area_folders import _save_note_type
 from test_artifact_census_publication import _withhold_from_external
 from test_collection_store_structured_files import _apply as _apply_filenames
 from test_collection_store_structured_files import _drifted, _views
@@ -50,6 +51,7 @@ from evermatter import (
     records,
     relocate,
     structured_files,
+    vault,
     writer_lease,
 )
 from evermatter import structured_collections as collections
@@ -343,7 +345,7 @@ def test_each_function_that_makes_a_file_name_is_in_the_list() -> None:
 
 
 #: The pages that a stored plan can name before they exist, by note type.
-PLANNED_TYPES = ("insight", "failure", "pattern")
+PLANNED_TYPES = ("insight", "failure", "pattern", "playbook")
 
 
 @pytest.mark.parametrize("note_type", PLANNED_TYPES)
@@ -362,6 +364,8 @@ def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans
             MAINTAIN, root_vault, mode="curation", curation_action=action, run_id=plan["run_id"])
 
     with library_scope():
+        if note_type == "playbook":  # A folder name with a space in it reads as the start of a sentence elsewhere.
+            _save_note_type(root_vault, note_type, {"role": "compiled", "folder": "Harbour Works"})
         if held == "withheld":
             hidden = root_vault / HIDDEN
             hidden.parent.mkdir(parents=True, exist_ok=True)
@@ -369,7 +373,8 @@ def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans
         plan = writer_lease.invoke_command(
             MAINTAIN, root_vault, mode="curation", curation_action="propose",
             plan={"version": 1, "title": "Add a page", "steps": [step]})
-        assert "Review of Insights Harbour budget" in str(ask("preview")["binding_manifest"])
+        planned = ask("preview")["binding_manifest"][0]["path"]
+        assert planned.endswith("/Review of Insights Harbour budget.md")
     _withhold_from_external(root_vault, HIDDEN)
 
     with request_scope(RESTRICTED_WRITER):
@@ -379,7 +384,6 @@ def test_a_stored_plan_shows_a_restricted_caller_no_page_name_that_it_only_plans
 
     # The plan is stale now: its blockers, and the refusal to apply it, tell about the same place.
     with library_scope():
-        planned = ask("preview")["binding_manifest"][0]["path"]
         (root_vault / planned).parent.mkdir(parents=True, exist_ok=True)
         (root_vault / planned).write_text("---\ntype: insight\ntitle: Taken\n---\n\nText.\n", encoding="utf-8")
         assert ask("preview")["binding_health"] == "stale"
@@ -413,10 +417,48 @@ def test_a_plan_that_replaces_a_page_the_caller_cannot_see_names_no_part_of_it(r
             _apply(root_vault, plan)
         with pytest.raises(ValueError) as unavailable:
             commands._replacement_predecessor_hash(root_vault, old)
-        assert not relocate.names_a_hidden_title(root_vault, [{"kind": "supersede", "args": {
-            "old_path": old, "title": LINKED_TITLE}}]) or held == "absent"
     for refused in (applied, unavailable):
         assert not any(word in str(refused.value).lower() for word in ("zebra", "quorum", "arbour"))
+    assert "CURATION_BINDING_STALE" in str(applied.value)
+    if held == "withheld":  # The refusal wrote no approval and no receipt, which would end the plan for its owner.
+        with library_scope():
+            assert _apply(root_vault, plan)["phase"] == "completed"
+
+
+@pytest.mark.parametrize("held", ["withheld", "absent"])
+def test_a_restricted_caller_ends_no_run_whose_next_page_they_cannot_see(root_vault: Path, monkeypatch, held: str) -> None:
+    """The owner approved the plan. A step that the writer refused left a receipt that nobody can go past."""
+    with library_scope():
+        page = _write(root_vault, "Zebra quorum lantern", note_type="insight")
+        plan = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="propose",
+            plan={"version": 1, "title": "Correct a page", "steps": [{"step_id": "s1", "kind": "edit", "args": {
+                "path": page, "why": "The order changed.",
+                "operation": {
+                    "kind": "replace_string", "old_string": "restart order", "new_string": "stop order",
+                    "expected_hash": vault.content_hash((root_vault / page).read_text(encoding="utf-8")),
+                    "relation_disposition": "reviewed_none", "relation_review_reason": "No relation changes."}}}]})
+        curation.CurationStore(root_vault).create_approval(
+            plan["run_id"], plan_id=plan["plan_id"], fingerprint=plan["plan_fingerprint"], why="Approved by the owner.")
+        if held == "absent":
+            (root_vault / page).unlink()
+    find.clear_cache()
+    _withhold_from_external(root_vault, "Insights/**")
+
+    def resume() -> dict:
+        return writer_lease.invoke_command(MAINTAIN, root_vault, mode="curation", curation_action="resume",
+                                           run_id=plan["run_id"], plan_id=plan["plan_id"])
+
+    with request_scope(RESTRICTED_WRITER):
+        with pytest.raises((OpError, ValueError)) as refused:
+            resume()
+        phase = writer_lease.invoke_command(
+            MAINTAIN, root_vault, mode="curation", curation_action="status", run_id=plan["run_id"])["phase"]
+    assert "CURATION_BINDING_STALE" in str(refused.value) and "zebra" not in str(refused.value).lower()
+    assert phase == "approved"
+    if held == "withheld":
+        with library_scope():
+            assert resume()["phase"] == "completed"
 
 
 @pytest.mark.parametrize("identity, moves", [("01" * 16, False), (None, True)])
@@ -441,3 +483,8 @@ def test_a_move_that_would_add_to_a_hidden_name_is_refused_when_it_is_planned(
                 planned()
     with library_scope():
         assert planned() == "Research/Meadow/Review of Insights Harbour budget.md"
+        taken = root_vault / "Research/Meadow/Review of Insights Harbour budget.md"
+        taken.parent.mkdir(parents=True, exist_ok=True)
+        taken.write_text("---\ntype: research-note\n---\n\nText.\n", encoding="utf-8")
+    with request_scope(RESTRICTED_WRITER), pytest.raises(ValueError, match=egress.TITLE_NOT_READABLE):
+        planned()

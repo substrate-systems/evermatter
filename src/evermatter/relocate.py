@@ -1275,8 +1275,8 @@ def planned_path(
         return None
     current = PurePosixPath(path)
     unnamed = names.vault_wide and identity is None and egress.caller_restricted(root)
-    hidden = not unnamed and names.hides_part_of(title)
-    if hidden:
+    hidden = names.hides_part_of(title)
+    if hidden and not unnamed:  # A page without an identity keeps its name, so only a number could change it.
         try:
             follows = title_stem(root, path, note_type, title) in (None, current.stem)
         except (OpError, ValueError):  # The error can repeat the title.

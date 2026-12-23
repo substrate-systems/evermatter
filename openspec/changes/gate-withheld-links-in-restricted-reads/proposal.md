@@ -96,7 +96,7 @@ The gate marks text. A file name is no reference, so it cannot mark one that an 
 The rule has two halves:
 
 - **No name is made.** An operation that names a page after a stored text asks first whether the caller that runs it reads that text in full, as a page property and as a heading. When the caller reads a marker in it, the operation refuses. The refusal has one fixed reason and repeats no word of the text. It is the same whether a withheld page answers the reference or no page does.
-- **A name that was planned from a stored text stays hidden.** A stored plan can hold a name that the owner's view made. A restricted caller reads the marker in the place of each such file name, also one that hides nothing, so the marker does not tell which title hides something. In the answer about a stored plan the marker stands over every path that no file answers which the caller may see, also in the fields that say what a step is about. The path of a page that the plan has yet to make is one of them. A place that the caller's own words name keeps its text.
+- **A name that was planned from a stored text stays hidden.** A stored plan can hold a name that the owner's view made. A restricted caller reads the marker in the place of each such file name, also one that hides nothing, so the marker does not tell which title hides something. In the answer about a stored plan the marker stands over every path that no file answers which the caller may see, also in the fields that say what a step is about, and wherever the answer repeats that path. The path of a page that the plan has yet to make is one of them. The answer to the call that proposes a plan keeps the places that the caller's own words name.
 
 A plan can be made, approved and finished by three callers. So the question is asked when the plan is made, again when it is approved, and again before each step or item that makes a name. An approval by the owner does not carry over to another caller who goes on with the run: that caller is refused, no receipt is written, and the owner can finish it.
 
@@ -118,13 +118,16 @@ These are the operations that make a file name:
 
 A test holds the list of the functions that call one of the shared helpers which turn a text into a file name, each with the reason why it is safe. A new caller of such a helper fails that test until it is listed.
 
-A page whose file name is exactly the one that its title gives is not refused, because nothing new is made. A move that keeps the file name is not refused either. When the move would add a number or a suffix to that name, the page is refused, because that name would be new. A step on a page or a collection that the caller may not see, or one that replaces such a page, is left to the step's own checks, which answer as for an absent one and name no path.
+A page whose file name is exactly the one that its title gives is not refused, because nothing new is made. A move that keeps the file name is not refused either. When the move would add a number or a suffix to that name, the page is refused, because that name would be new. A step on a page or a collection that the caller may not see, or one that replaces such a page, is refused as for an absent one and names no path. That is asked when the plan is approved and before each step.
+
+No refusal of this kind leaves an approval or a receipt, because a receipt would end the plan for its owner too. For a restricted caller a page that is gone leaves none either. A receipt for that case alone would tell it from a hidden page.
 
 Costs:
 
 - A restricted caller cannot rename or import a page with such a title, also when the title only links a page that nobody has written yet. A caller who reads the whole title can. A stored plan is refused whole, not page by page, because a plan is approved whole. One such row blocks the filename maintenance of its whole collection for that caller.
 - A restricted caller cannot finish a run of the owner that still has such a step or item.
 - A restricted caller who previews a stored plan, its own included, does not read where a new page will go. The answer to the call that proposes a plan still says it.
+- A run whose next page is gone stays open when a restricted caller resumes it, and gives the same refusal each time. The owner's resume ends it.
 - The preview of a row import does not ask about names. A job that stops at a rejected row can therefore fail midway and keep its earlier batches.
 - For a restricted caller, each step that makes a name outside a store request builds its own reference gate, an apply reads each page that it renames twice more, the list of stale names decides every title, and each call of an import decides the title of every item that is left.
 - A restricted caller that wrote a hidden reference into a title of its own stored plan, or a name of its own choice for a page with such a title, cannot apply that plan. An exception would tell a right guess from a wrong one.
