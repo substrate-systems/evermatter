@@ -191,7 +191,7 @@ Status and doctor SHALL count the pages and binaries under the former wrapper an
 - **THEN** the command refuses, names the page, and says which operation ends the interrupted deletion
 
 ### Requirement: A move refuses a managed folder whose name the root needs
-`--apply` SHALL refuse before the marker when the managed folder has the name of a folder that the product or a moved page needs at the vault root. The error SHALL name the folder and what to rename.
+`--apply` SHALL refuse before the marker when the managed folder has the name of a folder that the product or a moved page needs at the vault root. The error SHALL name the folder, and what to rename when a folder inside the managed folder causes it.
 
 #### Scenario: The managed folder is named like an area
 - **WHEN** the managed folder of a `nested` vault is `Sources/` and `--apply` runs

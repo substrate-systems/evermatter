@@ -186,9 +186,8 @@ def test_apply_preflight_names_a_changed_access_tier(renamed_note_vault):
 @pytest.mark.parametrize(
     ("wrapper", "inside", "repair"),
     [
-        (KB, KB.lower(), f"Start the service, rename the folder {KB.lower()} inside {KB}, stop the service"),
-        ("sources", "Reference", "rename the folder sources, set EVERMATTER_KB_DIRNAME to its new name, start the service, "
-         "run manage_memory operation maintenance.reconcile"),
+        (KB, KB.lower(), f"First add the new path of the folder {KB.lower()} inside {KB} to each access rule"),
+        ("sources", "Reference", "This vault stays in its current layout."),
     ],
 )
 def test_apply_preflight_refuses_a_managed_folder_whose_name_the_new_root_also_uses(

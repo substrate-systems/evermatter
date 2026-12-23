@@ -163,14 +163,14 @@ def require_plan(plan: RelayoutPlan) -> None:
         wrapper = kbdir.managed_root_key(layout=layout.Layout.NESTED)
         if plan.target is layout.Layout.ROOT and wrapper in occupied:
             own = held_fs.vault_name_key(wrapper) in layout.product_names(None) or plan.registry.has_area(wrapper)
+            # Only a new name for the managed folder would end this, and nothing carries the access rules, the
+            # collections and the receipts over to one.
             repair = (
-                f"Return the vault to files with evermatter store-mode rollback, rename the folder {wrapper}, set "
-                f"EVERMATTER_KB_DIRNAME to its new name, start the service, {path_authority.SETTLE_MARKERS}, which gives "
-                "the receipts the new name, stop the service, run evermatter store-mode migrate, back up the store, then run "
-                "this command again."
+                "This vault stays in its current layout. Nothing changed, and it works as before."
                 if own else
-                f"Start the service, rename the folder {occupied[wrapper]} inside {wrapper}, stop the service, back up "
-                "the store again, then run this command again."
+                f"First add the new path of the folder {occupied[wrapper]} inside {wrapper} to each access rule that names "
+                "its old path. Then start the service, rename that folder, stop the service, back up the store again, "
+                "and run this command again."
             )
             raise OpError(
                 "RELAYOUT_PATH_COLLISION",
