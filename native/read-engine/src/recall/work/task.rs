@@ -7,9 +7,8 @@
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -23,7 +22,7 @@ use crate::recall::reach::{names, placed, select, Budget, Reach};
 use crate::recall::state::States;
 use crate::recall::text::bare;
 use crate::recall::{pyjson, tokens, Recall};
-use crate::records::{header_text, header_value, PENDING_CREATE};
+use crate::records::header_value;
 use crate::search::query::space;
 use crate::search::rank::{calendar_day, fuse};
 use crate::search::words;
@@ -34,7 +33,7 @@ use super::links::{Basis, Reasons};
 use super::near::{Reading, Recordings};
 use super::ordering::Ordering;
 use super::packing::{pack, Item, Lead, Link, Packed};
-use super::routing::{Target, Vocabulary};
+use super::routing::{manifest, Claims};
 use super::skills::Modes;
 use super::{links, methods, near, ordering};
 
@@ -50,7 +49,6 @@ struct Rules {
     /// How much of a long turn the readings ask for (`working_set_runtime.material_term_budget`).
     most_units: usize,
     most_stems: usize,
-    claims: Vocabulary,
     notes: ordering::Rules,
     recordings: near::Rules,
     links: links::Rules,
@@ -381,7 +379,7 @@ impl Task {
         let rules = &self.rules;
         let reach = recall.frame.leads.reach();
         let mut said = tokens::tokens_of(text)?;
-        let routed = self.routed(recall, &said)?;
+        let routed = Claims::of(recall)?.route(recall.frame.leads.claims(), &said).map(str::to_owned);
         said.retain(|word| !language.stopword(word));
         let units = words::units(&said.join(" "), true).map_err(|_| Reason::NotPorted)?;
         let budget = Budget { most_units: rules.most_units, most_stems: rules.most_stems, ..reach.budget() };
@@ -408,32 +406,6 @@ impl Task {
             let words = words.into_iter().map(|(path, _)| path.to_string()).collect();
             Ok(Worded { routed: routed.clone(), said, words, methods })
         })
-    }
-
-    /// The Records collection whose claims these words cover, by its manifest's path.
-    fn routed(&self, recall: &Recall, said: &[String]) -> Result<Option<String>, Reason> {
-        let Recall { reader, world, .. } = recall;
-        if !reader.has_table("collections")? {
-            return Ok(None);
-        }
-        // Only the store's own collections have a manifest here.
-        if recall.frame.states.records_in_files {
-            return Err(Reason::CollectionShape);
-        }
-        let lost = |_: rusqlite::Error| reader.control.stop_reason().unwrap_or(Reason::StoreError);
-        let pending: bool = reader
-            .conn
-            .prepare_cached(&format!("SELECT EXISTS({PENDING_CREATE})"))
-            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
-            .map_err(lost)?;
-        if pending {
-            return Err(Reason::DerivationBehind);
-        }
-        let claims = Claims::held(recall, &self.rules.claims)?;
-        if claims.known.iter().any(|(path, _)| !world.carriers.contains_key(path)) {
-            return Err(Reason::DerivationBehind);
-        }
-        Ok(self.rules.claims.route(said, &claims.targets).map(|target| target.collection.clone()))
     }
 
     /// The leads as the packet names them, the ones that the turn names by their title before the others.
@@ -560,97 +532,9 @@ impl Task {
     }
 }
 
-fn manifest(recall: &Recall, path: &str) -> Result<Option<String>, Reason> {
-    let Recall { reader, .. } = recall;
-    reader
-        .conn
-        .prepare_cached(
-            "SELECT m.manifest_text FROM collections c JOIN collection_manifests m \
-             ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version \
-             WHERE c.manifest_path = ?",
-        )
-        .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
-        .map_err(reader.fail(Reason::StoreError))
-}
-
-/// What each Records collection claims, held by the digest of its manifest: a turn reads the manifests that changed.
-#[derive(Default)]
-struct Claims {
-    known: Vec<(String, String)>,
-    targets: Vec<Target>,
-}
-
-impl Claims {
-    fn held(recall: &Recall, vocabulary: &Vocabulary) -> Result<Arc<Claims>, Reason> {
-        static HELD: Mutex<Option<(Vocabulary, Arc<Claims>)>> = Mutex::new(None);
-        let Recall { reader, .. } = recall;
-        let current: Vec<(String, String)> = reader
-            .conn
-            .prepare_cached(
-                "SELECT c.manifest_path, m.manifest_hash FROM collections c JOIN collection_manifests m \
-                 ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version \
-                 WHERE c.type_name = 'records' ORDER BY c.manifest_path",
-            )
-            .and_then(|mut statement| {
-                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                rows.collect()
-            })
-            .map_err(reader.fail(Reason::StoreError))?;
-        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let before =
-            held.as_ref().filter(|(by, _)| by == vocabulary).map(|(_, claims)| claims.clone()).unwrap_or_default();
-        if before.known == current {
-            return Ok(before);
-        }
-        let mut targets = Vec::new();
-        for known in &current {
-            if before.known.contains(known) {
-                targets.extend(before.targets.iter().find(|target| target.collection == known.0).cloned());
-                continue;
-            }
-            let text = manifest(recall, &known.0)?.ok_or(Reason::StoreError)?;
-            let title = header_text(&text, "title").ok_or(Reason::CollectionShape)?;
-            let claims = claims(&text)?;
-            targets.extend(vocabulary.target(&known.0, &title, claims.iter().map(String::as_str)));
-        }
-        let claims = Arc::new(Claims { known: current, targets });
-        *held = Some((vocabulary.clone(), claims.clone()));
-        Ok(claims)
-    }
-}
-
-/// The words in the lists of a manifest's `claims`. The rules of `match` hold for a page, not for a turn.
-fn claims(manifest: &str) -> Result<Vec<String>, Reason> {
-    let lists = match header_value(manifest, "claims").ok_or(Reason::CollectionShape)? {
-        None | Some(Y::Null) => return Ok(Vec::new()),
-        Some(Y::Map(lists)) => lists,
-        Some(_) => return Err(Reason::CollectionShape),
-    };
-    let mut words = Vec::new();
-    for (_, list) in lists.into_iter().filter(|(name, _)| name != "match") {
-        let Y::Seq(list) = list else { return Err(Reason::CollectionShape) };
-        for word in list {
-            let Y::Str(word) = word else { return Err(Reason::CollectionShape) };
-            words.push(word);
-        }
-    }
-    Ok(words)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// A claim that is lost sends the turn to no collection, and the packet does not say that it is missing.
-    #[test]
-    fn a_manifest_claims_the_words_of_its_lists() {
-        let manifest =
-            "---\ntitle: Tide log\nclaims:\n  terms: [tide, moon phase]\n  tags:\n    - harbour\n  match:\n    \
-                        type: [note]\ncapture: null\n---\n\n# Tide log\n";
-        assert_eq!(claims(manifest), Ok(vec!["tide".to_owned(), "moon phase".to_owned(), "harbour".to_owned()]));
-        assert_eq!(claims("---\ntitle: Bare\n---\n"), Ok(Vec::new()));
-        assert_eq!(claims("---\nclaims: tide\n---\n"), Err(Reason::CollectionShape));
-    }
 
     /// The block's digest is what a caller holds to know it again, so a change of its spelling would resend it.
     #[test]

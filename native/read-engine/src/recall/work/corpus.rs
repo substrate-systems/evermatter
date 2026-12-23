@@ -20,10 +20,10 @@ use super::okapi::Corpus;
 const FOLLOWED: usize = 256;
 /// The tables whose writes the journal names (`lexstore._JOURNALED_PATHS`), as far as a store has them.
 const JOURNALED: [&str; 3] = ["pages", "unit_revisions", "fts_content"];
-/// What a load reserves for each page before it knows better.
-const PAGE: i64 = 4096;
-/// And for each unit.
-const UNIT: i64 = 512;
+/// What a load reserves before it knows better: for the vocabulary, for each entry and for each unit.
+const VOCABULARY: u64 = 16 << 20;
+const PAGE: u64 = 4096;
+const UNIT: u64 = 1024;
 
 /// Where the change journal stands (`lexstore._JournalPosition`). A change of the schema could drop a trigger, and the
 /// journal would then miss a write, so a position holds only under its own schema.
@@ -103,11 +103,10 @@ pub struct Corpora {
 }
 
 impl Corpora {
-    /// About how many bytes a load will hold. `bytes` tells it afterwards.
-    pub fn size(conn: &Connection) -> rusqlite::Result<u64> {
-        let count =
-            |table: &str| conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| row.get::<_, i64>(0));
-        Ok((count("pages")? * PAGE + count("semantic_units")? * UNIT) as u64)
+    /// About how many bytes a load will hold at most. `bytes` tells it afterwards.
+    pub fn size(conn: &Connection, world: &World) -> rusqlite::Result<u64> {
+        let units: i64 = conn.query_row("SELECT COUNT(*) FROM semantic_units", [], |row| row.get(0))?;
+        Ok(VOCABULARY + world.carriers.len() as u64 * PAGE + units as u64 * UNIT)
     }
 
     pub fn bytes(&self) -> u64 {

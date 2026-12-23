@@ -21,6 +21,7 @@ use super::Recall;
 
 pub use corpus::{Corpora, Stand};
 pub use methods::Rules as WordRules;
+pub use routing::{Claims, Vocabulary as ClaimWords};
 
 pub const PARTS: &[Entry] = &[
     // `context_task.compile_context` over `working_set.task_candidates`.
@@ -39,8 +40,7 @@ pub const PARTS: &[Entry] = &[
 
 /// Record a served line, so that the door decides the release of its page.
 fn record(recall: &Recall, draft: &mut Draft, path: &str, unit: &str, fragment: String) -> Result<(), Reason> {
-    // A collection's manifest has no revision among the pages.
-    let revision = if recall.pages.in_layer(path) { recall.generation(path)? } else { recall.pages.revision(path)? };
+    let revision = recall.revision(path)?;
     draft.records.push(Record { path: path.to_owned(), unit: unit.to_owned(), revision, fragment });
     Ok(())
 }

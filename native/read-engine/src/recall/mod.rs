@@ -50,7 +50,7 @@ use crate::store::{Control, Window, STORE_FILE};
 use anchors::Anchors;
 use asked::{Asked, Bounds, Host};
 pub use catalogue::World;
-use catalogue::{Row, COLLECTION};
+use catalogue::Row;
 use conversation::Conversation;
 use handed::Stands;
 use leads::{Basis, Meaning};
@@ -60,6 +60,7 @@ use resolve::Names;
 use slice::Leads;
 use state::States;
 use turn::Language;
+use work::Claims;
 
 pub use parts::report;
 pub use work::{Corpora, Stand, WordRules};
@@ -174,6 +175,7 @@ impl Recall<'_> {
     fn leads(&self) -> Result<Leads, Reason> {
         let turn = self.language.analyse(&self.asked.turn)?;
         let names = Names::of(&self.anchors, &self.language, self.frame.leads.resolution());
+        let claims = Claims::of(self)?;
         let basis = Basis {
             reader: self.reader,
             pages: self.pages,
@@ -182,6 +184,7 @@ impl Recall<'_> {
             names: &names,
             language: &self.language,
             rules: &self.frame.leads,
+            claims: &claims,
             meaning: self.meaning.as_ref(),
             conversation: &self.frame.conversation,
             refresh: self.asked.refresh,
@@ -194,12 +197,16 @@ impl Recall<'_> {
         format!("{}\n{}", self.asked.turn, self.frame.conversation.focus)
     }
 
-    /// The generation of the collection that a manifest describes, as a read of its rows reports it.
-    fn generation(&self, manifest: &str) -> Result<i64, Reason> {
+    /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
+    /// generation of the collection.
+    fn revision(&self, path: &str) -> Result<i64, Reason> {
+        if !self.pages.in_layer(path) {
+            return self.pages.revision(path);
+        }
         self.reader
             .conn
             .prepare_cached("SELECT generation FROM collections WHERE manifest_path = ?")
-            .and_then(|mut statement| statement.query_row([manifest], |row| row.get(0)))
+            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
@@ -209,16 +216,15 @@ impl Recall<'_> {
         if row.path.is_empty() {
             return Ok(());
         }
-        // A collection's manifest has no revision among the pages.
-        let revision = if row.kind == COLLECTION { self.generation(&row.path)? } else { self.pages.revision(&row.path)? };
         if let Some(path) = state.and_then(|state| state.path.as_ref()).filter(|path| **path != row.path) {
             draft.records.push(Record {
                 path: path.clone(),
                 unit: path.clone(),
-                revision: self.pages.revision(path)?,
+                revision: self.revision(path)?,
                 fragment: line.clone(),
             });
         }
+        let revision = self.revision(&row.path)?;
         draft.records.push(Record { path: row.path.clone(), unit: row.reference.clone(), revision, fragment: line });
         Ok(())
     }

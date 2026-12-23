@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any
 
 
-def _claim_words() -> dict[str, list[str]]:
+def claim_words() -> dict[str, list[str]]:
     """The words that the routing of a turn to a collection treats apart (``collection_claims.route_turn``)."""
     from . import record_governance, structure_promotion, vocabulary_fold
 
@@ -143,7 +143,6 @@ def _task_context(root: Path, _args: Mapping[str, Any]) -> dict[str, Any]:
         "links_advice": context_task.LINKS_ADVICE,
         "most_units": budget.max_units,
         "most_stems": budget.max_stems,
-        "claims": _claim_words(),
         "notes": _compiled(root),
         "recordings": _recordings(),
         "links": _links(root),

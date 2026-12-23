@@ -505,15 +505,15 @@ def same_parts(vault_root, engine, tmp_path, packets, pages, turns, carried=(), 
             await settled(vault_root, saved, files=False)
             if meaning:
                 await embedded(vault_root)
-                # A recall reads the vectors and the encoder only when a search has loaded them.
-                asked = embeddings.embed_texts(["lamp"], is_query=True)[0]
-                await asyncio.to_thread(embeddings.get_embedding_index(vault_root).search, asked, 1)
                 for _ in range(300):
                     if not recall_migration.coverage_unchecked(vault_root) and not recall_migration.building_sidecar(vault_root):
                         break
                     await asyncio.sleep(0.1)
                 else:
                     raise AssertionError(recall_migration.status(vault_root))
+                # A recall reads the vectors and the encoder only when a search has loaded them.
+                asked = embeddings.embed_texts(["lamp"], is_query=True)[0]
+                await asyncio.to_thread(embeddings.get_embedding_index(vault_root).search, asked, 1)
             await asyncio.to_thread(indexed, vault_root)
             await asyncio.to_thread(find.await_query_resolver_build, vault_root, 60)
             for _ in range(100):

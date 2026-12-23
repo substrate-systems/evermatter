@@ -4,17 +4,23 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeSet, HashSet};
+use std::sync::{Arc, Mutex};
 
+use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use unicode_properties::{GeneralCategory, GeneralCategoryGroup as Group, UnicodeGeneralCategory};
 
+use crate::protocol::Reason;
+use crate::recall::Recall;
+use crate::records::{header_text, header_value, PENDING_CREATE};
 use crate::search::query::space;
 use crate::search::words;
+use crate::yaml::Y;
 
 /// `collection_claims.MIN_CLAIM_COVERAGE`.
 const LEAST_MATCHED: usize = 2;
 
-/// The words that the comparison treats apart (`read_engine_recall_work._claim_words`).
+/// The words that the comparison treats apart (`read_engine_recall_work.claim_words`).
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Vocabulary {
@@ -29,7 +35,7 @@ pub struct Vocabulary {
 /// A collection that a turn may be routed to.
 #[derive(Clone, Debug)]
 pub struct Target {
-    pub collection: String,
+    collection: String,
     title: String,
     claims: BTreeSet<String>,
 }
@@ -37,7 +43,7 @@ pub struct Target {
 impl Vocabulary {
     /// The collection with what its manifest claims, None for one that claims nothing
     /// (`working_set._routing_targets_or_none`).
-    pub fn target<'c>(&self, collection: &str, title: &str, claims: impl Iterator<Item = &'c str>) -> Option<Target> {
+    fn target<'c>(&self, collection: &str, title: &str, claims: impl Iterator<Item = &'c str>) -> Option<Target> {
         let mut declared = self.terms(claims);
         declared.retain(|claim| !self.broad.contains(claim));
         // The worker folds them once more when it routes.
@@ -47,7 +53,7 @@ impl Vocabulary {
     }
 
     /// `route_turn` for `turn`, the words of a turn. The worker hands it no row keys of the collections.
-    pub fn route<'t>(&self, turn: &[String], targets: &'t [Target]) -> Option<&'t Target> {
+    fn route<'t>(&self, turn: &[String], targets: &'t [Target]) -> Option<&'t Target> {
         let turn = self.terms(turn.iter().map(String::as_str));
         let mut ranked: Vec<(usize, &Target)> =
             targets.iter().map(|target| (turn.intersection(&target.claims).count(), target)).collect();
@@ -142,6 +148,113 @@ fn parts(text: &str) -> Vec<String> {
     found
 }
 
+/// What each Records collection claims, held by the digest of its manifest: a turn reads the manifests that changed.
+#[derive(Default)]
+pub struct Claims {
+    known: Vec<(String, String)>,
+    targets: Vec<Target>,
+}
+
+impl Claims {
+    /// What the collections of the store claim now. None of them is missing from the catalogue that the recall reads.
+    pub fn of(recall: &Recall) -> Result<Arc<Claims>, Reason> {
+        let Recall { reader, world, .. } = recall;
+        if !reader.has_table("collections")? {
+            return Ok(Arc::default());
+        }
+        // Only the store's own collections have a manifest here.
+        if recall.frame.states.records_in_files {
+            return Err(Reason::CollectionShape);
+        }
+        let pending: bool = reader
+            .conn
+            .prepare_cached(&format!("SELECT EXISTS({PENDING_CREATE})"))
+            .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
+            .map_err(reader.fail(Reason::StoreError))?;
+        if pending {
+            return Err(Reason::DerivationBehind);
+        }
+        let claims = Claims::held(recall, recall.frame.leads.claims())?;
+        if claims.known.iter().any(|(path, _)| !world.carriers.contains_key(path)) {
+            return Err(Reason::DerivationBehind);
+        }
+        Ok(claims)
+    }
+
+    /// The collection whose claims these words cover, by its manifest's path.
+    pub fn route(&self, vocabulary: &Vocabulary, said: &[String]) -> Option<&str> {
+        vocabulary.route(said, &self.targets).map(|target| target.collection.as_str())
+    }
+
+    fn held(recall: &Recall, vocabulary: &Vocabulary) -> Result<Arc<Claims>, Reason> {
+        static HELD: Mutex<Option<(Vocabulary, Arc<Claims>)>> = Mutex::new(None);
+        let Recall { reader, .. } = recall;
+        let current: Vec<(String, String)> = reader
+            .conn
+            .prepare_cached(
+                "SELECT c.manifest_path, m.manifest_hash FROM collections c JOIN collection_manifests m \
+                 ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version \
+                 WHERE c.type_name = 'records' ORDER BY c.manifest_path",
+            )
+            .and_then(|mut statement| {
+                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                rows.collect()
+            })
+            .map_err(reader.fail(Reason::StoreError))?;
+        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let before =
+            held.as_ref().filter(|(by, _)| by == vocabulary).map(|(_, claims)| claims.clone()).unwrap_or_default();
+        if before.known == current {
+            return Ok(before);
+        }
+        let mut targets = Vec::new();
+        for known in &current {
+            if before.known.contains(known) {
+                targets.extend(before.targets.iter().find(|target| target.collection == known.0).cloned());
+                continue;
+            }
+            let text = manifest(recall, &known.0)?.ok_or(Reason::StoreError)?;
+            let title = header_text(&text, "title").ok_or(Reason::CollectionShape)?;
+            let claims = claims(&text)?;
+            targets.extend(vocabulary.target(&known.0, &title, claims.iter().map(String::as_str)));
+        }
+        let claims = Arc::new(Claims { known: current, targets });
+        *held = Some((vocabulary.clone(), claims.clone()));
+        Ok(claims)
+    }
+}
+
+/// The words in the lists of a manifest's `claims`. The rules of `match` hold for a page, not for a turn.
+fn claims(manifest: &str) -> Result<Vec<String>, Reason> {
+    let lists = match header_value(manifest, "claims").ok_or(Reason::CollectionShape)? {
+        None | Some(Y::Null) => return Ok(Vec::new()),
+        Some(Y::Map(lists)) => lists,
+        Some(_) => return Err(Reason::CollectionShape),
+    };
+    let mut words = Vec::new();
+    for (_, list) in lists.into_iter().filter(|(name, _)| name != "match") {
+        let Y::Seq(list) = list else { return Err(Reason::CollectionShape) };
+        for word in list {
+            let Y::Str(word) = word else { return Err(Reason::CollectionShape) };
+            words.push(word);
+        }
+    }
+    Ok(words)
+}
+
+pub fn manifest(recall: &Recall, path: &str) -> Result<Option<String>, Reason> {
+    let Recall { reader, .. } = recall;
+    reader
+        .conn
+        .prepare_cached(
+            "SELECT m.manifest_text FROM collections c JOIN collection_manifests m \
+             ON m.collection_id = c.collection_id AND m.manifest_version = c.manifest_version \
+             WHERE c.manifest_path = ?",
+        )
+        .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
+        .map_err(reader.fail(Reason::StoreError))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -154,6 +267,17 @@ mod tests {
         turn: String,
         targets: Vec<(String, String, Vec<String>)>,
         route: Option<String>,
+    }
+
+    /// A claim that is lost sends the turn to no collection, and the packet does not say that it is missing.
+    #[test]
+    fn a_manifest_claims_the_words_of_its_lists() {
+        let manifest =
+            "---\ntitle: Tide log\nclaims:\n  terms: [tide, moon phase]\n  tags:\n    - harbour\n  match:\n    \
+                        type: [note]\ncapture: null\n---\n\n# Tide log\n";
+        assert_eq!(claims(manifest), Ok(vec!["tide".to_owned(), "moon phase".to_owned(), "harbour".to_owned()]));
+        assert_eq!(claims("---\ntitle: Bare\n---\n"), Ok(Vec::new()));
+        assert_eq!(claims("---\nclaims: tide\n---\n"), Err(Reason::CollectionShape));
     }
 
     /// A collection that is routed otherwise takes the first lead from the page that the turn asks for.

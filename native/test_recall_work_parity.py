@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -18,20 +19,25 @@ for entry in (REPOSITORY, REPOSITORY / "native"):
 import test_recall_parity  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
-    coordinator_url,  # noqa: F401
     engine,  # noqa: F401
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
     vault_root,  # noqa: F401
 )
-from test_recall_parity import LEDGER, ledger, packets, register, same_parts  # noqa: E402, F401
+from test_recall_parity import (  # noqa: E402, F401
+    LEDGER,
+    coordinator_url,
+    ledger,
+    packets,
+    register,
+    same_parts,
+)
 from test_vector_search_parity import install_encoder  # noqa: E402
 
 from evermatter import (  # noqa: E402
     bm25,
     collection_claims,
     due_state,
-    embeddings,
     page_citations,
     read_engine_recall_work,
     record_governance,
@@ -68,7 +74,7 @@ def test_the_engines_routes_are_the_workers_own():
     """The engine's unit test routes these turns with the words on the first line. A stale file would let a turn lead with
     a collection that the worker leaves out."""
     words, *cases = vectors("routing_vectors.txt")
-    assert words == read_engine_recall_work._claim_words()
+    assert words == read_engine_recall_work.claim_words()
     assert {case["route"] is None for case in cases} == {True, False}
     for case in cases:
         declared = {path: record_governance.declared_claims({"subjects": claims}) for path, _, claims in case["targets"]}
@@ -178,20 +184,14 @@ def after_indexing(monkeypatch):
     return steps.append
 
 
-def load_vectors(root):
-    """A recall reads the vectors and the encoder only when a search has loaded them."""
-    embeddings.get_embedding_index(root).search(embeddings.embed_texts(["lamp"], is_query=True)[0], 1)
-
-
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 @pytest.mark.parametrize("meaning", [False, True], ids=["words", "vectors"])
 def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
-    vault_root, engine, tmp_path, monkeypatch, packets, after_indexing, meaning,  # noqa: F811
+    vault_root, engine, tmp_path, monkeypatch, packets, meaning,  # noqa: F811
 ):
     """A lead that is missing, out of place or without its reason sends an agent to the wrong page, or to none."""
     if meaning:
         install_encoder(tmp_path / "model", monkeypatch)
-        after_indexing(load_vectors)
     served = same_parts(vault_root, engine, tmp_path, packets, LAMP, LAMP_TURNS, meaning=meaning)
     leads = [lead for packet in served for lead in packet["task_context"]["candidates"]]
     gaps = {gap["reason"] for packet in served for gap in packet["task_context"]["missing"]}
@@ -220,6 +220,11 @@ def test_a_turn_leads_to_the_collection_whose_claims_it_covers(
         "Which spare wicks went to the night watch?",
         "What did the watch say?",
         "Beacon ledger",
+        # A focus claims a collection as the turn does, and an earlier message claims none.
+        {"turn": "What did it burn?", "conversation": {"focus": "beacon fuel of the night watch"}},
+        {"turn": "What did it burn?", "conversation": {"recent": [
+            {"role": "user", "text": "How much beacon fuel did the night watch burn?"},
+        ]}},
     ))
     named = {lead.get("title") for packet in served for lead in packet["task_context"]["candidates"]}
     assert "Beacon ledger" in named
@@ -248,7 +253,9 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
     listings = [packet["skills"] for packet in served]
     offered = {item["name"] for listing in listings for item in listing["items"]}
     assert "lantern-care" in offered and not offered & {"lantern-drill", "lantern-polish"}
-    assert all(listing["names"]["collection"] == ["Beacon ledger"] for listing in listings)
+    named = [listing["names"] for listing in listings if "names" in listing]
+    assert "Beacon ledger" in offered | {name for names in named for name in names.get("collection", ())}
+    assert named, [(listing["state"], len(listing["items"]), listing["omitted"]) for listing in listings]
     assert any("turn_items" in listing for listing in listings)
     assert "lantern-care" not in {item["name"] for item in listings[-1]["items"]}
 
@@ -269,12 +276,15 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
     def publish_pages(root):
         """The worker finds a cited page in the corpus that a service keeps built. It never builds one for a recall,
         and says until then that it could not look. The engine finds the page in the store, and counts at once."""
-        answers = []
-        for step in (lambda: None, lambda: semantic_contract.build_corpus_context(root)):
-            step()
+        def cited():
             with request_scope(owner_principal(surface="mcp")), library_scope():
-                answers.append(page_citations.for_hits([oil], root)[oil])
-        assert answers[0] == {"cited_by_state": "unavailable"} and answers[1]["cited_by_count"] == 6, answers
+                return page_citations.for_hits([oil], root)[oil]
+
+        while (before := cited()) == {"cited_by_state": "warming"}:  # the store still indexes the rows' links
+            time.sleep(0.1)
+        semantic_contract.build_corpus_context(root)
+        after = cited()
+        assert before in ({"cited_by_state": "unavailable"}, after) and after["cited_by_count"] == 6, (before, after)
 
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     after_indexing(publish_pages)

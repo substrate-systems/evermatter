@@ -25,6 +25,7 @@ use super::resolve::{self, candidates, places, resolve, says_title, scopes, Evid
 use super::slice::{Leads, Match};
 use super::tokens::tokens_of;
 use super::turn::{Language, Turn};
+use super::work::{ClaimWords, Claims};
 
 /// The kind of an anchor whose path names its collection and not itself.
 const PLAN: &str = "plan";
@@ -39,6 +40,7 @@ pub struct Rules {
     resolution: resolve::Rules,
     reach: reach::Rules,
     band: band::Rules,
+    claims: ClaimWords,
     /// The pages that are used much, by the key of the usage log (`usage.canon`).
     used: HashSet<String>,
     /// The folder that a key leaves out, with its end.
@@ -56,6 +58,10 @@ impl Rules {
 
     pub fn reach(&self) -> &reach::Rules {
         &self.reach
+    }
+
+    pub fn claims(&self) -> &ClaimWords {
+        &self.claims
     }
 }
 
@@ -146,6 +152,8 @@ pub struct Basis<'a> {
     pub names: &'a Names,
     pub language: &'a Language,
     pub rules: &'a Rules,
+    /// What the vault's collections claim.
+    pub claims: &'a Claims,
     /// None when the worker ranks without vectors.
     pub meaning: Option<&'a Meaning<'a>>,
     pub conversation: &'a Conversation,
@@ -167,7 +175,8 @@ impl Basis<'_> {
             self.anchors.rows.iter().map(|row| row.path.clone()).filter(|path| !path.is_empty()).collect();
         let found: HashSet<String> = reach.anchors(&paths)?.into_iter().collect();
         let mut without = |paths: &BTreeSet<String>, words: &BTreeSet<String>| reach.without(paths, words);
-        let lanes = Lanes { near, found, used: self.used(), without: &mut without };
+        let claimed = self.claimed(turn);
+        let lanes = Lanes { near, found, used: self.used(), claimed, without: &mut without };
         let reached = candidates(turn, self.anchors, self.names, self.language, &self.rules.resolution, lanes)?;
         let mut halves = Halves::new();
         for item in reached.iter().filter(|item| !item.partial.is_empty() && !item.row.path.is_empty()) {
@@ -194,6 +203,11 @@ impl Basis<'_> {
         let reach = Reach::new(self.reader, self.pages, self.language, &self.rules.reach, &subject);
         let heard = self.conversation.heard(self, None, Some(focus), Vec::new())?;
         self.reached(focus, &reach, heard, &BTreeMap::new(), semantic, leads)
+    }
+
+    /// The collection whose claims a text covers, by its manifest's path (`_claims_winner`).
+    pub fn claimed(&self, said: &Turn) -> Option<&str> {
+        self.claims.route(&self.rules.claims, &said.tokens)
     }
 
     /// The leads of a turn, or of the focus that stands for it, from the anchors that it reaches.

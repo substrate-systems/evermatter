@@ -228,7 +228,7 @@ impl Resident {
                 Stand::Lost => {}
             }
         }
-        let bytes = Corpora::size(conn).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))? as usize;
+        let bytes = Corpora::size(conn, world).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))? as usize;
         let (world, rules) = (world.clone(), rules.clone());
         Err(self.read(WORDS, store, Path::new(STORE_FILE), bytes, move |conn, control| {
             let words = Corpora::load(conn, world, rules, control)?;
