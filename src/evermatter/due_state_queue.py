@@ -759,6 +759,10 @@ class _Projection:
             again = self.lost_count != lost_count
             if not again:
                 self.lost, self.pin = False, None
+            elif not self.lost:
+                # A newer build cleared the mark. This build may lack any commit after its own points, also one that
+                # ``covered`` is already past.
+                self.lost, self.pin = True, points
             self.rebuilding = False
             self.lock.notify_all()
         if again:

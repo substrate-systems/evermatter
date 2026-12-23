@@ -439,6 +439,71 @@ def test_a_background_rebuild_that_a_read_bound_ends_starts_again(served, monkey
     assert len(passes) == 2 and kept == (False, None)
 
 
+def test_an_older_build_that_publishes_last_tells_readers_of_the_update_it_lacks(served, monkeypatch):
+    """Defect: an item failed while a build ran, and a newer build read its commit and cleared the mark. The older
+    build then published without that commit, and readers were not told until the next rebuild."""
+    recompute, persist = due_state.recompute, due_state._persist_delta
+    built, publish, again, finish = (threading.Event() for _ in range(4))
+    passes, fails = [], [True]
+
+    def ordered(*args, **kwargs):
+        if threading.current_thread().name == "older":
+            payload = recompute(*args, **kwargs)
+            built.set()
+            assert publish.wait(90)
+            return payload
+        if threading.current_thread().name == REBUILD:
+            passes.append(True)
+            if len(passes) == 2:
+                again.set()
+                assert finish.wait(60)
+        return recompute(*args, **kwargs)
+
+    def damaged(*args, **kwargs):
+        if fails and due_state_queue.draining(served) is not None:
+            fails.pop()
+            raise RuntimeError("the delta is damaged")
+        return persist(*args, **kwargs)
+
+    def reconcile():
+        with background_scope(served), library_scope():
+            due_state.reconcile(served)
+
+    with store_thread(served, shutdown_seconds=SHUTDOWN_SECONDS):
+        work = claimed_work(served)
+        projection = due_state_queue._held(served)
+        _until(lambda: not projection.lost and not projection.keep, seconds=60)
+        monkeypatch.setattr(due_state_queue, "_sync", lambda: False)
+        monkeypatch.setattr(due_state_queue, "FAILED_APPLY_REBUILD_SECONDS", 0.0)
+        monkeypatch.setattr(due_state, "recompute", ordered)
+        monkeypatch.setattr(due_state, "_persist_delta", damaged)
+        counted = projection.lost_count
+        before = due_state_queue._snapshot_points(served.resolve())
+        older = threading.Thread(target=reconcile, name="older")
+        older.start()
+        try:
+            assert built.wait(60)
+            row = call(served, "record_memory", action="append", collection=work, item={"title": "A later finding"},
+                       why="record a finding")["item_key"]
+            _until(lambda: projection.lost_count > counted and not projection.lost, seconds=60)
+            newer = row in _held(due_state.load(served))[0][work]
+            publish.set()
+            assert again.wait(60)
+            lacks = row not in _held(due_state.load(served))[0][work]
+            told, pin, covered = due_state_queue.lost(served), projection.pin, projection.covered
+        finally:
+            publish.set()
+            finish.set()
+            older.join(120)
+        _rebuilt(served)
+        repaired = row in _held(due_state.load(served))[0][work]
+
+    assert newer and lacks
+    assert told, "the payload lacks a commit, so readers are told"
+    assert pin == before and pin.before(covered), "the pin is before the commit that the payload lacks"
+    assert repaired
+
+
 @pytest.mark.parametrize("cause", ["the store refuses", "a fault"])
 def test_a_rebuild_that_fails_again_waits_longer_and_reports_a_fault(served, monkeypatch, caplog, cause):
     """Defect: a lasting fault at the start of a rebuild read as a store that was busy for a moment, so the rebuild
