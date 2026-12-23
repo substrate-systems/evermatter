@@ -149,7 +149,7 @@ def test_a_coding_client_is_told_what_the_nudge_hooks_read_and_a_chat_client_is_
 ):
     with request_scope(principal):
         coding = _invoke(vault, change={"involvement": "light"})
-    assert "saved level" in coding["hook_cadence"]["reads"]
+    assert "saved level" in coding["hook_cadence"]["local_install"]
     monkeypatch.setenv("EVERMATTER_SURFACE", "claude-ai")
     with request_scope(principal):
         conversation = _invoke(vault, change={"involvement": "off"})

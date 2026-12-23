@@ -13,7 +13,7 @@
   "supportUrl": "https://evermatter.ai/support",
   "documentationUrl": "https://evermatter.ai/docs",
   "termsOfServiceUrl": "https://evermatter.ai/terms",
-  "icon": "./assets/icon.png",
+  "icon": "./.claude-plugin/icon.png",
   "license": "Apache-2.0",
   "keywords": [
     "memory",

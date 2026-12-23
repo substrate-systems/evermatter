@@ -679,6 +679,21 @@ def _referent_entries(
     return entries
 
 
+def referents_rule(disposition: str | None) -> str | None:
+    """What to do with an open name under one `proactive_capture` value. The Claude directory edition copies it."""
+    from . import envelope
+
+    if disposition == "silent":
+        return REFERENTS_GUIDANCE
+    if disposition == "advisory":
+        offer = envelope.PROACTIVE_CAPTURE_MEANING[disposition]
+        return (
+            "Resolve each name first. If the identity is stable and central to this text or "
+            f"recurring, {offer}. Otherwise leave the name open."
+        )
+    return None
+
+
 def referents_guidance(lowered: str | None = None) -> str | None:
     """The action the current capture policy permits, including when a receipt is replayed.
 
@@ -690,15 +705,7 @@ def referents_guidance(lowered: str | None = None) -> str | None:
     disposition = envelope.active().get("proactive_capture")
     if lowered in envelope.RANGES["proactive_capture"]:
         disposition = capture_scopes.lowest(disposition, lowered)
-    if disposition == "silent":
-        return REFERENTS_GUIDANCE
-    if disposition == "advisory":
-        offer = envelope.PROACTIVE_CAPTURE_MEANING[disposition]
-        return (
-            "Resolve each name first. If the identity is stable and central to this text or "
-            f"recurring, {offer}. Otherwise leave the name open."
-        )
-    return None
+    return referents_rule(disposition)
 
 
 def _referent_block(

@@ -103,7 +103,7 @@ item closes by itself when the page is gone, or when the page no longer uses the
 `collection_import_gaps` lists held files that the service's import of a file collection did not take. Only a
 store-mode vault imports in the service. The files stay on disk, and only the owner's acknowledgement closes the
 item. Each finding carries `meta.collection_id` and the held files in `paths`. A connector surface names no path in
-the sentence; `evermatter store-mode status` names them on the host. The category is part of the default review
+the sentence. The category is part of the default review
 surface. An unreadable store reports the category's coverage as unknown, never as empty.
 
 1. Show the owner the held files and ask whether any of them belongs in the collection.
