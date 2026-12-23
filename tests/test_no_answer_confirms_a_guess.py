@@ -1,0 +1,145 @@
+"""A guess of a withheld path in any property or row field, asked for through every reading command.
+
+A caller that may write some pages can put a path into a property or a row and read it back. No answer may differ between
+a page that is withheld at that path and no page at all, and none may print the path from a stored value: whoever prints
+one reads it by the caller's view first.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from collections.abc import Iterator
+from typing import Any
+
+import test_rows_in_every_answer as rows
+import test_subject_records as ledgers
+from test_collection_store_writer import store as store  # noqa: F401
+from test_context_catalogue import _built
+from test_governance_egress import _external
+from test_rows_in_every_answer import world as world  # noqa: F401
+
+from evermatter import commands, lexstore
+from evermatter.collection_store.preview import preview_store
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.writer_lease import invoke_command
+
+PAGE, FILE = "Private/closed/plan.md", "Private/closed/scan.pdf"
+STEM = "Private/closed/plan"  # A path with no file ending stays readable, for a withheld and an absent file alike.
+NOTES = "Knowledge Base/Notes"
+#: The guess in each property that a read, a list, a graph or a review prints, and in some that none knows.
+PROPERTIES: dict[str, dict[str, Any]] = {
+    "references": {
+        "evidence_file": FILE, "media_type": "pdf", "evidence": [FILE, PAGE, STEM], "evidences": [PAGE], "sources": [FILE, PAGE, STEM],
+        "ingested_into": [PAGE], "supersedes": [PAGE, FILE], "superseded_by": [PAGE, STEM], "duplicate_of": PAGE,
+        "parent_media": FILE, "discussion": [FILE], "transcripts": [FILE], "text_from": PAGE, "evidence_paths": [FILE, PAGE, STEM],
+    },
+    "words": {
+        "tags": [PAGE, FILE], "project": PAGE, "status": PAGE, "kind": FILE, "aliases": [PAGE], "topics": [FILE], "scope": PAGE,
+        "path": PAGE, "source_path": FILE, "url": PAGE, "author": PAGE,
+    },
+}
+_VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
+
+
+def _flat(value: Any, place: str = "") -> Iterator[tuple[str, Any]]:
+    if isinstance(value, dict):
+        for key, item in value.items():
+            yield f"{place}/{key}", None
+            yield from _flat(item, f"{place}/{key}")
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _flat(item, f"{place}[{index}]")
+    else:
+        yield place, re.sub(r"\d\d:\d\d(:\d\d(\.\d+)?)?", "<time>", value) if isinstance(value, str) else value
+
+
+def _parting(before: Any, after: Any) -> tuple[Any, Any]:
+    """Two values from shortly before the place where they part."""
+    if not (isinstance(before, str) and isinstance(after, str)):
+        return before, after
+    at = max(0, len(os.path.commonprefix([before, after])) - 40)
+    return before[at:at + 120], after[at:at + 120]
+
+
+def _call(world, who, name: str, arguments: dict[str, Any]) -> Any:
+    command = next(command for command in (*commands.COMMANDS, *commands.PRODUCT_COMMANDS) if command.name == name)
+    try:
+        with request_scope(who), preview_store(world.root, world.handle):
+            answer = invoke_command(command, world.root, **arguments)
+    except Exception as error:  # noqa: BLE001 - the text of an error is an answer too
+        answer = {"error": type(error).__name__, "message": str(error)}
+    return json.loads(json.dumps(answer, default=str))
+
+
+def _questions(world) -> list[tuple[str, dict[str, Any]]]:
+    asked: list[tuple[str, dict[str, Any]]] = []
+    for name in PROPERTIES:
+        page = f"{NOTES}/guess-{name}.md"
+        asked += [("read_memory", {"path": page, "links": True, "units": True, "history": True}), ("get", {"path": page}),
+                  ("get", {"path": page, "frontmatter_only": True}), ("fetch", {"id": page}), ("graph_context", {"path": page}),
+                  ("find", {"query": f"guess-{name} zebra", "detail": "full"}), ("evolution", {"path": page}),
+                  ("provenance_report", {"path": page}), ("suggest_links", {"path": page}), ("read_media", {"path": page}),
+                  ("read_guarded_note", {"path": page}),
+                  *(("connect_memory", {"operation": operation, "path": page}) for operation in
+                    ("context", "graph-context", "inbound-links", "suggest-links", "suggest-relations"))]
+    owned = _call(world, owner_principal(), "review_memory", {"mode": "attention", "limit": 100})
+    asked += [("review_item_context", {"ref": item["ref"]}) for item in owned.get("items", []) if "guess-" in str(item.get("path"))]
+    asked += [("review_memory", {"mode": mode}) for mode in ("attention", "upkeep", "evolution")]
+    asked += [("activate_context", {"turn": turn}) for turn in ("Aims", "zebra words", "Tab", "What is planned?", ledgers.TURN)]
+    asked += [("find", {"query": "zebra", "pack": True}), ("find", {"query": "zebra", "result_level": "unit"}),
+              ("find", {"query": "", "filters": {"page.type": {"$eq": "insight"}}}), ("search", {"query": "zebra"}),
+              ("ask_memory", {"query": "zebra words", "deep": True}), ("ask_memory", {"query": "zebra words", "graph_enrich": True}),
+              ("browse_memory", {"path": NOTES}), ("list_directory", {"path": NOTES}), ("overview", {}), ("viewer_map", {}),
+              ("read_agenda", {}), ("read_memory", {"path": rows.RETIRED}), ("connect_memory", {"operation": "context", "path": rows.RETIRED})]
+    for command, collection in (("record_memory", ledgers.LEDGER), ("plan_memory", rows.PLANS)):
+        asked += [(command, {"action": action, "collection": collection}) for action in
+                  ("describe", "inspect", "query", "history", "timeline", "aggregate", "coverage", "validate", "views", "relations")]
+    asked += [("record_memory", {"action": "query", "collection": ledgers.LEDGER, "query": {"version": 1}}),
+              ("record_memory", {"action": "query", "sql": 'SELECT label, whole, files, note FROM "Tab"'}),
+              ("record_memory", {"action": "find_title", "title": "r1"}), ("record_memory", {"action": "find_title", "title": "guess"})]
+    return asked
+
+
+def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  # noqa: F811
+    for name, properties in PROPERTIES.items():
+        rows._page(world.root, f"{NOTES}/guess-{name}.md", f"## {PAGE}\n\n- [decision] zebra words #{STEM}\n\nMore zebra words.", title=f"Guess {name}", **properties)
+    whole = {"whole": PAGE, "source": PAGE, "beside": FILE, "note": PAGE, "files": [PAGE, FILE], "sources": [PAGE]}
+    plan = {"status": "planned", "lifecycle": "active", "commitment": "considering", "horizon": "quarter"}
+    items = ((ledgers.LEDGER, {"label": PAGE, "status": "settled", "path": PAGE, **whole}),
+             (rows.PLANS, {**plan, "title": PAGE, "label": "titled", "path": PAGE, **whole}),
+             (rows.PLANS, {**plan, "title": "A folder", "label": "folder", "path": "Private/closed"}))
+    with request_scope(owner_principal()):
+        for number, (collection, item) in enumerate(items):
+            world.append_record(collection, item={"person": ledgers.MARA_REF, "day": "2026-12-01", "amount": 5, **item},
+                                item_key=f"00000000-0000-4000-8000-0000000000d{number}", why="record")
+    ledgers._ready(world, ledgers.LEDGER)
+    world.reconcile_views()
+    _built(world.root).close()
+    lexstore.ensure_fresh(world.root)
+    ledgers.publish(world.root)
+    asked = _questions(world)
+
+    def answers() -> list[dict[str, Any]]:
+        return [dict(_flat(_call(world, _external(), name, arguments))) for name, arguments in asked]
+
+    answers()  # The first round builds the caches that a later answer reports on.
+    absent = answers()
+    rows._page(world.root, PAGE)
+    (world.root / FILE).write_text("scan", encoding="utf-8")
+    withheld = answers()
+
+    wrong = []
+    for index, question in enumerate(asked):
+        before, after = absent[index], withheld[index]
+        # The body of a page is prose, in which a path from a folder that the caller cannot see stays as written.
+        printed = {place: text for place, text in after.items()
+                   if re.search(r"closed/(plan\.md|scan\.pdf)", f"{place} {text}") and "zebra" not in str(text)}
+        if printed:
+            wrong.append(("prints the path", question, printed))
+        differs = {place: _parting(before.get(place, "-"), after.get(place, "-")) for place in sorted({*before, *after})
+                   if before.get(place, "-") != after.get(place, "-") and not _VOLATILE.search(place)}
+        if differs:
+            wrong.append(("tells a withheld file from none", question, differs))
+    assert wrong == [], "\n".join(f"{kind}: {question} {str(where)[:300]}" for kind, question, where in wrong)

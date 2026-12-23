@@ -13541,7 +13541,7 @@ def op_review_item_context(
         max_history=max_history,
         max_evolution_versions=max_evolution_versions,
     )
-    return egress_module.filter_withheld_entries(vault_root, assembled)
+    return egress_module.filter_assembled(vault_root, assembled)
 
 
 def _refuse_pairless_stance(ref: str, action: str) -> None:

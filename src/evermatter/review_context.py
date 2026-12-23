@@ -492,6 +492,7 @@ def _provenance_rows(
     ref_resolver: _ReferenceResolver,
 ) -> list[dict[str, Any]]:
     rows = []
+    keep = egress.visible_page_filter(vault_root)
     for value in values:
         path = _normalize_link(value)
         if not path or not access.is_indexable(vault_root, path):
@@ -500,7 +501,8 @@ def _provenance_rows(
             {
                 "path": path,
                 "ref": _reference_for_path(ref_resolver, path),
-                "exists": _held(vault_root, path),
+                # A file that the caller may not see reads as absent.
+                "exists": _held(vault_root, path) and (keep is None or keep(path)),
             }
         )
     return rows

@@ -7866,6 +7866,59 @@ def _read_by_view(location: tuple[Any, ...], *, own_rows: bool) -> bool:
     return location[-1] == "frontmatter" or _holds_rows(location, own_rows=own_rows)
 
 
+def _with_unseen_paths_marked(
+    result: Any, gate: _ArtifactReferenceGate, *, sent: frozenset[str] = frozenset(), own_rows: bool = False,
+) -> Any:
+    """A restricted caller's answer with the marker over each text and key that is nothing but the path of a page or an
+    attachment outside the managed root, where no file that the caller may see answers it.
+
+    The cross-check after this refuses such a path only where a withheld file has it. An answer prints what a writer put
+    into a page or a row in many places, so a writer that reads its own guess back would learn whether the file is there.
+    This pass reads a withheld and an absent file alike, wherever the answer prints the path, and leaves the cross-check
+    nothing to refuse. A list entry about such a path goes, because its other fields describe the file. A path that the
+    caller `sent` stays, and so do the rows that their reader decided.
+    """
+    from ..collection_store import governance as canonical_governance
+
+    if not isinstance(result, (Mapping, list, tuple)) or canonical_governance._metadata_evidence(result) is not None:
+        return result  # The store proved each path of a sealed answer for this caller.
+    if not gate.judges_view():
+        return result
+
+    def hides(text: Any) -> bool:
+        if not isinstance(text, str) or (path := _names_a_file(text)) is None or _kb_stripped(path) != path:
+            return False
+        named = _canonical_reference(path)
+        return not (named is not None and named[0] in sent) and gate.hides_whole_path(text)
+
+    def walked(value: Any, place: tuple[Any, ...]) -> Any:
+        request_budget.checkpoint()
+        if isinstance(value, str):
+            return UNAVAILABLE_REFERENCE if hides(value) else value
+        if isinstance(value, Mapping):
+            shown = {}
+            for key, item in value.items():
+                here = (*place, key)
+                if key == "frontmatter":  # Not every answer took it from the reader of the page.
+                    item = gate.without_whole_paths(item)
+                elif not _holds_rows(here, own_rows=own_rows):
+                    item = walked(item, here)
+                shown[UNAVAILABLE_REFERENCE if hides(key) else key] = item
+            same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
+            return value if same else shown
+        if isinstance(value, (list, tuple)):
+            kept = [walked(item, place) for item in value if not (isinstance(item, Mapping) and hides(item.get("path")))]
+            if len(kept) == len(value) and all(new is old for new, old in zip(kept, value, strict=True)):
+                return value
+            if isinstance(value, list):
+                return kept
+            rebuild = getattr(type(value), "_make", None)
+            return rebuild(kept) if rebuild is not None and len(kept) == len(value) else tuple(kept)
+        return value
+
+    return walked(result, ())
+
+
 class _HeldRows:
     """Row values inside an answer while the later passes run. A pass walks containers and texts, so it finds none here
     and can neither drop nor change what the rows' reader decided."""
@@ -8112,6 +8165,23 @@ class RelocationPreview(dict):
         self.primary_paths = primary_paths
 
 
+def filter_assembled(
+    vault_root: Path, assembled: Any, *, principal: RequestPrincipal | None = None, purpose: str | None = None,
+    explicit_reference_markup: bool = False,
+) -> Any:
+    """`filter_withheld_entries` for a part of an answer that prints stored text, before the dispatcher sees it.
+
+    A restricted caller's hidden paths are marked first, as `_postfilter` does over a whole answer, so that this check
+    does not tell a withheld file from an absent one either.
+    """
+    gate = _view_gate(vault_root, principal=principal, purpose=purpose) if caller_restricted(vault_root, principal=principal) else None
+    return filter_withheld_entries(
+        vault_root, assembled if gate is None else _with_unseen_paths_marked(assembled, gate), principal=principal, purpose=purpose,
+        explicit_reference_markup=explicit_reference_markup, _own_texts=True,
+        mark_links=(lambda text: gate.gate_payload(text, scan_strings=True)) if gate is not None and explicit_reference_markup else None,
+    )
+
+
 def _withheld_cross_check(
     command_name: str,
     vault_root: Path,
@@ -8149,7 +8219,7 @@ def _withheld_cross_check(
                                    _current_parent_binding=_current_parent_binding,
                                    _item_receipt=_item_receipt, _page_version_id=page_version_id,
                                    _collection_notices=command_name in {"record_memory", "plan_memory"},
-                                   _own_rows=command_name in _ROW_COMMANDS)
+                                   _own_rows=command_name in _ROW_COMMANDS, _own_texts=True)
 
 
 def _scrub_tool_result(result: Any, vault_root: Path) -> tuple[Any, bool]:
@@ -8512,6 +8582,10 @@ def _postfilter(
     mcp = surface is not None and surface.surface == "mcp"
     collection_command = command_name in {"record_memory", "plan_memory"}
     artifact_scan_demand = _ArtifactScanDemand()
+    if caller_restricted(vault_root, purpose=(request_kwargs or {}).get("purpose")):
+        result = _with_unseen_paths_marked(
+            result, _view_gate(vault_root, principal=None, purpose=(request_kwargs or {}).get("purpose")),
+            sent=_caller_supplied_references(command_name, request_kwargs), own_rows=command_name in _ROW_COMMANDS)
     # Fixed phase labels, timing only: the cross-check, the artifact gate (its
     # own `egress.artifact_gate`) and the scrub.
     with call_spans.span("egress.cross_check"):
@@ -11693,15 +11767,20 @@ class _ArtifactReferenceGate:
             return [shown(item) for item in value]
         return shown(value) if isinstance(value, str) else value
 
+    def hides_whole_path(self, text: Any) -> bool:
+        """Whether `text` is nothing but the path of a page or an attachment, and no file that the caller may see
+        answers it."""
+        if not isinstance(text, str) or (path := _names_a_file(text)) is None:
+            return False
+        # An anchor or a label may follow a page's path, or belong to the file's name.
+        return not any(self._answered(end, True) for end in (path, *_entry_page_paths(path)))
+
     def without_whole_paths(self, value: Any, gone: list[Any] | None = None) -> Any:
         """The value of a page property or a row field with the marker in place of each key and text that is wholly the
         path of a page or an attachment (`_names_a_file`), where no file that the caller may see answers it. Such a path
         is a reference wherever it starts. `gone` takes each text that the marker replaces."""
         def shown(text: Any) -> Any:
-            if not isinstance(text, str) or (path := _names_a_file(text)) is None:
-                return text
-            # An anchor or a label may follow a page's path, or belong to the file's name.
-            if any(self._answered(end, True) for end in (path, *_entry_page_paths(path))):
+            if not self.hides_whole_path(text):
                 return text
             if gone is not None:
                 gone.append(text)
@@ -13245,13 +13324,8 @@ class ReaderView:
     def project_pack(self, bundle: Mapping[str, Any]) -> dict[str, Any]:
         """Project one actual clipped bundle before it spends a compiler slot."""
         try:
-            gate = (_view_gate(self._root, principal=self._principal, purpose=self._purpose)
-                    if caller_restricted(self._root, principal=self._principal) else None)
-            return filter_withheld_entries(
-                self._root, bundle, principal=self._principal, purpose=self._purpose,
-                explicit_reference_markup=True,
-                mark_links=None if gate is None else lambda text: gate.gate_payload(text, scan_strings=True),
-            )
+            return filter_assembled(self._root, bundle, principal=self._principal, purpose=self._purpose,
+                                    explicit_reference_markup=True)
         except Exception as error:  # noqa: BLE001 - retain whole-request unavailability
             raise ReaderViewUnavailable("the release plane could not project a pack unit") from error
 
@@ -14054,6 +14128,7 @@ def filter_withheld_entries(
     _page_version_id: str | None = None,
     _collection_notices: bool = False,
     _own_rows: bool = False,
+    _own_texts: bool = False,
     on_path_unavailable: Callable[[str], None] | None = None,
 ) -> Any:
     """Drop list entries naming an item released below the floor.
@@ -14101,7 +14176,7 @@ def filter_withheld_entries(
                     vault_root, payload, principal=principal, purpose=purpose,
                     _artifact_scan_demand=_artifact_scan_demand,
                     explicit_reference_markup=explicit_reference_markup, mark_links=mark_links,
-                    _current_parent_binding=_current_parent_binding, _own_rows=_own_rows), read_only=True, wake_maintenance=False)
+                    _current_parent_binding=_current_parent_binding, _own_rows=_own_rows, _own_texts=_own_texts), read_only=True, wake_maintenance=False)
         metadata_evidence = operation.validate_coverage_projection(payload, writer)
     title_read = getattr(inspection_evidence, "title_lookup", None)
     if title_read is not None:
@@ -14132,7 +14207,7 @@ def filter_withheld_entries(
                         vault_root, payload, principal=principal, purpose=purpose,
                         _artifact_scan_demand=_artifact_scan_demand,
                         explicit_reference_markup=explicit_reference_markup, mark_links=mark_links,
-                        _current_parent_binding=_current_parent_binding, _own_rows=_own_rows)
+                        _current_parent_binding=_current_parent_binding, _own_rows=_own_rows, _own_texts=_own_texts)
 
                 if writer is not None:
                     with writer.read_collection(query_state.collection_id):
@@ -14495,9 +14570,9 @@ def filter_withheld_entries(
             entry, directory,
             reference_markup=_reference_markup if explicit_reference_markup else None,
             _current_parent_binding=_current_parent_binding,
-            # A row's own field may hold a guess. The row's reader marked the paths of files, withheld or absent alike,
-            # and the reference gate judges the other texts, so this check refuses none of those.
-            own_fields=_own_rows and _view_judged(),
+            # An answer prints what a writer stored, which may be a guess. The paths of files are marked before this,
+            # withheld or absent alike, and the reference gate judges the other texts, so this check refuses none.
+            own_fields=_own_texts and _view_judged(),
         )
 
     @functools.cache
