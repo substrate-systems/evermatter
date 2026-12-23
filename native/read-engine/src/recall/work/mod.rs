@@ -2,11 +2,11 @@
 
 mod citations;
 mod continuity;
-mod corpus;
+pub mod corpus;
 mod links;
 mod methods;
 mod near;
-mod okapi;
+pub mod okapi;
 mod ordering;
 mod packing;
 mod recurrence;

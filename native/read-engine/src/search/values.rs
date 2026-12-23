@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::Connection;
 use serde::Deserialize;
 
+use crate::journal::Position;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::sha256;
@@ -70,7 +71,6 @@ pub fn search(
     search: &State,
     query: &Query,
     pages: &Pages,
-    revision: Option<i64>,
 ) -> Result<Vec<Found>, Reason> {
     let config = &search.values;
     let groups = query.value_groups(&search.function_stems);
@@ -87,10 +87,14 @@ pub fn search(
             return Err(Reason::DatasetValues);
         }
     }
-    let held = cards(reader, config, &search.captured, pages, revision)?;
-    // The kept cards know the store's revision, and a receipt is no page of the store.
-    let silence = pages.silence()?;
-    let cards: Vec<&Card> = held.iter().filter(|card| !silence.covers(&card.path)).collect();
+    let held = cards(reader, config, &search.captured, pages)?;
+    // Which page recall may show is asked anew: a receipt that silences one is no page of the store.
+    let mut cards = Vec::new();
+    for card in held.iter() {
+        if pages.recalled_in(&card.path, true)? {
+            cards.push(card);
+        }
+    }
     if cards.is_empty() {
         return Ok(Vec::new());
     }
@@ -162,24 +166,25 @@ fn found(
     Ok(Found { card: card.path.clone(), original: card.original.clone(), excerpt, passage, cut })
 }
 
-/// The cards that qualify (`_card_of`), kept for the store revision they were read at.
+/// The cards that qualify (`_card_of`), as far as their pages say it. They are kept while no page's row changes and the
+/// vault's types of a captured Source stay the same.
 fn cards(
     reader: &Reader,
     config: &Values,
     sources: &HashSet<String>,
     pages: &Pages,
-    revision: Option<i64>,
 ) -> Result<Arc<Vec<Card>>, Reason> {
-    type Known = Option<(String, i64, Arc<Vec<Card>>)>;
+    type Known = Option<(String, Position, HashSet<String>, Arc<Vec<Card>>)>;
     static KNOWN: Mutex<Known> = Mutex::new(None);
     let root = &reader.state.vault.root;
     let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let (Some(at), Some((held, seen, cards))) = (revision, known().as_ref()) {
-        if held == root && *seen == at {
+    let fail = reader.fail(Reason::StoreError);
+    let at = Position::read(&reader.conn).map_err(&fail)?;
+    if let (Some(at), Some((held, seen, types, cards))) = (&at, known().as_ref()) {
+        if held == root && seen == at && types == sources {
             return Ok(cards.clone());
         }
     }
-    let fail = reader.fail(Reason::StoreError);
     let mut paths = Vec::new();
     {
         let mut every = reader.conn.prepare_cached("SELECT path FROM store_pages").map_err(&fail)?;
@@ -205,7 +210,7 @@ fn cards(
              json_extract(p.frontmatter_json, '$.inspection_status'), \
              json_extract(p.frontmatter_json, '$.binary_sha256') \
              FROM store_pages p JOIN pages g ON g.path = p.path \
-             WHERE p.path = ? AND g.in_kb = 1 AND p.frontmatter_json IS NOT NULL",
+             WHERE p.path = ? AND g.in_kb = 1 AND g.in_vault = 1 AND p.frontmatter_json IS NOT NULL",
         )
         .map_err(&fail)?;
     let mut cards = Vec::new();
@@ -227,15 +232,12 @@ fn cards(
         if !card || path.get(..path.len() - 3) != Some(original.as_str()) || size > config.most_bytes || !config.statuses.contains(&status) {
             continue;
         }
-        if !pages.recalled(&path)? {
-            continue;
-        }
         let (hash, bytes) = (row.get(0).map_err(&fail)?, row.get(7).map_err(&fail)?);
         cards.push(Card { path, original, hash, bytes });
     }
     let cards = Arc::new(cards);
-    if let Some(at) = revision {
-        *known() = Some((root.clone(), at, cards.clone()));
+    if let Some(at) = at {
+        *known() = Some((root.clone(), at, sources.clone(), cards.clone()));
     }
     Ok(cards)
 }

@@ -10,13 +10,14 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::recall::{pyjson, Recall};
 use crate::search::pages::Pages;
 use crate::search::query::space;
-use crate::search::{calendar_day, rank, words};
+use crate::search::{calendar_day, graph, rank};
 use crate::sha256;
 use crate::search::units::{self, Form, Relation, Unit, Vocabulary};
 
@@ -147,8 +148,11 @@ impl Page {
     /// `activation.normalized_page_type`.
     fn kind(&self) -> Result<Option<String>, Reason> {
         match self.own.get("type") {
-            Some(Value::String(kind)) if kind.is_ascii() => Ok(Some(kind.trim_matches(space).to_ascii_lowercase())),
-            // Python takes a page's type from its folder too.
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(kind)) => {
+                let kind = fold::casefold(kind.trim_matches(space)).ok_or(Reason::PageUnported)?;
+                Ok(Some(kind).filter(|kind| !kind.is_empty()))
+            }
             _ => Err(Reason::PageUnported),
         }
     }
@@ -162,6 +166,7 @@ pub struct Session<'a> {
     pub pages: &'a Pages<'a>,
     pub rules: &'a Rules,
     pub units: &'a Vocabulary,
+    pub graph: &'a graph::Config,
     pub today: (u32, u32, u32),
 }
 
@@ -176,7 +181,14 @@ struct Candidate {
 impl<'a> Session<'a> {
     pub fn new(recall: &'a Recall<'a>, rules: &'a Rules) -> Result<Session<'a>, Reason> {
         let search = recall.search;
-        Ok(Session { reader: recall.reader, pages: recall.pages, rules, units: search.units(), today: search.day()? })
+        Ok(Session {
+            reader: recall.reader,
+            pages: recall.pages,
+            rules,
+            units: search.units(),
+            graph: &search.graph,
+            today: search.day()?,
+        })
     }
 
     /// The pages of `paths` that may hold a marked unit, each with its own date. The index only names the page: its
@@ -199,6 +211,8 @@ impl<'a> Session<'a> {
                 statement.query_row((path, &marked.labels), |row| Ok((row.get(0)?, row.get(1)?))).map_err(lost)?;
             rows += count;
             if count > 0 {
+                // The day of a page that has none sorts as no day at all.
+                let day = day.filter(|day| day != "0000-00-00");
                 found.insert((*path).to_owned(), day.unwrap_or_default());
             }
         }
@@ -241,22 +255,25 @@ impl<'a> Session<'a> {
         let rules = self.rules;
         let prefix = &self.reader.state.vault.managed_prefix;
         let Some(below) = path.strip_prefix(prefix.as_str()) else { return Err(Reason::PageUnported) };
-        let name = below.rsplit('/').next().unwrap_or(below).to_lowercase();
-        let stem = name.strip_suffix(".md").ok_or(Reason::PageUnported)?;
-        let folder = below.split('/').next().unwrap_or(below).to_lowercase();
+        let name = below.rsplit('/').next().unwrap_or(below);
+        let lower = name.to_lowercase();
+        let stem = lower.strip_suffix(".md").ok_or(Reason::PageUnported)?;
+        let folder = below.split('/').next().unwrap_or(below);
+        // These names are ASCII, so a name that this build cannot fold is none of them.
+        let among = |names: &HashSet<String>, name: &str| fold::casefold(name).is_some_and(|name| names.contains(&name));
         let closed = rules.closed_folders.as_ref().ok_or(Reason::PageUnported)?;
         if closed.iter().any(|folder| below.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))) {
             return Ok(None);
         }
-        if rules.lists.contains(&name)
-            || rules.append_only.contains(&folder)
+        if among(&rules.lists, name)
+            || among(&rules.append_only, folder)
             || rules.broad_endings.iter().any(|ending| stem.ends_with(ending.as_str()))
         {
             return Ok(None);
         }
-        let written = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
-        let page = Page { path: path.to_owned(), own: serde_json::from_str(&written).map_err(|_| Reason::PageUnported)? };
-        if !page.kind()?.is_some_and(|kind| rules.compiled.contains(&kind)) || self.broad(&page)? {
+        let own = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
+        let page = Page { path: path.to_owned(), own };
+        if !page.kind()?.is_some_and(|kind| rules.compiled.contains(&kind)) || self.broad(&page) {
             return Ok(None);
         }
         let status = match page.own.get("status") {
@@ -276,25 +293,13 @@ impl<'a> Session<'a> {
         Ok((!replaced).then_some(page))
     }
 
-    fn broad(&self, page: &Page) -> Result<bool, Reason> {
-        let tags: Vec<&str> = match page.own.get("tags") {
-            None | Some(Value::Null) => return Ok(false),
-            Some(Value::String(tag)) => vec![tag],
-            Some(Value::Array(tags)) => {
-                tags.iter().map(|tag| tag.as_str().ok_or(Reason::PageUnported)).collect::<Result<_, _>>()?
-            }
-            Some(_) => return Err(Reason::PageUnported),
-        };
-        for tag in tags {
-            // Several tags in one text are split by rules that the port does not have.
-            if !words::portable(tag) || tag.contains([',', ';']) {
-                return Err(Reason::PageUnported);
-            }
-            if self.rules.broad_tags.contains(words::folded(tag.trim_matches(space)).trim_start_matches('#')) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Python reads a list alone (`activation.structurally_placed`): `tags: hub` makes no hub. Neither does a tag that is
+    /// a number or a day.
+    fn broad(&self, page: &Page) -> bool {
+        let Some(Value::Array(tags)) = page.own.get("tags") else { return false };
+        tags.iter().filter_map(Value::as_str).filter_map(|tag| fold::casefold(tag.trim_matches(space))).any(|tag| {
+            self.rules.broad_tags.contains(tag.trim_start_matches('#'))
+        })
     }
 
     /// The units of a page that have an address and no fault.
@@ -550,16 +555,24 @@ impl<'a> Session<'a> {
             }
             let mut statement = conn
                 .prepare_cached(
-                    "SELECT DISTINCT source_path, relation_type FROM graph_edges \
+                    "SELECT DISTINCT source_path, relation_type, raw_relation FROM graph_edges \
                      WHERE dst_page_key = ? AND origin = 'semantic_relation' AND source_path <> ? \
                      AND json_extract(metadata, '$.target_fragment') IS NOT NULL",
                 )
                 .map_err(lost)?;
+            type Edge = (String, Option<String>, Option<String>);
             let edges = statement
-                .query_map((&page, path), |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)))
+                .query_map((&page, path), |row| -> rusqlite::Result<Edge> { Ok((row.get(0)?, row.get(1)?, row.get(2)?)) })
                 .map_err(lost)?;
             for edge in edges {
-                let (from, kind) = edge.map_err(lost)?;
+                let (from, kind, raw) = edge.map_err(lost)?;
+                // The meaning of what a page wrote is decided when it is read. A name that no registry has replaces
+                // nothing.
+                let kind = match kind {
+                    None => self.graph.meaning(&raw.unwrap_or_default())?,
+                    kind => kind,
+                };
+                let Some(kind) = kind else { continue };
                 if self.rules.replaces.get(&kind) != Some(&false) && self.pages.speaks(&from)? {
                     return Err(Reason::PageUnported);
                 }
@@ -689,7 +702,7 @@ fn own_time(context: &str) -> Result<String, Reason> {
             }
             from = found.end();
             let start = before.char_indices().rev().nth(31).map_or(0, |(at, _)| at);
-            if !due.is_match(&before[start..]) && calendar_day(found.as_str()).is_some() {
+            if !due.is_match(&fold::caseless(&before[start..])) && calendar_day(found.as_str()).is_some() {
                 return Ok(found.as_str().to_owned());
             }
         }
@@ -780,6 +793,8 @@ mod tests {
             ("2026-01-02", "2026-01-02"),
             ("due on 2026-01-02, said 2026-01-01", "2026-01-01"),
             ("expires: 2026-01-02", ""),
+            // `re.IGNORECASE` takes a dotless i for an i.
+            ("deadl\u{131}ne 2026-01-02", ""),
             ("nearby 2026-01-02", "2026-01-02"),
             ("no later than 2026-01-02", ""),
             ("12026-01-02", ""),

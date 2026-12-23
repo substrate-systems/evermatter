@@ -8,6 +8,7 @@ use std::rc::Rc;
 use rusqlite::Connection as Store;
 use serde::Deserialize;
 
+use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::recall::catalogue::Carrier;
@@ -16,7 +17,6 @@ use crate::search::graph;
 use crate::search::links::{link, Found, Links, Page};
 use crate::search::pages::Pages;
 use crate::search::query::space;
-use crate::search::words;
 use crate::search::units;
 
 /// `read_engine_recall_work._links`.
@@ -483,15 +483,14 @@ fn cut(words: &str, room: usize) -> &str {
     }
 }
 
-/// `stripped.casefold().rstrip(":") == relation.casefold()`. A text that only a wider fold makes equal refuses.
+/// `stripped.casefold().rstrip(":") == relation.casefold()`.
 fn same(text: &str, relation: &str) -> Result<bool, Reason> {
-    let relation = relation.to_ascii_lowercase();
-    if text.is_ascii() && relation.is_ascii() {
-        return Ok(text.to_ascii_lowercase().trim_end_matches(':') == relation);
-    }
-    match words::folded(text).trim_end_matches(':') == words::folded(&relation) {
-        true => Err(Reason::PageUnported),
-        false => Ok(false),
+    let relation = fold::casefold(relation).ok_or(Reason::PageUnported)?;
+    match fold::casefold(text) {
+        Some(text) => Ok(text.trim_end_matches(':') == relation),
+        // Text that this build cannot fold is no ASCII text.
+        None if relation.is_ascii() => Ok(false),
+        None => Err(Reason::PageUnported),
     }
 }
 
@@ -683,6 +682,16 @@ mod tests {
         assert_eq!(targets("    ```\n[[b]]"), ["b"]);
         assert_eq!(targets("``[[b]]` [[c]]`"), ["c"]);
         assert_eq!(targets("[[a|b]] [[[c]] [[]] [[d]"), ["a", "[c"]);
+    }
+
+    /// A bullet that repeats its relation gives no reason. The relation is folded as in the worker.
+    #[test]
+    fn a_relation_is_the_same_in_any_case() {
+        assert_eq!(same("Schlie\u{df}t aus::", "SCHLIESST AUS"), Ok(true));
+        assert_eq!(same("\u{17f}upports", "supports"), Ok(true));
+        assert_eq!(same("Cafe\u{301}", "caf\u{e9}"), Ok(false));
+        assert_eq!(same("\u{13a0}", "supports"), Ok(false));
+        assert_eq!(same("\u{13a0}", "m\u{fc}de"), Err(Reason::PageUnported));
     }
 
     /// A reason that starts with the marker of its bullet, or that loses its first word.

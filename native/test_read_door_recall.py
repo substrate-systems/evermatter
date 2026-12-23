@@ -157,6 +157,8 @@ def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(servic
             assert served(service, call) == by_the_worker[name], name
         else:
             assert pages.in_time(service, call)[1] == way, name
+    found = compared(service, COMMAND, recalls(service)["a page"][1], "same", "differs")["this_release"]
+    assert found["sampled"] >= 1 and found["differs"]["count"] == 0, ("a served recall and the worker's own", found)
     time.sleep(1)  # the rows of the recalls before this one
     asked.clear()
     left = rows_left(service)

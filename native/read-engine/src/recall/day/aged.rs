@@ -15,10 +15,11 @@ pub fn notes(zone: &Zone, now: i64, changed: &str, dates: &[(String, String)]) -
     // The worker sends the offsets of some years, and Python reads the zone's own rule for the others.
     let last = unix(changed).and_then(|at| zone.date(at)).ok_or(Reason::PageUnported)?;
     for (name, date) in dates {
-        let when = iso_date(date).ok_or(Reason::PageUnported)?.ordinal();
-        if last < when && when < today {
+        let when = iso_date(date).ok_or(Reason::PageUnported)?;
+        if last < when.ordinal() && when.ordinal() < today {
             let last = Day::from_ordinal(last).ok_or(Reason::PageUnported)?.iso();
-            notes.push(format!("{name} {date} has passed since this row last changed ({last})"));
+            // A row keeps its date as it was written, such as a week and its day.
+            notes.push(format!("{name} {} has passed since this row last changed ({last})", when.iso()));
         }
     }
     Ok(notes)

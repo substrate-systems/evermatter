@@ -162,6 +162,15 @@ def _slot(command: str, root: Path) -> Iterator[tuple[read_gate.Window, read_gat
             DOOR.window_closed(opened)
 
 
+def _refuses_file(answer: read_engine_client.EngineReply) -> bool:
+    """Whether the worker refuses to hand out the whole file of this reply (`egress._attach_raw_content`). It scans the
+    file as it is stored, which the engine states apart where the reply shows the file's links by title."""
+    from .governance import scrubber
+
+    content = answer.reply.get("content")
+    return isinstance(content, str) and scrubber.scrub_text(answer.records[0].get("fragment") or content)[1]
+
+
 def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gate.Lease, command: Any, root: Path,
            arguments: dict[str, Any]) -> dict[str, Any]:
     from . import call_ledger, published_admission, read_door_recall, read_door_search
@@ -206,7 +215,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                 with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
                     result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
             owners.finish()
-            if attempt.shadow:
+            if attempt.shadow or attempt.sampled:
                 attempt.kept_back = read_door.filtered(reply, result)
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
@@ -214,10 +223,15 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             if not answer.records and not records and asks is None:
                 # Nothing names what the reply holds, so nothing here could decide its release.
                 raise Pass("unrecorded")
-            if result != reply and (
-                    reply.get("truncated") is True or arguments.get("action") == "find_title"):
+            if not records and _refuses_file(answer):
+                # The worker marks the page as one that it withholds.
+                attempt.kept_back = {
+                    read_door.mark({"kind": read_door.WITHHELD, "path": reply["path"]}): "withheld $.content"}
+                raise Pass("scrubbed")
+            if result != reply and (reply.get("truncated") is True or arguments.get("action") == "find_title"
+                                    or "content" in reply):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
-                # releases the rows of a title by another rule than this filter's.
+                # releases the rows of a title by another rule than this filter's, and a masked file is no whole file.
                 raise Pass("scrubbed")
             result = {**coverage, **result}
             if _reply_bytes(result) > read_door.REPLY_BYTES:
@@ -244,19 +258,34 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                         with receipts._receipt_lock(root):  # noqa: SLF001 - the append's own lock
                             _recheck(attempt, held, root)
                     else:
-                        egress.emit_boundary_receipt(collector, admit=admit)
+                        egress.emit_boundary_receipt(
+                            collector, admit=admit, write=_written_and_noted(attempt) if attempt.sampled else None)
             except (egress.ReceiptUnavailableError, receipts.ReceiptError, request_budget.ReadBudgetExhausted):
                 raise Pass("receipt") from None
             attempt.timings["receipt"] = (time.monotonic() - receipt) * 1000
             call_ledger.note_released_items(egress.released_item_count(collector, result))
     intents = answer.intents
     if recall:
-        read_door_recall.leave(attempt, root, arguments, result)
-        # Its claims are made, and its log row is the door's own.
-        intents = [intent for intent in intents if attempt.shadow and intent["kind"] == "query_log"]
+        # Its claims are made.
+        intents = [intent for intent in intents if intent["kind"] == "query_log"]
+        if not attempt.shadow:
+            attempt.noted = [*attempt.intents, *intents] if attempt.sampled else None
+            read_door_recall.leave(attempt, root, arguments, result)
+            intents = []
     request_id, client = mcp_request_id(), _observed_client()
     attempt.intents.extend({**intent, "request_id": request_id, "client": client} for intent in intents)
     return result
+
+
+def _written_and_noted(attempt: read_door.Attempt) -> Callable[..., None]:
+    """Write a receipt, and note what it says for the comparison of this read with the worker's."""
+    from .governance import receipts
+
+    def write(root: Path, **event: Any) -> None:
+        receipts.append_event(root, **event)
+        attempt.note_receipt(root, **event)
+
+    return write
 
 
 def _reply_bytes(result: dict[str, Any]) -> int:

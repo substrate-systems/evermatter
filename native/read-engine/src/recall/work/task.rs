@@ -350,7 +350,7 @@ impl Task {
         let routed: Vec<String> = worded.iter().filter_map(|one| one.routed.clone()).collect();
         let mut found: Option<Found> = None;
         for near in orders {
-            let mut lists: Vec<(&'static str, Vec<String>)> = Vec::new();
+            let mut lists: Vec<Vec<String>> = Vec::new();
             let mut origins: HashMap<String, Vec<&'static str>> = HashMap::new();
             let mut add = |path: &String, origin: &'static str| {
                 let origins = origins.entry(path.clone()).or_default();
@@ -359,14 +359,16 @@ impl Task {
                 }
             };
             for ((query, one), near) in queries.iter().zip(&worded).zip(near) {
-                one.routed.iter().for_each(|path| add(path, query.origin));
-                lists.extend([(query.origin, words(one)), (query.origin, near)]);
+                let words = words(one);
+                one.routed.iter().chain(&words).chain(&near).for_each(|path| add(path, query.origin));
+                lists.extend([words, near]);
             }
-            lists.extend(queries.iter().zip(&worded).map(|(query, one)| (query.origin, methods(one))));
-            for (origin, list) in &lists {
-                list.iter().for_each(|path| add(path, origin));
+            for (query, one) in queries.iter().zip(&worded) {
+                let methods = methods(one);
+                methods.iter().for_each(|path| add(path, query.origin));
+                lists.push(methods);
             }
-            let lists: Vec<&[String]> = lists.iter().map(|(_, list)| list.as_slice()).collect();
+            let lists: Vec<&[String]> = lists.iter().map(Vec::as_slice).collect();
             let fused = fuse(&lists, &vec![1.0; lists.len()], &search.ranking);
             let mut leading: Vec<String> = Vec::new();
             for path in routed.iter().chain(fused.iter().map(|(path, _)| path)) {
@@ -592,7 +594,7 @@ impl Task {
     /// Whether the page is the manifest of a collection that names a method for what it keeps
     /// (`context_task._declared_methods`).
     fn guides(&self, recall: &Recall, path: &str) -> Result<bool, Reason> {
-        if !recall.pages.in_layer(path) {
+        if !recall.pages.in_layer(path)? {
             return Ok(false);
         }
         let text = manifest(recall, path)?.ok_or(Reason::PageUnported)?;
@@ -613,7 +615,7 @@ impl Task {
             .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))))
             .map_err(reader.fail(Reason::PageUnported))?;
         // The view that the store publishes of a manifest is written in an order of its own.
-        let same = pages.in_layer(path) || of.as_deref() == Some(version);
+        let same = pages.in_layer(path)? || of.as_deref() == Some(version);
         if whole == Some(true) && same {
             Ok(())
         } else {

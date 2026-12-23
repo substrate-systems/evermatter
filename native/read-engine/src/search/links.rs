@@ -3,6 +3,7 @@
 //! A link keeps its stored text unless its target names one page whose title, written back as a link, names
 //! that same page. The lookups read the catalogue's `wikilink_keys`, the rows the worker's resolver holds.
 
+use std::cell::OnceCell;
 use std::collections::{BTreeSet, HashMap};
 
 use rusqlite::OptionalExtension;
@@ -26,6 +27,7 @@ pub struct Links<'a> {
     shown: HashMap<String, Option<String>>,
     /// The pages whose title a link shows. The reply names them, so the door decides their release too.
     pub named: BTreeSet<String>,
+    wide: OnceCell<Vec<(String, Option<String>)>>,
 }
 
 pub struct Page {
@@ -43,7 +45,7 @@ pub enum Found {
 
 impl<'a> Links<'a> {
     pub fn new(reader: &'a Reader<'a>, silence: &'a Silence, passages: &'a Passages) -> Links<'a> {
-        Links { reader, silence, passages, shown: HashMap::new(), named: BTreeSet::new() }
+        Links { reader, silence, passages, shown: HashMap::new(), named: BTreeSet::new(), wide: OnceCell::new() }
     }
 
     pub fn render(&mut self, excerpt: &str) -> Result<String, Reason> {
@@ -154,7 +156,7 @@ impl<'a> Links<'a> {
         if !slashed {
             stages.push(("stem_key", key.to_owned()));
         }
-        stages.push(("title_key", title_key(key)));
+        stages.push(("title_key", fold::title_key(key).ok_or(Reason::PageUnported)?));
         for (column, key) in stages {
             let mut found = self.pages(column, &key)?;
             if moved {
@@ -173,17 +175,8 @@ impl<'a> Links<'a> {
         if moved {
             return Ok(Found::Unsure(claimed));
         }
-        // Obsidian's own rule comes last, however the case of a name is written. SQLite folds ASCII only.
-        let leaf = key.rsplit('/').next().unwrap_or(key);
-        let near = if leaf.is_ascii() {
-            self.paths(
-                "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
-                 WHERE lower(k.stem_key) = ? AND p.in_vault = 1",
-                &[&leaf.to_lowercase()],
-            )?
-        } else {
-            self.alike(leaf)?
-        };
+        // Obsidian's own rule comes last, however the case of a name is written.
+        let near = self.alike(key.rsplit('/').next().unwrap_or(key))?;
         if near.is_empty() {
             return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
         }
@@ -210,20 +203,39 @@ impl<'a> Links<'a> {
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
-    /// The pages whose name is `leaf` but for case and compatible characters, which is wider than Python's rule.
+    /// The pages whose name is `leaf` but for its case (`held_fs.vault_name_key`), and those whose name this build cannot
+    /// fold, which only a leaf that is not ASCII may name.
     fn alike(&self, leaf: &str) -> Result<Vec<String>, Reason> {
-        let leaf = words::folded(leaf);
-        let read = |row: &rusqlite::Row| Ok((row.get(0)?, row.get(1)?));
-        let every: Vec<(String, String)> = self
+        let leaf = fold::name_key(leaf).ok_or(Reason::PageUnported)?;
+        let mut near = match leaf.is_ascii() {
+            true => self.paths(
+                "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
+                 WHERE lower(k.stem_key) = ? AND p.in_vault = 1",
+                &[&leaf],
+            )?,
+            false => Vec::new(),
+        };
+        let named = |name: &Option<String>| name.as_ref().map_or(!leaf.is_ascii(), |name| *name == leaf);
+        near.extend(self.wide()?.iter().filter(|(_, name)| named(name)).map(|(path, _)| path.clone()));
+        Ok(near)
+    }
+
+    /// The pages whose name is not ASCII, each with its folded name. SQLite folds ASCII only, and `Stra\u{df}e` folds to it.
+    fn wide(&self) -> Result<&[(String, Option<String>)], Reason> {
+        if let Some(held) = self.wide.get() {
+            return Ok(held);
+        }
+        let read = |row: &rusqlite::Row| Ok((row.get(0)?, fold::name_key(&row.get::<_, String>(1)?)));
+        let held = self
             .reader
             .conn
             .prepare_cached(
                 "SELECT k.path, k.stem_key FROM wikilink_keys k JOIN pages p ON p.path = k.path \
-                 WHERE k.stem_key IS NOT NULL AND p.in_vault = 1",
+                 WHERE k.stem_key GLOB '*[^' || char(1) || '-' || char(127) || ']*' AND p.in_vault = 1",
             )
             .and_then(|mut statement| statement.query_map([], read)?.collect())
             .map_err(self.reader.fail(Reason::StoreError))?;
-        Ok(every.into_iter().filter(|(_, stem)| words::folded(stem) == leaf).map(|(path, _)| path).collect())
+        Ok(self.wide.get_or_init(|| held))
     }
 
     /// The pages that once had this path or stem.
@@ -279,12 +291,6 @@ fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
     Some(if whole.is_empty() { tails } else { whole })
 }
 
-/// `vault.title_key` of text whose lower case the port reads.
-fn title_key(title: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    title.nfc().collect::<String>().trim_matches(space).to_lowercase()
-}
-
 /// `_WIKILINK_PATTERN` at the start of `text`: the target, the alias with its bar, and the whole length.
 pub fn link(text: &str) -> Option<(&str, &str, usize)> {
     let inner = text.strip_prefix("[[")?;
@@ -329,6 +335,17 @@ mod tests {
         assert_eq!(named("_collection").map(|paths| paths.len()), Some(3));
         assert_eq!(named("Stock/a.md"), None);
         assert_eq!(ending(&["Base/.trash/Rope/_collection.md".to_owned()], "Rope/_collection"), Some(vec![]));
+    }
+
+    /// A leaf or a folder in another case, or decomposed, names its file as in the worker.
+    #[test]
+    fn a_link_names_a_file_whose_name_folds_to_it() {
+        let files = ["Base/Stra\u{df}e/Ge\u{cc}bu\u{308}hr.md".to_owned(), "Base/\u{130}sk/Geb\u{dc}hr.md".to_owned()];
+        let named = |key: &str| ending(&files, key).map(|paths| paths.into_iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(named("STRASSE/GE\u{ec}BU\u{308}HR"), Some(vec![files[0].as_str()]));
+        assert_eq!(named("i\u{307}sk/geb\u{fc}hr"), Some(vec![files[1].as_str()]));
+        assert_eq!(named("isk/geb\u{fc}hr"), Some(vec![]));
+        assert_eq!(named("\u{13a0}/geb\u{fc}hr"), None);
     }
 
     /// A link grammar that differs from the worker's shows half a stored path, or rewrites plain text.

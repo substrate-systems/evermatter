@@ -568,7 +568,7 @@ impl<'a> Units<'a> {
             return Ok(true);
         }
         let page = fold::casefold(&page).ok_or(Reason::PageUnported)?;
-        let path = self.source.path.to_ascii_lowercase();
+        let path = fold::casefold(self.source.path).ok_or(Reason::PageUnported)?;
         let stem = path.strip_suffix(".md").unwrap_or(&path);
         let leaf = stem.rsplit('/').next().unwrap_or(stem);
         let below = stem.split_once('/').map_or(stem, |(_, below)| below);
@@ -1060,9 +1060,12 @@ fn words(reader: &Reader, path: &str) -> Result<HashMap<String, Words>, Reason> 
     Ok(words)
 }
 
-/// The page, the name and that page's reference of the unit that each of these addresses once named
-/// (`unit_anchors.lookup`), by the address as stored. An address that never moved is absent.
-fn moved(reader: &Reader, addresses: &[String]) -> Result<HashMap<String, (String, String, Option<String>)>, Reason> {
+/// The page, the name and that page's reference of a unit, by an address that once named it.
+type Moved = HashMap<String, (String, String, Option<String>)>;
+
+/// The units that these addresses once named (`unit_anchors.lookup`), by the address as stored. An address that never
+/// moved is absent.
+fn moved(reader: &Reader, addresses: &[String]) -> Result<Moved, Reason> {
     if addresses.is_empty() || !reader.has_table("store_unit_aliases")? {
         return Ok(HashMap::new());
     }

@@ -10,7 +10,6 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
-
 #: The status of a label whose definition holds on the pages of some projects or types only.
 _SCOPED = "scope_violation"
 

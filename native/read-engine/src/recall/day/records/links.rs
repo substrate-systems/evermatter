@@ -12,6 +12,7 @@ use serde::Deserialize;
 use crate::fold;
 use crate::protocol::Reason;
 use crate::search::words;
+use crate::shown::without_suffix;
 
 use super::super::super::anchors::Anchors;
 use super::super::super::parts::Draft;
@@ -66,14 +67,6 @@ fn names(anchors: &Anchors) -> Arc<Names> {
     let names = Arc::new(names);
     *known = Some(names.clone());
     names
-}
-
-/// `obsidian_links.without_suffix`.
-fn without_suffix(text: &str) -> &str {
-    match text.len().checked_sub(3).and_then(|at| text.get(at..)) {
-        Some(end) if end.eq_ignore_ascii_case(".md") => &text[..text.len() - 3],
-        _ => text,
-    }
 }
 
 /// `working_set_index.normalize` of a link text.

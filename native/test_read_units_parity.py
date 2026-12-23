@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import unicodedata
 from contextlib import closing
 
 import pytest
@@ -67,6 +68,7 @@ RICH = f"{INSIGHTS}/Tide claims.md"
 OLD = f"{INSIGHTS}/Old rules.md"
 PLAIN = f"{INSIGHTS}/No id tides.md"
 EVIDENCE = "Knowledge Base/Evidence/Harbour/Letters/letter.md"
+KEPT = "Knowledge Base/Evidence/Harbour/soundings.v2.txt.md"
 SOURCE = "Knowledge Base/Sources/Documents/survey.md"
 PAGES = {
     f"{INSIGHTS}/Odd scalars.md": ODD,
@@ -116,7 +118,7 @@ PAGES = {
 - occurred_at: 2026-12-01
 - relations: supersedes: [[#closes-early]], x.retires: [[Tide claims#^spring]], no colon, supersedes:
 - relations: retires: [[Knowledge Base/Notes/Insights/Tide%20claims.md#neap|the berth]], supports: [[#neap]]
-- relations: supersedes: [[Harbour log#^closes]], supersedes: [[#nothing]], supersedes: [[#opens]], unheard_of: [[#spring]]
+- relations: supersedes: [[Harbour log#^moored]], supersedes: [[#nothing]], supersedes: [[#opens]], unheard_of: [[#spring]]
 
 The north quay opens at [[Odd scalars.md]], not `[[Odd scalars.md]]`. ^inside
 
@@ -198,15 +200,37 @@ Inside another unit.
 
 - [fact] It held once ^once
 """,
-    PLAIN: "---\ntype: insight\ntitle: Nameless tides\nupdated: 2026-12-21\nstatus: 3\nsuperseded_by: Harbour log\n---\n\n- [fact] No id ^Ünit\n- [fact] No name\n",
+    PLAIN: "---\ntype: insight\ntitle: Nameless berth\nupdated: 2026-12-21\nstatus: 3\nsuperseded_by: Harbour log\n---\n\n- [fact] No id ^Ünit\n- [fact] No name\n",
     EVIDENCE: "---\ntype: evidence\ncreated: 2026-12-21\n---\n\n# Harbour letter\n\n- [fact] See [[Odd scalars.md]] ^seen\n",
     SOURCE: "---\ntype: source\nsource_type: document\ntitle: Quay survey\nstatus: superseded\n---\n\n## Finding\n\nSee [[Odd scalars.md]].\n",
+    KEPT: "---\ntype: evidence\n---\n\n- [fact] The page of a kept file ^kept\n",
+    # The lines count from the first one where no header stands before them.
+    f"{INSIGHTS}/Bare tides.md": "# Bare tides\n\n- [fact] No header ^bare\n\n## Claim\n\nSee [[Odd scalars.md]].\n",
     f"{INSIGHTS}/No units.md": header(4, "No units", "type: insight") + "# No units\n\nWords.\n",
     # A unit at the start, in the middle and at the end of a text longer than what goes with one, and one longer still.
     f"{INSIGHTS}/Long page.md": header(5, "Long page", "type: insight") + "- [fact] First ^first\n\n" + "Вода поднимается.\n\n" * 200
     + "- [fact] Middle ^middle\n\n" + "Вода опускается.\n\n" * 200 + "- [fact] Last ^last\n\n## Claim\n\n"
     + "Длинное утверждение. " * (PARENT_CONTEXT_MAX_CHARS // 10) + "\n\n## Notes\n\n- [fact] Closing ^closing\n",
 }
+
+
+def spelled(name: str) -> dict[str, str]:
+    """Links that may name the page `name`. Python folds the letters of both and composes neither."""
+    return {"as written": name, "in capitals": name.upper(), "decomposed": unicodedata.normalize("NFD", name),
+            "by path": f"{INSIGHTS}/{name}.md", "in small letters": f"notes/insights/{name.lower()}", "of another": f"{name} two"}
+
+
+#: Pages whose names have letters that fold to others, each with a unit that replaces one for each link in `spelled`.
+FOLDED = {
+    f"{INSIGHTS}/{name}.md": header(number, f"Fold {number}", "type: insight")
+    + "".join(f"- [fact] Named {how} ^old-{at}\n" for at, how in enumerate(spelled(name)))
+    + "\n## Claim\n\n- id: new\n- relations: "
+    + ", ".join(f"supersedes: [[{link}#old-{at}]]" for at, link in enumerate(spelled(name).values())) + "\n\nThe later view.\n"
+    for number, name in enumerate(("Große Quay liste", "Carnet Étiage", "Fahrt Über Quays"), 30)
+}
+PAGES |= FOLDED
+#: The same letters in a page's own name, decomposed.
+DECOMPOSED = unicodedata.normalize("NFD", f"{INSIGHTS}/Carnet Étiage deux.md")
 
 
 def execute(root, *statements: tuple[str, tuple]) -> None:
@@ -265,6 +289,14 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             assert neap == {"credence": "0.7", "kind": "mooring"}
             replaced = {text for text, found in units[RICH].items() if found["listed"]["superseded_by"]}
             assert len(replaced) == 3, replaced
+            for rel in FOLDED:
+                replaced = {text.removeprefix("Named ") for text, found in units[rel].items() if found["listed"]["superseded_by"]}
+                other = {"of another"} if "ß" in rel else {"of another", "decomposed"}
+                assert replaced == set(spelled("")) - other, rel
+            await asyncio.to_thread(save, vault_root, DECOMPOSED, header(40, "Fold 40", "type: insight") + "- [fact] One view ^one\n")
+            await derived(vault_root, DECOMPOSED)
+            await refused("name_unresolved", page=DECOMPOSED, part="units")
+            await refused("page_unported", page=f"evermatter://memory/{identity(40)}", part="units")
             assert {found["status"] for found in units[OLD].values()} == {"superseded"}
             assert all("evidence_version" in found for found in units[EVIDENCE].values())
             long = [found["parent_context"] for found in units[f"{INSIGHTS}/Long page.md"].values()]
@@ -285,6 +317,10 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             assert (await same("fingerprint", page=HARBOUR, options={"unit_ref": f"{ref}#unit-{fingerprint}"}))["status"] == "found"
             for address in ("", "words", ref, f"{ref}#", f"{ref}#unit-0", f"evermatter://memory/{identity(2)}#opens"):
                 await same(f"address {address!r}", page=HARBOUR, options={"unit_ref": address})
+            # Python shows the one unit, not the list that `part` names.
+            one = await same("both", page=HARBOUR, part="units", options={"unit_ref": f"{ref}#closes"})
+            assert one["status"] == "found" and "units" not in one
+            await same("a false option", page=HARBOUR, part="units", options={"frontmatter_only": False})
             await same("by id, text stated", page=closes["parent"]["ref"], part="text", options={"unit_ref": f"{ref}#closes"})
             await same("no such page", page=f"evermatter://memory/{identity(99)}", options={"unit_ref": f"{ref}#closes"})
 
@@ -303,6 +339,17 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
             listed = {unit["text"]: unit for unit in (await same("stored", page=HARBOUR, part="units"))["units"]}
             assert {text: len(unit["superseded_by"]) for text, unit in listed.items() if unit["superseded_by"]} == {
                 "The quay closes at six": 2}
+            # One that the text names and the store holds too is one replacement. The store has the older scheme of the ref.
+            twice, parent = next(iter(FOLDED)), f"exomem://memory/{identity(30)}"
+            execute(
+                vault_root,
+                *(("INSERT INTO store_unit_ids VALUES (?, ?, ?, ?)", (f"twice-{name}", twice, parent, name)) for name in ("new", "old-0")),
+                ("INSERT INTO store_relationships VALUES (?, ?, ?, ?, NULL, NULL, 1, NULL)",
+                 ("edge-twice", "twice-new", "supersedes", "twice-old-0")),
+            )
+            listed = {unit["text"]: unit for unit in (await same("told twice", page=twice, part="units"))["units"]}
+            assert len(listed["Named as written"]["superseded_by"]) == 1
+            assert len(listed["The later view."]["supersedes"]) == len(spelled("")) - 1
             # An address that a unit has left: Python follows the unit, and no unit of the page may take the address.
             execute(vault_root, ("INSERT INTO store_unit_aliases VALUES (?, ?)", (f"exomem://memory/{identity(1)}#closes", "unit-1")))
             listed = await same("an address that is taken", page=HARBOUR, part="units")
@@ -317,7 +364,7 @@ def test_the_units_of_a_page_read_as_python_shows_them(vault_root, engine, monke
                 await refused("page_unported", page=rel, part="units")
             await refused("args_unported", page=HARBOUR, part="brief")
             for args in (
-                {"part": "units", "options": {"unit_ref": f"{ref}#closes"}}, {"options": {"links": True}},
+                {"part": "units", "options": {"frontmatter_only": True}}, {"options": {"links": True}},
                 {"options": {"unit_ref": f"{ref}#closes", "relationship_limit": 5}}, {"part": "units", "more": "next"},
             ):
                 served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": HARBOUR, **args})

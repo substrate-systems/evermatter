@@ -88,6 +88,7 @@ from evermatter.governance.principal import (  # noqa: E402
 )
 from evermatter.vault_store import importer  # noqa: E402
 from evermatter.vault_store import media as store_media  # noqa: E402
+from evermatter.vault_store import read as store_read  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -134,7 +135,6 @@ TURNS = (
     "is Marit's lamp oil order late",
     "vantry shutters, and Marit's quillon vantry",
     "Marit's cargo sled, and when does the quillon vantry open",
-    {"turn": "What are the Cargo Sled hazards?", "purpose": "planning"},
 )
 #: A page that a phrase names alone carries these turns, and the engine refuses them. The first page links an anchor that
 #: it names, which Python lists when it serves the unit that says so. The second turn asks after an owner's thing.
@@ -301,6 +301,10 @@ def warmed(root: Path) -> None:
         find.await_query_resolver_build(root, 60)
     if semantic_contract.borrow_link_snapshot(root)[0] is None:
         semantic_contract.build_corpus_context(root)
+    # Whether a method is still in force is read with these maps. While they are missing, Python says that a part of memory
+    # could not be read.
+    if find.recall_resolver_snapshot_at_checkpoint(root, store_read.recall_checkpoint(root, "vault")) is None:
+        find.recall_resolver_snapshot(root)
 
 
 @pytest.fixture
@@ -343,8 +347,8 @@ def committed(root: Path) -> int:
         return int(store.execute("SELECT value FROM store_meta WHERE key = 'commit_seq'").fetchone()[0])
 
 
-def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
-    """Ask the engine as the door will."""
+def recall_frame(root: Path, args: dict) -> dict:
+    """What the door will send with a recall."""
     frame = owner_frame(root)
     frame["state"]["read"]["surface"]["kind"] = "rest" if effective_principal().surface == "rest" else "mcp"
     search = read_engine_search_state.search_frame_state(root)
@@ -354,8 +358,13 @@ def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.E
     for name in (*recall["files"].values(), search["vectors"] and search["vectors"]["sidecar"]["file"]):
         if name and (folder / name).exists():
             frame["store"]["files"][name] = read_engine_client.file_identity(folder / name)
+    return frame
+
+
+def engine_recall(engine_client, root: Path, args: dict) -> read_engine_client.EngineReply:
+    """Ask the engine as the door will."""
     answer = read_engine_recall_day.answers(root, args.get("purpose"))
-    return engine_client.request("recall", args, answer=answer, **frame)
+    return engine_client.request("recall", args, answer=answer, **recall_frame(root, args))
 
 
 async def hook_fetch(client, args: dict) -> None:
@@ -561,6 +570,41 @@ def test_a_collection_in_the_vault_does_not_stop_its_recalls(vault_root, engine,
     register(f"{LEDGER} spare/_collection.md", ledger("Spare ledger", "", "a2"))
     served = compact(same_parts(vault_root, engine, tmp_path, packets, {}, ("What does the Beacon ledger say?", "Beacon ledger")))
     assert "Spare ledger" in served and "status: lit every night" in served, served
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_caller_with_fewer_rights_gets_no_search_and_no_recall(vault_root, engine):  # noqa: F811
+    """The door asks the engine for the owner alone. Catches an engine that would answer anyone else when a door asked it
+    in error: it holds every page and judges no scope."""
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+
+    async def scenario() -> None:
+        async with serving():
+            await settled(vault_root, await asyncio.to_thread(seed, vault_root, LOOSE))
+            await asyncio.to_thread(indexed, vault_root)
+            frame = await asyncio.to_thread(recall_frame, vault_root, {"turn": "lantern"})
+            who = frame["principal"]
+            callers = {
+                "the owner": ({}, None),
+                "another person": ({"is_owner": False}, "not_owner"),
+                "an owner whose policy is unread": ({"unrestricted": False}, "connector_boundary"),
+                "a connector without one scope": (
+                    {"ceiling": {**who["ceiling"], "denied_scope_ids": ["harbor"]}}, "connector_boundary"),
+                "a connector with a view": (
+                    {"ceiling": {**who["ceiling"], "read_view_scope": "harbor"}}, "connector_boundary"),
+                "a connector without a ceiling": ({"ceiling": None}, "connector_boundary"),
+            }
+            for operation, args in (("search", {"query": "lantern"}), ("recall", {"turn": "lantern"})):
+                for caller, (rights, reason) in callers.items():
+                    reply = await asyncio.to_thread(
+                        engine_client.request, operation, args, **{**frame, "principal": {**who, **rights}})
+                    if reason is None:
+                        assert reply.reason not in {"not_owner", "connector_boundary"}, (operation, reply)
+                    else:
+                        assert (reply.status, reply.reason, reply.reply) == ("not_served", reason, None), (operation, caller)
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)

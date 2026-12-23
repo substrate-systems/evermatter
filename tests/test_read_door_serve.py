@@ -76,7 +76,7 @@ def ask(vault, tmp_path, monkeypatch):
     emit = egress.emit_boundary_receipt
 
     def asked(name, arguments, reply, records=(), meanwhile=lambda: None, before_append=lambda: None, spare=60,
-              shadow=False, intents=()):
+              shadow=False, sampled=False, intents=()):
         with principal.request_scope(principal.owner_principal(surface="mcp")):
             answer = reply(ready[name]) if callable(reply) else reply
 
@@ -93,7 +93,7 @@ def ask(vault, tmp_path, monkeypatch):
             monkeypatch.setattr(egress, "emit_boundary_receipt", emitted)
             monkeypatch.setattr(
                 read_engine_client, "client", lambda: SimpleNamespace(hard_bound_ms=100, request=request))
-            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow)
+            attempt = read_door.Attempt(started=time.monotonic() + spare, shadow=shadow, sampled=sampled)
             attempts.append(attempt)
             token = read_door.ATTEMPT.set(attempt)
             receipts.clear()
@@ -108,16 +108,16 @@ def ask(vault, tmp_path, monkeypatch):
     return asked
 
 
-def _workers_marks(vault, page, again=False):
+def _workers_marks(vault, page, again=False, **options):
     """The marks of the worker's own read of a page, which a shadow asked for, once or ``again``."""
     command = next(command for command in commands.product_commands_for("mcp") if command.name == "read_memory")
     marks = []
     token, repeated = read_door._LEFT.set(marks), read_door._AGAIN.set(again)
     try:
         with principal.request_scope(principal.owner_principal(surface="mcp")):
-            writer_lease.invoke_command(command, vault, path=page)
+            writer_lease.invoke_command(command, vault, path=page, **options)
     except ValueError as refused:
-        assert "NOT_FOUND" in str(refused)
+        assert ("SECRET_BLOCKED" if options else "NOT_FOUND") in str(refused)
     finally:
         read_door._AGAIN.reset(repeated)
         read_door._LEFT.reset(token)
@@ -215,6 +215,20 @@ def test_a_shadowed_read_runs_the_whole_flow_and_leaves_no_receipt(ask, door, va
     assert door()[0] == "not_a_read"
 
 
+def test_a_served_read_that_is_compared_afterwards_leaves_its_receipt_and_notes_what_a_shadow_notes(ask, door, vault):
+    """Catches a sampled reply that leaves without a receipt, and one whose comparison never sees the receipt or what
+    the filter took out."""
+    way, reply, _ = door(sampled=True)
+    assert way == "served" and "abcdef0123456789" not in str(reply)
+    logs = (vault / "Knowledge Base/_Governance").glob("events/*/*.jsonl")
+    (kept,) = [json.loads(line) for log in logs for line in log.read_text(encoding="utf-8").splitlines()]
+    (noted,) = (intent for intent in ask.attempts[-1].intents if intent["kind"] == "receipt")
+    assert noted["event"] == kept["event_type"] and noted["payload"].items() <= kept.items()
+    assert list(ask.attempts[-1].kept_back.values()) == ["filtered $.body"]
+    assert door()[0] == "served"
+    assert not [intent for intent in ask.attempts[-1].intents if intent["kind"] == "receipt"], "nobody compares that one"
+
+
 def test_the_door_and_the_worker_mark_alike_what_each_kept_back(ask, door, vault, monkeypatch):
     """Catches a hand-back that hides a page or a credential which only one of them keeps back, and one that both keep
     back and that blocks a switch all the same."""
@@ -222,6 +236,13 @@ def test_the_door_and_the_worker_mark_alike_what_each_kept_back(ask, door, vault
     assert door(shadow=True)[0] == "served"
     scrubbed, shown = ask.attempts[-1].kept_back, _workers_marks(vault, PAGE)
     assert list(scrubbed.values()) == ["filtered $.body"] and scrubbed.keys() < shown
+    # A whole file that shows its secret only as it is stored: the worker refuses the read before it filters anything.
+    way, _, receipts = ask("read_memory", {"path": PAGE, "include_raw": True},
+                           lambda command: {**command.leaf(vault, path=PAGE), "content": "# Deploy\n"},
+                           [{"path": PAGE, "fragment": TEXT}], shadow=True)
+    blocked = ask.attempts[-1].kept_back
+    assert (way, receipts, list(blocked.values())) == ("scrubbed", [], ["withheld $.content"])
+    assert blocked.keys() <= _workers_marks(vault, PAGE, include_raw=True) and not blocked.keys() & shown
     assert door(shadow=True, meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[0] == "withheld"
     withheld = ask.attempts[-1].kept_back
     assert list(withheld.values()) == ["withheld $.records[]"] and not withheld.keys() & shown

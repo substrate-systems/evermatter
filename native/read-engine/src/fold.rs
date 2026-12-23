@@ -118,6 +118,17 @@ impl Unicode {
     }
 }
 
+/// Whether every Python that serves a worker knows `character`, so that its category is the same there.
+pub(crate) fn settled(character: char) -> bool {
+    !OLDEST.predates(character)
+}
+
+/// The text for a pattern of ASCII letters that ignores case. Python's `re.IGNORECASE` also takes the dotless and the
+/// dotted i of Turkish for an i, which the case table of `regex` keeps apart.
+pub fn caseless(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains(['\u{131}', '\u{130}']) { text.replace(['\u{131}', '\u{130}'], "i").into() } else { text.into() }
+}
+
 /// `str.isspace()`: Unicode's White_Space, and the four information separators that Python counts too.
 pub fn is_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
@@ -146,15 +157,15 @@ pub fn title_key(text: &str) -> Option<String> {
     lower(text.nfc().collect::<String>().trim_matches(is_space))
 }
 
-/// Whether every Python that serves a worker knows `character`, so that its category is the same there.
-pub(crate) fn settled(character: char) -> bool {
-    !OLDEST.predates(character)
+/// Whether the supported Pythons may not agree on a composition, a case or the edge of a word at `character`: a version
+/// after `OLDEST` added it. A newer pictograph has neither of the first two, and it parts words in every version.
+pub(crate) fn recent(character: char) -> bool {
+    OLDEST.predates(character) && !('\u{1f000}'..='\u{1faff}').contains(&character)
 }
 
-/// Whether the supported Pythons may not agree on a composition or a case of the text: it holds a character newer than
-/// `OLDEST`. A newer pictograph has neither.
+/// Whether the text holds a `recent` character.
 fn newer(text: &str) -> bool {
-    text.chars().any(|character| OLDEST.predates(character) && !('\u{1f000}'..='\u{1faff}').contains(&character))
+    text.chars().any(recent)
 }
 
 /// `held_fs.vault_name_key`: NFC, then `str.casefold()`. None as for `title_key` and for `casefold`.
@@ -167,6 +178,9 @@ pub fn name_key(text: &str) -> Option<String> {
 
 /// `unicodedata.normalize("NFKC", text)`, or none where the supported Pythons do not agree.
 pub fn nfkc(text: &str) -> Option<String> {
+    if text.is_ascii() {
+        return Some(text.to_owned());
+    }
     (!newer(text)).then(|| text.nfkc().collect())
 }
 

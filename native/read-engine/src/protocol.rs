@@ -364,6 +364,7 @@ pub struct Record {
     pub path: String,
     pub unit: String,
     pub revision: i64,
+    /// The text to decide by, where the reply shows it otherwise.
     pub fragment: String,
     /// The unit is raw content, such as a dataset's values: the door releases it at the full level or not at all.
     #[serde(skip_serializing_if = "std::ops::Not::not")]

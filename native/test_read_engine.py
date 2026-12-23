@@ -114,12 +114,15 @@ def runtime_dir():
 
 @pytest.fixture
 def engine(runtime_dir, release, request):
-    """One engine process started the way the supervisor starts it. A test names a larger memory grant as its parameter."""
+    """One engine process started the way the supervisor starts it. A test names a larger memory grant as its parameter.
+    While the file ``looks`` beside its socket holds a number, the time of a request ends after that many looks at the
+    clock (`store.rs`, debug builds)."""
     socket_path = runtime_dir / read_engine_client.SOCKET_NAME
     process = subprocess.Popen(
         [read_engine_client.engine_binary(release), "--socket", socket_path, "--memory-grant-bytes",
          str(getattr(request, "param", 1)), "--watch-stdin"],
         stdin=subprocess.PIPE,
+        env={**os.environ, "EVERMATTER_READ_ENGINE_LOOKS": str(socket_path.with_name("looks"))},
     )
     deadline = time.monotonic() + HANG_SECONDS
     while not socket_path.exists():
