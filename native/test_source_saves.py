@@ -1,10 +1,7 @@
 """The engine keeps a pasted text as Python does, seen from the service's own door.
 
 `write_conformance --candidate served` compares each row, file, log line and reply of the two, for the cases of
-`cases_sources` and every other one that saves a source. Python holds the vault's boundary around the whole capture of a
-text (`writer_lease._narrow_source_artifact_commit`), so the engine, which commits only inside that boundary, is never
-asked. `DOOR` stands in for the narrower hold that the door still has to get, in the engine's twin alone: the engine is
-asked first, and a save that it gives back runs in the hold that Python has today.
+`cases_sources` and every other one that saves a source.
 
 Run it with ``PYTHONPATH=src:tests:benchmarks pytest -p conftest native/test_source_saves.py`` and the engine that
 ``EVERMATTER_READ_ENGINE_BINARY`` names.
@@ -31,51 +28,6 @@ from evermatter.vault_store.write import Origin, PagePut, StoreChange
 from evermatter.vocabulary import instances
 
 pytestmark = pytest.mark.timeout(1500)
-
-DOOR = '''
-import dataclasses, functools, importlib.abc, importlib.util, sys
-
-COMMAND = "capture_source"
-
-def narrow(lease):
-    lease._narrow_source_artifact_commit = lambda command, arguments: command.name == COMMAND
-
-def guard(route):
-    run = route.run
-
-    def guarded(manager, command, injected, arguments, **more):
-        if command.name == COMMAND:
-            leaf = command.leaf
-
-            @functools.wraps(leaf)
-            def held(root, *rest, **given):
-                with manager.mutation_guard(root, operation=COMMAND):
-                    return leaf(root, *rest, **given)
-
-            command = dataclasses.replace(command, leaf=held)
-        return run(manager, command, injected, arguments, **more)
-
-    route.run = guarded
-
-AFTER = {"evermatter.writer_lease": narrow, "evermatter.save_route": guard}
-
-class Finder(importlib.abc.MetaPathFinder):
-    def find_spec(self, name, path, target=None):
-        if name not in AFTER or "--served" not in sys.argv:
-            return None
-        change = AFTER.pop(name)
-        spec = importlib.util.find_spec(name)
-        run = spec.loader.exec_module
-
-        def exec_module(module):
-            run(module)
-            change(module)
-
-        spec.loader.exec_module = exec_module
-        return spec
-
-sys.meta_path.insert(0, Finder())
-'''
 
 
 @pytest.mark.parametrize("spec", [source_taxonomy.KIND_SPEC, document_forms.SPEC])
@@ -124,10 +76,8 @@ PYTHON_KEEPS = {
 @pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine")
 @pytest.mark.parametrize("layout", ["root", "nested"])
 def test_a_text_that_the_engine_keeps_is_the_one_that_python_keeps(
-    layout: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    (tmp_path / "sitecustomize.py").write_text(DOOR, encoding="utf-8")
-    monkeypatch.setenv("PYTHONPATH", str(tmp_path), prepend=os.pathsep)
     arguments = ["--candidate", "served", "--command", "save_source", "--layout", layout, "--out", str(tmp_path / "out")]
     assert cli.main(arguments) == 0, "\n".join(capsys.readouterr())
     board = json.loads((tmp_path / "out" / "conformance.json").read_text(encoding="utf-8"))
