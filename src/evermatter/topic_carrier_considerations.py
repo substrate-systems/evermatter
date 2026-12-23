@@ -18,6 +18,7 @@ import threading
 import time
 from collections import Counter
 from collections.abc import Iterable
+from contextlib import nullcontext
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -29,6 +30,7 @@ from . import (
     lifecycle_statuses,
     note_types,
     project_keys,
+    request_budget,
     source_taxonomy,
     topic_carriers,
     vault,
@@ -63,6 +65,9 @@ TEXT_CHARS = 160
 COUNT_TTL_SECONDS = 1800.0
 #: Most carrier counts one process keeps; the oldest goes first. A memory bound, not vocabulary.
 COUNT_LIMIT = 512
+#: Wall seconds a save waits for the aggregate guard, which in a store decides every collection view. A guard
+#: that needs longer costs the save its optional offer; explicit review asks it without this limit.
+GUARD_SECONDS = 0.5
 _COUNTS: dict[tuple[str, str], tuple[float, str, Candidate | None, str]] = {}
 _COUNTS_LOCK = threading.Lock()
 
@@ -108,11 +113,28 @@ def _owner() -> bool:
         return False
 
 
-def _aggregate_served(vault_root: Path) -> bool:
+def _aggregate_served(vault_root: Path, *, check: request_budget.ReadCheckpoint | None = None) -> bool:
+    """Whether the owner-only guard serves this caller. A guard that `check` stopped proved nothing, so it does not."""
     try:
-        return egress.owner_only_aggregate(Path(vault_root)) is None
+        # Bound as well as passed: the decision of one view asks the bound checkpoint.
+        with nullcontext() if check is None else request_budget.checking(check):
+            return egress.owner_only_aggregate(Path(vault_root), checkpoint=check) is None
     except (ValueError, OSError):
         return False
+    except request_budget.ReadBudgetExhausted:
+        if check is None:
+            raise
+        return False
+
+
+def _guard_check() -> request_budget.ReadCheckpoint:
+    """The guard's own short allowance on the write path, inside whatever deadline the call already has.
+
+    A budget of its own, never bound as the call's: a stop is not noted on the call, so the reply stays the same.
+    """
+    return request_budget.ReadCheckpoint(
+        request_budget.RequestBudget(seconds=GUARD_SECONDS), parent=request_budget.nearest_checkpoint(),
+    )
 
 
 def _catalogue(vault_root: Path) -> context_catalogue.ContextCatalogue | None:
@@ -294,7 +316,8 @@ def after_write(vault_root: Path, path: str) -> WorkItem | None:
     Asks first whether a notice could be taken at all and skips carriers already declared or
     filed by construction. The remaining counts come from a cache that lasts about a session;
     the carriers that missed it are counted over one load that leaves out filed entries. The
-    owner-only aggregate guard is asked before a consideration is given. Never ranks the vault.
+    owner-only aggregate guard is asked before a consideration is given, for at most `GUARD_SECONDS`.
+    Never ranks the vault.
     """
     root = Path(vault_root)
     if not _owner() or not vocabulary_notifications.may_offer(root, FAMILY, SIGNAL):
@@ -337,7 +360,7 @@ def after_write(vault_root: Path, path: str) -> WorkItem | None:
         candidates = _without_covered_folders([found for found, _digest in counted if found is not None], open_ids)
         # The aggregate guard walks every collection view in a bound store, so it is asked last, and only when
         # there is a consideration to give: nothing counted before it leaves this function.
-        if not candidates or not _aggregate_served(root):
+        if not candidates or not _aggregate_served(root, check=_guard_check()):
             return None
         return item(root, min(candidates, key=lambda candidate: candidate.rank_key))
     finally:

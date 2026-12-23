@@ -32,6 +32,7 @@ from .. import (
     graph_sync,
     held_fs,
     index_paths,
+    layout,
     lexstore,
     media_jobs,
     memory_refs,
@@ -762,6 +763,8 @@ def _memberships_for_path(
     vault_root: Path, path: Path, candidate: policy_module.Policy
 ) -> frozenset[str]:
     rel = path.relative_to(vault_root).as_posix()
+    if layout.at_former_place(rel):
+        return frozenset()  # only the unrestricted owner reads it, under every policy, so no change affects it
     if path.suffix.casefold() != ".md":
         try:
             return membership.evaluate_path_only(

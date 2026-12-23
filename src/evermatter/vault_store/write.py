@@ -368,14 +368,18 @@ class CommitResult:
 
 @dataclass(frozen=True, slots=True)
 class LayoutTransfer:
-    """The two ownership views of a move planned under the offline owner lease."""
+    """The two ownership views of a move planned under the offline owner lease.
+
+    `paths` maps each moved file to its new path. `links` holds each link whose text the move changes: the old path
+    of its page, the old text and the new text.
+    """
 
     source: Managed
     destination: Managed
     revision: int
     paths: Mapping[str, str]
+    links: tuple[tuple[str, str, str], ...] = ()
     collections: Transfer | None = None
-    rederive_for_class_scopes: bool = False
 
 
 class StoreConflict(OpError):
@@ -1058,7 +1062,7 @@ def commit(
     # unless it changes a registry or the access policy, which a collection's release also reads.
     overlay_paths = change.paths
     if layout_transfer is not None:
-        # A registry moved byte for byte still has the same rules. Its derived rows are rekeyed below.
+        # A registry moved byte for byte still has the same rules.
         unchanged = {path for move in change.moves if move.body is None for path in (move.src, move.dst)}
         overlay_paths = tuple(path for path in overlay_paths if path not in unchanged)
     overlay = rederive.changes_overlay(writer.root, overlay_paths)
@@ -1118,7 +1122,12 @@ def commit(
                        prepared=prepared.get(move.dst))
         for record in change.binaries:
             _record_binary(tx, record, revision, audit)
-        removed_binaries = [*(binary.rel for binary in change.binary_deletes), *(move.src for move in change.binary_moves)]
+        # A relayout gives a moved file's lineage to its new path (`relayout_rows.rekey`), so the file is not removed
+        # there: a class retired under its name would outlive the label that gave it.
+        removed_binaries = [
+            *(binary.rel for binary in change.binary_deletes),
+            *(move.src for move in change.binary_moves if layout_transfer is None),
+        ]
         if removed_binaries:
             from . import sensitivity_lineage
 
@@ -1174,19 +1183,28 @@ def commit(
                 audit.intents[base.path] = ("delete", None)
         if change.anchor_landings:
             unit_anchors.land(tx, change.anchor_landings)
-        if settle or (layout_transfer is not None and layout_transfer.rederive_for_class_scopes):
-            # Class scopes need proven lineage at each new path, even when the moved page's bytes stayed the same.
+        if settle or layout_transfer is not None:
+            # A relayout moves no derived row: the pass writes each one again from the stored bytes, a page's that
+            # neither moved nor changed too, because a link in it can name a moved page.
             rederive.record_overlay_change(tx, revision)
         page_paths = change.page_paths
         if layout_transfer is not None:
             from . import relayout_rows
 
-            relayout_rows.rekey(tx, layout_transfer.paths, layout_transfer.destination)
+            relayout_rows.rekey(
+                tx, layout_transfer.paths, layout_transfer.links, layout_transfer.source, layout_transfer.destination,
+            )
             page_paths = (
                 *(put.rel for put in change.puts), *(delete.rel for delete in change.deletes),
                 *(move.dst for move in change.moves if move.body is not None),
             )
         _enqueue(tx, audit.intents, revision, now)
+        if layout_transfer is not None:
+            # A page that stays still names a moved one in its relationships block. It is queued here, so the
+            # projection that the relayout drains writes it; the derivation queue below asks for none.
+            relationships.reproject_moved(
+                tx, tuple(move.dst for move in change.moves), revision=revision, at=now,
+            )
         _enqueue_folders(tx, change.vacated_folders, revision, now)
         # An original's rows, and those of the path that a move of one vacates, draw on the floor.
         metered = frozenset((
@@ -1196,8 +1214,9 @@ def commit(
         derivation.enqueue(
             tx, list(dict.fromkeys((*page_paths, *relationship_paths))),
             [*change.refresh, *collection_refresh], revision, now, metered,
+            # The pass that a relayout owes derives every linking page, so its moves ask for none here.
             moved=frozenset((
-                *(move.dst for move in change.moves),
+                *(move.dst for move in change.moves if layout_transfer is None),
                 *(landing.identity.parent_path for landing in change.anchor_landings if landing.previous is not None),
             )),
         )

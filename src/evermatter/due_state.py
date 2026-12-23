@@ -1412,6 +1412,21 @@ def recompute(
         now = now.replace(tzinfo=dt.UTC)
     now = now.astimezone(dt.UTC) if now is not None else dt.datetime.now(dt.UTC)
     today = today or now.date()
+    # Both indexes before the findings. The pass reads its collections one after another, and a delta replayed on
+    # its result learns from these which group or plan a row was in. An index newer than the findings names only the
+    # row's new group, so the finding of the old one would stay.
+    #
+    # The write path may not walk the vault to learn what is bound to what
+    # (4.7): a full pass already resolves every binding, so it publishes the
+    # answer here for the deltas to consult. Maintained, never authoritative
+    # -- a delta that resolves a binding this index does not have yet adds
+    # it, and the next reconcile rebuilds the whole thing.
+    bindings = audit_module.outcome_binding_index(Path(vault_root))
+    # The row/group index the structured delta maintains between reconciles:
+    # a write may not re-read Records (see `apply_record_write_delta`), so the full
+    # pass persists what the delta needs to recompute only the groups its
+    # row leaves and joins.
+    recurrence = audit_module.recurrence_index(Path(vault_root))
     report = audit_module.audit(
         Path(vault_root),
         categories=sorted(PROJECTION_CATEGORIES),
@@ -1422,10 +1437,8 @@ def recompute(
         source_context=False,
     )
     from . import artifact_role_review, artifact_role_state
-    role_marker = (
-        artifact_role_state.persist(Path(vault_root), report.role_state)
-        if report.role_state else None
-    )
+    from .collection_store import runtime as store_runtime
+
     grouped = _entries_from_findings(
         vault_root,
         [f for f in report.findings if f.category not in artifact_role_review.FAMILIES],
@@ -1437,22 +1450,20 @@ def recompute(
             path: _bucket(entries, today, now=now)
             for path, entries in sorted(pages.items())
         }
+    claims = _recompute_claims(Path(vault_root))
+    # Last, because it writes a store of its own: a pass that the collection store refused writes no part of its result.
+    store_runtime.require_whole_pass()
+    role_marker = (
+        artifact_role_state.persist(Path(vault_root), report.role_state)
+        if report.role_state else None
+    )
     return {
         "version": SCHEMA_VERSION,
         "computed_on": today.isoformat(),
         "categories": categories,
-        # The write path may not walk the vault to learn what is bound to what
-        # (4.7): a full pass already resolved every binding, so it publishes the
-        # answer here for the deltas to consult. Maintained, never authoritative
-        # -- a delta that resolves a binding this index does not have yet adds
-        # it, and the next reconcile rebuilds the whole thing.
-        "bindings": audit_module.outcome_binding_index(Path(vault_root)),
-        "claims": _recompute_claims(Path(vault_root)),
-        # The row/group index the structured delta maintains between reconciles:
-        # a write may not re-read Records (see `apply_record_write_delta`), so the full
-        # pass persists what the delta needs to recompute only the groups its
-        # row leaves and joins.
-        "recurrence": audit_module.recurrence_index(Path(vault_root)),
+        "bindings": bindings,
+        "claims": claims,
+        "recurrence": recurrence,
         "role_state": role_marker,
         # Where each collection's bounded backfill scan resumes, keyed by its
         # collection id and claims signal. Carried by deltas, rebuilt only here.
@@ -1541,6 +1552,7 @@ def _recompute_claims(
     """Rebuild a claims census, filtering supports before an audience-scoped read."""
     from . import record_formats
     from . import structured_collections as collections_module
+    from .collection_store import ownership
 
     claims: dict[str, dict[str, Any]] = {}
     discovered, _unreadable = collections_module.discover_served(
@@ -1550,7 +1562,9 @@ def _recompute_claims(
         if (
             manifest.semantic_profile != "records"
             or (authorize_path is not None and not authorize_path(manifest.path))
+            # A collection in the store has no source file to release, bound or not.
             or (selected_writer(vault_root, manifest) is None and authorize_path is not None
+                and ownership.current(vault_root).selected(vault_root, manifest) is None
                 and not authorize_path(manifest.storage.source))
         ):
             continue
@@ -1562,6 +1576,54 @@ def _recompute_claims(
             snapshot = None
         claims[str(manifest.path)] = _claim_projection_row(manifest, snapshot)
     return claims
+
+
+def released_targets(
+    vault_root: Path, claims: Mapping[str, dict[str, Any]], *, authorize_path: Any
+) -> tuple[list[Any], dict[str, Any]]:
+    """`routing_targets` over a census's ``claims``, with the manifests that it read for them, by path.
+
+    A full pass that no request binds to the store cannot load a store collection's manifest or decide its rows
+    outside a read of the store. It takes one slice for each such collection (`runtime.read_slice`), so no borrow of
+    the store lasts for all of them. A collection that the store does not answer for has no target here.
+    """
+    from . import record_formats, request_budget
+    from . import structured_collections as collections_module
+    from .collection_store import ownership
+    from .collection_store import runtime as store_runtime
+
+    root = Path(vault_root)
+    if bound_writer(root) is not None:
+        return routing_targets(root, payload={"claims": claims}, authorize_path=authorize_path), {}
+    proof = ownership.current(root)
+    stored = [path for path in sorted(claims) if proof.selected(root, path) is not None]
+    manifests: dict[str, Any] = {}
+    targets = routing_targets(
+        root, payload={"claims": {path: row for path, row in claims.items() if path not in stored}},
+        authorize_path=authorize_path,
+    )
+
+    def read(path: str) -> list[Any]:
+        row = claims[path]
+        manifest = collections_module.load_manifest(root, root / path)
+        if str(manifest.manifest_version.hash) != row["manifest_hash"]:
+            # The manifest changed after the census. Its old row is no target, and the change's own delta
+            # recomputes no page, so the collection's findings would wait for the next full pass.
+            snapshot = record_formats.load_adapter(root, manifest, authorize_path=authorize_path).read()
+            row = _claim_projection_row(manifest, snapshot)
+        manifests[path] = manifest
+        return routing_targets(
+            root, payload={"claims": {path: row}}, authorize_path=authorize_path, projected=True,
+            manifests={path: manifest},
+        )
+
+    for path in stored:
+        request_budget.checkpoint()
+        try:
+            targets += store_runtime.read_slice(root, lambda path=path: read(path))
+        except (collections_module.CollectionError, OSError, ValueError):
+            log.debug("due-state pass could not read the claims of a store collection", exc_info=True)
+    return sorted(targets, key=lambda target: str(target.collection)), manifests
 
 
 def _observed_claim_counts(
@@ -3569,6 +3631,7 @@ def apply_record_write_delta(
     know what one record just did.
     """
     from . import audit as audit_module
+    from . import due_state_queue
 
     today = today or dt.date.today()
     # A cheap existence probe, not a parse: the only question before the lock is
@@ -3583,14 +3646,18 @@ def apply_record_write_delta(
         claims = dict(current.get("claims") or {})
         claim_row = claims.get(str(manifest.path))
         if (
-            not isinstance(claim_row, Mapping)
-            or claim_row.get("manifest_stable_hash")
-            != str(manifest.manifest_stable_hash)
+            isinstance(claim_row, Mapping)
+            and claim_row.get("manifest_stable_hash")
+            == str(manifest.manifest_stable_hash)
         ):
-            claim_row = _claim_projection_row(manifest, None)
-        else:
             claim_row = dict(claim_row)
             claim_row["manifest_hash"] = str(manifest.manifest_version.hash)
+        elif isinstance(claim_row, Mapping) and due_state_queue.read_past(vault_root):
+            # A rebuild read this row after a later revision of the manifest, so the row is the newer of the two. It
+            # keeps its manifest and its other items, as it does when this write applies before that revision.
+            claim_row = dict(claim_row)
+        else:
+            claim_row = _claim_projection_row(manifest, None)
         items = [
             dict(item)
             for item in claim_row.get("items") or []
