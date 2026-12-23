@@ -122,9 +122,9 @@ def settle(writer: CollectionWriter) -> str | None:
     root = Path(writer.root)
     failed: Exception | None = None
     # A batch that fails rolls back. The second walk takes one page at a time, so it stops at the page that fails.
-    for deadline in (None, 0.0):
+    for pages in (None, 1):
         try:
-            while rederive.settle(root, writer, deadline=deadline) == rederive.ADVANCED:
+            while rederive.settle(root, writer, pages=pages) == rederive.ADVANCED:
                 pass
             while sensitivity_lineage.settle(root, writer) == rederive.ADVANCED:
                 pass

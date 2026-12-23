@@ -2362,10 +2362,13 @@ def _awaits_vocabulary_decision(result: Any) -> dict[str, Any] | None:
     requested = preparation.get("requested") if isinstance(preparation, Mapping) else None
     family = preparation.get("family") if isinstance(preparation, Mapping) else None
     term = f"the {family} {requested!r}" if family and requested else "a new term"
+    deferred = result.get("vocabulary_decision") == "deferred"  # its answer holds no candidates and no fingerprint
     return {
         "code": "VOCABULARY_DECISION_REQUIRED",
-        "message": f"nothing was saved: {term} is new and close to existing ones",
-        "remediation": "Send the save again with an existing term from `vocabulary_preparation.candidates`, or answer with "
+        "message": f"nothing was saved: {term} " + ("was put off" if deferred else "is new and close to existing ones"),
+        "remediation": "Send the save again with an existing term, or without `vocabulary_decision` to get the choices."
+                       if deferred else
+                       "Send the save again with an existing term from `vocabulary_preparation.candidates`, or answer with "
                        "`vocabulary_decision` and its `evidence_fingerprint`.",
         "committed": False,
         "vocabulary_preparation": preparation,

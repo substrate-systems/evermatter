@@ -646,20 +646,24 @@ def _nested(value: object) -> Iterator[object]:
             waiting.extend(reversed(value.values() if isinstance(value, dict) else value))
 
 
+#: Where a JSON object with a key can start. A script or a style sheet is full of other braces.
+_OBJECT_START = re.compile(r'\{\s*"')
+
+
 def _reply_objects(result: object) -> Iterator[dict]:
     """Every JSON object in a tool result, also one that a shell printed between other text."""
     for value in _nested(result):
         if isinstance(value, dict):
             yield value
         elif isinstance(value, str) and any(mark in value for mark in _PROOF_MARKS):
-            at = value.find("{")
-            while at >= 0:
+            decoder, start = json.JSONDecoder(), _OBJECT_START.search(value)
+            while start:
                 try:
-                    found, end = json.JSONDecoder().raw_decode(value, at)
+                    found, end = decoder.raw_decode(value, start.start())
                     yield from _reply_objects(found)
                 except (ValueError, RecursionError):
-                    end = at + 1
-                at = value.find("{", end)
+                    end = start.start() + 1
+                start = _OBJECT_START.search(value, end)
 
 
 def _issued_tickets(reply: object) -> set[str]:
