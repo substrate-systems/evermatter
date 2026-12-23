@@ -5,6 +5,7 @@ are checked here; the scenarios themselves run in the `catalogue-prewarm` workfl
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import datetime as dt
 import json
 import logging
@@ -150,7 +151,7 @@ def test_memory_falls_back_to_the_highest_current_reading_when_the_kernel_has_no
 def test_a_sample_tells_memory_by_kind_and_leaves_what_the_kernel_can_reclaim_out_of_the_non_reclaimable_figure(tmp_path):
     # The memory-limit set takes its limits from this figure, so page cache in it would lift a limit that must kill.
     (tmp_path / "memory.stat").write_text("anon 1000\nfile 90000\nshmem 200\nslab_reclaimable 5000\nslab_unreclaimable 30\n"
-                                          "kernel_stack 4\npagetables 5\nsock 1\n")
+                                          "kernel_stack 4\npagetables 5\nsock 1\npgsteal_kswapd 800\npgsteal_direct 60\n")
     (tmp_path / "memory.events").write_text("low 0\nhigh 0\nmax 7\noom 2\noom_kill 1\n")
     script = large_import.SAMPLE_SCRIPT.replace("cg = '/sys/fs/cgroup/'", f"cg = {str(tmp_path) + '/'!r}")
 
@@ -158,9 +159,45 @@ def test_a_sample_tells_memory_by_kind_and_leaves_what_the_kernel_can_reclaim_ou
     peaks = cp.reduce_samples([sample])
 
     assert peaks["unreclaimable_peak_bytes"] == 1240 and peaks["memory_limit_hits"] == 7
-    assert sample["memory_kills"] == 1
+    assert sample["memory_kills"] == 1 and peaks["memory_freed_pages"] == 60  # kswapd's pages say nothing of the limit
     assert sample["memory_kinds"] == {"anon": 1000, "file": 90000, "shmem": 200, "slab_reclaimable": 5000,
                                       "slab_unreclaimable": 30, "kernel_stack": 4, "pagetables": 5, "sock": 1}
+
+
+LIMIT = 200 * cp.MIB
+
+
+@pytest.mark.parametrize("hits, peak, freed, used, unreadable", [
+    (0, LIMIT, 30000, "memory.peak at the limit, with memory.stat pgsteal_direct", []),
+    (0, LIMIT - cp.MIB, 30000, "memory.peak at the limit, with memory.stat pgsteal_direct", []),
+    (7, LIMIT, None, "memory.events max", ["memory.stat pgsteal_direct"]),
+    (0, LIMIT // 2, 0, None, []),
+    (0, LIMIT // 2, 30000, None, []),
+    (0, LIMIT, 0, None, []),
+    (0, LIMIT, None, None, ["memory.stat pgsteal_direct"]),
+    (None, None, None, None, ["memory.events max", "memory.peak", "memory.stat pgsteal_direct"]),
+], ids=["the-pod-took-the-hit", "the-pod-held-a-little-more", "the-container-took-the-hit", "never-near",
+        "never-near-on-a-full-node", "near-without-a-hit", "one-counter-unreadable", "nothing-readable"])
+def test_a_near_limit_build_needs_proof_of_its_limit_that_its_own_container_can_read(
+        monkeypatch, hits, peak, freed, used, unreadable):
+    """The pod has the container's limit and holds more, so the kernel counts the hit where the container cannot read it."""
+
+    async def completed(run, _shared, **_kwargs):
+        run.memory_limit = LIMIT
+        run.record["peaks"] = cp.reduce_samples([
+            {"mono": 0.0, "memory_limit_hits": hits and 0, "memory_peak": peak and 1, "memory_freed_pages": freed and 0},
+            {"mono": 5.0, "memory_limit_hits": hits, "memory_peak": peak, "memory_freed_pages": freed}])
+
+    run = _run()
+    monkeypatch.setattr(cp, "_build_memory", lambda *_args: contextlib.nullcontext(LIMIT))
+    monkeypatch.setattr(cp, "_completed_build", completed)
+    try:
+        asyncio.run(cp._near_limit_build(run, {}))
+    except StepFailure as failure:
+        assert used is None and all(name in str(failure) for name in unreadable)
+
+    assert run.checks["page_cache_reclaimed_at_the_limit"] is (used is not None)
+    assert (run.record["limit_pressure"]["used"], run.record["limit_pressure"]["unreadable"]) == (used, unreadable)
 
 
 def test_a_build_killed_at_its_memory_limit_shows_the_limit_and_the_kill_on_its_pod():
@@ -789,7 +826,10 @@ def test_the_report_keeps_what_every_failed_check_saw():
     assert run.record["failed_checks"] == {"fails": "the reason", "ends_the_scenario": "another reason"}
 
 
-def _finish_a_build(monkeypatch, run, manifests, edited: list[str], in_cell, after_edit=dict, **fakes) -> None:
+WHOLE = {"events": 0, "journals_without_a_head": 0, "issues": []}
+
+
+def _finish_a_build(monkeypatch, run, manifests, edited: list[str], in_cell, after_edit=dict, chains=WHOLE, **fakes) -> None:
     """Run the completed build's scenario to its end over the two vault manifests, with every wait answered at once."""
 
     async def nothing(*_args, **_kwargs) -> None: ...
@@ -809,7 +849,8 @@ def _finish_a_build(monkeypatch, run, manifests, edited: list[str], in_cell, aft
                        "_after_restart": lambda _run: {"identity": "new-identity", "live_matches": True}, **fakes}.items():
         monkeypatch.setattr(cp, name, fake)
     run.open_window, run.watch, run.touch, run.outcome_seen = nothing, watch, lambda: True, "succeeded"
-    run.in_cell = lambda script, *args, what: {args[0]: True} if script == cp.CATALOGUED else in_cell(script, *args)
+    run.in_cell = lambda script, *args, what: (
+        {args[0]: True} if script == cp.CATALOGUED else chains if script == cp.JOURNAL_CHAINS else in_cell(script, *args))
     run.catalogue_log = lambda: {"adoption": ["adopted"], "rebuilt": [], "reconciled": []}
     run.cellctl_lines, run.finish = lambda _text: [], lambda: None
     asyncio.run(cp._completed_build(run, {"fixture_folder": "Seeded"}))
@@ -870,6 +911,32 @@ def test_only_disclosures_added_to_an_unchanged_journal_are_no_change_beyond_the
         assert (changes["journals"][path]["accepted"], changes["journals"][path]["error"]) == (passes, error)
         assert not passes or changes["journals"][path]["events"] == {
             "disclosure/recorded": after.count("\n") - (before or "").count("\n")}
+
+
+@pytest.mark.parametrize("codes, without_a_head, passes", [
+    ([], 0, True), (["anchor_lag"], 0, True), (["truncated_tail"], 0, False), (["broken_link", "sequence_break"], 0, False),
+    ([], 1, False),
+], ids=["whole", "a-line-not-yet-counted", "the-last-line-lost", "a-line-between-lost", "no-head-to-compare-with"])
+def test_an_event_lost_at_the_stop_fails_the_build_though_no_manifest_saw_it(monkeypatch, tmp_path, codes, without_a_head, passes):
+    """An event can be written after the edit's manifest. Only the head that the cell records then tells of its loss."""
+
+    # The product's modules need more than this project installs, so its answer is given here and its names are checked.
+    answer = {"instances": {"a": {"tail_seq": 3}, "b": {"tail_seq": 1}}, "unanchored_instances": without_a_head,
+              "issues": [{"code": code} for code in codes]}
+    product = (images.REPO_ROOT / "src/evermatter/governance/receipts.py").read_text()
+    assert all(name in product for name in ("def verify_chain(", *(f'"{name}"' for name in (*codes, *answer, "tail_seq", "code"))))
+    package = tmp_path / "evermatter" / "governance"
+    package.mkdir(parents=True)
+    (package / "receipts.py").write_text(f"def verify_chain(_vault): return {answer!r}\n")
+    said = subprocess.run([sys.executable, "-c", cp.JOURNAL_CHAINS], capture_output=True, text=True, check=True,
+                          env={"EVERMATTER_VAULT_PATH": str(tmp_path), "PYTHONPATH": str(tmp_path)}).stdout
+    run, note = _run(), "Notes/Edited 0a1b2c3d.md"
+
+    _finish_a_build(monkeypatch, run, [{}, {note: [1, 1, "a"]}], [note], None, chains=json.loads(said))
+
+    assert run.record["governance_journals"] == {"events": 4, "journals_without_a_head": without_a_head, "issues": codes}
+    assert run.checks["governance_journals_lost_no_event"] is passes and run.checks["vault_changed_only_by_the_edit"]
+    assert run.problems == ([] if passes else ["governance_journals_lost_no_event"])
 
 
 @pytest.mark.parametrize("lost, failed", [

@@ -297,6 +297,8 @@ except Exception:  # a stopped or starting server leaves the sample without read
     pass
 print(json.dumps({'memory_current': current, 'memory_anon': anon, 'memory_peak': peak, 'memory_limit': limit,
                   'memory_unreclaimable': unreclaimable, 'memory_limit_hits': events.get('max'),
+                  # Pages freed by a task that waited for memory. kswapd's are left out: a full node raises them too.
+                  'memory_freed_pages': memory.get('pgsteal_direct'),
                   'memory_kills': events.get('oom_kill'), 'memory_kinds': kinds,
                   'cpu_usage_usec': cpu, 'mono': time.monotonic(),
                   'cpu_pressure_some_usec': cpu_pressure.get('some'), 'io_pressure_some_usec': io_pressure.get('some'),

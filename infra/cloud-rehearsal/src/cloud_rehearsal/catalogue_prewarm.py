@@ -152,6 +152,7 @@ MAX_LISTED_PATHS = 20
 # a while after the last index build, so its events can come after the manifest that measures the edit.
 JOURNAL = re.compile(r"(^|/)_Governance/events/[0-9a-f]{32}/[0-9]{4}-[0-9]{2}(\.[0-9]{19})?\.jsonl$")
 JOURNAL_EVENTS = frozenset({"disclosure/recorded"})
+NOT_YET_COUNTED = "anchor_lag"  # the product's name for a journal line past the recorded head, so nothing was lost
 MAX_SAID = 1000  # characters of a failed check's detail that the report keeps
 # cellctl's own names for an upgrade hold's StatefulSet annotations (cellctl.manifests). A start beside a
 # catalogue build writes them by merge patch, and one left after the hold ends makes cellctl hold the cell
@@ -304,8 +305,8 @@ print(json.dumps([str(path.relative_to(root)) for path in root.rglob(f'*{sys.arg
 """
 
 # Runs inside the cell, read-only: what was added to each journal since the first of its earlier [size, hash] pairs. The
-# content at every pair must be unchanged, so that a stop cannot lose a line unseen. `error` says why a journal did more
-# than grow by whole events.
+# content at every pair must be unchanged. `error` says why a journal did more than grow by whole events. A line that was
+# written after the last pair and lost at the stop does not show here; JOURNAL_CHAINS finds it.
 JOURNAL_GROWTH = """
 import hashlib, json, os, sys
 from collections import Counter
@@ -329,6 +330,20 @@ for name, earlier in json.loads(sys.argv[1]).items():
         except (KeyError, TypeError, ValueError) as error:
             growth['error'] = f'an added line is not an event: {type(error).__name__}'
 print(json.dumps(found))
+"""
+
+# Runs inside the cell, read-only: every journal against its own chain of numbers and hashes, and against the head that the
+# cell records outside the vault. The head counts an event of any kind once its line is written, so a counted line that a
+# stop lost shows even when no line follows it. An event that the stop prevented before that was never recorded, and
+# nothing can show it.
+JOURNAL_CHAINS = """
+import json, os
+from pathlib import Path
+from evermatter.governance import receipts
+checked = receipts.verify_chain(Path((os.environ.get('EVERMATTER_VAULT_PATH') or os.environ['EXOMEM_VAULT_PATH'])))
+print(json.dumps({'events': sum(chain['tail_seq'] for chain in checked['instances'].values()),
+                  'journals_without_a_head': checked['unanchored_instances'],
+                  'issues': sorted({issue['code'] for issue in checked['issues']})}))
 """
 
 # Runs inside the cell: size, mtime and hash of every vault file, to compare across the scenario.
@@ -384,6 +399,7 @@ print(json.dumps({'traffic': json.loads(body).get('traffic')}))
 
 STAGED_PREFIX = ".lexical-staged-"  # reserved_paths' staged-copy name, a closed set the product fixes
 MIB = 1048576
+POD_OVERHEAD_BYTES = 2 * MIB  # what a build's pod may hold beside its one container: the sandbox and the kernel's own
 # How the chart's admission policy pins the build's resources (infra/helm/platform/templates/cellctl.yaml).
 BUILD_PINS = re.compile(r"(c\.resources\.(requests|limits) == )\{[^{}]*\}")
 
@@ -623,6 +639,7 @@ def reduce_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
     anon = [s["memory_anon"] for s in samples if s.get("memory_anon") is not None]
     unreclaimable = [s["memory_unreclaimable"] for s in samples if s.get("memory_unreclaimable") is not None]
     hits = [s["memory_limit_hits"] for s in samples if s.get("memory_limit_hits") is not None]
+    freed = [s["memory_freed_pages"] for s in samples if s.get("memory_freed_pages") is not None]
     span = cpu[-1]["mono"] - cpu[0]["mono"] if len(cpu) > 1 else 0
     unknown = {}
     if not rates:
@@ -639,8 +656,29 @@ def reduce_samples(samples: list[dict[str, Any]]) -> dict[str, Any]:
         # The highest sample, so a peak between two polls reads lower.
         "unreclaimable_peak_bytes": max(unreclaimable) if unreclaimable else None,
         "memory_limit_hits": max(hits) if hits else None,
+        "memory_freed_pages": max(freed) if freed else None,
         "unknown": unknown,
     }
+
+
+def limit_pressure(peaks: dict[str, Any], limit: int) -> dict[str, Any]:
+    """Whether the build reached its memory limit and the kernel freed memory there (`used` names the evidence, or None).
+
+    The build's pod has the same limit as its one container and holds the sandbox's memory too, so a charge fails at the
+    pod first. The kernel then counts the hit (`max` in memory.events) on the pod, which the container cannot read. The
+    container does read its own peak and the pages that its waiting tasks freed. Neither is proof alone: a build can
+    come near its limit without a hit, and a full node also makes tasks free pages.
+    """
+
+    hits, peak, freed = (peaks.get(key) for key in ("memory_limit_hits", "memory_peak_bytes", "memory_freed_pages"))
+    used = None
+    if hits:
+        used = "memory.events max"
+    elif freed and peak is not None and peak >= limit - POD_OVERHEAD_BYTES:
+        used = f"{peaks['memory_peak_source']} at the limit, with memory.stat pgsteal_direct"
+    read = {"memory.events max": hits, "memory.peak": peak, "memory.stat pgsteal_direct": freed}
+    return {"used": used, "limit_bytes": limit, "peak_bytes": peak, "limit_hits": hits, "freed_pages": freed,
+            "unreadable": [name for name, value in read.items() if value is None]}
 
 
 def serving_pods(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -1615,6 +1653,10 @@ async def _completed_build(run: Run, shared: dict[str, Any], *, slowdown: int = 
               said="cellctl reported a missed build although the cell adopted one")
 
     run.record["phase"] = "unrelated_state"
+    chains = run.record["governance_journals"] = run.in_cell(JOURNAL_CHAINS, what="the check of the governance journals")
+    run.check("governance_journals_lost_no_event",
+              not set(chains["issues"]) - {NOT_YET_COUNTED} and not chains["journals_without_a_head"],
+              blocking=False, said=json.dumps(chains))
     changes = diff_manifests(baseline, _manifest(run, "after the restart"))
     journals = _journal_growth(run, [*changes["added"], *changes["changed"]], baseline, footprint.get("after", {}))
     accepted = {path for path, growth in journals.items() if growth["accepted"]}
@@ -1714,8 +1756,9 @@ async def _near_limit_build(run: Run, shared: dict[str, Any]) -> None:
     with _build_memory(run, shared, near_limit_mib) as limit:
         await _completed_build(run, shared, slowdown=NEAR_LIMIT_SLOWDOWN)
     run.check("build_ran_under_the_lowered_limit", run.memory_limit == limit, said=f"the build's limit was {run.memory_limit}")
-    run.check("page_cache_reclaimed_at_the_limit", bool(run.record["peaks"].get("memory_limit_hits")),
-              said="the build never reached its limit, so the kernel had nothing to reclaim")
+    pressure = run.record["limit_pressure"] = limit_pressure(run.record["peaks"], limit)
+    run.check("page_cache_reclaimed_at_the_limit", pressure["used"] is not None,
+              said=f"nothing read shows that the build reached its limit and freed memory there: {json.dumps(pressure)}")
 
 
 async def _killed_build(run: Run, shared: dict[str, Any]) -> None:
