@@ -632,8 +632,8 @@ CASES: tuple[Case, ...] = (
                 meanwhile=(_page("Ice cover notes", 0xE0),)),
         _read("Ice store method"), _read("Ice cover notes"),
     )),
-    Case("edit_note/meanwhile_same_page", (
-        _edit(_CHECKLIST, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_CHECKLIST),)), _read(_CHECKLIST),
+    Case("edit_note/meanwhile_same_page", (  # not a page that is alone in its folder: Python makes that save
+        _edit(_TIDE, "set_tags", tags=["harbor", "ice"], meanwhile=(_line(_TIDE),)), _read(_TIDE),
     )),
     Case("edit_note/meanwhile_linked_page", (
         _edit(_ROSTER, "replace_section", heading="Ice watch", new_text="Told in [[Ice guard notes]].", create_missing=True,
