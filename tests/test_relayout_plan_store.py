@@ -8,6 +8,7 @@ the reference.
 
 from __future__ import annotations
 
+import itertools
 import json
 import multiprocessing
 import os
@@ -71,12 +72,14 @@ from evermatter.collection_store.connection import store_path
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.relayout import journal, plan, preflight, store_change, verify
 from evermatter.vault_store import (
+    canonicity,
     derivation,
     mode,
     ownership,
     projector,
     read,
     rederive,
+    referrer_review,
     relationship_files,
     relationships,
     sensitivity_lineage,
@@ -345,7 +348,7 @@ def test_relayout_keeps_page_moves_records_and_rekeyed_projections_together(stor
 
 
 @pytest.mark.timeout(140)
-def test_a_pending_store_move_resumes_without_a_second_commit(stored, writer, tmp_path):  # noqa: F811
+def test_a_store_move_repeats_each_phase_and_keeps_what_it_did_not_place(stored, writer, tmp_path):  # noqa: F811
     settle_generated_collection(stored, writer)
     original_link = BETA.removesuffix(".md")
     work = f"{KB}/Records/Work/_collection.md"
@@ -399,19 +402,19 @@ def test_a_pending_store_move_resumes_without_a_second_commit(stored, writer, tm
     backup = tmp_path / "backup.sqlite3"
     with read.snapshot(stored) as snapshot, closing(sqlite3.connect(backup)) as saved:
         snapshot.connection.backup(saved)
-        pending = journal.Pending.create(stored, draft.current, draft.target, snapshot.revision)
+        basis = snapshot.revision
     assert draft.preview_digest is not None
     with pytest.raises(OpError, match="no longer matches") as stale:
         store_change.land(writer, draft, backup, reason="test relayout", preview_digest="stale preview")
     assert stale.value.code == "POINTER_PREVIEW_REQUIRED"
     assert journal.load(stored) is None
-    assert read.current_revision(stored) == pending.basis
-    journal.write_new(stored, pending, writer.handle.require_write_authority)
+    assert read.current_revision(stored) == basis
 
+    pending = store_change.land(writer, draft, backup, reason="test relayout", preview_digest=draft.preview_digest)
+
+    assert journal.load(stored) == pending and pending.basis == basis
     with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
         layout.of(stored)
-    assert store_change.land(writer, draft, backup, reason="test relayout", preview_digest=draft.preview_digest) == pending
-    assert store_change.land(writer, None, None, reason="test resume") == pending
     with layout.relayout_recovery(stored), read.snapshot(stored) as snapshot:
         assert pending.is_committed(snapshot)
         assert snapshot.revision == pending.basis + 1
@@ -510,6 +513,7 @@ def test_a_pending_store_move_resumes_without_a_second_commit(stored, writer, tm
     assert verified["collection_revisions_checked"] == len(original_authority["collections"]) > 0
     assert verified["part_pages_checked"] == 1
     assert verified["graph_edges_checked"] > 0
+    assert verified["kept_rows_checked"] > 0
     comparison = verify.compare_derivation(stored, pending, tmp_path)
     if comparison.differences:
         pytest.fail("\n".join(item.describe() for item in comparison.differences))
@@ -961,7 +965,8 @@ def _apply_until_killed(arguments, phase):
 
 @pytest.mark.timeout(230)
 def test_each_killed_relayout_phase_keeps_readers_out_until_the_next_owner_finishes(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
-    """Six abrupt exits over one move prove recovery under fresh leases at each persisted boundary."""
+    """Six abrupt exits over one move prove recovery under fresh leases at each persisted boundary. The exit before the
+    commit moved nothing, so the next owner starts a new operation there and continues the same one after it."""
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
     monkeypatch.setenv("EVERMATTER_VAULT_PATH", str(stored))
@@ -992,8 +997,9 @@ def test_each_killed_relayout_phase_keeps_readers_out_until_the_next_owner_finis
                 child.join()
         pending = journal.load(stored)
         assert pending is not None and pending.basis == before
-        operation = operation or pending.operation
-        assert pending.operation == operation
+        if phase != "marker":
+            operation = operation or pending.operation
+            assert pending.operation == operation
         with pytest.raises(layout.LayoutError, match="relayout still needs to finish") as refused:
             layout.bind(stored)
         assert refused.value.code == "RELAYOUT_PENDING"
@@ -1201,6 +1207,7 @@ def test_relayout_cli_reverts_a_pending_forward_move(stored, tmp_path, monkeypat
     assert result["backup"] == str(reverse_backup)
     assert journal.load(stored) is None
     assert (stored / ALPHA).is_file()
+    assert "root_copy" not in result and not (stored / "_Collections").exists()
 
 
 CLIP = f"{KB}/Evidence/Video/clip.mp4.md"
@@ -1474,6 +1481,19 @@ def test_a_relayout_and_its_revert_keep_stored_relationships(
     assert f'sources: ["[[{ALPHA.removesuffix(".md")}]]"]' in (vault / KB / "Notes/Insights/Later.md").read_text()
     assert cli.main([*back, "--verify"]) == 0, capsys.readouterr().err
     assert json.loads(capsys.readouterr().out)["status"] == "verified"
+    if variant != "alias":
+        return
+    # No page states these rows, so only the backup shows that a move lost one.
+    for table, named in (
+        ("store_unit_aliases", "the earlier reference"),
+        (referrer_review.TABLE, "the review of the link"),
+        (canonicity.TABLE, "the record of what"),
+    ):
+        with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
+            assert tx.execute(f"DELETE FROM {table}").rowcount > 0
+        assert cli.main([*back, "--verify"]) == 1
+        error = capsys.readouterr().err
+        assert "RELAYOUT_ROW_CHANGED" in error and named in error, error
 
 
 @pytest.mark.timeout(140)
@@ -1536,7 +1556,7 @@ def _cite_a_classed_page(root: Path, variant: str) -> None:
 
 def _stopped_after_the_commit(root: Path, tmp_path: Path, capsys) -> list[str]:
     """Commit a relayout of `root` and stop before its projection and derivation, as a killed owner does. Return
-    the CLI flags that resume it, once the dead owner's lease has expired."""
+    the CLI flags that resume it."""
     backup = tmp_path / "before the stop.sqlite3"
     flags = _backed_up(root, backup)
     capsys.readouterr()
@@ -1548,14 +1568,15 @@ def _stopped_after_the_commit(root: Path, tmp_path: Path, capsys) -> list[str]:
 
     with library_scope():
         assert admission.store_mode_route(root, "relayout", interrupt)["lease_reason"] == "RELAYOUT_HANDOFF_PENDING"
-    _until_the_lease_ends()
+    _end_the_lease(tmp_path)
     capsys.readouterr()
     return flags
 
 
-def _until_the_lease_ends() -> None:
-    client = writer_lease.LeaseCoordinatorClient(writer_lease.LeaseConfig.from_env())
-    _until(lambda: (client.status().expires_at or 0) < time.time(), seconds=30)
+def _end_the_lease(tmp_path: Path) -> None:
+    """End the lease of an owner that stopped, in the coordinator's own record, as the passing of its time does."""
+    with closing(sqlite3.connect(tmp_path / "coordinator.sqlite")) as db, db:
+        assert db.execute("UPDATE leases SET expires_at = ?", (time.time() - 1,)).rowcount == 1
 
 
 @pytest.mark.timeout(230)
@@ -1572,7 +1593,6 @@ def test_a_relayout_moves_a_pages_inherited_class_with_it(
     assert sensitivity_lineage.page_classes(vault, SUMMARY) == ("health",)
 
     if stop:
-        monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
         flags = _stopped_after_the_commit(vault, tmp_path, capsys)
         with closing(connection.open_reader(store_path(vault), governed=False)) as store:
             owed = {key for (key,) in store.execute("SELECT key FROM sensitivity_owed")}
@@ -1624,7 +1644,7 @@ def _reach_classes_through_names(root: Path) -> dict[str, str]:
     class. Return each page's and file's path after the move.
 
     Reading cites a labelled page whose file name a page outside the managed folder shares. Follow-up cites a labelled
-    page that was removed, and an unlabelled one with another title took its path. Gallery shows an image whose file
+    page that was removed, and an unlabelled one took its path, whose file the move names after its title. Gallery shows an image whose file
     name another image shares. A labelled video has a frame.
     """
     pages = {
@@ -1649,10 +1669,12 @@ def _reach_classes_through_names(root: Path) -> dict[str, str]:
     _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(
         write.Origin.GOVERNED, "Remove the visit.", deletes=(write.PageDelete(VISIT),),
     )))
-    _save(root, {VISIT: _page_text("Walk")})
+    _save(root, {VISIT: _page_text("Walk").replace(b"type: note", b"type: source")})
     held = _classes(root, (HEALTH_SCAN, READING, VISIT, FOLLOW_UP, CLINIC_CHART, CLIP, CLIP_FILE, CLIP_FRAME))
     assert held == {**dict.fromkeys(held, ("health",)), VISIT: (), CLINIC_CHART: ()}
-    return plan(root).moved
+    moved = plan(root).moved
+    assert Path(moved[VISIT]).name == "Walk.md"
+    return moved
 
 
 @pytest.mark.timeout(140)
@@ -1722,35 +1744,122 @@ def test_a_relayout_a_revert_and_a_relayout_leave_the_vault_as_one_that_never_mo
 def test_a_resumed_relayout_that_lost_a_class_keeps_readers_out_until_its_revert(
     vault, tmp_path, monkeypatch, capsys,  # noqa: F811
 ):
-    """The commit records the classes from before the move, so a stop between the commit and the check hides no loss."""
+    """The commit records the classes from before the move, so a stop between the commit and the check hides no loss,
+    and the revert gives the lost class back."""
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     follow_up = _reach_classes_through_names(vault)[FOLLOW_UP]
-    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_TTL", SHORT_LEASE_TTL)
     flags = _stopped_after_the_commit(vault, tmp_path, capsys)
     with connection.open_writer(store_path(vault), lease_check=lambda: True) as handle, handle.transaction() as tx:
-        # The names that the move wrote for the removed page: its replacement at the same path has the title Walk.
-        tx.execute(f"DELETE FROM {sensitivity_lineage.RETIRED} WHERE lookup_key LIKE '%walk%'")
+        # Only these rows tie the class of the removed page to the page that cites it.
+        assert tx.execute(f"DELETE FROM {sensitivity_lineage.RETIRED} WHERE class = 'health'").rowcount > 0
+        assert tx.execute(
+            "DELETE FROM sensitivity_support WHERE class = 'health' "
+            "AND item_id IN (SELECT item_id FROM sensitivity_items WHERE key = ?)", (follow_up,),
+        ).rowcount > 0
 
-    assert cli.main([*flags, "--apply", "--why", "Move the generated vault"]) == 1
-
-    error = capsys.readouterr().err
-    assert "RELAYOUT_CLASS_LOST" in error and follow_up in error and "--revert" in error, error
-    with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
-        layout.of(vault)
+    for attempt in ("a resumed run", "one more run"):
+        assert cli.main([*flags, "--apply", "--why", "Move the generated vault"]) == 1, attempt
+        error = capsys.readouterr().err
+        assert "RELAYOUT_CLASS_LOST" in error and follow_up in error and "--revert" in error, error
+        with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
+            layout.of(vault)
+        _end_the_lease(tmp_path)
     revert = [
         "store-mode", "relayout", "--vault", str(vault), "--backup", str(tmp_path / "before the revert.sqlite3"),
-        "--revert", "--why", "Return to the layout that holds the class",
+        "--revert", "--why", "Return to the nested layout",
     ]
-    _until_the_lease_ends()
     # The video's frame is an append-only page. No plan can run while the move is pending, so the refusal gives the
     # digest to agree to.
     assert cli.main(revert) == 1
     agreed = re.search(r"--preview-digest (\w+)", capsys.readouterr().err)
     assert agreed and journal.load(vault) is not None
-    _until_the_lease_ends()
+    _end_the_lease(tmp_path)
     assert cli.main([*revert, "--preview-digest", agreed[1]]) == 0, capsys.readouterr().err
+    given_back = json.loads(capsys.readouterr().out)["classes_given_back"]
+    assert {"item": FOLLOW_UP, "class": "health"} in given_back["sample"]
     assert layout.of(vault) is layout.Layout.NESTED
     assert _classes(vault, (READING, FOLLOW_UP)) == {READING: ("health",), FOLLOW_UP: ("health",)}
+
+
+@pytest.mark.timeout(230)
+def test_from_every_state_of_the_marker_a_command_leads_to_a_readable_vault(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
+    """The table "Every state has one way on" in the design of adopt-root-vault-layout. Defect: a stop before the
+    commit locked the vault once the store revision moved, and an uncommitted revert had no way back.
+
+    The states after a forward commit, and the refusal for a lost class, have their own tests above.
+    """
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    _settle_in_store(stored)
+    numbers = itertools.count()
+
+    def command(action: str, *, saved: bool = True) -> list[str]:
+        """`action` with a backup of the store as it is now or, when a revert takes it itself, an unused filename."""
+        backup = tmp_path / f"backup {next(numbers)}.sqlite3"
+        if saved:
+            with layout.relayout_recovery(stored):
+                _backed_up(stored, backup)
+        return [
+            "store-mode", "relayout", "--vault", str(stored), "--backup", str(backup), action, "--why", "Walk the states",
+        ]
+
+    def run(arguments: list[str]) -> dict:
+        capsys.readouterr()
+        assert cli.main(arguments) == 0, capsys.readouterr().err
+        assert journal.load(stored) is None
+        return json.loads(capsys.readouterr().out)
+
+    def stop_after(holder, name: str, arguments: list[str]) -> journal.Pending:
+        """Stop the owner that runs `arguments` when `name` returns. No service starts on what it leaves."""
+        step = getattr(holder, name)
+
+        def stop(*args, **kwargs):
+            step(*args, **kwargs)
+            raise OpError("STOPPED", "The owner stopped here.")
+
+        with monkeypatch.context() as patched:
+            patched.setattr(holder, name, stop)
+            assert cli.main(arguments) == 1
+        error = capsys.readouterr().err
+        assert "STOPPED" in error, error
+        _end_the_lease(tmp_path)
+        with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
+            layout.bind(stored)
+        return journal.load(stored)
+
+    def move_the_revision() -> None:
+        """Count one batch of a derivation pass, which commits no page."""
+        with connection.open_writer(store_path(stored), lease_check=lambda: True) as handle, handle.transaction() as tx:
+            tx.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
+
+    # No marker, and no move to take back.
+    assert cli.main(command("--revert")) == 1
+    assert "RELAYOUT_NOTHING_TO_DO" in capsys.readouterr().err
+
+    # A forward move without its commit: `--revert` cancels it, and `--apply` starts again.
+    stop_after(journal, "write_new", command("--apply"))
+    move_the_revision()
+    assert run(command("--revert"))["status"] == "relayout_cancelled"
+    assert layout.of(stored) is layout.Layout.NESTED
+    stopped = stop_after(journal, "write_new", command("--apply"))
+    move_the_revision()
+    moved = run(command("--apply"))
+    assert moved["layout"] == "root" and moved["operation"] != stopped.operation
+
+    # A move back without its commit: `--apply` cancels it.
+    stop_after(journal, "write_new", command("--revert"))
+    assert run(command("--apply"))["status"] == "relayout_cancelled"
+    assert layout.of(stored) is layout.Layout.ROOT
+
+    # A move back with its commit: `--apply` can only finish it, and nothing stays that blocks the next move.
+    stop_after(store_change, "land", command("--revert"))
+    assert run(command("--apply"))["layout"] == "nested"
+    assert not (stored / "_Collections").exists()
+
+    # The revert of an unfinished move, without its commit: the unfinished move stands again, and `--apply` ends it.
+    forward = stop_after(store_change, "land", command("--apply"))
+    assert stop_after(journal, "write_new", command("--revert", saved=False)).takes_back == forward
+    finished = run(command("--apply"))
+    assert (finished["layout"], finished["operation"]) == ("root", forward.operation)
 
 
 @pytest.mark.timeout(140)
