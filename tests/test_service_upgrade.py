@@ -374,6 +374,59 @@ def test_operator_waits_out_a_store_migration_within_its_stated_bound(
     assert polls == 5
 
 
+@pytest.mark.parametrize("late_polls", [0, 2])
+def test_a_late_answer_to_an_accepted_upgrade_is_not_a_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, late_polls: int
+) -> None:
+    """Defect: a busy service took the upgrade and answered after the client stopped reading. The updater reported a
+    failed install, and skipped the hook refresh, while the new release went live."""
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+    monkeypatch.setattr(service_upgrade, "_transition_budget", lambda _status=None: 60.0)
+    target = {"python": sys.executable, "version": "9.9.9"}
+    old = {"python": "/old/python", "version": "9.9.8"}
+    ready = {"ok": True, "phase": "ready", "active": target, "transition": "new",
+             "last_transition": {"transition": "new", "ok": True, "active": target}}
+    warming = {"ok": True, "phase": "upgrading", "active": old, "transition": "new", "last_transition": None}
+    answers = [TimeoutError("timed out")] * late_polls + [
+        {"ok": True, "phase": "ready", "active": old, "transition": "old", "last_transition": None},
+        warming, warming, TimeoutError("timed out"), ready]
+    sent = []
+
+    def control(_runtime_dir, request):
+        sent.append(request["command"])
+        if request["command"] == "upgrade":
+            raise TimeoutError("timed out")
+        answer = answers.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    accepted = service_upgrade._request_upgrade(tmp_path, {"command": "upgrade"}, previous="old")
+
+    assert service_upgrade._wait_for_target(tmp_path, target, accepted) == ready
+    assert sent.count("upgrade") == 1
+
+
+def test_an_upgrade_that_the_service_never_took_is_reported(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from evermatter import service_upgrade
+
+    _fake_clock(monkeypatch, service_upgrade)
+
+    def control(_runtime_dir, request):
+        if request["command"] == "upgrade":
+            raise TimeoutError("timed out")
+        return {"ok": True, "phase": "ready", "transition": "old", "last_transition": None}
+
+    monkeypatch.setattr(service_upgrade, "control", control)
+    with pytest.raises(RuntimeError, match="did not confirm that it accepted the upgrade"):
+        service_upgrade._request_upgrade(tmp_path, {"command": "upgrade"}, previous="old")
+
+
 def test_operator_reports_store_migration_progress_on_stderr(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:

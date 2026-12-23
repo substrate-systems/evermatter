@@ -645,6 +645,45 @@ def _store_migration_pending(result: dict[str, Any]) -> dict[str, Any] | None:
     return migration if isinstance(migration, dict) else None
 
 
+#: How long a busy service may take to show that it took the upgrade command after its answer was late.
+LATE_ACCEPTANCE_SECONDS = 120.0
+
+
+def _status_within(runtime_dir: Path, deadline: float, interval: float = 1.0) -> dict[str, Any]:
+    """The service's status. A busy service answers late, so a read that times out is asked again until `deadline`."""
+    while True:
+        try:
+            return control(runtime_dir, {"command": "status"})
+        except TimeoutError:
+            if time.monotonic() >= deadline:
+                raise
+        time.sleep(interval)
+
+
+def _request_upgrade(
+    runtime_dir: Path, command: dict[str, Any], *, previous: Any, interval: float = 1.0,
+) -> dict[str, Any]:
+    """Send `command`; when its answer is late, find out from `status` whether the service took it.
+
+    A busy service can run the transition although this client stopped reading, so a late answer is no failure.
+    The operator lock admits one client at a time: a transition other than `previous` is this command's.
+    """
+    try:
+        return control(runtime_dir, command)
+    except TimeoutError:
+        deadline = time.monotonic() + LATE_ACCEPTANCE_SECONDS
+        while True:
+            status = _status_within(runtime_dir, deadline, interval)
+            transition = status.get("transition")
+            if transition and transition != previous:
+                return {"ok": True, "accepted": True, "transition": transition, "phase": status.get("phase")}
+            if time.monotonic() >= deadline:
+                raise RuntimeError(
+                    "the managed service did not confirm that it accepted the upgrade; inspect --status"
+                ) from None
+            time.sleep(interval)
+
+
 def _wait_for_target(
     runtime_dir: Path,
     target: dict[str, Any],
@@ -662,7 +701,8 @@ def _wait_for_target(
     target, or on the budget.
     """
     transition = initial.get("transition") if initial.get("accepted") else None
-    result = initial if not transition else control(runtime_dir, {"command": "status"})
+    result = initial if not transition else _status_within(
+        runtime_dir, time.monotonic() + LATE_ACCEPTANCE_SECONDS, interval)
     deadline = time.monotonic() + (_transition_budget(result) if budget is None else budget)
     migration_seen = False
     migration_deadlines: dict[tuple[float, float], float] = {}
@@ -703,7 +743,7 @@ def _wait_for_target(
         elif result.get("phase") not in {"upgrading", "unavailable"} and not transition:
             break
         time.sleep(interval)
-        result = control(runtime_dir, {"command": "status"})
+        result = _status_within(runtime_dir, deadline, interval)
     if not _serves_target(result, target):
         if migration_seen:
             raise RuntimeError(
@@ -955,11 +995,11 @@ def main(argv: list[str] | None = None) -> int:
                         args.wheel,
                         args.source_revision,
                     )
-                    result = control(args.runtime_dir, {
+                    result = _request_upgrade(args.runtime_dir, {
                         "command": "upgrade", "target": target,
                         "lifecycle_state_compatibility": list(lifecycle_state_compatibility_ids()),
                         "decline_store_migration": args.decline_store_migration,
-                    })
+                    }, previous=current.get("transition"))
                     result = _wait_for_target(args.runtime_dir, target, result)
                     result = {
                         **result,
