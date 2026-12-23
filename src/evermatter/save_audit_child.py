@@ -10,8 +10,8 @@ here can reach the live store. It reads one JSON order from standard input and w
   audit did not reach.
 - `rows`: how a page's stored rows differ from the ones that Python derives now from the same bytes. Each page is
   derived in a transaction of its own that rolls back, so it is judged alone. For a save of a collection's row, which
-  writes no page: whether Python's own verifier proves the whole history of its collection, and whether the reply names
-  the version that is stored.
+  writes no page: whether Python's own verifier proves the whole history of its collection, whether the reply names the
+  version that is stored, and whether the current row and its dates are the ones that Python makes of its newest version.
 - `end`: the audit reached its end.
 
 A page that could not be judged says why, and never counts as equal. No line carries text of a page.
@@ -36,8 +36,10 @@ from pathlib import Path
 from typing import Any
 
 from . import layout, media_brakes, runtime_resources, save_settle, stored_rows
-from .collection_store import chain, connection, history, tokens
+from . import structured_collections as collections
+from .collection_store import chain, connection, date_index, history, tokens, typed_storage
 from .governance.principal import library_scope
+from .planning_values import PlanningValues
 from .save_audit import MEMORY_BYTES, PYTHON, Order
 from .stored_rows import DECLARED, STORE, Address, Declared, Field, Twin, Verdict
 from .vault_store import derivation, derive, read
@@ -217,8 +219,8 @@ class Again:
 class Rows:
     """Judges the saves of collection rows, which write no page."""
 
-    def __init__(self, conn: sqlite3.Connection) -> None:
-        self._conn, self._proofs = conn, history.PrefixProofs()
+    def __init__(self, conn: sqlite3.Connection, root: Path) -> None:
+        self._conn, self._root, self._proofs = conn, root, history.PrefixProofs()
         self._proved = functools.cache(self._collection)
 
     def _collection(self, collection_id: str) -> bool:
@@ -229,14 +231,46 @@ class Rows:
         return True
 
     def save(self, save: Save) -> list[str]:
-        """How the stored history and the stored version differ from the receipt and the reply of ``save``."""
+        """How the stored history, version and row differ from the receipt and the reply of ``save``."""
         leaf = save.reply.get("leaf_result") or {}
         stored = self._conn.execute(
-            "SELECT t.collection_id, e.item_key, e.version_after, e.hash_after FROM txns AS t "
+            "SELECT e.row_id, t.collection_id, e.item_key, e.version_after, e.hash_after FROM txns AS t "
             "JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
-        is_proved = (stored is not None and self._proved(stored[0])
-                     and leaf.get("after_item_hash") == tokens.item_version(*stored))
-        return [] if is_proved else [stored_rows.UNPROVED]
+        is_proved = (stored is not None and self._proved(stored[1])
+                     and leaf.get("after_item_hash") == tokens.item_version(*stored[1:]))
+        return self._standing(stored[0]) if is_proved else [stored_rows.UNPROVED]
+
+    def _standing(self, row: int) -> list[str]:
+        """The tables whose entry for the row is not the one that Python makes of its newest version.
+
+        The counts of a cursor are not judged: nothing in the store says how many writes they counted.
+        """
+        newest = self._conn.execute(
+            "SELECT i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i JOIN collections AS c USING (collection_id) "
+            "JOIN collection_manifests AS m USING (collection_id, manifest_version) "
+            "WHERE i.row_id = ? AND i.retracted_txn IS NULL", (row,)).fetchone()
+        if newest is None:
+            return []
+        version, path, text = newest
+        manifest = collections.parse_manifest_bytes(
+            self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
+        values = typed_storage.version_values(self._conn, row, version)[0]
+        try:
+            current = typed_storage.canonical_json(typed_storage.item_values(self._conn, row))
+        except typed_storage.TypedStorageError:
+            current = None
+
+        def dates() -> list[tuple[Any, ...]]:
+            return [tuple(entry) for entry in self._conn.execute("SELECT * FROM item_dates WHERE row_id = ?", (row,))]
+
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            held = dates()
+            date_index.maintain(self._conn, manifest, row, values)
+            made = dates()
+        finally:
+            self._conn.execute("ROLLBACK")
+        return [*(["items"] if current != typed_storage.canonical_json(values) else []), *(["item_dates"] if held != made else [])]
 
 
 # --- the audit --------------------------------------------------------------------------------
@@ -263,10 +297,10 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
         yield _chain(conn, order)
         bodies = {(path, revision): sha256 for save in saves for path, (revision, sha256) in save.replaced.items()}
         due: defaultdict[str, list[tuple[str, str]]] = defaultdict(list)
-        collections = Rows(conn)
+        rows = Rows(conn, Path(order.vault))
         for save in saves:
             if not save.wrote and not save.replaced:
-                yield {"rows": save.command, "token": save.token, "page": None, "classes": collections.save(save)}
+                yield {"rows": save.command, "token": save.token, "page": None, "classes": rows.save(save)}
                 continue
             revision = _revision(conn, save)
             if revision is None:

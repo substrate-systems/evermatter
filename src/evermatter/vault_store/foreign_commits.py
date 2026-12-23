@@ -138,10 +138,11 @@ def notice(vault_root: Path, conn: Connection, revision: int) -> None:
                                 "again (revision %d after %d)", vault_root, now.revision, seen.revision)
             foreign = seen is not None and (not marked or now.commits > seen.commits)
             if seen is None:
-                followed.handed, followed.txn = now.commits, connection.pin_commit(conn)
+                followed.handed = now.commits
             if foreign:
                 _follow(Path(vault_root), conn, revision, followed, marked=marked)
                 _follow_rows(conn, followed)
+            followed.txn = connection.pin_commit(conn)  # this process's own rows owe nothing here
             for made in tuple(followed.own):
                 if made <= now.revision:
                     followed.own.discard(made)
@@ -261,7 +262,6 @@ def _follow_rows(conn: Connection, followed: _Followed) -> None:
     """
     from ..save_settle import RESULT
 
-    newest = connection.pin_commit(conn)
     mixed = conn.execute("SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = ?", (core_witness.MIXED,)).fetchone()
     # Every commit of the core that saves a row is a mixed one.
     if mixed is not None and mixed[0] > followed.seen.commits:
@@ -275,7 +275,6 @@ def _follow_rows(conn: Connection, followed: _Followed) -> None:
             for intent in json.loads(result[0])["intents"] if result else []:
                 if "row_saved" in intent:
                     followed.rows.append((intent["row_saved"], transition))
-    followed.txn = newest
 
 
 def _drop(root: Path) -> None:

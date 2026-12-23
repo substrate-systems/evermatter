@@ -519,6 +519,15 @@ CASES: tuple[Case, ...] = (
         _create("Bilge pump method", "Prime it first.\n\n## Observations\n- [finding] A primed pump draws #harbor"),
         _read("Bilge pump method"), _read("Pump repair log"), _read("Pump valve order"), _read("Pump crew briefing"),
     )),
+    # Another writer left a page of a class, and a save cites it by the end of its path. A core that does not know that name
+    # would write the page without the class, and another reader would see it.
+    Case("create_note/cites_a_class", (
+        _observe(_ROSTER, "The bell rota was agreed", meanwhile=(_page("Fog bell log", 0xE5, front="sensitivity: health\n"),)),
+        _create("Bell rope stock", "One rope is left.\n\n## Observations\n- [finding] One rope is left #harbor"),
+        _create("Fog bell summary", "The bell rang twice.\n\n## Observations\n- [finding] The bell rang twice #harbor",
+                sources=["[[Insights/Fog bell log]]"]),
+        _read("Fog bell summary"), _read("Fog bell log"),
+    )),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
     Case("add_record/unicode", (_deliver("Ölzeug 港口", "2026-03-05", 7), _rows())),

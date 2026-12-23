@@ -8,6 +8,7 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 
 use super::parse::Grammar;
+use super::resolve::name_key;
 use super::unicode::{casefold, strip};
 use super::{linkify_tables, lineage, media, scopes, stem, unicode_tables, units, Derived, Refusal};
 
@@ -336,6 +337,13 @@ impl Layout {
     pub fn linked<'p>(&self, path: &'p str, is_inside: bool) -> &'p str {
         let page = if is_inside { self.relative(path) } else { path };
         page.strip_suffix(".md").unwrap_or(page)
+    }
+
+    /// `sensitivity_lineage._full_path`: whether a path or a lookup key starts with the managed folder. Where the vault's
+    /// root is that folder, no text shows it.
+    pub fn is_full_path(&self, text: &str) -> bool {
+        let folder = self.prefix.strip_suffix('/');
+        folder.zip(text.split_once('/')).is_some_and(|(folder, (head, _))| name_key(head) == name_key(folder))
     }
 
     pub fn is_curated(&self, head: &str) -> bool {

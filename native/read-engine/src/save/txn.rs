@@ -32,10 +32,12 @@ use crate::store::{hold_gate_under, PROGRESS_STEPS, STORE_FILE};
 /// How long a save waits for its turn, and how long it may then keep every other writer out.
 const WAIT: Duration = Duration::from_millis(250);
 const HOLD: Duration = Duration::from_millis(250);
-/// The tokens whose outcome and whose result stay however old the clock makes them, counted by the rows of `store_meta`
-/// since: a save adds two. A clock that jumped ahead makes every token old, and one that then comes back would find a
+/// The tokens whose outcome and whose result stay however old the clock makes them, counted by the row numbers that
+/// `store_meta` has given out since: a save takes two, a save of a page puts a third row back (`lineage::keep_naming`),
+/// and each transaction of the records takes one more, Python's too, whose head hash is a new row
+/// (`schema._TRIGGERS_V1`). A clock that jumped ahead makes every token old, and one that then comes back would find a
 /// save without its outcome, which reads as a save that never landed.
-const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 4_000), (rows::RESULT, 400)];
+const KEPT_ROWS: [(&str, i64); 2] = [(rows::OUTCOME, 6_000), (rows::RESULT, 600)];
 /// `schema.SCHEMA_VERSION`: the store whose rows this engine writes. A test compares the two.
 pub const STORE_SCHEMA: &str = "25";
 
@@ -355,7 +357,7 @@ fn count(tx: &Transaction, moves: bool, collection_free: bool) -> Result<(), Ref
 fn forget(tx: &Connection, now: i64) -> Result<(), Refusal> {
     let expired = Token::expired_below(now.unsigned_abs() / 1_000_000);
     for (prefix, kept) in KEPT_ROWS {
-        // A row that is set again keeps its rowid, so a higher one is a later token.
+        // The row of a token that is set again keeps its number, so a higher one is a later token.
         let old = "DELETE FROM store_meta WHERE key >= ?1 AND key < ?2 \
                    AND rowid <= (SELECT MAX(rowid) FROM store_meta) - ?3";
         tx.execute(old, params![prefix, format!("{prefix}{expired}"), kept])?;
@@ -411,6 +413,7 @@ mod tests {
             for (prefix, _) in KEPT_ROWS {
                 store.execute("INSERT INTO store_meta VALUES (?1, 'saved')", [format!("{prefix}{}", made(at))]).unwrap();
             }
+            super::super::lineage::keep_naming(&store, Some("[2, 3, null]".to_owned())).unwrap();
         }
         let is_kept = |prefix: &str, at: u64| -> bool {
             let kept = "SELECT EXISTS(SELECT 1 FROM store_meta WHERE key = ?1)";

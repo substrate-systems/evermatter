@@ -30,7 +30,7 @@ from evermatter import (
     save_protocol,
     save_settle,
 )
-from evermatter.collection_store import connection, schema
+from evermatter.collection_store import connection, schema, typed_storage
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
 from evermatter.kbdir import Layout
@@ -72,10 +72,10 @@ def core_save(root: Path, writer, command: str, path: str, new: bytes, *, journa
 MOORINGS, MOORINGS_ID = "Knowledge Base/Records/Moorings/_collection.md", "33333333-3333-4333-8333-333333333333"
 
 
-def row_save(root: Path, writer, command: str, key: str, title: str) -> str:  # noqa: F811
+def row_save(root: Path, writer, command: str, key: str, title: str, **values: object) -> str:  # noqa: F811
     """Append a row and leave what the core leaves with ``command``. The core writes no page for it."""
     token = save_protocol.new_token()
-    leaf = writer.append_record(MOORINGS_ID, item={"title": title}, item_key=key, why="an invented row")
+    leaf = writer.append_record(MOORINGS_ID, item={"title": title, **values}, item_key=key, why="an invented row")
     reply = {"terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
              "intents": [{"wrote": [], "created": []}, {"row_saved": MOORINGS}], "revision": 1}
     with writer.handle.transaction() as tx:
@@ -173,9 +173,33 @@ def test_a_saved_row_is_judged_by_its_receipt_and_its_reply(stored, writer):  # 
                    "WHERE key = ?", (save_settle.RESULT + told,)))
     judged({}, {"unproved": 1})
     # An older row of the same collection, which no save of the core wrote.
-    spoil(writer, ("UPDATE audit_effects SET hash_after = ? WHERE txn_id = (SELECT min(txn_id) FROM audit_effects JOIN txns USING (txn_id) "
-                   "WHERE collection_id = ?)", ("0" * 64, MOORINGS_ID)))
+    guard = "audit_effects_append_only_update"
+    (guarded,), = rows(stored, "SELECT sql FROM sqlite_master WHERE name = ?", guard)
+    spoil(writer, (f"DROP TRIGGER {guard}", ()),
+          ("UPDATE audit_effects SET hash_after = ? WHERE txn_id = (SELECT min(txn_id) FROM audit_effects JOIN txns USING (txn_id) "
+           "WHERE collection_id = ?)", ("0" * 64, MOORINGS_ID)), (guarded, ()))
     judged({"unproved": 1}, {"unproved": 1})
+
+
+def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa: F811
+    """Catches a core whose version and receipt are sound and whose current row or agenda date is another one, which
+    every list and every count reads."""
+    def classes() -> dict[str, dict[str, int]]:
+        return {command: found["rows"]["classes"] for command, found in audited(stored)["commands"].items()}
+
+    dated = manifest_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    seen: {type: date}\n")
+    writer.create_collection(MOORINGS, dated, why="an invented collection", scaffold=False)
+    row_save(stored, writer, "add_record", KEY, "The pilot boat", seen="2026-01-02")
+    row_save(stored, writer, "edit_record", OTHER, "The ferry", seen="2026-01-03")
+    assert classes() == {"add_record": {}, "edit_record": {}}
+    layout = typed_storage.require_layout(writer.connection, MOORINGS_ID)
+    cells, row = ",".join((*layout.value_columns, "r")), "(SELECT row_id FROM item_rows WHERE item_key = ?)"
+    spoil(writer, (f"UPDATE {layout.current_relation} SET ({cells}) = (SELECT {cells} FROM {layout.current_relation} "  # noqa: S608
+                   f"WHERE row_id = {row}) WHERE row_id = {row}", (OTHER, KEY)))
+    assert classes() == {"add_record": {"items": 1}, "edit_record": {}}
+    spoil(writer, (f"UPDATE item_dates SET starts = '2026-01-04' WHERE row_id = {row}", (OTHER,)))  # noqa: S608
+    assert classes() == {"add_record": {"items": 1}, "edit_record": {"item_dates": 1}}
 
 
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811

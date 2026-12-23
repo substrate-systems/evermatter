@@ -202,6 +202,10 @@ CASES = [
     edit("after_a_correction", "Gannet", changes={"crew": 3}, effective_at="2026-01-16"),
     edit("before_the_correction", "Gannet", changes={"crew": 7}, effective_at="2026-01-14"),
     edit("null_in_the_past", "Gannet", changes={"crew": None}, effective_at="2026-01-20"),
+    # The event has the points of a write by field, and a repair names the fields of the refused call before its own.
+    edit("two_more_later", "Gannet", changes={"tons": 4.0, "afloat": True}, effective_at="2026-02-01"),
+    edit("a_held_past", "Gannet", "args_unported", changes={"tons": 3.0, "crew": "many"}, effective_at="2026-01-18"),
+    edit("its_repair_in_the_past", "Gannet", held="a_held_past", changes={"crew": 8, "afloat": False}, effective_at="2026-01-18"),
     edit("a_present_field", "Gannet", changes={"built": "1998-05-07"}, effective_at=TODAY),
     edit("stale_id", "Heron", "args_unported", is_stale=True, changes={"crew": 5}),
     edit("taken_key", "Curlew", "args_unported", changes={"vessel": "Heron"}),
@@ -667,7 +671,11 @@ def test_a_plan_item_is_not_judged_by_a_registry_that_changed_since_the_state(va
             await plans(server)
             assert await asyncio.to_thread(grant) is None
             ask = partial(asyncio.to_thread, asked, vault_root, client, store, "add_plan_item", item)
-            older = await asyncio.to_thread(stated, vault_root, "add_plan_item")
+            older, other = [await asyncio.to_thread(stated, vault_root, "add_plan_item") for _ in range(2)]
+            # A Python whose tables this engine does not have would compose the text that a hash covers in its own way.
+            other["record"]["unicode"] = "13.0.0"
+            reply = await ask(state=other)
+            assert (reply.status, reply.reason) == (save_protocol.REFUSED, "registry_skew")
             await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
             reply = await ask(state=older)
             assert (reply.status, reply.reason) == (save_protocol.REFUSED, "registry_skew")

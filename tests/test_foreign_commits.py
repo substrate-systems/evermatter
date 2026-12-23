@@ -234,6 +234,9 @@ def test_a_save_of_this_service_does_not_cover_a_core_commit_that_is_not_offered
     due_state_queue.start(root)
     applied, projection = [], due_state_queue._held(root)
     try:
+        # The projection has no covered points yet, so the start rebuilds it, and until then it says "lost" by itself.
+        with projection.lock:
+            assert projection.lock.wait_for(lambda: projection.publishes and not projection.lost, timeout=60)
         with another_process(monkeypatch, marked=True):
             write.commit(writer, put(PAGE.format("Tide table"), identified("Tide table")))
         write.commit(writer, put(PAGE.format("Reef chart"), identified("Reef chart")))

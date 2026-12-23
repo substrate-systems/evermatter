@@ -55,6 +55,10 @@ FIELDS = (
     "related: ['[[harbor/PIER-NINE]]', '[[Sources/Log-sheet.md]]', '[[Notes/]]', '[[#local]]']",
     "evidence: {first: '[[Caf\u00e9-corner]]', second: ['[[Walk/Caf\u00e9-corner]]', 'see [[Walk/Cafe\u0301-corner]] too']}",
     "transcripts: '[[Pier-nine|the pier]] and [[Walk/Ada Lovelace]]'",
+    "sources: ['[[Knowledge Base/Notes/Harbor/Pier-nine]]', '[[Notes/Harbor/Far-shoal.md.md]]', '[[knowledge base/sources/far-shoal.MD#North]]']",
+    "sources: ['[[/Harbor/Pier-nine/]]', '[[Knowledge Base/]]', '[[Knowledge Base/.md]]', '[[Harbor / Tide-chart.md]]', Knowledge Base/Notes/Walk/Cafe\u0301-corner]",
+    "sources: ['[[Knowledge Base.old/Notes/Harbor/Pier-nine]]', '[[Knowledge Base]]', '[[Quay.md/Mooring-list.MD|moorings]]', ' Quay/Mooring-list', exomem://memory/{id}#north]",
+    "title: Harbor/Pier-nine", "sensitivity: [health]", "sensitivity:\n  2026-03-01: health",
     "emoji: 🌊 tide", "nested: {a: {b: {c: [1, {d: e}]}}}", "text: 'multi\n\n  line'", "text: \"a\\\n  b\"",
 )
 
@@ -69,6 +73,7 @@ BLOCKS = (
     "- [finding] same words", "- [finding] same words", "* [Risk, Open question] two kinds #x", "+ [ ] a task", "- [x] done",
     "- [idea]", "- [idea]no space", "  - [méthode] nested one (a (b) c)", "    - [finding] four spaces", "- [12] digit first",
     "- [finding] ends (with) (two) #a#b ^x ^y", "- [finding] [[Pier-nine|the pier]] and [text](Tide-chart.md) `code`",
+    "- supports: [[Knowledge Base/Notes/Harbor/Tide-chart.md]]", "- supports: [[Harbor/PIER-NINE#North pier|north]]",
     "- supports: [[Tide-chart]]", "- part_of [[Harbor log#North pier|north]]", "- Supersedes: [[Old log]] later",
     "## Relations\n\n- supports [[A]]\n- refutes: [[B]]\n- see [[C]] now\n- plain bullet\n\n## After",
     "See [[Tide-chart]], [[ Tide-chart ]], [[tide-chart.md]], [[pages/Tide-chart#^tide-a]], [[#local]], [[]], [[a\nb]], [[a]b]], [[[c]]], ![[d.png]].",
@@ -96,6 +101,7 @@ ADA = "---\ntype: entity\nentity_type: person\n---\n# Ada Lovelace\n"
 MET = "# Quay meeting\n\nAda Lovelace met the Harbor Master.\n"
 NAMED = {
     "Notes/Harbor/Pier-nine.md": None, "Notes/Harbor/Tide-chart.md": None, "Sources/Log-sheet.md": None, "Entities/Log-sheet.md": None,
+    "Notes/ Quay/Mooring-list.md": None, "Notes/Quay.md/Mooring-list.md.md": None, "Notes/Quay/Deep/\u1e9eTRA\u1e9eE \u0130.MD": None,
     "Notes/Walk/Cafe\u0301-corner.md": None, "Entities/Walk/Ada Lovelace.md": ADA,
     "Notes/quay-meeting.md": MET, "Notes/quay-meeting-linked.md": f"---\nrelated: '[[Walk/Ada Lovelace]]'\n---\n{MET}",
 }
@@ -184,23 +190,27 @@ def a_picture(chance: random.Random) -> bytes:
     return page.encode()
 
 
-def a_vault(root: Path, pages: int, seed: int, named: dict[str, str | None] = NAMED) -> None:
-    chance = random.Random(seed)
+def a_vault(root: Path, pages: int, seed: int, named: dict[str, str | None] = NAMED, managed: str = "Knowledge Base") -> None:
+    """`managed` is the folder that holds the pages; without one the vault's root holds them."""
+    chance, base = random.Random(seed), root / managed
+    if not managed:
+        (root / "_Schema").mkdir(parents=True)
+        (root / "_Schema/vault-layout.yaml").write_text("layout: root\n", encoding="utf-8")
     for number in range(pages):
-        folder = root / "Knowledge Base" / chance.choice(FOLDERS)
+        folder = base / chance.choice(FOLDERS)
         folder.mkdir(parents=True, exist_ok=True)
         name = chance.choice(("page {}.md", "tide-log_{}.md", "Page.v{}.md", "ÜNÏ {}.md", "e\u0301 {}.md", "{}.MD", "index {}.md"))
         (folder / name.format(number)).write_bytes(a_page(chance))
     for special in ("Skills/walk/SKILL.md", "Notes/index.md", "Notes/log.md", "Notes/empty-page.md", "Notes/-_.md", "Sources/web-clip.md"):
-        path = root / "Knowledge Base" / special
+        path = base / special
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(b"" if "empty" in special else a_page(chance))
     for name, text in named.items():
-        path = root / "Knowledge Base" / name
+        path = base / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(a_page(chance) if text is None else text.encode())
     for number in range(pages // 8):
-        (root / "Knowledge Base/Sources" / f"picture-{number}.png.md").write_bytes(a_picture(chance))
+        (base / "Sources" / f"picture-{number}.png.md").write_bytes(a_picture(chance))
 
 
 @pytest.fixture(scope="session")
@@ -219,8 +229,8 @@ def derived(tmp_path_factory) -> tuple[Path, Path]:
     return pythons_rows(tmp_path_factory.mktemp("derive"), 400, seed=1)
 
 
-def pythons_rows(work: Path, pages: int, seed: int, named: dict[str, str | None] = NAMED) -> tuple[Path, Path]:
-    a_vault(work / "vault", pages, seed, named)
+def pythons_rows(work: Path, pages: int, seed: int, named: dict[str, str | None] = NAMED, managed: str = "Knowledge Base") -> tuple[Path, Path]:
+    a_vault(work / "vault", pages, seed, named, managed)
     store, inputs = work / "store.sqlite", work / "inputs.json"
     subprocess.run(
         [sys.executable, ENGINE / "tools" / "derive_inputs.py", "--from-files", "--vault", work / "vault",
@@ -244,6 +254,13 @@ def test_every_row_equals_pythons_after_the_linked_pages_moved(engine, tmp_path)
     """An edge that keeps the page a short link named before would show a note under a page that is gone, or not at all
     under the one that came. The engine also says whether the keys of a moved page find every link to it."""
     result = compared(engine, *pythons_rows(tmp_path, 120, 1, MOVED))
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_every_row_equals_pythons_where_the_vaults_root_holds_the_pages(engine, tmp_path):
+    """No text shows there that a path is a full one, so a claim that Rust cuts to the full path would leave a page open
+    that cites a private one."""
+    result = compared(engine, *pythons_rows(tmp_path, 120, 1, managed=""))
     assert result.returncode == 0, result.stdout + result.stderr
 
 
