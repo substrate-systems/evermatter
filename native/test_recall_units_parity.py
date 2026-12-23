@@ -7,8 +7,11 @@ force, the profiles and the registers.
 from __future__ import annotations
 
 import sys
+import time
 import uuid
+from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,8 +28,10 @@ from test_recall_parity import (  # noqa: E402
     release,  # noqa: F401
     runtime_dir,  # noqa: F401
     same_parts,
+    seed,
     vault_root,  # noqa: F401
 )
+from test_search_parity import underived  # noqa: E402
 from test_vector_search_parity import install_encoder  # noqa: E402
 
 pytestmark = pytest.mark.timeout(550)
@@ -74,6 +79,8 @@ PAGES = {
 TURNS = (
     "slipway winter rules",
     {"turn": "What are the slipway winter rules?", "conversation": {"focus": "crate number 3"}},
+    # No block names a next step, and the slice had no room to say that nothing matches: the step to search comes last.
+    {"turn": "Thanks!", "max_chars": 500},
     # The map leaves the turn's pages no room for a line, so nobody looks for their rules.
     {"turn": "What are the slipway winter rules?", "max_chars": 500},
     "Thanks!",
@@ -92,6 +99,7 @@ def test_the_stance_and_the_rules_in_force_are_python_s(vault_root, engine, tmp_
     assert any(block["overflow_refs"] for block in rules), rules
     assert rules[-1]["state"] == "empty", rules[-1]
     assert rules[-2]["reason"] == "slice_unavailable", (served[-2]["turn_slice"], rules[-2])
+    assert [*served[-3]].index("next_action") > [*served[-3]].index("agenda"), [*served[-3]]
 
 
 PROFILES = "Knowledge Base/Notes/Profiles"
@@ -216,3 +224,74 @@ def test_the_positions_and_the_next_move_are_python_s(vault_root, engine, tmp_pa
     assert len({packet.get("next_action", {}).get("state") for packet in served}) > 1, [
         packet.get("next_action") for packet in served]
     assert [packet.get("initiator") for packet in served][1:] == [None, "studio-agent"], served[0].get("initiator")
+
+
+#: What a conversation holds once it was served, beside the profiles and the registers.
+STANDING = {
+    **page("Working habits", "type: insight\nstatus: active\nstance: true\n", "- [rule] Keep a source for each claim. ^source\n"),
+    "Knowledge Base/Skills/reefing/SKILL.md": (
+        f"---\n{identity('reefing')}type: procedure\nstatus: active\nname: reefing\n"
+        "description: Use when a sail must be reefed.\n---\n\n# Reefing\n\nLower the sail, tie the points.\n"
+    ),
+}
+
+
+class _Conversation(list):
+    """The recalls of one conversation, each with the token of the one before it, while the vault changes."""
+
+    def __init__(self, root: Path, seen: list[dict]) -> None:
+        super().__init__([TOPICS[0]])
+        self.root, self.seen = root, seen
+
+    def _next(self, turn: str = "", **args: Any) -> dict[str, Any]:
+        token = self.seen[-1]["packet"]["continuity"]
+        return {"turn": turn, "workspace": "northern-corridor", "continuity": token, **args}
+
+    def _change(self, pages: dict[str, str]) -> None:
+        saved = [path for path in seed(self.root, pages) if "/_Schema/" not in path]
+        for _ in range(300):
+            if not any(underived(self.root, path) for path in saved):
+                return
+            time.sleep(0.1)
+        raise AssertionError("the derivation did not finish")
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        yield {"turn": "", "workspace": "northern-corridor"}
+        yield self._next(" ")
+        yield self._next(TOPICS[1])
+        ties = VOCABULARY[f"{SCHEMA}/vocabulary-topics.yaml"].splitlines(keepends=True)
+        self._change({
+            f"{SCHEMA}/vocabulary-topics.yaml": "".join(line for line in ties if "topics: [cooking]" not in line),
+            **profile("cooking", "cooking", "[rule] Slow braises only, never deep frying.", "[goal] Bake one loaf a week."),
+        })
+        yield self._next("Thanks!")
+        yield self._next()
+        conventions = f"{SCHEMA}/activation-conventions.yaml"
+        self._change({
+            conventions: VOCABULARY[conventions] + "  domain_registers_max_chars: 40\n",
+            f"{SCHEMA}/vocabulary-topics.yaml": "".join(ties),
+        })
+        yield self._next()
+        yield {"turn": TOPICS[0], "continuity": "no token"}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_conversation_is_not_told_again_what_it_holds(vault_root, engine, tmp_path, packets):  # noqa: F811
+    """Catches a block that is sent again at each turn, one that is called unchanged after a page behind it changed, and
+    a token that forgets what an earlier recall served."""
+    start, held, turned, changed, again, small, foreign = same_parts(
+        vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS | STANDING, _Conversation(vault_root, packets))
+    blocks = ("stance", "skills")
+    assert {start[name]["state"] for name in blocks} == {"ready"}, start
+    assert {held[name]["state"] for name in blocks} == {"unchanged"} and held["map"]["unchanged"], held
+
+    def states(packet: dict, block: str, entries: str) -> dict[str, str]:
+        return {entry["domain"]: "cleared" if entry.get("cleared") else entry["state"] for entry in packet[block][entries]}
+
+    assert {*states(held, "domain_profiles", "profiles").values()} == {"unchanged"}, held["domain_profiles"]
+    assert states(turned, "domain_profiles", "profiles")["games"] == "ready", turned["domain_profiles"]
+    assert states(changed, "domain_profiles", "profiles")["cooking"] == "ready", changed["domain_profiles"]
+    assert states(changed, "domain_registers", "registers")["cooking"] == "cleared", changed["domain_registers"]
+    assert {*states(again, "domain_registers", "registers").values()} == {"unchanged"}, again["domain_registers"]
+    assert any(entry.get("stale") for entry in small["domain_registers"]["omitted"]), small["domain_registers"]
+    assert foreign["generation"]["continuity"] == "stale", foreign["generation"]

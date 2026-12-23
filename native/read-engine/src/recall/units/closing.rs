@@ -48,8 +48,6 @@ struct Packet {
 }
 
 fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
-    // The generation says how the caller's thread was read.
-    asked.refuse(&["continuity"])?;
     match J::from_compact(&rules::<Sent>(sent)?.generation) {
         Some(J::Obj(generation)) => Ok(Box::new(Packet { generation, refresh: asked.refresh })),
         _ => Err(Reason::BadFrame),
@@ -65,7 +63,7 @@ impl Part for Packet {
             ("freshness_key", J::str(&recall.stamp)),
             ("index_generation", J::Int(recall.anchors.token.1)),
             ("roles_hash", J::Null),
-            ("continuity", J::str("absent")),
+            ("continuity", J::str(&recall.asked.token.state)),
         ];
         let closed = [("map_generation", map), ("continuity_thread", J::str("absent")), ("conversation", J::str(&recall.frame.conversation.state))];
         let named = |entry: (&str, J)| (entry.0.to_owned(), entry.1);

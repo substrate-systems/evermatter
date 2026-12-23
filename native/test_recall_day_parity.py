@@ -667,16 +667,6 @@ def test_a_caller_gets_each_carried_block_once(vault_root, engine, tmp_path, mon
     """Catches a policy that is sent again to its holder or never after a change, a block that takes the map's last
     room, and an owner's page that is named although several pages claim to be it."""
     monkeypatch.setenv(prominence._SURFACE_ENV, "claude-ai")
-    probe = read_engine_client.probe
-
-    def alone(binary: Path) -> dict[str, Any]:
-        """The engine's map and other parts refuse a caller's token, so Python's own stand in for them here."""
-        report = probe(binary)
-        ours = {"later_turns", "capture_policy", "capture_scopes", "hook_cadence", "owner_page"}
-        report["recall"]["missing"] = [name for name in report["recall"]["parts"] if name not in ours]
-        return report
-
-    monkeypatch.setattr(read_engine_client, "probe", alone)
     pages = {f"{PEOPLE}/Rowan {at}.md": _person(f"Rowan {at}", key(at) if at % 2 else None) for at in range(6)}
     # A firm can be the owner. An old page and a concept cannot.
     pages |= {f"{PEOPLE}/Rowan old.md": _person("Rowan old", status="superseded"),

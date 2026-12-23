@@ -21,7 +21,8 @@ pub const PART: Entry = Entry::ported("standing_rules", &["turn_slice"], admit);
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Rules {
-    about: String,
+    /// None for a recall without a turn, which no rule can bind yet.
+    about: Option<String>,
     /// The characters that it may take (`budgets.standing_rules_max_chars`).
     room: i64,
     standing: Marked,
@@ -148,8 +149,9 @@ impl Rules {
         references: &[&Line],
         omitted: i64,
     ) -> J {
-        let mut block =
-            vec![("about", J::str(&self.about)), ("state", J::str(state)), ("supersession", J::str(supersession))];
+        let about = self.about.as_ref().map(|about| ("about", J::str(about)));
+        let mut block: Vec<(&str, J)> = about.into_iter().collect();
+        block.extend([("state", J::str(state)), ("supersession", J::str(supersession))]);
         block.extend(reason.map(|reason| ("reason", J::str(reason))));
         let references = references.iter().map(|line| J::str(&line.reference)).collect();
         block.extend([("items", J::Arr(items)), ("overflow_refs", J::Arr(references)), ("omitted", J::Int(omitted))]);

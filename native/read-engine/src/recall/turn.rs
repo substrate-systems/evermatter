@@ -36,9 +36,6 @@ struct Sent {
     /// The folders around the pages.
     roots: Vec<String>,
     follow_up_markers: Words,
-    follow_up_openers: Vec<Vec<String>>,
-    follow_up_most_tokens: usize,
-    follow_up_most_content: usize,
     grammar: Grammar,
 }
 
@@ -72,25 +69,20 @@ pub fn language(sent: &str) -> Result<Arc<Language>, Reason> {
 
 /// `TurnAnalysis`. Its `words` are those inside unspaced scripts, which the engine refuses.
 #[derive(Debug, Default)]
-#[allow(dead_code, reason = "the task context and the continuity read the rest, and neither is ported yet")]
 pub struct Turn {
     pub text: String,
     pub tokens: Vec<String>,
     pub phrases: Vec<String>,
     pub referential: bool,
-    pub cue: bool,
     pub acronyms: Words,
-    pub follow_up: bool,
     /// The words that the turn writes with a capital inside a sentence, and those that it does anywhere.
     pub capitalised: Words,
     pub capitalised_anywhere: Words,
     pub cased: bool,
-    /// The places between tokens where a clause ends, and where a request ends.
+    /// The places between tokens where a clause ends.
     pub clauses: BTreeSet<usize>,
-    pub requests: BTreeSet<usize>,
     pub points_back: bool,
     pub content: Vec<String>,
-    pub anaphoric: bool,
     /// What the turn brings along of what it points at ("" for nothing).
     pub local: &'static str,
 }
@@ -142,7 +134,6 @@ impl Language {
         }
         let written_words = if subject == written { words.clone() } else { tokens_of(written)? };
         let spoken = spaced(&written_words);
-        let cue = self.refers(&spoken);
         let (surface, local) = self.sent.grammar.surface(written)?;
         let points_back =
             self.sent.grammar.points_back(&surface, self.refers(&spaced(&surface)), &self.sent.follow_up_markers);
@@ -150,17 +141,13 @@ impl Language {
         let raw: String = subject.nfkc().collect();
         let cased = cased(&raw);
         Ok(Turn {
-            referential: cue && self.only_refers(spoken),
-            cue,
+            referential: self.refers(&spoken) && self.only_refers(spoken),
             acronyms: self.acronyms(&raw, |word| self.filler(word)),
-            follow_up: self.follows_up(&written_words, cue),
             capitalised: if cased { self.capitalised(&raw, false)? } else { Words::new() },
             capitalised_anywhere: if cased { self.capitalised(&raw, true)? } else { Words::new() },
             cased,
             clauses: breaks(clauses(&text), &words),
-            requests: breaks(requests(&text), &words),
             points_back,
-            anaphoric: points_back && content.is_empty(),
             content,
             local,
             text,
@@ -199,17 +186,6 @@ impl Language {
             }
         }
         spoken.split(space).all(|word| word.is_empty() || self.stopword(word) || self.filler(word))
-    }
-
-    /// `is_follow_up`: a short turn that only asks on about what was said.
-    fn follows_up(&self, words: &[String], cue: bool) -> bool {
-        if words.is_empty() || words.len() > self.sent.follow_up_most_tokens {
-            return false;
-        }
-        let marks = |word: &String| self.sent.follow_up_markers.contains(word) || self.filler(word);
-        let opener = self.sent.follow_up_openers.iter().find(|opener| words.starts_with(opener));
-        let content = words[opener.map_or(0, Vec::len)..].iter().filter(|word| !self.stopword(word) && !marks(word));
-        content.count() <= self.sent.follow_up_most_content && (cue || opener.is_some() || words.iter().any(marks))
     }
 
     /// `_acronyms_of`: words of two capitals, in a turn that is not written in capitals throughout.
@@ -317,17 +293,6 @@ fn cased(raw: &str) -> bool {
         }
     }
     upper && lower
-}
-
-/// `_REQUEST_BREAK.split`.
-fn requests(text: &str) -> Vec<&str> {
-    text.split(|c| {
-        matches!(
-            c,
-            '.' | '!' | '?' | ';' | '\n' | '\r' | '\u{2026}' | '\u{3002}' | '\u{ff01}' | '\u{ff0e}' | '\u{ff1b}' | '\u{ff1f}'
-        )
-    })
-    .collect()
 }
 
 /// `_CLAUSE_BREAK.split`: punctuation ends a clause, and so does a dash that stands alone.

@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::json::J;
 use crate::protocol::Reason;
-use crate::recall::asked::Asked;
+use crate::recall::asked::{Asked, Token};
 use crate::recall::handed::HeldRegisters;
 use crate::recall::map::length;
 use crate::recall::parts::{rules, Draft, Entry, Part};
@@ -36,14 +36,12 @@ struct Ties {
     omitted: i64,
 }
 
-fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
-    // It names the registers that the caller already holds.
-    asked.refuse(&["continuity"])?;
+fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
     Ok(Box::new(rules::<Registers>(sent)?))
 }
 
 impl Part for Registers {
-    fn attach(&self, _: &Recall, draft: &mut Draft) -> Result<(), Reason> {
+    fn attach(&self, recall: &Recall, draft: &mut Draft) -> Result<(), Reason> {
         // Without the profiles, the registers are as unknown as they are.
         let served = draft.get("domain_profiles").map(served).transpose()?;
         let none = |state: &str, omitted: J| {
@@ -52,7 +50,7 @@ impl Part for Registers {
         let mut held = Vec::new();
         let block = match (served, &self.ties) {
             (Some(served), _) if served.is_empty() => none("empty", J::Arr(Vec::new())),
-            (Some(served), Some(ties)) => self.block(&served, ties, &mut held)?,
+            (Some(served), Some(ties)) => self.block(&served, ties, &recall.asked.token.registers, &mut held)?,
             _ => none("unavailable", J::Null),
         };
         draft.hold(HeldRegisters(held));
@@ -65,6 +63,7 @@ impl Registers {
         &self,
         served: &[(String, String)],
         ties: &HashMap<String, Ties>,
+        known: &[(String, String)],
         held: &mut Vec<(String, String)>,
     ) -> Result<J, Reason> {
         let (mut registers, mut omitted) = (Vec::new(), Vec::new());
@@ -72,25 +71,35 @@ impl Registers {
         let mut stopped = false;
         for (domain, label) in served {
             let (keys, more) = ties.get(domain).map_or((&[][..], 0), |ties| (&ties.keys[..], ties.omitted));
-            let entry = |generation: String| {
+            let entry = |generation: &str, state: &str, keys: &[(String, String)]| {
                 let keys = keys.iter().map(|(registry, key)| J::obj([("registry", J::str(registry)), ("key", J::str(key))]));
-                J::obj([
+                vec![
                     ("domain", J::str(domain)),
                     ("label", J::str(label)),
-                    ("generation", J::Str(generation)),
-                    ("state", J::str("ready")),
+                    ("generation", J::str(generation)),
+                    ("state", J::str(state)),
                     ("keys", J::Arr(keys.collect())),
                     ("keys_omitted", J::Int(more)),
-                ])
+                ]
             };
-            let generation = digest(&entry(String::new()))?;
-            let cost = if keys.is_empty() { 0 } else { length(&written(label, keys, more)) + 1 };
-            if cost > 0 && (stopped || used + cost > self.room) {
-                stopped = true;
-                omitted.push(J::obj([("domain", J::str(domain)), ("label", J::str(label))]));
+            let generation = digest(&J::obj(entry("", "ready", keys)))?;
+            let earlier = Token::of(known, domain);
+            if earlier == Some(&generation) {
+                registers.push(J::obj(entry(&generation, "unchanged", &[])));
+                held.push((domain.clone(), generation));
                 continue;
             }
-            registers.push(entry(generation.clone()));
+            // An empty register replaces the one that the caller holds.
+            let cleared = keys.is_empty() && earlier.is_some();
+            let cost = if keys.is_empty() && !cleared { 0 } else { length(&written(label, keys, more)) + 1 };
+            if cost > 0 && (stopped || used + cost > self.room) {
+                stopped = true;
+                let stale = earlier.map(|_| ("stale", J::Bool(true)));
+                omitted.push(J::obj([("domain", J::str(domain)), ("label", J::str(label))].into_iter().chain(stale)));
+                continue;
+            }
+            let cleared = cleared.then_some(("cleared", J::Bool(true)));
+            registers.push(J::obj(entry(&generation, "ready", keys).into_iter().chain(cleared)));
             held.push((domain.clone(), generation));
             used += cost;
         }

@@ -25,9 +25,9 @@ use super::words;
 pub struct Config {
     pub enabled: bool,
     /// `DERIVED_ORIGINS`: edges the graph derives itself, which this lane never follows.
-    derived_origins: Vec<String>,
+    pub derived_origins: Vec<String>,
     /// `epistemic_graph.CANDIDATE_STATUS`.
-    candidate: String,
+    pub candidate: String,
     /// Each registered relation by its key.
     relations: HashMap<String, Relation>,
     /// The key that each other spelling stands for.
@@ -39,7 +39,7 @@ pub struct Config {
 
 impl Config {
     /// `GraphNeighbor.typed`: the edge says more than that a link exists.
-    fn typed(&self, relation: &str) -> bool {
+    pub fn typed(&self, relation: &str) -> bool {
         !relation.is_empty() && !self.relations.get(relation).is_some_and(|known| known.plain)
     }
 
@@ -116,6 +116,7 @@ struct Edge {
     other: String,
     relation: String,
     status: String,
+    origin: String,
     history: bool,
     /// What the page wrote, of an edge whose meaning is decided when it is read.
     written: Option<Written>,
@@ -240,6 +241,15 @@ pub struct Tie<'a> {
     pub typed: bool,
 }
 
+/// A tie with its edge: the page that wrote it, its place there, where it comes from, and whether it has ended.
+pub struct Drawn<'a> {
+    pub tie: Tie<'a>,
+    pub source: &'a str,
+    pub rowid: i64,
+    pub origin: &'a str,
+    pub ended: bool,
+}
+
 /// An edge from a seed to a page that recall may return.
 struct Step {
     seed: usize,
@@ -298,12 +308,23 @@ impl Reach {
 
     /// The edges that hold now, each between a seed and the page that it reaches.
     pub fn ties<'a>(&'a self, config: &'a Config) -> impl Iterator<Item = Tie<'a>> {
-        self.steps.iter().filter(|step| !step.edge.history).map(|Step { seed, direction, edge }| Tie {
-            seed: &self.seeds[*seed],
-            other: &edge.other,
-            direction,
-            relation: &edge.relation,
-            typed: config.typed(&edge.relation),
+        self.edges(config).filter(|edge| !edge.ended).map(|edge| edge.tie)
+    }
+
+    /// Every edge between a seed and a page, those that have ended too.
+    pub fn edges<'a>(&'a self, config: &'a Config) -> impl Iterator<Item = Drawn<'a>> {
+        self.steps.iter().map(|Step { seed, direction, edge }| Drawn {
+            tie: Tie {
+                seed: &self.seeds[*seed],
+                other: &edge.other,
+                direction,
+                relation: &edge.relation,
+                typed: config.typed(&edge.relation),
+            },
+            source: &edge.source_path,
+            rowid: edge.rowid,
+            origin: &edge.origin,
+            ended: edge.history,
         })
     }
 
@@ -397,7 +418,7 @@ impl Reach {
 const ORDERS: usize = 24;
 
 /// Every order of these seeds, their own first.
-fn permutations(seeds: &[usize]) -> Vec<Vec<usize>> {
+pub fn permutations(seeds: &[usize]) -> Vec<Vec<usize>> {
     if seeds.is_empty() {
         return vec![Vec::new()];
     }
@@ -442,7 +463,7 @@ fn edges(
         let sql = format!(
             "SELECT e.source_path, e.rowid, e.{near}, n.path, e.relation_type, e.registry_status, \
              coalesce(json_type(e.metadata, '$.history') = 'true', 0), e.raw_relation, \
-             CASE WHEN e.registry_status = ? THEN e.metadata END \
+             CASE WHEN e.registry_status = ? THEN e.metadata END, e.origin \
              FROM graph_edges e JOIN graph_nodes n ON n.node_key = e.{far} \
              WHERE e.{near} IN ({}) AND e.origin NOT IN ({})",
             marks(batch.len()),
@@ -465,6 +486,7 @@ fn edges(
                         other: row.get::<_, Option<String>>(3)?.unwrap_or_default(),
                         relation: row.get::<_, Option<String>>(4)?.unwrap_or_default(),
                         status: row.get::<_, Option<String>>(5)?.unwrap_or_default(),
+                        origin: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
                         history: row.get(6)?,
                         written: match row.get::<_, Option<String>>(8)? {
                             Some(metadata) => Some(Written { raw: row.get(7)?, metadata }),
@@ -517,6 +539,7 @@ mod tests {
                 other: other.to_owned(),
                 relation: "supports".to_owned(),
                 status: String::new(),
+                origin: String::new(),
                 history: false,
                 written: None,
             },

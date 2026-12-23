@@ -17,8 +17,6 @@ use super::asked::Asked;
 use super::parts::{rules, Draft, Entry, Part};
 use super::Recall;
 use crate::protocol::Reason;
-
-#[allow(unused_imports, reason = "the packet's token names these digests, and it is not ported yet")]
 pub use carried::Holds;
 
 pub const PARTS: &[Entry] = &[
@@ -41,7 +39,7 @@ pub const PARTS: &[Entry] = &[
     // `sensed_model.for_packet` adds to the packet's `anchors`, and a packet in the maps mode has none.
     Entry::ported("sensed_model", &[], nothing),
     // `episode_nudge.on_activation`.
-    Entry::missing("episode_due", &[]),
+    Entry::ported("episode_due", &[], episode_due),
     // `read_next_action.later_turns_reserve` and `attach_later_turns`.
     Entry::ported("later_turns", &[], carried::later_turns),
     // `capture_carrier.current`.
@@ -67,15 +65,23 @@ impl Part for Nothing {
     }
 }
 
-/// An item or a notice is recorded as it is delivered, so the worker serves the recall that may bring one.
-fn upkeep(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
+/// A block that is recorded as it is delivered, so the worker serves the recall that may bring one.
+fn delivered(sent: Option<&Value>, reason: Reason) -> Result<Box<dyn Part>, Reason> {
     #[derive(Deserialize)]
     #[serde(deny_unknown_fields)]
-    struct Upkeep {
+    struct Delivered {
         due: bool,
     }
-    let Upkeep { due } = rules(sent)?;
-    if due { Err(Reason::UpkeepDue) } else { Ok(Box::new(Nothing)) }
+    let Delivered { due } = rules(sent)?;
+    if due { Err(reason) } else { Ok(Box::new(Nothing)) }
+}
+
+fn upkeep(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
+    delivered(sent, Reason::UpkeepDue)
+}
+
+fn episode_due(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
+    delivered(sent, Reason::EpisodeDue)
 }
 
 fn nothing(_asked: &Asked, _sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {

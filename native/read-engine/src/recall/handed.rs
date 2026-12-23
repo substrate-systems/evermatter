@@ -1,8 +1,6 @@
 //! What one part hands to a later one beside the packet (`Draft::hold` and `Draft::held`). The types stand here, so that
 //! the folder that makes a value and the folder that reads it share no other file.
 
-#![allow(dead_code, reason = "the parts that are not ported yet hand these over")]
-
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Deserialize;

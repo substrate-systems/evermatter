@@ -23,9 +23,7 @@ pub struct Reserve(pub i64);
 
 struct Index;
 
-fn admit(asked: &Asked, _: Option<&serde_json::Value>) -> Result<Box<dyn Part>, Reason> {
-    // It names the map that the caller already holds.
-    asked.refuse(&["continuity"])?;
+fn admit(_: &Asked, _: Option<&serde_json::Value>) -> Result<Box<dyn Part>, Reason> {
     Ok(Box::new(Index))
 }
 
@@ -35,11 +33,13 @@ impl Part for Index {
         let packet = recall.room(draft);
         let described = spelling.room(packet);
         let reserve = (((packet + draft.reserved) as f64 * recall.frame.slice.share) as i64).min(described.max(0));
-        let map = map(&recall.world, spelling, &recall.graph, described - reserve, |row| recall.state(row))?;
+        let held = recall.asked.token.map.as_ref();
+        let map = map(&recall.world, spelling, &recall.graph, held, described - reserve, |row| recall.state(row))?;
         for (row, state) in &map.lines {
             recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
         }
         draft.used += map.chars;
+        draft.prose += map.chars;
         draft.hold(Reserve(reserve));
         draft.put("map", J::Obj(map.block))
     }
@@ -52,6 +52,8 @@ pub struct Spelling {
     #[serde(rename = "ref")]
     reference: String,
     description: String,
+    /// What it says to a caller that holds this map already.
+    unchanged: String,
     /// Each row kind's share of the budget, in the order that takes it.
     shares: Vec<(String, f64)>,
     /// The tool that reads a planning collection's items, None where the surface lists none.
@@ -94,6 +96,7 @@ fn map(
     world: &World,
     spelling: &Spelling,
     graph: &str,
+    held: Option<&String>,
     max_chars: i64,
     state: impl FnMut(&Row) -> Result<Option<State>, Reason>,
 ) -> Result<Map, Reason> {
@@ -116,6 +119,8 @@ fn map(
         J::str(graph),
     ]);
     let generation = sha256::hex_digest(pyjson::sorted(&digested)?.as_bytes())[..32].to_owned();
+    let unchanged = held == Some(&generation);
+    let (items, description) = if unchanged { (Vec::new(), &spelling.unchanged) } else { (items, &spelling.description) };
     let mut block = vec![
         ("ref".to_owned(), J::str(&spelling.reference)),
         ("state".to_owned(), J::str("ready")),
@@ -124,8 +129,12 @@ fn map(
         ("items".to_owned(), J::Arr(items)),
         ("continuation".to_owned(), J::Null),
         ("membership_graph".to_owned(), J::str(graph)),
-        ("description".to_owned(), J::str(&spelling.description)),
+        ("description".to_owned(), J::str(description)),
     ];
+    if unchanged {
+        block.push(("unchanged".to_owned(), J::Bool(true)));
+        return Ok(Map { block, lines: Vec::new(), chars: length(description) });
+    }
     if !overflow.is_empty() {
         block.push(("overflow".to_owned(), J::Str(overflow)));
     }

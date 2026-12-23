@@ -27,9 +27,7 @@ struct Stance {
     session: session::Rules,
 }
 
-fn admit(asked: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
-    // It names the stance that the caller already holds.
-    asked.refuse(&["continuity"])?;
+fn admit(_: &Asked, sent: Option<&Value>) -> Result<Box<dyn Part>, Reason> {
     Ok(Box::new(rules::<Stance>(sent)?))
 }
 
@@ -44,9 +42,24 @@ impl Part for Stance {
             Ok(page.is_true("stance") || self.session.global_profile(page)?)
         })?;
         let served = session::serve(admitted.lines, session.today, self.room, |line, due| length(&written(line, due)));
-        let mut items = Vec::new();
+        let items: Vec<J> = served.lines.iter().map(|(line, due)| item(line, due.as_deref())).collect();
+        let state = if items.is_empty() { "empty" } else { "ready" };
+        let block = |state: &str, generation: &str, items: &[J]| {
+            J::obj([
+                ("state", J::str(state)),
+                ("generation", J::str(generation)),
+                ("items", J::Arr(items.to_vec())),
+                ("omitted", J::Int(served.omitted)),
+                ("expired", J::Int(served.expired)),
+            ])
+        };
+        let generation = digest(&block(state, "", &items))?;
+        draft.hold(HeldStance((!items.is_empty()).then(|| generation.clone())));
+        // A caller that holds exactly these lines gets none of them again.
+        if !items.is_empty() && recall.asked.token.stance.as_ref() == Some(&generation) {
+            return draft.put("stance", block("unchanged", &generation, &[]));
+        }
         for (line, due) in &served.lines {
-            items.push(item(line, due.as_deref()));
             draft.records.push(Record {
                 path: line.path.clone(),
                 unit: line.reference.clone(),
@@ -54,19 +67,7 @@ impl Part for Stance {
                 fragment: written(line, due.as_deref()),
             });
         }
-        let state = if items.is_empty() { "empty" } else { "ready" };
-        let block = |generation: String| {
-            J::obj([
-                ("state", J::str(state)),
-                ("generation", J::Str(generation)),
-                ("items", J::Arr(items.clone())),
-                ("omitted", J::Int(served.omitted)),
-                ("expired", J::Int(served.expired)),
-            ])
-        };
-        let generation = digest(&block(String::new()))?;
-        draft.hold(HeldStance((!items.is_empty()).then(|| generation.clone())));
-        draft.put("stance", block(generation))
+        draft.put("stance", block(state, &generation, &items))
     }
 }
 

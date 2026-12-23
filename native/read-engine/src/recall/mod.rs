@@ -41,16 +41,17 @@ use serde_json::Value;
 
 use crate::ask::Client;
 use crate::json::J;
-use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
+use crate::protocol::{Reason, Record, Reply, Request, Status, StoreRef, Timings};
 use crate::read::{self, Reader};
 use crate::resident::Resident;
 use crate::search;
 use crate::search::pages::Pages;
-use crate::store::{Window, STORE_FILE};
+use crate::store::{Control, Window, STORE_FILE};
 
 use anchors::Anchors;
-use asked::{Asked, Bounds, Host};
-use catalogue::{Row, World, COLLECTION};
+use asked::{Asked, Bounds, Host, Token};
+pub use catalogue::World;
+use catalogue::Row;
 use conversation::Conversation;
 use handed::Stands;
 use leads::{Basis, Meaning};
@@ -60,8 +61,10 @@ use resolve::Names;
 use slice::Leads;
 use state::States;
 use turn::Language;
+use work::Claims;
 
 pub use parts::report;
+pub use work::{Corpora, Stand, WordRules};
 
 /// The `recall` part of a request's `state`, as `read_engine_recall_state.recall_frame_state` builds it.
 #[derive(Debug, Deserialize)]
@@ -79,6 +82,7 @@ pub struct Frame {
     leads: leads::Rules,
     room: Bounds,
     conversation: Conversation,
+    token: Token,
     host: Host,
     /// The rules of the other parts, by the part's name.
     #[serde(default)]
@@ -153,6 +157,9 @@ struct Recall<'a> {
     stamp: String,
     graph: String,
     meaning: Option<Meaning<'a>>,
+    resident: &'a Arc<Resident>,
+    store: &'a StoreRef,
+    control: &'a Control,
 }
 
 impl Recall<'_> {
@@ -169,8 +176,12 @@ impl Recall<'_> {
 
     /// What the turn reached.
     fn leads(&self) -> Result<Leads, Reason> {
+        if self.asked.turn.is_empty() {
+            return Ok(Leads::default());
+        }
         let turn = self.language.analyse(&self.asked.turn)?;
         let names = Names::of(&self.anchors, &self.language, self.frame.leads.resolution());
+        let claims = Claims::of(self)?;
         let basis = Basis {
             reader: self.reader,
             pages: self.pages,
@@ -179,6 +190,7 @@ impl Recall<'_> {
             names: &names,
             language: &self.language,
             rules: &self.frame.leads,
+            claims: &claims,
             meaning: self.meaning.as_ref(),
             conversation: &self.frame.conversation,
             refresh: self.asked.refresh,
@@ -191,12 +203,16 @@ impl Recall<'_> {
         format!("{}\n{}", self.asked.turn, self.frame.conversation.focus)
     }
 
-    /// The generation of the collection that a manifest describes, as a read of its rows reports it.
-    fn generation(&self, manifest: &str) -> Result<i64, Reason> {
+    /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
+    /// generation of the collection.
+    fn revision(&self, path: &str) -> Result<i64, Reason> {
+        if !self.pages.in_layer(path) {
+            return self.pages.revision(path);
+        }
         self.reader
             .conn
             .prepare_cached("SELECT generation FROM collections WHERE manifest_path = ?")
-            .and_then(|mut statement| statement.query_row([manifest], |row| row.get(0)))
+            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)))
             .map_err(self.reader.fail(Reason::StoreError))
     }
 
@@ -206,16 +222,15 @@ impl Recall<'_> {
         if row.path.is_empty() {
             return Ok(());
         }
-        // A collection's manifest has no revision among the pages.
-        let revision = if row.kind == COLLECTION { self.generation(&row.path)? } else { self.pages.revision(&row.path)? };
         if let Some(path) = state.and_then(|state| state.path.as_ref()).filter(|path| **path != row.path) {
             draft.records.push(Record {
                 path: path.clone(),
                 unit: path.clone(),
-                revision: self.pages.revision(path)?,
+                revision: self.revision(path)?,
                 fragment: line.clone(),
             });
         }
+        let revision = self.revision(&row.path)?;
         draft.records.push(Record { path: row.path.clone(), unit: row.reference.clone(), revision, fragment: line });
         Ok(())
     }
@@ -241,7 +256,7 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     if search.vectors.is_some() && !frame.shares_encoder {
         return Err(Reason::VectorLane);
     }
-    let asked = Asked::parse(&request.args, &frame.room, &frame.host)?;
+    let asked = Asked::parse(&request.args, &frame.room, &frame.host, &frame.token)?;
     let parts = parts::admit(&asked, &frame.parts, frame.trial.as_ref())?;
     Ok(Admitted { read, search, frame, asked, parts })
 }
@@ -272,7 +287,8 @@ pub fn serve(
     let reader = Reader { conn: window.opened(Path::new(STORE_FILE))?, control: &control, state };
     search::current(&reader, search)?;
     let pages = search.pages(&reader);
-    let meaning = match vectors {
+    // Without a turn there is nothing to encode.
+    let meaning = match vectors.filter(|_| !asked.turn.is_empty()) {
         None => None,
         Some((vectors, name)) => {
             let sidecar = window.opened(name)?;
@@ -311,6 +327,9 @@ pub fn serve(
         graph: catalogue::meta(catalogue, "graph_state").map_err(reader.fail(Reason::StoreError))?.unwrap_or_default(),
         anchors,
         meaning,
+        resident,
+        store: &request.store,
+        control: &control,
     };
     let mut draft = Draft::new(asked.limit);
     let told = parts::run(parts, &recall, &mut draft, frame.trial.as_ref())?;

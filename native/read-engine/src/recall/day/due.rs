@@ -98,11 +98,7 @@ impl Part for Due {
         let Some((row, lead)) = due else {
             return Ok(());
         };
-        let revision = match recall.pages.revision(&row.path) {
-            // A collection's manifest has no revision among the pages.
-            Err(Reason::PageUnported) => recall.generation(&row.path)?,
-            revision => revision?,
-        };
+        let revision = recall.revision(&row.path)?;
         let (path, unit) = (row.path.clone(), row.reference.clone());
         draft.records.push(Record { path, unit, revision, fragment: String::new() });
         let item = J::obj([

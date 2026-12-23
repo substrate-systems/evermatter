@@ -30,41 +30,62 @@ pub struct Bounds {
 /// Where a recall is served: `read_engine_recall_state._host`.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-#[allow(dead_code, reason = "the parts that are not ported yet read it")]
 pub struct Host {
     /// Whether a model judges a task's methods or its interpretation there.
     pub judged: bool,
-    /// How the caller's surface spells a call (`capabilities.current_tool_shape`). The frame's own texts have it.
-    pub shape: String,
     /// Whether the caller reads the whole vault under the purpose that it declares.
     open: bool,
+}
+
+/// What the caller's continuity token says that it holds, so that nothing is served to it twice:
+/// `read_engine_recall_state._token`. A generation names the served block that has it.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Token {
+    /// How the recall reads the token (`working_set_runtime.maps_continuity_state`).
+    pub state: String,
+    pub map: Option<String>,
+    pub stance: Option<String>,
+    pub skills: Option<String>,
+    /// By their domains.
+    pub profiles: Vec<(String, String)>,
+    pub registers: Vec<(String, String)>,
+    /// Whether it names methods, which Python checks again at each recall.
+    methods: bool,
+}
+
+impl Token {
+    /// The generation that the caller holds of a domain's block.
+    pub fn of<'t>(held: &'t [(String, String)], domain: &str) -> Option<&'t String> {
+        held.iter().find(|(known, _)| known == domain).map(|(_, generation)| generation)
+    }
 }
 
 /// One request's arguments.
 #[derive(Debug)]
 pub struct Asked {
+    /// Empty in a hook's session fetch, which gets the blocks that hold for the whole conversation.
     pub turn: String,
     /// The characters that the packet may take (`working_set.clamp_budget`).
     pub limit: i64,
     /// Whether the agent asks for a new subject in the same turn, which the focus names (`trigger=task_refresh`).
     pub refresh: bool,
-    #[allow(dead_code, reason = "the parts that are not ported yet read it")]
     pub host: Host,
+    pub token: Token,
     given: Map<String, Value>,
 }
 
 impl Asked {
-    pub fn parse(args: &Value, bounds: &Bounds, host: &Host) -> Result<Asked, Reason> {
+    pub fn parse(args: &Value, bounds: &Bounds, host: &Host, token: &Token) -> Result<Asked, Reason> {
         let mut given = args.as_object().ok_or(Reason::ArgsUnported)?.clone();
         given.retain(|name, value| !value.is_null() && !(name == "include_timings" && *value == Value::Bool(false)));
         if given.keys().any(|name| !ARGUMENTS.contains(&name.as_str())) {
             return Err(Reason::ArgsUnported);
         }
-        let turn = match given.remove("turn") {
-            // A recall without a turn is a hook's session fetch.
-            Some(Value::String(turn)) if !turn.trim_matches(space).is_empty() => turn,
-            _ => return Err(Reason::ArgsUnported),
-        };
+        let Some(Value::String(mut turn)) = given.remove("turn") else { return Err(Reason::ArgsUnported) };
+        if turn.trim_matches(space).is_empty() {
+            turn.clear();
+        }
         let limit = match given.remove("max_chars") {
             None => bounds.default,
             Some(value) => value.as_i64().ok_or(Reason::ArgsUnported)?.min(bounds.most).max(bounds.least),
@@ -77,7 +98,14 @@ impl Asked {
             Some(Some("task_refresh")) => true,
             _ => return Err(Reason::ArgsUnported),
         };
-        let asked = Asked { turn, limit, refresh, host: host.clone(), given };
+        // What a refresh or a conversation asks for beside an empty turn is not read yet.
+        if turn.is_empty() && (refresh || given.contains_key("conversation")) {
+            return Err(Reason::ArgsUnported);
+        }
+        if token.methods || given.get("continuity").is_some_and(|token| !token.is_string()) {
+            return Err(Reason::ArgsUnported);
+        }
+        let asked = Asked { turn, limit, refresh, host: host.clone(), token: token.clone(), given };
         asked.refuse(&WHOLE)?;
         Ok(asked)
     }
@@ -105,13 +133,16 @@ mod tests {
     #[test]
     fn an_argument_is_followed_or_refused() {
         let bounds = Bounds { least: 500, most: 8000, default: 6000, next_action: 240 };
-        let host = Host { judged: false, shape: "grouped".to_owned(), open: true };
-        let parse = |args: Value| Asked::parse(&args, &bounds, &host);
+        let host = Host { judged: false, open: true };
+        let token = Token::default();
+        let parse = |args: Value| Asked::parse(&args, &bounds, &host, &token);
         let limit = |chars: Value| parse(json!({"turn": "t", "max_chars": chars})).unwrap().limit;
         assert_eq!([limit(Value::Null), limit(json!(1)), limit(json!(9999)), limit(json!(700))], [6000, 500, 8000, 700]);
         for refused in [
             json!({}),
-            json!({"turn": " "}),
+            json!({"turn": " ", "trigger": "task_refresh"}),
+            json!({"turn": "", "conversation": {"focus": "x"}}),
+            json!({"turn": "t", "continuity": 1}),
             json!({"turn": "t", "anchor": "x"}),
             json!({"turn": "t", "trigger": "later"}),
             json!({"turn": "t", "later": 1}),
@@ -120,10 +151,13 @@ mod tests {
             assert_eq!(parse(refused.clone()).unwrap_err(), Reason::ArgsUnported, "{refused}");
         }
         assert!(parse(json!({"turn": "t", "trigger": "task_refresh"})).unwrap().refresh);
+        assert_eq!(parse(json!({"turn": " \n"})).unwrap().turn, "");
+        let methods = Token { methods: true, ..Token::default() };
+        assert_eq!(Asked::parse(&json!({"turn": "t"}), &bounds, &host, &methods).unwrap_err(), Reason::ArgsUnported);
         let shut = Host { open: false, ..host.clone() };
         let declared = json!({"turn": "t", "purpose": "planning"});
         assert!(parse(declared.clone()).is_ok());
-        assert_eq!(Asked::parse(&declared, &bounds, &shut).unwrap_err(), Reason::ArgsUnported);
+        assert_eq!(Asked::parse(&declared, &bounds, &shut, &token).unwrap_err(), Reason::ArgsUnported);
         let asked = parse(json!({"turn": "t", "trigger": "user_turn", "session": "s"})).unwrap();
         assert_eq!(asked.refuse(&["conversation"]), Ok(()));
         assert_eq!(asked.refuse(&["conversation", "session"]), Err(Reason::ArgsUnported));

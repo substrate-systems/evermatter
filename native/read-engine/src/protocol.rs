@@ -82,6 +82,7 @@ pub enum Reason {
     ProjectedLinks,
     /// The worker's upkeep pass has findings to deliver, which Python serves and records.
     UpkeepDue,
+    EpisodeDue,
     /// The due state covers an older commit than the last one that touched a page.
     DueStateBehind,
     /// The worker did not say in time, or could not say, what is due on the pages that the recall reaches.
@@ -133,6 +134,7 @@ impl Reason {
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",
+            Reason::EpisodeDue => "episode_due",
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
         }

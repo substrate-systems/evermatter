@@ -13,9 +13,11 @@ use serde::Deserialize;
 
 use crate::protocol::Reason;
 use crate::read::Reader;
+use crate::records::header_value;
 use crate::search::pages::Pages;
 use crate::search::rank::registry_token;
 use crate::search::words::{self, Unit};
+use crate::yaml::Y;
 
 use super::resolve::Scope;
 use super::tokens::{normalize, tokens};
@@ -49,6 +51,39 @@ pub struct Rules {
     navigation: Vec<String>,
     /// The statuses that a page out of use carries, as registry tokens.
     not_carried: HashSet<String>,
+}
+
+impl Rules {
+    /// The budget of the anchors' lane.
+    pub fn budget(&self) -> Budget {
+        Budget {
+            most_units: self.most_units,
+            most_stems: self.most_stems,
+            common_after: self.most_units,
+            common_fraction: self.common_fraction,
+            common_least_pages: self.common_least_pages,
+        }
+    }
+
+    /// Whether a page is a generated list (`find_corpus.NAVIGATION_BASENAMES`).
+    pub fn lists(&self, path: &str) -> bool {
+        self.navigation.iter().any(|name| path.rsplit('/').next() == Some(name))
+    }
+
+    pub fn window(&self) -> usize {
+        self.window
+    }
+}
+
+/// `lexstore.QueryTermBudget`: how much of a long turn an index is asked for.
+#[derive(Clone, Copy, Debug)]
+pub struct Budget {
+    pub most_units: usize,
+    pub most_stems: usize,
+    /// With no more words than this, none is too common.
+    pub common_after: usize,
+    pub common_fraction: f64,
+    pub common_least_pages: i64,
 }
 
 type Pair = (String, String);
@@ -102,6 +137,114 @@ fn distinct(unit: &Unit) -> Vec<&String> {
     }
     let mut seen = HashSet::new();
     unit.stems.iter().filter(|stem| seen.insert(*stem)).collect()
+}
+
+/// `lexstore.select_query_units`: the rarest words of a long turn, and the words that count toward a test.
+/// `frequency` says how many documents hold a stem, and `pages` how many there are.
+pub fn select(
+    units: &[Unit],
+    budget: &Budget,
+    least: usize,
+    frequency: impl Fn(&str) -> Result<i64, Reason>,
+    pages: impl FnOnce() -> Result<i64, Reason>,
+) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
+    let mut seen = HashSet::new();
+    let mut frequencies: HashMap<&String, i64> = HashMap::new();
+    // How often its rarest stem is held, its place, and the word.
+    let mut ranked: Vec<(i64, usize, Unit)> = Vec::new();
+    for (place, unit) in units.iter().enumerate().filter(|(_, unit)| seen.insert(&unit.stems)) {
+        let stems = distinct(unit);
+        for stem in &stems {
+            if !frequencies.contains_key(*stem) {
+                frequencies.insert(*stem, frequency(stem)?);
+            }
+        }
+        if let Some(held) = stems.iter().map(|stem| frequencies[*stem]).filter(|held| *held > 0).min() {
+            ranked.push((held, place, Unit { stems: stems.into_iter().cloned().collect(), run: unit.run }));
+        }
+    }
+    let mut common = Vec::new();
+    if ranked.len() > budget.common_after {
+        let pages = pages()?;
+        let ceiling = budget.common_fraction * pages as f64;
+        let telling = ranked.iter().filter(|(held, ..)| *held as f64 <= ceiling).count();
+        if pages >= budget.common_least_pages && telling >= least {
+            (ranked, common) = ranked.into_iter().partition(|(held, ..)| *held as f64 <= ceiling);
+        }
+    }
+    for part in [&mut ranked, &mut common] {
+        part.sort_by_key(|(held, place, unit)| (*held, unit.stems.len(), *place));
+    }
+    ranked.truncate(budget.most_units);
+    let mut room = budget.most_stems;
+    let mut kept: Vec<(usize, Unit)> = Vec::new();
+    for (_, place, mut unit) in ranked {
+        if room == 0 {
+            break;
+        }
+        if unit.stems.len() > room {
+            let mut rarest: Vec<&String> = unit.stems.iter().collect();
+            rarest.sort_by_key(|stem| (frequencies[*stem] <= 0, frequencies[*stem]));
+            let rarest: HashSet<String> = rarest.into_iter().take(room).cloned().collect();
+            unit.stems.retain(|stem| rarest.contains(stem));
+        }
+        room -= unit.stems.len();
+        kept.push((place, unit));
+    }
+    let mut counted = kept.clone();
+    for (_, place, unit) in common {
+        if unit.stems.len() > room {
+            break;
+        }
+        room -= unit.stems.len();
+        counted.push((place, unit));
+    }
+    let ordered = |mut units: Vec<(usize, Unit)>| -> Vec<Unit> {
+        units.sort_by_key(|(place, _)| *place);
+        units.into_iter().map(|(_, unit)| unit).collect()
+    };
+    Ok((ordered(kept), ordered(counted)))
+}
+
+/// `_names_title`: the turn says two words of the title near each other. Of the turn's stems, `only` those count.
+pub fn names(sentences: &[Sentence], title: &str, window: usize, only: Option<&HashSet<String>>) -> Result<bool, Reason> {
+    let mut units: Vec<Unit> = Vec::new();
+    for unit in said_on(title)? {
+        if !units.contains(&unit) {
+            units.push(unit);
+        }
+    }
+    if units.len() < 2 {
+        return Ok(false);
+    }
+    let words: Vec<Option<Word>> = units.iter().map(|unit| counted([unit]).pop()).collect();
+    Ok(sentences.iter().any(|sentence| {
+        let placed: Vec<(usize, &Unit, Vec<usize>)> = sentence
+            .iter()
+            .filter_map(|(index, unit)| {
+                let said = counted([unit]).pop()?;
+                let counts = |stem: &String| only.is_none_or(|only| only.contains(stem));
+                let matched: Vec<usize> = words
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, word)| {
+                        word.as_ref().is_some_and(|word| {
+                            let shared = said.stems.iter().filter(|stem| counts(stem) && word.stems.contains(stem)).count();
+                            shared >= word.needed && shared >= said.needed
+                        })
+                    })
+                    .map(|(id, _)| id)
+                    .collect();
+                (!matched.is_empty()).then_some((*index, unit, matched))
+            })
+            .collect();
+        placed.iter().enumerate().any(|(at, (left_at, left, one))| {
+            placed[at + 1..]
+                .iter()
+                .take_while(|(right_at, ..)| right_at - left_at <= window)
+                .any(|(_, right, other)| left != right && one.iter().any(|a| other.iter().any(|b| a != b)))
+        })
+    }))
 }
 
 /// What the text index is asked for.
@@ -301,67 +444,17 @@ impl<'a> Reach<'a> {
         Ok(hits)
     }
 
-    /// `lexstore.select_query_units`: the rarest words of a long turn, and the words that count toward a test.
+    /// `select` over the whole scope.
     fn select(&self, units: &[Unit], least: usize) -> Result<(Vec<Unit>, Vec<Unit>), Reason> {
-        let mut seen = HashSet::new();
-        let mut frequencies: HashMap<&String, i64> = HashMap::new();
-        // How often its rarest stem is held, its place, and the word.
-        let mut ranked: Vec<(i64, usize, Unit)> = Vec::new();
-        for (place, unit) in units.iter().enumerate().filter(|(_, unit)| seen.insert(&unit.stems)) {
-            let stems = distinct(unit);
-            for stem in &stems {
-                if !frequencies.contains_key(*stem) {
-                    let sql = "SELECT COUNT(*) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
-                               WHERE fts MATCH ? AND p.in_kb = 1";
-                    frequencies.insert(*stem, self.count(sql, vec![Value::Text(any(&[(*stem).clone()]))])?);
-                }
-            }
-            if let Some(held) = stems.iter().map(|stem| frequencies[*stem]).filter(|held| *held > 0).min() {
-                ranked.push((held, place, Unit { stems: stems.into_iter().cloned().collect(), run: unit.run }));
-            }
-        }
-        let rules = self.rules;
-        let mut common = Vec::new();
-        if ranked.len() > rules.most_units {
-            let pages = self.count("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1", Vec::new())?;
-            let ceiling = rules.common_fraction * pages as f64;
-            let telling = ranked.iter().filter(|(held, ..)| *held as f64 <= ceiling).count();
-            if pages >= rules.common_least_pages && telling >= least {
-                (ranked, common) = ranked.into_iter().partition(|(held, ..)| *held as f64 <= ceiling);
-            }
-        }
-        for part in [&mut ranked, &mut common] {
-            part.sort_by_key(|(held, place, unit)| (*held, unit.stems.len(), *place));
-        }
-        ranked.truncate(rules.most_units);
-        let mut room = rules.most_stems;
-        let mut kept: Vec<(usize, Unit)> = Vec::new();
-        for (_, place, mut unit) in ranked {
-            if room == 0 {
-                break;
-            }
-            if unit.stems.len() > room {
-                let mut rarest: Vec<&String> = unit.stems.iter().collect();
-                rarest.sort_by_key(|stem| (frequencies[*stem] <= 0, frequencies[*stem]));
-                let rarest: HashSet<String> = rarest.into_iter().take(room).cloned().collect();
-                unit.stems.retain(|stem| rarest.contains(stem));
-            }
-            room -= unit.stems.len();
-            kept.push((place, unit));
-        }
-        let mut counted = kept.clone();
-        for (_, place, unit) in common {
-            if unit.stems.len() > room {
-                break;
-            }
-            room -= unit.stems.len();
-            counted.push((place, unit));
-        }
-        let ordered = |mut units: Vec<(usize, Unit)>| -> Vec<Unit> {
-            units.sort_by_key(|(place, _)| *place);
-            units.into_iter().map(|(_, unit)| unit).collect()
-        };
-        Ok((ordered(kept), ordered(counted)))
+        let holding = "SELECT COUNT(*) FROM fts CROSS JOIN pages p ON p.rowid = fts.rowid \
+                       WHERE fts MATCH ? AND p.in_kb = 1";
+        select(
+            units,
+            &self.rules.budget(),
+            least,
+            |stem| self.count(holding, vec![Value::Text(any(&[stem.to_owned()]))]),
+            || self.count("SELECT COUNT(*) FROM pages p WHERE p.in_kb = 1", Vec::new()),
+        )
     }
 
     /// `rare_turn_terms`: the stems that few pages in use hold, each with whether one does.
@@ -425,8 +518,16 @@ impl<'a> Reach<'a> {
         if !path.ends_with(".md") {
             return Ok(String::new());
         }
-        let title = self.pages.written_title(path)?.filter(|title| !title.is_empty());
-        let title = match title {
+        let title = match self.pages.in_layer(path) {
+            // The manifest of a collection has no row among the stored pages.
+            true => match header_value(&self.pages.manifest_text(path)?, "title").ok_or(Reason::PageUnported)? {
+                Some(Y::Str(title)) => Some(title),
+                None | Some(Y::Null) => None,
+                Some(_) => return Err(Reason::PageUnported),
+            },
+            false => self.pages.written_title(path)?,
+        };
+        let title = match title.filter(|title| !title.is_empty()) {
             Some(title) => title,
             None => self.pages.page(path)?.title.clone(),
         };
@@ -769,44 +870,8 @@ impl<'a> Reach<'a> {
         Ok(Titled { window, named })
     }
 
-    /// `_names_title`: the turn says two words of the title near each other.
     fn names(&self, sentences: &[Sentence], title: &str) -> Result<bool, Reason> {
-        let mut units: Vec<Unit> = Vec::new();
-        for unit in said_on(title)? {
-            if !units.contains(&unit) {
-                units.push(unit);
-            }
-        }
-        if units.len() < 2 {
-            return Ok(false);
-        }
-        let words: Vec<Option<Word>> = units.iter().map(|unit| counted([unit]).pop()).collect();
-        Ok(sentences.iter().any(|sentence| {
-            let placed: Vec<(usize, &Unit, Vec<usize>)> = sentence
-                .iter()
-                .filter_map(|(index, unit)| {
-                    let said = counted([unit]).pop()?;
-                    let matched: Vec<usize> = words
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, word)| {
-                            word.as_ref().is_some_and(|word| {
-                                let shared = said.stems.iter().filter(|stem| word.stems.contains(stem)).count();
-                                shared >= word.needed && shared >= said.needed
-                            })
-                        })
-                        .map(|(id, _)| id)
-                        .collect();
-                    (!matched.is_empty()).then_some((*index, unit, matched))
-                })
-                .collect();
-            placed.iter().enumerate().any(|(at, (left_at, left, one))| {
-                placed[at + 1..]
-                    .iter()
-                    .take_while(|(right_at, ..)| right_at - left_at <= self.rules.window)
-                    .any(|(_, right, other)| left != right && one.iter().any(|a| other.iter().any(|b| a != b)))
-            })
-        }))
+        names(sentences, title, self.rules.window, None)
     }
 
     /// `named_domains`: the pages that a phrase names alone, best first, and every page that a phrase names.
@@ -887,7 +952,7 @@ fn said_on(text: &str) -> Result<Vec<Unit>, Reason> {
 }
 
 /// `_positioned_units`: the words of each sentence with the token that each comes from.
-fn placed(turn: &str) -> Result<Vec<Sentence>, Reason> {
+pub fn placed(turn: &str) -> Result<Vec<Sentence>, Reason> {
     sentences(turn, &|text| normalize(text), &said)
 }
 

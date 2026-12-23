@@ -14,7 +14,13 @@ from test_upkeep_activation_carrier import (
     serving,  # noqa: F401
 )
 
-from evermatter import collection_claims, read_engine_recall_day
+from evermatter import (
+    capture_sweep,
+    collection_claims,
+    command_surface,
+    episode_nudge,
+    read_engine_recall_day,
+)
 
 
 def test_a_recall_that_would_carry_an_upkeep_item_is_left_to_python(tmp_path: Path, clock, serving) -> None:  # noqa: F811
@@ -26,6 +32,25 @@ def test_a_recall_that_would_carry_an_upkeep_item_is_left_to_python(tmp_path: Pa
         due = read_engine_recall_day._upkeep(vault, {"session": session})["due"]
         seen.add((due, "upkeep" in _carry(vault, session=session)))
     assert seen == {(True, True), (False, False)}
+
+
+def test_the_recall_that_brings_the_advice_to_save_a_recap_is_left_to_python(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a conversation that is never asked for a recap, because the engine served the recall that was due to ask,
+    or because a look at the count moved it.
+    """
+    monkeypatch.setattr(capture_sweep, "_proactive_capture_permitted", lambda: True)
+    monkeypatch.setattr(command_surface, "mcp_retry_scope", lambda: "principal:abc")
+    monkeypatch.setattr(command_surface, "mcp_caller_identity", lambda: {
+        "client_name": "chatgpt", "client_version": "1", "transport": "http", "session_id": None})
+    episode_nudge.reset_state()
+    due = [(read_engine_recall_day._episode_due(tmp_path, {})["due"],
+            read_engine_recall_day._episode_due(tmp_path, {})["due"],
+            episode_nudge.on_activation(tmp_path) is not None)
+           for _ in range(episode_nudge.EPISODE_NUDGE_ACTIVATIONS + 1)]
+    episode_nudge.reset_state()
+    assert set(due) == {(False, False, False), (True, True, True)}
 
 
 @pytest.mark.parametrize("one, many", [
