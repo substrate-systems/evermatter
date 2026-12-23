@@ -425,7 +425,7 @@ The command reads the live release from Helm's release metadata, not from the pl
 
 ### D8. Rollout alerts
 
-`cellctl` raises four alerts through the existing alert receiver. It sends the same content-free transition as its backup-age alert, and lists the affected cells by ID in its private log.
+`cellctl` raises four alerts through the existing alert receiver; change `warm-cell-catalogue` D4 adds a fifth, `cloud-catalogue-build-missed`. It sends the same content-free transition as its backup-age alert, and lists the affected cells by ID in its private log.
 
 | Alert | Fires while |
 |---|---|
@@ -461,7 +461,7 @@ The warm-build (D9, change `warm-cell-catalogue`) cannot cover the cells that th
 
 - It skips tenant-locked cells, store-mode vaults, and attempts with no build opportunity, such as the canary and an immediate attempt.
 - A due backup, the force minutes or a render-digest change cancels a build.
-- Its Job has the cell's limits and a 30-minute timeout (`cellctl.catalogueBuildTimeoutSeconds`). A cell large enough to miss the readiness deadline also overruns that build. Task 6.3 takes this on.
+- Its Job has the cell's CPU limit, a lower memory limit and a 30-minute timeout (`cellctl.catalogueBuildTimeoutSeconds`). A cell large enough to miss the readiness deadline also overruns that build. Task 6.3 takes this on.
 
 D10 is therefore the backstop that stops a rebuild from pausing the fleet. The warm-build stays the fix for the downtime.
 
@@ -490,7 +490,7 @@ Decision:
    Known gap: a repair that fails and retries quickly inside one process returns to `queued` and reads as progress, so it can run to the cap. The cap bounds it. A later step can end the wait when `repair.age_seconds` restarts.
 4. **Tolerance.** The tolerance is at most 10 minutes after the last progress read. cellctl records the progress time at most once a minute, so a wait can end up to a minute sooner. It covers the silence of one liveness restart: the failed probes, the 30-second stop, the first back-off and the startup probe's whole 5 minutes. A shorter tolerance would end the wait that point 3 allows, and a unit test keeps the sum below it. It also spans many passes (5 to 30 s each) at the 3 s read timeout, so one slow or lost read during a CPU-bound rebuild does not end the wait. It is a protocol constant beside the read, not data.
 5. **Cap.** The rebuild deadline (`cellctl.upgradeRebuildDeadlineMinutes`) counts from the target's start, like the readiness deadline, and bounds every wait whatever the answers say. Its range is 30–720 minutes. The chart refuses to render, and cellctl refuses to start, when it is below `upgradeReadyDeadlineMinutes`. Its default, 240 minutes, covers a rebuild of a vault several times the 20,000-page load target on a slower node than the one measured. Task 6.1 revisits it once a production attempt's step log gives a real cell's page count and rebuild time.
-6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding. Each restart of the target adds a line.
+6. **Log.** Each upgrade step's log line (task 6.2) carries the evidence read, so a later miss shows whether the cell was rebuilding. Each restart of the target adds a line. A warm-build that failed or that no node took adds one too (change `warm-cell-catalogue` D4), because the upgrade after it can need the whole rebuild.
 7. **Liveness.** `/health` runs in the server's own interpreter. One long native call that holds the interpreter lock, such as a regular expression over a large page, stops every answer until it returns. `/health` also answers `503` while its own state refresh hangs. Such a stall ends by itself, and a restart loses the whole rebuild. The liveness probe therefore keeps its 10-second period, waits 10 seconds for an answer instead of 2, and fails after 18 misses instead of 3. This is a second line of defence: the stall itself is a defect to fix where it occurs. An endless hang is still restarted after about 3 minutes, and one answer resets the count. Readiness is unchanged, so the gateway still stops routing to a silent cell within seconds.
 
    The timing is part of the pod template, and an hourly backup's hold applies the whole template to a serving cell at any hour. cellctl therefore keeps the live timing while a replica runs on the image and render digest that it applies. An upgrade, a stop, a render-digest re-apply and a new cell get the new timing. `RENDER_VERSION` stays, because a bump would restart every cell.

@@ -697,14 +697,18 @@ class ClusterClient:
             # Bound image pulls count as activity; Pending without a node is capacity waiting.
             running = any(p.spec.node_name and p.status.phase in ("Pending", "Running")
                           and p.metadata.deletion_timestamp is None for p in family)
+            # backoffLimit 0 makes one failed pod the end of its Job, whose own status follows later. A deleted pod
+            # also ends as Failed, but that is a cancellation.
+            pod_failed = job is not None and any(
+                p.status.phase == "Failed" and p.metadata.deletion_timestamp is None for p in family)
             status = job.status if job is not None else None
             observed.setdefault(namespace, []).append(BuildJob(
                 name, spec.containers[0].image, node,
                 _parse_timestamp(job.metadata.creation_timestamp) if job is not None else None,
                 running=running, bound=any(p.spec.node_name for p in family),
                 succeeded=bool(status and status.succeeded),
-                failed=bool(status and (status.failed or any(c.type == "Failed" and c.status == "True"
-                                                           for c in (status.conditions or [])))),
+                failed=pod_failed or bool(status and (status.failed or any(
+                    c.type == "Failed" and c.status == "True" for c in (status.conditions or [])))),
             ))
         return {namespace: tuple(family) for namespace, family in observed.items()}
 

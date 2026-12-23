@@ -70,7 +70,7 @@ def test_the_image_script_bumps_the_package_directory_of_either_layout(tmp_path,
 
 
 def test_a_build_pod_bound_to_a_node_counts_as_running_and_an_unbound_one_as_waiting():
-    # Scenario 3 relies on cellctl treating the unbound build as waiting, which does not defer the attempt.
+    # Scenario 3 relies on cellctl treating the unbound build as waiting, which defers the attempt only for a grace.
     running = cp.build_view([_job(), _pod(node="node-1", phase="Pending")])
     waiting = cp.build_view([_job(), _pod(unschedulable=True)])
 

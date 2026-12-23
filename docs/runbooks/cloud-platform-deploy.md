@@ -1302,9 +1302,12 @@ Release the cell image with the narrow builder and boot adoption before enabling
 When enabled, cellctl starts a build Job from the target image when a running candidate's upgrade window opens.
 The scheduler places it beside the serving pod with required pod affinity. Each cell gets one extra quota slot; each node admits one build at a time.
 `cellctl.catalogueBuildResources` and `cellctl.catalogueBuildTimeoutSeconds` hold the build's resource profile and timeout; `values.yaml` gives the defaults and the measurements behind them.
-Under memory pressure the kubelet evicts pods above their memory requests before pods within them; among those, it evicts the pod furthest above its request first. An evicted build ends in a cold rebuild at the upgrade.
+The build's memory request is small, so a node whose cells reserve most of its memory can still take it. Its limit is higher, and page cache fills most of the difference.
+Keep that limit below the memory that every node has available while its cells serve. Before you raise it or add cells to a node, compare it with `MemAvailable` in the node's `/proc/meminfo` at a busy hour. A build that needs more than its limit is then killed alone: it counts as failed, is not repeated in that window, and leaves nothing for the cell to adopt.
+When a node itself runs out of memory, the kernel kills the process whose resident memory is furthest above its pod's request. K3s sets no memory eviction, so the kubelet does not act first. The victim need not be the build: a cell further above its own request goes first. A killed build ends in a cold rebuild at the upgrade.
 
-A running build includes image pull after the scheduler binds its pod. A pod waiting for node capacity does not defer an idle attempt.
+A running build includes image pull after the scheduler binds its pod. A build that no node has taken defers its own cell's idle attempt for at most 5 minutes after its creation.
+After that the attempt goes on without it. Cellctl logs `catalogue build was never placed on a node`, or `catalogue build failed`, once per window, and `cloud-catalogue-build-missed` fires while that cell upgrades.
 Build activity defers the idle stop before the final force minutes, which still default to 10.
 The canary and disabled-window rules remain unchanged; an immediate attempt may have no build opportunity.
 Build activity reduces attempts per window hour; `config.upgrade_concurrency_per_node` limits attempts independently on each node.
@@ -1312,7 +1315,7 @@ Before a serving stop or replacement, cellctl also cancels other cells' unfinish
 Each cancellation uses its own cell's window record. The stop waits until a later census shows no waiting builds on that node.
 Bound builds on other cells continue, including bound, terminating pods. A stopped cell uses its volume node when its serving pod is absent.
 Cells with desired state `running` or `read_only` reserve nodes only during holds or pending starts that stop or replace serving pods.
-Hourly snapshot backups and snapshot-backup holds do not reserve nodes against new builds. A fresh build gets one pass to bind before cancellation.
+Hourly snapshot backups and snapshot-backup holds do not reserve nodes against new builds. A fresh build gets one pass to bind before another cell's stop cancels it.
 
 Cellctl cancels unfinished builds on timeout, pause, target change, window closure or flag disable.
 Pending backups, imports, exports, row changes and digest changes take precedence over a build.
@@ -1491,6 +1494,7 @@ is for a stopped self-hosted server; this runbook has no Cloud procedure for it.
 | `cloud-rollout-held` | A cell's upgrade or restore hold is older than `alerts.rollout_held_warn_seconds` | Find the cell in cellctl's log (`grep cloud-rollout-held`). Check its pod and its backup or restore Job with `kubectl -n exo-cell-<cell id> get pods,jobs` |
 | `cloud-rollout-stalled` | A cell has stayed behind its target for longer than `alerts.rollout_stalled_warn_seconds` | Find the cell in cellctl's log. A busy cell rolls only in the last `cellctl.upgradeWindow.forceMinutes` of its window: raise that value, or set `cellctl.upgradeWindow.enabled: false` for one platform upgrade |
 | `cloud-rollout-canary-waiting` | The canary has stayed behind its target for longer than `alerts.canary_wait_warn_seconds` | Check the canary's pod and readiness. A canary that is stopped or refused holds every tenant |
+| `cloud-catalogue-build-missed` | A cell upgrades, and its catalogue build failed or no node took it. If the release needs a new catalogue, the cell builds it while it is stopped | Find the cell in cellctl's log (`grep 'catalogue build'`). A build that failed while the node had memory left most likely reached its own memory limit or timeout. For a build that was never placed, compare the node's `Allocated resources` in `kubectl describe node` with `cellctl.catalogueBuildResources.requests`. It resolves when the upgrade ends |
 
 ### Respond to a protected-executor alert
 

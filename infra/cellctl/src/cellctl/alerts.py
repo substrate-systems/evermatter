@@ -90,6 +90,8 @@ ROLLOUT_PAUSED_ALERT = "cloud-rollout-paused"
 ROLLOUT_HELD_ALERT = "cloud-rollout-held"
 ROLLOUT_STALLED_ALERT = "cloud-rollout-stalled"
 ROLLOUT_CANARY_WAITING_ALERT = "cloud-rollout-canary-waiting"
+# warm-cell-catalogue D4: a cell upgrades although its catalogue build failed or was never placed on a node.
+CATALOGUE_BUILD_MISSED_ALERT = "cloud-catalogue-build-missed"
 # make-cloud-cells-operator-resistant D6 amendment: a break-glass binding stays more than the grace past its
 # TTL, so the reaper that ends openings has stopped. The transition names no cell, namespace or opening.
 BREAK_GLASS_OVERDUE_ALERT = "break-glass-overdue"
@@ -436,6 +438,17 @@ def held_cells(
         if started is not None and now - started > after:
             held.append(row.cell_id)
     return sorted(held)
+
+
+def unbuilt_cells(rows: Iterable[CellRow], observations: Mapping[str, ClusterObservation]) -> list[str]:
+    """warm-cell-catalogue D4: upgrading cells whose last catalogue build failed or was never placed."""
+
+    return sorted(
+        row.cell_id for row in rows
+        if (observation := observations.get(row.cell_id)) is not None
+        and observation.statefulset_hold_kind == "upgrade"
+        and observation.catalogue_build_outcome in ("failed", "unplaced")  # Closed Job outcomes.
+    )
 
 
 def behind_cells(

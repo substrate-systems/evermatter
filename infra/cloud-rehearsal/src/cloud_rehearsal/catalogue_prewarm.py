@@ -12,7 +12,7 @@ and watches the cell's namespace until the cell runs the new image:
 2. unfinished build: the forced-attempt boundary falls while the build runs, cellctl cancels the build
    before the stop, and the cell rebuilds cold;
 3. insufficient capacity: a filler pod leaves the node too little CPU for the build, the waiting build
-   does not defer the idle attempt, and cellctl cancels it before the stop.
+   defers the idle attempt only for cellctl's placement grace, and cellctl cancels it before the stop.
 
 The cell's own structured log events (`staged_catalogue_adoption`, `lexical_catalogue_materialized`)
 are the adoption and rebuild evidence; they keep their fields through a cloud cell's log redaction.
@@ -42,6 +42,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
 from cellctl.capacity import quantity
+from cellctl.catalogue_build import PLACEMENT_GRACE
 from cellctl.cell_readiness import CELL_HEALTH_PORT, CELL_READINESS_PATH
 from cellctl.manifests import (
     CATALOGUE_BUILD_CANCELLED_ANNOTATION,
@@ -92,7 +93,7 @@ DEFER_MARGIN = 35  # idle seconds beyond the idle minutes that cover cellctl's l
 SHORT_BUILD_SECONDS = 120  # below this the build can end before the deferral has been observed
 LONG_BUILD_SECONDS = 330  # above this a cold rebuild risks the 10-minute upgrade ready deadline
 WINDOW_BUDGET_SECONDS = LONG_BUILD_SECONDS + 240  # the longest scenario 1 needs inside one window
-CAPACITY_BUDGET_SECONDS = 360
+CAPACITY_BUDGET_SECONDS = 360 + int(PLACEMENT_GRACE.total_seconds())
 FORCE_RESTART_MARGIN = 120  # cellctl's Recreate rollout after its force minutes change
 WINDOW_OPEN_MARGIN = 5
 DAY_MARGIN = dt.timedelta(minutes=5)  # cellctl re-dates the window annotations after 00:00 UTC; start after it
@@ -1260,7 +1261,7 @@ async def _unfinished_build(run: Run, shared: dict[str, Any]) -> None:
     run.finish()
 
 
-def _cold_fallback(run: Run) -> None:
+def _cold_fallback(run: Run, *, outcome: str = "cancelled") -> None:
     """The checks both cancelled-build scenarios share: the build ended cancelled, its pods were deleted
     before the stop, and the new pod rebuilt its catalogue cold without adopting a staged copy."""
 
@@ -1270,7 +1271,7 @@ def _cold_fallback(run: Run) -> None:
     watched = run.stop_watch() or {"events": [], "ended_by_itself": None}
     gone_first, detail = stop_order(watched["events"], run.old_uid)
     run.check("build_gone_before_the_stop", gone_first, said=detail)
-    run.check("build_outcome_recorded_cancelled", run.outcome_seen == "cancelled", blocking=False,
+    run.check(f"build_outcome_recorded_{outcome}", run.outcome_seen == outcome, blocking=False,
               said=f"the outcome annotation read {run.outcome_seen}")
     named = view.get("job") in (json.loads(run.cancelled_seen).get("jobs", []) if run.cancelled_seen else [])
     run.check("cancelled_job_recorded", named, blocking=False, said=f"the cancellation record read {run.cancelled_seen}")
@@ -1288,6 +1289,8 @@ def _cold_fallback(run: Run) -> None:
 
 async def _insufficient_capacity(run: Run, shared: dict[str, Any]) -> None:
     settings, idle_seconds = run.plan.settings, run.plan.settings.idle_minutes * 60
+    # The grace counts from the build's creation, before the last touch, so this bounds the wait from above.
+    latest = idle_seconds + PLACEMENT_GRACE.total_seconds() + CATCH_UP_SLACK
     request = run.profile.get("cpu_request")
     if request is None:
         raise StepFailure(f"scenario insufficient_capacity sizes its filler from the build's CPU request, and "
@@ -1321,10 +1324,10 @@ async def _insufficient_capacity(run: Run, shared: dict[str, Any]) -> None:
 
         run.record["phase"] = "attempt"
         run.touch()
-        attempt = await run.watch(lambda t: t.attempting, timeout=idle_seconds + CATCH_UP_SLACK + 60,
+        attempt = await run.watch(lambda t: t.attempting, timeout=latest + 60,
                                   what="the idle attempt to start")
         run.record["idle_to_attempt_seconds"] = round(attempt.mono - run.last_touch, 1)
-        run.check("waiting_build_did_not_defer_the_attempt", run.record["idle_to_attempt_seconds"] <= idle_seconds + CATCH_UP_SLACK,
+        run.check("waiting_build_deferred_only_for_the_grace", run.record["idle_to_attempt_seconds"] <= latest,
                   said=f"the attempt began {run.record['idle_to_attempt_seconds']} s after the last request")
         run.check("build_never_bound", not (run.last_view or {}).get("bound"), said="the build was scheduled during the scenario")
         ready = await _wait_ready_on_target(run)
@@ -1337,7 +1340,7 @@ async def _insufficient_capacity(run: Run, shared: dict[str, Any]) -> None:
     finally:
         run.ctx.kubectl("delete", "namespace", namespace, "--ignore-not-found", "--wait=false", check=False)
     _common_checks(run, ready, peaks=False)
-    _cold_fallback(run)
+    _cold_fallback(run, outcome="unplaced")
     run.finish()
 
 
@@ -1364,7 +1367,7 @@ def _create_filler(run: Run, namespace: str, millicores: int, image: str) -> Non
 SCENARIOS: dict[str, tuple[Callable[[Run, dict[str, Any]], Any], int]] = {
     "completed_build": (_completed_build, 45 * 60),
     "unfinished_build": (_unfinished_build, 55 * 60),
-    "insufficient_capacity": (_insufficient_capacity, 35 * 60),
+    "insufficient_capacity": (_insufficient_capacity, 40 * 60),
 }
 
 

@@ -44,7 +44,7 @@ from .capacity import (
     compute_node_capacity,
     compute_shared_capacity,
 )
-from .catalogue_build import BuildConfig
+from .catalogue_build import UNFINISHED_OUTCOMES, BuildConfig
 from .decide import (
     DEFAULT_RECONCILE_CONFIG,
     ReconcileConfig,
@@ -1830,17 +1830,25 @@ async def _cancel_catalogue_builds(cluster: ClusterGateway, cell_id: str, observ
                                   now: datetime, *, jobs: set[str] | None = None) -> ClusterObservation:
     from .manifests import CATALOGUE_BUILD_CANCELLED_ANNOTATION, CATALOGUE_BUILD_OUTCOME_ANNOTATION
 
-    outcome = observation.catalogue_build_outcome if jobs is None else "cancelled"
-    if jobs is None:
+    own_attempt = jobs is None
+    outcome = observation.catalogue_build_outcome if own_attempt else "cancelled"
+    if own_attempt:
         jobs = {job.name for job in observation.catalogue_builds or ()}
         if observation.catalogue_build_job:
             jobs.add(observation.catalogue_build_job)
     if not jobs:
         return observation
     window, cancelled = _catalogue_cancellations(observation, now, cell_id=cell_id)
+    for job in observation.catalogue_builds or ():
+        if job.name in jobs - cancelled and (job.waiting or job.failed):
+            logger.warning(
+                "cellctl: cell %s's catalogue build %s; an upgrade to a release that needs a new catalogue builds it "
+                "while the cell is stopped", cell_id, "failed" if job.failed else "was never placed on a node")
+            if own_attempt and job.waiting:
+                outcome = "unplaced"
     record = json.dumps({"window": window, "jobs": sorted(cancelled | jobs)}, sort_keys=True)
     # Persist before deletion: a crash between these operations must not re-create a cancelled build.
-    if outcome not in ("succeeded", "failed"):  # Closed Job outcomes from the controller protocol.
+    if outcome not in ("succeeded", "failed", "unplaced"):  # Closed Job outcomes from the controller protocol.
         outcome = "cancelled"
     # A deleted owner has no metadata record left to preserve before deleting its Job.
     if observation.statefulset_exists:
@@ -1941,7 +1949,7 @@ async def _sync_catalogue_builds(
             if obs.catalogue_build_job and not family:
                 # Closed Job outcomes from the controller protocol.
                 outcome = obs.catalogue_build_outcome if obs.catalogue_build_outcome in (
-                    "succeeded", "failed", "cancelled"
+                    "succeeded", "failed", "cancelled", "unplaced"
                 ) else "unavailable"
                 await asyncio.to_thread(cluster.patch_statefulset_annotations, namespace, {
                     CATALOGUE_BUILD_JOB_ANNOTATION: None, CATALOGUE_BUILD_OUTCOME_ANNOTATION: outcome,
@@ -2003,7 +2011,10 @@ async def _sync_catalogue_builds(
             logger.warning("cellctl: catalogue build failed for cell %s: %s", row.cell_id, _describe_error(error))
             failed = updated[row.cell_id]
             if failed.catalogue_build_job or failed.catalogue_builds:
-                updated[row.cell_id] = dataclass_replace(failed, catalogue_builds=None)
+                outcome = failed.catalogue_build_outcome
+                updated[row.cell_id] = dataclass_replace(
+                    failed, catalogue_builds=None,
+                    catalogue_build_outcome="unavailable" if outcome in UNFINISHED_OUTCOMES else outcome)
                 failed_cells.add(row.cell_id)
     if created:
         try:
@@ -2053,8 +2064,11 @@ async def _due_cells(
     for cell, hour in open_cells.items():
         idle_fields = cell_readiness.traffic_idle(answers[cell]) if cell in answers else None
         idle = Idle(*idle_fields) if idle_fields is not None else None
-        if is_due(hour, now, idle, window_config,
-                  build_running=any(job.running for job in (observations[cell].catalogue_builds or ()))):
+        builds = observations[cell].catalogue_builds
+        # A failed census hides a build that may still run; a build this pass could not create or delete is "unavailable".
+        building = (observations[cell].catalogue_build_outcome in UNFINISHED_OUTCOMES if builds is None
+                    else any(job.defers_attempt(now) for job in builds))
+        if is_due(hour, now, idle, window_config, build_running=building):
             due.add(cell)
     return frozenset(due)
 
@@ -2068,7 +2082,7 @@ async def _rollout_alerts(
     now: datetime,
     memory: LoopMemory,
 ) -> None:
-    """automate-cloud-releases D8: four content-free transitions through the alert
+    """automate-cloud-releases D8: content-free transitions through the alert
     receiver, with the affected cells by id in this log. Only a pass that observed
     every cell calls this, so a blind pass resolves nothing. Neither cellctl nor the
     workflow clears a pause: cloud-rollout-paused follows the row."""
@@ -2088,6 +2102,8 @@ async def _rollout_alerts(
         alerts.ROLLOUT_HELD_ALERT: held,
         alerts.ROLLOUT_STALLED_ALERT: stalled,
         alerts.ROLLOUT_CANARY_WAITING_ALERT: canary_waiting,
+        alerts.CATALOGUE_BUILD_MISSED_ALERT: ([] if cluster_config.catalogue_prewarm is None
+                                              else alerts.unbuilt_cells(rows, observations)),
     }
     for alert, cells in firing.items():
         if cells != memory.rollout_logged.get(alert, []):
