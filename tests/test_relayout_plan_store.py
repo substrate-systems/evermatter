@@ -18,6 +18,7 @@ import sqlite3
 import sys
 import time
 from contextlib import closing
+from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,6 +75,7 @@ from evermatter.relayout import journal, plan, preflight, store_change, verify
 from evermatter.vault_store import (
     canonicity,
     derivation,
+    derive,
     mode,
     ownership,
     projector,
@@ -468,6 +470,12 @@ def test_a_store_move_repeats_each_phase_and_keeps_what_it_did_not_place(stored,
     assert collision.value.code == "RELAYOUT_DISK_COLLISION"
     assert new_replica.read_bytes() == b"occupied"
     new_replica.unlink()
+    # A program that saves by rename leaves the same content under another inode, and so does a restore from a copy.
+    for number, entry in enumerate((f"{KB}/_Governance", f"{KB}/_access.yaml", part.parent)):
+        copy = tmp_path / f"copy {number}"
+        (shutil.copytree if (stored / entry).is_dir() else shutil.copy2)(stored / entry, copy)
+        (stored / entry).rename(tmp_path / f"replaced {number}")
+        copy.rename(stored / entry)
     store_change.finish_disk_entries(writer, pending)
     store_change.finish_disk_entries(writer, pending)
     assert new_replica.read_bytes() == old_replica.read_bytes() == original_replica
@@ -1788,34 +1796,45 @@ def test_a_resumed_relayout_that_lost_a_class_keeps_readers_out_until_its_revert
     assert _classes(vault, (READING, FOLLOW_UP)) == {READING: ("health",), FOLLOW_UP: ("health",)}
 
 
-@pytest.mark.timeout(230)
-def test_from_every_state_of_the_marker_a_command_leads_to_a_readable_vault(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
-    """The table "Every state has one way on" in the design of adopt-root-vault-layout. Defect: a stop before the
-    commit locked the vault once the store revision moved, and an uncommitted revert had no way back.
+@dataclass
+class _Walk:
+    """The commands that walk the store-mode vault at `root` through the states of a relayout, each with a backup name
+    of its own."""
 
-    The states after a forward commit, and the refusal for a lost class, have their own tests above.
-    """
-    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
-    _settle_in_store(stored)
-    numbers = itertools.count()
+    root: Path
+    tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch
+    capsys: pytest.CaptureFixture
+    numbers: itertools.count = field(default_factory=itertools.count)
 
-    def command(action: str, *, saved: bool = True) -> list[str]:
+    def command(self, action: str, *, saved: bool = True) -> list[str]:
         """`action` with a backup of the store as it is now or, when a revert takes it itself, an unused filename."""
-        backup = tmp_path / f"backup {next(numbers)}.sqlite3"
+        backup = self.tmp_path / f"backup {next(self.numbers)}.sqlite3"
         if saved:
-            with layout.relayout_recovery(stored):
-                _backed_up(stored, backup)
+            with layout.relayout_recovery(self.root):
+                _backed_up(self.root, backup)
         return [
-            "store-mode", "relayout", "--vault", str(stored), "--backup", str(backup), action, "--why", "Walk the states",
+            "store-mode", "relayout", "--vault", str(self.root), "--backup", str(backup), action,
+            "--why", "Walk the states",
         ]
 
-    def run(arguments: list[str]) -> dict:
-        capsys.readouterr()
-        assert cli.main(arguments) == 0, capsys.readouterr().err
-        assert journal.load(stored) is None
-        return json.loads(capsys.readouterr().out)
+    def run(self, arguments: list[str]) -> dict:
+        self.capsys.readouterr()
+        assert cli.main(arguments) == 0, self.capsys.readouterr().err
+        assert journal.load(self.root) is None
+        return json.loads(self.capsys.readouterr().out)
 
-    def stop_after(holder, name: str, arguments: list[str]) -> journal.Pending:
+    def refused(self, arguments: list[str], *, behind_marker: bool) -> str:
+        """The error of `arguments`, which keep the marker only when one stood before them."""
+        self.capsys.readouterr()
+        assert cli.main(arguments) == 1
+        error = self.capsys.readouterr().err
+        assert (journal.load(self.root) is not None) is behind_marker, error
+        if behind_marker:
+            _end_the_lease(self.tmp_path)
+        return error
+
+    def stop_after(self, holder, name: str, arguments: list[str]) -> journal.Pending:
         """Stop the owner that runs `arguments` when `name` returns. No service starts on what it leaves."""
         step = getattr(holder, name)
 
@@ -1823,15 +1842,37 @@ def test_from_every_state_of_the_marker_a_command_leads_to_a_readable_vault(stor
             step(*args, **kwargs)
             raise OpError("STOPPED", "The owner stopped here.")
 
-        with monkeypatch.context() as patched:
+        with self.monkeypatch.context() as patched:
             patched.setattr(holder, name, stop)
-            assert cli.main(arguments) == 1
-        error = capsys.readouterr().err
+            error = self.refused(arguments, behind_marker=True)
         assert "STOPPED" in error, error
-        _end_the_lease(tmp_path)
         with pytest.raises(layout.LayoutError, match="relayout still needs to finish"):
-            layout.bind(stored)
-        return journal.load(stored)
+            layout.bind(self.root)
+        return journal.load(self.root)
+
+    def edit(self, path: str) -> None:
+        file = self.root / path
+        file.write_bytes(file.read_bytes() + b"\nAn edit in another program.\n")
+
+    def put_aside(self, path: str) -> None:
+        (self.root / path).rename(self.tmp_path / f"aside {next(self.numbers)}")
+
+
+@pytest.fixture
+def walk(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
+    monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
+    return _Walk(stored, tmp_path, monkeypatch, capsys)
+
+
+@pytest.mark.timeout(230)
+def test_from_every_state_of_the_marker_a_command_leads_to_a_readable_vault(walk):
+    """The table "Every state has one way on" in the design of adopt-root-vault-layout. Defect: a stop before the
+    commit locked the vault once the store revision moved, and an uncommitted revert had no way back.
+
+    The states after a forward commit, and the refusal for a lost class, have their own tests above.
+    """
+    stored = walk.root
+    _settle_in_store(stored)
 
     def move_the_revision() -> None:
         """Count one batch of a derivation pass, which commits no page."""
@@ -1839,34 +1880,116 @@ def test_from_every_state_of_the_marker_a_command_leads_to_a_readable_vault(stor
             tx.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
 
     # No marker, and no move to take back.
-    assert cli.main(command("--revert")) == 1
-    assert "RELAYOUT_NOTHING_TO_DO" in capsys.readouterr().err
+    assert "RELAYOUT_NOTHING_TO_DO" in walk.refused(walk.command("--revert"), behind_marker=False)
 
-    # A forward move without its commit: `--revert` cancels it, and `--apply` starts again.
-    stop_after(journal, "write_new", command("--apply"))
+    # A forward move without its commit: `--revert` cancels it, and `--apply` starts again. Neither does either while
+    # the layout record at its new place shows that the store is older than the vault tree.
+    walk.stop_after(journal, "write_new", walk.command("--apply"))
     move_the_revision()
-    assert run(command("--revert"))["status"] == "relayout_cancelled"
+    record = stored / layout.schema_folder(layout.Layout.ROOT) / layout.RECORD_NAME
+    record.parent.mkdir()
+    record.write_text(layout.record_text(layout.Layout.ROOT))
+    assert "already at its new place" in walk.refused(walk.command("--revert"), behind_marker=True)
+    shutil.rmtree(record.parent)
+    assert walk.run(walk.command("--revert"))["status"] == "relayout_cancelled"
     assert layout.of(stored) is layout.Layout.NESTED
-    stopped = stop_after(journal, "write_new", command("--apply"))
+    stopped = walk.stop_after(journal, "write_new", walk.command("--apply"))
     move_the_revision()
-    moved = run(command("--apply"))
+    moved = walk.run(walk.command("--apply"))
     assert moved["layout"] == "root" and moved["operation"] != stopped.operation
 
     # A move back without its commit: `--apply` cancels it.
-    stop_after(journal, "write_new", command("--revert"))
-    assert run(command("--apply"))["status"] == "relayout_cancelled"
+    walk.stop_after(journal, "write_new", walk.command("--revert"))
+    assert walk.run(walk.command("--apply"))["status"] == "relayout_cancelled"
     assert layout.of(stored) is layout.Layout.ROOT
 
     # A move back with its commit: `--apply` can only finish it, and nothing stays that blocks the next move.
-    stop_after(store_change, "land", command("--revert"))
-    assert run(command("--apply"))["layout"] == "nested"
+    walk.stop_after(store_change, "land", walk.command("--revert"))
+    assert walk.run(walk.command("--apply"))["layout"] == "nested"
     assert not (stored / "_Collections").exists()
 
     # The revert of an unfinished move, without its commit: the unfinished move stands again, and `--apply` ends it.
-    forward = stop_after(store_change, "land", command("--apply"))
-    assert stop_after(journal, "write_new", command("--revert", saved=False)).takes_back == forward
-    finished = run(command("--apply"))
+    forward = walk.stop_after(store_change, "land", walk.command("--apply"))
+    assert walk.stop_after(journal, "write_new", walk.command("--revert", saved=False)).takes_back == forward
+    finished = walk.run(walk.command("--apply"))
     assert (finished["layout"], finished["operation"]) == ("root", forward.operation)
+
+
+@pytest.mark.timeout(230)
+def test_a_changed_file_and_a_page_that_does_not_derive_never_lock_the_vault(walk):
+    """The table "Every refusal names its repair" in the same design. Defect: a file that another program changed after
+    the service stopped, and a page that did not derive, each stopped both commands, and their repair needed the
+    service that the marker keeps out."""
+    stored = walk.root
+    access = stored / KB / "_access.yaml"
+    access.write_bytes(b"readonly: []\nexcluded: []\n")
+    _settle_in_store(stored)
+    moved = plan(stored).moved
+    alpha = (stored / ALPHA).read_bytes()
+
+    def does_not_derive(patched: pytest.MonkeyPatch, page: str) -> None:
+        rederive_pages = derive.rederive_pages
+
+        def fail(tx, root, paths, **options):
+            if page in paths:
+                raise RuntimeError("no parser reads this page")
+            return rederive_pages(tx, root, paths, **options)
+
+        patched.setattr(derive, "rederive_pages", fail)
+
+    # Before the marker both are refused, and the service that repairs them can start.
+    for path in (ALPHA, f"{KB}/Records/Work/_collection.md"):
+        before = (stored / path).read_bytes()
+        walk.edit(path)
+        error = walk.refused(walk.command("--apply"), behind_marker=False)
+        assert f"changed or removed {path}" in error and "Start the service" in error, error
+        (stored / path).write_bytes(before)
+    with connection.open_writer(store_path(stored), lease_check=lambda: True) as handle, handle.transaction() as tx:
+        rederive.record_overlay_change(tx, tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0])
+    with walk.monkeypatch.context() as patched:
+        does_not_derive(patched, BETA)
+        error = walk.refused(walk.command("--apply"), behind_marker=False)
+    assert f"{BETA} does not derive: no parser reads this page. Start the service" in error, error
+    assert layout.of(stored) is layout.Layout.NESTED
+    _as_owner(stored, lambda _owner: None)
+
+    # Behind the marker the page is held at its old place, and the policy file is not the one that the marker recorded.
+    forward = walk.stop_after(store_change, "land", walk.command("--apply"))
+    walk.edit(ALPHA)
+    policy = access.read_bytes()
+    access.write_bytes(policy + b"# Saved in another program.\n")
+    error = walk.refused(walk.command("--apply"), behind_marker=True)
+    assert f"changed or removed {ALPHA}, so the relayout holds it" in error and "Move that file out" in error, error
+    walk.put_aside(ALPHA)
+    error = walk.refused(walk.command("--apply"), behind_marker=True)
+    assert f"{KB}/_access.yaml changed during the relayout. Put it back" in error, error
+    access.unlink()
+    access.write_bytes(policy)
+    assert walk.run(walk.command("--apply"))["operation"] == forward.operation
+    assert (stored / moved[ALPHA]).read_bytes() == alpha and not (stored / ALPHA).exists()
+
+    # The same edit before a move back.
+    walk.edit(moved[ALPHA])
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert f"changed or removed {moved[ALPHA]}" in error and "Start the service" in error, error
+    (stored / moved[ALPHA]).write_bytes(alpha)
+    assert walk.run(walk.command("--revert"))["layout"] == "nested"
+
+    # A revert takes back a move whose pages do not derive, and asks for an edit made since that move to be put aside.
+    walk.stop_after(store_change, "finish_projection", walk.command("--apply"))
+    walk.edit(moved[ALPHA])
+    with walk.monkeypatch.context() as patched:
+        does_not_derive(patched, moved[BETA])
+        error = walk.refused(walk.command("--apply"), behind_marker=True)
+        assert f"{moved[BETA]} does not derive" in error and "--revert, which does not need it" in error, error
+        error = walk.refused(walk.command("--revert", saved=False), behind_marker=True)
+        assert f"changed or removed {moved[ALPHA]}" in error and "Move that file out" in error, error
+        walk.put_aside(moved[ALPHA])
+        revert = walk.command("--revert", saved=False)
+        assert walk.run(revert)["layout"] == "nested"
+    assert (stored / ALPHA).read_bytes() == alpha
+    assert cli.main([*revert[:6], "--verify"]) == 0, walk.capsys.readouterr().err
+    assert json.loads(walk.capsys.readouterr().out)["graph_edges_checked"] is None
 
 
 @pytest.mark.timeout(140)
