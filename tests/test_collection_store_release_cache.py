@@ -687,6 +687,62 @@ def test_a_commit_from_another_connection_after_a_rolled_back_write_is_decided_a
         assert record_memory(store.root, "query", collection=CID)["total_matched"] == 1
 
 
+def _core_commits(path, *, free, marked=True, spreads=False):
+    """One page commit of the save core on a connection of its own, with the rows that it leaves."""
+    with closing(sqlite3.connect(path, timeout=5, isolation_level=None)) as other:
+        other.execute("BEGIN IMMEDIATE")
+        other.execute("UPDATE store_mode SET revision = revision + 1 WHERE id = 1")
+        if spreads:
+            other.execute("UPDATE item_rows SET governance_json = governance_json")
+        if marked:
+            counts = dict(other.execute("SELECT key, value FROM store_meta WHERE key LIKE 'core.%'"))
+            made = int(counts.get("core.commits", 0)) + 1
+            rows = {"core.commits": made, "core.revisions": int(counts.get("core.revisions", 0)) + 1,
+                    **({} if free else {"core.mixed": made})}
+            other.executemany("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)",
+                              [(key, str(value)) for key, value in rows.items()])
+        other.execute("COMMIT")
+
+
+@pytest.mark.parametrize(("commit", "keeps"), [
+    ({"free": True}, True), ({"free": False}, False), ({"free": True, "marked": False}, False),
+    ({"free": False, "marked": False, "spreads": True}, False)])
+def test_only_a_marked_collection_free_commit_of_the_core_keeps_the_release_decisions(store, commit, keeps):
+    """Dropped for every save of the core, they cost the next save its whole corpus admission. Kept across a commit
+    that spread a class to a row, they release the row that it withheld."""
+    create(store)
+    store.append_record(CID, item={"title": "One"}, item_key=KEY, why="seed")
+    store.connection.execute("INSERT OR REPLACE INTO store_mode(id, mode, revision, changed_at, release) "
+                             "VALUES (1, 'store', 1, '2026-01-01T00:00:00Z', 'invented')")
+    cache = store.handle.release_cache
+    _core_commits(store.handle.path, free=True)  # the first one has no earlier mark to be measured from
+    with request_scope(_external()), preview_store(store.root, store.handle):
+        store.inspect_collection(CID)
+    assert cache.states
+    _core_commits(store.handle.path, **commit)
+    cache.check()
+    assert bool(cache.states) is keeps
+
+
+def test_a_rolled_back_page_write_takes_out_only_what_it_decided(store):
+    """A derivation rolls back for each save that the core makes beside it. If that dropped every decision, the
+    next save would pay for its whole corpus admission. A decision made inside read rows that are gone."""
+    create(store)
+    store.append_record(CID, item={"title": "One"}, item_key=KEY, why="seed")
+    cache = store.handle.release_cache
+    with request_scope(_external()), preview_store(store.root, store.handle):
+        store.inspect_collection(CID)
+    before = dict(cache.states)
+    assert before
+    with pytest.raises(RuntimeError), store.handle.transaction(collection_free=True) as tx:
+        tx.execute("INSERT INTO store_meta(key, value) VALUES ('invented.row', '1')")
+        cache.remember(cache.decisions, "inside", object(), 8)
+        raise RuntimeError("the core waits for its turn")
+    cache.check()
+    assert dict(cache.states) == before
+    assert "inside" not in cache.decisions
+
+
 def test_a_drop_names_the_code_whose_write_the_cache_did_not_account(store):
     """A write that nothing accounted drops every kept view decision. A log that says only "unrecorded write"
     hides which job made it, so the drop names the package site or says the write bypassed managed accounting."""

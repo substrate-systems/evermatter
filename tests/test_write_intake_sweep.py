@@ -31,7 +31,13 @@ from test_write_intake import (
 from test_write_intake import drainer as drainer  # noqa: F401 - the fixture, by name
 from test_write_intake import managers as managers  # noqa: F401 - the fixture, by name
 
-from evermatter import write_intake, write_intake_kept, write_intake_sweep, writer_lease
+from evermatter import (
+    save_settle,
+    write_intake,
+    write_intake_kept,
+    write_intake_sweep,
+    writer_lease,
+)
 
 _SAVE_THEN_DIE = dedent(
     """
@@ -165,6 +171,25 @@ def test_a_sweep_cut_short_after_its_row_resumes_with_no_second_row(
 
     assert write_intake_sweep.sweep(vault) == 1
     assert len(_rows(vault)) == 1 and _claims_holding_an_input() == 0
+
+
+@pytest.mark.parametrize("landed", [False, True])
+def test_a_dead_claim_of_the_save_core_ends_as_the_store_decided(vault: Path, monkeypatch, landed: bool) -> None:
+    """Defect: judged by its target alone, a save that can never land read as unknown, so it was not sent again."""
+    collection = _ledger_declaring_a_status(vault)
+    guards, _row_id = _record_a_draft_entry(vault, collection)
+    _save_and_die(vault, "canonical_commit_started", _status_call(collection, "update", "published", **guards))
+    token = "0" * 32
+    with writer_lease.get_manager().idempotency._connect() as conn:  # noqa: SLF001
+        conn.execute("UPDATE mutations SET core_token = ? WHERE arguments IS NOT NULL", (token,))
+    monkeypatch.setattr(save_settle, "settle", lambda _root, asked: save_settle.Settled(asked, landed))
+
+    assert write_intake_sweep.sweep(vault) == 1
+
+    (row,) = _rows(vault)
+    assert (row["state"], json.loads(row["outcome"])) == (
+        "applied" if landed else "failed", {"swept": True, "committed": landed})
+    assert _claims_holding_an_input() == 0
 
 
 @pytest.mark.parametrize("expired", [False, True])

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import threading
 from collections import OrderedDict
+from collections.abc import Iterable, Mapping
 from pathlib import Path
 from sqlite3 import Connection
 from typing import TYPE_CHECKING
@@ -68,6 +69,34 @@ def advance(root: Path, before: tuple, after: tuple) -> None:
         found = _HELD.get(key)
         if found is not None and found[0] == before:
             _HELD[key] = (after, *found[1:])
+
+
+def stands_at(root: Path) -> tuple | None:
+    """The triple of the kept rows and resolver, or None when none are kept."""
+    with _LOCK:
+        found = _HELD.get(Path(root))
+    return None if found is None else found[0]
+
+
+def patch(
+    root: Path, before: tuple, after: tuple, entries: Mapping[str, str | None], deleted: Iterable[str],
+) -> None:
+    """Move the rows and resolver that stand at ``before`` to ``after``, where these pages have ``entries`` and
+    those are gone. The resolver is patched as a fork: a derivation may read the kept one."""
+    key = Path(root)
+    with _LOCK:
+        found = _HELD.get(key)
+    if found is None or found[0] != before:
+        return
+    gone = tuple(deleted)
+    rows = {**found[1], **entries}
+    for path in gone:
+        rows.pop(path, None)
+    resolver = found[2].fork()
+    resolver.on_entries_changed(entries.items(), gone)
+    with _LOCK:
+        if _HELD.get(key) is found:
+            _HELD[key] = (after, rows, resolver)
 
 
 def held(root: Path, triple: tuple | None) -> tuple[dict[str, str | None], vault.WikilinkResolver] | None:

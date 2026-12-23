@@ -620,6 +620,11 @@ class _UnboundedJoinVisitor(ast.NodeVisitor):
 # These declarations stay test-local and name the owning bound or lifetime.
 _DECLARED_UNBOUNDED_JOINS = {
     (
+        "save_route.py",
+        "Route._keep_fresh",
+        "self._stale.wait",
+    ): "the daemon thread that reads the save core's state ahead sleeps until the vault changed; no request waits for it",
+    (
         "semantic_contract.py",
         "_build_corpus_context_with_census",
         "flight.done.wait",

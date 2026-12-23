@@ -1,0 +1,201 @@
+"""Settle a save that the save core was asked for, so that it happens exactly once.
+
+Each save that may go to the core has a token T. The door writes T into the save's idempotency claim before it
+asks the core (`claim`), and the core's commit begins with the unique row `core.outcome.T` = ``saved``. When the
+core says nothing, this process inserts the same row as ``cancelled`` (`settle`), so the store decides: either
+the core's commit stands, or it can never land. A save that is served here afterwards turns ``cancelled`` into
+``saved`` in the transaction that holds its pages (`turn`), so a kill at any point leaves one provable outcome.
+
+Only the value ``saved`` proves a save. The core's commit also holds `RESULT` + T, the terminal and the
+intents of its reply as JSON, from which a lost reply is followed and a retry is answered, and its revision.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import sqlite3
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any
+
+from .cli_ops import OpError
+
+if TYPE_CHECKING:
+    from .writer_lease import IdempotencyStore
+
+OUTCOME, RESULT = "core.outcome.", "core.result."
+SAVED, CANCELLED = "saved", "cancelled"
+#: How long a core may keep this process from the vault boundary or the store's write lock before it is killed.
+CORE_HOLD_SECONDS = 2.0
+#: How long a claim is settled from its token. The core drops an outcome row seven days after its commit, and a
+#: dropped row would read as a save that never landed, so a claim stops one day earlier.
+CLAIM_SECONDS = 6 * 86_400.0
+_INSERT = "INSERT INTO store_meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO NOTHING"
+_TURN = _INSERT.replace("NOTHING", f"UPDATE SET value = excluded.value WHERE value = '{CANCELLED}'")
+
+
+@dataclass(frozen=True)
+class Settled:
+    """The outcome of ``token``, which no process can change any more, except this save's own commit here."""
+
+    token: str
+    saved: bool
+    #: The terminal that the core's commit stored, or None where a commit of this process saved it.
+    result: dict[str, Any] | None = None
+    #: The work that the core left to the door with it (`save_door.follow_saved`).
+    intents: list[dict[str, Any]] = field(default_factory=list)
+
+
+@dataclass
+class _Serving:
+    token: str
+    #: Whether a transaction of this save turned the outcome. Its later transactions then find ``saved``.
+    turned: bool = field(default=False)
+
+
+#: The token that arrived with this request, in a cell that the request's outermost claim empties.
+_ARRIVED: ContextVar[list[str] | None] = ContextVar("evermatter_save_token", default=None)
+_SERVING: ContextVar[_Serving | None] = ContextVar("evermatter_save_served", default=None)
+
+
+def _token(token: str) -> str:
+    if uuid.UUID(token).hex != token:
+        raise ValueError("a save token is 32 lowercase hexadecimal digits")
+    return token
+
+
+@contextmanager
+def arriving(token: str) -> Iterator[None]:
+    """Bind the token of a save that the core was asked for to the request that now serves it here."""
+    bound = _ARRIVED.set([_token(token)])
+    try:
+        yield
+    finally:
+        _ARRIVED.reset(bound)
+
+
+def arrived() -> str | None:
+    """This request's token, once: a mutation inside the save is not the save."""
+    cell = _ARRIVED.get()
+    return cell.pop() if cell else None
+
+
+@contextmanager
+def serving(token: str | None) -> Iterator[None]:
+    """Serve the save of a cancelled ``token`` in the body, whose own commit makes it ``saved``."""
+    bound = None if token is None else _SERVING.set(_Serving(token))
+    try:
+        yield
+    finally:
+        if bound is not None:
+            _SERVING.reset(bound)
+
+
+def turn(tx: sqlite3.Connection, *, requested: bool = False) -> None:
+    """Make the save that this request serves ``saved``, in the open transaction that holds its pages or rows.
+
+    An earlier step of the command does not count unless it is ``requested``: `writer_lease.mutation_step`
+    explains the two. A request without a token pays one context lookup.
+    """
+    save = _SERVING.get()
+    if save is None:
+        return
+    from . import writer_lease
+
+    if writer_lease.in_mutation_step() and not requested:
+        return
+    if tx.execute(_TURN, (OUTCOME + save.token, SAVED)).rowcount == 1:
+        save.turned = True
+    elif not save.turned:
+        # Someone else saved it. This transaction rolls back, and the claim keeps the token for the next retry.
+        raise writer_lease.committed_result_lost()
+
+
+def settle(vault_root: Path, token: str) -> Settled:
+    """Cancel ``token`` unless it is saved, and return the outcome that stands.
+
+    A core that keeps the boundary or the store's write lock past `CORE_HOLD_SECONDS` is killed, and the settling
+    is tried once more. Raises `MUTATION_ACKNOWLEDGEMENT_PENDING` when another holder still keeps it out, or when
+    this process does not serve the store: the claim then stands, and the caller's retry settles.
+    """
+    from . import save_door
+    from .vault_store import projector
+
+    root = Path(vault_root).resolve()
+    try:
+        return _decide(root, _token(token))
+    except (OpError, sqlite3.OperationalError, projector.StoreNotServed) as error:
+        if not isinstance(error, projector.StoreNotServed) and not _kept_out(error):
+            raise
+        if save_door.kill(root):
+            with contextlib.suppress(OpError, sqlite3.OperationalError):
+                return _decide(root, token)
+        raise OpError(
+            "MUTATION_ACKNOWLEDGEMENT_PENDING",
+            "The save's outcome is not known yet, because its store cannot be asked now.",
+            "Send the same call again shortly.",
+            details={"status": "uncertain", "committed": None},
+        ) from error
+
+
+def _kept_out(error: Exception) -> bool:
+    if isinstance(error, OpError):
+        return error.code == "MUTATION_BUSY"
+    return error.sqlite_errorcode & 0xFF in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED)
+
+
+def _decide(root: Path, token: str) -> Settled:
+    """Insert ``cancelled`` under the boundary and the store's write lock, and read what stands."""
+    from . import writer_lease
+    from .collection_store import connection, preview, runtime
+    from .vault_store import projector
+
+    def work(writer: Any) -> Settled:
+        manager = writer_lease.active_manager()
+        with manager.projection_guard(
+            root, operation="save_settle", holder_kind="command", acquire_seconds=CORE_HOLD_SECONDS,
+        ):
+            raw = writer.connection
+            raw.execute(f"PRAGMA busy_timeout={int(CORE_HOLD_SECONDS * 1000)}")
+            try:
+                with writer.handle.transaction(collection_free=True) as tx:
+                    tx.execute(_INSERT, (OUTCOME + token, CANCELLED))
+                    found = dict(tx.execute("SELECT key, value FROM store_meta WHERE key IN (?, ?)",
+                                            (OUTCOME + token, RESULT + token)))
+            finally:
+                raw.execute(f"PRAGMA busy_timeout={connection.BUSY_TIMEOUT_MS}")
+        kept = json.loads(found.get(RESULT + token, '{"terminal": null, "intents": []}'))
+        return Settled(token, found[OUTCOME + token] == SAVED, kept["terminal"], kept["intents"])
+
+    writer = preview.bound_writer(root)
+    if writer is not None:
+        return work(writer)
+    server = runtime._server(root)
+    if server is None:
+        raise projector.StoreNotServed("no running service serves this vault's store")
+    return server.call(lambda: work(preview.bound_writer(root)), wake_maintenance=False)
+
+
+def claim(store: IdempotencyStore, key: str, digest: str, token: str) -> bool:
+    """Write ``token`` into the save's claim, before the core is asked. False when the key has a claim already:
+    the worker then serves the call, and settles or replays that claim.
+
+    The claim names no owner, because the token decides it and not the door's life.
+    """
+    with store._connect() as conn:
+        return conn.execute(
+            "INSERT INTO mutations(key, digest, state, updated_at, core_token) VALUES (?, ?, 'executing', ?, ?) "
+            "ON CONFLICT(key) DO NOTHING", (key, digest, store.clock(), _token(token)),
+        ).rowcount == 1
+
+
+def release(store: IdempotencyStore, key: str, token: str) -> None:
+    """Drop the door's claim after the core refused the save before any write."""
+    with store._connect() as conn:
+        conn.execute("DELETE FROM mutations WHERE key = ? AND core_token = ? AND state = 'executing' "
+                     "AND owner IS NULL", (key, token))

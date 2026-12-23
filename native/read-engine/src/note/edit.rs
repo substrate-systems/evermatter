@@ -1,0 +1,280 @@
+//! What an edit of a stored note stores and answers (`edit.edit`, `multi_edit.multi_edit`), for the edits of its text
+//! and of its tags. The other edits go back to Python.
+
+use rusqlite::{Connection, OptionalExtension};
+use serde::Deserialize;
+use serde_json::Value;
+
+use super::args::{clean_tags, has_plain_lines, is_plain, reason, Detail};
+use super::edited::{live, replaced, sectioned, Position, View};
+use super::existing::{Edit, Held, Sides};
+use super::logged::Record;
+use super::names::{settled, Resolver};
+use super::page::Side;
+use super::relations::Others;
+use super::review::Previewed;
+use super::rules::Rules;
+use super::terminal::{none, object, Note};
+use super::{back, clock, links, require, tags, units, Vault};
+use crate::derive::inputs::Layout;
+use crate::derive::resolve::{Found, Names};
+use crate::derive::text::is_line_end;
+use crate::derive::unicode::strip;
+use crate::edge::text::edited::{self, edited};
+use crate::json::J;
+use crate::protocol::Reason::{ArgsUnported, PageUnported, VaultLayout};
+use crate::read::is_short_id;
+use crate::save::plan::Plan;
+use crate::save::{Refusal, Request};
+use crate::sha256::hex_digest;
+
+/// How the audit rows name the save, and how its history does.
+const COMMAND: &str = "edit_memory";
+const OPERATION: &str = "edit";
+/// How the log names an edit of several places.
+const BATCH: &str = "multi_edit";
+/// What the title of a page may not hold where a link shows it: a reader would take it for the link's own marks
+/// (`vault._LINK_TITLE_REFUSED`).
+const MARKS: [char; 8] = ['#', '|', '[', ']', '`', '\r', '\n', '/'];
+
+/// The public tool's arguments (`public_tools.EditNote`). A field that this engine does not know gives the call back.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Wire {
+    note: String,
+    why: String,
+    action: Action,
+    old_text: Option<String>,
+    new_text: Option<String>,
+    replace_all: Option<bool>,
+    edits: Option<Vec<Pair>>,
+    heading: Option<String>,
+    position: Option<Position>,
+    create_missing: Option<bool>,
+    body: Option<String>,
+    tags: Option<Vec<String>>,
+    unlinked_reason: Option<String>,
+    review: Option<String>,
+    preview: Option<bool>,
+    /// How long the reply is. The door makes the reply from the stored terminal.
+    #[serde(rename = "detail")]
+    _detail: Option<Detail>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Action {
+    ReplaceText,
+    ReplaceSection,
+    ReplaceBody,
+    SetTags,
+}
+
+/// One text for another.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Pair {
+    old_text: String,
+    new_text: String,
+    replace_all: Option<bool>,
+}
+
+struct Call {
+    note: String,
+    why: String,
+    change: Change,
+    /// Why the note has no relation (`unlinked_reason`).
+    reason: Option<String>,
+    review: Option<Previewed>,
+}
+
+enum Change {
+    Text(Pair),
+    Batch(Vec<Pair>),
+    Section { heading: String, position: Position, is_made: bool, text: String },
+    Body(String),
+    Tags(Vec<String>),
+}
+
+fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
+    let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
+    require(wire.preview != Some(true), ArgsUnported)?; // it commits nothing
+    let (pair, section) = ((wire.old_text, wire.new_text), (wire.heading, wire.position, wire.create_missing));
+    // What each action takes besides its own fields is an error that Python words.
+    let (parts, whole) = ((pair, wire.replace_all, wire.edits), (section, wire.body, wire.tags));
+    let change = match (wire.action, parts, whole) {
+        (Action::ReplaceText, ((Some(old), Some(new)), replace_all, None), ((None, None, None), None, None)) => {
+            Change::Text(Pair { old_text: old, new_text: new, replace_all })
+        }
+        (Action::ReplaceText, ((None, None), None, Some(edits)), ((None, None, None), None, None)) => {
+            Change::Batch(edits)
+        }
+        // Only the id of the page tells which text the caller has read.
+        (Action::ReplaceBody, ((None, None), None, None), ((None, None, None), Some(body), None)) => {
+            require(is_short_id(&wire.note), ArgsUnported)?;
+            Change::Body(body)
+        }
+        (Action::SetTags, ((None, None), None, None), ((None, None, None), None, Some(tags))) => {
+            Change::Tags(clean_tags(tags, rules)?)
+        }
+        (Action::ReplaceSection, ((None, Some(text)), None, None), ((Some(heading), position, made), None, None)) => {
+            let position = position.unwrap_or_default();
+            Change::Section { heading, position, is_made: made == Some(true), text }
+        }
+        _ => return Err(back(ArgsUnported)),
+    };
+    let given: Vec<&String> = match &change {
+        Change::Text(pair) => vec![&pair.new_text],
+        Change::Batch(pairs) => pairs.iter().map(|pair| &pair.new_text).collect(),
+        Change::Section { heading, text, .. } => vec![heading, text],
+        Change::Body(text) => vec![text],
+        Change::Tags(_) => Vec::new(),
+    };
+    for text in given.into_iter().chain([&wire.why]) {
+        require(is_plain(text, rules)? && has_plain_lines(text), ArgsUnported)?;
+    }
+    // The log writes a link in another way, and quotes each line of what it is told.
+    let is_line = |text: &str| !text.contains("[[") && !text.contains(is_line_end);
+    let is_told = !matches!(&change, Change::Section { heading, .. } if !is_line(heading));
+    require(is_told && is_line(strip(&wire.why)) && !strip(&wire.why).is_empty(), ArgsUnported)?;
+    let review = wire.review.map(Previewed::read).transpose()?;
+    Ok(Call { note: wire.note, why: wire.why, change, reason: reason(wire.unlinked_reason)?, review })
+}
+
+/// What the caller's words become on the page, and what the caller sees of the page.
+struct Writer<'a, 's> {
+    store: &'a Connection,
+    rules: &'a Rules,
+    layout: &'a Layout,
+    names: &'a Names<'s>,
+}
+
+impl Writer<'_, '_> {
+    /// The body with one text for another.
+    fn replaced(&self, body: &str, pair: &Pair) -> Result<String, Refusal> {
+        require(pair.old_text != pair.new_text, ArgsUnported)?;
+        let view = View::of(body, |target| self.title(target))?;
+        let asked = (pair.old_text.as_str(), pair.new_text.as_str(), pair.replace_all == Some(true));
+        replaced(body, &view, asked, |text| self.written(text))
+    }
+
+    fn written(&self, text: &str) -> Result<String, Refusal> {
+        links::written(text, self.names, self.layout, &self.rules.editor)
+    }
+
+    /// The one page that a target leads to.
+    fn page(&self, target: &str) -> Result<Option<String>, Refusal> {
+        Ok(match self.names.find(target, self.layout)? {
+            Found::Pages(mut paths) if paths.len() == 1 => paths.pop(),
+            _ => None,
+        })
+    }
+
+    /// What a link's target reads as: its page's title, where that title leads back to the page.
+    fn title(&self, target: &str) -> Result<Option<String>, Refusal> {
+        let Some(path) = self.page(target)? else { return Ok(None) };
+        let title = "SELECT title FROM pages WHERE path = ? AND in_vault = 1";
+        let title = match self.store.query_row(title, [&path], |row| row.get(0)).optional()? {
+            Some(title) => title,
+            None => self.rules.loose.get(&path).and_then(|(title, _)| title.clone()),
+        };
+        let title = strip(title.as_deref().unwrap_or_default());
+        let link = format!("[[{title}]]");
+        let is_link = !title.is_empty() && !title.contains(MARKS) && live(&link).first() == Some(&(0..link.len()));
+        if !is_link || self.page(title)? != Some(path) {
+            return Ok(None);
+        }
+        Ok(Some(format!("{title}{}", target.find('#').map_or("", |at| &target[at..]))))
+    }
+}
+
+pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
+    let vault = Vault::of(request, store)?;
+    let (inputs, rules) = (&*vault.inputs, &*vault.rules);
+    let call = read(&request.args, rules)?;
+    settled(store, inputs, rules)?;
+    // Python brings the index pages up to date on every edit.
+    require(rules.listing.is_some(), VaultLayout)?;
+    let names = Resolver::over(store, inputs, rules)?;
+    let held = Held::load(store, inputs, names.page(&call.note)?)?;
+    let [at, mut second] = clock(&request.given)?;
+    if let Some(preview) = &call.review {
+        second = preview.stamp(request.given.at_ns)?.to_owned();
+    }
+
+    let writer = Writer { store, rules, layout: &inputs.layout, names: names.names() };
+    let mut body = edited::body(&held.text.stored).to_owned();
+    let mut tagged = None;
+    let (op, changed) = match &call.change {
+        Change::Text(pair) => {
+            body = writer.replaced(&body, pair)?;
+            (OPERATION, "body (surgical)".to_owned())
+        }
+        Change::Batch(pairs) => {
+            require(!pairs.is_empty(), ArgsUnported)?;
+            for pair in pairs {
+                body = writer.replaced(&body, pair)?;
+            }
+            (BATCH, format!("body ({} surgical edits)", pairs.len()))
+        }
+        Change::Section { heading, position, is_made, text } => {
+            body = sectioned(&body, heading, *position, *is_made, &writer.written(text)?)?;
+            (OPERATION, format!("body (section: {heading})"))
+        }
+        Change::Body(text) => {
+            body = writer.written(text)?;
+            (OPERATION, "body".to_owned())
+        }
+        Change::Tags(tags) => {
+            let new = rules.new.as_ref().ok_or_else(|| back(VaultLayout))?;
+            tags::check(store, tags, new, &rules.routing.words)?;
+            tagged = Some(tags.as_slice());
+            (OPERATION, "tags".to_owned())
+        }
+    };
+    let new = held.with(store, inputs, edited(&held.text.stored, &body, &second, tagged))?;
+    // An edit that changes nothing has no entry in the history.
+    let has_new_tags = new.text.fields.get("tags") != held.text.fields.get("tags");
+    require(new.text.body != held.text.body || has_new_tags, PageUnported)?;
+
+    let (before, after) = (held.page(store, &vault, &held.text)?, held.page(store, &vault, &new.text)?);
+    let (note, units) = (Side::of(&after, rules)?, units(&after)?);
+    require(!units.is_empty(), PageUnported)?; // Python keeps no note without a unit
+    let note = Note { rules, inputs, side: &note, units: &units };
+    // Without the time of the day the token of a repeated call is the same.
+    let day = second.split('T').next().unwrap_or_default();
+    let token = [day, op, &held.path, &call.why, &new.text.stored].join("\0");
+    let record = Record {
+        token: &format!("edit:{}", hex_digest(token.as_bytes())),
+        kind: "edit",
+        path: &held.path,
+        before: Some(&held.base.sha256),
+        after: &after.source_hash,
+        at: &at,
+        placement: None,
+    };
+    let told = format!("> Edit via evermatter. {} Changed: {changed}.{}", strip(&call.why), record.block());
+    let edit = Edit {
+        command: COMMAND,
+        operation: OPERATION,
+        logged: (op, &second, told),
+        stamp: &second,
+        why: Some(call.why.clone()),
+        reason: call.reason.as_deref(),
+        review: call.review.as_ref(),
+        relations: None,
+        named: None,
+    };
+    let (vault, held, before, after) = (&vault, &held, &before, &after);
+    let sides = Sides { request, store, vault, held, before, after, note };
+    let leaf = |semantic: J| {
+        let mut leaf = vec![("path", J::str(&held.path))];
+        if let Change::Batch(pairs) = &call.change {
+            leaf.push(("edits_applied", J::Int(pairs.len() as i64)));
+        }
+        leaf.extend([("warnings", none()), ("semantic", semantic)]);
+        Ok(object(leaf))
+    };
+    let others = Others::new(store, inputs, rules);
+    sides.plan(names.names(), edit, new.body.clone(), others, request.given.ids(), leaf)
+}

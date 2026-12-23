@@ -1,0 +1,100 @@
+"""What a door states of the vault with the save of a record or a plan item, as `src/record/mod.rs` reads it.
+
+Each rule of Planning comes from the function that applies it to Python's own saves, so the engine names no value of the
+registry. A release is decided for the caller of one save, so nothing here is kept for the next (`save_state`).
+"""
+
+from __future__ import annotations
+
+import unicodedata
+from itertools import product
+from pathlib import Path
+from types import SimpleNamespace
+
+from . import (
+    collection_profiles,
+    context_refs,
+    planning,
+    read_engine_client,
+    record_governance,
+    save_state_rows,
+    vault,
+)
+from . import structured_collections as collections
+from .collection_store import ownership
+from .governance import artifact_census
+from .planning_values import PlanningValues
+from .vault_store import read
+
+STANDING = ("lifecycle", "commitment", "horizon")
+
+
+def state(vault_root: Path, *, plans: bool) -> dict[str, dict[str, object]]:
+    """The parts of the frame's ``state``, for the caller of this request: ``plans`` only for a plan item."""
+    with read.snapshot(vault_root) as view:
+        after = view.audit_point()  # first, so that everything below is at least as new
+    return {
+        "records": read_engine_client.records_frame_state(vault_root, {}, flat=True, pending_saves=0),
+        "record": {"vault": str(vault_root), "excluded": sorted(vault.EXCLUDED_FRONTMATTER_FIELDS),
+                   "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after)},
+        **({"plans": _plans(vault_root)} if plans else {}),
+    }
+
+
+def _registered(values: PlanningValues, name: str) -> list[str]:
+    """Every value of a field, one that the registry has given up too."""
+    return [key.removeprefix(f"{name}.") for key in values._registered(name) if key.startswith(f"{name}.")]  # noqa: SLF001
+
+
+def _plans(vault_root: Path) -> dict[str, object]:
+    values, shipped = PlanningValues(vault_root), PlanningValues(None)
+    defaults = planning.normalize_item({"title": "."}, vault_root=vault_root, validate_motivation=False)
+    kinds, statuses = _registered(values, "kind"), _registered(values, "status")
+    done = [status for status in statuses if values.planning_class(status) == "done"]
+    asks_for_a_result = SimpleNamespace(schema=SimpleNamespace(fields={"results": None}))
+
+    def parents(known: PlanningValues) -> dict[str, list[str]]:
+        found = {kind: known.find("kind", kind) for kind in _registered(known, "kind")}
+        return {kind: list(entry.attributes["parents"]) for kind, entry in found.items()}
+
+    return {
+        "file_titles": _file_titles(vault_root),
+        "prefixes": [context_refs.stored(collections.PLAN_REF_PREFIX), collections.PLAN_REF_PREFIX],
+        "defaults": {name: value for name, value in defaults.items() if name != "title"},
+        "governed": {name: list(values.values(name)) for name in values.fields()},
+        "required": sorted(planning._AREA_FORBIDDEN & set(values.fields())),  # noqa: SLF001
+        "standings": {status: _standing(values, status) for status in statuses},
+        "areas": [kind for kind in kinds if planning._is_area({"kind": kind})],  # noqa: SLF001
+        "parents": parents(values),
+        "shipped_parents": parents(shipped),
+        "committed": [value for value in _registered(values, "commitment")
+                      if planning._committed({"commitment": value})],  # noqa: SLF001
+        "done": done,
+        "no_result": planning.completion_advisory(vault_root, asks_for_a_result, {}, {"status": done[0]}),
+    }
+
+
+def _standing(values: PlanningValues, status: str) -> dict[str, list[str]]:
+    """What an item of a status may be, asked of the rule for each combination of values."""
+    named = (sorted(planning._LIFECYCLES), _registered(values, "commitment"), _registered(values, "horizon"))  # noqa: SLF001
+    allowed = set()
+    for standing in product(*named):
+        try:
+            planning._validate_lifecycle({"status": status, **dict(zip(STANDING, standing, strict=True))}, values, None)  # noqa: SLF001
+        except collections.CollectionError:
+            continue
+        allowed.add(standing)
+    parts = [sorted({standing[at] for standing in allowed}) for at in range(len(STANDING))]
+    if allowed != set(product(*parts)):
+        raise ValueError(f"no list for each field says what an item of status {status} may be")
+    return dict(zip(STANDING, parts, strict=True))
+
+
+def _file_titles(vault_root: Path) -> list[str]:
+    """The folded title of each plan that is kept in files, as `records_frame_state` gives them for records."""
+    with record_governance.authorization_pass(vault_root):
+        files = collections.discover_file_manifests(
+            vault_root, ownership.current(vault_root), lambda path: record_governance._authorize(vault_root, path),  # noqa: SLF001
+            [], listing=artifact_census.vault_listing(vault_root))
+    return sorted(vault.title_key(manifest.title) for manifest in files
+                  if manifest.semantic_profile == collection_profiles.PLANNING_PROFILE.name)

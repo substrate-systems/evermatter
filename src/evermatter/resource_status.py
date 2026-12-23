@@ -229,6 +229,8 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
         original_fixity,
         read_engine_client,
         runtime_resources,
+        save_audit,
+        save_route,
         vault_backup,
     )
 
@@ -248,11 +250,13 @@ def collect(vault_root: Path | None = None) -> dict[str, Any]:
         "media_brakes": media_brakes.status(),
         "compute": runtime_resources.status(),
         "read_engine": read_engine_client.status(),
+        "save_core": save_route.status(),
         "asr": asr_runtime_status(),
         "cuda": cuda_accounting_if_initialized(),
         "dreamer": dreamer.status(),
         "originals": original_fixity.status(vault_root),
         "vault_backup": vault_backup.status(vault_root),
+        "save_audit": save_audit.status(vault_root),
     }
 
 

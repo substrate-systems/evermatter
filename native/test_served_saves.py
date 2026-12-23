@@ -1,0 +1,54 @@
+"""The engine plans, commits and answers a save as Python does, seen from the service's own door.
+
+`write_conformance --candidate served` serves each case twice: by Python, and by Python's door with the engine behind it.
+It compares every row, file, log line and reply. What the engine does otherwise by design is declared there, by field.
+
+Run it with the engine that ``EVERMATTER_READ_ENGINE_BINARY`` names:
+``PYTHONPATH=src:benchmarks pytest native/test_served_saves.py``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "benchmarks"))
+
+from write_conformance import cli, served  # noqa: E402
+
+pytestmark = [
+    pytest.mark.timeout(1500),
+    pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine"),
+]
+
+
+@pytest.mark.parametrize("layout", ["root", "nested"])
+@pytest.mark.parametrize(("command", "python_keeps"), [
+    ("add_observation", {"args_unported", "name_unresolved", "not_owner", "registry_skew", "vault_layout"}),
+    ("create_note", {"args_unported", "derivation_behind", "vault_layout"}),
+    ("edit_note", {"args_unported", "name_unresolved", "not_owner"}),
+    ("save_episode", {"args_unported", "derivation_behind"}),
+    ("add_record", {"args_unported"}),
+    ("edit_record", {"args_unported"}),
+    ("add_plan_item", {"args_unported"}),
+    ("edit_plan_item", set()),
+])
+def test_a_save_of_the_engine_stores_and_answers_what_python_does(
+    command: str, python_keeps: set[str], layout: str, tmp_path: Path, capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A row, a file or a field of the answer that the engine gets wrong, and a call that it hands back for a new reason."""
+    assert cli.main(["--candidate", "served", "--command", command, "--layout", layout, "--out", str(tmp_path)]) == 0, \
+        "\n".join(capsys.readouterr())
+    board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
+    assert (board["different"], board["broken"]) == (0, [])
+    made = board["layouts"][layout]["commits"]
+    assert made.pop("core") > 0
+    assert {name.removeprefix(f"Python: {command} ") for name in made} == python_keeps
+    # The daily audit judges the same saves from the store and the journal alone, and Python's own pages beside them.
+    for audit in board["audits"].values():
+        assert (audit["state"], audit["saves_unread"], audit["python"]["rows"]["different"]) == ("checked_pages_equal", {}, 0), audit
+        assert audit["commands"][command]["rows"]["checked"] > 0

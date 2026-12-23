@@ -1,7 +1,8 @@
 //! The socket server: one thread per client connection, one frame at a time on each.
 
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::io::{self, BufReader};
+use std::io::{self, BufRead, BufReader};
 use std::os::unix::io::{AsRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,12 +10,13 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
 use crate::frame::{decode_object, read_frame, write_frame, FrameError, MAX_REQUEST_BYTES};
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::records;
+use crate::save::Saves;
 use crate::store::{Store, Window};
 
 /// The engine stops its own work this long before the client's budget runs out, so its reply arrives in time.
@@ -32,6 +34,7 @@ struct Counters {
 
 pub struct Engine {
     store: Arc<Store>,
+    saves: Saves,
     counters: Mutex<Counters>,
     connections: AtomicUsize,
     memory_grant_bytes: Option<u64>,
@@ -41,6 +44,7 @@ impl Engine {
     pub fn new(memory_grant_bytes: Option<u64>) -> Arc<Engine> {
         Arc::new(Engine {
             store: Arc::new(Store::new()),
+            saves: Saves::default(),
             counters: Mutex::new(Counters::default()),
             connections: AtomicUsize::new(0),
             memory_grant_bytes,
@@ -80,6 +84,7 @@ impl Engine {
         let mut reader = BufReader::new(read_half);
         let mut writer = stream;
         let mut greeted = false;
+        let session = self.saves.session();
         loop {
             let body = match read_frame(&mut reader, MAX_REQUEST_BYTES) {
                 Ok(Some(body)) => body,
@@ -104,6 +109,9 @@ impl Engine {
                 let _ = self.write(&mut writer, &self.refuse(id, Reason::HandshakeRequired));
                 return;
             }
+            if op == "confirm" {
+                continue; // the answer to a question of a save that ended without it
+            }
             let (answer, keep) = match op.as_str() {
                 "hello" if frame.get("v").and_then(Value::as_u64) == Some(PROTOCOL_VERSION) => {
                     greeted = true;
@@ -115,6 +123,16 @@ impl Engine {
                     Some(epoch) => (json_bytes(&self.control(id, &op, epoch)), true),
                     None => (json_bytes(&self.refuse(id, Reason::BadFrame)), false),
                 },
+                "grant" => (json_bytes(&session.grant(id, frame)), true),
+                "save" => {
+                    let (reader, whole) = (RefCell::new(&mut reader), Cell::new(true));
+                    let reply = session.save(id, frame, &self.store, received, &|question, until| {
+                        let answer = ask(&mut reader.borrow_mut(), question, until);
+                        whole.set(answer.is_ok());
+                        answer.ok().flatten()
+                    });
+                    (json_bytes(&reply), whole.get())
+                }
                 // A reply goes straight to bytes: its `reply` keeps the field order the engine rendered.
                 _ => match Request::parse(frame) {
                     Ok(request) => (
@@ -183,14 +201,17 @@ impl Engine {
             "id": id, "op": "status", "status": "ok",
             "store": self.store_state(),
             "connections": self.connections.load(Ordering::Acquire),
+            "saves": self.saves.status(),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
             "memory_grant_bytes": self.memory_grant_bytes,
         })
     }
 
-    /// `close` returns only after every window ended and every connection closed: the ack is the proof.
+    /// `close` returns only after the save lease and every window ended and every connection closed: the ack is the
+    /// proof.
     fn control(&self, id: Option<String>, op: &str, epoch: i64) -> Value {
         if op == "close" {
+            self.saves.close();
             self.store.close();
         } else {
             self.store.reopen(epoch);
@@ -214,7 +235,7 @@ impl Engine {
             match self.store.begin(&request.store, deadline, Some(door)) {
                 // The window drops at the end of this arm, before the reply is written.
                 Ok(mut window) => {
-                    let revision = window.revision;
+                    let revision = window.commit_seq;
                     let admitted = admitted.ok().flatten();
                     match run(&request, admitted.as_ref(), &mut window) {
                         Ok(reply) => reply,
@@ -259,13 +280,32 @@ fn run(request: &Request, admitted: Option<&Admitted>, window: &mut Window) -> R
     }
 }
 
+/// Ask the client one question in the middle of its request. None when no answer comes until `until`. An error leaves the
+/// stream inside a frame, or ended.
+fn ask(
+    reader: &mut BufReader<UnixStream>, question: &Value, until: Instant,
+) -> Result<Option<Map<String, Value>>, FrameError> {
+    write_frame(&mut reader.get_ref(), &json_bytes(question)).map_err(FrameError::Io)?;
+    let left = until.saturating_duration_since(Instant::now()).max(Duration::from_millis(1));
+    reader.get_ref().set_read_timeout(Some(left)).map_err(FrameError::Io)?;
+    let answer = match reader.fill_buf() {
+        Err(error) if matches!(error.kind(), io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut) => Ok(None),
+        _ => read_frame(reader, MAX_REQUEST_BYTES)
+            .and_then(|body| body.ok_or(FrameError::Truncated))
+            .and_then(|body| decode_object(&body))
+            .map(Some),
+    };
+    reader.get_ref().set_read_timeout(None).map_err(FrameError::Io)?;
+    answer
+}
+
 /// A frame body. Serialising the engine's own values cannot fail; `null` keeps the connection's
 /// one-reply-per-frame rule if it ever did.
 fn json_bytes(value: &impl Serialize) -> Vec<u8> {
     serde_json::to_vec(value).unwrap_or_else(|_| b"null".to_vec())
 }
 
-fn thread_cpu_ms() -> f64 {
+pub(crate) fn thread_cpu_ms() -> f64 {
     let mut spent = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,

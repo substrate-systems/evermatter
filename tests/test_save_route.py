@@ -1,0 +1,155 @@
+"""What the status says of the save core. `native/test_save_route.py` holds the route itself, with the engine."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from evermatter import __main__ as cli
+from evermatter import metrics, mode, read_engine_client, resource_status, save_protocol, save_route
+from evermatter.collection_store import connection
+from evermatter.governance import policy
+
+PORTED = (
+    "add_observation", "add_plan_item", "add_record", "create_note", "edit_note", "edit_plan_item", "edit_record", "save_episode",
+)
+
+
+@pytest.fixture
+def state_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setenv("EVERMATTER_WRITER_LEASE_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(metrics, "_REGISTRY", metrics.MetricsRegistry())
+    return tmp_path
+
+
+@pytest.fixture
+def sound_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The tests' own interpreter may bundle one that the route refuses."""
+    monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
+
+
+def _states() -> list[str]:
+    return [save_route.state(command) for command in ("add_observation", "save_episode")]
+
+
+def test_every_command_is_off_until_someone_switches_it_on(sound_sqlite: None) -> None:
+    """Catches a release that sends saves to the core on a machine where nobody asked for it."""
+    assert sorted(save_route.commands()) == list(PORTED)
+    assert [save_route.state(command) for command in PORTED] == ["off"] * len(PORTED)
+
+
+def test_a_command_is_switched_without_a_restart(sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    """Catches a switch that only a new process follows, one that a restart with the old environment takes back, and
+    a config file whose ``off`` cannot be read and that so leaves the core on."""
+    monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
+    assert _states() == ["off", "on"]
+    config = mode.config_path()
+    config.write_text('{"mode": "quiet"}', "utf-8")
+
+    assert cli.main(["save-core", "off"]) == 0
+    assert _states() == ["off", "off"]
+    assert cli.main(["save-core", "on", "add_observation"]) == 0
+    assert _states() == ["on", "off"]
+    assert mode.read_config()["mode"] == "quiet"
+
+    config.write_text('{"save_core": ', "utf-8")
+    monkeypatch.setenv("EVERMATTER_SAVE_CORE_ADD_OBSERVATION", "on")
+    assert _states() == ["off", "off"]
+    assert cli.main(["save-core", "off"]) == 1
+    assert "nothing was changed" in capsys.readouterr().err
+
+
+def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
+    state_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    """Catches a core that commits beside a service whose SQLite has the WAL-reset bug, and a status that hides it."""
+    monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
+    monkeypatch.setattr(connection.sqlite3, "sqlite_version_info", (3, 50, 4))
+    assert _states() == ["off", "refused"]
+    assert save_route.status()["commands"]["save_episode"] == {"state": "refused", "reason": "sqlite_version"}
+    assert cli.main(["save-core", "on", "add_observation"]) == 1
+    assert "3.51.3" in capsys.readouterr().err
+    assert _states() == ["off", "refused"]
+
+
+def test_the_core_is_told_the_policy_and_the_lease_that_stand_now(tmp_path: Path) -> None:
+    """Catches a save that lands under a policy that was withdrawn after its request began, and one beside a machine that
+    took the lease over."""
+    def fenced(fencing_token: int) -> None:
+        raise PermissionError(fencing_token)
+
+    root = tmp_path / "vault"
+    rule = policy.governance_root(root) / "rules/broken.yaml"
+    rule.parent.mkdir(parents=True)
+    alone = SimpleNamespace(config=SimpleNamespace(enabled=False), validate_fencing_token=fenced)
+    with policy.request_policy_snapshot():
+        began = read_engine_client.governance_digest(root)
+        assert save_route._confirm(alone, root, 1) == began
+        rule.write_text("[", encoding="utf-8")
+        assert read_engine_client.governance_digest(root) == began, "a request keeps the policy that it began with"
+        assert save_route._confirm(alone, root, 1) != began
+    alone.config.enabled = True
+    with pytest.raises(PermissionError):
+        save_route._confirm(alone, root, 1)
+
+
+def test_the_status_says_what_the_serving_process_counted(
+    state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Catches a status that shows its own process's zeros for the service's saves, and one that fails on the count of
+    a command that only a later release sends."""
+    monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
+    off, on = {"state": "off"}, {"state": "on"}
+    assert resource_status.collect()["save_core"] == {
+        "as_of": None, "commands": {**dict.fromkeys(PORTED, off), "save_episode": on}}
+
+    for labels, saves in ((("save_episode", {"by": "core"}), 3), (("save_episode", {"by": "python", "reason": "no_lease"}), 1),
+                          (("a_later_command", {"by": "core"}), 9)):
+        metrics.inc_counter(save_route.SAVES_METRIC, {"command": labels[0], **labels[1]}, saves)
+    for took in (8, 30, 40):
+        metrics.observe_duration_ms(save_route.TURN_METRIC, took, {"command": "save_episode"})
+    metrics.save_snapshot(state_dir)
+
+    said = resource_status.collect()["save_core"]
+    assert said["as_of"] == int(metrics.snapshot_path(state_dir).stat().st_mtime)
+    unused = {**off, "core": 0, "python": {}, "turn_ms": None}
+    assert said["commands"] == {
+        **dict.fromkeys(PORTED, unused),
+        "save_episode": {**on, "core": 3, "python": {"no_lease": 1},
+                         "turn_ms": {"saves": 3, "mean": 26.0, "p50_below": 50, "max_below": 50}},
+    }
+
+
+@pytest.mark.parametrize(("pages", "placeless", "asked"), [(2, "", 3), (9, "", 1 + save_route._ASKS_AGAIN), (2, "Page 0.md", 2)],
+                         ids=["found", "too many", "a page without a place"])
+def test_the_core_is_asked_again_with_the_places_that_it_lacked(pages: int, placeless: str, asked: int) -> None:
+    """Catches a first save after a start that the core never makes, one that is sent on under a new token and so could
+    stand twice, one whose later ask has nobody to confirm it at its commit, and one that asks for places for ever."""
+    lacking, asks = [f"Page {number}.md" for number in range(pages)], []
+
+    def confirm(_fencing_token: int) -> str:
+        return "a policy"
+
+    def save(
+        _command: str, _wire: dict, *, token: str, budget_ms: int, state: set[str], confirm: object,
+    ) -> save_protocol.SaveReply:
+        asks.append((token, budget_ms, confirm))
+        if missing := [page for page in lacking if page not in state]:
+            return save_protocol.SaveReply(save_protocol.REFUSED, save_protocol.UNPLACED, unplaced=missing[:1])
+        return save_protocol.SaveReply(save_protocol.SAVED, None)
+
+    known: set[str] = set()
+
+    def state(_owners: tuple[str, ...], pages: list[str]) -> set[str]:
+        known.update(set(pages) - {placeless})
+        return {*known}
+
+    route = SimpleNamespace(client=SimpleNamespace(save=save), state=state)
+    reply = save_route._ask(route, "add_observation", {}, "a token", {"state": set()}, confirm)
+
+    assert (reply.status == save_protocol.SAVED) is (asked == pages + 1 and not placeless)
+    assert len(asks) == asked
+    assert {(token, asker) for token, _budget, asker in asks} == {("a token", confirm)}
+    assert max(budget for _token, budget, _asker in asks) <= save_route.BUDGET_MS

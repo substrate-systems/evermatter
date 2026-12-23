@@ -1,0 +1,425 @@
+"""The save oracle: which stored difference it names, and that a run on a copy of a store leaves the copy as it was."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+from collections.abc import Callable
+from contextlib import closing
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from write_conformance import cli, compare, report
+from write_conformance.cases import SAVED, CaseError, saves
+from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
+from write_conformance.image import STORE, Address, Camera, Whole
+from write_conformance.score import Run, score
+from write_conformance.served import advise_as_the_engine
+from write_conformance.served import made as made_so_far
+
+PAGE, LOG, HISTORY = "Insights/Tide log.md", "log.md", "_Compiled/history/ab/1.json"
+COLUMNS = {
+    (STORE, "store_pages"): ("path", "body", "sha256", "revision"),
+    (STORE, "store_audit"): ("seq", "path", "sha256", "revision", "from_path", "operation"),
+    (STORE, "store_meta"): ("key", "value"),
+}
+OLD, NEW = b"# Tide log\n- it was high\n", b"# Tide log\n- it was low\n"
+TOKEN = Address(STORE, "store_meta", ("revision_token",))
+
+
+def _page(path: str, body: bytes, revision: int) -> tuple[Address, tuple[Any, ...]]:
+    return Address(STORE, "store_pages", (path,)), (path, body, hashlib.sha256(body).hexdigest(), revision)
+
+
+def _audit(path: str, body: bytes, revision: int, operation: str = "write") -> tuple[Address, tuple[Any, ...]]:
+    row = (revision, path, hashlib.sha256(body).hexdigest(), revision, None, operation)
+    return Address(STORE, "store_audit", (revision, path)), row
+
+
+KEPT = json.dumps({"text": OLD.decode()}).encode()
+OPENING = dict([_page(PAGE, OLD, 1), _audit(PAGE, OLD, 1), _page(LOG, b"- first\n", 1), (TOKEN, ("revision_token", "a"))])
+SAVE = dict([
+    _page(PAGE, NEW, 2), _audit(PAGE, NEW, 2), _page(LOG, b"- first\n- second\n", 2), _audit(LOG, b"- first\n- second\n", 2),
+    _page(HISTORY, KEPT, 2), _audit(HISTORY, KEPT, 2), (TOKEN, ("revision_token", "b")),
+])
+
+
+def _judged(theirs: dict[Address, Any], reply: Any = None, before: dict[Address, Any] | None = None) -> dict[str, str]:
+    """The classes that the comparison gives a candidate that stored ``theirs`` where Python stored `SAVE`."""
+    python, candidate = (compare.Twin(COLUMNS, {}) for _ in range(2))
+    compare.opened(python, candidate, OPENING, {**OPENING, **(before or {})})
+    told = {"reply": {"path": PAGE}, "error": False, "claims": True}
+    verdict = compare.judge(python, candidate, {**told, "changed": SAVE}, {**told, "reply": reply or told["reply"], "changed": theirs})
+    found: dict[str, str] = {}
+    for diff in verdict.diffs:
+        found[diff.cls] = f"{found.get(diff.cls, '')}{diff.example}\n"
+    return found
+
+
+def _without(*addresses: Address) -> dict[Address, Any]:
+    return {address: row for address, row in SAVE.items() if address not in addresses}
+
+
+def _twins(
+    python: dict[str, Any], candidate: dict[str, Any], columns: dict[Any, Any] = COLUMNS, made: dict[str, int] | None = None,
+) -> list[dict[str, Any]]:
+    """The records of one save that Python made as `SAVE`, and that the candidate recorded as ``candidate``."""
+    told = {
+        "at": ("edit_note/one", 0), "tool": "edit_note", "expect": SAVED, "says": SAVED, "error": False, "claims": True,
+        "reply": {"path": PAGE}, "changed": SAVE, "minted": [], "python_made": None, "titles_behind": False,
+        "advice_left_out": [],
+    }
+    return [{
+        "columns": columns, "append_only": frozenset(), "opening": OPENING, "steps": [{**told, **step}], "missed": [],
+        "commits": made or {}, "audit": None, "proofs": {"integrity": ["ok"], "chain": []},
+    } for step in (python, candidate)]
+
+
+def _board(python: dict[str, Any], candidate: dict[str, Any], columns: dict[Any, Any] = COLUMNS) -> dict[str, Any]:
+    twins = _twins(python, candidate, columns)
+    return report.build([score("open", *twins, "served")], {"candidate": "served", "fixtures": ["open"]})
+
+
+def test_a_save_that_python_made_is_never_a_match() -> None:
+    # Python makes that save in both twins, so it always looks right: a core that hands everything back would pass.
+    handed_back, made = (_board({}, {"python_made": why})["commands"]["edit_note"] for why in ("not_ported", None))
+    assert (handed_back["matched"], handed_back["different"], handed_back["uncompared"]) == (0, 0, 1)
+    assert (made["matched"], made["different"], made["uncompared"]) == (1, 0, 0)
+
+
+def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:
+    from evermatter import metrics, save_route
+
+    # The run learns who made a save from what the total gained. A total that kept one command's count would miss it.
+    metrics.reset()
+    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "save_episode", "by": "core"}, 2)
+    before = made_so_far()
+    metrics.inc_counter(save_route.SAVES_METRIC, {"command": "add_observation", "by": "core"})
+    assert made_so_far() - before == {"core": 1}
+    metrics.reset()
+
+
+def test_waiting_for_the_title_index_does_not_hide_that_one_twin_had_lost_it() -> None:
+    # A door that throws the index away with each save of the core makes Python's next save warn. The run waits for the
+    # index before each save of Python's, so only the state that it found can show that.
+    lost, both = (_board({"titles_behind": python}, {"titles_behind": True}) for python in (False, True))
+    assert (set(lost["classes"]), set(both["classes"])) == ({"title_index:behind"}, set())
+    assert "Before 1 of the saves" in report.markdown(both) and "made 1 of these saves" in report.markdown(both)
+
+
+@pytest.fixture
+def advised(monkeypatch: pytest.MonkeyPatch) -> Callable[[], list[str]]:
+    """`advise_as_the_engine` for one test: what it replaces for the rest of a twin's process is put back."""
+    from evermatter import records, write_advice
+    from evermatter.collection_store import related_pages
+
+    def begin() -> list[str]:
+        for owner, name in ((records, "_due_state_carrier"), (records, "_capture_sweep_carrier"),
+                            (records._RecurrenceAdvice, "due"), (related_pages.RelatedPages, "notes"),
+                            (write_advice.Run, "_advice_inside")):
+            monkeypatch.setattr(owner, name, getattr(owner, name))
+        return advise_as_the_engine()
+
+    return begin
+
+
+def test_the_advice_of_a_row_is_worked_out_and_named_and_no_answer_holds_it(
+    monkeypatch: pytest.MonkeyPatch, advised: Callable[[], list[str]],
+) -> None:
+    # Python's advice beside a row would be a difference of every save. Left out without its name, an engine that never
+    # gives it would look complete.
+    from evermatter import records, save_door
+    from evermatter.collection_store import related_pages
+
+    marked: list[Any] = []
+    monkeypatch.setattr(save_door, "_leave_advice_out", lambda _root, ref: marked.append(ref))
+    monkeypatch.setattr(records, "_structured_reference", lambda _manifest, key: f"the row {key}")
+    monkeypatch.setattr(records, "_due_state_carrier", lambda *_row, **_said: {"open": 1})
+    monkeypatch.setattr(records, "_capture_sweep_carrier", lambda *_row, **_said: {"writes": 3})
+    monkeypatch.setattr(records._RecurrenceAdvice, "due", lambda _this: {"recurrence": {"every": "week"}})
+    monkeypatch.setattr(related_pages.RelatedPages, "notes", lambda _this, _created=None: {"related_pages": [PAGE]})
+    left_out = advised()
+    assert records._due_state_carrier(Path(), None, path=PAGE, key="a", values={}) is None
+    assert records._capture_sweep_carrier(Path(), None, key="a") is None
+    assert records._RecurrenceAdvice(None).due() == {}  # type: ignore[arg-type]
+    assert related_pages.RelatedPages(SimpleNamespace(root=Path(), _operation=SimpleNamespace(allows_file=None)), None).notes() == {}
+    assert (left_out, marked) == (["due_state", "capture_sweep", "recurrence", "related_pages"], ["the row a"])
+
+
+def test_advice_that_the_engine_leaves_out_still_stores_what_python_stores(
+    monkeypatch: pytest.MonkeyPatch, advised: Callable[[], list[str]],
+) -> None:
+    # A reference that skips the advice whole also skips the question that a created page is asked once, and then the
+    # engine's save, which never records that question, looks equal.
+    from evermatter import semantic_writes, write_advice
+
+    asked: list[str] = []
+
+    def inside(_advice: Any) -> dict[str, Any]:
+        asked.append(PAGE)
+        return {"structure_suggestion": {"question": "whose"}, "capture_sweep": None, "records_routing": {"to": "Log"}}
+
+    monkeypatch.setattr(semantic_writes._PageAdvice, "inside", inside)
+    left_out = advised()
+    advice = semantic_writes._PageAdvice(Path(), None, None, None, None, None, created=True)
+    run = write_advice.Run(write_advice.Collector(Path()), {})
+    assert run._advice_inside(advice) == {"records_routing": {"to": "Log"}}
+    assert (asked, left_out, run.inside_skipped) == ([PAGE], ["structure_suggestion"], True)
+
+
+def test_left_out_advice_is_named_beside_the_matches() -> None:
+    # Counted as equal it would say that the engine advises as Python does; as different it would hide the real ones.
+    python = {"advice_left_out": ["structure_suggestion"]}
+    made, handed_back = (_board(python, {"python_made": why}) for why in (None, "args_unported"))
+    assert (made["matched"], made["different"]) == (1, 0)
+    assert made["advice_left_out"] == {"structure_suggestion": ["edit_note/one#0"]}
+    assert "| structure_suggestion | edit_note/one#0 |" in report.markdown(made)
+    assert handed_back["advice_left_out"] == {}
+
+
+def test_what_the_core_need_not_write_is_still_asked_of_a_save_that_it_handed_back() -> None:
+    # A door that drops the queue of a recap on the way back to Python leaves the page without its derived rows.
+    owed = Address("state:.deferred-index.sqlite", "full_upserts", ("Sources/recap.md",))
+    columns = {**COLUMNS, (owed.sink, owed.table): ("path",)}
+    classes = {
+        why: set(_board({"changed": {**SAVE, owed: owed.key}}, {"python_made": why}, columns)["classes"])
+        for why in (None, "args_unported")
+    }
+    assert classes == {None: set(), "args_unported": {"state:.deferred-index.sqlite/full_upserts:missing"}}
+
+
+def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -> None:
+    assert _judged({**SAVE, TOKEN: ("revision_token", "c")}) == {}
+
+
+def test_a_revision_token_that_did_not_move_is_a_difference() -> None:
+    # A cached reader would keep serving the page as it was before the save.
+    assert _judged(_without(TOKEN)).keys() == {"store_meta.value:value"}
+
+
+def test_an_earlier_page_that_no_history_entry_keeps_is_lost() -> None:
+    entry, audit = _page(HISTORY, KEPT, 2)[0], _audit(HISTORY, KEPT, 2)[0]
+    found = _judged(_without(entry, audit))
+    assert "it was high" in found["lost"]
+
+
+def test_a_shortened_log_is_lost_though_its_hash_and_audit_row_agree() -> None:
+    short = b"- second\n"
+    found = _judged({**SAVE, **dict([_page(LOG, short, 2), _audit(LOG, short, 2)])})
+    assert "- first" in found["lost"]
+
+
+def test_a_reply_that_says_saved_over_an_unchanged_store_is_unproved() -> None:
+    assert "the reply says saved" in _judged({})["unproved"]
+
+
+def test_a_repeat_is_proved_only_by_a_page_that_the_store_holds() -> None:
+    # A repeated save changes nothing, and a core that lost the first one would answer the same way.
+    assert "unproved" not in _judged({}, {"path": PAGE, "idempotent": True})
+    assert "the reply says saved" in _judged({}, {"path": "Insights/Gone page.md", "idempotent": True})["unproved"]
+
+
+def test_a_changed_page_without_its_audit_row_is_unproved() -> None:
+    assert "no store_audit row" in _judged(_without(_audit(PAGE, NEW, 2)[0]))["unproved"]
+
+
+def test_a_page_that_is_gone_needs_an_audit_row_that_deletes_it() -> None:
+    gone = {**SAVE, _page(PAGE, OLD, 1)[0]: None}
+    assert "is gone" in _judged(gone)["unproved"]
+    assert "is gone" not in _judged({**gone, **dict([_audit(PAGE, OLD, 2, "delete")])}).get("unproved", "")
+
+
+def test_an_entry_that_the_save_writes_twice_is_named() -> None:
+    double = b"- first\n- second\n- second\n"
+    found = _judged({**SAVE, **dict([_page(LOG, double, 2), _audit(LOG, double, 2)])})
+    assert "stored 2 times" in found["twice"]
+
+
+def test_a_difference_from_an_earlier_step_is_not_blamed_on_this_one() -> None:
+    # Otherwise one fault fails every later step, and the report names the wrong command.
+    apart = Address(STORE, "store_meta", ("note",))
+    python, candidate = (compare.Twin(COLUMNS, {}) for _ in range(2))
+    compare.opened(python, candidate, {**OPENING, apart: ("note", "a")}, {**OPENING, apart: ("note", "b")})
+    told = {"reply": {"path": PAGE}, "error": False, "claims": True}
+    verdict = compare.judge(python, candidate, {**told, "changed": {**SAVE, apart: ("note", "a2")}},
+                            {**told, "changed": {**SAVE, apart: ("note", "b2")}})
+    assert (verdict.diffs, verdict.carried) == ([], 1)
+
+
+def test_a_log_that_already_differed_is_not_lost_again_by_the_next_save() -> None:
+    # The text that this save replaces is one that Python never had, so it says nothing about this save.
+    after = b"- odd\n- second\n"
+    found = _judged({**SAVE, **dict([_page(LOG, after, 2), _audit(LOG, after, 2)])}, before=dict([_page(LOG, b"- odd\n", 1)]))
+    assert found.keys() == {"store_audit.sha256:value"}
+
+
+# A small store of the product's shape: rows under a surrogate number, a full-text index, and the change journal.
+_SCHEMA = """
+PRAGMA journal_mode=WAL;
+CREATE TABLE catalogue_changes(seq INTEGER PRIMARY KEY AUTOINCREMENT, path TEXT, stamp TEXT);
+CREATE TABLE pages(path TEXT PRIMARY KEY, title TEXT);
+CREATE TABLE item_rows(row_id INTEGER PRIMARY KEY, collection_id TEXT, item_key TEXT, amount INTEGER);
+CREATE TABLE cells(row_id INTEGER, field TEXT, value TEXT, PRIMARY KEY(row_id, field)) WITHOUT ROWID;
+CREATE VIRTUAL TABLE fts USING fts5(stemmed);
+INSERT INTO pages(rowid, path, title) VALUES (1, 'a.md', 'A'), (2, 'b.md', 'B');
+INSERT INTO fts(rowid, stemmed) VALUES (1, 'alpha'), (2, 'beta');
+INSERT INTO item_rows VALUES (1, 'c', 'k1', 5), (2, 'c', 'k2', 6);
+INSERT INTO cells VALUES (1, 'f', 'one'), (2, 'f', 'two');
+"""
+
+
+@pytest.fixture
+def copy(tmp_path: Path) -> tuple[Path, Path, Path]:
+    vault, state = tmp_path / "vault", tmp_path / "state"
+    vault.mkdir()
+    state.mkdir()
+    (vault / "a.md").write_bytes(b"A\n")
+    (vault / "b.md").write_bytes(b"B\n")
+    (state / "events.jsonl").write_bytes(b'{"n": 1}\n')
+    with closing(sqlite3.connect(state / "collections.sqlite")) as conn:
+        conn.executescript(_SCHEMA)
+    return vault, state, state / "collections.sqlite"
+
+
+def _writer(store: Path, watch: Watch) -> sqlite3.Connection:
+    conn = sqlite3.connect(store, isolation_level=None)
+    conn.execute("PRAGMA recursive_triggers=ON")
+    watch.attach(conn)
+    return conn
+
+
+def _save(conn: sqlite3.Connection, vault: Path, state: Path) -> None:
+    conn.executescript("""
+        BEGIN IMMEDIATE;
+        INSERT OR REPLACE INTO pages(path, title) VALUES ('a.md', 'A2');
+        DELETE FROM fts WHERE rowid = 1;
+        INSERT INTO fts(rowid, stemmed) SELECT rowid, 'gamma' FROM pages WHERE path = 'a.md';
+        UPDATE cells SET value = 'three' WHERE row_id = 2;
+        DELETE FROM item_rows WHERE row_id = 1;
+        DELETE FROM cells WHERE row_id = 1;
+        INSERT INTO catalogue_changes(path, stamp) VALUES ('a.md', 'random');
+        CREATE TABLE typed(name TEXT PRIMARY KEY);
+        INSERT INTO typed VALUES ('made by this save');
+        COMMIT;
+    """)
+    (vault / "a.md").write_bytes(b"A2\n")
+    (vault / "b.md").unlink()
+    (vault / "folder").mkdir()
+    (vault / "folder" / "c.md").write_bytes(b"C\n")
+    with (state / "events.jsonl").open("ab") as stream:
+        stream.write(b'{"n": 2}\n')
+
+
+def test_the_capture_reads_what_a_whole_image_reads_and_the_undo_returns_every_byte(
+    copy: tuple[Path, Path, Path], tmp_path: Path,
+) -> None:
+    vault, state, store = copy
+    was = {path: path.read_bytes() for root in (vault, state) for path in root.rglob("*") if path.is_file()}
+    keep, watch = tmp_path / "kept", Watch()
+    undo = Undo([vault, state], store, keep)
+    places = {"vault": vault, "state": state}
+    with undo.blocked(), closing(_writer(store, watch)) as conn:
+        whole = Whole(Camera(places, store))
+        captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
+        captured.ready()
+        _save(conn, vault, state)
+        seen = captured.look()
+        assert seen == whole.look()
+        assert {address.table for address in seen} >= {"pages", "fts", "cells", "item_rows", "typed", "file", "line"}
+        assert seen[Address(STORE, "cells", ("c/k2", "f"))] == ("c/k2", "f", "three")
+        # The table that the last save made has no trigger yet.
+        captured.ready()
+        conn.execute("INSERT INTO typed VALUES ('made by the next save')")
+        assert captured.look() == whole.look() != {}
+        # What the product does when it closes or settles: with the reader held, nothing reaches the main file.
+        conn.execute("PRAGMA wal_checkpoint(PASSIVE)").fetchall()
+    undo()
+    undo.prove()
+    assert {path: path.read_bytes() for root in (vault, state) for path in root.rglob("*") if path.is_file()} == was
+    assert not (vault / "folder").exists()
+
+
+def test_a_save_that_reached_the_main_file_spends_the_copy(copy: tuple[Path, Path, Path], tmp_path: Path) -> None:
+    # Dropping the log would then leave half a save behind, and the next twin would start from it.
+    vault, state, store = copy
+    undo = Undo([vault, state], store, tmp_path / "kept")
+    with closing(_writer(store, Watch())) as conn:
+        conn.execute("UPDATE pages SET title = 'Z'")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+    with pytest.raises(CopySpent, match="take a new copy"):
+        undo()
+
+
+def test_two_stores_that_number_their_rows_in_another_order_read_the_same(tmp_path: Path) -> None:
+    images = []
+    for order in (("k1", "k2"), ("k2", "k1")):
+        store = tmp_path / order[0] / "store.sqlite"
+        store.parent.mkdir()
+        with closing(sqlite3.connect(store)) as conn:
+            conn.executescript(_SCHEMA + "DELETE FROM item_rows; DELETE FROM cells;"
+                               "CREATE VIRTUAL TABLE anchor_terms USING fts5(terms, anchor_id UNINDEXED);")
+            for number, key in enumerate(order, 1):
+                conn.execute("INSERT INTO item_rows VALUES (?, 'c', ?, 5)", (number, key))
+                conn.execute("INSERT INTO cells VALUES (?, 'f', ?)", (number, key))
+                conn.execute("INSERT INTO anchor_terms(terms, anchor_id) VALUES (?, ?)", (f"words of {key}", key))
+            conn.commit()
+        rows = Camera({"state": store.parent}, store).shoot()
+        images.append({address: row for address, row in rows.items() if address.table in ("cells", "anchor_terms")})
+    assert images[0] == images[1] and len(images[0]) == 4
+
+
+def test_a_copy_run_refuses_the_state_root_that_this_machine_uses(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    # The run ends by dropping the store's log: on a live store that would drop other saves.
+    live = tmp_path / "live"
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(live))
+    cases = tmp_path / "saves.jsonl"
+    cases.write_text('{"id": "add_observation/one", "steps": []}\n', encoding="utf-8")
+    arguments = ["--saves", str(cases), "--vault", str(tmp_path), "--state-root", str(live), "--out", str(tmp_path / "out")]
+    assert cli.main(arguments) == 2
+    assert "give the run a copy" in capsys.readouterr().err
+
+
+def test_a_private_case_can_use_an_earlier_reply_and_a_broken_line_is_named(tmp_path: Path) -> None:
+    file = tmp_path / "saves.jsonl"
+    steps = [{"tool": "edit_record", "arguments": {"record": {"$reply": [0, "id"]}, "changes": {"n": [1]}}}]
+    file.write_text(json.dumps({"id": "edit_record/one", "steps": steps}) + "\n", encoding="utf-8")
+    [case] = saves(file)
+    assert case.steps[0].arguments([{"id": "a.b"}]) == {"record": "a.b", "changes": {"n": [1]}}
+    file.write_text('{"id": "edit_record/one"}\n', encoding="utf-8")
+    with pytest.raises(CaseError, match="line 1"):
+        saves(file)
+
+
+def test_a_run_judges_both_layouts_and_a_core_that_leaves_one_to_python_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+) -> None:
+    # A core that hands back each save in a vault with a folder inside looked right while the vaults had none.
+    def served(fixture: str, layout: str, cases: list[str], candidate: str, out: Path) -> Run:
+        return score(fixture, *_twins({}, {}, made={"core": 1} if layout in made else {}), candidate, layout)
+
+    monkeypatch.setattr(cli, "run_fixture", served)
+    arguments = ["--candidate", "served", "--case", "edit_note/replace_text", "--out"]
+    made = {"root", "nested"}
+    assert cli.main([*arguments, str(tmp_path / "both")]) == 0
+    assert [line.split(":")[0] for line in capsys.readouterr().out.splitlines() if line.startswith("- Layout")] == [
+        "- Layout root", "- Layout nested"]
+    made = {"root"}
+    assert cli.main([*arguments, str(tmp_path / "one")]) == 1
+    assert "nested: the core made no commit" in capsys.readouterr().out
+    assert cli.main([*arguments, str(tmp_path / "picked"), "--layout", "root"]) == 0
+
+
+@pytest.mark.timeout(600)
+@pytest.mark.parametrize("arguments", [
+    pytest.param(["--candidate", "doctored"], id="each doctored core fails in the class that names its fault"),
+    pytest.param(["--captured", "--case", "add_observation/plain", "--case", "add_record/new_collection"],
+                 id="the capture misses no row of a served save"),
+])
+def test_a_served_run(arguments: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    code = cli.main([*arguments, "--out", str(tmp_path / "out")])
+    told = capsys.readouterr()
+    assert code == 0, told.out[-3000:] + told.err[-3000:]
