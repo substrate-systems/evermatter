@@ -297,6 +297,21 @@ A `kept` row SHALL record the claim that the same call takes when it is sent aga
 - **THEN** the sweep leaves the row open and keeps the first file
 - **AND** the first file goes only when its own bytes are saved or the row is dismissed
 
+### Requirement: A landed save of files closes its kept row later only by its reply
+
+A row whose save sends files SHALL close by the claim of a later landing only where the claim still holds the save's reply. Without that reply, nothing says whether an earlier copy answered for a file and lacks its text or a field. A correction SHALL need no reply, because it never answers from an earlier copy.
+
+#### Scenario: A file save sent again loses its reply
+
+- **WHEN** a save whose files were never fetched is kept and sent again, and that landing loses its reply
+- **THEN** the sweep leaves the row with its input
+- **AND** its redeem finds the files stored, and names what the vault lacks or closes the row
+
+#### Scenario: A correction with a file loses its reply
+
+- **WHEN** a source correction with a file is sent again, and that landing loses its reply
+- **THEN** the claim closes the row, because a correction never answers from an earlier copy
+
 ### Requirement: A redeem writes nothing when its save landed or may have landed
 
 A redeem of a `kept` row without files, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again.
@@ -696,7 +711,7 @@ A redeem that succeeds SHALL close its row, unless "A kept save closes only with
 
 ### Requirement: A kept row is redeemed at most once
 
-Only one redeem of a row SHALL run at a time, under an identity derived from the reference and the overrides. The same redeem sent again SHALL return the first outcome. Another redeem of the row while one runs SHALL get a retryable busy refusal. A redeem of an `applied` row, other than its own, SHALL write nothing and report `mutated: false`. A dismissed, unknown or foreign reference SHALL get one not-found answer. A superseded row SHALL stay redeemable, under the redeemed-edit version rule.
+Only one redeem of a row SHALL run at a time, identified by reference and overrides. The same redeem again SHALL return the first outcome, unless it sent files and lost its reply. Another redeem while one runs SHALL get a retryable busy refusal. A redeem of an `applied` row, other than its own, SHALL write nothing and report `mutated: false`. A dismissed, unknown or foreign reference SHALL get one not-found answer. A superseded row SHALL stay redeemable, under the redeemed-edit version rule.
 
 #### Scenario: The same redeem sent twice writes once
 
@@ -1054,7 +1069,7 @@ A later save SHALL count as holding a kept file only by its bytes, never by its 
 
 ### Requirement: A kept save closes only with its whole input
 
-A redeemed save, or the same save sent again, SHALL close its kept row as applied only when the vault holds every file that it sent and its reply reports none of its input as not recorded. Otherwise the row SHALL stay with its input and its files, and the reply SHALL name what was not recorded and how to keep it. This covers a file and a text that the vault holds already on a page without that input.
+A redeemed save, or the same save sent again, SHALL close its kept row as applied only when the vault holds every file that it sent and its reply reports none of its input as not recorded. A redeem SHALL also have sent every file that the row keeps. Otherwise the row SHALL stay with its input and its files, and the reply SHALL name what was not recorded and how to keep it. This covers a file and a text that the vault holds already on a page without that input.
 
 #### Scenario: The vault holds the file without its transcription or caption
 
@@ -1080,7 +1095,7 @@ A redeemed save, or the same save sent again, SHALL close its kept row as applie
 
 ### Requirement: A save during the start-up warm-up queues without the check of its values
 
-While a managed service still builds its inventory of private paths, a save that is about to queue SHALL queue at once. The checks before queueing that read the vault SHALL NOT run, because they would wait for that build and could count a page as missing that they cannot prove. The save's replay gives any refusal, and a refused save stays kept.
+While a managed service still builds its inventory of private paths, a save that is about to queue SHALL queue at once. The checks before queueing that read the vault SHALL NOT run, because they would wait for that build and could count a page as missing that they cannot prove. The save's replay gives any refusal, and a refused save ends `failed` with its arguments.
 
 #### Scenario: An edit is sent while the inventory is still being built
 
@@ -1090,7 +1105,7 @@ While a managed service still builds its inventory of private paths, a save that
 
 ### Requirement: A redeem sends every kept file before its row closes
 
-A redeem SHALL have sent every file that the row keeps before the row closes, whether or not it wrote something. A kept file counts as sent under its own handle or as a new upload of the same bytes. A file that an adoption does not select is not sent.
+A redeem SHALL have sent every file that the row keeps before the row closes, whether or not it wrote something. A kept file counts as sent under its own handle or as a new upload of the same bytes. A file that an adoption does not select is not sent. A file that the kept call's own adoption did not select is not counted.
 
 #### Scenario: A redeem that sends fewer files than the row keeps
 
@@ -1101,22 +1116,32 @@ A redeem SHALL have sent every file that the row keeps before the row closes, wh
 
 - **WHEN** the agent redeems a kept save of two new files with only one of them, or with an adoption that selects one
 - **THEN** that file is saved and the row stays with both files
-- **AND** the reply says to redeem the save again with its whole file list
+- **AND** the reply says to redeem the save again with its whole file list, or to leave the row where the file is not wanted
 
-### Requirement: The whole input of a kept save is its files, texts and fields
+#### Scenario: A file that was never fetched is left out
 
-Where a save can answer from an earlier copy, and the answer to its redeem or its resend cannot say whether something was left out, the row SHALL stay. A note never answers from an earlier copy, so its shortened answer closes its row. A setting of the capture that no page keeps, such as speaker labels, is not compared. A file's name does not count. A queued save writes no kept row of its own; its receipt settles as "The same receipt resolves to one terminal outcome" says.
+- **WHEN** the agent redeems a kept save of two files that were never fetched with only one of them, also where the redeem's process dies after its commit
+- **THEN** the row stays with its input
+
+### Requirement: A reply that cannot say what was left out keeps the row
+
+A reply that cannot say whether something was left out, because it was lost, was shortened or rests on a page that was not compared, does not count as reporting none, so the row SHALL stay. A note never answers from an earlier copy, so its shortened answer closes its row. A save without files that wrote its text left nothing out. After a redeem of files that lost its reply, the next redeem of the row SHALL run under a key of its own, also with the same overrides.
 
 #### Scenario: The reply of a file redeem was lost
 
 - **WHEN** a redeem that sent files commits and its reply is lost
-- **THEN** the row stays with its input and its files, and the reply says to read the saved pages for what they lack
+- **THEN** the row stays with its input and its files, and the reply says to redeem it again
+- **AND** that redeem runs under a key of its own, finds the files stored, and names what the vault lacks or closes the row
 
 #### Scenario: A queued save answers with less than its whole reply
 
 - **WHEN** a save was kept, the same save then landed through the queue, and it is sent again
 - **AND** the answer is a shortened outcome, or names only the receipt
 - **THEN** the kept row stays with its input, unless the answer shows that every file was new
+
+### Requirement: The whole input of a kept save is its files, texts and fields
+
+A setting of the capture that no page keeps, such as speaker labels, SHALL NOT be compared. A file's name SHALL NOT count. A queued save writes no kept row of its own; its receipt settles as "The same receipt resolves to one terminal outcome" says.
 
 #### Scenario: The stored file has another name
 
@@ -1687,7 +1712,7 @@ Before accepting a save, the serving process SHALL apply its argument checks: co
 
 ### Requirement: A Records value its declared fields refuse is refused before queueing
 
-Before a `record_memory` append or update runs, the service SHALL check values against declared types, formats, enums and nested rules. It SHALL refuse only if the route is open and the writer would refuse that value first. In a store collection, an unrelated open save SHALL NOT hide a refusal the declaration decides. An edit refused for its row SHALL go to the writer behind any open or new save. Unknown and required fields SHALL follow the snapshot checks. A refusal SHALL keep the save.
+Before a `record_memory` append or update, except during start-up warm-up, values SHALL be checked against declared types, formats, enums and nested rules. The save SHALL be refused and kept only if the route is open and the writer would refuse that value first. In a store collection, an unrelated open save SHALL NOT hide a refusal the declaration decides. An edit refused for its row SHALL go to the writer behind any open or new save. Unknown and required fields SHALL follow the snapshot checks.
 
 #### Scenario: An undeclared Records value behind the queue is refused at once
 
