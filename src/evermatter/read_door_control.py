@@ -184,6 +184,8 @@ def _record(root: Path, intent: dict[str, Any]) -> None:
                     query_log.log_get_call(**intent)
             elif kind == "served_context":
                 served_context.record(root, **intent)
+            elif kind == "restated":
+                served_context.amend(root, **intent)
             elif kind == "recalled":
                 read_door_state.recalled(intent)
             elif kind == "heat":

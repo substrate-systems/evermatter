@@ -65,19 +65,36 @@ def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
 
 def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client.EngineReply, session: Any) -> None:
     """Claim the vocabulary block of this reply for its conversation. A lost claim takes the block out: another reply
-    of this moment tells it. A reply that does not leave after all gives the claim back (``Attempt.take_back``)."""
-    from . import context_views, due_state
+    of this moment tells it. A reply that does not leave after all gives the claim back (``Attempt.take_back``).
+
+    The connector fits its short reply to the caller's size after the release, and may cut the block. Then the claim
+    waits for that, as Python's own does (``vocabulary_delta.held``)."""
+    from . import vocabulary_delta
 
     if attempt.shadow or attempt.rehearsal:
         # The worker of a shadow told its caller itself.
         return
     for claim in (intent for intent in answer.intents if intent["kind"] == "claim"):
-        ledger = {"previous": claim["previous"], "vault_root": root, "session": session}
-        if due_state.claim(claim["scope"], claim["value"], **ledger):
-            attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))
-        elif claim["block"] is not None:
-            del answer.reply[claim["block"]]
-            context_views.count_attached(answer.reply, -claim["chars"])
+        won = functools.partial(
+            _won, attempt, claim, {"previous": claim["previous"], "vault_root": root, "session": session})
+        if claim["block"] is None:
+            won()
+            continue
+        deliver, seam = vocabulary_delta.delivery(won, claim["chars"]), vocabulary_delta.holding()
+        if seam is None:
+            deliver(answer.reply)
+        else:
+            seam.append(deliver)
+
+
+def _won(attempt: read_door.Attempt, claim: dict[str, Any], ledger: dict[str, Any]) -> bool:
+    """Whether this reply gets the claim. The attempt then knows how to give it back."""
+    from . import due_state
+
+    if not due_state.claim(claim["scope"], claim["value"], **ledger):
+        return False
+    attempt.taken.append(functools.partial(due_state.release, claim["scope"], claim["value"], **ledger))
+    return True
 
 
 def leave(attempt: read_door.Attempt, root: Path, arguments: dict[str, Any], packet: dict[str, Any]) -> None:

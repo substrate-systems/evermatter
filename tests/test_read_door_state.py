@@ -16,6 +16,7 @@ from types import SimpleNamespace
 import pytest
 
 from evermatter import due_state_queue, episode_nudge, read_door_state, upkeep
+from evermatter.collection_store import runtime
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -143,6 +144,22 @@ def test_only_a_recall_that_starts_a_sitting_counts_as_its_start(pair, tmp_path,
     pair.sent()
     with pair.door:
         assert pair.copy.recalled(tmp_path, "a turn", None)["sitting"] is None
+
+
+def test_a_corpus_that_nothing_published_is_asked_for(pair, tmp_path, monkeypatch):
+    """Catches a door that gives every recall back after a change of the access rules, until somebody saves a page, and
+    a worker that reads the whole vault once a second."""
+    asked = []
+    monkeypatch.setattr(runtime, "request_corpus_warm", asked.append)
+    pair.sent()
+    assert not asked
+    pair.facts["corpus"] = False
+    pair.sent()
+    pair.sent()
+    assert asked == [tmp_path]
+    monkeypatch.setattr(read_door_state, "CORPUS_SECONDS", -1.0)
+    pair.sent()
+    assert len(asked) == 2
 
 
 def test_a_feed_that_no_longer_looks_names_no_state(pair, monkeypatch):

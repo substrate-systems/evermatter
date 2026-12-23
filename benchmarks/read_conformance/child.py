@@ -15,11 +15,12 @@ import os
 import resource
 import sys
 import time
-from collections.abc import Sequence
-from contextlib import AsyncExitStack, nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import AsyncExitStack, contextmanager, nullcontext
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 from . import environment
 from .cases import Case, load
@@ -30,7 +31,7 @@ NO_STORE = {"status": "fallback", "reason": "no_store", "reply": None, "records"
             "revision": None, "timings": {}}
 # What a served read leaves for the worker to record. Two more kinds belong to the door's process alone: the row of the
 # call (`call`) and the count of a caller's recalls (`recalled`).
-_RECORDED = ("query_log", "heat", "served_context")
+_RECORDED = ("query_log", "heat", "served_context", "restated")
 
 
 def _carried_out(vault: Path, asked: list[Any], recorder: Any) -> dict[str, list[Any]]:
@@ -54,6 +55,22 @@ def _carried_out(vault: Path, asked: list[Any], recorder: Any) -> dict[str, list
             unknown.append(intent)
     rows = recorder.delta()
     return {**rows, "unclassified": unknown} if unknown else rows
+
+
+@contextmanager
+def _packets() -> Iterator[list[Any]]:
+    """The packet of each recall as Python released it, before its connector cut it to the caller's size."""
+    from evermatter import recall_fit
+
+    packets: list[Any] = []
+
+    def fit(released: Any, *given: Any, **more: Any) -> Any:
+        packets.append(json.loads(json.dumps(released, default=str)))
+        return whole(released, *given, **more)
+
+    whole = recall_fit.fit
+    with mock.patch.object(recall_fit, "fit", fit):
+        yield packets
 
 
 def _from_its_own_start(rows: dict[str, list[Any]], before: dict[str, list[Any]]) -> dict[str, list[Any]]:
@@ -119,8 +136,12 @@ async def _serve_case(
     written = recorder.delta()
     started = time.perf_counter()
     try:
-        outcome = await asyncio.wait_for(door.call(tool, arguments), PYTHON_CALL_SECONDS)
+        with _packets() as packets:
+            outcome = await asyncio.wait_for(door.call(tool, arguments), PYTHON_CALL_SECONDS)
         row["python"] = {**outcome.envelope(), "intents": _from_its_own_start(recorder.delta(), written)}
+        if packets and isinstance(outcome.reply, dict) and "omitted" in outcome.reply:
+            # The engine's records name the pages of the whole packet.
+            row["python"]["released"] = packets[-1]
     except Exception as error:  # noqa: BLE001 - a case the oracle cannot serve is a visible outcome, not a crash
         row["python"] = {"crash": f"{type(error).__name__}: {str(error)[:300]}", "intents": recorder.delta()}
     row["python"]["seconds"] = round(time.perf_counter() - started, 4)
@@ -129,7 +150,8 @@ async def _serve_case(
         left = _carried_out(vault, row["engine"]["intents"], recorder)
         row["engine"]["intents"] = {sink: [*written.get(sink, ()), *left.get(sink, ())] for sink in {**written, **left}}
         paths = list(dict.fromkeys(record["path"] for record in row["engine"]["records"]))
-        row["engine"]["refs"] = engine_module.references(vault, paths, row["python"].get("reply")) if paths else {}
+        row["engine"]["refs"] = engine_module.references(
+            vault, paths, row["python"].get("released", row["python"].get("reply"))) if paths else {}
     return row
 
 
@@ -183,6 +205,8 @@ async def run(arguments: argparse.Namespace) -> int:
 
         context = engine_module.Engine(Path(arguments.engine), vault) if arguments.engine else nullcontext()
         with context as engine, Path(arguments.out).open("w", encoding="utf-8") as out:
+            if engine is not None and any(case.op == "recall" for case in cases):
+                await engine.settle_recall(lambda: door.call("recall_context", {"turn": "warm up"}))
             for case in cases:
                 result = await _serve_case(door, engine, recorder, vault, store, await _named(door, case))
                 out.write(json.dumps(result, sort_keys=True, ensure_ascii=False) + "\n")

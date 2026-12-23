@@ -2076,12 +2076,14 @@ def fitted_recall(
         capture_carrier,
         cli_ops,
         episode_nudge,
+        read_door_serve,
         recall_fit,
         release_notes,
         served_context,
         working_set,
         working_set_learning,
     )
+    from .read_door import in_door
 
     added = {key: reply[key] for key in appended}
     pending = None
@@ -2108,6 +2110,9 @@ def fitted_recall(
     if "learning" in released and (fitted is None or "learning" in fitted.cut):
         working_set_learning.undelivered(vault_root, released)
     if fitted is None:
+        if in_door():
+            # A refusal is worded, logged and timed by the worker.
+            read_door_serve.hand_back("refused")
         served_context.restate(vault_root, row, None)
         wider = ({"max_chars": working_set.DEFAULT_BUDGET_CHARS} if size < working_set.DEFAULT_BUDGET_CHARS
                  else {"max_chars": working_set.MAX_BUDGET_CHARS, "response_detail": "full"})

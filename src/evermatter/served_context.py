@@ -281,12 +281,23 @@ def restate(root: Path, identifier: object, packet: dict[str, Any] | None) -> No
     """
     if not isinstance(identifier, str) or not identifier:
         return
+    values = None if packet is None else metadata(packet)
+    if (attempt := read_door.ATTEMPT.get()) is not None:
+        # The worker writes a door's row, so it amends that row too. A recall that delivers nothing goes to the worker,
+        # and leaves no row to take back.
+        if values is not None:
+            attempt.leave("restated", identifier=identifier, values=values)
+        return
+    amend(root, identifier=identifier, values=values)
+
+
+def amend(root: Path, *, identifier: str, values: dict[str, Any] | None) -> None:
+    """Give a row the `values` of what the reply delivered, or take the row out when that was nothing."""
     try:
         with closing(_connect(root)) as connection, connection:
-            if packet is None:
+            if values is None:
                 connection.execute("DELETE FROM served_context WHERE id = ?", (identifier,))
                 return
-            values = metadata(packet)
             connection.execute(
                 "UPDATE served_context SET map_generation = ?, map_unchanged = ?, stance_state = ?, stance_refs = ?,"
                 " slice_state = ?, slice_refs = ?, next_action_state = ?, upkeep = ?, task_context = ?, positions = ?,"

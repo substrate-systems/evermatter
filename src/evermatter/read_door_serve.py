@@ -102,6 +102,14 @@ def dispatch(command: Any, *injected: Any, **kwargs: Any) -> dict[str, Any]:
     return result
 
 
+def hand_back(reason: str) -> None:
+    """Give a read to the worker after all, when what the tool adds to the reply cannot be made here. Raises ``Pass``."""
+    attempt = read_door.ATTEMPT.get()
+    if attempt is not None:
+        attempt.served, attempt.reason = False, reason
+    raise Pass(reason)
+
+
 def _asks(command: str) -> ModuleType | None:
     """The module that says what a search or a recall asks beyond what a page read does."""
     from . import read_door_recall, read_door_search
@@ -269,7 +277,8 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
         # Its claims are made.
         intents = [intent for intent in intents if intent["kind"] == "query_log"]
         if not attempt.shadow:
-            attempt.noted = [*attempt.intents, *intents] if attempt.sampled else None
+            receipts_left = [intent for intent in attempt.intents if intent["kind"] == "receipt"]
+            attempt.noted = [*receipts_left, *intents] if attempt.sampled else None
             read_door_recall.leave(attempt, root, arguments, result)
             intents = []
     request_id, client = mcp_request_id(), _observed_client()

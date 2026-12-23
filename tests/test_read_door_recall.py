@@ -16,11 +16,13 @@ import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_read_door_serve import OTHER, PAGE, ask  # noqa: F401 - the fixture is used by name
 from test_read_door_shadow import mcp, shadow  # noqa: F401 - the fixture is used by name
+from test_recall_reply_fits import _packet as large_packet
 
 from evermatter import (
     command_surface,
     commands,
     context_task,
+    disk_report,
     due_state,
     episode_nudge,
     query_log,
@@ -37,7 +39,7 @@ from evermatter import (
 )
 from evermatter.governance import principal
 from evermatter.read_door_process import DOOR
-from evermatter.read_door_shadow import Compared, Read, compare, settled
+from evermatter.read_door_shadow import Compared, Read, asks_again, compare, settled
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -143,6 +145,68 @@ def test_new_vocabulary_is_told_to_one_of_two_recalls_and_again_after_one_that_d
     assert given_back == [claimed[-1]] == [(vocabulary_delta.SCOPE, "b" * 24, "a" * 24)]
 
 
+@pytest.fixture
+def connector(recall, vault, monkeypatch):
+    """Ask as ``recall`` does, through the connector's own tool, which fits a short reply to its caller's size."""
+    monkeypatch.setattr(disk_report, "warning", lambda _root: None)
+    monkeypatch.setattr(read_door, "_dispatcher", read_door_serve.dispatch)
+    command = command_surface.resolve_command("activate_context", commands.PRODUCT_COMMANDS)
+    tool = command_surface.bind_vault(command.leaf, vault, command=command)
+    monkeypatch.setattr(read_door_serve, "dispatch", lambda _command, _vault, **arguments: tool(**arguments))
+    return recall
+
+
+def test_a_recall_that_is_cut_to_size_is_recorded_as_what_its_caller_holds(ask, connector, vault):  # noqa: F811
+    """Catches a map that the reply left out and the worker's record names, so that no later recall sends it, and a
+    door that writes the record itself."""
+    _, reply, _ = connector(large_packet())
+    assert ask.attempts[-1].served and "map" in reply["omitted"]
+    left = [intent for intent in ask.attempts[-1].intents if intent["kind"] in ("served_context", "restated")]
+    assert [intent["kind"] for intent in left] == ["served_context", "restated"]
+    assert not served_context.sidecar_path(vault).exists()
+    for intent, generation in zip(left, ("map-g", None), strict=True):
+        read_door_control._record(vault, json.loads(json.dumps(intent)))
+        with closing(sqlite3.connect(served_context.sidecar_path(vault))) as kept:
+            rows = kept.execute("SELECT id, map_generation FROM served_context").fetchall()
+        assert rows == [(reply["served_context_id"], generation)]
+
+
+def test_new_vocabulary_is_claimed_only_by_a_reply_that_carries_it(ask, connector, monkeypatch):  # noqa: F811
+    """Catches a notice that the cut took out of the only reply that would ever have held it, and one that stays in a
+    reply although another recall of the conversation told it first."""
+    block = {"entries": [{"registry": "relations", "key": f"studio.fires-{n}", "label": f"fires {n}"} for n in range(8)]}
+    claimed, given_back, won = [], [], True
+    monkeypatch.setattr(due_state, "claim", lambda _scope, value, **_: claimed.append(value) or won)
+    monkeypatch.setattr(due_state, "release", lambda _scope, value, **_: given_back.append(value))
+    small = large_packet(map=None, vocabulary_delta=block)
+    small["skills"]["items"] = small["skills"]["items"][:2]
+    claim = {**CLAIM, "chars": len(json.dumps(block))}
+
+    _, reply, _ = connector(large_packet(map=None, vocabulary_delta=block), intents=[claim, LOGGED],
+                            arguments={"max_chars": 2000})
+    assert ask.attempts[-1].served and "vocabulary_delta" not in reply and not claimed
+    ask.attempts[-1].take_back()
+    assert not given_back, "nothing was claimed"
+
+    _, reply, _ = connector(small, intents=[claim, LOGGED], arguments={"max_chars": 8000})
+    assert reply["vocabulary_delta"] == block and claimed == [claim["value"]]
+    ask.attempts[-1].take_back()
+    assert given_back == claimed
+
+    won = False
+    _, reply, _ = connector(small, intents=[claim, LOGGED], arguments={"max_chars": 8000})
+    assert ask.attempts[-1].served and "vocabulary_delta" not in reply and len(claimed) == 2
+
+
+def test_a_recall_that_needs_more_room_is_the_workers(ask, connector, monkeypatch):  # noqa: F811
+    """Catches a refusal that the door words, and that no log and no count of the worker ever sees."""
+    monkeypatch.setattr(command_surface, "gateway_service_notice",
+                        lambda: {"say": "Evermatter Cloud restarts tonight for an upgrade. " * 12})
+    connector(large_packet(), arguments={"max_chars": 500})
+    attempt = ask.attempts[-1]
+    assert not attempt.served and attempt.reason == "refused"
+
+
 def test_a_copy_of_a_recall_tells_and_counts_nothing(ask, recall, vault, monkeypatch):  # noqa: F811
     """Catches a shadow that takes the vocabulary from the caller, or counts each recall twice."""
     monkeypatch.setenv("EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT", "shadow")
@@ -244,3 +308,29 @@ def test_the_shadow_names_what_a_caller_is_told_once_and_compares_the_rest(shado
     assert status["same"]["count"] == 1 and status["parts_not_compared"] == {"episode_due": 2, "vocabulary_delta": 2}
     assert not [name for seen in status["classes"].values() for name in seen if "not_compared" in name]
     assert not [reason for reason in status["blocks_a_switch"] if "not_compared:" in reason]
+
+
+def test_a_cut_beside_a_part_that_is_told_once_says_nothing_of_the_engine():
+    """Catches a right engine that counts as wrong because only the worker's reply had to hold the new vocabulary and
+    lost its map to it, and a cut that hides a difference of its own."""
+    cut = {name: value for name, value in packet(omitted=["map"]).items() if name != "map"}
+    found = compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(packet()), recall=True)
+    assert found.verdict == "told_apart" and "$.reply.map:missing" in found.classes and asks_again(found)
+    assert compare(mcp(cut), mcp({**packet(), "omitted": ["vocabulary_delta"]}), recall=True).verdict == "told_apart"
+    # The copy that asks again is told nothing, so then a difference counts.
+    assert compare(mcp(cut), mcp(packet()), recall=True).verdict == "differs"
+    assert compare(mcp(packet(vocabulary_delta=WORDS, limits=["One."])), mcp(packet()), recall=True).verdict == "differs"
+    assert compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(None, error="NOT_FOUND: no page"), recall=True).verdict == "differs"
+    kept_back = {f"{read_door.WITHHELD}:0": f"{read_door.WITHHELD} $.map"}
+    alone = compare(mcp({**cut, "vocabulary_delta": WORDS}), mcp(packet()), ([], []), kept_back, recall=True)
+    assert alone.verdict == "differs" and "governance" in alone.classes, "what only the door kept back counts all the same"
+
+
+def test_a_recall_of_a_worker_that_just_started_is_not_compared():
+    """Catches a right engine that counts as wrong after each restart, because the worker cannot quote a line of a
+    linked page yet, and a right recall that no longer counts then."""
+    cold = [read_door.mark({"kind": read_door.COLD_TITLES})]
+    quoted, plain = packet(positions=[{"why": "linked: \"Moor it at noon.\""}]), packet(positions=[{"why": "linked"}])
+    assert compare(mcp(plain), mcp(quoted), (cold, []), recall=True).verdict == "worker_warming"
+    assert compare(mcp(plain), mcp(plain), (cold, []), recall=True).verdict == "same"
+    assert compare(mcp(plain), mcp(quoted), ([], []), recall=True).verdict == "differs"

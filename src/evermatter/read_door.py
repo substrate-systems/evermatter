@@ -283,6 +283,8 @@ def asked_again() -> bool:
 #: The marks of what a release kept back: a page of its reply, or a line that the filter took out of one. The shadow
 #: compares these with the door's own, apart from what the read leaves to record.
 WITHHELD, FILTERED = "withheld", "filtered"
+#: What a reply says of its own size. A filter counts it again, and two processes may differ in it for another reason.
+SIZES = ("used_chars", "serialized_chars")  # nosemgrep: ep-word-set -- the reply's own field names
 
 
 def filtered(before: Any, after: Any) -> dict[str, str]:
@@ -303,7 +305,8 @@ def filtered(before: Any, after: Any) -> dict[str, str]:
 def _lines(value: Any, name: Callable[[Any], str], place: str = "$") -> Iterator[tuple[str, str]]:
     if isinstance(value, Mapping):
         for key, item in value.items():
-            yield from _lines(item, name, f"{place}.{name(key)}")
+            if key not in SIZES:
+                yield from _lines(item, name, f"{place}.{name(key)}")
     elif isinstance(value, (list, tuple)):
         for item in value:
             yield from _lines(item, name, f"{place}[]")

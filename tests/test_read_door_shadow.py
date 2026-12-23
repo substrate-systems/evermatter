@@ -106,8 +106,14 @@ def scored(score: float) -> dict:
      ("truth", "$.reply.frontmatter.*:missing", "$.reply.frontmatter.*:extra", "$.reply.frontmatter.*:value")),
     (mcp({"rows": [{"id": "a", "Harbor tide": [{"berth": 1}]}]}), mcp({"rows": [{"id": "a", "Harbor tide": [{"berth": 2}]}]}),
      "differs", ("truth", "$.reply.rows[].*[].*:value")),
+    (mcp({"error": {"code": "COLLECTION_STORE_BUSY", "message": "ask again"}}), mcp(REPLY), "worker_busy",
+     ("$.refused.COLLECTION_STORE_BUSY",)),
+    (mcp({"error": {"code": "QUERY_BUSY", "message": "ask again"}}), mcp(REPLY), "worker_unavailable",
+     ("$.refused.QUERY_BUSY",)),
+    (mcp({"error": {"code": "NOT_FOUND", "message": "no such page"}}), mcp(REPLY), "differs",
+     ("governance", "truth", "$.reply:type", "$.refused.NOT_FOUND:missing")),
 ], ids=["framing", "line-separator", "clock", "text", "no-truth", "order", "one-more", "truth", "governance", "search", "message", "refused", "busy", "no-time", "no-session",
-        "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns"])
+        "no-receipt", "no-authority", "code-in-a-title", "code-only-in-a-title", "own-properties", "own-columns", "busy-in-a-reply", "no-time-in-a-reply", "refused-in-a-reply"])
 def test_two_replies_differ_only_where_a_caller_would_see_it(worker, door, verdict, classes):
     found = compare(worker, door)
     assert found.verdict == verdict
@@ -979,3 +985,10 @@ def test_no_copy_goes_out_while_the_door_is_away_or_full(halves):
 
     asyncio.run(scenario())
     assert {why: part["count"] for why, part in halves.counted()["handed_back"].items()} == {"door_not_ready": 1, "slots": 1}
+
+
+def test_the_size_of_a_reply_is_no_line_that_a_filter_took_out():
+    """Catches a reply that counts as kept back by the door alone, a governance difference, because it names its size."""
+    whole = {"body": "a\nb", "budget": {"limit_chars": 6000, "used_chars": 9, "serialized_chars": 20}}
+    less = {"body": "a", "budget": {"limit_chars": 6000, "used_chars": 5, "serialized_chars": 12}}
+    assert list(read_door.filtered(whole, less).values()) == [f"{read_door.FILTERED} $.body"]
