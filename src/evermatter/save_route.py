@@ -48,8 +48,9 @@ logger = logging.getLogger(__name__)
 SETTING_PREFIX = "EVERMATTER_SAVE_CORE_"
 #: The config file's switches: ``on`` or ``off`` by public command.
 CONFIG_KEY = "save_core"
-#: The public commands that the core can save, and the parts of the state that it plans each one from. `Kept` keeps those
-#: of a page. Those of a row, ``record`` and ``plans``, are read for each save, for what its caller may see.
+#: What the core can save, and the parts of the state that it plans each one from: a public command, or `_OPERATIONS`'
+#: name for some operations of the write door. `Kept` keeps the parts of a page. Those of a row, ``record`` and
+#: ``plans``, are read for each save, for what its caller may see.
 _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
     "add_observation": ("inputs", "note"),
     "create_note": ("inputs", "note", "new_page"),
@@ -59,6 +60,11 @@ _PORTED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the command
     "edit_record": ("record",),
     "add_plan_item": ("record", "plans"),
     "edit_plan_item": ("record", "plans"),
+    "change_records": ("record",),
+}
+#: The operations of the write door that the core saves, and the command that each counts for. The rest of them stay here.
+_OPERATIONS: dict[str, str] = {  # nosemgrep: ep-word-set -- the operations that the core ports
+    "records.retract": "change_records",
 }
 #: The public commands that a grouped command carries.
 _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the commands that the core ports
@@ -66,7 +72,7 @@ _CARRIED: dict[str, tuple[str, ...]] = {  # nosemgrep: ep-word-set -- the comman
     "remember": ("create_note",),
     "edit_memory": ("edit_note",),
     "episode_memory": ("save_episode",),
-    "record_memory": ("add_record", "edit_record"),
+    "record_memory": ("add_record", "edit_record", "change_records"),
     "plan_memory": ("add_plan_item", "edit_plan_item"),
 }
 #: What the core may spend on a save. The client waits one second longer, and settling a silent core needs the rest of
@@ -281,19 +287,23 @@ def _route(root: Path) -> Route:
         return _ROUTES[root]
 
 
-def _state(route: Route, public: str, asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
-    """What the core plans this command's save from, with the places of the pages that it ``asked`` for."""
+def _state(
+    route: Route, public: str, asked: Iterable[str] = (), call: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """What the core plans this command's save from, with the places of the pages that it ``asked`` for.
+
+    ``call`` is the save's own arguments, for the state that depends on them."""
     if "record" not in (owners := _PORTED[public]):
         return route.state(owners, asked)
     from . import save_state_records
 
-    return save_state_records.state(route.root, plans="plans" in owners)
+    return save_state_records.state(route.root, plans="plans" in owners, call=call)
 
 
 def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
     """The public command that a call counts for which no tool can spell: the one whose operation it selects."""
     tools, carried = public_surface.public_surface().tools, _CARRIED[command.name]
-    selected = (public for public in carried for route in tools[public].routes
+    selected = (public for public in carried if public in tools for route in tools[public].routes
                 if route.command == command.name and route.when.items() <= arguments.items())
     return next(selected, carried[0])
 
@@ -307,7 +317,8 @@ def run(
     if not any(map(is_on, carried)):
         return command.leaf(*injected, **arguments), None
     tool, wire = public_surface.spelled(command, arguments)
-    public = tool or _meant(command, arguments)
+    is_grouped = tool == public_surface.DOORS["write"]
+    public = _OPERATIONS.get(wire["operation"]) if is_grouped else tool or _meant(command, arguments)
     if public not in carried or not is_on(public):  # another operation of the grouped command
         return command.leaf(*injected, **arguments), None
     token = save_protocol.new_token()
@@ -330,7 +341,7 @@ def _save(
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
-        request = _request(manager, root, public, token, key=key, public_key=public_key)
+        request = _request(manager, root, public, token, wire, key=key, public_key=public_key)
     except _Passed:
         raise
     except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
@@ -369,7 +380,7 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": _state(route, public, reply.unplaced)}
+            frame = {**frame, "state": _state(route, public, reply.unplaced, wire)}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
@@ -389,7 +400,8 @@ def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
 
 
 def _request(
-    manager: LeaseManager, root: Path, public: str, token: str, *, key: str | None, public_key: str | None,
+    manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
+    key: str | None, public_key: str | None,
 ) -> tuple[Route, dict[str, Any]]:
     """The route of this save and what it tells the core, once the save's claim holds ``token``."""
     from . import save_state_rows, write_intake, writer_lease
@@ -408,7 +420,7 @@ def _request(
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:
-        state = _state(route, public)
+        state = _state(route, public, call=wire)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
     except OpError as error:

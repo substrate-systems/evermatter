@@ -1,7 +1,7 @@
 """Python and the engine save rows and plan items by turns, and Python verifies the whole history after each save.
 
-The calls are drawn at random from a fixed seed: past, future and equal times, repairs of refused rows, several fields
-at once, text with characters that newer Unicode tables order otherwise, and a clock that jumps both ways. A call that
+The calls are drawn at random from a fixed seed: past, future and equal times, repairs of refused rows, refused rows that
+are thrown away, rows that are taken back and come back, corrections of earlier saves, several fields at once, text with characters that newer Unicode tables order otherwise, and a clock that jumps both ways. A call that
 the engine gives back goes to Python, as it does in service.
 
 Run it with ``PYTHONPATH=src:tests:benchmarks pytest -p conftest native/test_record_save_history.py``.
@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import datetime as dt
+import json
 import random
 import sqlite3
 import uuid
@@ -29,9 +30,10 @@ from test_read_engine import built_engine, engine, release, runtime_dir  # noqa:
 from test_read_page_parity import vault_root  # noqa: F401
 from test_record_saves import HARBOR_WHY, VESSELS, pages, plans, store  # noqa: F401
 from test_record_saves import asked as engine_asked
+from test_record_saves import tool as public_tool
 from test_save_protocol import client, grant  # noqa: F401
 
-from evermatter import save_protocol
+from evermatter import page_ids, save_protocol
 from evermatter import server as server_module
 from evermatter.collection_store import chain, history, writer
 from evermatter.vault_store import write
@@ -53,6 +55,7 @@ VESSEL: dict[str, Callable[[random.Random], Any]] = {
     "berths": lambda draw: [_text(draw) for _ in range(draw.randrange(3))],
     "keeper": lambda draw: {"name": _text(draw), "since": "2024-02-29"},
     "note": lambda draw: _text(draw),
+    "Note": lambda draw: _text(draw),
 }
 ITEM: dict[str, Callable[[random.Random], Any]] = {
     "priority": lambda draw: draw.choice(["low", "high", "critical"]),
@@ -117,10 +120,16 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
     """Catches an event whose hash Python derives otherwise from the stored rows, a link that Python cannot follow, a
     save that stands although Python's next one refuses its history, and a row with another time than the clock's."""
     draw = random.Random(seed)  # noqa: S311
-    clock, stated, refused = Clock(draw, monkeypatch), [], []
+    clock, stated, refused, gone = Clock(draw, monkeypatch), [], [], []
     (tmp_path / "journal").mkdir()
     made: Counter[tuple[str, str]] = Counter()
     given_back: Counter[str] = Counter()
+    spared: list[str] = []  # what the engine gave back and Python made all the same
+
+    def missed() -> set[str]:
+        """What the engine has not saved yet. Chance alone leaves a rare one out of a short history."""
+        return {"add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "correct"} - {
+            what for by, what in made if by == "engine"}
 
     def asked(command: str, args: dict[str, Any]) -> save_protocol.SaveReply:
         assert grant() is None
@@ -155,12 +164,21 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
             await plans(server)
             await call(server, "add_plan_item", {"collection": "Harbor plan", "why": HARBOR_WHY, "item": {"title": "Survey the piles"}})
 
-            async def row(tool: str, name: str) -> str:
+            async def row(tool: str, name: str) -> dict[str, Any]:
                 found = (await call(server, tool, {"collection": name}))["rows"]
-                return draw.choice(sorted(row["id"] for row in found))
+                return draw.choice(sorted(found, key=lambda row: row["id"]))
 
             async def drawn() -> tuple[str, str, dict[str, Any]]:
-                what = draw.choice(["add"] * 2 + ["edit"] * 5 + ["refuse"] * 3 + ["add plan"] * 2 + ["edit plan"] * 2)
+                what = draw.choice(["add"] * 3 + ["edit"] * 5 + ["refuse"] * 4 + ["add plan"] * 2 + ["edit plan"] * 2 + ["take back"] * 3
+                                   + ["throw away"] * 2 + ["correct"] * 4)
+                (present,), = rows("SELECT count(*) FROM items JOIN collections USING (collection_id) WHERE manifest_path LIKE '%/Harbor works/%'")
+                if what == "throw away" and not refused or what == "take back" and present < 3:
+                    what = "add"
+                if what == "throw away":
+                    command, args, held = refused.pop()
+                    await shown(held)
+                    return what, "change_records", {"operation": "records.discard", "arguments": {
+                        "collection": args["collection"], "why": HARBOR_WHY, "held": held}}
                 if refused and draw.random() < 0.6:
                     command, args, held = refused.pop()
                     await shown(held)
@@ -172,40 +190,64 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                         return what, "add_plan_item", {**args, "item": {"title": _text(draw), **_some(draw, ITEM)}}
                     changed = {"status": draw.choice(["waiting", "cancelled"])} if draw.random() < 0.4 else {}
                     return what, "edit_plan_item", {
-                        **args, "plan_item": await row("query_plan_items", "Harbor plan"), "changes": _some(draw, ITEM), **changed}
+                        **args, "plan_item": (await row("query_plan_items", "Harbor plan"))["id"], "changes": _some(draw, ITEM), **changed}
                 args = {"collection": "Harbor works", "why": HARBOR_WHY, **clock.when(stated)}
                 values = _some(draw, VESSEL) | ({"crew": "many"} if what == "refuse" else {})
+                if what == "take back":
+                    found = await row("query_records", "Harbor works")
+                    gone.append(found["vessel"])
+                    return what, "change_records", {"operation": "records.retract", "arguments": {
+                        "collection": "Harbor works", "why": HARBOR_WHY, "item_id": found["id"]}}
+                if what == "correct":
+                    found = await row("query_records", "Harbor works")
+                    head = found["id"].partition(".")[0]
+                    (key,) = [key for (key,) in rows("SELECT item_key FROM items") if page_ids.part_head(key) == head]
+                    writes = rows("SELECT t.transition_id FROM txns t JOIN audit_effects e USING (txn_id) WHERE e.item_key=? "
+                                  "ORDER BY t.txn_id", key)
+                    # One field, because a write seldom gave the two that are drawn.
+                    one = dict([draw.choice(sorted(values.items()))])
+                    return what, "edit_record", {
+                        **args, "record": found["id"], "options": {"corrects": draw.choice(writes)[0]},
+                        "changes": {} if "effective_at" in args and draw.random() < 0.6 else one}
+                if gone and what == "add":
+                    return "bring back", "add_record", {**args, "item": {**values, "vessel": gone.pop()}}
                 if what == "add" or draw.random() < 0.2:
                     return what, "add_record", {**args, "item": {"vessel": _text(draw), **values}}
-                return what, "edit_record", {**args, "record": await row("query_records", "Harbor works"), "changes": values}
+                return what, "edit_record", {**args, "record": (await row("query_records", "Harbor works"))["id"], "changes": values}
 
-            for number in range(SAVES):
+            for number in range(3 * SAVES):
+                if number >= SAVES and not missed():
+                    break
                 clock.goes_on()
                 what, command, args = await drawn()
                 before = rows("SELECT coalesce(max(txn_id), 0) FROM txns"), {held for (held,) in rows("SELECT held_id FROM held_candidates")}
-                by = "engine" if draw.random() < 0.8 else "python"
+                by, asked_first = "engine" if draw.random() < 0.8 else "python", False
                 if by == "engine":
                     reply = await asyncio.to_thread(asked, command, args)
                     assert reply.status != save_protocol.UNSETTLED, reply
                     if reply.status == save_protocol.REFUSED:
-                        by = "python"
+                        by, asked_first = "python", True
                         given_back[reply.reason] += 1
                 if by == "python":
-                    await server.call_tool(command, args, raise_on_error=False)
-                for (held,) in rows("SELECT held_id FROM held_candidates"):
-                    if held not in before[1]:
-                        refused.append((command, {name: args[name] for name in args if name in ("collection", "why", "record")}, held))
+                    await server.call_tool(public_tool(command), args, raise_on_error=False)
+                after = {held for (held,) in rows("SELECT held_id FROM held_candidates")}
+                for held in sorted(after - before[1]):
+                    refused.append((command, {name: args[name] for name in args if name in ("collection", "why", "record")}, held))
                 try:
                     verified()
                     if rows("SELECT coalesce(max(txn_id), 0) FROM txns") != before[0]:
                         made[by, what] += 1
+                        if asked_first:
+                            spared.append(f"{what} {json.dumps(args)}")
                         assert rows("SELECT committed_at FROM txns ORDER BY txn_id DESC LIMIT 1") == [(clock.text(),)]
+                    elif before[1] - after:  # the chain says nothing of a refused row that is thrown away
+                        made[by, what] += 1
                 except (AssertionError, chain.StoreChainError) as error:
                     raise AssertionError(f"save {number} of seed {seed}, by {by}: {what}, {command} {args!r}") from error
 
     asyncio.run(run())
-    print(f"seed {seed}: {dict(made)}, given back {dict(given_back)}")
-    assert {what for by, what in made if by == "engine"} >= {"add", "edit", "repair", "add plan", "edit plan"}
+    print(f"seed {seed}: {dict(made)}, given back {dict(given_back)}, and Python made", *spared, sep="\n  ")
+    assert not missed()
     assert sum(count for (by, _what), count in made.items() if by == "engine") >= SAVES / 4
     # Python saves what the engine gives back for its own wrong rows, so only the reason shows that fault.
     assert "store_error" not in given_back

@@ -3,8 +3,7 @@
 use rusqlite::types::Value as Cell;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
-use super::values::cells;
-use super::{keys, Profile, Target};
+use super::{fields, keys, Profile, Target};
 use crate::cells::Memo;
 use crate::json::J;
 use crate::note::{back, require};
@@ -30,7 +29,49 @@ pub struct Version<'a> {
     pub is_resumed: bool,
 }
 
-/// The present version of a row that an edit goes on from.
+/// A present row of a collection, without what it says.
+pub struct Present {
+    pub row: i64,
+    pub key: String,
+    pub version: i64,
+    pub payload: String,
+}
+
+impl Present {
+    /// The present row `key`, if there is one.
+    pub fn read(conn: &Connection, target: &Target, key: &str) -> rusqlite::Result<Option<Present>> {
+        let found = "SELECT row_id,row_version,payload_hash FROM item_rows \
+                     WHERE collection_id=? AND item_key=? AND retracted_txn IS NULL";
+        conn.query_row(found, [&target.found.id, key], |row| {
+            Ok(Present { row: row.get(0)?, key: key.to_owned(), version: row.get(1)?, payload: row.get(2)? })
+        })
+        .optional()
+    }
+
+    /// Take the row out of the present state in transaction `txn`, with its natural key and its entries in the indexes.
+    /// Its versions stay (`tables.RETRACT_ITEM`, `typed_storage.forget_current`, `index_migrations.forget_item`).
+    pub fn retract(&self, tx: &Connection, target: &Target, txn: i64) -> Result<(), Refusal> {
+        let Stored::Native(layout) = &target.found.stored else { return Err(back(CollectionShape)) };
+        let left = "UPDATE item_rows SET natural_key=NULL,retracted_txn=? WHERE row_id=? AND row_version=? \
+                    AND retracted_txn IS NULL";
+        require(tx.execute(left, params![txn, self.row, self.version])? == 1, StoreError)?;
+        // The indexes over the current rows are kept through functions that read the formats that `cells` stored.
+        operand::register_for(tx, layout.table())?;
+        require(tx.execute(&format!("DELETE FROM {} WHERE row_id=?", layout.table()), [self.row])? == 1, StoreError)?;
+        count(tx, &target.found.id, &[], None)?;
+        for index in ["item_references", "item_dates"] {
+            tx.execute(&format!("DELETE FROM {index} WHERE row_id=?"), [self.row])?;
+        }
+        tx.execute(
+            "INSERT INTO audit_effects(txn_id,ordinal,row_id,item_key,effect,version_before,hash_before) \
+             VALUES(?,0,?,?,'retract',?,?)",
+            params![txn, self.row, self.key, self.version, self.payload],
+        )?;
+        Ok(())
+    }
+}
+
+/// The version of a row that a write goes on from: its present one, or the last one of a row that was taken back.
 pub struct Before {
     pub row: i64,
     pub key: String,
@@ -41,32 +82,41 @@ pub struct Before {
     governance: String,
     /// Whether every source that the version cites is known. The save that wrote it counted them.
     is_complete: bool,
+    /// Whether the row was taken back. The write that names its key brings it back (`writer._revived`).
+    pub is_retracted: bool,
 }
 
 impl Before {
-    /// The present version of the row `key`. A version that cites a source is Python's to go on from.
-    pub fn read(conn: &Connection, target: &Target, key: &str) -> Result<Before, Refusal> {
+    /// The last version of the row `key`, if there ever was one. A version that cites a source is Python's to go on from.
+    pub fn read(conn: &Connection, target: &Target, key: &str) -> Result<Option<Before>, Refusal> {
         let Stored::Native(layout) = &target.found.stored else { return Err(back(CollectionShape)) };
         let found = conn.query_row(
             "SELECT i.row_id,i.row_version,i.payload_hash,i.governance_json,COALESCE(e.dependency_current_complete,0),\
-             EXISTS(SELECT 1 FROM version_source_bindings b WHERE b.row_id=i.row_id AND b.row_version=i.row_version) \
-             FROM item_rows i LEFT JOIN audit_effects e \
+             EXISTS(SELECT 1 FROM version_source_bindings b WHERE b.row_id=i.row_id AND b.row_version=i.row_version),\
+             i.retracted_txn IS NOT NULL FROM item_rows i LEFT JOIN audit_effects e \
              ON e.txn_id=i.updated_txn AND e.row_id=i.row_id AND e.version_after=i.row_version \
-             WHERE i.collection_id=? AND i.item_key=? AND i.retracted_txn IS NULL",
+             WHERE i.collection_id=? AND i.item_key=?",
             [&target.found.id, key],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?)),
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?, row.get(6)?)),
         );
-        let (row, version, payload, governance, is_complete, cites): (i64, i64, String, String, bool, bool) = found?;
+        type Row = (i64, i64, String, String, bool, bool, bool);
+        let found: Option<Row> = found.optional()?;
+        let Some((row, version, payload, governance, is_complete, cites, is_retracted)) = found else { return Ok(None) };
         let (values, body) =
             read(conn, &target.found.stored, layout, &Memo::default(), row, version)?.ok_or_else(|| back(CollectionShape))?;
         require(!cites && super::is_plain(&body), CollectionShape)?;
-        Ok(Before { row, key: key.to_owned(), version, payload, values, body, governance, is_complete })
+        Ok(Some(Before { row, key: key.to_owned(), version, payload, values, body, governance, is_complete, is_retracted }))
     }
 }
 
 impl Version<'_> {
     pub fn number(&self) -> i64 {
         self.before.map_or(1, |before| before.version + 1)
+    }
+
+    /// The present version that this one takes the place of.
+    pub fn replaced(&self) -> Option<&Before> {
+        self.before.filter(|before| !before.is_retracted)
     }
 
     /// Whether what cites this version, and what cited the one before it, is known in full.
@@ -92,7 +142,7 @@ impl Version<'_> {
                 tx.last_insert_rowid()
             }
             Some(before) => {
-                if before.governance != *governance {
+                if !before.is_retracted && before.governance != *governance {
                     // The rules of the history that a caller may see are taken from the row (`_history_reselection`).
                     let stale = "UPDATE projection_state SET state='pending' WHERE collection_id=? AND kind='history' \
                                  AND state!='pending'";
@@ -100,7 +150,7 @@ impl Version<'_> {
                 }
                 let moved = tx.execute(
                     "UPDATE item_rows SET natural_key=?,row_version=?,values_json=NULL,body=?,payload_hash=?,\
-                     updated_txn=?,governance_json=? WHERE row_id=? AND row_version=?",
+                     updated_txn=?,governance_json=?,retracted_txn=NULL WHERE row_id=? AND row_version=?",
                     params![
                         self.natural_key, self.number(), self.body, self.payload, txn, governance, before.row,
                         before.version,
@@ -111,12 +161,14 @@ impl Version<'_> {
             }
         };
         self.payload(tx, layout, row, txn)?;
-        count(tx, id, self.values, self.before.map(|before| before.values.as_slice()))?;
+        count(tx, id, self.values, self.replaced().map(|before| before.values.as_slice()))?;
         let (current, prior) = self.complete();
-        let (effect, label) = if self.before.is_some() { ("update", Some("correction")) } else { ("insert", None) };
+        let (effect, label) = if self.replaced().is_some() { ("update", Some("correction")) } else { ("insert", None) };
         // The audit says the same of every change of a plan.
         let label = if self.target.profile == Profile::Planning { Some("replan") } else { label };
-        let effect = if self.is_resumed { "resume" } else { effect };
+        // A row that comes back is a new one to the audit, whatever it goes on from (`writer._item_effect`).
+        let comes_back = self.before.is_some_and(|before| before.is_retracted);
+        let effect = if self.is_resumed && !comes_back { "resume" } else { effect };
         tx.execute(
             "INSERT INTO audit_effects(txn_id,ordinal,row_id,item_key,effect,effect_label,version_before,version_after,\
              hash_before,hash_after,dependency_current_complete,dependency_prior_complete) \
@@ -131,7 +183,7 @@ impl Version<'_> {
 
     /// The cells of the version, in the table of the current rows and in the one that keeps every version.
     fn payload(&self, tx: &Connection, layout: &Layout, row: i64, txn: i64) -> Result<(), Refusal> {
-        let cells = cells(tx, layout, self.values)?;
+        let cells = fields::cells(tx, layout, self.values)?;
         let masks = (0..layout.masks()).map(|at| format!("m{at}"));
         let columns = std::iter::once("values_bytes".to_owned()).chain(masks);
         let columns = columns.chain((0..layout.fields().len()).map(|at| format!("v{at}"))).chain(["r".to_owned()]);
@@ -147,7 +199,7 @@ impl Version<'_> {
         let version = Cell::Integer(self.number());
         // The indexes over the current rows are written through functions that read the formats that `cells` stored.
         operand::register_for(tx, layout.table())?;
-        match self.before {
+        match self.replaced() {
             None => {
                 let key = keys::uuid_bytes(self.key).ok_or_else(|| back(CollectionShape))?;
                 let statement = insert(layout.table(), "row_id,item_key,row_version");

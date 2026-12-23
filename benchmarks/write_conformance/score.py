@@ -88,7 +88,7 @@ def score(
     python, other = (compare.Twin(twin["columns"], {}, append_only=twin["append_only"], declared=entries(name))
                      for twin in (reference, candidate))
     run = Run(fixture, layout, commits=Counter(candidate["commits"]), audit=candidate["audit"])
-    run.broken += [f"{name}: no call, because an earlier reply has not what it names" for name in reference["unasked"]]
+    run.broken += [f"no call: {line}" for line in reference["unasked"]]
     if [step["at"] for step in reference["steps"]] != [step["at"] for step in candidate["steps"]]:
         run.broken.append(f"{fixture}: the twins did not run the same steps")
         return run

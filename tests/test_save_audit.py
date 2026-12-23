@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 
 import pytest
+from test_collection_store_summary import sqlite_text
 from test_collection_store_writer import CID, KEY, OTHER, manifest_text
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_vault_store_default_migration import _recording_backup, vault_root  # noqa: F401
@@ -39,6 +40,9 @@ from evermatter.vault_store import default_migration, derivation, projector, wri
 pytestmark = pytest.mark.timeout(600)
 
 GAMMA, DELTA, OMEGA, SIGMA = (f"Knowledge Base/Notes/{name} log.md" for name in ("Gamma", "Delta", "Omega", "Sigma"))
+
+#: A file of the review state, which no page row is derived from.
+TIDES = "Knowledge Base/_Schema/invented-tides.json"
 
 
 def body(title: str, text: str) -> bytes:
@@ -74,8 +78,13 @@ MOORINGS, MOORINGS_ID = "Knowledge Base/Records/Moorings/_collection.md", "33333
 
 def row_save(root: Path, writer, command: str, key: str, title: str, **values: object) -> str:  # noqa: F811
     """Append a row and leave what the core leaves with ``command``. The core writes no page for it."""
+    return leave(root, writer, command, writer.append_record(
+        MOORINGS_ID, item={"title": title, **values}, item_key=key, why="an invented row"))
+
+
+def leave(root: Path, writer, command: str, leaf: dict[str, object]) -> str:  # noqa: F811
+    """Leave what the core leaves with a save of ``command`` whose result is ``leaf``."""
     token = save_protocol.new_token()
-    leaf = writer.append_record(MOORINGS_ID, item={"title": title, **values}, item_key=key, why="an invented row")
     reply = {"terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
              "intents": [{"wrote": [], "created": []}, {"row_saved": MOORINGS}], "revision": 1}
     with writer.handle.transaction() as tx:
@@ -124,11 +133,12 @@ def audited(root: Path) -> dict:
 def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, writer):  # noqa: F811
     """Catches a core that derives wrong rows, one that stores other bytes than it committed, and an audit that counts
     a page it could not judge as an equal one. Catches one, too, that finds each page different whose file was written
-    after its rows."""
+    after its rows, and one that ends at a file without a page row."""
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide in [[Beta]]."))
     # The bytes of the save before this one stand in this one's journal, so the audit can still prove them.
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the wind in [[Beta]]."))
     core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table by [[Alpha]]."))
+    core_save(stored, writer, "create_note", TIDES, b'{"tide": "high"}\n')
     core_save(stored, writer, "edit_note", DELTA, body("Delta log", "The keeper logs rain."))
     core_save(stored, writer, "save_episode", BETA, body("Beta", "The tide table."), journal=False)
     core_save(stored, writer, "save_source", OMEGA, body("Omega log", "The keeper logs snow."))
@@ -141,7 +151,7 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     later = {"changed_since": 1}
     assert sound["commands"] == {
         "add_observation": {"text": figures(2), "rows": figures(1, unchecked=later)},
-        "create_note": {"text": figures(1), "rows": figures(1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
+        "create_note": {"text": figures(2), "rows": figures(2)}, "edit_note": {"text": figures(1), "rows": figures(1)},
         "save_source": {"text": figures(0, unchecked=later), "rows": figures(0, unchecked=later)},
     }
     assert sound["python"]["rows"]["checked"] and not sound["python"]["rows"]["different"]
@@ -217,6 +227,29 @@ def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa
     assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1)}
     spoil(writer, (f"UPDATE item_dates SET starts = '2026-01-04' WHERE row_id = {row}", (OTHER,)))  # noqa: S608
     assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1, item_dates=1)}
+
+
+def test_a_row_taken_back_is_judged(stored, writer):  # noqa: F811
+    """Catches an audit that calls it unproved, because it has no version after the save, and a core that leaves it in the
+    agenda."""
+    def judged() -> dict:
+        return audited(stored)["commands"]["change_records"]["rows"]
+
+    # Python takes no row back from a collection that shows each row on a page of its own.
+    dated = sqlite_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    seen: {type: date}\n")
+    writer.create_collection(MOORINGS, dated, why="an invented collection", scaffold=False)
+    while writer.migrate_typed_encoding(MOORINGS_ID) == "building":
+        pass
+    for key, title in ((KEY, "The pilot boat"), (OTHER, "The ferry")):
+        writer.append_record(MOORINGS_ID, item={"title": title, "seen": "2026-01-02"}, item_key=key, why="an invented row")
+    container, version = writer.current_guards(MOORINGS_ID, KEY)
+    leave(stored, writer, "change_records", writer.retract_record(
+        MOORINGS_ID, item_key=KEY, expected_container_hash=container, expected_item_version=version, why="it was no boat"))
+    assert judged() == figures(1)
+    row = f"(SELECT row_id FROM item_rows WHERE item_key = ? AND collection_id = '{MOORINGS_ID}')"  # noqa: S608
+    spoil(writer, (f"UPDATE item_dates SET row_id = {row} WHERE row_id = {row}", (KEY, OTHER)))  # noqa: S608
+    assert judged() == figures(1, item_dates=1)
 
 
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811

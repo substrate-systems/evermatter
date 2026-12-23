@@ -184,6 +184,17 @@ def _stored_mints(mints: list[Mint], changed: dict[Any, Any]) -> list[Mint]:
     return found
 
 
+def _asked(at: Any, step: Step, replies: list[Any]) -> Any:
+    """What ``step`` sends. An earlier step that went wrong is named with its reply, which no log of the twin holds."""
+    if not callable(step.arguments):
+        return step.arguments
+    try:
+        return step.arguments(replies)
+    except (IndexError, KeyError, TypeError) as absent:
+        said = [f"{json.dumps(reply, default=str):.300}" for reply in replies]
+        raise LookupError(f"{at.case}#{at.step} asks an earlier reply for {absent}: {said}") from None
+
+
 async def _build(work: Path, fixture: str, layout: str, sources: Sources) -> None:
     from read_conformance import coordinator, fixtures
 
@@ -334,9 +345,9 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 sources.step(f"{case.id}#{number}")
                 left_out.clear()
                 try:
-                    sent = step.arguments(replies) if callable(step.arguments) else step.arguments
-                except (KeyError, IndexError, TypeError):  # an earlier save was refused, which `score` names
-                    unasked.append(f"{case.id}#{number}")
+                    sent = _asked(at, step, replies)
+                except LookupError as absent:
+                    unasked.append(str(absent))
                     break
                 started, titles_moved = time.perf_counter(), False
                 async with order.reply_first():

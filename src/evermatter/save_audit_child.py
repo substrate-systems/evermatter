@@ -223,10 +223,13 @@ class Again:
         own time into the stored page, and nothing says the first one any more. So the row is only asked to be no later
         than the file; `benchmarks/write_conformance` compares the time itself, on a clock that both writers share.
         """
-        address, at = Address(STORE, "pages", (path,)), columns[STORE, "pages"].index("mtime_ns")
+        address = Address(STORE, "pages", (path,))
+        if address not in derived or address not in stored:
+            return  # a file of the review state, for one, has no such row
+        at = columns[STORE, "pages"].index("mtime_ns")
         file = self._conn.execute("SELECT mtime_ns FROM store_manifest JOIN store_pages USING (path, revision, sha256, mtime_ns) "
                                   "WHERE path = ?", (path,)).fetchone()
-        if file and address in derived and address in stored and stored[address][at] < file[0]:
+        if file and stored[address][at] < file[0]:
             derived[address] = (*derived[address][:at], stored[address][at], *derived[address][at + 1:])
 
 
@@ -248,11 +251,15 @@ class Rows:
         """How the stored history, version and row differ from the receipt and the reply of ``save``."""
         leaf = save.reply.get("leaf_result") or {}
         stored = self._conn.execute(
-            "SELECT e.row_id, t.collection_id, e.item_key, e.version_after, e.hash_after FROM txns AS t "
-            "JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
-        is_proved = (stored is not None and self._proved(stored[1])
-                     and leaf.get("after_item_hash") == tokens.item_version(*stored[1:]))
-        return self._standing(stored[0]) if is_proved else [stored_rows.UNPROVED]
+            "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
+            "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
+        if stored is None or not self._proved(stored[1]):
+            return [stored_rows.UNPROVED]
+        row, *named, before, hash_before, after, hash_after = stored
+        # A row that was taken back has no version after the save, and the reply names the one that it ended.
+        said, version = ("before", (before, hash_before)) if after is None else ("after", (after, hash_after))
+        is_told = leaf.get(f"{said}_item_hash") == tokens.item_version(*named, *version)
+        return self._standing(row) if is_told else [stored_rows.UNPROVED]
 
     def _standing(self, row: int) -> list[str]:
         """The tables whose entry for the row is not the one that Python makes of its newest version.
@@ -260,12 +267,16 @@ class Rows:
         The counts of a cursor are not judged: nothing in the store says how many writes they counted.
         """
         newest = self._conn.execute(
-            "SELECT i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i JOIN collections AS c USING (collection_id) "
-            "JOIN collection_manifests AS m USING (collection_id, manifest_version) "
-            "WHERE i.row_id = ? AND i.retracted_txn IS NULL", (row,)).fetchone()
+            "SELECT i.retracted_txn, i.collection_id, i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i "
+            "JOIN collections AS c USING (collection_id) JOIN collection_manifests AS m USING (collection_id, manifest_version) "
+            "WHERE i.row_id = ?", (row,)).fetchone()
         if newest is None:
             return []
-        version, path, text = newest
+        retracted, collection_id, version, path, text = newest
+        if retracted is not None:
+            present = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
+            return [name for name, table in present.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
+                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()]
         manifest = collections.parse_manifest_bytes(
             self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
         values = typed_storage.version_values(self._conn, row, version)[0]

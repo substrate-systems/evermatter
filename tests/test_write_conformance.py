@@ -28,6 +28,7 @@ COLUMNS = {
     (STORE, "store_pages"): ("path", "body", "sha256", "revision"),
     (STORE, "store_audit"): ("seq", "path", "sha256", "revision", "from_path", "operation"),
     (STORE, "store_meta"): ("key", "value"),
+    (STORE, "held_candidates"): ("held_id", "view_path"),
 }
 OLD, NEW = b"# Tide log\n- it was high\n", b"# Tide log\n- it was low\n"
 TOKEN = Address(STORE, "store_meta", ("revision_token",))
@@ -127,9 +128,9 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
 
 def test_a_case_with_a_refused_step_says_what_python_said_and_leaves_the_others_standing() -> None:
     refused = {"says": "INVALID_PLAN", "reply": {"error": {"code": "INVALID_PLAN", "message": "an invented reason"}}, "claims": False}
-    twins = [{**twin, "unasked": ["edit_note/one#1"]} for twin in _twins(refused, refused)]
+    twins = [{**twin, "unasked": ["edit_note/one#1 asks an earlier reply for 'id'"]} for twin in _twins(refused, refused)]
     [unasked, answered] = score("open", *twins, "served").broken
-    assert "edit_note/one#1: no call" in unasked and "'INVALID_PLAN': an invented reason" in answered
+    assert "no call: edit_note/one#1 asks" in unasked and "'INVALID_PLAN': an invented reason" in answered
 
 
 def test_the_first_save_of_a_second_command_counts_as_the_cores() -> None:
@@ -276,6 +277,14 @@ def test_a_repeat_is_proved_only_by_a_page_that_the_store_holds() -> None:
     # A repeated save changes nothing, and a core that lost the first one would answer the same way.
     assert "unproved" not in _judged({}, {"path": PAGE, "idempotent": True})
     assert "the reply says saved" in _judged({}, {"path": "Insights/Gone page.md", "idempotent": True})["unproved"]
+
+
+def test_a_discarded_row_is_proved_only_by_the_refusal_that_is_gone() -> None:
+    # The history says nothing of it, because it was never part of the collection.
+    row, page = Address(STORE, "held_candidates", ("a",)), "Records/Tide log/Held/a.md"
+    kept, gone = (_judged(changed, {"paths": [page]}, {row: ("a", page)}) for changed in ({}, {row: None}))
+    assert "the reply says saved" in kept["unproved"]
+    assert "unproved" not in gone
 
 
 def test_a_changed_page_without_its_audit_row_is_unproved() -> None:
