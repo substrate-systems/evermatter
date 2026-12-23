@@ -343,10 +343,31 @@ def _expected_order(pages: int, units: int) -> list[str]:
     return [f"p{page:03d} u{unit}" for page in reversed(range(pages)) for unit in range(units)]
 
 
+def _walk(vault: Path, *, limit: int) -> tuple[list[str], list[dict]]:
+    """Every page of the list, following each reply's continuation."""
+    seen: list[str] = []
+    replies: list[dict] = []
+    more = None
+    while True:
+        reply = _search_page(vault, limit=limit, more=more)
+        replies.append(reply)
+        seen.extend(_labels(reply))
+        more = reply.get("continuation")
+        if more is None:
+            return seen, replies
+
+
+def _token(payload: bytes) -> str:
+    import base64
+    import zlib
+
+    return "ul1." + base64.b32encode(zlib.compress(payload, 9)).decode("ascii").rstrip("=").lower()
+
+
 @needs_fts5
-def test_a_cut_list_reports_its_exact_total_and_keeps_todays_first_page(tmp_path: Path) -> None:
-    """Catches a total that counts more or fewer than match, and a first page that differs from
-    the search without a complete list."""
+def test_a_cut_list_reports_its_total_and_keeps_todays_first_page(tmp_path: Path) -> None:
+    """Catches a total that counts fewer than match or claims an exact count it did not check, a
+    first line that is not an outcome, and a first page that differs from the plain search."""
     vault = _listing_vault(tmp_path, pages=12, units=2)
     plain = find_module.find(
         vault, query="", filters=_GOAL_FILTER, scope="kb-only", mode="keyword", graph=False, limit=5,
@@ -355,56 +376,92 @@ def test_a_cut_list_reports_its_exact_total_and_keeps_todays_first_page(tmp_path
 
     reply = _search_page(vault, limit=5)
 
-    assert reply["total"] == 24
     assert [hit["excerpt"] for hit in reply["hits"]] == [hit.excerpt for hit in plain]
-    assert reply["user_summary"].startswith(
-        "Found 5 of 24 matches. Call search_memory again with the same arguments and more set to "
-        "this reply's continuation for the next 5."
-    )
+    # The store counts the candidates without opening them: no fewer than match, so "up to".
+    assert (reply["total"], reply["total_exact"]) == (24, False)
+    assert reply["user_summary"] == "Found 5 of up to 24 matches."
+    assert "more set to this reply's continuation" in reply["next_action"]
     whole = _search_page(vault, limit=50)
-    assert (whole["user_summary"], whole["total"], "continuation" in whole) == ("Found 24 matches.", 24, False)
+    assert (whole["user_summary"], whole["total"], whole["total_exact"], "continuation" in whole) == (
+        "Found 24 matches.", 24, True, False,
+    )
 
 
 @needs_fts5
 def test_paging_past_one_hundred_returns_every_match_once_in_order(tmp_path: Path) -> None:
     """Catches the 100-hit ceiling, a page that repeats or skips a unit, and a page out of order."""
     vault = _listing_vault(tmp_path, pages=46, units=5)
-    seen: list[str] = []
+
+    seen, replies = _walk(vault, limit=100)
+
+    assert seen == _expected_order(46, 5)
+    assert [(reply["user_summary"], reply["total_exact"]) for reply in replies] == [
+        ("Found 100 of up to 230 matches.", False),
+        ("Showing matches 101 to 200 of up to 230.", False),
+        # The last page read to the list's end, so its count is checked.
+        ("Showing matches 201 to 230 of 230.", True),
+    ]
+
+
+@needs_fts5
+def test_a_keyword_query_lists_every_literal_match_with_an_exact_total(tmp_path: Path) -> None:
+    """Catches a keyword search that loses the complete list, or pages it out of order."""
+    vault = _listing_vault(tmp_path, pages=8, units=3)
     more = None
-    summaries = []
+    seen: list[str] = []
     while True:
-        reply = _search_page(vault, limit=100, more=more)
-        summaries.append(reply["user_summary"].split(" Call")[0])
+        reply = commands_op_ask(vault, query="u1", limit=3, more=more)
         seen.extend(_labels(reply))
         more = reply.get("continuation")
         if more is None:
             break
 
-    assert seen == _expected_order(46, 5)
-    assert summaries == [
-        "Found 100 of 230 matches.", "Showing matches 101 to 200 of 230.", "Showing matches 201 to 230 of 230.",
-    ]
+    assert (reply["total"], reply["total_exact"]) == (8, True)
+    assert seen == [f"p{page:03d} u1" for page in reversed(range(8))]
+
+
+def commands_op_ask(vault: Path, *, query: str, limit: int, mode: str = "keyword", more: str | None = None) -> dict:
+    from evermatter import commands
+
+    return commands.op_ask_memory(
+        vault, query=query, filters=_GOAL_FILTER, scope="kb-only", mode=mode, limit=limit,
+        continuation=more, graph=False,
+    )
 
 
 @needs_fts5
-def test_a_save_between_pages_says_the_list_changed_instead_of_hiding_it(tmp_path: Path) -> None:
-    """Catches a continued page that serves a reordered list as if it were exact."""
+@pytest.mark.parametrize("mode", ["hybrid", "vector"])
+def test_a_ranked_search_gives_no_total_and_no_continuation(tmp_path: Path, mode: str) -> None:
+    """Catches a ranked search that reports the whole category as its matches: its order has no
+    key to continue from, so it keeps its ordinary page."""
+    vault = _listing_vault(tmp_path, pages=6, units=2)
+
+    reply = commands_op_ask(vault, query="p005", limit=2, mode=mode)
+
+    assert {"total", "total_exact", "continuation", "offset"}.isdisjoint(reply)
+
+
+@needs_fts5
+def test_a_save_between_pages_continues_after_the_last_unit_shown_and_says_so(tmp_path: Path) -> None:
+    """Catches a continued page that repeats a unit, or hides that the memory changed under it."""
     vault = _listing_vault(tmp_path, pages=6, units=2)
     first = _search_page(vault, limit=4)
-    # The oldest page is saved again with today's date: it moves to the top of the list.
+    # The oldest page is saved again with today's date: it moves ahead of the cursor.
     _write_listing_page(vault, 0, 2, updated="2026-12-23")
     _refresh_catalog(vault)
 
     second = _search_page(vault, limit=4, more=first["continuation"])
+    third = _search_page(vault, limit=4, more=second["continuation"])
 
-    assert second["list_changed"] is True
-    assert second["user_summary"].startswith(
-        "The list changed since the first page, so a match may repeat or be missing; "
-        "search again without more for an exact list."
-    )
-    # The page resumes after the last unit shown, in the list as it stands now.
     assert _labels(first) == ["p005 u0", "p005 u1", "p004 u0", "p004 u1"]
-    assert _labels(second) == ["p003 u0", "p003 u1", "p002 u0", "p002 u1"]
+    # No unit twice; the moved page is the one the sentence says may be missing.
+    assert _labels(second) + _labels(third) == ["p003 u0", "p003 u1", "p002 u0", "p002 u1", "p001 u0", "p001 u1"]
+    assert (second["list_changed"], third["list_changed"]) == (True, True)
+    assert second["user_summary"] == (
+        "Showing matches 5 to 8 of up to 12. The memory changed since the first page, "
+        "so a match saved or edited since then may be missing."
+    )
+    assert second["next_action"].startswith("To include it, search again without more.")
     unchanged = _search_page(vault, limit=4, more=_search_page(vault, limit=4)["continuation"])
     assert "list_changed" not in unchanged
 
@@ -423,6 +480,48 @@ def test_a_continuation_from_another_search_is_refused_naming_what_to_change(tmp
     assert refused.value.code == "INVALID_CONTINUATION"
     assert refused.value.message == "This more value continues a different search."
     assert "same query, filters, scope and limit" in refused.value.remediation
+
+
+@needs_fts5
+@pytest.mark.parametrize(
+    "payload",
+    [
+        pytest.param(b"[" * 5000 + b"]" * 5000, id="nested"),
+        pytest.param(b'{"v":1,"pad":"' + b"a" * 200_000 + b'"}', id="oversized"),
+        pytest.param(b"not json", id="garbage"),
+    ],
+)
+def test_a_malformed_continuation_is_refused_as_not_returned(tmp_path: Path, payload: bytes) -> None:
+    """Catches a crafted more value that crashes the search (deep nesting, a decompression bomb)
+    instead of getting the one refusal that says what to send."""
+    from evermatter import cli_ops
+
+    vault = _listing_vault(tmp_path, pages=2, units=1)
+
+    with pytest.raises(cli_ops.OpError) as refused:
+        _search_page(vault, limit=1, more=_token(payload))
+
+    assert (refused.value.code, refused.value.message) == (
+        "INVALID_CONTINUATION", "more is not a value that search_memory returned.",
+    )
+
+
+@needs_fts5
+def test_a_guest_and_the_find_tool_keep_their_ordinary_reply(tmp_path: Path) -> None:
+    """Catches a count or a continuation reaching a caller that may be withheld pages, or a reader
+    other than search_memory."""
+    from evermatter import commands
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+
+    vault = _listing_vault(tmp_path, pages=6, units=2)
+
+    found = commands.op_find(vault, query="", filters=_GOAL_FILTER, scope="kb-only", mode="keyword", limit=4)
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)):
+        guest = _search_page(vault, limit=4)
+
+    for reply in (found, guest):
+        envelope = reply if isinstance(reply, dict) else {"hits": reply}
+        assert {"total", "total_exact", "continuation"}.isdisjoint(envelope)
 
 
 @needs_fts5

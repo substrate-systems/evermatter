@@ -1,15 +1,17 @@
-"""A complete, paged list of the units that an owner's filter search matches.
+"""A complete, paged list of the units that an owner's exact filter search matches.
 
-A unit search through an exact category, kind or unit filter knows every eligible unit in its
-final order before it cuts a page. This module keeps the keys of that order, says how many
-there are, cuts one page from it and mints the `more` value that continues it.
+A unit search through an exact category, kind or unit filter, with no query or in keyword mode,
+orders its hits by a key alone, so a page can continue from the last key shown (a keyset seek):
+no page repeats a unit, and no page reads the units before it. A ranked search (hybrid or
+vector) has no such key and gets no list.
 
-A key is `(updated, parent_path, source_order, unit_ref)`. The `more` value is not signed: it
-carries only keys of units the owner was already shown, so a forged one can only start the
-owner's own list at another point. It is bound to one search by a digest of the request, and
-to one list by a digest of every key, so a save between pages is noticed, never hidden. It is
-spelled in lower-case base32, url-safe and without the mixed-case runs that the egress
-credential scrubber reads as a secret (as the governed continuation's hex is).
+A key is `(demoted, updated, parent_path, source_order)`: a demoted (superseded) unit after every
+other, then the newest page first, then a page's units in source order. The `more` value is not
+signed: it carries only the key of a unit the owner was already shown, so a forged one can only
+start the owner's own list at another point. It is bound to one search by a digest of the request,
+and carries the revision of the memory it was cut from, so a save between pages is said, never
+hidden. It is spelled in lower-case base32, url-safe and without the mixed-case runs that the
+egress credential scrubber reads as a secret (as the governed continuation's hex is).
 """
 
 from __future__ import annotations
@@ -20,20 +22,25 @@ import contextvars
 import hashlib
 import json
 import zlib
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, TypeVar
 
 from . import cli_ops
 
 #: The most units one page shows; a longer list continues through `more`.
 PAGE_CAP = 100
+#: The date a page without one sorts under, as the catalogue stores it.
+UNDATED = "0000-00-00"
 _VERSION = 1
 _PREFIX = "ul1."
 _MAX_TOKEN_CHARS = 4096
+#: A payload holds a digest, a revision, a position and one key: far below this once inflated.
+_MAX_PAYLOAD_BYTES = 8192
 _DIGEST_CHARS = 16
 
-Key = tuple[str, str, int, str]
+Key = tuple[int, str, str, int]
+_Item = TypeVar("_Item")
 
 _REQUESTED: contextvars.ContextVar[bool] = contextvars.ContextVar("unit_listing_requested", default=False)
 
@@ -52,15 +59,38 @@ def is_requested() -> bool:
     return _REQUESTED.get()
 
 
+def follows(key: Key, mark: Key) -> bool:
+    """Whether `key` comes after `mark` in the list's order."""
+    if key[0] != mark[0]:
+        return key[0] > mark[0]
+    if key[1] != mark[1]:
+        return key[1] < mark[1]
+    if key[2] != mark[2]:
+        return key[2] < mark[2]
+    return key[3] > mark[3]
+
+
+def ordered(items: Iterable[_Item], key: Callable[[_Item], Key]) -> list[_Item]:
+    """`items` in the list's order of their keys."""
+    listed = sorted(items, key=lambda item: (key(item)[1], key(item)[2], -key(item)[3]), reverse=True)
+    listed.sort(key=lambda item: key(item)[0])
+    return listed
+
+
+def revision(freshness: object) -> str:
+    """A short digest of the memory's revision, which moves with every save in the searched scope."""
+    raw = json.dumps(freshness, ensure_ascii=False, separators=(",", ":"), default=str)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:_DIGEST_CHARS]
+
+
 @dataclass(frozen=True)
 class Cursor:
-    """Where the next page starts: after `after`, at `position` of a list of `total` keys."""
+    """Where the next page starts: after `after`, the `position`-th unit of the list at `revision`."""
 
     position: int
-    total: int
-    fingerprint: str
+    revision: str
     after: Key
-    #: The list had already changed under an earlier page of this walk.
+    #: The memory had already changed under an earlier page of this walk.
     changed: bool = False
 
 
@@ -71,8 +101,10 @@ class UnitListing:
     request: str
     page_size: int
     cursor: Cursor | None = None
+    revision: str = ""
     applied: bool = False
     total: int = 0
+    exact: bool = True
     start: int = 0
     changed: bool = False
     next: Cursor | None = None
@@ -81,63 +113,44 @@ class UnitListing:
         return (self.page_size, self.cursor)
 
     def result(self) -> tuple:
-        return (self.applied, self.total, self.start, self.changed, self.next)
+        return (self.applied, self.total, self.exact, self.start, self.changed, self.next)
 
     def restore(self, result: tuple | None) -> None:
         if result is not None:
-            self.applied, self.total, self.start, self.changed, self.next = result
+            self.applied, self.total, self.exact, self.start, self.changed, self.next = result
 
-    def place(self, keys: Sequence[Key], *, recency: bool) -> tuple[int, int]:
-        """The `[start, stop)` slice of `keys` that this page shows, recording the list's state.
+    def observe(self, current: str) -> None:
+        """Record the memory's revision now; a cursor cut at another one marks the walk changed."""
+        self.revision = current
+        self.changed = self.cursor is not None and (self.cursor.changed or self.cursor.revision != current)
 
-        With an unchanged list the page is exactly the next slice. A changed list resumes after
-        the cursor's key: in recency order by comparing keys, in a ranked order at the cursor's
-        unit, else at its position.
+    def seek(self) -> tuple[str, str, int] | None:
+        """The `(updated, parent_path, source_order)` after which a store read starts, if any."""
+        return None if self.cursor is None else self.cursor.after[1:]
+
+    def place(self, keys: Sequence[Key], *, count: int | None = None, exhausted: bool = True) -> list[int]:
+        """The indexes of `keys`, in the list's order, that this page shows, recording the list's state.
+
+        Without `count`, `keys` is the whole list: the total and the offset are exact. With `count`,
+        `keys` is what a seek read after the cursor and `count` the store's count of the candidates
+        (no fewer than the matches): the total is exact only when the read reached the list's end
+        (`exhausted`) and the memory did not change since the first page.
         """
-        current = fingerprint(keys)
-        cursor = self.cursor
-        if cursor is None:
-            start = 0
-        elif cursor.fingerprint == current and cursor.total == len(keys):
-            start = min(cursor.position, len(keys))
-            self.changed = cursor.changed
+        mark = None if self.cursor is None else self.cursor.after
+        following = [index for index, key in enumerate(keys) if mark is None or follows(key, mark)]
+        shown = following[: self.page_size]
+        if count is None:
+            offset, total, exact = len(keys) - len(following), len(keys), True
         else:
-            self.changed = True
-            start = _resume(keys, cursor, recency=recency)
-        stop = min(start + self.page_size, len(keys))
-        self.applied = True
-        self.total = len(keys)
-        self.start = start
+            offset = 0 if self.cursor is None else self.cursor.position
+            exact = exhausted and not self.changed
+            total = offset + len(following) if exact else max(count, offset + len(following))
+        self.applied, self.total, self.exact, self.start = True, total, exact, offset
         self.next = (
-            Cursor(stop, len(keys), current, keys[stop - 1], self.changed)
-            if stop < len(keys)
-            else None
+            Cursor(offset + len(shown), self.revision, keys[shown[-1]], self.changed)
+            if len(following) > len(shown) else None
         )
-        return start, stop
-
-
-def _order(key: Key) -> tuple[str, str, int]:
-    # The recency order sorts this descending: newest page first, a page's units in source order.
-    return (key[0], key[1], -key[2])
-
-
-def _resume(keys: Sequence[Key], cursor: Cursor, *, recency: bool) -> int:
-    if recency:
-        mark = _order(cursor.after)
-        return next((index for index, key in enumerate(keys) if _order(key) < mark), len(keys))
-    for index, key in enumerate(keys):
-        if key[3] == cursor.after[3]:
-            return index + 1
-    return min(cursor.position, len(keys))
-
-
-def fingerprint(keys: Sequence[Key]) -> str:
-    """A digest of the whole ordered list: any added, removed or moved unit changes it."""
-    digest = hashlib.sha256()
-    for key in keys:
-        digest.update(json.dumps(list(key), ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
-        digest.update(b"\n")
-    return digest.hexdigest()[:_DIGEST_CHARS]
+        return shown
 
 
 def request_digest(fields: Mapping[str, Any]) -> str:
@@ -148,8 +161,8 @@ def request_digest(fields: Mapping[str, Any]) -> str:
 
 def encode(cursor: Cursor, request: str) -> str:
     payload = {
-        "v": _VERSION, "r": request, "p": cursor.position, "t": cursor.total,
-        "f": cursor.fingerprint, "a": list(cursor.after), **({"c": 1} if cursor.changed else {}),
+        "v": _VERSION, "r": request, "p": cursor.position, "g": cursor.revision,
+        "a": list(cursor.after), **({"c": 1} if cursor.changed else {}),
     }
     raw = zlib.compress(json.dumps(payload, ensure_ascii=True, separators=(",", ":")).encode("ascii"), 9)
     return _PREFIX + base64.b32encode(raw).decode("ascii").rstrip("=").lower()
@@ -168,10 +181,10 @@ def not_continuable() -> cli_ops.OpError:
 
 
 def reply_fields(listing: UnitListing | None) -> dict[str, Any]:
-    """The reply's `total`, and `offset`, `continuation` and `list_changed` when they apply."""
+    """The reply's `total` and `total_exact`, and `offset`, `continuation` and `list_changed` when they apply."""
     if listing is None or not listing.applied:
         return {}
-    fields: dict[str, Any] = {"total": listing.total}
+    fields: dict[str, Any] = {"total": listing.total, "total_exact": listing.exact}
     if listing.start:
         fields["offset"] = listing.start
     if listing.next is not None:
@@ -181,24 +194,36 @@ def reply_fields(listing: UnitListing | None) -> dict[str, Any]:
     return fields
 
 
+def _inflate(data: bytes) -> bytes:
+    inflater = zlib.decompressobj()
+    raw = inflater.decompress(data, _MAX_PAYLOAD_BYTES)
+    if inflater.unconsumed_tail or not inflater.eof:
+        raise ValueError("payload too large or truncated")
+    return raw
+
+
+def _count(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def decode(token: object, request: str) -> Cursor:
     """The cursor that `token` carries for this exact search; INVALID_CONTINUATION naming what to change."""
     try:
         if not isinstance(token, str) or not token.startswith(_PREFIX) or len(token) > _MAX_TOKEN_CHARS:
             raise ValueError
         body = token.removeprefix(_PREFIX).upper()
-        payload = json.loads(zlib.decompress(base64.b32decode(body + "=" * (-len(body) % 8))))
+        payload = json.loads(_inflate(base64.b32decode(body + "=" * (-len(body) % 8))))
         after = payload["a"]
+        if (payload["v"] != _VERSION or not isinstance(payload["r"], str) or not isinstance(payload["g"], str)
+                or not isinstance(after, list) or len(after) != 4
+                or not all(isinstance(part, str) for part in after[1:3])
+                or not all(_count(n) for n in (after[0], after[3], payload["p"]))):
+            raise ValueError
         cursor = Cursor(
-            position=payload["p"], total=payload["t"], fingerprint=payload["f"],
+            position=payload["p"], revision=payload["g"],
             after=(after[0], after[1], after[2], after[3]), changed=bool(payload.get("c")),
         )
-        if (payload["v"] != _VERSION or not isinstance(payload["r"], str) or len(after) != 4
-                or not all(isinstance(part, str) for part in (after[0], after[1], after[3], cursor.fingerprint))
-                or not all(isinstance(n, int) and not isinstance(n, bool) and n >= 0
-                           for n in (after[2], cursor.position, cursor.total))):
-            raise ValueError
-    except (ValueError, TypeError, KeyError, IndexError, UnicodeError, zlib.error):
+    except (ValueError, TypeError, KeyError, IndexError, UnicodeError, RecursionError, zlib.error):
         raise _refusal(
             "more is not a value that search_memory returned.",
             "Copy the continuation value of the previous reply unchanged into more, "

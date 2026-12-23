@@ -4386,8 +4386,10 @@ def _find_semantic_units(
 ) -> list[SemanticUnitHit]:
     """Rank current, exactly eligible units through lexical and vector lanes.
 
-    With `_listing`, an exact plan's whole eligible list is ranked: the listing records its
-    length and the page it shows, and the hits are that page instead of the first `limit`.
+    With `_listing`, an exact plan in key order (no query, or keyword mode) serves the listing's
+    page instead of the first `limit`: the bounded filter-only read seeks after the listing's
+    cursor and counts the candidates in the store, and a whole-plan read cuts the page after the
+    cursor from its complete list. The listing records the total and the next cursor.
     """
     from . import lexstore
 
@@ -4528,23 +4530,25 @@ def _find_semantic_units(
     )
     bound = window * _DIMENSION_MEMBER_WINDOWS
     exact_eligibility = dnf_clauses is not None or (indexed_dimensions and not pushed_dimensions)
-    # Only an exact plan read whole knows every eligible unit, and so how many there are.
+    # Only an exact plan whose final order is a key can continue from a key: a ranked order
+    # (hybrid or vector) has no stable position and keeps its ordinary page.
     listing = (
         _listing
-        if exact_eligibility and limit is not None and max_catalog_candidates is None
+        if exact_eligibility and mode == "keyword" and limit is not None and max_catalog_candidates is None
         and _candidate_window is None and _dimension_window is None
         else None
     )
+    if listing is not None:
+        listing.observe(unit_listing_module.revision(snapshot.for_scope(scope)))
+    # The bounded seek's store count of the list's candidates, and whether its read reached the end.
+    seek_count: int | None = None
+    seek_exhausted = True
+    hits_by_ref: dict[str, Any] = {}
 
-    def page_of(ordered_keys: Callable[[], list[unit_listing_module.Key]], *, recency: bool) -> slice:
-        # The first `limit`, or with a complete list the page it places in the whole order.
-        if listing is None:
-            return slice(0, limit)
-        start, stop = listing.place(ordered_keys(), recency=recency)
-        return slice(start, stop)
-
-    def key_of(unit_ref: str, record: tuple[Any, Any, int]) -> unit_listing_module.Key:
-        return (record[0].updated or "0000-00-00", record[0].rel_path, record[2], unit_ref)
+    def key_of(record: tuple[Any, Any, int], demoted: bool = False) -> unit_listing_module.Key:
+        # The store row's own order key, which the store's keyset seek compares.
+        hit = hits_by_ref[record[1].unit_ref]
+        return (int(demoted), hit.parent_updated or unit_listing_module.UNDATED, hit.parent_path, hit.source_order)
 
     if exact_eligibility:
         # Exact eligibility is normal-table metadata only. Hybrid/vector
@@ -4559,9 +4563,8 @@ def _find_semantic_units(
             )
             exact_checkpoint = recall_checkpoint
             exact_allow_delta = True if repair is None else repair
-            # A complete list counts every eligible unit, so it reads the whole plan below.
             bounded_filter_only = (
-                not query.strip() and limit is not None and listing is None
+                not query.strip() and limit is not None
                 and (indexed_dimensions or not algebra.post_filter_required)
             )
             if bounded_filter_only:
@@ -4573,11 +4576,15 @@ def _find_semantic_units(
                 # row between reads; offset pagination could skip across that
                 # moving boundary. The common eligible path still opens only
                 # max(8, requested_limit) rows.
-                prefix_size = max(8, requested_limit)
+                # A listing's page starts after its cursor, and one record past the page says
+                # whether more follow; its first read also counts the list's candidates.
+                wanted = requested_limit if listing is None else listing.page_size + 1
+                prefix_size = max(8, wanted)
                 if max_catalog_candidates is not None:
                     prefix_size = min(prefix_size, max_catalog_candidates)
                 indexed = []
                 records = {}
+                counted: list[int] | None = None if listing is None else []
                 while True:
                     catalog_result = lexstore.search_semantic_units_result(
                         vault_root,
@@ -4596,13 +4603,15 @@ def _find_semantic_units(
                         allow_delta=exact_allow_delta,
                         validated=parent_reads.validated if parent_reads else None,
                         _validate_current=False,
+                        after=None if listing is None else listing.seek(),
+                        count_out=None if counted is None or counted else counted,
                     )
                     _set_catalog_timing_profile(timings, catalog_result.readiness)
                     if not catalog_result.readiness.complete:
                         _raise_catalog_outcome(catalog_result.readiness, "semantic_units")
                     indexed = list(catalog_result.value or [])
                     records = select(indexed)
-                    if len(records) >= requested_limit or len(indexed) < prefix_size:
+                    if len(records) >= wanted or len(indexed) < prefix_size:
                         break
                     if (
                         max_catalog_candidates is not None
@@ -4616,6 +4625,8 @@ def _find_semantic_units(
                         if max_catalog_candidates is not None
                         else prefix_size * 2
                     )
+                if counted:
+                    seek_count, seek_exhausted = counted[-1], len(indexed) < prefix_size
             else:
                 # Category/kind rows are only the exact seed. Page
                 # predicates and other canonical filters run after
@@ -4712,24 +4723,31 @@ def _find_semantic_units(
             else select(indexed)
         )
 
+    if listing is not None:
+        hits_by_ref = {hit.unit_ref: hit for hit in indexed or ()}
+
     if not query.strip():
         if not records:
             if listing is not None:
-                listing.place([], recency=True)
+                listing.place([], count=seek_count, exhausted=seek_exhausted)
             return finish([])
-        ordered_items = sorted(
-            records.items(),
-            key=lambda item: (
-                item[1][0].updated or "0000-00-00",
-                item[1][0].rel_path,
-                -item[1][2],
-            ),
-            reverse=True,
-        )
-        ordered = [record for _unit_ref, record in ordered_items]
-        selected = ordered if limit is None else ordered[
-            page_of(lambda: [key_of(*item) for item in ordered_items], recency=True)
-        ]
+        if listing is not None:
+            ordered = unit_listing_module.ordered(records.values(), key_of)
+            keys = [key_of(record) for record in ordered]
+            selected = [
+                ordered[index] for index in listing.place(keys, count=seek_count, exhausted=seek_exhausted)
+            ]
+        else:
+            ordered = sorted(
+                records.values(),
+                key=lambda record: (
+                    record[0].updated or "0000-00-00",
+                    record[0].rel_path,
+                    -record[2],
+                ),
+                reverse=True,
+            )
+            selected = ordered if limit is None else ordered[:limit]
         ordered_hits = [
             _semantic_unit_hit(page, unit, bm25_rank=None, bm25_score=None)
             for page, unit, _source_order in selected
@@ -4748,7 +4766,7 @@ def _find_semantic_units(
             if candidate_window_exhausted and pushed_dimensions and limit is not None:
                 return widen()
             if listing is not None:
-                listing.place([], recency=False)
+                listing.place([])
             return finish([])
         needles = find_results.literal_needles(query.lower())
         ordered = sorted(
@@ -4778,9 +4796,13 @@ def _find_semantic_units(
         if candidate_window_exhausted and pushed_dimensions and limit is not None and short:
             # Recency is the final order, so only a short or superseded prefix needs more rows.
             return widen()
-        selected = ordered if limit is None else ordered[page_of(
-            lambda: [key_of(record[1].unit_ref, record) for record in ordered], recency=not prefer_active,
-        )]
+        if listing is not None:
+            # A demoted unit sorts after every other, so the key holds the demotion first.
+            ordered = unit_listing_module.ordered(ordered, lambda record: key_of(record, superseded[id(record)]))
+            keys = [key_of(record, superseded[id(record)]) for record in ordered]
+            selected = [ordered[index] for index in listing.place(keys)]
+        else:
+            selected = ordered if limit is None else ordered[:limit]
         hits = []
         for record in selected:
             hit = _semantic_unit_hit(record[0], record[1], bm25_rank=None, bm25_score=None)
@@ -4922,8 +4944,6 @@ def _find_semantic_units(
     if not records:
         if candidate_window_exhausted and pushed_dimensions and limit is not None:
             return widen()
-        if listing is not None:
-            listing.place([], recency=False)
         if candidate_window_exhausted and _candidate_window is None and failed_out is not None:
             failed_out.append(_CANDIDATE_WINDOW_LANE)
             _record_degradation(_CANDIDATE_WINDOW_LANE)
@@ -5051,9 +5071,7 @@ def _find_semantic_units(
         ]
 
     if limit is not None:
-        final_ranking = final_ranking[page_of(
-            lambda: [key_of(unit_ref, records[unit_ref]) for unit_ref in final_ranking], recency=False,
-        )]
+        final_ranking = final_ranking[:limit]
     if candidate_window_exhausted and pushed_dimensions and limit is not None and len(final_ranking) < limit:
         return widen()
     if (candidate_window_exhausted and _candidate_window is None

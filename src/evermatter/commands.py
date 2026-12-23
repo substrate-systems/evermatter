@@ -7917,30 +7917,33 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
-def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
-    """The first line of a page of a complete list: how many match in all, and the call for the rest."""
+def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> tuple[str, str | None]:
+    """The first line of a page of a complete list, how many match in all, and the call for the rest.
+
+    The line is an outcome the agent can repeat to the user; the call to make next is `next_action`.
+    """
     total, offset = int(envelope["total"]), int(envelope.get("offset") or 0)
-    noun = "match" if total == 1 else "matches"
-    if not offset and envelope.get("continuation") is None:
+    of = f"{total}" if envelope.get("total_exact", True) else f"up to {total}"
+    noun = "match" if total == 1 and envelope.get("total_exact", True) else "matches"
+    following = envelope.get("continuation") is not None
+    if not offset and not following:
         summary = f"Found {shown} {'match' if shown == 1 else 'matches'}."
     elif not offset:
-        summary = f"Found {shown} of {total} {noun}."
+        summary = f"Found {shown} of {of} {noun}."
     elif shown:
-        summary = f"Showing matches {offset + 1} to {offset + shown} of {total}."
+        summary = f"Showing matches {offset + 1} to {offset + shown} of {of}."
     else:
-        summary = f"No matches left after the first {offset} of {total}."
-    if envelope.get("continuation") is not None:
-        following = max(1, min(shown, total - offset - shown))
-        summary += (
-            " Call search_memory again with the same arguments and more set to this reply's "
-            f"continuation for the next {following}."
-        )
+        summary = f"No matches left after the first {offset}."
+    steps = []
     if envelope.get("list_changed"):
-        summary = (
-            "The list changed since the first page, so a match may repeat or be missing; "
-            "search again without more for an exact list. " + summary
+        summary += " The memory changed since the first page, so a match saved or edited since then may be missing."
+        steps.append("To include it, search again without more.")
+    if following:
+        steps.append(
+            "For the next matches, call search_memory again with the same arguments and more set to this "
+            "reply's continuation."
         )
-    return summary
+    return summary, " ".join(steps) or None
 
 
 def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
@@ -7982,7 +7985,9 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     elif isinstance(envelope.get("total"), int) and (
         hits or envelope.get("offset") or envelope.get("list_changed")
     ):
-        summary = _listing_summary(len(hits), envelope)
+        summary, listing_next = _listing_summary(len(hits), envelope)
+        if listing_next is not None:
+            envelope.setdefault("next_action", listing_next)
     elif hits:
         summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
     elif during_parser_pass:

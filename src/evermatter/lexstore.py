@@ -5967,6 +5967,8 @@ def search_semantic_units_result(
     scan_limit: int | None = None,
     scan_stopped: list[bool] | None = None,
     scan_whole_pages: bool = False,
+    after: tuple[str, str, int] | None = None,
+    count_out: list[int] | None = None,
 ) -> CatalogQueryResult[list[SemanticUnitLexicalHit]]:
     """Typed exact-category unit query preserving every catalog outcome.
 
@@ -5974,6 +5976,9 @@ def search_semantic_units_result(
     unavailable FTS5 answers `unsupported`. `scan_limit` bounds the proposed rows that fail the
     exact check; `scan_stopped` receives True when the scan stops there with rows left unchecked.
     `scan_whole_pages` lets an unranked scan finish the page it is in before it stops there.
+    `after` starts an unranked read after that `(updated, parent_path, source_order)` key, in the
+    read's own order (a keyset seek); `count_out` receives the count of the candidate rows that
+    the same read proposes from the first row, on the same snapshot: no fewer than its matches.
     `validated` keeps each row stamp's currency check
     for the caller's request, so several queries over the same parents read each one once. A request
     shares it across its activation lanes, so a parent whose file changes
@@ -6027,6 +6032,8 @@ def search_semantic_units_result(
         scan_limit=scan_limit,
         scan_stopped=scan_stopped,
         scan_whole_pages=scan_whole_pages,
+        after=after,
+        count_out=count_out,
     )
     if not result.readiness.complete or not _validate_current:
         return result
@@ -6094,6 +6101,8 @@ def search_semantic_units_result(
                 scan_limit=scan_limit,
                 scan_stopped=scan_stopped,
                 scan_whole_pages=scan_whole_pages,
+                after=after,
+                count_out=count_out,
             )
     _schedule_repair(vault_root)
     return CatalogQueryResult(
@@ -16159,6 +16168,8 @@ class LexicalStore:
         scan_limit: int | None = None,
         scan_stopped: list[bool] | None = None,
         scan_whole_pages: bool = False,
+        after: tuple[str, str, int] | None = None,
+        count_out: list[int] | None = None,
     ) -> CatalogQueryResult[list[SemanticUnitLexicalHit]]:
         """Ready-catalogue unit query, optionally ranking bounded material terms.
 
@@ -16212,7 +16223,7 @@ class LexicalStore:
                 registry_scope=registry_scope,
                 selected_units=view, statistics=statistics, parents_first=parents_first,
                 filter_plan=filter_plan, scan_limit=scan_limit, scan_stopped=scan_stopped,
-                scan_whole_pages=scan_whole_pages,
+                scan_whole_pages=scan_whole_pages, after=after, count_out=count_out,
             )
 
         return self._serve_from_ready_catalog_result(
@@ -16248,6 +16259,8 @@ class LexicalStore:
         scan_limit: int | None = None,
         scan_stopped: list[bool] | None = None,
         scan_whole_pages: bool = False,
+        after: tuple[str, str, int] | None = None,
+        count_out: list[int] | None = None,
     ) -> list[SemanticUnitLexicalHit]:
         """Units whose own selected meaning matches, ranked, then limited to `k`.
 
@@ -16302,6 +16315,26 @@ class LexicalStore:
             params.append(json.dumps(sorted(parents), ensure_ascii=False))
         clauses.extend("instr(lower(u.content), ?) > 0" for _ in literal_tokens)
         params.extend(literal_tokens)
+        if count_out is not None:
+            # The candidates of the whole list on this snapshot, released parents only, before any seek.
+            counted, counted_params = list(clauses), list(params)
+            if released_parent_paths is not None and (parents is None or not parents <= released_parent_paths):
+                counted.append("u.parent_path IN (SELECT value FROM json_each(?))")
+                counted_params.append(json.dumps(sorted(
+                    released_parent_paths if parents is None else set(parents) & set(released_parent_paths)
+                ), ensure_ascii=False))
+            count_out.append(int(conn.execute(
+                f"SELECT COUNT(*) FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
+                f"WHERE {' AND '.join(counted)}",
+                counted_params,
+            ).fetchone()[0]))
+        if after is not None and not ranked:
+            # A keyset seek in the unranked read's own order: updated DESC, parent_path DESC, source_order.
+            clauses.append(
+                "(u.updated < ? OR (u.updated = ? AND (u.parent_path < ? "
+                "OR (u.parent_path = ? AND u.source_order > ?))))"
+            )
+            params.extend((after[0], after[0], after[1], after[1], after[2]))
         where = " AND ".join(clauses)
 
         def proposed(row: tuple, unit: Any) -> bool:
