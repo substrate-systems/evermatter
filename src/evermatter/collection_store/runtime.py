@@ -742,7 +742,9 @@ class CollectionStoreRuntime:
         With ``drain_seconds``, wait up to that long for checkout borrowers and release pins to
         end. A new borrow or release pin of a read waits for that drain (``await_retire_drain``),
         so reads cannot keep it going. ``drain_cause`` names what the drain makes way for, and a
-        read that it holds past its deadline hears it (``drain_refusal``).
+        read that it holds past its deadline hears it (``drain_refusal``). A borrower parked for
+        requests runs on, and one that can start again ends (``foreground_priority.borrowing``).
+        The caller of a drain holds the vault boundary, so two drains never overlap.
         """
         manager = self.manager
         until = time.monotonic() + drain_seconds
@@ -750,6 +752,8 @@ class CollectionStoreRuntime:
             with manager._store_condition:
                 self._retire_drain_until, self._retire_drain_cause = until, drain_cause
         try:
+            if drain_seconds:
+                manager._store_drain.set()
             while True:
                 with manager._lock:
                     if self._handle is None and not (manager._store_borrowers or manager._store_handoff):
@@ -767,6 +771,7 @@ class CollectionStoreRuntime:
                     manager._store_condition.wait(min(0.05, left))
         finally:
             if drain_seconds:
+                manager._store_drain.clear()
                 with manager._store_condition:
                     self._retire_drain_until = self._retire_drain_cause = None
                     manager._store_condition.notify_all()

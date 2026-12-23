@@ -1419,10 +1419,6 @@ def recompute(
         source_context=False,
     )
     from . import artifact_role_review, artifact_role_state
-    role_marker = (
-        artifact_role_state.persist(Path(vault_root), report.role_state)
-        if report.role_state else None
-    )
     grouped = _entries_from_findings(
         vault_root,
         [f for f in report.findings if f.category not in artifact_role_review.FAMILIES],
@@ -1434,7 +1430,7 @@ def recompute(
             path: _bucket(entries, today, now=now)
             for path, entries in sorted(pages.items())
         }
-    return {
+    payload = {
         "version": SCHEMA_VERSION,
         "computed_on": today.isoformat(),
         "categories": categories,
@@ -1450,11 +1446,16 @@ def recompute(
         # pass persists what the delta needs to recompute only the groups its
         # row leaves and joins.
         "recurrence": audit_module.recurrence_index(Path(vault_root)),
-        "role_state": role_marker,
         # Where each collection's bounded backfill scan resumes, keyed by its
         # collection id and claims signal. Carried by deltas, rebuilt only here.
         "backfill_cursors": dict(report.backfill_cursors or {}),
     }
+    # Last, because it writes a store of its own: a pass that a drain ends publishes no part of its result.
+    payload["role_state"] = (
+        artifact_role_state.persist(Path(vault_root), report.role_state)
+        if report.role_state else None
+    )
+    return payload
 
 
 def _claim_values(manifest: Any, values: Mapping[str, Any]) -> dict[str, Any]:

@@ -108,14 +108,19 @@ class _PreviewPhase:
             raise CollectionStoreError("COLLECTION_STORE_BOUNDARY_REQUIRED", "Source metadata requires the actual writer boundary")
         handle = self.depart()
         try:
-            # Reads beside the store thread borrow the store for one short snapshot read and take no
-            # boundary, so wait for them to return, up to the mutation timeout, before refusing.
+            # Reads beside the store thread borrow the store for one snapshot read and take no boundary,
+            # so wait for them to return, up to the mutation timeout, before refusing. A long background
+            # read gives way, as it does for the drain of a create (`retire_idle_handle`).
             deadline = time.monotonic() + manager._mutation_timeout_seconds
-            with manager._store_condition:
-                while manager._store_borrowers and (remaining := deadline - time.monotonic()) > 0:
-                    manager._store_condition.wait(min(0.05, remaining))
-                if manager._store_borrowers:
-                    raise CollectionStoreError("COLLECTION_STORE_BUSY", "another checkout still borrows the store")
+            manager._store_drain.set()
+            try:
+                with manager._store_condition:
+                    while manager._store_borrowers and (remaining := deadline - time.monotonic()) > 0:
+                        manager._store_condition.wait(min(0.05, remaining))
+                    if manager._store_borrowers:
+                        raise CollectionStoreError("COLLECTION_STORE_BUSY", "another checkout still borrows the store")
+            finally:
+                manager._store_drain.clear()
             handle.require_write_authority()
             # Custody metadata itself lives in vault_store. Keep trusted producer routing while
             # the request facade and all resources acquired from its old phase are unavailable.
