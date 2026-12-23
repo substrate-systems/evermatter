@@ -2,9 +2,8 @@
 
 Today's resolver is built once. A link that it resolves to a page the plan moves gets that page's
 file name when Obsidian's rule resolves the name to the page's new path (`obsidian_links.link_form`),
-and else the page's full new path. It never gets a trailing part of the path: sensitivity lineage
-finds a page by its full path, its file name or its title, so a class would not reach the page that
-holds such a link. A link text that ends in a file extension other than `.md` names a file by its
+and else the page's full new path. It never gets a trailing part of the path, which only a
+resolution by position can place, so every reader of a link finds the page. A link text that ends in a file extension other than `.md` names a file by its
 full name, so it resolves against the files that are not Markdown by the same rule, and its new text
 comes from the same link-form rule over those files after the move.
 A frontmatter link written as a path always gets the new full path: the page graph reads a
