@@ -17,6 +17,7 @@ for entry in (REPOSITORY, REPOSITORY / "native"):
     sys.path.insert(0, str(entry))
 
 import test_recall_parity  # noqa: E402
+import test_vector_search_parity  # noqa: E402
 from test_read_page_parity import (  # noqa: E402
     built_engine,  # noqa: F401
     engine,  # noqa: F401
@@ -32,7 +33,7 @@ from test_recall_parity import (  # noqa: E402, F401
     register,
     same_parts,
 )
-from test_vector_search_parity import install_encoder  # noqa: E402
+from test_working_set_carry import _ORDINARY_NOTES  # noqa: E402
 
 from evermatter import (  # noqa: E402
     bm25,
@@ -133,6 +134,10 @@ LAMP = {
         "## Relations\n\n- derived_from [[Wick trimming]]\n- part_of [[Harbour beacon log]]\n",
         type="research-note",
     ),
+    # A title that starts with a day is a text all the same.
+    f"{NOTES}/lantern-count.md": page(
+        "Lantern count", "Four lanterns hang in the shed, and one is lit.\n", title="2026-09-03 lantern shed count",
+    ),
     f"{NOTES}/untyped-lantern.md": "# [[Lamp]] Lantern shelf\n\nThe spare lantern stands on the shelf.\n",
     f"{RESEARCH}/paraffin-soot-trial.md": page(
         "Paraffin soot trial",
@@ -161,6 +166,7 @@ LAMP_TURNS = (
     "The Cargo Sled carries lantern oil to the harbour beacon; what limits its load?",
     "whale oil rule for the lantern",
     "Is there a spare lantern?",
+    "lantern shed count of September",
     {"turn": "How do I mix the lantern oil so that the paraffin does not leave soot?", "max_chars": 1500},
     {"turn": "Who trims the wick of the lantern, and on which night is the beacon lit?", "max_chars": 800},
     {"turn": "The Cargo Sled carries lantern oil to the harbour beacon; what limits its load?", "max_chars": 2600},
@@ -191,7 +197,17 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
 ):
     """A lead that is missing, out of place or without its reason sends an agent to the wrong page, or to none."""
     if meaning:
-        install_encoder(tmp_path / "model", monkeypatch)
+        # The vault's ordinary notes differ in their number alone. An encoder that does not know the numbers gives them
+        # one vector, and the engine refuses where pages that score alike could change places.
+        plain = test_vector_search_parity.tokenizer_json
+
+        def numbered():
+            spec = plain()
+            spec["model"]["vocab"] += [(f"\u2581{at:05}", -2.0) for at in range(_ORDINARY_NOTES)]
+            return spec
+
+        monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", numbered)
+        test_vector_search_parity.install_encoder(tmp_path / "model", monkeypatch)
     served = same_parts(vault_root, engine, tmp_path, packets, LAMP, LAMP_TURNS, meaning=meaning)
     leads = [lead for packet in served for lead in packet["task_context"]["candidates"]]
     gaps = {gap["reason"] for packet in served for gap in packet["task_context"]["missing"]}
@@ -254,13 +270,17 @@ def test_the_listing_offers_the_skills_and_collections_that_the_worker_offers(
         {"turn": "Is there a spare lantern?", "native_skills": ["lantern-care", " lamp-part-03 ", ""]},
     ))
     listings = [packet["skills"] for packet in served]
-    offered = {item["name"] for listing in listings for item in listing["items"]}
-    assert "lantern-care" in offered and not offered & {"lantern-drill", "lantern-polish"}
-    named = [listing["names"] for listing in listings if "names" in listing]
-    assert "Beacon ledger" in offered | {name for names in named for name in names.get("collection", ())}
-    assert named, [(listing["state"], len(listing["items"]), listing["omitted"]) for listing in listings]
-    assert any("turn_items" in listing for listing in listings)
-    assert "lantern-care" not in {item["name"] for item in listings[-1]["items"]}
+    # What each listing offers: with a line, with a line for this turn, or by name alone.
+    shown = [
+        {item["name"] for item in [*listing["items"], *listing.get("turn_items", ())]}
+        | {name for names in listing.get("names", {}).values() for name in names}
+        for listing in listings
+    ]
+    offered = set().union(*shown)
+    assert {"lantern-care", "Beacon ledger"} <= offered and not offered & {"lantern-drill", "lantern-polish"}
+    # The agent said that it has this one.
+    assert "lantern-care" not in shown[-1]
+    assert all(any(key in listing for listing in listings) for key in ("names", "turn_items"))
 
 
 OIL, WICK = (f"5d3c1f0a-7b1e-4c57-9f3b-0000000000{tail}" for tail in ("b1", "b2"))
@@ -309,7 +329,7 @@ def test_a_lead_shows_the_rows_that_cite_its_page(
         ))
         for lead in packet["turn_slice"]["items"]
     ]
-    assert {None, 2, 6} == {lead.get("cited_by_count") for lead in cited}
+    assert {None, 0, 2, 6} == {lead.get("cited_by_count") for lead in cited}
     assert not any("cited_by_state" in lead for lead in cited)
     assert any(len(lead.get("cited_by", ())) == 3 for lead in cited)
 

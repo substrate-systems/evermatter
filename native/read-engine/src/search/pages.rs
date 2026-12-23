@@ -432,11 +432,15 @@ impl<'a> Pages<'a> {
             "SELECT CASE json_type(frontmatter_json, '$.title') \
              WHEN 'text' THEN json_extract(frontmatter_json, '$.title') END FROM store_pages WHERE path = ?",
         )?;
-        // The store keeps an unquoted day as text, and Python reads it as no title.
+        // The store keeps an unquoted day or instant as text, and Python reads it as no title. Other words behind the day
+        // make it a text for both.
+        let instant = |title: &str| {
+            let Some((day, rest)) = title.split_at_checked(10) else { return false };
+            let rest = rest.strip_prefix(['T', 't']).unwrap_or(rest.trim_start_matches([' ', '\t']));
+            rank::calendar_day(day).is_some() && (rest.is_empty() || rest.starts_with(|first: char| first.is_ascii_digit()))
+        };
         match title {
-            Some(title) if title.get(..10).is_some_and(|day| rank::calendar_day(day).is_some()) => {
-                Err(Reason::PageUnported)
-            }
+            Some(title) if instant(&title) => Err(Reason::PageUnported),
             title => Ok(title),
         }
     }
