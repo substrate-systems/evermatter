@@ -701,20 +701,25 @@ fn spellings(raw: &str, state: &State) -> Vec<String> {
 /// no reserved name, scan skip or collection layer touches. Python answers such a path
 /// from the store row as written (page_names.py:153 `resolve_reference`, reserved_paths.classify_logical).
 fn served_path(path: &str, state: &State) -> bool {
-    !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && !layered(path, state)
+    !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && layered(path, state) == Some(false)
 }
 
 /// The manifest of a collection: the one page of a collection layer that this port reads.
 fn manifest_path(path: &str, state: &State) -> bool {
-    path.rsplit('/').next() == Some(MANIFEST_FILE) && plain_path(path, state) && layered(path, state)
+    path.rsplit('/').next() == Some(MANIFEST_FILE) && plain_path(path, state) && layered(path, state) == Some(true)
 }
 
-/// Whether a path is at or below the root of a collection layer.
-fn layered(path: &str, state: &State) -> bool {
-    let path = path.to_lowercase();
-    state.vault.layer_roots.iter().any(|layer| {
-        path.strip_prefix(&layer.to_lowercase()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
-    })
+/// Whether a path is at or below the root of a collection layer (`structured_collections._portable_path_key`). None where
+/// the supported Pythons do not agree on a name.
+fn layered(path: &str, state: &State) -> Option<bool> {
+    let path = fold::label_key(path)?;
+    for layer in &state.vault.layer_roots {
+        let below = path.strip_prefix(fold::label_key(layer)?.as_str());
+        if below.is_some_and(|rest| rest.is_empty() || rest.starts_with('/')) {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn plain_path(path: &str, state: &State) -> bool {

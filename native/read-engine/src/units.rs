@@ -568,7 +568,7 @@ impl<'a> Units<'a> {
             return Ok(true);
         }
         let page = fold::casefold(&page).ok_or(Reason::PageUnported)?;
-        let path = self.source.path.to_ascii_lowercase();
+        let path = fold::casefold(self.source.path).ok_or(Reason::PageUnported)?;
         let stem = path.strip_suffix(".md").unwrap_or(&path);
         let leaf = stem.rsplit('/').next().unwrap_or(stem);
         let below = stem.split_once('/').map_or(stem, |(_, below)| below);

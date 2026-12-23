@@ -570,12 +570,15 @@ pub(crate) fn targets(body: &str) -> Result<Vec<&str>, Reason> {
 }
 
 /// Each `<!-- exomem-origin` comment at its longest: to the first `-->`, else to the end (`provenance.reserved_spans`).
+/// Python's `re.IGNORECASE` takes the two Turkish letters for an `i`.
 pub(crate) fn origins(body: &str) -> Vec<Span> {
+    const ORIGIN: &str = "exomem-origin";
     let mut spans: Vec<Span> = Vec::new();
     for (start, opener) in body.match_indices("<!--") {
         let after = start + opener.len();
-        let word = body[after..].trim_start_matches(fold::is_space).as_bytes();
-        if word.get(..13).is_some_and(|word| word.eq_ignore_ascii_case(b"exomem-origin")) {
+        let plain = |letter: char| if matches!(letter, 'ı' | 'İ') { 'i' } else { letter.to_ascii_lowercase() };
+        let word = body[after..].trim_start_matches(fold::is_space).chars().map(plain);
+        if word.take(ORIGIN.len()).eq(ORIGIN.chars()) {
             let end = body[after..].find("-->").map_or(body.len(), |at| after + at + 3);
             match spans.last_mut() {
                 Some(last) if start < last.1 => last.1 = last.1.max(end),
@@ -720,6 +723,9 @@ mod tests {
         assert_eq!(links_of("[[a]] <!-- Exomem-Origin:v1 x --> [[b]]").map(|links| links.len()), Ok(2));
         assert_eq!(links_of("<!--\nexomem-origin [[a]] -->"), Err(Reason::PageUnported));
         assert_eq!(links_of("<!-- exomem-origin\n[[a]]"), Err(Reason::PageUnported));
+        for turkish in ['ı', 'İ'] {
+            assert_eq!(links_of(&format!("<!-- exomem-or{turkish}gin [[a]] -->")), Err(Reason::PageUnported));
+        }
         assert_eq!(links_of("[<!-- exomem-origin -->[a]] [[b]]"), Err(Reason::PageUnported));
     }
 }
