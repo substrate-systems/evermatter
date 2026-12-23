@@ -6187,6 +6187,21 @@ def test_a_list_that_cannot_leave_says_whether_to_send_the_read_again(vault, mon
         assert "committed" not in withheld.value.details
 
 
+def test_a_call_that_reads_only_the_counts_is_not_reported_as_a_read(vault, monkeypatch):
+    """A settings change reads the counts of its caller's saves for its reply, after the change ran. A login refused
+    at the last check must not have it reported as a read that changed nothing."""
+    sender = replace(local_owner_principal(surface="mcp"),
+                     client_binding=ClientBinding("https://issuer.invalid", "client-one"),
+                     origin_session=OriginSessionBinding("login-a", "1", "mcp"))
+    monkeypatch.setattr(auth_sessions, "origin_login_state_sync", lambda *_a, **_k: auth_sessions.OriginLogin.VALID)
+    with write_intake.receipt_delivery() as delivery:
+        write_intake.caller_saves(vault, sender)
+        assert delivery.read_reservation is not None and not delivery.lists_receipts
+    with write_intake.receipt_delivery() as delivery:
+        write_intake.read(vault, principal=sender)
+        assert delivery.lists_receipts
+
+
 @pytest.mark.anyio
 async def test_an_exact_lookup_round_holds_every_issuer_check_at_the_save_allowance(monkeypatch):
     """The round that serves an exact receipt read cuts off at one fixed time, so it must fit each of its issuer

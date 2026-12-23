@@ -4432,8 +4432,11 @@ class ReceiptDelivery:
 
     @property
     def lists_receipts(self) -> bool:
-        """Whether the reply is a read of the saves list or its counts, whatever else its tool can do."""
-        return self.read_reservation is not None
+        """Whether the call read the saves list, whatever else its tool can do.
+
+        A read of the counts alone does not say so: a settings change reads them for its reply after it ran.
+        """
+        return self.read_reservation is not None and not self.counts
 
     @property
     def uses_bounded_issuer(self) -> bool:

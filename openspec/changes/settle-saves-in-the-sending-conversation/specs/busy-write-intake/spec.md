@@ -162,7 +162,7 @@ An agent repeats `user_summary` as it stands, so a recall or save reply SHALL ad
 
 ### Requirement: A slow login check does not close the review of saves
 
-Each login check of a queued-write list read SHALL get the allowance that a lookup by reference gets. When the last check before delivery runs out of time, the service SHALL withhold the list and answer with the retryable status refusal. It SHALL report changed authorization only for a login that was refused, and SHALL word the refusal of a list read as a read.
+Each login check of a queued-write list read SHALL get the allowance that a lookup by reference gets. When the last check before delivery runs out of time, the service SHALL withhold the list and answer with the retryable status refusal. It SHALL report changed authorization only for a refused login or a changed content boundary, and SHALL word the refusal of a list read as a read. A call that may have changed something SHALL keep the wording of a write.
 
 #### Scenario: A loaded host still lists the saves
 

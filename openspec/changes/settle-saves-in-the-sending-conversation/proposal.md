@@ -20,7 +20,7 @@ Out of scope: who may dismiss a failure, and how long a failure stays named. The
 ## Impact
 
 - Specs: `busy-write-intake` (the notice, the `unsettled_writes` block, `user_summary`, the queued-write review's list and the stored titles) and `command-surface` (refusal guidance).
-- Code: the save notice, the queued-write review, the memory settings' count of listed failures, the stored title of a record or plan save, and the refusal texts. The diagnosis of the queued-then-failed row changes code only under `keep-every-write-attempt`.
+- Code: the save notice, the queued-write review, the memory settings' count of listed failures, the stored title of a record or plan save, the login-check allowance of a list read, the transport's wording of a refused list read, and the refusal texts. The diagnosis of the queued-then-failed row changes code only under `keep-every-write-attempt`.
 - Active changes: this change MODIFIES "A failed save is named on its sender's next owner reply", which `name-every-failed-save` adds and `land-every-valid-save` also MODIFIES. This block restates the `land-every-valid-save` text, the later one. The change that archives second refreshes its copy first.
 - Active changes: `name-every-failed-save` gave a list read the short login-check allowance; this change gives it the longer one and corrects that change's design in place.
 - Active changes: `land-every-valid-save`'s scenario "An old failure leaves the list" ended `user_summary` with the sentence about older saves. That sentence now ends the block's own summary only, and this change corrects that scenario in place.
