@@ -199,15 +199,13 @@ def clear(root: Path, pending: Pending, check_authority: Callable[[], None]) -> 
         projector._unlink(fs, layout.RELAYOUT_PENDING, _observed(fs, pending), check_authority)
 
 
-def withdraw(root: Path, pending: Pending, check_authority: Callable[[], None]) -> Pending | None:
-    """Remove the marker of a move that the store does not hold, and return the move that it had taken back, if any.
+def require_unmoved(root: Path, pending: Pending) -> None:
+    """Require the vault tree of a marker whose move the store does not hold to be the one from before that move.
 
-    Such a marker has changed nothing, so it gives way at any store revision. An entry that is not at its old place
-    shows the opposite: the store is older than the vault tree, and no reader may see the two together.
+    An entry that is not at its old place shows that the store is older than the vault tree, and no reader may see the
+    two together. The run checks this before it takes the writer, because the writer reads the collections of the
+    store at the places that the layout record on disk gives them.
     """
-    with read.snapshot(root) as view:
-        if pending.is_committed(view):
-            raise OpError("RELAYOUT_RESUME_REQUIRED", "The relayout has committed. Run the same command again.")
     together = "restore the vault tree and the store from the same time, then run the command again."
     try:
         found = disk_entries.capture(root, pending.source, pending.target, names=pending.disk.keys())
@@ -220,6 +218,16 @@ def withdraw(root: Path, pending: Pending, check_authority: Callable[[], None]) 
     record = f"{layout.schema_folder(pending.target)}/{layout.RECORD_NAME}"
     if os.path.lexists(root / record):
         raise OpError("RELAYOUT_DISK_CHANGED", f"The layout record is already at its new place {record}: {together}")
+
+
+def withdraw(root: Path, pending: Pending, check_authority: Callable[[], None]) -> Pending | None:
+    """Remove the marker of a move that the store does not hold, and return the move that it had taken back, if any.
+
+    Such a marker has changed nothing (`require_unmoved`), so it gives way at any store revision.
+    """
+    with read.snapshot(root) as view:
+        if pending.is_committed(view):
+            raise OpError("RELAYOUT_RESUME_REQUIRED", "The relayout has committed. Run the same command again.")
     if pending.takes_back is None:
         clear(root, pending, check_authority)
     else:

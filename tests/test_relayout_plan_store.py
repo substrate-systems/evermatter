@@ -455,7 +455,7 @@ def test_a_store_move_repeats_each_phase_and_keeps_what_it_did_not_place(stored,
     original_manifest = manifest.read_bytes()
     source_marker = authority.marker_path(stored, layout=layout.Layout.NESTED)
     source_marker.write_bytes(marker_before + b"\n")
-    with pytest.raises(OpError, match="proven source collection marker") as source_changed:
+    with pytest.raises(OpError, match="Restore .*mode.json from the vault tree") as source_changed:
         store_change.finish_disk_entries(writer, pending)
     assert source_changed.value.code == "RELAYOUT_COLLECTION_MARKER_CHANGED"
     assert manifest.read_bytes() == original_manifest

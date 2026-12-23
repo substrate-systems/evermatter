@@ -72,6 +72,8 @@ def apply_route(
         if pending is not None:
             with read.snapshot(root) as view:
                 committed = pending.is_committed(view)
+            if not committed:
+                journal.require_unmoved(root, pending)
             # Refused before the run takes the lease, which a refusal inside a pending move keeps until it expires.
             if _taken_back(pending if committed else pending.takes_back, target):
                 _require_unused_backup(root, backup)
