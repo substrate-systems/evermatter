@@ -243,7 +243,7 @@ downloads only what the provider rows allow, and you download nothing here.
    run this once, with one `--link 'LINK'` for each file.
 
    ```sh
-   uvx evermatter@0.257.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
+   uvx evermatter@0.258.0 cloud download --out "$HOME/.evermatter/downloads" --link 'LINK'
    ```
 
    `LINK` is a reply's `link`, exactly as it gives it, in single quotes. Never put a file's name or path in the
