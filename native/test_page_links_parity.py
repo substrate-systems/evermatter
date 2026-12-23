@@ -13,10 +13,11 @@ from contextlib import closing
 
 import pytest
 from fastmcp import Client
+from test_cited_by_parity import index
 from test_frontmatter_link_targets import _derive_as_before
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_page_citations import publish
-from test_query_records_parity import LINKS, PILOTS, collection
+from test_query_records_parity import LINKED, LINKS, LOG, LOGGED, PILOTS, collection, published
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
@@ -163,6 +164,49 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
                 await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/tide-table.md", page("# Heading", title="Ebb table"))
                 assert underived(vault_root, f"{INSIGHTS}/tide-table.md")
                 await refused("beside", "derivation_behind")
+
+    asyncio.run(scenario())
+
+
+def test_a_link_to_a_collection_shows_the_title_of_the_collection(vault_root, engine):  # noqa: F811
+    """Catches a link shown as the title of a collection that the title does not lead back to, and an engine that
+    refuses each page that links a collection. The store holds no page of a manifest: Python reads its file."""
+    _, socket_path = engine
+    engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
+    engine_client.reopen_store(1)
+    pages = {
+        "tide-table": page("Plain.", title="Tide table"),
+        "register": page(f"""# Register
+
+[[{PILOTS}]] [[Records/Pilots/_collection|the pilots]] [[Pilots/_collection#Rows]] [[Pilots]] [[pilots]] [[_collection]]
+
+The collection has the title of a page: [[{LOG.removesuffix(".md")}]] [[Tide table]] [[tide-table]]"""),
+        "one": page(f"[[{PILOTS}]]"),
+    }
+    twin = LINKS.replace(LINKED, LOGGED).replace("title: Pilots", "title: Tide table")
+
+    async def scenario():
+        async with Client(server_module.build_server(require_auth=False)) as client:
+            await collection(client, PILOTS, LINKS, [])
+            await collection(client, LOG, twin, [])
+            await published(vault_root)
+            for name, text in pages.items():
+                await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/{name}.md", text)
+                await derived(vault_root, f"{INSIGHTS}/{name}.md")
+            # Python says that it could not check the linked files for pictures until the watcher has indexed them.
+            early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": f"{INSIGHTS}/one.md"})
+            assert (early.status, early.reason) == ("not_served", "derivation_behind")
+            await asyncio.to_thread(index, vault_root, PILOTS, LOG)
+            async with asyncio.timeout(60):
+                while any([await asyncio.to_thread(underived, vault_root, manifest) for manifest in (PILOTS, LOG)]):
+                    await asyncio.sleep(0.05)
+            for name in pages:
+                args = {"page": f"{INSIGHTS}/{name}.md"}
+                expected = await python_read(client, args, current=vault_root)
+                same_reply(expected, await asyncio.to_thread(engine_read, engine_client, vault_root, args), name)
+                if name == "register":
+                    assert "[[Pilots]] [[Pilots|the pilots]]" in expected["body"], expected["body"]
+                    assert f"[[{LOG.removesuffix('.md')}]] [[Tide table]] [[tide-table]]" in expected["body"]
 
     asyncio.run(scenario())
 

@@ -114,9 +114,10 @@ impl Files {
         self.kept.keys().map(String::as_str)
     }
 
-    pub fn titles(&self) -> impl Iterator<Item = &str> {
-        self.kept.values().filter_map(|kept| match &kept.title {
-            Title::Key(key) => Some(key.as_str()),
+    /// Each file whose title this port reads, by the key of that title.
+    pub fn titles(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.kept.iter().filter_map(|(path, kept)| match &kept.title {
+            Title::Key(key) => Some((key.as_str(), path.as_str())),
             Title::None | Title::Unread => None,
         })
     }
@@ -132,7 +133,7 @@ impl Files {
     /// Whether a file has the title that `key` keys, or may have it.
     pub fn titled(&self, key: &str) -> bool {
         let may = |(path, text): (&str, Option<String>)| text.is_none_or(|text| may_hold(key, path, &text));
-        self.titles().any(|held| held == key) || self.unread().any(may)
+        self.titles().any(|(held, _)| held == key) || self.unread().any(may)
     }
 
     pub fn filed(&self, stem: &str) -> bool {

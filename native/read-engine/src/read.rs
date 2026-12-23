@@ -1164,22 +1164,33 @@ impl Reader<'_> {
 
     /// The manifest of a collection, which Python reads from its file: the store keeps its text only as parsed.
     fn manifest(&self, path: &str) -> Result<Page, Reason> {
-        let generation: Option<i64> = self
-            .conn
-            .query_row("SELECT generation FROM collections WHERE manifest_path = ?", [path], |row| row.get(0))
-            .optional()
-            .map_err(self.fail(Reason::StoreError))?;
-        let generation = generation.ok_or(Reason::NameUnresolved)?;
-        if self.stored(path)? {
-            return Err(Reason::PageUnported);
-        }
-        let (bytes, mtime) = steady_file(&Path::new(&self.state.vault.root).join(path)).ok_or(Reason::NameUnresolved)?;
+        let (bytes, mtime, generation) = self.manifest_file(path)?.ok_or(Reason::NameUnresolved)?;
         let sha256 = sha256::hex_digest(&bytes);
         let page = Page::parse(path.to_owned(), bytes, sha256, mtime, generation, self.control)?;
         match page.frontmatter.get("type") {
             Some(Y::Str(kind)) if kind == MANIFEST_TYPE => Ok(page),
             _ => Err(Reason::PageUnported),
         }
+    }
+
+    /// A manifest's bytes, their time and its collection's generation. None for a path that is no collection's manifest.
+    pub(crate) fn manifest_file(&self, path: &str) -> Result<Option<(Vec<u8>, f64, i64)>, Reason> {
+        if !manifest_path(path, self.state) {
+            return Ok(None);
+        }
+        let generation: Option<i64> = self
+            .conn
+            .query_row("SELECT generation FROM collections WHERE manifest_path = ?", [path], |row| row.get(0))
+            .optional()
+            .map_err(self.fail(Reason::StoreError))?;
+        let Some(generation) = generation else {
+            return Ok(None);
+        };
+        if self.stored(path)? {
+            return Err(Reason::PageUnported);
+        }
+        let file = steady_file(&Path::new(&self.state.vault.root).join(path)).ok_or(Reason::NameUnresolved)?;
+        Ok(Some((file.0, file.1, generation)))
     }
 
     /// The id that a waiting page's stored bytes hold, as the drain will derive it; a page the
@@ -1671,10 +1682,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     Ok(reply)
 }
 
-/// A file's bytes and `st_mtime`, when nothing changed it while it was read.
+/// A file's bytes and `st_mtime`, when nothing changed it while it was read. Python's walk leaves out a file that has
+/// another hard link.
 fn steady_file(path: &Path) -> Option<(Vec<u8>, f64)> {
     let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
-    let before = file.metadata().ok().filter(fs::Metadata::is_file)?;
+    let before = file.metadata().ok().filter(|meta| meta.is_file() && meta.nlink() == 1)?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let after = file.metadata().ok()?;
@@ -1794,7 +1806,7 @@ fn shown_text(
                 &listed
             }
         };
-        Some(Links::new(reader.conn, reader.control, &state.links, &state.vault.managed_prefix, files)?)
+        Some(Links::new(reader, &state.links, &state.vault.managed_prefix, files)?)
     } else {
         None
     };
