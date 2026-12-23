@@ -8,6 +8,7 @@ import json
 import random
 import sqlite3
 import sys
+import threading
 import time
 from collections.abc import Iterator
 from contextlib import closing
@@ -456,6 +457,7 @@ class _Readings(list):
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         _known(self.root)
+        semantic_contract.build_corpus_context(self.root)
         yield from self.first
         _write(self.root, "record_memory", action="append", collection=TIDES,
                item={"label": "T-new", "station": "[[Station 1]]", "day": "2030-02-20", "height": 7})
@@ -481,6 +483,7 @@ def test_the_rows_of_a_reached_collection_are_pythons(vault_root, engine, tmp_pa
     """Catches a row out of order, a value or unit in another form, a row that changed and is served as it was, a
     collection that a link reaches and the reply leaves out, and a cut that does not say what it left out."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
+    monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)  # a link is read by what the corpus holds
 
     async def filled() -> None:
         async with serving():
@@ -551,13 +554,16 @@ class _Owed(list):
 
     turn = "What does Mara owe me?"
     everyone = "What do Mara, Ivel, Pell and Quin owe me?"
+    #: A collection leads this one, and its manifest names the page that says how its rows are written.
+    method = "Has Quin borrowed the tab?"
 
     def __init__(self, root: Path) -> None:
         self.root = root
         self.first = [
             {"turn": self.turn, "max_chars": 12_000}, {"turn": self.everyone, "max_chars": 16_000},
             *({"turn": turn, "max_chars": 12_000} for turn in (
-                "Did Ivel get the loan?", "Has Quin borrowed the tab?", "How is Mara these days?", "Who owes me what?")),
+                "Did Ivel get the loan?", self.method, "What has Quin borrowed?", "How is Mara these days?",
+                "Who owes me what?")),
             *({"turn": turn, "max_chars": chars} for turn in (self.turn, self.everyone)
               for chars in (900, 1_500, 2_000, 3_000, 4_500)),
         ]
@@ -632,7 +638,7 @@ def test_the_sums_of_a_named_page_are_pythons(vault_root, engine, tmp_path, monk
 
     monkeypatch.setattr(module, "engine_recall", asked)
     with request_scope(owner_principal(surface="mcp")):
-        served = same_parts(vault_root, engine, tmp_path, packets, pages, _Owed(vault_root))
+        served = same_parts(vault_root, engine, tmp_path, packets, pages, _Owed(vault_root), carried=[_Owed.method])
     assert {packet["owner_page"]["state"] for packet in served} == {"unknown"}
     assert refused == ["citations"]
     blocks = [packet.get("subject_records", {}) for packet in served]
@@ -757,7 +763,9 @@ def test_a_conversation_hears_of_new_vocabulary_once(vault_root, engine, tmp_pat
     assert [(len(block.get("entries", [])), block.get("more")) for block in blocks[:5]] == [
         (5, 1), (4, None), (0, None), (0, None), (5, 1)]
     assert len({len(block.get("entries", [])) for block in blocks[5:]}) > 3, "no packet was too small for every entry"
-    assert [theirs for theirs, _ in turns.compared] == [ours for _, ours in turns.compared]
+    # The helper's last recall is the engine's alone.
+    compared = turns.compared[:-1]
+    assert [theirs for theirs, _ in compared] == [ours for _, ours in compared]
 
 
 def _promised(title: str, check: str = "", *, ident: str = "", links: tuple[str, ...] = (), kind: str = "insight") -> str:
@@ -831,7 +839,8 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
 
 
 def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F811
-    """Catches a kind of save that the due state never covers: each recall of a page after it would go to Python."""
+    """Catches a kind of save that the due state never covers, so that each recall of a page after it goes to Python, and
+    a save that reads as covered while what is due with it still waits."""
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
 
     def uncovered() -> Any:
@@ -841,7 +850,7 @@ def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F8
             changed = view.pages_changed_since(held[1].audit) if held else None
         return None if changed and not changed[1] and held[1].txn >= now.txn else (held and held[1], now, changed)
 
-    async def scenario() -> dict[str, Any]:
+    async def scenario() -> None:
         behind = {}
         async with serving() as client:
             async def saved(tool: str, **args: Any) -> None:
@@ -867,6 +876,16 @@ def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F8
             await saved("manage_memory", operation="schema.save", arguments={
                 "subject": "relations", "why": "Invented", "expected_hash": held["content_hash"],
                 "proposal": {"upsert": {"vault.moors": {"parent": "relates_to", "description": "Ties up."}}}})
-        return behind
+            assert behind == {}
+            apply, applies = due_state_queue._Projection._apply, threading.Event()  # noqa: SLF001
+            monkeypatch.setattr(due_state_queue, "_reply_wait", lambda: 0.1)
+            monkeypatch.setattr(due_state_queue._Projection, "_apply",  # noqa: SLF001
+                                lambda *args: applies.wait(30) and apply(*args))
+            await call(client, "create_note", {
+                "title": "Another quay", "type": "insight", "unlinked_reason": "standalone",
+                "content": "The quay is short.\n\n## Observations\n- [finding] The quay is short #quay"})
+            waiting = await asyncio.to_thread(uncovered)
+            applies.set()
+            assert waiting and waiting[0].audit < waiting[1].audit, waiting
 
-    assert asyncio.run(scenario()) == {}
+    asyncio.run(scenario())

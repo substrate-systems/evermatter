@@ -8,6 +8,7 @@ import io
 import json
 import os
 import pstats
+import re
 import statistics
 import time
 from pathlib import Path
@@ -67,6 +68,9 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
     monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
     monkeypatch.delenv("EVERMATTER_DISABLE_CORPUS_CACHE", raising=False)
     began = time.perf_counter()
+    # A lead whose manifest names a method goes to Python, so the ledger that leads a turn names none.
+    title, layout, declared, fields = day._LEDGERS[day.TAB]
+    monkeypatch.setitem(day._LEDGERS, day.TAB, (title, layout, re.sub(r"capture: .*\n", "", declared), fields))
 
     async def filled() -> None:
         async with serving():
@@ -84,6 +88,8 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
     pages = {f"{day.PEOPLE}/{name}.md": (
         f"---\ntype: entity\nentity_type: person\nevermatter_id: {ident}\nstatus: active\naliases: [{name.split()[0]}]\n"
         f"---\n\n# {name}\n\n## Summary\n\nA friend.\n") for name, ident in names.items()}
+    pages["Knowledge Base/Notes/Insights/Keeping the tab.md"] = (
+        f"---\ntype: insight\nevermatter_id: {day.KEEPING}\nstatus: active\n---\n\n# Keeping the slips\n\nOne row each.\n")
     asked, answered, pages_asked = harness.engine_recall, worker._due_rows, []
 
     def due_rows(root, paths, purpose):
