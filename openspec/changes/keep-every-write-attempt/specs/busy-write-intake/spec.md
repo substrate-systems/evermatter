@@ -1023,7 +1023,7 @@ A kept `edit_plan_item`, `save_evidence`, `upload_files` or `edit_note`, except 
 
 ### Requirement: A later save replaces a kept file only with the same bytes
 
-A kept row that holds files SHALL be superseded only by a save that stored the same bytes, whatever its tool. A file SHALL count as the same only by its bytes, never by its link, its id or its name. A kept `save_evidence` or `upload_files` also needs the same other arguments, as above. A row whose file was never fetched holds no bytes, and only the rule of its tool decides.
+A kept row that holds files SHALL be superseded only by a save of the same bytes, whatever its tool: it stored them, or found all its files stored already. Where it also carries the row's other arguments, the row SHALL close as applied and release its files. A kept `save_evidence` or `upload_files` SHALL stay open without them. Only its bytes identify a file, never its link, id or name. A row whose file was never fetched follows the rule of its tool.
 
 #### Scenario: Another file under the same title leaves the kept file listed
 
@@ -1036,6 +1036,13 @@ A kept row that holds files SHALL be superseded only by a save that stored the s
 - **WHEN** a `save_source` or a `save_evidence` with a file was kept
 - **AND** the same save with the same bytes under a new upload commits
 - **THEN** the kept row leaves `unsettled_writes`
+
+#### Scenario: The vault holds the kept files already
+
+- **WHEN** a `save_source` or a `save_evidence` with files was kept, and the vault holds the bytes of every one of them
+- **AND** the row is redeemed, or the same save is sent again
+- **THEN** nothing is written, the reply says that the files are already saved, and the row leaves `unsettled_writes`
+- **AND** while one of the files is not stored, the row stays with all its files
 
 ### Requirement: A later row save makes a kept change when it sets and removes the same fields
 

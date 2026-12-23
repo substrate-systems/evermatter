@@ -731,6 +731,21 @@ def matched_earlier_capture(result: Any) -> bool:
     return isinstance(result, Mapping) and result.get("capture_outcome") == "reused"
 
 
+def files_already_stored(result: Any) -> int | None:
+    """How many files a save that wrote nothing found stored with their own bytes; 0 for a capture that sends no file.
+
+    None where the vault does not hold all of it, such as a batch in which another file failed. Read this before the
+    reply's projection, which leaves the capture's outcome out of a file save.
+    """
+    from .client_artifacts import reused_copy
+
+    leaf = result["leaf_result"] if is_canonical_terminal(result) else result
+    if not matched_earlier_capture(leaf):
+        return None
+    rows = leaf.get("files") or ()
+    return len(rows) if all(reused_copy(row) for row in rows) else None
+
+
 def is_reused_capture(leaf_result: Any) -> bool:
     """Whether a capture or file hand-over matched an earlier copy and wrote nothing."""
     return matched_earlier_capture(leaf_result) and leaf_result.get("mutated") is False

@@ -79,6 +79,7 @@ from .mutation_terminal import (
     _CanonicalRequestReplay,
     as_replay,
     committed_terminal,
+    files_already_stored,
     is_canonical_terminal,
     is_reused_capture,
     needs_review_terminal,
@@ -328,6 +329,8 @@ def _unapplied_of(result: Any) -> dict[str, Any] | None:
 class _ResendCommit:
     # A store thread gets a copy of the request context. Both threads share this evidence.
     complete: bool = False
+    #: The files that a save which wrote nothing found stored already (`mutation_terminal.files_already_stored`).
+    already_stored: int | None = None
     #: The claim that this call took, or would have taken (`_claim_name`), once the dispatcher has derived it.
     claim: str | None = None
     #: The title of a save whose earlier attempt may have added this call's content already ("" names its target):
@@ -9404,11 +9407,14 @@ class LeaseManager:
         # A legacy result and a Records replay can omit commit evidence from their public
         # projection.
         effect = _write_effect(stored_result)
+        already_stored = files_already_stored(stored_result) if effect is WriteEffect.NO_WRITE else None
         if resend_commit is not None:
             resend_commit.complete = effect is WriteEffect.COMPLETE
+            resend_commit.already_stored = already_stored
         if (redeeming is not None and key is not None and redeeming.claim == key
                 and redeeming.vault_root == receipt_vault_root):
             redeeming.effect = effect
+            redeeming.already_stored = already_stored
         if not worker_terminal:
             return present(result)
         committed = (
@@ -11246,6 +11252,7 @@ def _busy_write_intake(
                           result: Any, proof: _ResendCommit) -> Any:
         """A committed covered save closes, supersedes or marks the intake rows it answers; returns its reply.
 
+        A save that wrote nothing, because the vault held all of it already, closes the rows that kept it too.
         The reply tells the agent once when an earlier attempt of the same save may have added its content already.
         """
         from . import write_intake, write_intake_kept
@@ -11259,9 +11266,10 @@ def _busy_write_intake(
                 and result.get("committed", True) is True
                 and unapplied_projection(result.get("unapplied")) is None
             )
-        if injected and committed:
+        if injected and (committed or proof.already_stored is not None):
             closed = write_intake_kept.settle_resend(injected[0], command, _leaf_arguments(kwargs),
-                                                     result if isinstance(result, Mapping) else None)
+                                                     result if isinstance(result, Mapping) else None,
+                                                     already_stored=None if committed else proof.already_stored)
             if proof.second_copy is None:
                 proof.second_copy = closed
         if committed and proof.second_copy is not None and isinstance(result, Mapping):

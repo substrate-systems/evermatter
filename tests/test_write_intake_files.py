@@ -341,6 +341,139 @@ def test_a_later_save_replaces_a_kept_file_only_with_the_same_bytes(
     assert not _open(vault, kept["ref"])
 
 
+class _Cards:
+    """A client that saves numbered photos over MCP, each time as a new upload."""
+
+    def __init__(self, vault: Path, holder, monkeypatch, tool: str) -> None:
+        monkeypatch.setenv("EVERMATTER_CAPTURE_WAIT_SECONDS", "0.3")
+        self.vault, self.holder, self.tool, self.mcp = vault, holder, tool, _mcp(monkeypatch)
+        self.lane = tool.removeprefix("save_")
+        self.sent = ({"title": "Card", "source_kind": "app-note", "why": "keep the card"} if self.lane == "source"
+                     else {"scope": "Clinic", "category": "Appointments"})
+
+    def upload(self, number: int) -> dict:
+        return held_uploads.hold(
+            self.vault, io.BytesIO(_PHOTO + bytes([number])), lane=self.lane, filename=f"card-{number}.png",
+            content_type="image/png", max_bytes=1024 * 1024)["file"]
+
+    def save(self, *numbers: int, text: str | None = None) -> dict:
+        call = {**self.sent, "files": [self.upload(number) for number in numbers]}
+        if text is not None:
+            call["options"] = {"transcriptions": [{"file_id": file["file_id"], "text": text} for file in call["files"]]}
+        return _mcp_call(self.mcp, self.tool, call)
+
+    def land(self, *numbers: int, text: str | None = None) -> dict:
+        reply = self.save(*numbers, text=text)
+        assert "error" not in reply, reply
+        return reply
+
+    def keep(self, *numbers: int, text: str | None = None) -> str:
+        """A save that meets a busy writer after it staged its files; returns the ref of its kept row."""
+        with _Hold(self.holder, self.vault):
+            return self.save(*numbers, text=text)["error"]["kept"]["ref"]
+
+    def redeem(self, ref: str, **overrides) -> dict:
+        reply = _mcp_call(self.mcp, "manage_memory", {"operation": "review.redeem_save", "arguments": {
+            "ref": ref, **({"overrides": overrides} if overrides else {})}})
+        assert "error" not in reply, reply
+        return reply
+
+    def copies(self) -> list[Path]:
+        return sorted(self.vault.rglob("card-*.png"))
+
+
+@pytest.fixture
+def cards(request, vault: Path, managers, monkeypatch, duplicate_index, ready_intake) -> Iterator[_Cards]:
+    with _local_session("session-a"):
+        yield _Cards(vault, managers[1], monkeypatch, request.param)
+
+
+_BOTH_LANES = pytest.mark.parametrize("cards", ["save_source", "save_evidence"], indirect=True)
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("landed", [((1,), (2,)), ((2, 1),), ((1, 2, 3),)], ids=["one-by-one", "other-order", "one-more"])
+def test_a_redeem_closes_a_kept_file_save_whose_files_the_vault_holds(vault: Path, cards: _Cards, landed) -> None:
+    """Defect: the redeem said "Already saved", and the row stayed listed with its files for good."""
+    ref = cards.keep(1, 2)
+    for numbers in landed:
+        cards.land(*numbers)
+    before = cards.copies()
+
+    assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"}
+
+    row = _kept_row(vault, ref)
+    assert (row["state"], row["arguments"]) == ("applied", None)
+    assert _pinned_files(vault) == [] and cards.copies() == before
+    assert not _open(vault, ref)
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("again", [(1, 2), (2, 1)], ids=["same-order", "other-order"])
+def test_a_file_save_sent_again_closes_its_kept_row_when_the_vault_holds_the_files(
+    vault: Path, cards: _Cards, again: tuple[int, ...],
+) -> None:
+    """Defect: the retry said "Already saved", and the save stayed on the list of unsaved items."""
+    cards.land(1)
+    cards.land(2)
+    ref = cards.keep(1, 2)
+    before = cards.copies()
+    assert _open(vault, ref)
+
+    cards.land(*again)
+
+    assert _kept_row(vault, ref)["state"] == "applied"
+    assert _pinned_files(vault) == [] and cards.copies() == before
+
+
+@_BOTH_LANES
+def test_a_kept_file_save_stays_whole_until_every_file_is_stored(vault: Path, cards: _Cards, monkeypatch) -> None:
+    cards.land(1)
+    ref = cards.keep(1, 2)
+    pinned = _pinned_files(vault)
+    assert len(pinned) == 2
+
+    def assert_kept() -> None:
+        assert _open(vault, ref) and _kept_row(vault, ref)["arguments"] is not None
+        assert _pinned_files(vault) == pinned
+
+    cards.land(1)  # the reply names one of the two files
+    assert_kept()
+    assert cards.redeem(ref, files=[cards.upload(1)])["redeemed"]["state"] == "kept"  # so does this one
+    assert_kept()
+
+    cards.land(2)
+
+    def refusing_the_second(name_of, stored_before):
+        def run(*args, **kwargs):
+            if name_of(args, kwargs) == "card-2.png":
+                raise client_artifacts.SafeFetchError("INVALID_FILE", "the second file was refused")
+            return stored_before(*args, **kwargs)
+        return run
+
+    with monkeypatch.context() as patch:
+        patch.setattr(client_artifacts, "_already_stored_outcome", refusing_the_second(
+            lambda args, _kwargs: args[0].filename, client_artifacts._already_stored_outcome))  # noqa: SLF001
+        patch.setattr(evidence_reuse, "reuse", refusing_the_second(
+            lambda _args, kwargs: kwargs["filename"], evidence_reuse.reuse))
+        for reply in (cards.save(1, 2), cards.redeem(ref)):
+            assert reply["summary"] == {"stored": 0, "failed": 1, "already_stored": 1}, reply
+            assert_kept()
+
+
+@pytest.mark.parametrize("cards", ["save_evidence"], indirect=True)
+@pytest.mark.parametrize("text", ["Card text.", "Other text."], ids=["same-text", "other-text"])
+def test_a_transcription_names_its_file_by_the_bytes_when_a_save_replaces_a_kept_one(
+    vault: Path, cards: _Cards, text: str,
+) -> None:
+    """Defect: the id of the new upload in the transcription made the same save look like another one."""
+    ref = cards.keep(1, text="Card text.")
+
+    cards.land(1, text=text)
+
+    assert _open(vault, ref) is (text != "Card text.")
+
+
 @pytest.mark.usefixtures("ready_intake")
 @pytest.mark.parametrize("crash", [False, True], ids=["live", "signed-receipt-only"])
 def test_a_partial_redeem_keeps_the_original_input_and_pins(vault: Path, managers, monkeypatch, crash: bool) -> None:

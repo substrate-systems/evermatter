@@ -85,6 +85,8 @@ class Running:
     phase: str = CLAIMED
     detached: bool = False
     effect: WriteEffect | None = None
+    #: The files that a call which wrote nothing found stored already (`mutation_terminal.files_already_stored`).
+    already_stored: int | None = None
 
 
 def merge(stored: Any, overrides: Any) -> Any:
@@ -132,7 +134,6 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     from . import (
         commands,
         context_refs,
-        mutation_terminal,
         write_intake,
         write_intake_guard,
         write_intake_kept,
@@ -270,8 +271,8 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             _finish(vault_root, intake_id, running.claim, restore=taken.state,
                     request_claim=running.request_claim)
     wrote_nothing = running.effect is writer_lease.WriteEffect.NO_WRITE
-    if same_row and wrote_nothing and mutation_terminal.matched_earlier_capture(result):
-        # The source already had its copy, so the save is done and its input has nothing left to send.
+    if same_row and _stored_before(running, taken, command, leaf, original_leaf):
+        # The vault already had its copy, so the save is done and its input has nothing left to send.
         result = {**result, "redeemed": {"ref": ref, "state": write_intake.APPLIED}}
         outcome = write_intake._bounded_outcome(result)  # noqa: SLF001
         _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=False,
@@ -311,6 +312,19 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, outcome), committed=True,
             origin=_resend_origin(command, injected, resend_leaf))
     return result
+
+
+def _stored_before(running: Running, taken: _Taken, command: Any, leaf: Mapping[str, Any],
+                   original: Mapping[str, Any] | None) -> bool:
+    """Whether the redeem wrote nothing because the vault held the whole kept save already.
+
+    Every file that it sent must be stored with its own bytes, and it must have sent every file that the row keeps:
+    an override can replace the list.
+    """
+    declared = write_intake_pins.parameters(command.name, "leaf", None)
+    sent = len(write_intake_pins.files_sent(leaf, declared))
+    return (running.already_stored == sent >= len(write_intake_pins.files_sent(original or {}, declared))
+            and write_intake_pins.names_every_pin(leaf, taken.pins, declared))
 
 
 def _resend_origin(command: Any, injected: tuple[Any, ...], leaf: Mapping[str, Any]) -> ReplayOrigin | None:
