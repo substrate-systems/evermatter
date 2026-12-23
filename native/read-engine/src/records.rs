@@ -440,7 +440,7 @@ fn header_value(manifest: &str, wanted: &str, control: &Control) -> Option<Optio
     let mut within = false;
     for line in yaml::lines(header)? {
         // Any other line opens the next key.
-        if !line.trim().is_empty() && !line.starts_with([' ', '\t', '#', '-']) {
+        if !line.trim().is_empty() && !line.starts_with([' ', '#', '-']) {
             within = yaml::split_key(line).ok()?.0 == wanted;
             if within && !lines.is_empty() {
                 return None;
@@ -501,9 +501,6 @@ fn log(manifest: &str, control: &Control, declared: impl Fn(&str) -> bool) -> Op
 /// holds the types, with its keys sorted. None for a header that this reading cannot be sure of.
 fn field_order(manifest: &str) -> Option<Vec<String>> {
     let (header, _) = read::split_frontmatter(manifest)?;
-    if header.contains('\t') {
-        return None;
-    }
     let mut order = Vec::new();
     let mut top = String::new();
     let mut schemas = 0;
@@ -528,10 +525,6 @@ fn field_order(manifest: &str) -> Option<Vec<String>> {
                 return None;
             }
             top = key;
-        }
-        // A child table changes the columns that a query may name. An escape could hide the word.
-        if top == "record_presentation" && (text.contains("tables") || text.contains('\\')) {
-            return None;
         }
         if top != "item_schema" || indent == 0 {
             continue;
@@ -719,6 +712,12 @@ impl Query<'_> {
         }
         let Schema { fields: mut specs, natural_key } =
             serde_json::from_str(&schema).map_err(|_| Reason::CollectionShape)?;
+        // A child table declares the links of its rows and more columns that a query may name.
+        let recipe = header_value(&manifest, "record_presentation", self.control)
+            .ok_or_else(|| self.control.refusal(Reason::CollectionShape))?;
+        if recipe.is_some_and(|recipe| recipe.get("tables").is_some()) {
+            return Err(Reason::CollectionShape);
+        }
         let order = field_order(&manifest).ok_or(Reason::CollectionShape)?;
         let fields = order
             .into_iter()

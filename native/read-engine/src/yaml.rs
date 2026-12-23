@@ -117,10 +117,14 @@ struct Parser<'a> {
 /// What ends a line for libyaml beside a line feed.
 const LINE_ENDS: [char; 4] = ['\r', '\u{85}', '\u{2028}', '\u{2029}'];
 
-/// The lines of a header for a reader of single keys. None where another character ends a line: such a reader would
-/// take the key after it for a part of the line before, which can be a comment.
+/// The lines of a header for a reader of single keys, which knows a key by its place at the first column. None where it
+/// could miss one: another character ends a line, a tab stands beside a key, or the first line that is neither blank
+/// nor a comment is indented or a document mark, below which each key can be indented.
 pub fn lines(header: &str) -> Option<std::str::Lines<'_>> {
-    (!header.contains(LINE_ENDS)).then(|| header.lines())
+    let mut texts = header.lines().map(|line| (line, line.trim_start_matches(' ')));
+    let (first, _) = texts.find(|(_, text)| !text.is_empty() && !text.starts_with('#'))?;
+    let sure = !first.starts_with([' ', '-']) && !header.contains('\t') && !header.contains(LINE_ENDS);
+    sure.then(|| header.lines())
 }
 
 /// Load `text` as one block mapping.
