@@ -114,7 +114,7 @@ where a fact comes from, whether it is still current, how sure it is, or what th
 `--compare BASELINE` exits nonzero when:
 
 - a case that the engine answered differs, in any class;
-- a case is `uncompared` and the baseline does not name it;
+- a case is `uncompared` and the baseline does not name it, or names it with another reason;
 - a case of the baseline's `must_match` list does not match or is not in the run;
 - the engine answered no case of an operation that the read door gives it: refused, ended or absent.
 
