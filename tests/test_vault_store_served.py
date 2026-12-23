@@ -3591,7 +3591,8 @@ def test_a_save_is_derived_before_the_next_queued_request_when_its_slice_was_sma
         release.wait(30)
 
     def queued():
-        return len(server._requests)
+        # The replica's own step may wait here too, and is no client.
+        return sum(request.execution != "publication" for request in list(server._requests))
 
     threads = [threading.Thread(target=server.call, args=(occupy,))]
     threads[0].start()

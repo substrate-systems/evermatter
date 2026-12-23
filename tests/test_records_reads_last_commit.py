@@ -74,6 +74,12 @@ def store_thread_held(server, *, under_boundary=False):
             holder.result(timeout=15)
 
 
+def a_save_is_queued(server):
+    """Whether a client's save waits for the store thread. The replica's own step may wait there too, before the save
+    or after it, so the length of the queue does not tell."""
+    return any(request.client_write for request in list(server._requests))
+
+
 def hold_a_candidate(root, collection=CID):
     """Leave a held candidate in ``collection``: the owner's append that its schema refuses keeps the item."""
     with pytest.raises(OpError) as refused:
@@ -437,7 +443,7 @@ def test_a_planning_query_waits_for_its_own_clients_add_that_waits_behind_other_
         with store_thread_held(server) as (_holder, release):
             adding = pool.submit(call, root, "plan_memory", action="add", collection=PLAN,
                                  why="plan more", item=item)
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             waiting.clear()
             querying = pool.submit(call, root, "plan_memory", action="query", collection=PLAN)
             _until(waiting.is_set)
@@ -647,7 +653,7 @@ def test_a_read_whose_connections_save_waits_past_the_reads_deadline_answers_que
             saving = pool.submit(save, root, "record_memory", action="append", collection=CID,
                                  item={"title": "Behind other work"},
                                  why="a save behind other work")
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
@@ -682,7 +688,7 @@ def test_a_read_over_another_connection_answers_beside_a_save_that_waits_behind_
                                  action="append", collection=CID,
                                  item={"title": "Behind other work"},
                                  why="a save behind other work")
-            _until(lambda: len(server._requests) == 1)
+            _until(lambda: a_save_is_queued(server))
             token = request_budget.set_current(request_budget.RequestBudget(
                 seconds=request_budget.DELIVERY_RESERVE_SECONDS + 1.0))
             try:
