@@ -2767,7 +2767,7 @@ def _set_asr_facts(content: str, asr: AsrFacts | None) -> str:
 
 
 def _remove_frontmatter_fields(content: str, selected: Callable[[str], bool]) -> str:
-    """Drop the single-line frontmatter fields whose key `selected` accepts."""
+    """Drop the frontmatter fields whose key `selected` accepts, each with its whole value."""
     if not content.startswith("---"):
         return content
     original = content
@@ -2776,9 +2776,20 @@ def _remove_frontmatter_fields(content: str, selected: Callable[[str], bool]) ->
     end = content.find("\n---", 3)
     if end == -1:
         return original
+    head = content[:end]
+    spans = _entry_spans(head)
+    if spans is not None:
+        block = head + "\n"
+        for key, (start, stop) in sorted(spans.items(), key=lambda item: item[1], reverse=True):
+            if selected(key):
+                if block[stop - 1] != "\n":  # a comment can follow the value on its last line
+                    stop = block.index("\n", stop) + 1
+                block = block[:start] + block[stop:]
+        updated = block[:-1] + content[end:]
+        return original if updated == content else with_newline(updated, newline)
     kept: list[str] = []
     dropping = False
-    for line in content[:end].split("\n"):
+    for line in head.split("\n"):
         continuation = line[:1] in (" ", "\t") or line.startswith("- ")
         if continuation:
             if not dropping:
@@ -3054,18 +3065,23 @@ def _set_frontmatter_field(content: str, field: str, value: str) -> str:
     return original if updated == content else with_newline(updated, newline)
 
 
+def _entry_spans(head: str) -> dict[str, tuple[int, int]] | None:
+    """Each field of the frontmatter `head` with its span, or None when the block cannot be read as YAML."""
+    from .record_formats import FrontmatterSpliceError, frontmatter_entry_spans
+
+    try:
+        return frontmatter_entry_spans(head + "\n")
+    except FrontmatterSpliceError:
+        return None
+
+
 def _value_stop(head: str, field: str, start: int) -> int:
     """Where the value of the `field` that starts at `start` ends, its last line break left out.
 
     0 when the block cannot be read as YAML: then only the field's first line is known.
     """
-    from .record_formats import FrontmatterSpliceError, frontmatter_entry_spans
-
     block = head + "\n"
-    try:
-        span = frontmatter_entry_spans(block).get(field)
-    except FrontmatterSpliceError:
-        return 0
+    span = (_entry_spans(head) or {}).get(field)
     if span is None or span[0] != start:
         return 0
     return span[1] - (block[span[1] - 1] == "\n")

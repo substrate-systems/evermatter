@@ -205,6 +205,27 @@ def test_swapping_two_speakers_in_one_call_records_both_names(vault: Path) -> No
     ]
 
 
+def test_a_swap_verifies_a_page_only_when_its_voices_have_names(vault: Path) -> None:
+    relative, page = _attached(vault)
+    before = _fields(page).get("speaker_verification")
+
+    _rename(vault, relative, {"Speaker A": "Speaker B", "Speaker B": "Speaker A"})
+    assert before != "human-verified" and _fields(page).get("speaker_verification") == before
+
+    _rename(vault, relative, {"Speaker A": "Host", "Speaker B": "Guest"})
+    _rename(vault, relative, {"Host": "Guest", "Guest": "Host"})
+    assert _fields(page)["speaker_verification"] == "human-verified"
+
+
+def test_a_rename_passes_over_an_entry_that_was_edited_by_hand_and_has_no_name() -> None:
+    entries = [{"name": "Host", "label": "Speaker A", "basis": "person"}, {"label": "Speaker B"}]
+
+    assert speaker_names.rename_entries(entries, {"Host": "Guest"}) == [
+        {"name": "Guest", "label": "Speaker A", "basis": "person"},
+        {"label": "Speaker B"},
+    ]
+
+
 def _drop_voice_list(page: Path) -> None:
     """The header of an older page: labelled lines, and no list of the voices."""
     text = page.read_text(encoding="utf-8")
@@ -250,7 +271,7 @@ def test_a_page_that_lists_no_voices_still_refuses_a_label_that_no_line_holds(va
     assert f"it carries {carried}" in str(refused.value)
 
 
-@pytest.mark.parametrize(
+_OLD_VALUES = pytest.mark.parametrize(
     "old",
     [
         "speakers:\n- A\n- B\n",
@@ -260,6 +281,9 @@ def test_a_page_that_lists_no_voices_still_refuses_a_label_that_no_line_holds(va
     ],
     ids=["block list", "indented list with a blank line", "flow list over lines", "block scalar"],
 )
+
+
+@_OLD_VALUES
 @pytest.mark.parametrize("rest", ["\n# a note\ntitle: talk\n", ""], ids=["before other lines", "as the last field"])
 def test_setting_a_field_replaces_its_whole_old_value_and_nothing_after_it(old: str, rest: str) -> None:
     before = f"---\nid: 1\n{old}{rest}---\n\nbody\n"
@@ -267,6 +291,23 @@ def test_setting_a_field_replaces_its_whole_old_value_and_nothing_after_it(old: 
     after = preserve._set_frontmatter_field(before, "speakers", "[Host]")
 
     assert after == f"---\nid: 1\nspeakers: [Host]\n{rest}---\n\nbody\n"
+
+
+@_OLD_VALUES
+@pytest.mark.parametrize("rest", ["\n# a note\ntitle: talk\n", ""], ids=["before other lines", "as the last field"])
+def test_removing_a_field_removes_its_whole_value_and_nothing_after_it(old: str, rest: str) -> None:
+    before = f"---\nid: 1\n{old}{rest}---\n\nbody\n"
+
+    assert preserve._remove_frontmatter_fields(before, "speakers".__eq__) == f"---\nid: 1\n{rest}---\n\nbody\n"
+
+
+@pytest.mark.parametrize("old", ["speakers:\n", "speakers: [A]  # who spoke\n", 'speakers: "A"\n'])
+def test_removing_a_field_of_one_line_takes_the_line(old: str) -> None:
+    page = f"---\nid: 1\n{old}title: talk\n---\n\nbody\n".replace("\n", "\r\n")
+
+    after = preserve._remove_frontmatter_fields(page, "speakers".__eq__)
+
+    assert after == "---\nid: 1\ntitle: talk\n---\n\nbody\n".replace("\n", "\r\n")
 
 
 def test_a_rename_on_a_page_that_lists_its_voices_one_a_line_leaves_a_header_that_reads(vault: Path) -> None:

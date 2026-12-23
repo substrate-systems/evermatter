@@ -199,9 +199,13 @@ def carry(
 def with_names(
     text_labels: Iterable[str], entries: Iterable[Mapping[str, str]], current: str | None
 ) -> str | None:
-    """The `speaker_verification` after naming: `human-verified` only when a person named every label."""
-    labels = list(text_labels)
-    given = {entry["name"] for entry in entries if entry.get("basis") == BASIS_PERSON}
+    """The `speaker_verification` after naming: `human-verified` only when a person named every label.
+
+    A name that is itself a replaced label, as after a swap of two unnamed voices, names nobody.
+    """
+    labels, entries = list(text_labels), list(entries)
+    given = {entry.get("name") for entry in entries if entry.get("basis") == BASIS_PERSON}
+    given -= {entry.get("label") for entry in entries}
     if labels and all(label in given for label in labels):
         return "human-verified"
     return current
@@ -217,7 +221,7 @@ def rename_entries(
     result = [dict(entry) for entry in entries]
     named: dict[str, dict[str, str]] = {}
     for entry in result:
-        named.setdefault(entry["name"], entry)
+        named.setdefault(entry.get("name", ""), entry)  # an entry edited by hand can lack its name
     for current, new in renames.items():
         entry = named.get(current)
         if entry is None:
