@@ -1,0 +1,708 @@
+## ADDED Requirements
+
+### Requirement: Finding is read-only and reads every file
+
+Find SHALL take known pages or sentences and up to ten wordings, and SHALL change nothing. It SHALL read every file in the memory, program state and log folders, wherever the log folder is set, not only places that a list names. It SHALL search the call list and program logs and name each that holds a wording. It SHALL read the assistant helpers' folders in the user's cache when they are on this computer, else SHALL name `helper files on your other computers` as not searched.
+
+#### Scenario: A place that no rule names
+
+- **WHEN** a file in a searched folder, of a kind that no requirement names, holds a wording
+- **THEN** find reports that file
+
+#### Scenario: A program log in a folder set elsewhere
+
+- **GIVEN** the log folder is set outside the program state folder
+- **WHEN** a program log there holds a wording
+- **THEN** find reports it and names the log as holding the words
+
+#### Scenario: Find changes nothing
+
+- **WHEN** find completes
+- **THEN** every page, version, store row and record holds the bytes it held before, except that the call list may gain a line for find itself
+- **AND** that line holds no wording
+
+#### Scenario: Helper files
+
+- **WHEN** a helper file in the user's cache on this computer holds a wording
+- **THEN** find reports it
+
+#### Scenario: No helper folder on this computer
+
+- **GIVEN** no helper folder is on the computer that runs the program
+- **WHEN** find runs
+- **THEN** the reply names `helper files on your other computers` as not searched
+
+### Requirement: Letters are compared one way
+
+Finding SHALL treat upper and lower case as equal, SHALL keep accents distinct, and SHALL count line breaks and runs of spaces as one space. Text and wordings SHALL be compared after Unicode NFC. Each wording SHALL also be compared in its file-name form, in page text, links, file names and logged paths. Text held inside JSON, base64 or gzip SHALL be unpacked before it is compared, including the original of an imported collection and a compressed export.
+
+#### Scenario: Case and line breaks
+
+- **WHEN** a page holds `MIRA` at the end of one line and `SWIMS` at the start of the next, and the wording is `Mira swims`
+- **THEN** find reports the page
+
+#### Scenario: Accents are kept
+
+- **WHEN** a page holds `Míra swims`, its file name does not hold the wording and the only wording is `Mira swims`
+- **THEN** the page is not counted as holding the wording
+
+#### Scenario: One accent stored in two ways
+
+- **WHEN** a page holds `Míra` with the accent as a separate character and the wording holds it as one character
+- **THEN** find reports the page
+
+#### Scenario: The file-name form
+
+- **WHEN** the wording is `Mira swims`, a page's file is `mira-swims.md`, another page links to `[[mira-swims]]` and a log line holds that path
+- **THEN** find reports all three
+
+#### Scenario: Packed text
+
+- **WHEN** a base64 original inside a record store and a gzip part of an export each hold a wording
+- **THEN** find reports both
+
+### Requirement: Findings come as found, to be read and not checked
+
+Find SHALL reply with three lists. Found: every place that holds a wording, with a found page shown in full. To be read: every other text that a link ties to a found page, such as a version, recap, draft or receipt, at most 50 in one reply, with the number not read and a way to fetch the next ones. Not checked: every file it could not read, counted by kind. The reply SHALL say that texts with no link to a found page are in neither of the first two lists.
+
+#### Scenario: A second sentence on a found page
+
+- **WHEN** a page holds a wording in one sentence and says the same in other words in another
+- **THEN** the found list shows the whole page
+
+#### Scenario: Other words on linked pages
+
+- **GIVEN** ten sentences that say the statement in other words stand in texts that a link ties to found pages
+- **WHEN** find runs
+- **THEN** each of the ten is in the found list or the to-be-read list
+
+#### Scenario: Other words on a page without a link
+
+- **GIVEN** one such sentence stands on a page with no link to a found page
+- **WHEN** find runs
+- **THEN** it is in neither list
+- **AND** the reply says that texts with no link were not read
+
+#### Scenario: More than fifty texts to read
+
+- **WHEN** 60 texts belong in the to-be-read list
+- **THEN** 50 are listed and the reply says that 10 were not read
+- **AND** the next call for that list gives those 10
+
+### Requirement: A file that cannot be read is counted as not checked
+
+A picture, recording, PDF or other saved document SHALL be judged by the text read out of it. One with no such text, an original whose only copy is in a separate store, and any file that cannot be read SHALL be counted as not checked and SHALL NOT be counted as free of the words.
+
+#### Scenario: Three kinds of unread file
+
+- **GIVEN** a recording with no text read out of it, an original whose only copy is in a separate store and a file that cannot be opened
+- **WHEN** find runs
+- **THEN** the not-checked list counts three files, each under its kind
+
+### Requirement: Removal acts only on what the caller marked in a list
+
+A removal SHALL act only on the places and sentences that the call marks in a find list. The find reply SHALL tell the assistant to drop lookalikes, to mark the exact sentence in each place, to show the person what remains and the number of files not checked, and to ask before it removes.
+
+#### Scenario: The reply carries the steps
+
+- **WHEN** find replies with found places
+- **THEN** the reply tells the assistant to drop lookalikes, mark the sentences, show them with the not-checked count and ask before it removes
+
+#### Scenario: A lookalike stays
+
+- **GIVEN** the wording `Mira` also finds a page about `Miranda`
+- **WHEN** the call marks only sentences about Mira
+- **THEN** every version of the page about Miranda is unchanged
+
+### Requirement: A removal without a current list is refused
+
+The server SHALL refuse a removal that names no find list, and a removal when a marked text, or the page or record that holds it, has changed since the list was made, other than by this removal. New lines in a log SHALL NOT cause a refusal. A refused removal SHALL change nothing. The server cannot check that the person said yes; that stays with the assistant.
+
+#### Scenario: No list
+
+- **WHEN** removal is called with no find list
+- **THEN** it is refused and nothing changes
+
+#### Scenario: A marked page changed
+
+- **WHEN** another write changes a page with a marked sentence after the list was made and removal is called with that list
+- **THEN** it is refused and nothing changes
+- **AND** the refusal says to find again
+
+#### Scenario: A log that grew
+
+- **WHEN** a listed log gained lines after the list was made and no marked text, page or record changed
+- **THEN** the removal is not refused
+
+### Requirement: Only the owner with full access finds or removes
+
+Find and removal SHALL be served only to the owner of the memory with full access. Every other caller SHALL get one same refusal whether or not any stored text holds the wording, and SHALL learn no page, place, count or name from it.
+
+#### Scenario: A restricted reader
+
+- **WHEN** a restricted reader calls find with a wording on a page it cannot see, find with a wording that stands nowhere, and removal with or without a list
+- **THEN** every call gets the same refusal, which names no page, place or count
+- **AND** nothing changes
+
+### Requirement: Only the marked sentence is cut
+
+Removal SHALL cut the marked sentence from the page and from every earlier version, recap and row version that holds it, and SHALL keep every other sentence letter for letter. It SHALL NOT delete a whole version. Whole deletion SHALL be limited to the cases that this capability names.
+
+#### Scenario: Every version keeps the rest
+
+- **WHEN** the sentence stands in a page and in its earlier versions and removal completes
+- **THEN** no version holds it and every version still exists
+- **AND** every other sentence of every version is byte-identical
+
+### Requirement: Named things are deleted whole, after they are shown
+
+These SHALL be deleted whole, and only when the call marks them whole in a find list whose reply contained them: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops. A deleted page's history SHALL go with it, and nothing SHALL enter the bin. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
+
+#### Scenario: A page only about the statement
+
+- **WHEN** the call marks a page whole in a list whose reply contained it
+- **THEN** the page and its earlier versions are deleted and the bin has no new entry
+- **AND** a link to it whose text and target hold no wording becomes plain words, and any other link to it reads `removed on request`
+
+#### Scenario: A page that the reply did not contain
+
+- **WHEN** the call marks a page whole and the list's reply did not contain it
+- **THEN** the removal is refused and nothing changes
+
+#### Scenario: A bin entry
+
+- **WHEN** a bin entry holds the words and the call marks it whole
+- **THEN** the entry and its side file are deleted
+
+#### Scenario: Text read out but never applied
+
+- **WHEN** a recording has text that holds the words and was never applied to a page
+- **THEN** the text is shown first, then the result is deleted and its job is closed
+- **AND** the job does not produce the text again
+
+#### Scenario: An unfinished upload
+
+- **WHEN** an unfinished upload or a downloaded link holds the words
+- **THEN** it is shown before it is deleted
+- **AND** one that does not hold them is left to expire
+
+### Requirement: A title or file name with the words is renamed
+
+Where a title or a file name holds the words, removal SHALL give a page that stays a name without them and SHALL repoint links to it. The rename SHALL NOT record the old name in lineage, history, a log or a new record, and SHALL take older old-path entries with the words out of the page. The answer SHALL say that an old link from outside then finds nothing. A path with the words in a log, journal or index line SHALL follow the new name, or read `removed on request` where the page was deleted.
+
+#### Scenario: A file name with the words
+
+- **GIVEN** a page moved before, whose old-path entry and present file name hold the words
+- **WHEN** removal completes
+- **THEN** the page has a new name and links in the memory resolve to it
+- **AND** no page field, history entry or log line holds either old name
+- **AND** the answer says that an old link from outside now finds nothing
+
+### Requirement: A saved original is never changed inside
+
+A saved document, picture, recording or export that was brought in whole SHALL NOT be changed inside. The person SHALL choose for each to remove it whole or keep it. Its read text, older readings, part pages and previews SHALL follow it. A kept one SHALL be named as still holding the words. Originals that an imported collection keeps inside the record store are not this case.
+
+#### Scenario: The original is kept
+
+- **WHEN** the person keeps a saved recording that holds the words
+- **THEN** its bytes and its read text are unchanged
+- **AND** the answer says that both still hold the words
+
+#### Scenario: The original is removed
+
+- **WHEN** the person chooses to remove the original whole
+- **THEN** the original, its read text, older readings, part pages and previews are deleted
+
+### Requirement: A Source with a custody record goes whole or stays
+
+A Source with a custody record SHALL NOT be cut or renamed. Find SHALL say whether `sources.erase` would accept it, and if not, that its words stay. When the call marks an accepted one whole, removal SHALL remove it through that operation, and the answer SHALL say that the whole Source went. One that the operation refuses, or that the person keeps, SHALL stay unchanged and be named as still holding the words.
+
+#### Scenario: The Source can be erased
+
+- **WHEN** such a Source holds the words, the call marks it whole and `sources.erase` accepts it
+- **THEN** the find reply said that it can go, but only whole
+- **AND** the whole Source is removed through that operation and the answer says so
+
+#### Scenario: The Source cannot be erased
+
+- **GIVEN** `sources.erase` would refuse such a Source, because it was never signed up for erasure or because a page refers to it
+- **WHEN** find lists it and a removal completes
+- **THEN** find said that its words stay, the Source is unchanged and the answer names it as still holding the words
+
+### Requirement: Copies in a separate store follow their original
+
+A copy of an original in a separate store SHALL follow the original. When the person removes the original whole, the copy SHALL be removed where the program may delete. Where it may not, the answer SHALL name the store as still holding the document and say who can delete it there, and SHALL NOT call the document removed.
+
+#### Scenario: A store that allows deleting
+
+- **WHEN** an original with a copy in a store where the program may delete is removed whole
+- **THEN** the copy is removed too
+
+#### Scenario: A store that forbids deleting
+
+- **WHEN** an original with a copy in a store whose key may not delete versions is removed whole
+- **THEN** the answer names that store as still holding the document and says who can delete it there
+- **AND** the answer does not call the document removed
+
+### Requirement: Places that cannot be cleaned are named
+
+The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Each SHALL stay unchanged.
+
+#### Scenario: A clean-up record and a permission receipt
+
+- **WHEN** the words stand in a record of a clean-up run and in the path of a permission receipt
+- **THEN** both are unchanged and the answer names each as still holding them
+
+#### Scenario: A store copy set aside after a conflict
+
+- **WHEN** a set-aside copy of another computer's store holds the words
+- **THEN** the copy is unchanged and the answer names it
+- **AND** the answer says that the person can delete it when the conflict is settled
+
+#### Scenario: A collection that keeps rows as files
+
+- **WHEN** a row of such a collection holds the words
+- **THEN** its rows, history and log are unchanged and the answer names the collection
+- **AND** the answer offers to move the collection into the record store first
+
+#### Scenario: A place with no cleaner yet
+
+- **WHEN** a place that holds a wording has no cleaner in the running release
+- **THEN** the answer names it as still holding the words
+
+### Requirement: Faces, voices and declared names stay and are named
+
+Faces and voice profiles SHALL stay unchanged. The answer SHALL name each whose name holds a wording, and those that may come from a removed picture or recording, with the existing command that deletes them. Field and choice names of a collection, by which stored rows are read, the folder name of a collection, the file name of a row, and type declarations, which are the program's own text, SHALL also stay, and the answer SHALL name each that holds a wording.
+
+#### Scenario: A face and a voice
+
+- **WHEN** a face and a voice profile carry a name that holds a wording
+- **THEN** both are unchanged
+- **AND** the answer names `manage_faces` for the face and `remove-speaker` for the voice
+
+#### Scenario: A choice name of a collection
+
+- **WHEN** a choice name in a collection's stored form holds a wording
+- **THEN** it is unchanged and the answer names the collection and the field
+
+#### Scenario: A collection's folder name
+
+- **WHEN** the folder of a collection holds a wording in its name
+- **THEN** the folder keeps its name and the answer names it as still holding the words
+
+#### Scenario: A row's file name
+
+- **WHEN** words are cut from a row whose own file holds a wording in its name
+- **THEN** the file's text holds none of the words, the file keeps its name and the answer names it
+
+### Requirement: The answer claims only what was done
+
+A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app and other devices' copies.
+
+#### Scenario: The answer after a removal
+
+- **WHEN** a removal completes
+- **THEN** the answer says what was removed and that texts with no link were not read
+- **AND** it makes no claim that everything is gone
+
+#### Scenario: Backups, exports and restore leftovers
+
+- **WHEN** backups, exports or restore leftovers exist
+- **THEN** they are unchanged and the answer names them with their date
+
+#### Scenario: A synced folder
+
+- **WHEN** other computers sync the memory folder
+- **THEN** the answer says only that they take the change over when they are next on
+
+### Requirement: Removal leaves no new copy
+
+The writes of a removal SHALL make no page history entry. Its progress SHALL hold places and check numbers and never words; a place whose path holds a wording SHALL be recorded by memory id or hash. The wordings SHALL come with each call. Neither they nor the text that a reply shows SHALL enter the past-search list, the save queue, any log, or any stored reply or claim. A cut-off run SHALL ask for them again.
+
+#### Scenario: A search through all files after a removal
+
+- **WHEN** every file is searched with the reader that find uses, and also as raw bytes
+- **THEN** the wordings are found only in places that the answer named
+- **AND** the number of files that could not be read is the number in the answer
+
+#### Scenario: The wordings stay out of records
+
+- **WHEN** find and removal have run, a page whose path holds a wording was renamed and a failed save was shown in full
+- **THEN** no log, past-search line, queued save, progress record, stored reply or stored claim written by them holds a wording
+
+#### Scenario: Continuing without the wordings
+
+- **WHEN** a cut-off removal is called again without the wordings
+- **THEN** it asks for them and changes nothing
+
+### Requirement: A cut-off removal continues and ends the same
+
+Removal SHALL first clean everything that a chat could be handed and then the other copies. It SHALL be able to stop at any step and be continued, and SHALL end in the same state as a run that was never cut off.
+
+#### Scenario: Cut off at any step
+
+- **WHEN** the program stops at any step of a removal, a rename among them, and the removal is continued with the same list
+- **THEN** it is not refused for its own changes and the end state equals that of an uninterrupted run
+
+#### Scenario: What a chat could be handed goes first
+
+- **WHEN** a removal is cut off while it cleans the other copies
+- **THEN** no reply that serves current pages, rows, recaps or search results holds the words
+
+### Requirement: No reading reply gives the words back
+
+No reply to a reading call made after a removal SHALL give the words from a place that was cleaned, including a reply about old versions or history. A place that the answer named as not cleaned MAY still be read and show them.
+
+#### Scenario: Old versions are asked for
+
+- **WHEN** the history of an affected page or row is read after a removal
+- **THEN** no reply holds the words
+
+#### Scenario: Search and recall after a removal
+
+- **GIVEN** every place that holds the words can be cleaned
+- **WHEN** search, recall, context and record reads ask about the forgotten thing
+- **THEN** no reply holds the words
+
+#### Scenario: Places that were named
+
+- **GIVEN** the answer named a record of a clean-up run as not cleaned
+- **WHEN** every reading tool is asked after the removal
+- **THEN** each reply that holds the words serves a place that the answer named
+
+### Requirement: A removal is its own event in the record history
+
+In the record store a removal SHALL be an event in the collection's chain. For each older event and each collection description that held the words, it SHALL keep the old check number and one of what is stored after the cut. The checker SHALL accept a named event or description only when the old number is the named one and the new one fits what is stored; the newest removal counts. Every other event SHALL be checked as before.
+
+#### Scenario: Writing works after a removal
+
+- **GIVEN** words were removed from a typed collection and from an imported collection
+- **WHEN** the program restarts
+- **THEN** a new row can be saved, the history can be read and a copy of the store verifies
+
+#### Scenario: History that no removal stands behind
+
+- **WHEN** history is changed with no removal event that names the change, even with a mark outside the chain; or a named event is changed again; or the newest removal event is taken out
+- **THEN** the checker refuses the history
+
+#### Scenario: A second removal from the same row
+
+- **WHEN** a second statement is forgotten from the same row
+- **THEN** writing, history reads and the check of a store copy work again
+- **AND** only the newest new number of an event is compared
+
+#### Scenario: An imported collection still exports
+
+- **WHEN** an imported collection is exported after a removal
+- **THEN** the export succeeds
+
+### Requirement: Stored numbers stay so that neighbour events verify
+
+A cut event, version or description SHALL keep its own stored number; only the removal event SHALL carry the new one. An update or a retraction that follows a cut version, and an event under a cut description, SHALL be checked as before, against the stored numbers. No removal needs to name them.
+
+#### Scenario: An update and a retraction after a cut version
+
+- **GIVEN** words are cut from a version that a later event updates and from one that a later event retracts
+- **WHEN** the program restarts and checks the history from its first event
+- **THEN** both later events verify and a new row can be saved
+
+#### Scenario: A collection description
+
+- **GIVEN** an earlier collection description holds the words and fifty ordinary events stand under it
+- **WHEN** a removal completes
+- **THEN** the description holds none of the words and the fifty events verify
+- **AND** a description changed with no removal event that names it is refused
+
+### Requirement: The new check number covers a fixed list
+
+The check number of a cut event SHALL cover a fixed list with a format number: the fields of the event's own number, its effects, each version by its stored number and the number of its cut values, its sources, its time facts and, for an imported event, the number of its original text after the cut. For a description it SHALL cover the text and the fields declared in it. It SHALL NOT cover whole table rows, so that a later column or another stored form of values does not break it.
+
+#### Scenario: An upgrade after a removal
+
+- **WHEN** a later release adds a column to a history table or stores values in another form
+- **THEN** events that were cut before the upgrade still verify
+
+#### Scenario: The original text of an imported event
+
+- **WHEN** words are cut from the original text that an imported event keeps
+- **THEN** the event verifies under the removal
+- **AND** a later change to that text with no removal event is refused
+
+### Requirement: The record history is cut in a set order
+
+Current rows and the current collection description SHALL change first, by an ordinary new version. Older values SHALL be cut by decoding and encoding again. The new check numbers SHALL come from a trial cut that is undone; then the removal event SHALL be written while the history is whole, then the real cut, all in one transaction. A long list SHALL be split over several receipts, each event pointing to its part. No row SHALL be deleted.
+
+#### Scenario: A cut typed value still reads
+
+- **WHEN** words are cut from a typed value
+- **THEN** the store reads the value back and the history verifies
+
+#### Scenario: The program stops inside the cut
+
+- **WHEN** the program stops at any point of the transaction
+- **THEN** the store holds either the whole history from before the removal or the whole removal
+- **AND** the same triggers as before
+
+#### Scenario: A long list
+
+- **WHEN** more events are cut than one receipt holds
+- **THEN** each event points to its part of the list and all of them verify
+
+### Requirement: A retracted row is cut in place
+
+A retracted row and its versions SHALL be cut in place, as older versions are. Removal SHALL NOT revive the row.
+
+#### Scenario: A retracted row
+
+- **WHEN** a retracted row held the words and a removal completes
+- **THEN** neither the row nor its versions hold them, the row is still retracted and has no new version
+- **AND** the history verifies, and a later write with its key is accepted
+
+### Requirement: History triggers are lifted only inside the removal
+
+History rows refuse changes by trigger. Inside the transaction of the cut, removal SHALL take away the update triggers of exactly the tables it cuts, SHALL put them back from their stored text, and SHALL check before the commit that the set of triggers is the same as before. It SHALL NOT leave a lasting exception or a weaker trigger.
+
+#### Scenario: The store after a removal
+
+- **WHEN** a removal completes and the program opens the store again
+- **THEN** the store holds the same triggers as before and refuses a change to a history row
+
+### Requirement: Files are rewritten after a cut
+
+After words are cut from the record store, a search file or the table of media results, the program SHALL compact that file and empty its journal. The store's copy in the memory folder SHALL be written again from the cleaned store and SHALL replace the old one.
+
+#### Scenario: No old bytes stay
+
+- **WHEN** a removal completes and the store file, its journal, its copy in the memory folder and the search files are searched as raw bytes
+- **THEN** a wording is found only in what the answer named as not cleaned
+
+### Requirement: The checker ships one release before any removal
+
+A release that checks removal events, marked as a step of the record store's version number, SHALL ship at least one release before the first release that can make one. A program older than that checker SHALL refuse every store that the checker release has migrated, with or without a removal, and SHALL change nothing in it. The checker release SHALL be able to read, verify and write a record store with everything that a removal wrote there.
+
+#### Scenario: An older program opens a migrated store
+
+- **WHEN** a program older than the checker opens a migrated store, with or without a removal
+- **THEN** it refuses the store and the store's bytes are unchanged
+
+#### Scenario: The release before removal
+
+- **WHEN** the first release that can remove ships
+- **THEN** the release before it already verifies a removal event
+
+#### Scenario: Back to the checker release
+
+- **WHEN** a removal has completed and the checker release opens the record store
+- **THEN** the history verifies and a new row can be saved
+
+### Requirement: Old numbers stay true or are named as lost
+
+The check numbers of a cut page's versions SHALL be computed again, in order. For affected pages only, a link proof SHALL read `unverified`, a recap SHALL no longer show the exact earlier text, a skill page SHALL need approval again without showing what changed, and an imported file SHALL read as not proven exact, which stops a clean-up step relying on it. A correction receipt SHALL keep the check number of the old text, which no longer matches. The answer SHALL name the losses that apply.
+
+#### Scenario: Page history still reads
+
+- **WHEN** words are cut from the versions of a page
+- **THEN** every version of that page passes its check and can be read, except one whose origin note binds a cut Source
+
+#### Scenario: What pointed at an old version
+
+- **GIVEN** words are cut from a skill page that a link proof and a recap point at
+- **WHEN** each is read
+- **THEN** the proof reads `unverified`, the exact earlier text is reported as no longer available, and the skill needs approval again with no difference shown
+
+#### Scenario: An imported original
+
+- **WHEN** words are cut from an imported original
+- **THEN** the proof that it is the exact original reads not proven
+- **AND** a clean-up step that relied on the proof stops
+
+#### Scenario: A page that did not hold the words
+
+- **WHEN** a page never held the words
+- **THEN** its version numbers, link proofs and approvals are unchanged
+
+#### Scenario: A correction receipt
+
+- **WHEN** words are cut from a replaced Source that a correction receipt names
+- **THEN** the receipt's number of the old text is unchanged and no longer matches
+- **AND** the answer names that as lost
+
+### Requirement: Origin notes of a cut Source are named as lost
+
+An origin note that binds a cut Source SHALL stay as it is and no longer match. Page history SHALL then leave out each version with that note, also of a page that never held the words, and the answer SHALL name that as lost.
+
+#### Scenario: A page compiled from a cut Source
+
+- **GIVEN** a page that never held the words has versions with an origin note that binds a Source
+- **WHEN** words are cut from that Source
+- **THEN** the page and its versions keep their bytes, and its history leaves those versions out
+- **AND** the answer names that as lost
+
+### Requirement: Archived row files and imported originals lose the words
+
+Words SHALL be cut from the archive of converted row files and from the original files that an imported collection keeps inside the record store, and each file's check number SHALL be computed again. An export SHALL then give the cleaned file, no longer the exact original.
+
+#### Scenario: A kept original of an imported collection
+
+- **WHEN** words stand in a kept original and a removal completes
+- **THEN** an export of the collection holds none of them and succeeds
+
+#### Scenario: A converted row file
+
+- **WHEN** words stand in a file of the row archive
+- **THEN** they are cut and the archive's list verifies with the file's new number
+
+### Requirement: Store pages and the page journal are cleaned as pages are
+
+In a store vault, pages and held pages SHALL be cleaned as pages are. The page journal SHALL keep each entry's sequence, revision, operation, origin, time and `sha256`, and SHALL lose the words: a reason that holds them is replaced, a path that holds them follows the rename rule, and neither is emptied. Its update trigger SHALL be lifted and put back as for history rows. An entry SHALL be cleaned only after the projector, search cleaners and every other follower of the journal have passed it.
+
+#### Scenario: A journal entry with the words
+
+- **WHEN** the reason or path of a journal entry holds the words
+- **THEN** it is replaced, not emptied
+- **AND** the entry's sequence, revision, operation, origin, time and `sha256` are unchanged, and the journal refuses changes as before
+
+#### Scenario: A reader that has not passed the entry
+
+- **GIVEN** the projector or a search cleaner has not passed a journal entry that holds the words
+- **WHEN** removal reaches the journal
+- **THEN** the entry is unchanged until that reader has passed it, and is then cleaned
+- **AND** no file or search row under the old path is left
+
+### Requirement: A waiting save is shown in full before it is dropped
+
+A waiting, kept or failed save, or a refused draft, that holds the words SHALL be shown in full, because it may be the only copy of other things. The person SHALL choose to save it again without the sentence or to drop it. A failed or kept save SHALL be dropped only by the person's own confirmation, which the server sees; removal SHALL hand it over, SHALL NOT complete it, and SHALL count it as holding the words until then. While a save is under way, removal SHALL wait for it or refuse to start.
+
+#### Scenario: A failed save with the words
+
+- **WHEN** a failed save holds the words
+- **THEN** the reply shows it in full and hands over the existing confirmation
+- **AND** until the person confirms, the save is unchanged and the answer counts it as holding the words
+
+#### Scenario: Saved again without the sentence
+
+- **WHEN** the person chooses to save it again
+- **THEN** the new save lacks the sentence and the old one is dropped by the same confirmation
+
+#### Scenario: A memory that cannot take a confirmation
+
+- **WHEN** a failed save holds the words and the memory cannot take a person's confirmation
+- **THEN** the save stays and the answer names it
+
+#### Scenario: A save under way
+
+- **WHEN** removal is called while a save that holds the words is under way
+- **THEN** removal waits until that save ends, or refuses and changes nothing
+
+### Requirement: Stored data built from the words is cleaned
+
+Search data, meaning data, the links map, claims, context lists, the sensed model, table values, usage counts and the due list SHALL hold none of the words after a removal, except in a name that the answer names as staying. Derived record files, views and history pages SHALL be built again from the cleaned store. Past-search lines that hold the words SHALL be deleted without being shown. Check numbers in the readings list SHALL stay.
+
+#### Scenario: Derived stores
+
+- **WHEN** a removal completes
+- **THEN** no derived store, view or history page holds the words, except in a name that the answer names as staying
+
+#### Scenario: A past search
+
+- **WHEN** a past-search line holds the words
+- **THEN** it is deleted without being shown
+
+### Requirement: A removal is done only when every cleaner has reported
+
+Removal SHALL call each derived store's own cleaner and wait for it, also for the sensed model, which otherwise drops a page on a later tick. It SHALL compact the search files itself. It SHALL say `done` only when every cleaner has reported, and until then SHALL name the ones still open. A read that began before the cut MAY finish from its own snapshot. A builder that read a place before the cut SHALL NOT publish what it read for reuse afterwards.
+
+#### Scenario: A cleaner that has not reported
+
+- **WHEN** one cleaner has not reported
+- **THEN** the reply does not say `done` and names that store as open
+
+#### Scenario: All cleaners have reported
+
+- **WHEN** a removal says `done`
+- **THEN** the sensed model and every other derived store hold none of the words, except in a name that the answer names as staying, without waiting for a background tick
+
+#### Scenario: A builder that started before the cut
+
+- **GIVEN** a builder of search data read a page before the words were cut
+- **WHEN** it finishes after the cut
+- **THEN** its result is not published and no later reply uses it
+
+### Requirement: A stored reply keeps its identity and loses its text
+
+A stored reply for repeats that holds the words SHALL NOT be deleted, because it stops a save from running twice. Its text SHALL become `removed on request` and its identity SHALL stay. A check value that the reply carries SHALL be written again with it. A repeat of that request SHALL get the replaced reply and SHALL write nothing.
+
+#### Scenario: A repeat after a removal
+
+- **GIVEN** a save whose stored reply held the words
+- **WHEN** the same request is sent again after the removal
+- **THEN** the reply says `removed on request` and nothing is written
+
+#### Scenario: A reply tied to a saved Source
+
+- **GIVEN** a stored reply whose check value covers its text
+- **WHEN** removal replaces the text and the request is sent again
+- **THEN** the reply passes its check and nothing is written
+
+### Requirement: Logs, receipts and reasons lose only their words
+
+In the activity log, its archives and both index files, date and kind SHALL stay, the path SHALL stay unless it holds a wording, and title and reason SHALL read `removed on request`; in an entry about a row only the reason SHALL change. Correction and import receipts SHALL keep their links, with reason and title replaced the same way. A review decision SHALL stay, with its reason replaced.
+
+#### Scenario: A log entry with the words
+
+- **WHEN** the title or reason of an activity entry holds the words
+- **THEN** its date and kind are unchanged, and its path too unless it holds a wording
+- **AND** its title and reason read `removed on request`
+
+#### Scenario: An entry about a row
+
+- **WHEN** an entry about a row holds the words in its reason
+- **THEN** only the reason changes and the path still matches the row
+
+#### Scenario: A receipt and a review decision
+
+- **WHEN** a correction or import receipt, and the reason of a review decision, hold the words
+- **THEN** the reason and title read `removed on request`, and the receipt's links and the decision are unchanged
+
+### Requirement: Pointer-write records lose the words and their undo
+
+A pointer-write record and its operation map SHALL lose the words from path, reason and link text, and SHALL keep their check numbers. The pointer write can then no longer be reverted, which the answer SHALL name as lost.
+
+#### Scenario: A pointer-write record
+
+- **WHEN** a pointer-write record holds the words in its path, reason or old link text
+- **THEN** the record and its operation map hold none of them, and a revert of that write refuses and changes nothing
+- **AND** the answer names that as lost
+
+### Requirement: A recap journal is cut and its numbers computed again
+
+Words in a recap journal SHALL be cut and the numbers that chain its lines SHALL be computed again. A recap that is being written at that moment SHALL have its next step refused and SHALL read the journal again. A journal that carries the plan of a clean-up run is not cleaned.
+
+#### Scenario: A recap in progress
+
+- **WHEN** a removal cuts a journal while a recap is being written
+- **THEN** the next step of that recap is refused until it has read the journal again
+
+### Requirement: Forgetting does not write the words back
+
+The removal reply SHALL tell the assistant not to save what was forgotten. The system SHALL NOT keep a list of forbidden words, because such a list would be a record of what was forgotten.
+
+#### Scenario: The reply after a removal
+
+- **WHEN** a removal completes
+- **THEN** the reply tells the assistant not to save what was forgotten
+- **AND** no file holds a list of forgotten words
+
+### Requirement: A restore says which removals may be back
+
+After a restore, when the present memory can still be read, the restore report SHALL say that removals newer than the backup may be back, with their dates. When the present memory cannot be read, the report SHALL NOT say that there were none.
+
+#### Scenario: The present memory is there
+
+- **WHEN** a backup older than a removal is restored while the present memory can be read
+- **THEN** the report says that the removal may be back and gives its date
+
+#### Scenario: The present memory is gone
+
+- **WHEN** a backup is restored and the present memory cannot be read
+- **THEN** the report does not say that no removal is newer than the backup

@@ -1,0 +1,244 @@
+## Context
+
+A statement that a person wants forgotten stands in many places: the page, every earlier version of it, recaps, rows and their history, the bin, saves in waiting, logs, receipts, search data and saved originals.
+`sources.erase` removes one whole captured Source.
+It works only in a file-mode vault, only for a Source that was signed up for erasure when saved and only when nothing refers to it.
+A note, a recap, a row or a single sentence cannot be removed with it.
+Its progress that survives a cut-off, its report per place and its cleaning of search data are worth reusing.
+
+Facts of the present code that shape the design:
+
+- The record store checks a collection's history before it writes: from a verified watermark in a warm handle, from the first event in a cold one (`collection_store/history.py:219`). Reasons and old values are part of what it checks (`history.py:115` and `:214`). Blanking words therefore stops the next cold write.
+- History tables refuse `UPDATE` and `DELETE` by trigger (`collection_store/schema.py:406`).
+- Page history binds each entry to the content hash of the prior page and refuses a mismatch (`compiled_history.py:492`).
+- The store refuses a program older than its schema version (`compatibility_ids`, `collection_store/schema.py:1576`).
+- The log folder can lie outside the program state folder (`logging_config.py:133`).
+
+## Goals / Non-Goals
+
+**Goals:**
+
+- One way to forget a statement, in every stored place, that the person confirms once.
+- Every place that keeps the words is named. No place is left out in silence.
+- A cleaned record store stays verifiable and writable.
+
+**Non-Goals:**
+
+- Cleaning collections that still keep their rows as files. Their history is chained through the activity log too.
+- Changing the inside of a saved document, picture, recording or export.
+- Reaching backups, exported files, another program's history of the folder, the chat that an assistant's app keeps, or other devices.
+- Deciding whether the person said yes. That stays with the assistant.
+- Removal by a helper who is not the owner. That needs its own design.
+- A list of forbidden words.
+- The restart latch and the count of older memories of `erase-captured-source-in-store`.
+
+## Decisions
+
+### D1. Three steps: find, choose, remove
+
+Find is read-only. The assistant gives the pages or sentences it knows and up to ten wordings, in every form it can think of.
+Choose belongs to the assistant and the person: drop lookalikes, mark the exact sentence, show the rest and the number of files not checked.
+Remove cleans first what a chat could be handed, then the copies. It can be cut off and continued.
+The server refuses a removal without a list or with a list that a change has overtaken.
+This change names no command; the builder names it in piece 1.
+
+The answer may be no stronger than this: the words are gone wherever they were found, and a text with no link to those pages, which says the same in other words, could still be there and was not read.
+
+### D2. The search reads files, not a list of places
+
+A list of places goes out of date, so find walks every file in the memory, program state and log folders, and in the assistants' helper folders in the user's cache when they are on the same computer; otherwise the answer names `helper files on your other computers`.
+A saved title becomes a file name with dashes (`vault.py:911`), so each wording is also compared in that form.
+The list of texts to read holds every text that a link ties to a found page, because the server cannot judge other words and the assistant can. It comes in parts of fifty.
+
+### D3. A removal is its own event in the record chain
+
+For each older event that held the words, the removal event records two check numbers: the old one, and one of what the event holds after the cut.
+The checker accepts a named event only if the old number is the named one and the new one fits what is stored. Everything else is proven as before.
+A second removal from the same old event records another new number, and only the newest is compared.
+Current rows need no exception: they are changed first by an ordinary new version with a correct number.
+
+A cut version keeps its stored payload number, and only the removal event carries the number of the cut values.
+The next update names the stored number of the version before it (`collection_store/history.py:64`), and a retraction has it in its own number (`history.py:121`). A new stored number would break both.
+A retracted row keeps its values and body in `item_rows`. An ordinary write would revive it, so it is cut in place.
+Collection descriptions follow the same rule: the events under one read only its stored number (`history.py:196`).
+The current description must fit its number, or the store serves no collection (`collection_store/ownership.py:197`), so it is first changed by an ordinary revision and then cut as an earlier one.
+Stored type declarations are the program's own text (`collection_store/types.py`), and field and choice names decode stored rows. Neither is cut; one that holds a wording is named.
+The checker release must accept all of this, because it ships first.
+
+The new number covers a fixed list with a format number, never whole table rows, so a later upgrade does not break it.
+Values are cut by decoding and encoding again, because typed columns store the length of their values and a plain replacement of letters breaks them.
+The new numbers come from a trial cut that is undone; then the event is written while the history is whole, then the real cut follows. The build does this in one transaction.
+A long list is split over several receipts.
+No row is deleted, so the ban on deleting rows and the links from sources to versions stay as they are.
+
+The same triggers refuse changes (`collection_store/schema.py:406`).
+Inside the one transaction the removal takes away the update triggers of exactly the tables it cuts, puts them back from their stored text and checks before the commit that the set is the same.
+There is no lasting exception and no weaker trigger.
+On a new scratch store the restore, the commit and the next open passed; the program only drops its kept read decisions after such a schema change.
+
+A throwaway trial on very small record stores showed the event form working for plain rows, typed rows, an imported row with its original, two removals in one event, a split list, an upgrade afterwards and the store's copy, and refusing the kinds of tampering that the spec names.
+It did not show size, a cut-off halfway, planning collections, or imported collections that brought their own history (old reasons sit in `legacy_event_json`). Those proofs are part of piece 0.
+
+### D4. The checker comes one release before the first removal
+
+The checker is an ordinary step of the record store's version number.
+The store already refuses a program older than its number, so no new guard is needed.
+The step also closes the way back from the checker release (see Migration Plan).
+
+### D5. Only the sentence goes
+
+Each earlier version is a full copy of the page, so deleting versions would lose unrelated history.
+What goes whole, and only when the call marks it so in a list whose reply contained it (the server cannot know what the person saw): a bin entry, a page with its history, an unfinished upload or downloaded link, text read out of media but never applied, and a waiting save or saved document that the person chose to drop.
+What goes without being shown is what the memory builds again (search data, views) and lines of the list of past searches.
+
+A stored reply for a repeat is not deleted, because it stops a save from running twice. Its identity stays and its text becomes `removed on request`; a check value that it carries (`source_result_custody.py`) is written again with it.
+
+A failed or kept save is dropped only by the person's own confirmation, which the server sees.
+The removal shows the save in full, hands over the existing confirmation (a single-use link, or a local command where no page is served) and counts the save as holding the words until then.
+A Cloud cell cannot take that confirmation yet, so the save stays and is named.
+A save under way is waited for, or the removal refuses to start.
+
+A captured Source can have a custody record with the number of its text, and other writers may then not move or delete it (`source_custody.py:430`). Such a record does not mean that it was signed up for erasure (`source_custody.py:499`). It is removed whole where `sources.erase` accepts it; otherwise it stays and is named.
+
+### D6. Numbers that point at old versions
+
+A page version is refused by its reader when its check number does not fit, so the numbers of a cut page's versions are computed again in order.
+What pointed at an old number from outside loses it, for the affected pages only: the link proof (`promotion_proof`), the exact earlier text of a recap (`episode_recovery`), a skill's approval (`procedure_approval`) and the proof of an exact imported original (`collection_store/legacy_originals.py`).
+A correction receipt keeps the check number of the old text, which no longer matches.
+
+An origin note binds a Source by the number of its whole text, and page history leaves out a version whose note no longer matches (`compiled_history.py:506`).
+Binding again would rewrite pages, versions and rows that never held the words, with the positions and numbers inside them. The loss is named instead.
+
+### D7. The tool leaves no new copy
+
+A removal writes no page history. Its progress holds places and check numbers, and a memory id or a hash where the path holds a wording.
+Commands that change something keep their reply, and some their arguments (`writer_lease.py:4005`). A removal keeps no wording and no shown text there.
+The wordings come with every call, so a cut-off run asks for them again.
+A governed move appends the old path to the page (`page_lineage.py:233`). A rename by removal does not, and takes out older entries with the words.
+An old link from outside then finds nothing, which the answer names as lost.
+A row's own file keeps its name. The one move that exists for it (`collection_store/filenames.py`) takes all rows of the collection that differ from the naming rule, refuses when a page outside links to one, and writes the old path into a new event.
+
+### D8. Owner only, and one refusal
+
+A refusal that differs by whether the words exist would tell a restricted reader about a page it cannot see.
+
+### D9. What happens in each place
+
+| Place | What is done | Piece |
+|---|---|---|
+| Pages, titles, links on other pages | Sentence cut. A page marked whole goes with its history, not to the bin; links to it become plain words or "removed on request". A title or file name with the words is renamed | 2 |
+| Sources with a custody record | Never cut. Removed whole where `sources.erase` accepts them, otherwise named | 2 |
+| Page history, recaps and their earlier versions | Sentence cut from each version, numbers computed again | 2 |
+| Collections that still keep rows as files | Not cleaned. Named; once piece 0 is out, the answer offers to move the collection into the store first | 2 |
+| Record store: rows, retracted rows, versions, collection descriptions, reasons, receipts, held entries | Words cut, removal event, then the file is compacted and its journal emptied | 2 |
+| Field and choice names, type declarations, a collection's folder name, a row's file name | Not changed. Named | 2 |
+| Original files of an imported collection inside the store | Words cut, each file's number computed again. An export gives the cleaned file | 2 |
+| The store's copy in the memory folder | Written again from the cleaned store | 2 |
+| Copies of another computer's store set aside after a conflict (`.foreign-*`) | Not cleaned: they are the only record of what that computer wrote. Named; the person can delete them once the conflict is settled | 2 |
+| Store pages, held pages, page journal | As pages. In the journal, reason and path lose the words; `sha256` stays, because the program knows its own files by it (`vault_store/projector.py:1574`); trigger as in D3. Cleaned after its followers have passed the entry, because they find old paths there (`vault_store/vectors.py:369`) | 2 |
+| Derived record files, views, history pages | Built again | 2 |
+| Archive of converted row files (`.collection-archive`) | Words cut, each file's number in its list computed again | 2 |
+| Bin, with its side file | Entry deleted after it was shown | 2 |
+| Corrected texts saved by typing | Words cut from the old text too | 2 |
+| Waiting, kept and failed saves; refused drafts | Shown in full; the person chooses to save again without the sentence or to drop. A failed or kept save is dropped only by the person's confirmation | 2 |
+| Text read out of media but never applied (`media_job_results`) | Shown, result deleted, job closed, file compacted | 2 |
+| Stored replies for repeats | Identity stays, text becomes `removed on request` | 2 |
+| Search data, meaning data, links map, claims, context lists, sensed model, table values, usage counts, due list | Cleaned, then the search files are compacted | 2 |
+| Saved documents, pictures, recordings, exports brought in whole | Never changed inside. The person removes each whole or keeps it | 2 |
+| Encrypted copies of originals in a separate store | Follow the original. Where the program may not delete (an object store key that cannot delete versions, `docs/stored-original-replicas.md`), the store is named with who can delete there | 2 |
+| Text read out of saved originals, older readings (`*.prior-N.md`), part pages, previews | Follow the original | 2 |
+| Faces and voices | Not cleaned. Named with the existing command: `manage_faces`, `remove-speaker` | 2 |
+| Unfinished uploads, downloaded links | With the words: shown, then deleted. Without: they expire | 2 |
+| Check numbers in the readings list | Stay. They hold no words, but somebody with the file can test a guess | - |
+| Activity log and archives, `index.md`, `Sources/index.md` | Date, kind and path stay; title and reason become "removed on request"; in a row entry only the reason. A path with the words follows the renamed page | 3 |
+| Correction and import receipts | Reason and title become "removed on request"; links stay | 3 |
+| Pointer-write records and their operation maps | Path, reason and link text lose the words, check numbers stay. That write can no longer be reverted | 3 |
+| Recap journals | Words cut, numbers computed again; a recap being written reads again | 3 |
+| Records of clean-up runs, and recap journals that carry a run's plan | Not cleaned: a run's name and approval come from its exact text. Named | 3 |
+| Permission receipts | Not changed; they are the legal trail. A path with the words is named as staying | 3 |
+| Reasons of review decisions | Become "removed on request"; the decision stays | 3 |
+| List of past searches | Lines with the words deleted | 3 |
+| Call list, program logs, assistant helper files | Hold no saved text by design; searched, and named if the words are there. Helper files on another computer are named as not searched | 2 |
+| Backups, exports, restore leftovers | Not touched; named with their date | 2 |
+
+Each search store has its own cleaner. The removal calls each and waits, also for the sensed model, which otherwise drops a page on a later tick (`sensed_model.py:1349`).
+It says `done` only when all have reported, names the open ones until then, and compacts the search files itself.
+A builder that read a place before the cut may not publish its result afterwards, as `captured-source-erasure` already requires for a whole Source.
+
+Not removed, and said in the answer: backups, files already exported (on Cloud an export can stay for up to seven days), copies of originals where the program may not delete, histories that another program keeps of the folder (git, sync), the chat itself in the assistant's app, and other devices with their own copy.
+The server does not know which devices exist, so it says only that other computers that sync the folder take the change over when they are next on.
+No reading reply gives the words from a cleaned place. A place named as not cleaned can still be read; the naming is for that.
+
+Cloud works the same way as a memory that a person runs, except that a failed save cannot be dropped there yet. Where a person cannot restore a backup on their own, a mistaken yes is final.
+
+Until piece 3 ships, the answer names the places of piece 3 that hold the words as still holding them.
+
+### D10. It must not come back
+
+A recap that says "asked to forget that Mira swims" would undo the removal, so the reply tells the assistant not to save what was forgotten.
+There is no list of forbidden words. A check on invented forget cases counts how often an assistant still writes it back (task 3.15).
+A restore brings back a whole memory. A personal backup restores into a separate directory, and its report says which removals may be back while the present memory can still be asked.
+
+### D11. Order of the pieces
+
+0. The checker, with the proofs that are still missing. No visible change. Ships at least one release before piece 2.
+1. Find.
+2. Remove from pages, versions, recaps, rows, bin, drafts and search data, with every other line of D9 marked 2.
+3. Logs, receipts, journals, past searches, and the word after a restore.
+
+Each piece gets two independent reviews, because it rewrites stored data for good or prepares that.
+If the move to the single store is complete by then, only the store paths are built and piece 2 gets shorter.
+
+### D12. Deleted at once after the yes
+
+A confirmed removal deletes at once. The person has just seen every sentence that goes, and a safety copy would be one more place that holds the words.
+The guard against a mistaken yes is the list that the person sees before it.
+
+## Traceability
+
+A line passes when every scenario of the requirements in it passes. Acceptance needs every line.
+
+| Rule or acceptance point | Requirement in `statement-removal` |
+|---|---|
+| No removal locks a memory or opens a gap | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place; History triggers are lifted only inside the removal; The new check number covers a fixed list; The record history is cut in a set order; The checker ships one release before any removal |
+| Only the sentence goes | Only the marked sentence is cut; Named things are deleted whole; A Source with a custody record goes whole or stays |
+| Numbers stay true or are named as lost | Old numbers stay true or are named as lost; Origin notes of a cut Source are named as lost; Pointer-write records lose the words and their undo |
+| No new copy | Removal leaves no new copy |
+| Nobody learns of a page they cannot see | Only the owner with full access finds or removes |
+| No place left out in silence | Finding is read-only and reads every file; A file that cannot be read is counted; Places that cannot be cleaned are named; Faces, voices and declared names stay and are named |
+| Done 1: no reply has the words | No reading reply gives the words back; A stored reply keeps its identity; A removal is done only when every cleaner has reported |
+| Done 2: a search finds them only in named places, with the right count | Removal leaves no new copy; Files are rewritten after a cut |
+| Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; Removal acts only on what the caller marked in a list |
+| Done 4: a cut-off run ends the same | A cut-off removal continues and ends the same |
+| Done 5: writing, history, copy, tamper, second removal, later update or retraction, retracted row, description, export | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place |
+| Done 6: planted other words | Findings come as found, to be read and not checked |
+| Done 7: refusals without list, with old list, as restricted reader | A removal without a current list is refused; Only the owner with full access |
+| Done 8: older program | The checker ships one release before any removal |
+| Done 9: waiting save shown first | A waiting save is shown in full before it is dropped |
+| Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; Logs, receipts and reasons lose only their words; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |
+
+## Risks / Trade-offs
+
+- A removal cannot be undone. A backup exists only if the person switched it on, and it brings back a whole memory.
+- A wording the assistant does not think of, on a page without a link, is missed. The answer says that such texts were not read.
+- The server cannot check the person's yes.
+- The removal event keeps the old check number of each cut event, so somebody with the file can test a guess of what stood there.
+- Writing waits while the files are compacted. How long on a large memory is not measured.
+- Compaction covers the files that the program writes. Remnants that a file system or a disk keeps are out of its reach.
+- A Cloud memory keeps the words in a failed save until it can take a confirmation.
+- An old link from outside to a renamed page finds nothing.
+- A cut Source hides, in page history, the versions that name it as their origin. The pages themselves stay.
+- The alias rationale of the append-only requirement in `command-surface` is shortened so that the modified text does not grow.
+
+## Migration Plan
+
+1. Ship the checker as a step of the record store's version number. No stored data changes its meaning.
+2. At least one release later, ship find and remove.
+3. Rollback from the checker release: every older program refuses the migrated store, also when nothing was removed. The ways out are a newer release or the backup from before the upgrade, which lacks later writes.
+4. Rollback from the release that removes to the checker release: safe for the record store only. Everything a removal writes there is readable by the checker release; a removal in progress is finished before going back. A removal itself is not rolled back.
+
+## Open Questions
+
+1. What happens today to an encrypted copy when its original is deleted? Settle in piece 2, before any answer says "removed" for a document.
+2. How long do the search through every file and the compacting take on a large memory?
+3. Can clean-up runs get a rule of their own later? Until then they are named.
