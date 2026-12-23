@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 
+use crate::fold;
 use crate::protocol::Reason;
 use crate::search::query::space;
 use crate::silence::Silence;
@@ -545,11 +546,7 @@ impl Placement {
         let Some((folder, _)) = below.rsplit_once('/') else {
             return Ok(Vec::new());
         };
-        // Python folds by its own Unicode tables, so only text that both fold alike is read here.
-        if !folder.is_ascii() {
-            return Err(Reason::PageUnported);
-        }
-        Ok(folder.split('/').map(str::to_ascii_lowercase).collect())
+        folder.split('/').map(|part| fold::casefold(part).ok_or(Reason::PageUnported)).collect()
     }
 
     fn topic_row(&self, key: &str, recency: Option<Moment>, activity: String) -> Result<Row, Reason> {

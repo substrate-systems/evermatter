@@ -70,6 +70,23 @@ impl Conversation {
         if self.focus.is_empty() { Ok(None) } else { language.analyse(&self.focus).map(Some) }
     }
 
+    /// Every phrase that the turn, the focus and the earlier messages say (`working_set_resolve._turn_phrases`).
+    pub fn phrases(&self, turn: &Turn, language: &Language) -> Result<HashSet<String>, Reason> {
+        let mut phrases = HashSet::new();
+        let mut take = |said: &Turn| {
+            let plain = said.tokens.iter().map(|word| language.unpossessed(word).to_owned());
+            phrases.extend(said.phrases.iter().chain(&said.tokens).cloned().chain(plain));
+        };
+        take(turn);
+        if let Some(focus) = self.focus(language)? {
+            take(&focus);
+        }
+        for (_, text) in &self.entries {
+            take(&language.analyse(text)?);
+        }
+        Ok(phrases)
+    }
+
     /// `apply`: join the focus and the earlier messages to what the turn reaches. Without a turn, the focus stands alone.
     pub fn heard<'a>(
         &self,
@@ -112,7 +129,7 @@ impl Conversation {
             .collect();
         for (user, text) in &self.entries {
             let said = basis.language.analyse(text)?;
-            let reached = worded(basis, &said, None)?;
+            let reached = recalled(basis, &said)?;
             let names = Evidence::EXACT_ALIAS.and(Evidence::LEXICAL_OVERLAP);
             named.extend(reached.iter().filter(|item| item.evidence.has(names)).map(|item| item.row.id.clone()));
             if *user {
@@ -150,6 +167,18 @@ pub fn carried<'a>(
         return Ok((found.len() == 1 && resolution.status == "resolved", found));
     }
     Ok((false, Vec::new()))
+}
+
+/// What an earlier message reaches. Python reads such a message by its words alone: neither the links between the pages
+/// nor a question word that calls for a kind of page says anything there.
+fn recalled<'a>(basis: &Basis<'a>, said: &Turn) -> Result<Vec<Candidate<'a>>, Reason> {
+    let mut reached = worded(basis, said, None)?;
+    for item in &mut reached {
+        item.evidence = item.evidence.without(Evidence::CATEGORY_MATCH).without(Evidence::GRAPH_CORROBORATION);
+    }
+    reached.retain(|item| item.evidence != Evidence::default());
+    reached.sort_by(|one, other| one.order().cmp(&other.order()));
+    Ok(reached)
 }
 
 /// The anchors that a text reaches by its words alone. An earlier message brings no `claimed` collection.

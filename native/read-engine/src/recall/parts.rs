@@ -213,14 +213,20 @@ impl Draft {
     }
 
     /// Set a key of the packet, in its place.
-    pub fn put(&mut self, key: &str, value: J) -> Result<(), Reason> {
+    pub fn put(&mut self, key: &'static str, value: J) -> Result<(), Reason> {
+        self.put_at(key, key, value)
+    }
+
+    /// Set a key of the packet. When the packet lacks it, it goes behind the key whose place this is: a step that runs
+    /// late adds its key there in Python.
+    pub fn put_at(&mut self, key: &'static str, place: &str, value: J) -> Result<(), Reason> {
         // A key without a place would leave the packet in an order of its own.
-        let place = PLACES.iter().position(|known| *known == key).ok_or(Reason::NotPorted)?;
+        let place = PLACES.iter().position(|known| *known == place).ok_or(Reason::NotPorted)?;
         if let Some(held) = self.get_mut(key) {
             *held = value;
         } else {
-            let at = self.packet.partition_point(|(at, ..)| *at < place);
-            self.packet.insert(at, (place, PLACES[place], value));
+            let at = self.packet.partition_point(|(at, ..)| *at <= place);
+            self.packet.insert(at, (place, key, value));
         }
         Ok(())
     }

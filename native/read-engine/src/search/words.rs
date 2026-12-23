@@ -11,6 +11,7 @@ use unicode_normalization::UnicodeNormalization;
 use unicode_properties::{GeneralCategoryGroup as Group, UnicodeGeneralCategory};
 
 use super::stem;
+use crate::fold;
 
 /// This text holds a character whose reading the engine does not port.
 #[derive(Debug, PartialEq)]
@@ -33,19 +34,14 @@ const UNSPACED: [(u32, u32); 28] = [
     (0x1B100, 0x1B12F), (0x1B130, 0x1B16F), (0x20000, 0x3FFFF),
 ];
 
-/// Characters whose reading the worker may not share: a stemmer that is not ported (Greek, Cyrillic, Armenian), a
-/// special case fold, or a letter that Unicode added after version 14.
-const UNPORTED: [(u32, u32); 31] = [
-    (0x0149, 0x0149), (0x01F0, 0x01F0), (0x0345, 0x0345), (0x0370, 0x052F), (0x0530, 0x058F),
-    (0x0897, 0x0897), (0x0CF3, 0x0CF3), (0x0ECE, 0x0ECE), (0x13A0, 0x13FF), (0x1B4E, 0x1B4F),
-    (0x1B7F, 0x1B7F), (0x1C80, 0x1C8F), (0x1E96, 0x1E9B), (0x1F00, 0x1FFF), (0x2427, 0x2429),
-    (0x2DE0, 0x2DFF), (0x2FFC, 0x2FFF), (0x31E4, 0x31E5), (0x31EF, 0x31EF), (0xA640, 0xA69F),
-    (0xA7CB, 0xA7DC), (0xAB70, 0xABBF), (0xFB13, 0xFB17), (0x10000, 0x1EFFF), (0x1FB00, 0x1FFFF),
-    (0x2B739, 0x2B739), (0x2EBF0, 0x2EE5D), (0x31350, 0x323AF), (0x323B0, 0x3FFFF), (0xE0000, 0xE00FF),
-    (0xE01F0, 0x10FFFF),
+/// Characters whose case folds in a special way, and planes of rare scripts and signs that are not ported. What a later
+/// version of Unicode added is in `fold::recent`.
+const SPECIAL: [(u32, u32); 11] = [
+    (0x0149, 0x0149), (0x01F0, 0x01F0), (0x0345, 0x0345), (0x13A0, 0x13FF), (0x1E96, 0x1E9B), (0xAB70, 0xABBF),
+    (0xFB13, 0xFB17), (0x10000, 0x1EFFF), (0x1FB00, 0x1FFFF), (0xE0000, 0xE00FF), (0xE01F0, 0x10FFFF),
 ];
 
-/// The scripts whose stemmers are not ported.
+/// The scripts whose stemmers are not ported: Greek, Cyrillic and Armenian.
 const FOREIGN: [(u32, u32); 6] = [
     (0x0370, 0x052F), (0x0530, 0x058F), (0x1C80, 0x1C88), (0x1F00, 0x1FFF), (0x2DE0, 0x2DFF), (0xA640, 0xA69F),
 ];
@@ -78,14 +74,19 @@ pub fn letter_or_number(c: char) -> bool {
     }
 }
 
+/// Whether the worker may read this character, or the word around it, in another way, its script apart.
+fn uncertain(c: char) -> bool {
+    !c.is_ascii() && (within(&SPECIAL, c) || fold::recent(c))
+}
+
 /// Whether what the engine cannot read of this word is only its script, whose stemmer is not ported.
 pub fn foreign(word: &str) -> bool {
-    word.chars().all(|c| within(&FOREIGN, c) || !within(&UNPORTED, c))
+    !word.chars().any(uncertain)
 }
 
 /// Whether every character of `text` reads the same here as in the worker.
 pub fn portable(text: &str) -> bool {
-    text.is_ascii() || !text.chars().any(|c| within(&UNPORTED, c))
+    text.is_ascii() || !text.chars().any(|c| uncertain(c) || within(&FOREIGN, c))
 }
 
 /// The raw-text table: symbols and enclosing marks separate, variation selectors go.
@@ -101,13 +102,16 @@ pub fn separated(stretch: &str) -> String {
         .collect()
 }
 
-/// NFKC and the case fold.
+/// NFKC and the case fold. A character that this build cannot fold (`portable` refuses it) gets its lower case.
 pub fn folded(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.nfkc() {
         match c {
-            '\u{df}' | '\u{1e9e}' => out.push_str("ss"),
-            _ => out.extend(c.to_lowercase()),
+            '\0'..='\x7f' => out.push(c.to_ascii_lowercase()),
+            _ => match fold::casefold(c.encode_utf8(&mut [0; 4])) {
+                Some(folded) => out.push_str(&folded),
+                None => out.extend(c.to_lowercase()),
+            },
         }
     }
     out
@@ -309,6 +313,25 @@ mod tests {
                     .collect();
                 assert_eq!(stems.join(" "), expected, "{text} (query: {query})");
             }
+        }
+    }
+
+    /// Python folds `Stra\u{df}e` and `STRASSE` to one word. A name folded another way is found by neither.
+    #[test]
+    fn a_word_folds_as_the_worker_folds_it() {
+        for (text, fold) in [("Stra\u{df}e \u{1e9e}", "strasse ss"), ("\u{130}n CAFE\u{301}", "i\u{307}n caf\u{e9}"),
+                             ("\u{39f}\u{394}\u{39f}\u{3a3} \u{3c2}", "\u{3bf}\u{3b4}\u{3bf}\u{3c3} \u{3c3}"),
+                             ("\u{fb01}n \u{212a}", "fin k")] {
+            assert_eq!(folded(text), fold, "{text}");
+        }
+    }
+
+    /// The worker reads a letter that its Unicode does not know as a gap, and the port would read one long word.
+    #[test]
+    fn a_letter_that_the_worker_may_not_know_is_refused() {
+        for (letter, held) in [('\u{c5c}', false), ('\u{1ad4}', false), ('\u{209e}', false), ('\u{2b73a}', false),
+                               ('\u{a7d1}', true), ('\u{df}', true), ('\u{1faea}', true)] {
+            assert_eq!(portable(&format!("tide{letter}table")), held, "{letter:?}");
         }
     }
 

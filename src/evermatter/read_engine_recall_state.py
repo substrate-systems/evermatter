@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -191,6 +190,7 @@ def _resolution(root: Path) -> dict[str, Any]:
         "most_sharing": conventions.rare_term_max_anchors,
         "most_anchors": working_set_resolve.MAX_ANCHORS,
         "most_explicit": working_set_resolve.MAX_EXPLICIT_ANCHORS,
+        "most_choices": working_set_resolve.MAX_AMBIGUITY_CHOICES,
         "cues": [
             [list(role.evidence_cues), list(role.evidence_categories)]
             for role in context_roles.load_roles(root).roles.values()
@@ -280,28 +280,11 @@ def _room() -> dict[str, int]:
     }
 
 
-def _open_for(root: Path, purpose: str | None) -> bool:
-    """Whether the caller reads the whole vault under the purpose that it declares, as it does without one."""
-    from . import context_views, read_engine_client
-    from .governance import principal
-
-    if purpose is None:
-        return True
-    plain, declared = (replace(context_views.CallerView.current(root, purpose=each), purpose=None, binding="")
-                       for each in (None, purpose))
-    with principal.request_scope(principal.effective_principal().with_purpose(purpose)):
-        return declared == plain and read_engine_client._released_whole(root)
-
-
-def _host(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
-    """Where a recall is served: whether a model judges a task there, and whether the caller's purpose leaves the
-    vault open."""
+def _host() -> dict[str, bool]:
+    """Where a recall is served: whether a model judges a task there."""
     from . import context_fit
 
-    return {
-        "judged": any(os.environ.get(name, "").strip() for name in context_fit.JUDGMENT_ENVS),
-        "open": _open_for(root, args.get("purpose")),
-    }
+    return {"judged": any(os.environ.get(name, "").strip() for name in context_fit.JUDGMENT_ENVS)}
 
 
 @kept
@@ -396,6 +379,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         read_engine_recall_work,
         working_set_index,
     )
+    from .governance import egress
     from .kbdir import managed_join
     from .vault_store import read
 
@@ -416,6 +400,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "leads": {
                 "resolution": _resolution(root),
                 "reach": _reach(root),
+                "ranks_admitted": egress.release_walk_filter(root) is not None,
                 "band": _band(),
                 "claims": read_engine_recall_work.claim_words(),
                 "used": read_door_state.fact("used", root),
@@ -424,7 +409,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
             "room": _room(),
             "conversation": _conversation(args),
             "token": _token(root, args),
-            "host": _host(root, args),
+            "host": _host(),
             "parts": {name: rules(root, args) for name, rules in parts.items()},
             # A second encoder makes vectors that the engine has no copy of.
             "shares_encoder": embeddings.activation_encoder_is_shared(),

@@ -8,6 +8,7 @@
 //! The packet is made of parts (`parts.rs`). While one is missing, `admit` refuses every recall before any work, and
 //! `report` names it in the engine's status.
 
+mod admitted;
 pub mod anaphora;
 mod anchors;
 mod asked;
@@ -23,6 +24,7 @@ mod parts;
 mod pyjson;
 mod reach;
 mod resolve;
+mod short_name;
 mod slice;
 mod state;
 mod text;
@@ -55,12 +57,15 @@ use conversation::Conversation;
 use leads::{Basis, Meaning};
 use map::State;
 use parts::{Draft, Parts};
+use reach::Words;
 use resolve::Names;
 use slice::Leads;
 use state::States;
 use turn::Language;
 use work::Claims;
 
+pub use admitted::{PageLoad, PageWords};
+pub use work::okapi::Corpus;
 pub use work::{Corpora, Stand, WordLoad, WordRules};
 
 /// The `recall` part of a request's `state`, as `read_engine_recall_state.recall_frame_state` builds it.
@@ -201,13 +206,23 @@ impl Recall<'_> {
         States { reader: self.reader, pages: self.pages, rules: &self.frame.states, filed: self.filed }
     }
 
+    /// The words of the pages that the worker admits, where it ranks by them.
+    fn words(&self) -> Option<Words<'_>> {
+        self.frame.leads.ranks_admitted.then_some(Words { resident: self.resident, store: self.store })
+    }
+
     /// What the turn reached.
     fn leads(&self) -> Result<Leads, Reason> {
         if self.asked.turn.is_empty() {
             return Ok(Leads::default());
         }
         let turn = self.language.analyse(&self.asked.turn)?;
-        let names = Names::of(&self.anchors, &self.language, self.frame.leads.resolution());
+        // The worker gives a short name back where it looks at the anchors for the caller once more.
+        let short = match self.asked.refresh {
+            true => short_name::restored(&self.anchors, &self.frame.conversation.phrases(&turn, &self.language)?, &self.language),
+            false => HashMap::new(),
+        };
+        let names = Names::of(&self.anchors, &short, &self.language, self.frame.leads.resolution());
         let claims = Claims::of(self)?;
         let basis = Basis {
             reader: self.reader,
@@ -215,6 +230,7 @@ impl Recall<'_> {
             anchors: &self.anchors,
             activation: self.activation,
             names: &names,
+            words: self.words(),
             language: &self.language,
             rules: &self.frame.leads,
             claims: &claims,
@@ -233,7 +249,7 @@ impl Recall<'_> {
     /// What stands for a page's revision. A collection's manifest has none among the pages: its rows report the
     /// generation of the collection.
     fn revision(&self, path: &str) -> Result<i64, Reason> {
-        if !self.pages.in_layer(path) {
+        if !self.pages.in_layer(path)? {
             return self.pages.revision(path);
         }
         self.reader
@@ -392,6 +408,13 @@ pub fn serve(
         store: &request.store,
         control: &control,
     };
+    // All that a turn needs loads at once.
+    if let Some(words) = recall.words().filter(|_| !asked.turn.is_empty()) {
+        match words.read(recall.reader, frame.leads.reach(), |_| Ok(())) {
+            Err(Reason::Warming) => cold = true,
+            found => found?,
+        }
+    }
     for (_, part) in parts {
         part.warm(&recall)?;
     }

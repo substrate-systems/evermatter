@@ -29,6 +29,8 @@ pub struct Rules {
     most_sharing: i64,
     most_anchors: usize,
     most_explicit: usize,
+    /// How many senses a question to the user offers.
+    pub most_choices: usize,
     /// The words of a turn that call for a category of anchor, with the categories.
     cues: Vec<(Vec<String>, Vec<String>)>,
     /// Each phrase that names a relationship to the owner: its role and its words.
@@ -137,12 +139,14 @@ pub struct Lexicon {
     terms: Set,
     /// The words that alone are one of its names, or the name of its file.
     whole: Set,
+    /// The name that the index did not give it, for this request alone (`short_name`).
+    short: Option<String>,
 }
 
 impl Lexicon {
-    fn of(row: &Anchor, language: &Language) -> Lexicon {
+    fn of(row: &Anchor, short: Option<&String>, language: &Language) -> Lexicon {
         let term = |word: &String| language.term(word);
-        let written = [&row.title].into_iter().chain(&row.aliases);
+        let written = [&row.title].into_iter().chain(&row.aliases).chain(short);
         let joined = written.clone().map(String::as_str).collect::<Vec<_>>().join(" ");
         let file = row.path.rsplit('/').next().unwrap_or_default();
         let file = file.rfind('.').filter(|&dot| dot > 0 && dot + 1 < file.len()).map_or(file, |dot| &file[..dot]);
@@ -151,10 +155,15 @@ impl Lexicon {
             _ => None,
         };
         Lexicon {
-            names: [name(&row.title)].into_iter().chain(row.aliases.iter().cloned()).filter(|n| !n.is_empty()).collect(),
+            names: [name(&row.title)]
+                .into_iter()
+                .chain(row.aliases.iter().chain(short).cloned())
+                .filter(|name| !name.is_empty())
+                .collect(),
             name_terms: tokens(&name(&joined)).iter().filter_map(term).collect(),
             terms: row.terms.iter().filter_map(term).collect(),
             whole: written.map(String::as_str).chain([file]).filter_map(single).collect(),
+            short: short.cloned(),
         }
     }
 }
@@ -169,7 +178,8 @@ pub struct Names {
 }
 
 impl Names {
-    pub fn of(anchors: &Anchors, language: &Language, rules: &Rules) -> Names {
+    /// `short` are the names that some anchors have beside those of the index, by the anchor's place.
+    pub fn of(anchors: &Anchors, short: &HashMap<usize, String>, language: &Language, rules: &Rules) -> Names {
         let mut held: HashMap<&str, Vec<usize>> = HashMap::new();
         for (at, row) in anchors.rows.iter().enumerate() {
             if let Some(role) = rules.roles.get(&row.relationship) {
@@ -179,13 +189,19 @@ impl Names {
         let named = |(phrase, (role, _)): (&String, &(String, Vec<String>))| {
             held.get(role.as_str()).map(|holders| (phrase.clone(), holders.clone()))
         };
-        let lexicons: Vec<Lexicon> = anchors.rows.iter().map(|row| Lexicon::of(row, language)).collect();
+        let lexicon = |(at, row)| Lexicon::of(row, short.get(&at), language);
+        let lexicons: Vec<Lexicon> = anchors.rows.iter().enumerate().map(lexicon).collect();
         let runs = lexicons.iter().flat_map(|lexicon| &lexicon.names);
         Names {
             runs: runs.filter(|name| script(name).is_some() && name.chars().nth(1).is_some()).cloned().collect(),
             lexicons,
             holders: rules.kin.iter().filter_map(named).collect(),
         }
+    }
+
+    /// The short name of the anchor at this place.
+    pub fn short(&self, at: usize) -> Option<&String> {
+        self.lexicons[at].short.as_ref()
     }
 }
 
@@ -316,7 +332,7 @@ impl<'t> Said<'t> {
 
 /// `title_names`: whether the turn names a page by its title, as it would an anchor.
 pub fn says_title(turn: &Turn, title: &str, language: &Language, rules: &Rules) -> bool {
-    let named = [Lexicon::of(&Anchor { title: title.to_owned(), ..Anchor::default() }, language)];
+    let named = [Lexicon::of(&Anchor { title: title.to_owned(), ..Anchor::default() }, None, language)];
     Said::of(turn, &named, language, rules).terms.intersection(&named[0].name_terms).count() >= rules.least_words.max(2)
 }
 
@@ -449,7 +465,7 @@ pub fn candidates<'a>(
         let (span, spans) = if contact.is_empty() || contact.iter().any(|word| said.joined.contains(word)) {
             (None, Vec::new())
         } else {
-            spans(&said, rules, &lexicon.name_terms, &literal(turn, row))
+            spans(&said, rules, &lexicon.name_terms, &literal(turn, row, lexicon.short.as_ref()))
         };
         if depends {
             dependent.push((out.len(), &row.path, partial.union(&shares).cloned().collect()));
@@ -637,6 +653,7 @@ pub fn resolve<'a>(
         kept.insert(item.row.id.clone());
     }
     anchors.retain(|item| kept.contains(&item.row.id));
+    senses.truncate(rules.most_choices);
     Ok(Resolution { status, anchors, senses })
 }
 
@@ -688,12 +705,12 @@ fn spans(said: &Said, rules: &Rules, name: &Set, literal: &[Span]) -> (Option<Sp
 }
 
 /// `_literal_separator_spans`: where the turn spells a name that itself holds punctuation or "and".
-fn literal(turn: &Turn, row: &Anchor) -> Vec<Span> {
+fn literal(turn: &Turn, row: &Anchor, short: Option<&String>) -> Vec<Span> {
     let mut found = BTreeSet::new();
     if turn.clauses.is_empty() && !turn.tokens.iter().any(|word| joins(word)) {
         return Vec::new();
     }
-    for spelling in [&row.title].into_iter().chain(&row.aliases) {
+    for spelling in [&row.title].into_iter().chain(&row.aliases).chain(short) {
         let name = name(spelling);
         let words = tokens(&name);
         if words.is_empty() || !(words.iter().any(|word| joins(word)) || breaking(&name)) {

@@ -9,9 +9,8 @@ use serde_json::Value;
 
 use crate::fold::is_space;
 use crate::protocol::Reason;
-use crate::read;
-use crate::records::field_order;
-use crate::yaml::{self, Mode, Y};
+use crate::records::{field_order, header_value};
+use crate::yaml::Y;
 
 use super::agenda::rows::FollowUp;
 use super::subject::claims;
@@ -162,16 +161,16 @@ impl Manifest {
     /// None for a manifest that this reading cannot be sure of.
     fn parse(text: &str, schema: &str) -> Option<Manifest> {
         let schema: Schema = serde_json::from_str(schema).ok()?;
-        let header = Header::of(text)?;
-        let Some(Y::Str(title)) = header.value("title")? else {
+        let header = |name: &str| header_value(text, name);
+        let Some(Y::Str(title)) = header("title")? else {
             return None;
         };
-        let profile = header.value("semantic_profile")?;
+        let profile = header("semantic_profile")?;
         let is = |name: &str| matches!(&profile, Some(Y::Str(profile)) if profile == name);
         let (planning, records) = (is(PLANNING), is(RECORDS));
-        let derived = matches!(header.value("derived")?, Some(Y::Bool(true)));
-        let dated = header.value("dated")?;
-        let follow_up = header.value("follow_up")?;
+        let derived = matches!(header("derived")?, Some(Y::Bool(true)));
+        let dated = header("dated")?;
+        let follow_up = header("follow_up")?;
         let some = |value: &Option<Y>| value.clone().filter(|value| *value != Y::Null);
         let declared = some(&dated).map_or(Some(None), |value| dates(&value, &schema).map(Some))?;
         let follow_up = some(&follow_up).map_or(Some(None), |value| follow(&value, &schema, planning).map(Some))?;
@@ -189,13 +188,13 @@ impl Manifest {
         };
         Some(Manifest {
             columns: columns.map(|order| order.into_iter().map(column).collect()),
-            subject: header.value("subject").and_then(|value| match value {
+            subject: header("subject").and_then(|value| match value {
                 None | Some(Y::Null) => Some(None),
                 Some(value) => (records && !derived).then(|| subject(&value, &schema))?.map(Some),
             }),
-            sql_views: header.value("views").and_then(|value| sql_views(value.as_ref())),
-            claims: header.value("claims").and_then(|value| claims::declared(value.as_ref())),
-            method: header.value("capture").and_then(|value| method(value.as_ref())),
+            sql_views: header("views").and_then(|value| sql_views(value.as_ref())),
+            claims: header("claims").and_then(|value| claims::declared(value.as_ref())),
+            method: header("capture").and_then(|value| method(value.as_ref())),
             title,
             planning,
             records,
@@ -220,38 +219,6 @@ impl Manifest {
 
     pub fn declares(&self, field: &str) -> bool {
         self.fields.iter().any(|name| name == field)
-    }
-}
-
-/// The top-level keys of a manifest's header, each with its own lines.
-struct Header<'a>(Vec<(String, Vec<&'a str>)>);
-
-impl<'a> Header<'a> {
-    fn of(manifest: &'a str) -> Option<Header<'a>> {
-        let (header, _) = read::split_frontmatter(manifest)?;
-        let mut keys: Vec<(String, Vec<&str>)> = Vec::new();
-        for line in header.lines() {
-            // Any other line opens the next key.
-            if !line.trim().is_empty() && !line.starts_with([' ', '\t', '#', '-']) {
-                let key = yaml::split_key(line).ok()?.0;
-                if keys.iter().any(|(known, _)| *known == key) {
-                    return None;
-                }
-                keys.push((key, Vec::new()));
-            }
-            if let Some((_, lines)) = keys.last_mut() {
-                lines.push(line);
-            }
-        }
-        Some(Header(keys))
-    }
-
-    /// `Some(None)` where the header lacks the key, and none where its value is one that the port does not read.
-    fn value(&self, wanted: &str) -> Option<Option<Y>> {
-        let Some((_, lines)) = self.0.iter().find(|(key, _)| key == wanted) else {
-            return Some(None);
-        };
-        yaml::parse(&lines.join("\n"), Mode::Frontmatter).ok()?.get(wanted).cloned().map(Some)
     }
 }
 
@@ -422,6 +389,8 @@ mod tests {
             "dated:\n  starts: held_on\n  state: stage\n  closed_states: [gone]\n",
             "dated:\n  starts: held_on\n  begins: held_on\n",
             "dated: [held_on]\n",
+            // A quoted value that goes on at the first column, and no key.
+            "why: \"One\nderived: true\"\n",
             "derived: true\ndated:\n  starts: held_on\n",
             "follow_up:\n  owner: who\n  vault_owner_default: true\n",
             "semantic_profile: planning\nfollow_up:\n  vault_owner: [me]\n",

@@ -19,7 +19,7 @@ use crate::store::Control;
 use super::excerpt;
 use super::filters::Eligible;
 use super::links::Links;
-use super::pages::Pages;
+use super::pages::{dated, Pages};
 use super::query::{space, Query};
 use super::rank;
 use super::ties::{Lane, NEAR};
@@ -322,7 +322,12 @@ pub fn listed(
         for text in &texts {
             let mut linked = LINK.captures_iter(text).filter_map(|link| link.get(1)).peekable();
             if linked.peek().is_none() {
-                list(&written(text));
+                let name = written(text);
+                // The store keeps an unquoted day as text, and Python lists no page for it.
+                if dated(text) && (matters(&format!("{name}.md"))? || matters(&format!("{prefix}{name}.md"))?) {
+                    return Err(Reason::PageUnported);
+                }
+                list(&name);
             }
             for link in linked {
                 let link = link.as_str().split('#').next().unwrap_or_default().trim_matches(space);

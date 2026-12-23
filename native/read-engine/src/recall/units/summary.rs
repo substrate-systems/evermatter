@@ -289,8 +289,8 @@ impl Summary {
             return Ok(());
         }
         draft.used = used;
-        draft.put_late("next_action", search.written("unfinished"));
-        Ok(())
+        // `recall_summary.attach` runs once the turn's keys are set, and before it writes its own two.
+        draft.put_at("next_action", "initiator", search.written("unfinished"))
     }
 }
 

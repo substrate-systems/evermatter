@@ -20,7 +20,7 @@ use std::time::Instant;
 
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use unicode_normalization::UnicodeNormalization;
 
 use crate::citations::{self, Citations};
@@ -1448,12 +1448,24 @@ impl Reader<'_> {
     }
 
     /// The stored frontmatter (`store_pages.frontmatter_json`), as Python wrote it.
-    pub(crate) fn stored_frontmatter(&self, path: &str) -> Result<Option<String>, Reason> {
-        self.conn
-            .prepare_cached("SELECT frontmatter_json FROM store_pages WHERE path = ?")
-            .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
-            .map(Option::flatten)
-            .map_err(self.fail(Reason::StoreError))
+    ///
+    /// The store keeps none for a page that opens no header and for a header that it could not read. The first has no
+    /// property. The second stays with Python.
+    pub(crate) fn stored_frontmatter(&self, path: &str) -> Result<Option<Map<String, Value>>, Reason> {
+        let stored: Option<(Option<String>, bool)> = self
+            .conn
+            .prepare_cached("SELECT frontmatter_json, CAST(substr(body, 1, 3) AS TEXT) = '---' FROM store_pages WHERE path = ?")
+            .and_then(|mut statement| statement.query_row([path], |row| Ok((row.get(0)?, row.get(1)?))).optional())
+            .map_err(self.fail(Reason::StoreError))?;
+        match stored {
+            None => Ok(None),
+            Some((None, false)) => Ok(Some(Map::new())),
+            Some((None, true)) => Err(Reason::PageUnported),
+            Some((Some(text), _)) => match serde_json::from_str(&text) {
+                Ok(Value::Object(header)) => Ok(Some(header)),
+                _ => Err(Reason::PageUnported),
+            },
+        }
     }
 
     /// The stored frontmatter names none of `keys`, which a port refuses.
