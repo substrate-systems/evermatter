@@ -5,6 +5,82 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.259.0](https://github.com/substrate-systems/evermatter/compare/v0.258.0...v0.259.0) (2026-12-23)
+
+
+### What's new
+
+- **Voice names stay right on recordings**
+
+  Naming or swapping voices now keeps the page and each name intact\, and a transcript you add no longer replaces an older one that shows who spoke unless you ask\.
+
+- **Name voices on older recordings**
+
+  Asking your assistant to name who spoke on an older recording now works\, instead of being refused because the recording\'s page lists no voices\.
+
+- **Full speed sooner after an update or restart**
+
+  After an update or a restart\, Evermatter now gets back to full speed sooner\, also when you keep long logs that grow every day\.
+
+- **New collections no longer hold up saves**
+
+  You can make a new collection while Evermatter checks your vault in the background\, and the saves you send after it no longer have to wait\.
+
+- **Saving no longer waits for a suggestion**
+
+  Saving a page is no longer held up by the check behind an optional suggestion about its topic\; when that check takes too long\, you get no suggestion\.
+
+- **Short answers from memory stay short**
+
+  When your assistant asks your memory for a short answer\, it now gets one\: what fits your question comes first\, your own skills follow while there is room\, and the reply says what was left out\.
+
+- **Background work leaves your computer room**
+
+  When your computer is busy\, Evermatter now prepares newly saved pages for search more slowly\, which leaves more room for your other programs\, and every page still gets its turn\.
+
+- **Connections survive a folder move**
+
+  Rearranging the folders of a vault now keeps which pages support others and which pages are marked sensitive through them\, where before both could be lost\.
+
+- **Updates keep the storage engine current**
+
+  Updating the Evermatter service now also replaces an outdated storage engine under your memory\, and the health check says which version the service runs\.
+
+- **Slow parts stay visible until fixed**
+
+  When something that should take under a second turns slow\, your assistant is now told which part it is\, and keeps being told until it is fast again\.
+
+- **Smaller installs keep a search log too**
+
+  If you use Evermatter without search by meaning\, your computer now logs what you look up and open\, so a review of old pages knows which ones you still use\. One setting turns the log off\.
+
+- **Pages that cite a private page stay private**
+
+  A page that cites a private page by part of its folder path is now private too\. After the update\, apps with limited access are asked to try again until every page is checked\.
+
+
+### Features
+
+* **reads:** add a Rust engine for page reads and records, off by default ([#4410](https://github.com/substrate-systems/evermatter/issues/4410)) ([408dcfe](https://github.com/substrate-systems/evermatter/commit/408dcfedb0f51134635ccc80ad83c908ccb2619b))
+* **recall:** fit the default connector reply to the size asked for ([#4414](https://github.com/substrate-systems/evermatter/issues/4414)) ([0c3aa31](https://github.com/substrate-systems/evermatter/commit/0c3aa318721277f6f4f0991a53010f64cb2f2b9d))
+
+
+### Bug Fixes
+
+* **media:** name the voices on older recordings and keep the names ([#4413](https://github.com/substrate-systems/evermatter/issues/4413)) ([0213caf](https://github.com/substrate-systems/evermatter/commit/0213caf347a4649dec4d316eeefba3d223a38e50))
+* **store:** finish the page pass after an update sooner ([#4418](https://github.com/substrate-systems/evermatter/issues/4418)) ([15863c3](https://github.com/substrate-systems/evermatter/commit/15863c3beca1d25f3014e9763c401444ffeef5bc))
+* **store:** keep a page private when it cites a private page by part of its path ([#4406](https://github.com/substrate-systems/evermatter/issues/4406)) ([b57e2ea](https://github.com/substrate-systems/evermatter/commit/b57e2ea9b4db644b07bb1247cc0a4b4720f6b4b0))
+* **store:** keep connections and sensitivity when a vault's folders move ([#4403](https://github.com/substrate-systems/evermatter/issues/4403)) ([6af1748](https://github.com/substrate-systems/evermatter/commit/6af174891d71430635a5c447eec1252b1c2aa0e7))
+* **store:** let a new collection and page saves through while background checks run ([#4417](https://github.com/substrate-systems/evermatter/issues/4417)) ([82e1dab](https://github.com/substrate-systems/evermatter/commit/82e1dab06ca64585b698d62cb691a17bb15ac0fe))
+
+
+### Performance
+
+* **search:** let the text vector job leave room for other programs ([#4415](https://github.com/substrate-systems/evermatter/issues/4415)) ([d169389](https://github.com/substrate-systems/evermatter/commit/d169389f9c170d8d7e73e0f460861bd0f5686f2e))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.258.0](https://github.com/substrate-systems/evermatter/compare/v0.257.0...v0.258.0) (2026-12-23)
 
 
