@@ -7,9 +7,11 @@ registry. A release is decided for the caller of one save, so nothing here is ke
 from __future__ import annotations
 
 import unicodedata
+from collections.abc import Mapping
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from . import (
     collection_profiles,
@@ -17,6 +19,7 @@ from . import (
     planning,
     read_engine_client,
     record_governance,
+    save_state_fields,
     save_state_rows,
     vault,
 )
@@ -29,16 +32,27 @@ from .vault_store import read
 STANDING = ("lifecycle", "commitment", "horizon")
 
 
-def state(vault_root: Path, *, plans: bool) -> dict[str, dict[str, object]]:
-    """The parts of the frame's ``state``, for the caller of this request: ``plans`` only for a plan item."""
+def state(vault_root: Path, *, plans: bool, call: Mapping[str, Any] | None = None) -> dict[str, Any]:
+    """The parts of the frame's ``state``, for the caller of this request: ``plans`` only for a plan item.
+
+    ``call`` is the save's own arguments as its public tool has them."""
     with read.snapshot(vault_root) as view:
         after = view.audit_point()  # first, so that everything below is at least as new
     return {
         "records": read_engine_client.records_frame_state(vault_root, {}, flat=True, pending_saves=0),
         "record": {"vault": str(vault_root), "excluded": sorted(vault.EXCLUDED_FRONTMATTER_FIELDS),
                    "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after)},
+        "fields": save_state_fields.state(),
+        **_fields_in_order(call or {}),
         **({"plans": _plans(vault_root)} if plans else {}),
     }
+
+
+def _fields_in_order(call: Mapping[str, Any]) -> dict[str, list[str]]:
+    """The fields of a new row as its caller wrote them, for a call that declares fields. The engine's JSON sorts them."""
+    item, options = call.get("item"), call.get("options")
+    declares = call.get("new_collection") or (options.get("new_fields") if isinstance(options, Mapping) else None)
+    return {"fields_in_order": list(item)} if declares and isinstance(item, Mapping) else {}
 
 
 def _registered(values: PlanningValues, name: str) -> list[str]:

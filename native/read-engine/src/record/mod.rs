@@ -10,11 +10,13 @@ mod chain;
 mod change;
 mod dates;
 mod edit;
+mod fields;
 mod held;
 mod keys;
 mod plan;
 #[cfg(test)]
 mod proof;
+mod revise;
 mod row;
 mod spans;
 mod timeline;
@@ -298,6 +300,8 @@ struct Save {
     vault: PathBuf,
     /// What the answer says beside the receipt.
     advice: Vec<(String, J)>,
+    /// What gives the collection the fields that the row has and it lacks.
+    revise: Option<revise::Revision>,
 }
 
 /// Who asks for a save, as the row of its transaction says.
@@ -348,7 +352,10 @@ impl Save {
 
     /// Store the version and its link in the chain, and give the result that the caller of the leaf gets
     /// (`records._result`).
-    fn commit(self, tx: &Connection, turn: &Turn, asker: &Asker) -> Result<J, Refusal> {
+    fn commit(mut self, tx: &Connection, turn: &Turn, asker: &Asker) -> Result<J, Refusal> {
+        if let Some(revision) = self.revise.take() {
+            revision.commit(tx, turn.at_ns, asker, &mut self)?;
+        }
         let target = &self.target;
         if !target.stands(tx)? {
             return Err(Refusal::Conflict);

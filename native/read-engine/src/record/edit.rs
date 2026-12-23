@@ -5,7 +5,10 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::row::{Before, Present};
-use super::{chain, is_plain, is_reason, object, plan, timeline, transition, values, Held, Named, Profile, Save, Target, MAX_ROWS};
+use super::{
+    chain, is_plain, is_reason, object, plan, revise, timeline, transition, values, Held, Named, Profile, Save, Target,
+    MAX_ROWS,
+};
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
@@ -40,6 +43,8 @@ struct Call {
 struct Options {
     /// The write whose values this one replaces, by its transition id.
     corrects: Option<String>,
+    /// The fields of the changes that the collection lacks and gets.
+    new_fields: Option<Vec<String>>,
     #[serde(flatten)]
     other: Map<String, Value>,
 }
@@ -72,6 +77,7 @@ struct Change {
     held: Option<String>,
     effective_at: Option<String>,
     corrects: Option<String>,
+    new_fields: Option<Vec<String>>,
 }
 
 pub fn record(request: &Request, store: &Connection) -> Result<Save, Refusal> {
@@ -83,7 +89,7 @@ pub fn record(request: &Request, store: &Connection) -> Result<Save, Refusal> {
         operation: "update",
         sent: from_value(&call.changes).ok_or_else(|| back(ArgsUnported))?,
         collection: call.collection, row: call.record, body: None, why: call.why, held: call.held,
-        effective_at: call.effective_at, corrects: options.corrects,
+        effective_at: call.effective_at, corrects: options.corrects, new_fields: options.new_fields,
     };
     decide(request, store, change)
 }
@@ -99,14 +105,16 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Save, Refusal> {
     };
     let change = Change {
         profile: Profile::Planning, collection: call.collection, row: call.plan_item, body: call.body, why: call.why,
-        held: None, effective_at: None, corrects: None, operation, sent,
+        held: None, effective_at: None, corrects: None, new_fields: None, operation, sent,
     };
     decide(request, store, change)
 }
 
 fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, Refusal> {
     require(is_reason(&call.why), ArgsUnported)?;
-    let named = Named::read(request, store, &call.collection, call.profile)?;
+    let mut named = Named::read(request, store, &call.collection, call.profile)?;
+    let mut ids = request.given.ids();
+    let mut revise = revise::wanted(request, store, &mut named, &mut ids, call.new_fields, &call.sent, &call.why, call.held.is_some())?;
     let target = &named.target;
     let held = named.held(store, call.held.as_deref(), "update")?;
     let changed = named.fields(&call.sent, held.as_ref(), "changes")?;
@@ -172,20 +180,21 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     ];
     arguments.extend(call.effective_at.map(|text| ("effective_at", J::Str(text))));
     arguments.extend(call.corrects.map(|text| ("corrects", J::Str(text))));
-    let mut ids = request.given.ids();
+    let arguments = object(arguments);
+    revise.iter_mut().for_each(|revision| revision.guard(call.operation, &named.selector, &arguments));
     let transition = transition(ids.take()?);
     // The last id: once Python took the page away, no row shows it.
     let held = held.map(|held| Ok::<_, Refusal>((held, ids.take()?.to_owned()))).transpose()?;
     Ok(Save {
         operation: call.operation,
-        request_hash: chain::request(call.operation, &named.selector, object(arguments)),
+        request_hash: chain::request(call.operation, &named.selector, arguments),
         transition,
         key: before.key.clone(),
         before: Some(before),
         why: call.why,
         vault: named.rules.vault,
         target: named.target,
-        natural_key, values, body, payload, held, time, advice,
+        natural_key, values, body, payload, held, time, advice, revise,
     })
 }
 

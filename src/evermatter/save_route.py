@@ -287,13 +287,17 @@ def _route(root: Path) -> Route:
         return _ROUTES[root]
 
 
-def _state(route: Route, public: str, asked: Iterable[str] = ()) -> dict[str, dict[str, Any]]:
-    """What the core plans this command's save from, with the places of the pages that it ``asked`` for."""
+def _state(
+    route: Route, public: str, asked: Iterable[str] = (), call: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """What the core plans this command's save from, with the places of the pages that it ``asked`` for.
+
+    ``call`` is the save's own arguments, for the state that depends on them."""
     if "record" not in (owners := _PORTED[public]):
         return route.state(owners, asked)
     from . import save_state_records
 
-    return save_state_records.state(route.root, plans="plans" in owners)
+    return save_state_records.state(route.root, plans="plans" in owners, call=call)
 
 
 def _meant(command: Any, arguments: Mapping[str, Any]) -> str:
@@ -337,7 +341,7 @@ def _save(
 ) -> dict[str, Any]:
     """The terminal of a save that the core committed. Raises `_Passed` while this process may still save instead."""
     try:
-        request = _request(manager, root, public, token, key=key, public_key=public_key)
+        request = _request(manager, root, public, token, wire, key=key, public_key=public_key)
     except _Passed:
         raise
     except Exception as error:  # noqa: BLE001 - the core knows nothing of this save yet, so it is served here
@@ -376,7 +380,7 @@ def _ask(
             break
         named.update(reply.unplaced)
         try:
-            frame = {**frame, "state": _state(route, public, reply.unplaced)}
+            frame = {**frame, "state": _state(route, public, reply.unplaced, wire)}
         except Exception as error:  # noqa: BLE001 - the token is free, so the save is served here
             logger.warning("the places of a save's pages could not be read (%s)", type(error).__name__,
                            exc_info=logger.isEnabledFor(logging.DEBUG))
@@ -396,7 +400,8 @@ def _confirm(manager: LeaseManager, root: Path, fencing_token: int) -> str:
 
 
 def _request(
-    manager: LeaseManager, root: Path, public: str, token: str, *, key: str | None, public_key: str | None,
+    manager: LeaseManager, root: Path, public: str, token: str, wire: Mapping[str, Any], *,
+    key: str | None, public_key: str | None,
 ) -> tuple[Route, dict[str, Any]]:
     """The route of this save and what it tells the core, once the save's claim holds ``token``."""
     from . import save_state_rows, write_intake, writer_lease
@@ -415,7 +420,7 @@ def _request(
     # Read before the state, so that a policy that changes while the state is read is another one at the commit.
     digests = {"governance": read_engine_client.governance_digest(root)}
     try:
-        state = _state(route, public)
+        state = _state(route, public, call=wire)
     except save_state_rows.Unstated:
         raise _Passed("unstated") from None
     request_id, _name, receipt = trace

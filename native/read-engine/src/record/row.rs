@@ -3,8 +3,7 @@
 use rusqlite::types::Value as Cell;
 use rusqlite::{params, params_from_iter, Connection, OptionalExtension};
 
-use super::values::cells;
-use super::{keys, Profile, Target};
+use super::{fields, keys, Profile, Target};
 use crate::cells::Memo;
 use crate::json::J;
 use crate::note::{back, require};
@@ -184,7 +183,7 @@ impl Version<'_> {
 
     /// The cells of the version, in the table of the current rows and in the one that keeps every version.
     fn payload(&self, tx: &Connection, layout: &Layout, row: i64, txn: i64) -> Result<(), Refusal> {
-        let cells = cells(tx, layout, self.values)?;
+        let cells = fields::cells(tx, layout, self.values)?;
         let masks = (0..layout.masks()).map(|at| format!("m{at}"));
         let columns = std::iter::once("values_bytes".to_owned()).chain(masks);
         let columns = columns.chain((0..layout.fields().len()).map(|at| format!("v{at}"))).chain(["r".to_owned()]);
