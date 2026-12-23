@@ -7,6 +7,7 @@ labelled lines are the stored turns, so the tests read the lines and the front m
 from __future__ import annotations
 
 import hashlib
+import re
 import time
 from pathlib import Path
 
@@ -184,6 +185,51 @@ def test_a_rename_enrols_no_voice_and_points_the_owner_to_enroll_speaker(vault: 
     reply = _rename(vault, relative, {"Speaker A": "Hugo"})
 
     assert "enroll-speaker" in reply["next_action"]
+
+
+def _drop_voice_list(page: Path) -> None:
+    """The header of an older page: labelled lines, and no list of the voices."""
+    text = page.read_text(encoding="utf-8")
+    older = re.sub(r"(?m)^(speakers|speaker_verification): .*\n", "", text)
+    assert older != text and "speakers" not in parse_frontmatter(older)[0]
+    page.write_text(older, encoding="utf-8")
+
+
+def test_a_page_that_lists_no_voices_takes_the_labels_from_its_lines(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(preserve, "_MAX_EXTRACT_BYTES", 600)
+    segments = [{"start": float(index * 3), "end": float(index * 3 + 2), "text": f"Line {index} of a long talk."} for index in range(40)]
+    turns = [{"start": float(index * 3), "end": float(index * 3 + 2), "label": f"V{index // 30}"} for index in range(40)]
+    relative, page = _attached(vault, turns=turns, segments=segments)
+    _drop_voice_list(page)
+    assert "[Speaker B]" not in page.read_text(encoding="utf-8"), "the second voice stands on part pages alone"
+
+    reply = _rename(vault, relative, {"Speaker B": "Sam"})
+
+    assert reply["outcome"] == "renamed" and reply["speakers"] == ["Speaker A", "Sam"]
+    assert _fields(page)["speakers"] == ["Speaker A", "Sam"]
+    assert _fields(page)["speaker_names"] == [{"name": "Sam", "label": "Speaker B", "basis": "person"}]
+    parts = [extraction_parts.part_path(page, n) for n in range(2, extraction_parts.count_of(_fields(page)) + 1)]
+    texts = "".join(part.read_text(encoding="utf-8") for part in parts)
+    assert "[Speaker B]" not in texts and texts.count("[Sam]") == 10
+
+
+@pytest.mark.parametrize(
+    ("turns", "carried"),
+    [(TURNS, "['Speaker A', 'Speaker B']"), ([], "[]")],
+    ids=["a wrong label", "no labels on any line"],
+)
+def test_a_page_that_lists_no_voices_still_refuses_a_label_that_no_line_holds(vault: Path, turns: list, carried: str) -> None:
+    relative, page = _attached(vault, turns=turns)
+    if turns:
+        _drop_voice_list(page)
+    assert "speakers" not in _fields(page)
+    written = page.read_bytes()
+
+    with pytest.raises(OpError) as refused:
+        _rename(vault, relative, {"Speaker Z": "Hugo"})
+
+    assert refused.value.code == "SPEAKER_LABEL_UNKNOWN" and page.read_bytes() == written
+    assert f"it carries {carried}" in str(refused.value)
 
 
 # --- Names carried across a reprocess -----------------------------------------------------------
