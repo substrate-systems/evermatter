@@ -510,7 +510,7 @@ def test_the_rows_of_a_reached_collection_are_pythons(vault_root, engine, tmp_pa
     monkeypatch.setattr(time_zone_setting, "current", lambda _root: zone)
     pages = {
         "Knowledge Base/Notes/Insights/Mooring Plan.md": (
-            "---\ntype: insight\nstatus: active\n---\n\n# Mooring Plan\n\nSee [[Tide Log]], [[Rope Stock/_collection]], "
+            "---\ntype: insight\nstatus: active\n---\n\n# Mooring Plan\n\nSee [[Tide Log]], [[Records/Rope Stock/_collection]], "
             "[[Records/Harbour Checks/_collection|the checks]] and [[Nowhere at all]].\n"),
         "Knowledge Base/Entities/Organizations/Breakwater Crew.md": (
             "---\ntype: entity\nentity_type: organization\nstatus: active\n---\n\n# Breakwater Crew\n\n## Summary\n\n"
