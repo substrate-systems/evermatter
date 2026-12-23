@@ -147,6 +147,10 @@ def test_a_search_through_the_door_is_the_workers_reply(service):
     for name, (way, call) in calls.items():
         assert pages.in_time(service, call)[1] == way, name
     assert pages.receipt_count(service) - receipts == left, "the door leaves the receipts that the worker leaves"
+    wrong = service.shadow("ask_memory")["this_release"]["differs"]["count"]
+    for name in ("a word", "deep"):
+        found = compared(service, "ask_memory", calls[name][1], "same", "differs")["this_release"]
+        assert found["sampled"] >= 1 and found["differs"]["count"] == wrong, ("a served search and the worker's own", name)
 
 
 def test_a_folder_that_the_owner_closes_leaves_the_search_at_once(service):

@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from test_service_ingress import _call, _scope
 
 from evermatter import (
     media_brakes,
@@ -45,6 +46,7 @@ from evermatter.read_door_shadow import (
     moved,
     settled,
 )
+from evermatter.service_ingress import ServiceIngress
 from evermatter.writer_lease import LeaseConfig, LeaseCoordinatorClient
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
@@ -290,6 +292,98 @@ def test_the_status_counts_every_owners_read_and_says_why_each_was_handed_back(s
     assert (pages["canary"]["reads"], pages["canary"]["same"]["count"]) == (1, 1)
 
 
+def test_the_reads_handed_back_stand_by_reason_and_command_with_the_most_costly_first(shadow, monkeypatch) -> None:
+    """Catches a list by count alone, where ten cheap refusals hide the one that costs the worker most of its time."""
+    def refused(command, reason, count, ms, **more):
+        return [Read(command, reason=reason, input=str(n), worker_ms=ms, **more) for n in range(count)]
+
+    monkeypatch.setattr(read_door_shadow, "__version__", "1.0.0")
+    shadow.keep(refused("read_memory", "titles", 9, 900), [])
+    monkeypatch.setattr(read_door_shadow, "__version__", "1.1.0")
+    shadow.keep([
+        *refused("read_memory", "args_unported", 10, 20), *refused("ask_memory", "args_unported", 3, 400),
+        *refused("ask_memory", "titles", 2, 50, canary=True),
+        Read("read_memory", compared=Compared("same"), input="a", worker_ms=5000),
+    ], [Tally("ask_memory", "args_unported", 2), Tally("read_memory", "resting", 40), Tally("read_memory", "not_owner", 90)])
+
+    assert shadow.handed_back() == [
+        # The two counted reads without a time cost what the timed ones cost on average.
+        {"command": "ask_memory", "reason": "args_unported", "switch": "shadow", "count": 5, "timed": 3, "mean_worker_ms": 400.0},
+        {"command": "read_memory", "reason": "args_unported", "switch": "shadow", "count": 10, "timed": 10,
+         "mean_worker_ms": 20.0},
+        # Nobody timed these, so nobody knows what they cost.
+        {"command": "read_memory", "reason": "resting", "switch": "shadow", "count": 40, "timed": 0, "mean_worker_ms": None},
+    ]
+    shadow.keep([], [Tally("read_memory", "resting")])
+    assert shadow.handed_back()[-1]["count"] == 41
+
+
+def test_a_command_that_is_on_stands_in_the_same_list_with_the_workers_time_for_what_the_door_passed(tmp_path) -> None:
+    """Catches a list that goes empty for the command that people already use, the day its switch goes on."""
+    def tool_call(tool: str, said: str = "", client: str = "a-client") -> bytes:
+        return json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": tool, "arguments": {"said": said},
+            "_meta": {"io.modelcontextprotocol/clientInfo": {"name": client, "version": "1"}}}}).encode()
+
+    def ended(request: httpx.Request) -> httpx.Response:
+        said = json.loads(request.content)["params"]["arguments"]["said"]
+        outcome = read_door.pass_header(said, 1.0)[1] if said else read_door.SERVED
+        return httpx.Response(200, headers=[(read_door.OUTCOME_HEADER, outcome)], stream=httpx.ByteStream(b"{}"))
+
+    async def worked(request: httpx.Request) -> httpx.Response:
+        asked.append(request.headers[read_door.OUTCOME_HEADER.decode()].split()[1])
+        assert read_door.SHADOW_HEADER.decode() not in request.headers, "nobody compares the reply of a command that is on"
+        await asyncio.sleep(0.15 if b"search_memory" in request.content else 0.001)
+        return httpx.Response(status, stream=httpx.ByteStream(b"{}"))
+
+    asked: list[str] = []
+    status = 200
+    routes = read_door.Routes({"read_page": "read_memory", "search_memory": "ask_memory"})
+    door = read_door_ingress.DoorUpstream(tmp_path / "door.sock")
+    in_shadow = {"command": "find_related", "reason": "titles", "switch": "shadow", "count": 1, "timed": 1,
+                 "mean_worker_ms": 9000.0}
+
+    async def scenario() -> None:
+        nonlocal status
+        await door._client.aclose()
+        door._client = httpx.AsyncClient(transport=httpx.MockTransport(ended), base_url="http://localhost")
+        async with httpx.AsyncClient(transport=httpx.MockTransport(worked), base_url="http://worker") as worker:
+            ingress = ServiceIngress()
+            ingress.door = door
+            ingress.resume(worker)
+
+            async def ask(*of: str, count: int = 1) -> None:
+                for _ in range(count):
+                    await _call(ingress, scope=_scope(target="/mcp"), body=tool_call(*of))
+
+            door.advertise(routes, None, "1.0.0")
+            await ask("read_page", "titles", count=3)
+            door.advertise(routes, None, "1.1.0")
+            await ask("read_page", "args_unported", count=5)
+            await ask("search_memory", "args_unported", count=2)
+            await ask("read_page")  # the door served it
+            await ask("read_page", "not_owner")
+            await ask("read_page", "args_unported", recall_canary.CANARY_CLIENT_NAME)
+            status = 401
+            await ask("read_page", "args_unported")
+            # The next probe of the same release, and one of a door that is not ready.
+            door.advertise(routes, None, "1.1.0")
+            door.advertise(None)
+        await door._client.aclose()
+
+    asyncio.run(scenario())
+    assert len(asked) == 13
+    manager = SimpleNamespace(
+        read_door=SimpleNamespace(status=lambda: {"summary": "", "door": {"pid": 1, "handed_back": [in_shadow]}}),
+        ingress=SimpleNamespace(door=door))
+    found = read_door_supervisor.status(manager)
+    assert found["door"] == {"pid": 1}
+    assert [(line["command"], line["reason"], line["switch"], line["count"], line["timed"]) for line in found["handed_back"]
+            ] == [("find_related", "titles", "shadow", 1, 1), ("ask_memory", "args_unported", "on", 2, 2),
+                  ("read_memory", "args_unported", "on", 5, 5)]
+    assert found["handed_back"][1]["mean_worker_ms"] >= 150
+
+
 def reads(verdict: str, count: int, *classes: str, requests: int | None = None) -> list[Read]:
     """``count`` reads of that many different requests, or of only ``requests``."""
     return [Read("read_memory", compared=Compared(verdict, classes), input=str(n % (requests or count))) for n in range(count)]
@@ -348,15 +442,20 @@ def test_a_command_that_is_on_against_its_shadow_is_named_once_in_the_log_and_in
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
         door.warm()
 
-    assert door.routes is not None and door.shadow is None, "the warning stops nothing, and no shadow runs"
+    assert door.routes is not None and door.shadowed is None, "the warning stops nothing, and no shadow runs"
     assert door.status()["on_unproven"] == ({"read_memory": forbids} if forbids else {})
     warned = [record.getMessage() for record in caplog.records if "read_door_on_unproven" in record.getMessage()]
     assert len(warned) == bool(forbids) and all(reason in warned[0] for reason in forbids)
     manager = SimpleNamespace(
         read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": door.status()}),
-        ingress=SimpleNamespace(door=SimpleNamespace(status=dict)))
-    said = f"; read_memory is on, and its shadow in this release forbids that: {'; '.join(forbids)}" if forbids else ""
+        ingress=SimpleNamespace(door=SimpleNamespace(status=dict, handed_back=list)))
+    said = f"; read_memory is on, and its comparisons in this release forbid that: {'; '.join(forbids)}" if forbids else ""
     assert read_door_supervisor.status(manager)["summary"] == f"door healthy{said}"
+
+    # The replies that it serves are compared too, so a fault that shows later is named without a restart.
+    door.shadow.keep([Read("read_memory", reason=read_door_shadow.SAMPLED, compared=Compared("differs", ("governance",)))], [])
+    assert door.status()["on_unproven"]["read_memory"][0] == "governance"
+    door.shadow.close()
 
 
 def _refused(tmp_path) -> None:
@@ -469,6 +568,31 @@ def test_the_rows_have_a_limit_and_the_counts_and_reasons_have_none(vault, monke
     assert counts[100, 100] == counts[3, 2]
     assert counts[3, 2]["blocks_a_switch"][:4] == ["governance", "truth", "$.reply.body:value", "$.reply.path:extra"]
     assert counts[3, 2]["classes"]["differs"]["governance"] == 1 and counts[3, 2]["reads"] == 14
+
+
+def test_a_sample_of_the_served_replies_counts_for_a_switch_and_in_no_share_of_the_answered_reads(vault, monkeypatch):
+    """Catches a served reply that makes the engine look as if it answered more reads than it did, one that is listed as
+    handed back, and a sample whose fault forbids nothing."""
+    served = lambda verdict, *classes: Read(  # noqa: E731
+        "read_memory", reason=read_door_shadow.SAMPLED, compared=Compared(verdict, classes), input=verdict, worker_ms=5)
+    kept = [Read("read_memory", compared=Compared("same"), input="a"), Read("read_memory", reason="deadline"),
+            *[served("same")] * 3, served("differs", "truth", "$.reply.body:value"), served("store_moved")]
+    for name, limit in (("rows", 100), ("counts", 1)):
+        monkeypatch.setattr(read_door_shadow, "KEPT_ROWS", limit)
+        monkeypatch.setattr(read_door_shadow, "SIDECAR_NAME", f"{name}.sqlite")
+        with closing(Shadow(vault)) as store:
+            for read in kept:
+                store.keep([read], [])
+            found, handed_back = store.summary()["read_memory"]["this_release"], store.handed_back()
+        assert (found["reads"], found["answered"]["count"], found["sampled"]) == (2, 1, 5)
+        assert found["handed_back"] == {"deadline": {"count": 1, "share": 0.5}}
+        assert [line["reason"] for line in handed_back] == ["deadline"]
+        assert (found["same"]["count"], found["compared"], found["not_compared"]) == (4, 5, {"store_moved": 1})
+        assert found["blocks_a_switch"][:2] == ["truth", "$.reply.body:value"]
+        assert "too_many_not_compared: 1 of the 6 reads that the engine answered (store_moved 1)" in found["blocks_a_switch"]
+        assert found["summary"].startswith(
+            "the engine would have answered 1 of 2 reads by the owner; the worker also answered 5 of the reads that the door "
+            "had served; 4 of 5 compared replies are the same")
 
 
 def test_a_commit_since_the_worker_was_asked_counts_as_one_between_the_two_reads():
@@ -737,7 +861,7 @@ def test_a_worker_keeps_the_marks_of_a_read_until_no_door_can_ask(monkeypatch):
     asyncio.run(scenario())
 
 
-def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_still_count(halves, monkeypatch):
+def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_still_count(halves):
     """Catches a shadow that loads a machine it cannot keep up with, and one that hides the reads it skipped."""
     def late(attempt):
         attempt.started -= 5
@@ -760,17 +884,19 @@ def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_sti
         found = halves.upstream.status()["shadow"]
         assert found["resting"]["reason"] == "deadlines"
         assert found["not_yet_counted"] == [{"command": "read_memory", "reason": "resting", "count": 2}]
-        halves.answer = lambda attempt: mcp(REPLY)
-        monkeypatch.setattr(read_door_ingress, "REST_SECONDS", 0)
-        halves.upstream._rests["read_memory"] = ("deadlines", time.monotonic())
+        halves.upstream._shadow_rests["read_memory"].until = 0.0
+        halves.answer = unasked
         assert await halves.read() is None, "it tries again after its rest"
+        assert halves.upstream.status()["shadow"]["resting"] is None, "a read that no engine got begins no rest"
+        halves.answer = lambda attempt: mcp(REPLY)
+        assert await halves.read() is None
         assert halves.upstream.status()["shadow"]["not_yet_counted"] == []
 
     asyncio.run(scenario())
     found = halves.counted()
-    assert found["reads"] == 11 and found["answered"]["count"] == 2
+    assert found["reads"] == 12 and found["answered"]["count"] == 2
     assert {why: part["count"] for why, part in found["handed_back"].items()} == {
-        "late": 5, "resting": 2, "engine_unavailable": 2}
+        "late": 5, "resting": 2, "engine_unavailable": 3}
 
 
 def test_a_machine_short_of_memory_ends_the_shadow_before_the_engine_works(halves, monkeypatch):

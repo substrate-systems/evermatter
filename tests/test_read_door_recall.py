@@ -151,14 +151,33 @@ def test_a_copy_of_a_recall_tells_and_counts_nothing(ask, recall, vault, monkeyp
     assert way == "served" and reply["vocabulary_delta"] == WORDS
     assert [intent["kind"] for intent in ask.attempts[-1].intents] == ["query_log"]
     assert not episode_nudge._STATE and not upkeep._LAST_SEEN and not served_context.sidecar_path(vault).exists()
+    [ours] = (intent for intent in ask.attempts[-1].intents if intent["kind"] == "query_log")
+    assert workers_marks(vault, reply) == [read_door.mark({name: ours[name] for name in LOGGED})]
+
+
+def workers_marks(vault, reply):
+    """What the worker's own recall says that it leaves to record, when the answer is only compared."""
     marks = []
     token = read_door._LEFT.set(marks)
     try:
         query_log.log_activation_call(vault, packet=reply, trigger=LOGGED["trigger"])
     finally:
         read_door._LEFT.reset(token)
-    [ours] = (intent for intent in ask.attempts[-1].intents if intent["kind"] == "query_log")
-    assert marks == [read_door.mark({name: ours[name] for name in LOGGED})]
+    return marks
+
+
+def test_a_served_recall_is_compared_by_what_the_worker_leaves_and_still_leaves_its_own_row(ask, recall, vault):  # noqa: F811
+    """Catches a right recall that counts as wrong, and gives its command back to the worker, because the door logs it in
+    a row of its own, and a comparison that costs the recall that row."""
+    assert recall()[0] == "served"
+    plain, noted = ask.attempts[-1].intents, ask.attempts[-1].noted
+    assert noted is None, "no comparison asks for it"
+    way, reply, _ = recall(sampled=True)
+    attempt = ask.attempts[-1]
+    assert way == "served" and [intent["kind"] for intent in attempt.intents if intent["kind"] != "receipt"] == [
+        intent["kind"] for intent in plain]
+    assert [read_door.mark(intent) for intent in attempt.noted if intent["kind"] != "receipt"] == workers_marks(vault, reply)
+    assert [intent for intent in attempt.noted if intent["kind"] == "receipt"], "the receipts are compared as well"
 
 
 def test_a_recall_repeated_for_the_shadow_is_nobodys_recall(vault, tmp_path, monkeypatch):

@@ -88,12 +88,53 @@ A read command SHALL have three results with the core that will serve:
 
 ### Requirement: A service switches on its own evidence
 
-A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`. Before the first switch, the service SHALL also compare a sample of the replies that the core has served with Python's, so that every later release is judged on live requests.
+A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`.
 
 #### Scenario: The evidence comes from another service
 
 - **WHEN** one service has all three results for a command, and another service has none
 - **THEN** only the first may switch, and the default of the next release stays `off`
+
+### Requirement: A sample of what the core serves is compared
+
+While a read command is `on`, the service SHALL compare a sample of the replies that the core has served with Python's, so that every release is judged on live requests. The rules and counts of the shadow SHALL decide. A comparison SHALL begin after the reply has left, and its number and time SHALL be bounded. It SHALL rest as the shadow does. A difference that forbids a switch SHALL show in the status and in the log.
+
+#### Scenario: The core goes wrong while it serves
+
+- **WHEN** a release of the core serves replies with another body than Python's, and the command is `on`
+- **THEN** a sampled reply counts as a difference, and the status names the command and the class of the difference
+- **AND** no caller has waited for that
+
+#### Scenario: A save comes between the two replies
+
+- **WHEN** the store changes after the core has served a reply and before Python has read, and again while both read once more
+- **THEN** the pair counts as not compared and not as a difference
+
+#### Scenario: The machine is short of memory
+
+- **WHEN** the service has too little memory for a comparison
+- **THEN** the core goes on to serve, and no comparison runs until the rest is over
+
+### Requirement: A command goes back to Python once a served reply is proven wrong
+
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. If they differ in such a class again at an unmoved store, Python SHALL answer that command until the core's door starts again or the service's owner clears it. No other result SHALL do so.
+
+#### Scenario: A second read confirms the difference
+
+- **WHEN** a served reply differs in a class that forbids a switch, and both sides read once more at an unmoved store and differ again
+- **THEN** Python answers every later read of that command, and no read tries the core
+- **AND** the status and the log name the command, the class and the time, and nothing of a reply
+- **AND** the core still serves the other command
+
+#### Scenario: A second read does not confirm the difference
+
+- **WHEN** the second replies are equal, the store moves again, or Python does not answer in time
+- **THEN** the core goes on to serve the command, and a difference that was found once still counts
+
+#### Scenario: The door starts again
+
+- **WHEN** Python answers a command because of a confirmed difference, and the core's door starts again or the owner clears it
+- **THEN** the core serves the command again, and its replies are compared as before
 
 ### Requirement: The status names every reason that forbids a switch
 
@@ -157,7 +198,7 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 - **WHEN** the owner reads a page while page reads are `on`
 - **THEN** the receipt commits before the reply leaves
-- **AND** Python never receives the request
+- **AND** Python receives the request at most later, for a comparison that no caller waits for
 
 #### Scenario: The writer changes during a read
 
@@ -166,7 +207,7 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 ### Requirement: Python answers when the core does not
 
-While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
+While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received for its caller SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
 
 #### Scenario: The core hangs
 
@@ -226,6 +267,21 @@ When Python tells its caller that a search is incomplete, the shadow SHALL count
 
 - **WHEN** Python answers a search before its index is ready, and says so, and the core finds more
 - **THEN** the search counts as not compared, and neither as equal nor as different
+
+### Requirement: A core that is late again and again rests
+
+While a read command is `on`, repeated deadlines SHALL begin a rest of that command, by the same rule as in shadow. During the rest Python SHALL answer the command's reads without a wait for the core, and the status SHALL name the rest and its end. After the rest one read SHALL try the core while Python answers all others. That read's end SHALL decide whether the next rest begins.
+
+#### Scenario: An engine is out of time
+
+- **WHEN** three reads of a command in a row get no answer of the core in time
+- **THEN** Python answers the next reads of that command at once, and the status counts them and names the end of the rest
+- **AND** the reads of another command still go to the core
+
+#### Scenario: The engine is quick again
+
+- **WHEN** the rest is over and the read that tries the core gets its answer in time
+- **THEN** the core serves the command's reads again, without a restart or a setting
 
 ### Requirement: A shadowed read costs its caller nothing
 
