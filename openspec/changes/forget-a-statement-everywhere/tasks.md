@@ -28,8 +28,8 @@
 - [ ] 3.6 Clean imported originals, the row archive, store pages and, after its followers have passed, the page journal, and build derived files again.
 - [ ] 3.7 Handle the bin, corrected texts and unapplied media text; hand over the person's confirmation for failed saves, wait for saves under way, and replace the text of stored replies with their check values.
 - [ ] 3.8 Call each search store's cleaner, wait for all, stop a builder that read before the cut from publishing, and compact the search files.
-- [ ] 3.9 Handle saved originals and their text, copies in separate stores, uploads and downloaded links.
-- [ ] 3.10 Name every place that is not cleaned, faces and voices with their commands among them, and everything that is not removed, and keep the answer within its allowed claim.
+- [ ] 3.9 Handle saved originals and their text, copies in separate stores, uploads and downloaded links, and take the derived rows and totals of a removed original out with it, so that a rebuild leaves it out. Let the proof of a deletion accept a removal that leaves nothing in the bin.
+- [ ] 3.10 Change the sentence that teaches assistants never to rewrite or delete raw material, so that they do not refuse a removal that the person asks for. Name every place that is not cleaned, faces and voices with their commands among them, and everything that is not removed, and keep the answer within its allowed claim.
 - [ ] 3.11 Continue a cut-off removal, and prove the same end state after a stop at every step.
 - [ ] 3.12 Measure the search and the compacting on the large generated memory.
 - [ ] 3.13 Run the acceptance points (every line of the table in `design.md`) on the forget cases, the invented family and the large memory, in each storage kind still in use.
@@ -40,7 +40,7 @@
 ## 4. Piece 3: logs, receipts, journals, past searches and restore
 
 - [ ] 4.1 Write failing tests for the activity log, its archives, the index files, correction and import receipts, pointer-write records with their operation maps, and review decision reasons.
-- [ ] 4.2 Clean those places so that only the words change.
+- [ ] 4.2 Clean those places so that only the words change. For a review decision, carry it to the cut page first, then replace the reason and write its new numbers and those of the prepared slot in one batch; prove a stop between the two steps, and an edit of the page afterwards.
 - [ ] 4.3 Cut recap journals, compute their numbers again and refuse the next step of a recap in progress.
 - [ ] 4.4 Delete past-search lines that hold the words.
 - [ ] 4.5 Say after a restore which removals may be back.

@@ -195,7 +195,7 @@ Where a title or a file name holds the words, removal SHALL give a page that sta
 - **GIVEN** a page moved before, whose old-path entry and present file name hold the words
 - **WHEN** removal completes
 - **THEN** the page has a new name and links in the memory resolve to it
-- **AND** no page field, history entry or log line holds either old name
+- **AND** no page field, history entry, activity log, journal or index line holds either old name
 - **AND** the answer says that an old link from outside now finds nothing
 
 ### Requirement: A saved original is never changed inside
@@ -552,6 +552,21 @@ Words SHALL be cut from the archive of converted row files and from the original
 - **WHEN** words stand in a file of the row archive
 - **THEN** they are cut and the archive's list verifies with the file's new number
 
+### Requirement: A derived collection follows its originals
+
+Rows that a collection derives from an original in the memory SHALL go with that original when the person removes it whole, and with them their share of the kept totals. The import log SHALL say that the original was removed, so that a later rebuild leaves it out and still checks the others. When the person keeps the original, its rows SHALL stay, and the answer SHALL name the original and the collection as still holding the words.
+
+#### Scenario: One original of a listening history is removed
+
+- **GIVEN** a collection derived from three originals, one of which holds the words
+- **WHEN** the person removes that original whole and the collection is rebuilt later
+- **THEN** its rows do not come back and the other two originals still match the log
+
+#### Scenario: The original is kept
+
+- **WHEN** the person keeps an original from which a collection derives rows with the words
+- **THEN** the rows stay and the answer names the original and the collection as still holding the words
+
 ### Requirement: Store pages and the page journal are cleaned as pages are
 
 In a store vault, pages and held pages SHALL be cleaned as pages are. The page journal SHALL keep each entry's sequence, revision, operation, origin, time and `sha256`, and SHALL lose the words: a reason that holds them is replaced, a path that holds them follows the rename rule, and neither is emptied. Its update trigger SHALL be lifted and put back as for history rows. An entry SHALL be cleaned only after the projector, search cleaners and every other follower of the journal have passed it.
@@ -646,7 +661,7 @@ A stored reply for repeats that holds the words SHALL NOT be deleted, because it
 
 ### Requirement: Logs, receipts and reasons lose only their words
 
-In the activity log, its archives and both index files, date and kind SHALL stay, the path SHALL stay unless it holds a wording, and title and reason SHALL read `removed on request`; in an entry about a row only the reason SHALL change. Correction and import receipts SHALL keep their links, with reason and title replaced the same way. A review decision SHALL stay, with its reason replaced.
+In the activity log, its archives and both index files, date and kind SHALL stay, the path SHALL stay unless it holds a wording, and title and reason SHALL read `removed on request`; in an entry about a row only the reason SHALL change. Correction and import receipts SHALL keep their links, with reason and title replaced the same way. A review decision SHALL stay and SHALL still hold, with its reason replaced: the numbers stored over it SHALL be computed again in the same write, and a page that is cut SHALL keep its decision and SHALL NOT ask for a new review.
 
 #### Scenario: A log entry with the words
 
@@ -662,7 +677,7 @@ In the activity log, its archives and both index files, date and kind SHALL stay
 #### Scenario: A receipt and a review decision
 
 - **WHEN** a correction or import receipt, and the reason of a review decision, hold the words
-- **THEN** the reason and title read `removed on request`, and the receipt's links and the decision are unchanged
+- **THEN** the reason and title read `removed on request`, the receipt's links are unchanged, and the decision still holds when the page is read or edited next
 
 ### Requirement: Pointer-write records lose the words and their undo
 

@@ -23,6 +23,11 @@ A person who asks an assistant to forget something, for example that Mira swims,
 
 - `command-surface`: statement removal keeps its own rules for pages in `Sources/` and `Evidence/`.
 - `durable-source-capture`: a replaced Source and its correction receipt can lose words through statement removal.
+- `agent-bootstrap-contract`, `duplicate-handling`, `client-artifact-preservation`, `hosted-vault-portability`, `governed-curation-lane` and `page-field-registry`: each says that one operation alone may change or delete a stored page, field or part. Statement removal becomes the named exception.
+- `semantic-write-contract`: a review decision and an old history entry can lose words and stay valid.
+- `disclosure-evidence`: the proof of a deletion accepts a removal, which leaves nothing in the bin.
+- `structured-collections`: rows derived from a removed original go with it and do not come back at a rebuild.
+- `busy-write-intake` and `mutation-terminal-contract`: a stored outcome or reply can lose words.
 
 ## Impact
 
