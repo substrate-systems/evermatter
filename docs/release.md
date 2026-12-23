@@ -539,7 +539,29 @@ and names the file, the engine is not published, and the other jobs go on.
 #### Add the read engine to a service by hand
 
 The installers do not ask for the engine yet. A Linux service that runs the shadow needs these steps after every
-install and every upgrade, because each release looks in a folder of its own.
+install and every upgrade, an unattended one too, because each release looks in a folder of its own. Until then
+`read_engine` in the service status says `absent` with the reason `not_installed`, the worker answers every read, and
+the shadow compares nothing.
+
+Before the first time, check two things:
+
+- **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
+  the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later. The status of an older launcher
+  has no `read_engine` entry. Once the worker serves such a release, `bash scripts/upgrade.sh --refresh-launcher` gives
+  the launcher the same one ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)). It
+  stops and starts the service, so it can take the place of the restart in step 4.
+- **The settings.** They belong in [the service environment file](managed-service-upgrades.md#the-service-environment-file),
+  and the launcher reads them only when it starts:
+
+  ```ini
+  EVERMATTER_READ_ENGINE=shadow
+  EVERMATTER_READ_ENGINE_MEMORY_MB=<the memory that the engine may use, in MiB>
+  EVERMATTER_READ_DOOR_READ_MEMORY=shadow
+  EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
+  ```
+
+  Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
+  `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
 
 1. Set `python` to the interpreter of the running release: `active.python` in the answer of
    `evermatter.service_upgrade --status` ([service upgrades](managed-service-upgrades.md)). When `active` is empty, use
@@ -561,11 +583,15 @@ install and every upgrade, because each release looks in a folder of its own.
    gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | select(.name | startswith("evermatter_core-")) | .digest + "  " + .name'
    ```
 
-4. Put it into that folder, and restart the service:
+4. Put it into that folder:
 
    ```bash
    uv pip install --python "$python" --target "$folder" --no-deps --no-index "$wheels"/*.whl
    ```
+
+   A launcher that ran the engine of the release before starts this one within seconds. In every other case, restart
+   the service: a launcher that started without an engine starts none later, and its status then says
+   `decided_at_service_start`.
 
 The service runs only the binary in that folder and imports nothing from it. The status of the service then names the
 engine's state. To remove the engine, delete the folder and restart.
