@@ -34,8 +34,6 @@ EVIDENCE = "Knowledge Base/Evidence/import-a.md"
 
 
 def _fill(root: Path) -> None:
-    (root / EVIDENCE).parent.mkdir(parents=True, exist_ok=True)
-    (root / EVIDENCE).write_text("---\ntype: evidence\n---\n\nInvented import.\n")
     with connection.open_writer(connection.store_path(root), lease_check=lambda: True) as handle, request_scope(owner_principal()):
         store = CollectionWriter(root, handle)
         for ledger, cited, make in (
@@ -53,6 +51,11 @@ def _fill(root: Path) -> None:
             store.backfill_derived(ledger, limit=500)
             while handle.connection.execute("SELECT 1 FROM item_reference_state WHERE collection_id=? AND ready=0", (ledger,)).fetchone():
                 store.backfill_derived(ledger, limit=500)
+        for n in range(PLANS):
+            item = {"title": f"Plan {n}", "status": ("candidate", "waiting")[n % 2]}
+            if n % 3:
+                item |= {"window_start": f"2026-{1 + n % 12:02}-{1 + n % 28:02}", "window_end": f"2027-{1 + n % 12:02}-{1 + n % 28:02}"}
+            store.append_record(day.CID, item=item, item_key=day.key(n), why="bench")
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
@@ -67,11 +70,8 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
             await asyncio.to_thread(day._write, vault_root, "plan_memory", action="create",
                                     manifest_path=day.manifest_path("planning"),
                                     manifest_text=day.dated_plan().replace("strategy: markdown-items", "strategy: sqlite"))
-            for n in range(PLANS):
-                item = {"title": f"Plan {n}", "status": ("candidate", "waiting")[n % 2]}
-                if n % 3:
-                    item |= {"window_start": f"2026-{1 + n % 12:02}-{1 + n % 28:02}", "window_end": f"2027-{1 + n % 12:02}-{1 + n % 28:02}"}
-                await asyncio.to_thread(day._write, vault_root, "plan_memory", action="add", collection=day.CID, item=item)
+            await asyncio.to_thread(harness.seed, vault_root, {
+                EVIDENCE: "---\ntype: evidence\nevermatter_id: " + day.key(9_001) + "\n---\n\n# Import a\n\nInvented import.\n"})
 
     asyncio.run(filled())
     _fill(vault_root)
@@ -84,21 +84,22 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
 
     def timed(client, root, args, trial=None):
         reply = asked(client, root, args, trial)
-        if not trial or reply.status != "served" or args["turn"] == "warm up" or args["turn"] in told:
+        if reply.status != "served" or args["turn"] == "warm up" or args["turn"] in told:
             return reply
-        found = told[args["turn"]] = {"first": reply.timings}
-        for left_out in ("", "agenda", "subject_records", "records", "relevant_due_refs"):
-            parts = [name for name in trial["parts"] if name != left_out]
-            one = {**trial, "parts": parts}
-            runs = []
-            for _ in range(40):
-                other = asked(client, root, args, one)
-                runs.append(other.timings if other.status == "served" else {"wall_ms": -1, "cpu_ms": -1, "why": other.reason})
-            if any("why" in run for run in runs):
-                found[f"without {left_out}"] = runs[0].get("why")
-                continue
-            found[f"without {left_out}" if left_out else "whole"] = {
-                key: [round(of(run[key] for run in runs), 3) for of in (statistics.median, min)] for key in ("wall_ms", "cpu_ms")}
+        told[args["turn"]] = {"first": reply.timings, "keys": sorted(reply.reply)}
+        known, runs = day.read_engine_client.probe(engine[1])["recall"], {}
+        missing = {*known["missing"]}
+        parts = [name for name in known["parts"] if name not in missing]
+        trials = {"whole": None, "whole as a trial": harness.trial_of(packets[-1], parts, missing)} | {
+            f"without {one}": harness.trial_of(packets[-1], [name for name in parts if name != one], missing | {one})
+            for one in ("agenda", "subject_records", "records", "relevant_due_refs")}
+        for _ in range(40):  # by turns, so that a slow moment of the machine meets each kind
+            for kind, one in trials.items():
+                runs.setdefault(kind, []).append(asked(client, root, args, one))
+        for kind, replies in runs.items():
+            told[args["turn"]][kind] = next((one.reason for one in replies if one.status != "served"), None) or {
+                key: [round(of(one.timings[key] for one in replies), 3) for of in (statistics.median, min)]
+                for key in ("wall_ms", "cpu_ms")}
         return reply
 
     monkeypatch.setattr(harness, "engine_recall", timed)
@@ -116,4 +117,6 @@ def test_time(vault_root, engine, tmp_path, monkeypatch, packets):  # noqa: F811
             harness.same_parts(vault_root, engine, tmp_path, packets, pages, turns)
     finally:
         if kept := os.environ.get("KEPT"):
+            Path(kept).write_text(json.dumps(told, indent=1), "utf-8")
+            told["asks"] = day.read_engine_client.probe(engine[1])["asks"]
             Path(kept).write_text(json.dumps(told, indent=1), "utf-8")

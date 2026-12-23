@@ -26,6 +26,7 @@ from test_agenda import (
     visits,
 )
 from test_collection_store_writer import manifest_path
+from test_read_page_parity import call
 from test_recall_parity import (
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401
@@ -668,16 +669,6 @@ def test_a_caller_gets_each_carried_block_once(vault_root, engine, tmp_path, mon
     """Catches a policy that is sent again to its holder or never after a change, a block that takes the map's last
     room, and an owner's page that is named although several pages claim to be it."""
     monkeypatch.setenv(prominence._SURFACE_ENV, "claude-ai")
-    probe = read_engine_client.probe
-
-    def alone(binary: Path) -> dict[str, Any]:
-        """The engine's map and other parts refuse a caller's token, so Python's own stand in for them here."""
-        report = probe(binary)
-        ours = {"later_turns", "capture_policy", "capture_scopes", "hook_cadence", "owner_page"}
-        report["recall"]["missing"] = [name for name in report["recall"]["parts"] if name not in ours]
-        return report
-
-    monkeypatch.setattr(read_engine_client, "probe", alone)
     pages = {f"{PEOPLE}/Rowan {at}.md": _person(f"Rowan {at}", key(at) if at % 2 else None) for at in range(6)}
     # A firm can be the owner. An old page and a concept cannot.
     pages |= {f"{PEOPLE}/Rowan old.md": _person("Rowan old", status="superseded"),
@@ -824,11 +815,12 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
              "Compare Ulla Marsh with Tessa Wren.", "What do I know about Bram Holt?")
     with request_scope(owner_principal(surface="mcp")):
         served = same_parts(vault_root, engine, tmp_path, packets, pages, turns)
-    due = [[(item["ref"], item["anchor"]) for item in packet.get("relevant_due_refs", [])] for packet in served]
+    due = [[(item["due_since"], item["anchor"]) for item in packet.get("relevant_due_refs", [])] for packet in served]
     assert [len(items) for items in due] == [1, 1, 1, 1, 0], due
-    assert key(301) in due[0][0][0] and key(301) in due[0][0][1], "the lead's own item goes first"
-    assert key(303) in due[1][0][0] and "Tessa Wren" in due[1][0][1]
-    assert "mast-rope" in due[2][0][0] and key(302) in due[2][0][1]
+    # An item's reference says nothing of its page, so its day tells which page it is of.
+    assert due[0][0][0] == "2025-06-01" and key(301) in due[0][0][1], "the lead's own item goes first"
+    assert due[1][0][0] == "2024-03-01" and "Tessa Wren" in due[1][0][1]
+    assert due[2][0][0] == "2024-05-01" and key(302) in due[2][0][1]
     # The door decides the release of a reply by the pages that its records name.
     assert f"{PEOPLE}/Orrin Vale.md" in seen[turns[0]] and f"{notes}/pier-rope.md" in seen[turns[1]]
     assert refused == {"late": "due_rows_late", "no answer": "due_rows_late"} | dict.fromkeys(
@@ -838,45 +830,42 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
     assert asks["waited_ms"]["longest"] >= 140
 
 
-def test_a_save_brings_what_is_due_with_it(vault_root):  # noqa: F811
+def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F811
     """Catches a kind of save that the due state never covers: each recall of a page after it would go to Python."""
-    behind = {}
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
 
-    def saved(kind: str, command: str, **args: Any) -> dict[str, Any]:
-        reply = _call(vault_root, command, **args)
-        for _ in range(100):
-            held = due_state_queue.published(vault_root)
-            with read.snapshot(vault_root, join_request=False, holder="test") as view:
-                now = due_state_queue._read_points(view.connection)  # noqa: SLF001
-                changed = view.pages_changed_since(held[1].audit) if held else None
-            if held and held[1].txn >= now.txn and changed and not changed[1]:
-                return reply
-            time.sleep(0.05)
-        behind[kind] = (held and held[1], now, changed)
-        return reply
+    def uncovered() -> Any:
+        held = due_state_queue.published(vault_root)
+        with read.snapshot(vault_root, join_request=False, holder="test") as view:
+            now = due_state_queue._read_points(view.connection)  # noqa: SLF001
+            changed = view.pages_changed_since(held[1].audit) if held else None
+        return None if changed and not changed[1] and held[1].txn >= now.txn else (held and held[1], now, changed)
 
-    def saves() -> None:
-        due_state.reconcile(vault_root)
-        saved("a collection", "record_memory", action="create", manifest_path=VISITS_PATH, manifest_text=visits(),
-              why="Invented")
-        row = {"title": "Lamp check", "begins": "2030-02-10T00:30:00Z", "phase": "booked"}
-        saved("a row", "record_memory", action="append", collection=VISITS, item=row, why="Invented")
-        [held] = _call(vault_root, "record_memory", action="query", collection=VISITS)["rows"]
-        saved("a changed row", "record_memory", action="update", collection=VISITS, item_id=held["id"],
-              changes={"phase": "done"}, why="Invented")
-        parts = "\n\n## Claim\n\nThe quay is long.\n\n## Evidence\n\nNone yet.\n"
-        saved("a note", "create_note", title="An invented quay", content=f"# An invented quay{parts}",
-              note_type="insight")
-        saved("a Source", "capture_source", title="An invented letter", content="The quay is long.",
-              source_kind="article")
-        seen = _call(vault_root, "schema_memory", subject="relations", operation="inspect")
-        saved("a vocabulary entry", "schema_memory", subject="relations", operation="save", why="Invented",
-              expected_hash=seen["content_hash"],
-              proposal={"upsert": {"vault.moors": {"parent": "relates_to", "description": "Ties up."}}})
+    async def scenario() -> dict[str, Any]:
+        behind = {}
+        async with serving() as client:
+            async def saved(tool: str, **args: Any) -> None:
+                await call(client, tool, args)
+                for _ in range(100):
+                    if (gap := await asyncio.to_thread(uncovered)) is None:
+                        return
+                    await asyncio.sleep(0.05)
+                behind[tool, args.get("operation")] = gap
 
-    async def scenario() -> None:
-        async with serving():
-            await asyncio.to_thread(saves)
+            await asyncio.to_thread(due_state.reconcile, vault_root)
+            await saved("manage_memory", operation="records.create", arguments={
+                "manifest_path": VISITS_PATH, "manifest_text": visits(), "why": "Invented"})
+            await saved("add_record", collection=VISITS_PATH, why="Invented", item={
+                "title": "Lamp check", "begins": "2030-02-10T00:30:00Z", "phase": "booked"})
+            [row] = (await call(client, "query_records", {"collection": VISITS_PATH}))["rows"]
+            await saved("edit_record", collection=VISITS_PATH, record=row["id"], changes={"phase": "done"}, why="Invented")
+            await saved("create_note", title="An invented quay", type="insight", unlinked_reason="standalone",
+                        content="The quay is long.\n\n## Observations\n- [finding] The quay is long #quay")
+            await saved("save_source", title="An invented letter", content="The quay is long.", source_kind="article")
+            held = await asyncio.to_thread(_call, vault_root, "schema_memory", subject="relations", operation="inspect")
+            await saved("manage_memory", operation="schema.save", arguments={
+                "subject": "relations", "why": "Invented", "expected_hash": held["content_hash"],
+                "proposal": {"upsert": {"vault.moors": {"parent": "relates_to", "description": "Ties up."}}}})
+        return behind
 
-    asyncio.run(scenario())
-    assert not behind
+    assert asyncio.run(scenario()) == {}
