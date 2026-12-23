@@ -1,0 +1,222 @@
+# Spec Delta
+
+## Purpose
+
+Define how a public command moves from the Python implementation to the Rust core, what evidence the move needs, and how the command goes back.
+
+## ADDED Requirements
+
+### Requirement: A command moves to the core whole
+
+The core SHALL compute a command that it serves from the command's arguments to the content of its reply. A command that Python serves MUST NOT commit rows through the core's writer. When the core cannot decide a request, it SHALL refuse the whole request before anything of the reply leaves, and Python SHALL serve it whole.
+
+#### Scenario: The core cannot decide a caller's request
+
+- **WHEN** the core receives a request from a caller whose permissions it does not yet support
+- **THEN** it refuses the request with a counted reason and writes nothing
+- **AND** Python serves the same request from its start
+
+### Requirement: What Python hands the core decides nothing but a release
+
+Until Python's core paths retire, Python MAY hand the core facts of its own process, finished members of a reply, and the release decision of its policy kernel. The design SHALL list them, and none of them may rank or choose. The core SHALL apply that release decision, and SHALL check before the receipt that the policy behind it is still the same.
+
+#### Scenario: A list of collections
+
+- **WHEN** the core lists the owner's collections, and Python hands it the count of notes that wait for a row
+- **THEN** the core reads and orders the collections itself, and the release step decides on the finished reply
+
+### Requirement: Conformance with Python precedes the switch
+
+A command SHALL switch to the core only after its results match Python's. The comparison SHALL cover the reply and every effect of the command, including receipts. A difference in what a caller may see SHALL block the switch, whatever the overall match rate is. An uncompared or unported case SHALL count as neither matched nor passed.
+
+#### Scenario: One case shows a withheld item
+
+- **WHEN** every case but one matches, and in that case the core's reply names an item that Python withholds
+- **THEN** the command does not switch
+
+#### Scenario: A write command is compared
+
+- **WHEN** the same sequence of writes runs through both implementations on twin vaults
+- **THEN** the canonical rows, the derived rows and the content of each receipt are equal, apart from the declared generated identifiers and times
+- **AND** both receipt chains pass the verifier
+
+### Requirement: A read command needs three results to switch
+
+A read command SHALL have three results with the core that will serve:
+- Every case of the conformance corpus that the core answers is equal. The baseline names every other case, and that list may only shrink.
+- At least 1,000 comparisons, from the shadow and a replay on a copy of the service's store, are 99.9% equal and hold no blocking difference.
+- The shadow ran on the service over one night and one restart and names nothing against the switch but too few comparisons. The latency row is met.
+
+#### Scenario: The corpus alone is equal
+
+- **WHEN** every case of the corpus is equal and no shadow has run on the service
+- **THEN** the command does not switch
+
+### Requirement: A service switches on its own evidence
+
+A switch SHALL belong to one service and rest on that service's own evidence. Every release SHALL ship it `off`. Before the first switch, the service SHALL also compare a sample of the replies that the core has served with Python's, so that every later release is judged on live requests.
+
+#### Scenario: The evidence comes from another service
+
+- **WHEN** one service has all three results for a command, and another service has none
+- **THEN** only the first may switch, and the default of the next release stays `off`
+
+### Requirement: The status names every reason that forbids a switch
+
+The shadow's status SHALL name every reason that forbids a command's switch, and SHALL do so for the running release apart, which decides:
+- a difference in what a caller may see or in what a reply says, a failed save that only one reply tells of, and any other class of difference that the repository does not explain;
+- fewer than 1,000 comparisons or 100 different requests, or less than 99.9% equal;
+- more than one in ten of the reads that the core answered without a comparison.
+
+#### Scenario: Every reply says something else
+
+- **WHEN** the core's replies hold another body, row, total or order than Python's
+- **THEN** the status names that difference as a reason that forbids the switch
+
+#### Scenario: Nothing was compared yet
+
+- **WHEN** a command has fewer comparisons than a switch needs, and none of them differs
+- **THEN** the status says that it does not know yet whether the command may switch
+
+#### Scenario: One reply is silent about a failed save
+
+- **WHEN** Python's reply tells the caller that a save failed, the core's reply does not, and both do so again when they are asked once more
+- **THEN** the status names that difference as a reason that forbids the switch
+
+#### Scenario: Many reads could not be compared
+
+- **WHEN** the core answered 100 reads, and 11 of them could not be compared because the store moved or what they leave to record is unknown
+- **THEN** the status names that as a reason that forbids the switch, with the count by reason
+- **AND** none of the 11 counts as equal
+
+### Requirement: A commit between two reads is no difference
+
+When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when only one of them tells of a failed save. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
+
+#### Scenario: The store changes between the two reads
+
+- **WHEN** the two replies differ and a commit came between the two reads
+- **THEN** both read once more, and the read counts once, by the second result
+- **AND** a read whose store changed again counts as not compared
+- **AND** a difference in what a caller may see counts in either case
+
+### Requirement: What the release step keeps back is compared too
+
+When the release step keeps back a part of the core's reply, and Python did not keep the same part back, the comparison SHALL count a difference in what a caller may see. It SHALL do so also when Python then serves the request.
+
+#### Scenario: Only the release step kept an item back
+
+- **WHEN** the core's reply names an item, the release step takes it out, and Python's reply never held it
+- **THEN** the comparison counts a difference in what a caller may see
+- **AND** the command does not switch
+
+#### Scenario: Both replies lost the same item
+
+- **WHEN** the release step takes the same line out of the core's reply and out of Python's
+- **THEN** the read counts as handed back, and not as a difference
+
+### Requirement: A reply of the core leaves after its receipt
+
+While a read command is `on`, the core's reply SHALL leave only after the gate still names the writer that the read began under, and after its receipt has committed. The core SHALL NOT serve a reply that its shadow could not compare.
+
+#### Scenario: The core serves a read
+
+- **WHEN** the owner reads a page while page reads are `on`
+- **THEN** the receipt commits before the reply leaves
+- **AND** Python never receives the request
+
+#### Scenario: The writer changes during a read
+
+- **WHEN** another writer takes the store over between the core's read and its receipt
+- **THEN** the core writes no receipt and passes, and Python answers
+
+### Requirement: Python answers when the core does not
+
+While a read command is `on`, Python SHALL answer each request that the core cannot answer, answers late, or gets while it is gone or of another release than the service. The wait before Python starts SHALL have a fixed bound. A request that Python has received SHALL NOT be sent again. A restart with the switch at `off` SHALL bring every request back to Python.
+
+#### Scenario: The core hangs
+
+- **WHEN** the core does not answer within its bound
+- **THEN** Python answers, and the caller has lost no more than that bound
+- **AND** Python gets the request once
+- **AND** a receipt that the core still commits can stand beside Python's, and no reply leaves without one
+
+#### Scenario: An engine of another release is installed
+
+- **WHEN** the engine beside the service has another release than the service
+- **THEN** the core serves and compares nothing, and the status names the reason
+
+#### Scenario: The command goes back to Python
+
+- **WHEN** the switch goes from `on` to `off` and the service restarts
+- **THEN** Python answers every request, and the store needs no step for it
+
+### Requirement: A shadowed read costs its caller nothing
+
+While a read command is in shadow, Python SHALL answer every request as if the core did not run. The core SHALL work on a copy, and the caller MUST NOT wait for it. The core MUST NOT write a receipt or any other record of a read that Python has recorded. What the shadow keeps MUST stay in the vault's private state and MUST NOT hold a value from a reply. After repeated deadlines, or under memory pressure, the shadow SHALL rest and count the reads that it left out.
+
+#### Scenario: The core hangs during a shadow
+
+- **WHEN** the core stops answering while a command is in shadow
+- **THEN** each caller gets Python's reply without a wait for the core
+- **AND** the shadow rests, and its count names the reads that it left out
+
+#### Scenario: The core's process ends during a shadow
+
+- **WHEN** the process that holds the shadow ends, or its worker is too busy to renew its lease
+- **THEN** each caller gets Python's reply without a wait for a new process
+- **AND** the status counts the restart by its reason, and the reads that no process saw
+
+### Requirement: A command that is switched off costs nothing
+
+The switch of each command SHALL be `off` by default. With that default, the service SHALL NOT start a process of the core, SHALL NOT copy a request, and SHALL NOT write a file that only the core or its shadow uses.
+
+#### Scenario: A new release runs with the defaults
+
+- **WHEN** a release that contains the core starts with no setting for it
+- **THEN** the service runs the same processes and writes the same files as without the core
+
+### Requirement: Either implementation can open the store until retirement
+
+Until Python's core paths retire, both implementations SHALL read and write the same schema version, vault files and sidecars. A release that changes the core's writer SHALL first prove that Python can take the store over: the receipt chain verifies, the integrity check passes, and Python serves the next write. A schema migration that only the core performs SHALL NOT ship before retirement has an explicit approval.
+
+#### Scenario: A write command goes back to Python
+
+- **WHEN** the switch of a write command goes from `on` to `off`
+- **THEN** Python serves the next write without a store migration
+- **AND** it rebuilds the derived rows of every page that the core wrote since the switch
+
+#### Scenario: A migration arrives before retirement
+
+- **WHEN** a release contains a schema migration that Python cannot perform or read, and retirement has no approval
+- **THEN** the release does not ship
+
+### Requirement: A setting brings Python back until retirement
+
+Until Python's core paths retire, a setting SHALL bring back Python's implementation of every command. Once the core is the listener, a setting SHALL also bring back Python's listener and its release filter.
+
+#### Scenario: The core is the listener and a fault shows
+
+- **WHEN** the core is the listener, retirement has no approval, and the setting goes back to Python
+- **THEN** Python's listener takes the requests after a restart, and its filter checks every reply
+
+### Requirement: No release and no install depends on the core's package
+
+The core's program SHALL ship in a package of its own, at the version of the main package. A build or a publication of that package that fails SHALL NOT delay or fail the main package, the images or the registry entry. No install or upgrade SHALL need it. The service SHALL run only the program in the folder of its own release, and SHALL import nothing from that folder. A later publication for the same release SHALL use the wheels that the first one built.
+
+#### Scenario: A release has no core beside it
+
+- **WHEN** an install or an upgrade finishes, and nobody has put the core of that release into its folder
+- **THEN** Python serves every command, and the status says that the core is not installed
+- **AND** the service does not use the core of an earlier release
+
+#### Scenario: The index refuses the first upload
+
+- **WHEN** a publication runs again for a release whose wheels were built but not accepted
+- **THEN** it uploads the wheels of the first build
+
+#### Scenario: The index holds other bytes
+
+- **WHEN** the index holds a file of the package at the release's version, and it is not the GitHub release's copy
+- **THEN** the release run fails and names the file
+- **AND** the main package still goes out

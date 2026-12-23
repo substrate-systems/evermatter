@@ -51,6 +51,8 @@ from . import (
     identity_change_log,
     mutation_journal,
     mutation_lock,
+    read_door,
+    read_gate,
     request_budget,
     save_answer,
     sidecar_store,
@@ -3462,6 +3464,9 @@ class LeaseCoordinatorClient:
             connection.close()
 
     def _json_request(self, method: str, route: str, body: dict | None) -> urllib.request.Request:
+        """The only place that adds the credential to a request. In the read door it builds the status read alone."""
+        if read_door.in_door() and (method, route) != ("GET", self._lease_route()):
+            raise RuntimeError("the read door asks the lease coordinator for its status only")
         url = f"{self.config.url}{route}"
         headers = {"Accept": "application/json", "User-Agent": _COORDINATOR_USER_AGENT}
         data = None
@@ -7235,6 +7240,30 @@ class LeaseManager:
         """With the lock held: a renewal that failed leaves no fresh grant until the next one arrives."""
         self._granted_monotonic = None
 
+    def _publish_door(self) -> None:
+        """With the lock held, after the token was dropped: the read door's gate must not keep naming it."""
+        runtime = self._collection_store
+        if runtime is not None:
+            read_gate.publish(runtime.root, runtime.door_state())
+
+    def door_lease(self, slots: int):
+        """A read door's lease on the served store (``read_gate``): ``slots`` windows that expire no later than
+        this grant stays fresh. None while no admitted store is served or no grant is fresh. The control socket's
+        handler reports the door's oldest window on it and ends it when that socket ends."""
+        from .collection_store import reader_gate
+
+        runtime = self._collection_store
+        if runtime is None:
+            return None
+        with self._lock:
+            served = runtime.door_state()
+            if served is None or self.config.enabled and not self._grant_fresh():
+                return None
+            granted = self._granted_monotonic if self.config.enabled else time.monotonic()
+            expires = granted + self.config.ttl_seconds - self._renew_interval_seconds()
+        return reader_gate.gate_for(runtime.path).lease(
+            read_gate.Lease(slots, expires, served[2]), runtime.path)
+
     def _grant_fresh(self) -> bool:
         """With the lock held: whether the held grant will outlast the next renewal.
 
@@ -9933,6 +9962,7 @@ class LeaseManager:
             if self._fencing_token == fencing_token:
                 self._fencing_token = None
                 self._expires_at = None
+                self._publish_door()
         self._raise_fenced(fencing_token)
 
     @staticmethod
@@ -10169,6 +10199,7 @@ class LeaseManager:
                             or record.fencing_token != token):
                         self._fencing_token = None
                         self._expires_at = None
+                        self._publish_door()
                         self._raise_fenced(token)
                     self._note_grant(record.expires_at)
                     self._last_renew_monotonic = time.monotonic()
@@ -10277,9 +10308,12 @@ class LeaseManager:
             if self._store_handoff:
                 return False
             self._store_handoff = True
+        # A step that keeps the lease moves nothing that a read door serves under.
+        door = runtime.door_transition() if release else read_gate.NO_DOOR
         try:
             # No boundary or manager lock is held while borrowers unwind.
             self._renew_collection_store(token)
+            door.begin(deadline)
             # The store thread's checkout is a borrow that a derivation turn parked at a yield still holds,
             # so this wait runs inside `awaiting_bulk()`, which releases the store thread's passes.
             with foreground_priority.awaiting_bulk(owner=foreground_priority.store_thread_owner(runtime.root)):
@@ -10289,13 +10323,15 @@ class LeaseManager:
                     with self._store_condition:
                         # A step that keeps the lease does not wait for the release pins of snapshot reads.
                         if (not self._store_borrowers and not (release and self._store_release_pins)
-                                and not self._active_mutations and not self._active_authority_guards):
+                                and not self._active_mutations and not self._active_authority_guards
+                                and door.ready()):
                             # The same critical section as the pin count, so a read pins before the move or
                             # finds it set. A held store thread keeps the flag clear: its borrow is waited on above.
                             self._store_lease_moving = release
                             break
                         self._store_condition.wait(min(0.05, max(0, deadline - time.monotonic())))
                     self._renew_collection_store(token, due_only=True)
+            door.bump()
             mutation = self._mutation_coordinator_for(runtime.root)
             boundary_deadline = min(deadline, time.monotonic() + self._mutation_timeout_seconds)
             with ExitStack() as boundary:
@@ -10353,6 +10389,7 @@ class LeaseManager:
                 self._store_handoff = False
                 self._store_lease_moving = False
                 self._store_condition.notify_all()
+            door.end()
 
     def _publish_collection_store(self, token, *, deadline, stage_new=True):
         """A9 coalesced replica publication outside the write path, keeping the lease.
@@ -10649,6 +10686,7 @@ class LeaseManager:
                     else:
                         self._fencing_token = None
                         self._expires_at = None
+                        self._publish_door()
                         self._record_lease_op("renew", "rejected")
                         self._log_lease_event("lease_renew_rejected")
             except OpError as error:
@@ -12792,6 +12830,11 @@ def start_server_lifecycle(*, serve_collection_store: bool = True) -> LeaseManag
     atexit.register(manager.close)
     if serve_collection_store:
         serve_vault_collection_store(manager)
+    from . import read_door_control
+    from .vault import resolve_vault
+
+    # A door gets no lease before the store is served, so the promotion path may serve it later.
+    read_door_control.listen(manager, resolve_vault)
     return manager
 
 

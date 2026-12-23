@@ -51,8 +51,8 @@ Read diagnostics with care. A recall reply leads with `user_summary` and `limits
 - Read timings with the compute mode, embedding backend, cache state and rerank flag the reply names.
   One slow CPU rerank does not make the service slow. `read_instructions(profile="diagnostics")`
   describes the compute setup.
-- A `latency` block on a `read_instructions` reply means this client's recent recalls were slow.
-  It names the stage responsible.
+- A `latency` block on a `read_instructions` reply means a command is slow on this service, or this
+  client's recent recalls were. It names the stage responsible.
 - A relation filter can be refused while the typed graph rebuilds. Retry, or drop the filter.
   A graph rebuild never stops ordinary recall.
 

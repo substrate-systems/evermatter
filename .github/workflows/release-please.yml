@@ -55,6 +55,9 @@ jobs:
       pypi: ${{ steps.plan.outputs.pypi }}
       pypi_present: ${{ steps.plan.outputs.pypi_present }}
       mcp: ${{ steps.plan.outputs.mcp }}
+      engine: ${{ steps.plan.outputs.engine }}
+      engine_build: ${{ steps.plan.outputs.engine_build }}
+      engine_differs: ${{ steps.plan.outputs.engine_differs }}
       images: ${{ steps.plan.outputs.images }}
       publish_images: ${{ steps.plan.outputs.publish_images }}
     steps:
@@ -184,6 +187,29 @@ jobs:
             track "MCP registry" "$server $version" "publishing disabled"
           fi
 
+          # The read engine is optional: an install without it uses Python. So no answer about it stops a release, and
+          # a push never hands off for it alone, because a package that PyPI does not accept would start a run on every
+          # merge. A file on PyPI that is not the release's own copy fails the run in a job of its own.
+          engine=false
+          engine_build='[]'
+          engine_differs=""
+          if [[ "$DRY_RUN" == true || "$PYPI_ENABLED" == true ]]; then
+            if ! engine_answer=$(python3 infra/scripts/release_recovery.py engine-status --tag "$tag" "${arguments[@]}"); then
+              echo "::warning::cannot tell whether the read engine of $tag is published; this run leaves it alone"
+              engine_answer='{"state": "state not known; not published by this run", "build": []}'
+            fi
+            engine_state=$(jq -r .state <<<"$engine_answer")
+            engine_build=$(jq -c .build <<<"$engine_answer")
+            engine_differs=$(jq -r '.differs // [] | join(" ")' <<<"$engine_answer")
+            [[ "$engine_state" == missing || "$engine_state" == "dry run" ]] && engine=true
+            if [[ "$engine_state" == missing && "$EVENT" == push ]]; then
+              engine_state="not on PyPI; a dispatch of this workflow with tag=$tag publishes it"
+            fi
+            track "read engine" "evermatter-core==$version" "$engine_state"
+          else
+            track "read engine" "evermatter-core==$version" "publishing disabled"
+          fi
+
           # A release's images live under the repository that built it: GHCR names a
           # repository's images ghcr.io/<owner>/<name>, lowercased.
           builder=$(python3 infra/scripts/release_recovery.py builder --tag "$tag")
@@ -307,6 +333,7 @@ jobs:
           if [[ "$publish" != true ]]; then
             pypi=false
             mcp=false
+            engine=false
             publish_images=false
           fi
           {
@@ -315,6 +342,9 @@ jobs:
             echo "pypi=$pypi"
             echo "pypi_present=$pypi_present"
             echo "mcp=$mcp"
+            echo "engine=$engine"
+            echo "engine_build=$engine_build"
+            echo "engine_differs=$engine_differs"
             echo "images=$images"
             echo "publish_images=$publish_images"
           } >> "$GITHUB_OUTPUT"
@@ -681,6 +711,172 @@ jobs:
       - name: Publish server.json
         if: ${{ needs.plan.outputs.dry_run != 'true' }}
         run: ./mcp-publisher publish
+
+  # Makes the run fail, and nothing waits for it: the main package still goes out.
+  engine-differs:
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.outputs.engine_differs != '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Name the files on PyPI that are not the GitHub release's copies
+        env:
+          DIFFERS: ${{ needs.plan.outputs.engine_differs }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          echo "::error::evermatter-core on PyPI differs from the GitHub release $TAG: $DIFFERS"
+          exit 1
+
+  # The three jobs that build and publish the engine start after the main package is on PyPI. No other job needs them
+  # and a failure of one leaves the run green, so the engine never holds up a release. A target that fails has no
+  # wheel, and its installs keep Python.
+  build-engine:
+    needs: [plan, publish-pypi]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.engine == 'true' && needs.plan.outputs.engine_build != '[]' && (needs.publish-pypi.result == 'success' || needs.plan.outputs.pypi_present == 'true' || needs.plan.outputs.dry_run == 'true') }}
+    continue-on-error: true
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target: ${{ fromJSON(needs.plan.outputs.engine_build) }}
+    # Each target builds on its own architecture, so the job can run the executable it built.
+    runs-on: ${{ startsWith(matrix.target, 'aarch64-') && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+
+      - name: Verify the checkout is the planned tag commit
+        env:
+          SOURCE_COMMIT: ${{ needs.plan.outputs.source_commit }}
+        run: test "$(git rev-parse HEAD)" = "$SOURCE_COMMIT"
+
+      - name: Write the licence notices and read the pinned maturin version
+        id: source
+        run: |
+          bash native/notices.sh native/read-engine
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import tomllib
+
+          with open("native/read-engine/pyproject.toml", "rb") as fh:
+              [requirement] = tomllib.load(fh)["build-system"]["requires"]
+          print("maturin=v" + requirement.removeprefix("maturin=="))
+          PY
+
+      - name: Build the wheel in a manylinux container
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
+        with:
+          maturin-version: ${{ steps.source.outputs.maturin }}
+          target: ${{ matrix.target }}
+          manylinux: "2014"
+          args: --release --locked --manifest-path native/read-engine/Cargo.toml --out engine-wheels
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: false
+
+      - name: Check the wheel, then install and start it
+        env:
+          TARGET: ${{ matrix.target }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: |
+          uv run --no-project --script native/check_wheel.py native/read-engine engine-wheels/*.whl --target "$TARGET"
+          uv venv "$RUNNER_TEMP/engine-smoke"
+          uv pip install --python "$RUNNER_TEMP/engine-smoke" --no-deps --no-index engine-wheels/*.whl
+          test "$("$RUNNER_TEMP/engine-smoke/bin/evermatter-read" --version)" = "evermatter-read ${TAG#v}"
+
+      - name: Keep the wheel for the release
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ${{ needs.plan.outputs.dry_run == 'true' && 'dry-run-engine-wheel' || 'engine-wheel' }}-${{ matrix.target }}
+          path: engine-wheels/*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  # PyPI gets the copies on the GitHub release, so a retry publishes the wheels of the first build. A retry can run
+  # with nothing left to build, or with one target's wheel when the other target failed.
+  keep-engine:
+    needs: [plan, publish-pypi, build-engine]
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.engine == 'true' && needs.plan.outputs.dry_run != 'true' && vars.PYPI_PUBLISH_ENABLED == 'true' && (needs.publish-pypi.result == 'success' || needs.plan.outputs.pypi_present == 'true') }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      publish: ${{ steps.missing.outputs.publish }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.plan.outputs.tag }}
+          persist-credentials: false
+
+      - name: Check out publication tools from the workflow revision
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          path: .release-tools
+          sparse-checkout: infra/scripts
+          persist-credentials: false
+
+      - name: Install distribution filename parser
+        run: |
+          echo "packaging==26.2 --hash=sha256:5fc45236b9446107ff2415ce77c807cee2862cb6fac22b8a73826d0693b0980e" > "$RUNNER_TEMP/packaging.txt"
+          python3 -m pip install --require-hashes --only-binary :all: -r "$RUNNER_TEMP/packaging.txt"
+
+      - name: Fetch the wheels that this run built
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          pattern: engine-wheel-*
+          merge-multiple: true
+          path: dist
+
+      - name: Keep the wheels on the GitHub release and select those that PyPI lacks
+        id: missing
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+        run: python3 .release-tools/infra/scripts/release_recovery.py engine --tag "$TAG"
+
+      - name: Hand them to the job that publishes
+        if: steps.missing.outputs.publish == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: engine-for-pypi
+          path: dist/missing/*.whl
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 30
+
+  # The job that holds the PyPI identity runs nothing but the download and the pinned publish action.
+  publish-engine:
+    needs: [plan, publish-pypi, keep-engine]
+    if: ${{ !cancelled() && needs.keep-engine.outputs.publish == 'true' && needs.plan.outputs.dry_run != 'true' && (needs.publish-pypi.result == 'success' || needs.plan.outputs.pypi_present == 'true') }}
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    timeout-minutes: 10
+    # Its own environment: PyPI matches a publisher by repository, workflow file and environment, and refuses the
+    # token of a publisher whose new project it cannot create. Sharing `pypi` would pass that refusal to publish-pypi.
+    environment: pypi-core
+    permissions:
+      id-token: write
+    steps:
+      - name: Fetch the release's wheels that PyPI lacks
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: engine-for-pypi
+          path: dist
+
+      - name: Publish to PyPI
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist
 
   # Native builds push only content addresses; the serialized publisher owns aliases.
   build-cloud-images:

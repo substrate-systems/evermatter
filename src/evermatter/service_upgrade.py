@@ -26,7 +26,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import unquote_to_bytes
 
-from . import managed_runtime, managed_stop
+from . import managed_runtime, managed_stop, service_python
 from .governance.scrubber import NOTICE, scrub_text
 from .install_info import DISTRIBUTION_NAMES, distribution_probe
 
@@ -476,17 +476,44 @@ def stage(
         raise
 
 
-def _run_uv(command: list[str]) -> None:
+#: How long one run of uv may take.
+_UV_SECONDS = 900
+
+
+def _run_uv(command: list[str], env: dict[str, str] | None = None) -> None:
     # stderr goes to a file, not a pipe, so a long run is never held in
     # memory; only the bounded window the tail needs is read back. One
     # byte past the window tells the tail that its first line was cut.
     with tempfile.TemporaryFile() as stderr:
-        result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=stderr, timeout=900)
+        try:
+            result = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=stderr, timeout=_UV_SECONDS, env=env)
+        except subprocess.TimeoutExpired as error:
+            raise RuntimeError(f"release staging failed (uv took more than {_UV_SECONDS} seconds)") from error
         if result.returncode:
             stderr.seek(max(0, stderr.seek(0, os.SEEK_END) - _UV_STDERR_READ_WINDOW_BYTES - 1))
             tail = _uv_stderr_tail(stderr.read())
             detail = f"; uv stderr: {tail}" if tail else ""
             raise RuntimeError(f"release staging failed (uv exit {result.returncode}){detail}")
+
+
+def _create_environment(uv: str, launcher: Path, environment: Path, service_root: Path) -> None:
+    """Build a release's environment on the launcher's Python, or on the service's own when its SQLite is too old."""
+    loaded = service_python.sqlite_of(launcher)
+    if loaded is not None and not service_python.wal_reset_fixed(loaded):
+        try:
+            _run_uv(
+                [uv, "venv", "--python", service_python.REQUEST, str(environment), "--managed-python"],
+                # In uv's shared directory, the download would move a link that other programs start through.
+                {**os.environ, "UV_PYTHON_INSTALL_DIR": str(service_root / ".venv-python")},
+            )
+            return
+        except RuntimeError as error:
+            # The release runs on the launcher's Python too, so an old uv or a refused download stops no upgrade.
+            print(f"managed upgrade keeps the launcher's Python: {error}", file=sys.stderr)
+            # A uv that was stopped half-way left a directory that the next one refuses.
+            shutil.rmtree(environment, ignore_errors=True)
+            environment.mkdir(mode=0o700, exist_ok=True)
+    _run_uv([uv, "venv", "--python", str(launcher), str(environment)])
 
 
 def _release_lock(python: Path, profile: str, uv: str) -> Path | None:
@@ -537,7 +564,7 @@ def _stage_into(
         requirement += f"=={package_version}"
     uv = resolve_uv()
     python = ["--python", str(target_python)]
-    _run_uv([uv, "venv", "--python", str(launcher), str(environment)])
+    _create_environment(uv, launcher, environment, target_dir.parent.parent)
     # The release alone first: its lock file for this profile then pins every dependency to the
     # set CI tested. Resolving the extras here instead would take whatever the index serves today.
     _run_uv([uv, "pip", "install", "--refresh-package", distribution, *python, "--no-deps", requirement,
