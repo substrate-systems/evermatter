@@ -103,12 +103,17 @@ def spoil(writer, *statements: tuple[str, tuple[str, ...]]) -> None:  # noqa: F8
             assert tx.execute(statement, arguments).rowcount != 0, statement
 
 
-def exported(writer, path: str) -> None:  # noqa: F811
-    """What the projector records after it wrote the file of ``path``: from then on the stored page has the file's time."""
+def exported(writer, path: str, *, again_with_block: bool = False) -> None:  # noqa: F811
+    """What the projector records after it wrote the file of ``path``: from then on the stored page has the file's time.
+
+    When the page gets its first relationship, the projector writes the file again with a block of them. The page keeps the
+    time of the first file."""
     with writer.handle.transaction(collection_free=True) as tx:
         (sha256, size, at, revision), = tx.execute(
             "SELECT sha256, size, mtime_ns, revision FROM store_pages WHERE path = ?", (path,)).fetchall()
         projector.record_file(tx, path, sha256, size, at + 5_000_000, revision)
+        if again_with_block:
+            write.record_manifest(tx, path, "b" * 64, size + 90, at + 9_000_000, revision, canonical_sha256=sha256)
 
 
 def held(root: Path) -> dict[str, str]:
@@ -146,6 +151,7 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     commit(writer, "a save of Python", SIGMA, body("Sigma log", "The harbour master reads [[Gamma log]]."))
     derivation.drain(stored, writer)
     exported(writer, GAMMA)
+    exported(writer, SIGMA, again_with_block=True)
     sound = audited(stored)
     print(json.dumps(sound, indent=1))
     later = {"changed_since": 1}

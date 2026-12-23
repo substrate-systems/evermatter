@@ -36,8 +36,7 @@ pytestmark = [
     ("save_episode", {"args_unported", "derivation_behind", "registry_skew",
                       "Python: add_observation args_unported", "Python: add_observation page_unported"}),
     ("add_record", {"args_unported"}),
-    # Python makes the collection that its new fields go to.
-    ("edit_record", {"args_unported", "Python: add_record args_unported"}),
+    ("edit_record", {"args_unported"}),
     ("add_plan_item", {"args_unported", "registry_skew"}),
     ("edit_plan_item", set()),
     ("change_records", {"args_unported", "Python: add_record args_unported"}),

@@ -35,7 +35,7 @@ from test_save_protocol import client, grant  # noqa: F401
 
 from evermatter import page_ids, save_protocol
 from evermatter import server as server_module
-from evermatter.collection_store import chain, history, writer
+from evermatter.collection_store import chain, history, record_inputs, writer
 from evermatter.vault_store import write
 
 pytestmark = pytest.mark.timeout(900)
@@ -91,7 +91,8 @@ class Clock:
             def now(cls, tz: dt.tzinfo | None = None) -> dt.datetime:
                 return dt.datetime.fromtimestamp(clock.now_ns // 10**9, tz)
 
-        monkeypatch.setattr(writer, "dt", SimpleNamespace(**{**vars(dt), "datetime": Stopped}))
+        for module in (record_inputs, writer):  # The first judges the time that a caller states.
+            monkeypatch.setattr(module, "dt", SimpleNamespace(**{**vars(dt), "datetime": Stopped}))
         monkeypatch.setattr(write, "timestamp", self.text)
 
     def text(self, back_ns: int = 0) -> str:

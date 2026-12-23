@@ -60,7 +60,7 @@ def build(runs: list[Run], source: dict[str, Any]) -> dict[str, Any]:
     return {
         "schema": SCHEMA, "source": source,
         "steps": len(steps), **_counts(steps), "layouts": layouts,
-        "commands": commands, "silent": {case: silence(case) for case in silent},
+        "commands": commands, "silent": {case: max(silence(case, run.layout) for run in runs) for case in silent},
         "uncompared_reasons": dict(sorted(reasons.items())),
         "advice_left_out": dict(sorted(left_out.items())),
         "classes": dict(sorted(classes.items(), key=lambda pair: (rank.get(pair[0], len(rank)), pair[0]))),

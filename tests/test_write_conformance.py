@@ -5,13 +5,14 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
 from write_conformance import score as scoring
 from write_conformance.cases import SAVED, Case, CaseError, saves
@@ -114,16 +115,18 @@ def test_a_run_in_which_the_engine_could_not_save_is_no_result() -> None:
 def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: pytest.MonkeyPatch) -> None:
     # A case whose save goes back to Python finds no difference whatever the engine does. When another case of its command
     # is served, only its own line can show that it tests nothing, or that it does again once the engine takes the call.
-    def told(python_made: str | None, why: str) -> list[str]:
-        monkeypatch.setitem(scoring.BY_ID, "edit_note/one", Case("edit_note/one", (), python=why))
+    def told(python_made: str | None, why: str, layouts: Sequence[str] = LAYOUTS) -> list[str]:
+        monkeypatch.setitem(scoring.BY_ID, "edit_note/one", Case("edit_note/one", (), python=why, python_in=layouts))
         run = score("open", *_twins({}, {"python_made": python_made}), "served")
         board = report.build([run], {"candidate": "served", "fixtures": ["open"]})
-        assert board["silent"] == ({"edit_note/one": why} if python_made else {})
+        assert board["silent"] == ({"edit_note/one": why if ROOT in layouts else ""} if python_made else {})
         return misdeclared([run])
 
     [silent], [outdated] = told("args_unported", ""), told(None, "not ported yet")
     assert "compares nothing" in silent and "out of date" in outdated
     assert told("args_unported", "not ported yet") == told(None, "") == []
+    # What holds in the other layout alone says nothing of this one.
+    assert told("args_unported", "not ported yet", (NESTED,)) == [silent] and told(None, "not ported yet", (NESTED,)) == []
 
 
 def test_a_case_with_a_refused_step_says_what_python_said_and_leaves_the_others_standing() -> None:

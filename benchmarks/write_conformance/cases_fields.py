@@ -35,7 +35,7 @@ def _replanned(**more: Any) -> Step:
 
 
 def _set_up(collection: str) -> Step:
-    """Python sets the collection up, and the engine adds the fields."""
+    """A collection of the case's own, to which the next rows add fields."""
     return Step("add_record", {
         "collection": collection, "new_collection": {"natural_key": ["tool"]}, "item": {"tool": "maul", "keeper": "Ines"},
         "why": "An invented loan."}, SAVED)

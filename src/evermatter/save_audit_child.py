@@ -167,8 +167,11 @@ def _text(
         elif (later := bodies.get((path, revision))) is not None:
             # The next save of the core on this page kept the bytes that this one had written.
             yield {"page": path, "classes": classes if later == sha256 else [stored_rows.UNPROVED], "stands": False}
-        else:
+        elif conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision > ?", (path, revision)).fetchone():
             yield {"page": path, "unchecked": "changed_since", "stands": False}
+        else:
+            # The page is gone or shows another text, and no commit says that it did that.
+            yield {"page": path, "classes": [*classes, stored_rows.UNPROVED]}
 
 
 # --- the rows ---------------------------------------------------------------------------------
@@ -227,8 +230,10 @@ class Again:
         if address not in derived or address not in stored:
             return  # a file of the review state, for one, has no such row
         at = columns[STORE, "pages"].index("mtime_ns")
-        file = self._conn.execute("SELECT mtime_ns FROM store_manifest JOIN store_pages USING (path, revision, sha256, mtime_ns) "
-                                  "WHERE path = ?", (path,)).fetchone()
+        # A file with a block of relationships has a hash of its own, and may be a later export than the one that gave the time.
+        file = self._conn.execute(
+            "SELECT p.mtime_ns FROM store_manifest AS m JOIN store_pages AS p USING (path, revision) "
+            "WHERE path = ? AND coalesce(m.canonical_sha256, m.sha256) = p.sha256 AND m.mtime_ns >= p.mtime_ns", (path,)).fetchone()
         if file and stored[address][at] < file[0]:
             derived[address] = (*derived[address][:at], stored[address][at], *derived[address][at + 1:])
 
@@ -271,12 +276,17 @@ class Rows:
             "JOIN collections AS c USING (collection_id) JOIN collection_manifests AS m USING (collection_id, manifest_version) "
             "WHERE i.row_id = ?", (row,)).fetchone()
         if newest is None:
-            return []
+            return ["items"]
         retracted, collection_id, version, path, text = newest
         if retracted is not None:
-            present = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
-            return [name for name, table in present.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
-                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()]
+            tables = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
+            present = {name for name, table in tables.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
+                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()}
+            # A row that was taken back has its own entry in the history. One that only reads so is lost to its owner.
+            if self._conn.execute("SELECT 1 FROM audit_effects WHERE row_id = ? AND txn_id = ? AND effect = 'retract'",
+                                  (row, retracted)).fetchone() is None:
+                present.add("items")
+            return [name for name in tables if name in present]
         manifest = collections.parse_manifest_bytes(
             self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
         values = typed_storage.version_values(self._conn, row, version)[0]

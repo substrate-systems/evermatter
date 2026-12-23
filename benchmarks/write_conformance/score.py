@@ -136,9 +136,9 @@ def _why(reply: Any) -> str:
     return f": {str(refusal.get('message'))[:300]}" if isinstance(refusal, dict) else ""
 
 
-def silence(case: str) -> str:
-    """Why ``case`` compares none of the engine's saves, as the case list says it."""
-    return BY_ID[case].python if case in BY_ID else ""
+def silence(case: str, layout: str) -> str:
+    """Why ``case`` compares none of the engine's saves in ``layout``, as the case list says it."""
+    return BY_ID[case].python if case in BY_ID and layout in BY_ID[case].python_in else ""
 
 
 def unheard(runs: list[Run]) -> dict[str, bool]:
@@ -154,9 +154,9 @@ def misdeclared(runs: list[Run]) -> list[str]:
 
     Python makes such a save in both twins, so the case finds no difference whatever the engine does.
     """
-    return [f"{case}: " + ("a save of the engine is compared, so its `python` is out of date" if silence(case) else
+    return [f"{case}: " + ("a save of the engine is compared, so its `python` is out of date" if silence(case, runs[0].layout) else
                            "Python made every save of it, so it compares nothing, and it does not say why (`Case.python`)")
-            for case, silent in unheard(runs).items() if silent != bool(silence(case))]
+            for case, silent in unheard(runs).items() if silent != bool(silence(case, runs[0].layout))]
 
 
 def idle(runs: list[Run]) -> list[str]:

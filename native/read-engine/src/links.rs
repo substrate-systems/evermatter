@@ -73,7 +73,7 @@ impl Links {
 }
 
 /// `context_refs.emitted`.
-fn emitted(text: &str) -> String {
+pub(crate) fn emitted(text: &str) -> String {
     let rest = SCHEMES.iter().find_map(|scheme| {
         let (head, rest) = text.split_at_checked(scheme.len())?;
         head.eq_ignore_ascii_case(scheme).then_some(rest)

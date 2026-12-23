@@ -14,7 +14,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from read_conformance.fixtures import FOLDERS
+from read_conformance.fixtures import FOLDERS, LAYOUTS, NESTED
 
 SAVED = "saved"
 READ = "read"
@@ -79,6 +79,8 @@ class Case(NamedTuple):
     fixture: str = OPEN
     #: Why Python makes every save of this case in the engine's twin too, so that the case compares none (`score.unheard`).
     python: str = ""
+    #: The layouts in which that is so.
+    python_in: Sequence[str] = LAYOUTS
 
     @property
     def command(self) -> str:
@@ -332,7 +334,7 @@ CASES: tuple[Case, ...] = (
         _observe(_ROSTER, "The rota follows the tide", kind="hypothesis", verdict="confirmed", as_of="2026-02-01",
                  links=[{"relation": "supports", "page": _TIDE}]),
         _read(_ROSTER, "units"), _read(_TIDE),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/linked_unit", (
         _read(_TIDE, "units"),
         Step("add_observation", lambda replies: {
@@ -340,7 +342,7 @@ CASES: tuple[Case, ...] = (
             "links": [{"relation": "supports", "page": _unit(0)(replies)}],
         }, SAVED),
         _read(_TIDE), _read(_ROSTER, "units"),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/twice", (
         _observe(_TIDE, "A first bell rang", category=["finding", "decision"]),
         _observe(_TIDE, "A second bell rang"), _read(_TIDE, "history"),
@@ -456,7 +458,7 @@ CASES: tuple[Case, ...] = (
             {"replace_all": True, "old_text": "Unicode title", "new_text": "Ein Überblick"},
             {"old_text": "Ünïcödé", "new_text": "港口 und Ölzeug"}]),
         _read(_UNICODE), _read(_UNICODE, "history"),
-        _observe(_ROSTER, "The night rota has two keepers"),
+        _observe(_ROSTER, "The night rota has two keepers", kind="finding"),  # only a unit of a kind has room for links
         _edit(_ROSTER, "link_observation", span="The night rota has two keepers", unlinked_reason=None,
               links=[{"relation": "supports", "page": _TIDE}, {"page": _UNICODE, "relation": "refines"}]),
         _read(_ROSTER, "units"),
@@ -585,7 +587,7 @@ CASES: tuple[Case, ...] = (
         _read("Lamp oil trial"),
         _create("Lamp wick trial", "Two wicks.\n\n## Observations\n- [finding] The broad wick smokes #harbor",
                 type="experiment", fields={"started": "2026-02-01", "größe": "klein", "farbe": "rot"}, expect="INVALID_ARGUMENT"),
-    )),
+    ), python=_PYTHONS),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
     Case("add_record/unicode", (_deliver("Ölzeug 港口", "2026-03-05", 7), _rows())),
@@ -595,20 +597,19 @@ CASES: tuple[Case, ...] = (
             "item": {"buoy": "north", "date": "2026-03-06", "lit": True}, "why": "An invented check.",
         }, SAVED),
         Step("query_records", {"collection": "Buoy checks"}, READ),
-    ), python=_PYTHONS),
+    )),
     Case("add_record/same_key", (_deliver("rope", "2026-01-02", 9, expect="RECORD_ID_CONFLICT"), _rows()), python=_REFUSED),
     Case("add_record/unknown_column", (
         Step("add_record", {"collection": _DELIVERIES, "item": {"item": "sail", "date": "2026-03-07", "colour": "white"},
                             "why": "An invented delivery."}, "SCHEMA_UNKNOWN_FIELD"),
     ), python=_REFUSED),
     Case("add_record/key_order", (
-        _row(_BOATS, {"zustand": "gut", "name": "Alte Möwe", "gewicht": {"value": 900, "unit": "kg"}, "farbe": "blau",
-                      "Ölstand": 3, "港": "north pier"}, new_collection={"natural_key": ["name"]}),
+        _row(_BOATS, {"zustand": "gut", "name": "Alte Möwe", "farbe": "blau", "Ölstand": 3, "港": "north pier"},
+             new_collection={"natural_key": ["name"]}),
         Step("query_records", {"collection": _BOATS}, READ),
-        _row(_BOATS, {"港": "south pier", "farbe": "rot", "Ölstand": 5, "name": "Graue Krähe", "zustand": "alt",
-                      "gewicht": {"unit": "kg", "value": 700}}),
+        _row(_BOATS, {"港": "south pier", "farbe": "rot", "Ölstand": 5, "name": "Graue Krähe", "zustand": "alt"}),
         Step("query_records", {"collection": _BOATS}, READ),
-        _row(_REPAIRS, {"teil": "Segel", "boot": "Alte Möwe", "kosten": 40},
+        _row(_REPAIRS, {"teil": "Segel", "gewicht": {"value": 9, "unit": "kg"}, "boot": "Alte Möwe", "kosten": 40},
              new_collection={"references": {"boot": _BOATS}, "natural_key": ["teil", "boot"]}),
         Step("query_records", {"collection": _REPAIRS}, READ),
         _row(_REPAIRS, {"teil": "Ruder", "ersatz": "Alte Möwe", "boot": "Graue Krähe", "anbei": "Alte Möwe", "größe": "klein"},
@@ -632,7 +633,7 @@ CASES: tuple[Case, ...] = (
         _deliver("sailcloth", "2026-03-09", 1), _amend(_reply(0, "id"), {"quantity": 2}),
         _amend(_reply(0, "id"), {"quantity": 5}, expect="STALE_ITEM"), _rows(),
     )),
-    Case("edit_record/absent_row", (_amend("aaaaaaa.bbbb", {"quantity": 5}, expect="ITEM_NOT_FOUND"),)),
+    Case("edit_record/absent_row", (_amend("aaaaaaa.bbbb", {"quantity": 5}, expect="ITEM_NOT_FOUND"),), python=_REFUSED),
     Case("add_record/body_and_date", (
         _deliver("anchor", "2026-03-10", 2, body="Two anchors, one *bent*.\n", effective_at="2026-03-11"), _rows(),
     )),
@@ -680,14 +681,14 @@ CASES: tuple[Case, ...] = (
     )),
     Case("add_plan_item/key_order", (
         Step("inspect_memory", {"operation": "records.describe"}, READ),
-        Step("manage_memory", _work_plan, SAVED),
+        Step("manage_memory", _work_plan, READ),  # `SAVED` asks for a row or a page as the proof, and it stores neither
         Step("add_plan_item", {
             "why": "An invented task.", "collection": _WORK,
-            "item": {"title": "Repair the north light", "kind": "outcome", "größe": "klein", **_AGREED, "area": "harbor"}}, SAVED),
+            "item": {"title": "Repair the north light", "kind": "outcome", "größe": "klein", **_AGREED}}, SAVED),
         Step("query_plan_items", {"collection": _WORK}, READ),
         Step("edit_plan_item", lambda replies: {
             "why": "An invented change.", "plan_item": replies[2]["id"], "collection": _WORK,
-            "changes": {"priority": "high", "größe": "groß", "area": "north pier"}}, SAVED),
+            "changes": {"priority": "high", "größe": "groß"}}, SAVED),
         Step("query_plan_items", {"collection": _WORK}, READ),
     )),
     # The kept original: no command of the first slice stores one, and `lost` must be able to see one change.
@@ -712,7 +713,7 @@ CASES: tuple[Case, ...] = (
     # in the tide log would take the core out of these. They use pages in which no case above leaves one.
     Case("add_observation/outside_page", (  # in the nested vault the link lands on a page that the store does not hold
         _observe(_LONG, "The lamp oil is paid from [[Harbor budget]]"), _read(_LONG), _read(_LONG, "units"),
-    ), python=_PYTHONS),
+    ), python=_PYTHONS, python_in=(NESTED,)),
     # Another writer comes between and changes something that the core's plan was made from: the page itself, a page that a
     # link leads to or could lead to, a page that names an Entity, or a page that every save shares. Its new pages are in
     # no index page yet, which the next new recap has to put right, so these come last.
@@ -742,12 +743,12 @@ CASES: tuple[Case, ...] = (
         _observe(_ICE_LINKS, "The rope of [[Ice rope notes]] holds", links=[{"relation": "supports", "page": "Ice rope notes"}],
                  meanwhile=(_renamed("Ice rope notes", "Ice line notes"),)),
         _read(_ICE_LINKS), _read(_ICE_LINKS, "units"), _read("Ice line notes"),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/meanwhile_twin_page", (  # two files of one name
         _observe(_ICE_LINKS, "The chisel of [[Ice chisel notes]] is blunt",
                  meanwhile=(_page("Ice chisel notes", 0xDB, "Ice yard/Ice chisel notes"),)),
         _read(_ICE_LINKS),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_lost_page", (
         _observe(_ICE_LINKS, "The ladder of [[Ice ladder notes]] broke", meanwhile=(Edit("Ice ladder notes"),)),
         _read(_ICE_LINKS),
@@ -756,19 +757,19 @@ CASES: tuple[Case, ...] = (
         _observe(_SAW, "The saw is as sharp as the pick", links=[{"relation": "supports", "page": "Ice pick notes"}],
                  meanwhile=(Edit("Ice pick notes"),), expect="RELATIONSHIP_END_NOT_FOUND"),
         _read(_SAW),
-    )),
+    ), python=_PYTHONS),
     Case("add_observation/meanwhile_entity", (  # an Entity gets another name, and the line has that name
         _observe(_SAW, "The harbor ice fleet came home", meanwhile=(
             Edit("Marlowe Tide Cooperative", "Marlowe Co-op", "Harbor ice fleet"),)),
         _read(_SAW), _read("Marlowe Tide Cooperative"),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_own_page_renamed", (
         _observe(_SAW, "The saw hangs by the door", meanwhile=(_renamed(_SAW, "Ice blade notes"),)),
         _read("Ice blade notes"), _read("Ice blade notes", "history"),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_own_page_lost", (
         _observe(_ICE_LINKS, "Nobody reads this line", meanwhile=(Edit(_ICE_LINKS),), expect="NOT_FOUND"),
-    )),
+    ), python=_OVERTAKEN),
     Case("add_observation/meanwhile_registry", (  # Python reads the registries for the core, so it makes the first save
         _observe(_ROSTER, "The rota was read before the registry moved", meanwhile=(
             Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote here.\n"),)),
@@ -823,19 +824,20 @@ CASES: tuple[Case, ...] = (
         _create("Ice store method", "Cover it as [[Ice cover notes]] says.\n\n## Observations\n- [finding] Straw holds #harbor",
                 meanwhile=(_page("Ice cover notes", 0xE0),)),
         _read("Ice store method"), _read("Ice cover notes"),
-    )),
+    ), python=_OVERTAKEN),
     Case("edit_note/meanwhile_linked_page", (
         _edit(_ROSTER, "replace_section", heading="Ice watch", new_text="Told in [[Ice guard notes]].", create_missing=True,
               meanwhile=(_page("Ice guard notes", 0xE1),)),
         _read(_ROSTER), _read("Ice guard notes"),
-    )),
+    ), python=_OVERTAKEN),
 )
 
 # Below the helpers and the names above, which each file of further cases takes from here.
 from .cases_changes import CASES as _CHANGES  # noqa: E402
+from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 
-CASES = (_FIRST, *CASES, *_CHANGES, *_FIELDS, *_TOTALS)
+CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_TOTALS)
 BY_ID = {case.id: case for case in CASES}

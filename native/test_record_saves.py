@@ -24,7 +24,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from functools import partial
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -368,7 +368,8 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
                 now["thread"] = threading.get_ident()
                 copied(f"{now['name']}.sqlite")
                 for folder in (RECORDS, PLANNING):
-                    shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder, dirs_exist_ok=True)
+                    with suppress(shutil.Error):  # A temporary file of the projector is gone before its turn.
+                        shutil.copytree(vault_root / folder, held / f"{now['name']}.files" / folder, dirs_exist_ok=True)
                 now["queued"] = self.connection.execute(
                     "SELECT EXISTS(SELECT 1 FROM projection_state WHERE pending_sha256 IS NOT NULL)").fetchone()[0] == 1
             return leaf(self, *args, **named)
@@ -404,6 +405,8 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
                 await collection(server, BOOK, TIDES, [{"vessel": "Skua"}])
             await asyncio.to_thread(save, vault_root, "Knowledge Base/_Schema/planning-values.yaml", VALUES)
             await plans(server)
+            # The projector writes the pages of the collections, and on a busy machine it comes after the first case.
+            await asyncio.to_thread(until, lambda: all((vault_root / folder).is_dir() for folder in (RECORDS, PLANNING)), 60)
             seen: dict[str, list[str]] = {}
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}

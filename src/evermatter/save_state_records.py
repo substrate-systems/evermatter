@@ -19,6 +19,7 @@ from . import (
     planning,
     read_engine_client,
     record_governance,
+    save_state_create,
     save_state_fields,
     save_state_rows,
     vault,
@@ -38,21 +39,24 @@ def state(vault_root: Path, *, plans: bool, call: Mapping[str, Any] | None = Non
     ``call`` is the save's own arguments as its public tool has them."""
     with read.snapshot(vault_root) as view:
         after = view.audit_point()  # first, so that everything below is at least as new
+    excluded = vault.EXCLUDED_FRONTMATTER_FIELDS | (planning._SYSTEM_FIELDS if plans else frozenset())  # noqa: SLF001
     return {
         "records": read_engine_client.records_frame_state(vault_root, {}, flat=True, pending_saves=0),
-        "record": {"vault": str(vault_root), "excluded": sorted(vault.EXCLUDED_FRONTMATTER_FIELDS),
+        "record": {"vault": str(vault_root), "excluded": sorted(excluded),
                    "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after)},
         "fields": save_state_fields.state(),
-        **_fields_in_order(call or {}),
         **({"plans": _plans(vault_root)} if plans else {}),
+        **_declaring(vault_root, call or {}),
     }
 
 
-def _fields_in_order(call: Mapping[str, Any]) -> dict[str, list[str]]:
-    """The fields of a new row as its caller wrote them, for a call that declares fields. The engine's JSON sorts them."""
-    item, options = call.get("item"), call.get("options")
-    declares = call.get("new_collection") or (options.get("new_fields") if isinstance(options, Mapping) else None)
-    return {"fields_in_order": list(item)} if declares and isinstance(item, Mapping) else {}
+def _declaring(vault_root: Path, call: Mapping[str, Any]) -> dict[str, object]:
+    """For a row that declares fields: the fields as its caller wrote them, whose order the engine's JSON does not keep,
+    and what a collection of its own is made from."""
+    item, options, creates = call.get("item"), call.get("options"), call.get("new_collection") is not None
+    if not isinstance(item, Mapping) or not (creates or isinstance(options, Mapping) and options.get("new_fields")):
+        return {}
+    return {"fields_in_order": list(item), **({"create": save_state_create.state(vault_root)} if creates else {})}
 
 
 def _registered(values: PlanningValues, name: str) -> list[str]:
