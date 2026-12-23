@@ -1593,6 +1593,24 @@ def _record(shadow: Path, key: str, value: object) -> None:
             conn.execute("INSERT INTO meta (key, value) VALUES (?, ?)", (key, value))
 
 
+def test_a_serving_record_without_a_fingerprint_still_takes_the_build_s_vectors(built) -> None:
+    """An older version left such a record. Copies that stand alone carry the build's exact space."""
+    vault, log, page, shadow = built
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+    serving = embeddings.get_embedding_index(vault)
+    _record(serving.path, recall_space.META_FINGERPRINT, None)
+    with contextlib.closing(sqlite3.connect(serving.path)) as conn, conn:
+        conn.execute("DELETE FROM chunks")
+        conn.execute("DELETE FROM semantic_unit_vectors")
+    assert serving.stored_text_vectors(f"{kb_dirname()}/{_LIVE}") == ({}, {})
+    assert serving.identity.fingerprint is None
+
+    assert embeddings.upsert_after_write_status(vault, [page]).status == "completed"
+
+    assert _passages_by(log, NEW) == []
+    assert _live_rows(vault, serving.path) == _live_rows(vault, shadow)
+
+
 @pytest.mark.parametrize("other", ["fingerprint", "model", "width"])
 def test_vectors_of_another_space_are_not_copied_from_the_build(built, monkeypatch, other) -> None:
     vault, log, page, shadow = built
