@@ -148,7 +148,8 @@ def holders(
         row = row_of(path)
         if result in found or row is None or not asked.stems <= row.stem_set:
             continue
-        text = own_text(row.body_norm, transcript=row.media_type == "video")
+        # A further part of a long transcript is a page of its own, and names no kind of file.
+        text = own_text(row.body_norm, transcript=row.media_type == "video" or row.part_of is not None)
         if asked.held_by(text):
             found.add(result)
         # The searched body holds the readings beside the words about the picture, so it can rule out the file.
@@ -163,7 +164,11 @@ def holders(
 
 
 def by_turns(
-    items: Iterable[T], leads: Callable[[T], bool], leading: int, released: Callable[[T], bool] | None = None
+    items: Iterable[T],
+    leads: Callable[[T], bool],
+    leading: int,
+    released: Callable[[T], bool] | None = None,
+    added: Callable[[T], bool] = lambda _item: False,
 ) -> Iterator[T]:
     """The next item that leads, then the next item of the list whatever its kind, and so on by turns.
 
@@ -172,24 +177,36 @@ def by_turns(
 
     An item that `released` refuses is not shown to the caller, so it takes no turn: it passes before the item that
     does. The rest then stands as if the list had never held it, and no gap tells the caller what it holds.
+
+    An item that leads and that `added` names is in the list only because it leads. The list without these is the
+    one that the second turn reads and whose places `r` counts, so an added item waits there for a first turn.
     """
     source = iter(items)
     passed: deque[T] = deque()
+    waiting: deque[T] = deque()
     end = object()
     while leading > 0:
-        for item in source:
-            if leads(item):
-                leading -= 1
-                yield item
-                break
-            passed.append(item)
+        if waiting:
+            leading -= 1
+            yield waiting.popleft()
         else:
-            break
+            for item in source:
+                if leads(item):
+                    leading -= 1
+                    yield item
+                    break
+                passed.append(item)
+            else:
+                break
         taken = False
         while not taken:
             item = passed.popleft() if passed else next(source, end)
             if item is end:
+                yield from waiting
                 return
+            if added(item):
+                waiting.append(item)
+                continue
             leading -= leads(item)
             taken = released is None or released(item)
             yield item

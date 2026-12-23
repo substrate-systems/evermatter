@@ -12,6 +12,7 @@
 - [x] 1.9 Give the second turn to the next picture of the input, whatever its kind.
 - [x] 1.10 Decide release before the turns, so that a withheld page neither counts nor takes a turn.
 - [x] 1.11 Leave the times and labels of a transcript out, and stop the look for the words at the deadline.
+- [x] 1.12 Give the pictures that only the turns bring to a rerank first turns alone.
 
 ## 2. Proof
 

@@ -9031,10 +9031,11 @@ def _find_semantic(
         built = {hit.path: hit for hit in hits}
         hits = [hit for hit in hits if hit.path not in extra_paths]
         if on_pictures:
-            # After the rerank, which has its own order, and after every page that dropped out and left its turn empty.
+            # Again, because a rerank has its own order. That order without the turns holds no brought picture.
             hits = list(picture_words.by_turns(
                 hits, lambda hit: hit.path in on_pictures, len(on_pictures),
                 None if picture_release is None else lambda hit: picture_release(hit.path),
+                lambda hit: hit.path in brought_paths,
             ))
         passage_preference = None
         if bundle.neutral_prefix:

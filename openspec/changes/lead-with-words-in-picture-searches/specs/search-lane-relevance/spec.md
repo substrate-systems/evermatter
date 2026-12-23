@@ -2,7 +2,7 @@
 
 ### Requirement: A Picture That Holds The Words Leads
 
-In a hybrid search restricted to pictures, by file kind or by recognised people, the first turn SHALL take the next picture whose own text holds every word of the query. The second SHALL take the next unplaced picture of the order that the search gives without this requirement, whatever it holds. The turns SHALL repeat, after a rerank too, and the rest SHALL follow the last such picture. So a picture that holds the words never ranks lower than in that order, and one at place r never below 2r.
+In a hybrid search restricted to pictures, by file kind or by recognised people, the first turn SHALL take the next picture whose own text holds every word of the query. The second SHALL take the next unplaced picture of the order that the search gives without this requirement, whatever it holds. The turns SHALL repeat, after a rerank too, and the rest SHALL follow the last such picture. So a picture at place r of that order never ranks below 2r.
 
 #### Scenario: One picture holds the word
 
@@ -72,6 +72,15 @@ When a search takes turns, the reranker SHALL score the leading results that it 
 
 - **WHEN** images that hold the query word fill every place that a rerank scores
 - **THEN** they stand in the order of the reranker, and no photo behind them takes a place before them
+
+### Requirement: Pictures Scored Only For The Turns Take First Turns
+
+A picture that a rerank scores only because of the turns is not in the order that the search gives without them, so it SHALL take first turns only. A picture that holds the words SHALL rank no lower than in that order, unless the reranker puts such a picture before it.
+
+#### Scenario: The reranker prefers the pictures that the turns brought
+
+- **WHEN** the limit is 10, images behind every place that a rerank scores hold the query word, and the reranker puts five of these first and one photo next
+- **THEN** that photo is the second result
 
 ### Requirement: A Picture's Own Text Is What Was Read Off It
 

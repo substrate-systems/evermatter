@@ -45,7 +45,9 @@ A rerank scores the first `3 × limit` results of the order without turns. Turns
 1. The pool is what it was without the rule: the first `3 × limit` results.
 2. Beside it stands the page that the turns alone would show, the first `limit` results of the output. A second turn on that page takes a picture from the first `limit` places of the input, which the pool holds. So only first turns bring new results. They are all holders, at most half of `limit`, rounded up: 5 for a page of 10.
 3. The reranker scores the pool and the new results. A caller's `rerank_max_candidates` and the ceiling of 300 bound the total. A result past that bound stays behind the scored ones, in its present order.
-4. The turns are taken over the reranked list.
+4. The turns are taken over the reranked list. A new result takes first turns only. The second turn reads the reranked list without the new results, which is the list that a search without this rule gives. Otherwise five new results that the reranker puts first would take the second turns too, and push the best photo from place 1 to place 6.
+
+A picture of the pool that holds the words can then stand behind new results that the reranker prefers, but never below `2r`. To keep that bound, the second turn can also place it before a new result that the reranker prefers.
 
 A search that decides by itself whether to rerank decides on the pool alone, as today. When the rerank does not run, the page is the one that a search without a rerank shows.
 
@@ -60,7 +62,9 @@ The order that a reader sees is then the rule over the released pages alone. A t
 
 This belongs in the search, before the page is cut, because all readers meet there. Files and a store both release a hit in one place after the search. Before it, the search cuts only what a content floor withholds from a reader who is not the owner, and in a store also what a rule withholds from that reader. A rule on the owner, and in file mode a rule on anyone, acts only after the search. The hosted projection refuses a search restricted to pictures.
 
-The cost: a picture search for a reader from whom something may be withheld decides up to 256 pages more, and its result is not kept in the shared cache, because the order is that reader's own.
+The cost: a picture search for a reader from whom something may be withheld decides more pages, until 256 are released or the word lanes name no more. Withheld pages come on top of the 256, and the deadline of the call ends the look. Its result is not kept in the shared cache, because the order is that reader's own. In a store, a release decision is a required read: when the deadline passes during one, the search ends without results.
+
+The rule promises this for the order alone. Which pages a search lists is decided before the rule and does not change: in file mode, a video that only a withheld frame matches is still listed.
 
 ### Own text
 
@@ -70,7 +74,7 @@ A word lane matches the whole page: title, tags and body are one index row per p
 |---|---|
 | Extracted text, as corrected | Title, file name, folder, tags |
 | Current readings by a client or a person, unless doubted | Caption, album, date and camera terms |
-| A video's transcript | Its times and speakers' labels |
+| A video's transcript, in its page and its further parts | Its times and speakers' labels |
 | The text of a video's frame or further part, for that video | Words that the reader was not sure of |
 | | Notes after the extracted text |
 | | Marks that stand for missing text, such as "(no text detected)" |

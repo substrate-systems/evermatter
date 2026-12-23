@@ -212,7 +212,7 @@ def test_an_explained_search_says_which_pictures_hold_the_words(vault: Path, mon
 
 
 def _row(text: str) -> SimpleNamespace:
-    return SimpleNamespace(body_norm=text, stem_set=frozenset(bm25.tokenize(text)), media_type="image")
+    return SimpleNamespace(body_norm=text, stem_set=frozenset(bm25.tokenize(text)), media_type="image", part_of=None)
 
 
 def _holders(query: str, rows: dict[str, str], opened: list[str]) -> set[str]:
@@ -312,10 +312,15 @@ def test_the_next_picture_with_the_words_and_the_next_of_the_list_take_turns(ran
 
 
 def _turns(kinds: str) -> list[int]:
-    """The places of `kinds` in the order the turns give: W holds the words, o does not, x is withheld."""
+    """The places of `kinds` in the order the turns give: W holds the words, o does not, x is withheld.
+
+    A holds the words too, and the list holds it only for the turns.
+    """
     released = (lambda place: kinds[place] != "x") if "x" in kinds else None
-    turns = picture_words.by_turns(range(len(kinds)), lambda place: kinds[place] == "W", kinds.count("W"), released)
-    return list(turns)
+    with_words = sum(kind in "WA" for kind in kinds)
+    return list(picture_words.by_turns(
+        range(len(kinds)), lambda place: kinds[place] in "WA", with_words, released, lambda place: kinds[place] == "A"
+    ))
 
 
 def test_no_picture_with_the_words_falls_and_no_other_falls_below_double_its_place() -> None:
@@ -324,6 +329,26 @@ def test_no_picture_with_the_words_falls_and_no_other_falls_below_double_its_pla
         assert sorted(order) == list(range(len(kinds)))
         for place, was in enumerate(order, start=1):
             assert place <= (was + 1 if kinds[was] == "W" else 2 * (was + 1)), kinds
+
+
+def test_a_picture_that_only_the_turns_bring_pushes_none_below_double_its_place() -> None:
+    # A rerank may put it anywhere in the list.
+    for kinds in (kinds for size in range(1, 9) for kinds in product("WoA", repeat=size)):
+        order = _turns("".join(kinds))
+        assert sorted(order) == list(range(len(kinds)))
+        for r, place in enumerate((place for place, kind in enumerate(kinds) if kind != "A"), start=1):
+            assert order.index(place) + 1 <= 2 * r, kinds
+        for kind in "WoA":
+            alike = [place for place in order if kinds[place] == kind]
+            assert alike == sorted(alike), kinds
+
+
+def test_a_speakers_label_in_a_further_part_of_a_transcript_is_not_a_word_in_it() -> None:
+    part = _row("# tour\n\n## extracted text\n\n[0:30] [speaker a]: hello")
+    part.media_type, part.part_of = None, "../tour.mp4.md"
+
+    assert picture_words.holders("speaker", [("tour", "tour.parts/2")], lambda _path: part, lambda _path: None) == set()
+    assert picture_words.holders("hello", [("tour", "tour.parts/2")], lambda _path: part, lambda _path: None) == {"tour"}
 
 
 def test_the_released_pictures_stand_as_if_the_withheld_ones_did_not_exist() -> None:
