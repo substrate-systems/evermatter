@@ -148,6 +148,10 @@ def _retract_material(conn, txn):
     return {"key": key, "retracted_version": version, "payload_hash": digest}
 
 
+#: The operations beside the control ones whose own number reads no stored version; `effects` says what it reads.
+_READ_NO_VERSION = ("retract", "rebaseline", "view_move")
+
+
 def effects(conn, txn, *, removed=False, check=None):
     """Reconstruct precisely the native v1 event's effect material; see `_effect_material` for ``removed``."""
     receipt = json.loads(txn["receipt_json"])
@@ -167,6 +171,8 @@ def effects(conn, txn, *, removed=False, check=None):
         return {"old_path": receipt["affected_paths"][0], "path": receipt["affected_paths"][1],
                 "generation": txn["generation_before"], "version": first[0]}
     material = _effect_material(conn, txn, removed=removed, check=check)
+    if removed and txn["operation"] != "bulk_upsert" and len(material) > 1:
+        _fail(txn, "an event that changes one row has several effects")
     return material if txn["operation"] == "bulk_upsert" else material[0] if material else None
 
 
@@ -318,8 +324,46 @@ def _verify_description(conn, txn, version):
         _fail(txn, "a collection description differs from its stored number")
 
 
-def _verify_removed(conn, cid, removed, *, check=None):
+#: What a named event may have written, and the rows of it that no event's number reads. Each takes the collection, the
+#: transaction that is not stored yet, and the operations that read no version.
+_UNREAD = {
+    "a stored version": (
+        "SELECT 1 FROM item_rows i JOIN version_identity v ON v.row_id=i.row_id "
+        "LEFT JOIN txns t ON t.txn_id=v.txn_id AND t.collection_id=i.collection_id "
+        "LEFT JOIN audit_effects e ON e.txn_id=v.txn_id AND e.row_id=v.row_id AND e.version_after=v.row_version "
+        "WHERE i.collection_id=:cid AND v.txn_id IS NOT :unstored AND NOT CASE WHEN t.operation IS NULL THEN 0 "
+        "WHEN t.operation='legacy_import' THEN t.legacy_event_json IS NULL "
+        "ELSE e.txn_id IS NOT NULL AND t.operation NOT IN (SELECT value FROM json_each(:blind)) END LIMIT 1"),
+    "a stored description": (
+        "SELECT 1 FROM collection_manifests m LEFT JOIN txns t ON t.txn_id=m.txn_id AND t.collection_id=m.collection_id "
+        "WHERE m.collection_id=:cid AND m.txn_id IS NOT :unstored "
+        "AND t.manifest_version_after IS NOT m.manifest_version LIMIT 1"),
+    "a stored source": (
+        "SELECT 1 FROM item_rows i JOIN version_source_bindings b ON b.row_id=i.row_id "
+        "LEFT JOIN txns t ON t.txn_id=b.auth_txn_id AND t.collection_id=i.collection_id "
+        "WHERE i.collection_id=:cid AND b.auth_txn_id IS NOT :unstored AND t.event_version IS NOT 2 LIMIT 1"),
+}
+
+
+def _verify_read(conn, cid, commit_seq, pending=None):
+    """Prove that an event's number reads each version, description and source that the collection holds.
+
+    A named event is proven in the form it has now. One that was given another operation, lost an effect or stands
+    under an earlier description would still fit a number made for that form, and what it wrote would be free.
+    What the ``pending`` transaction writes is read here only once that transaction is stored.
+    """
+    blind = json.dumps(sorted((*mutation_terminal.CONTROL_OPERATIONS, *_READ_NO_VERSION)))
+    for what, statement in _UNREAD.items():
+        if conn.execute(statement, {"cid": cid, "unstored": None if pending is None else pending["txn_id"],
+                                    "blind": blind}).fetchone() is not None:
+            raise chain.StoreChainError(commit_seq, f"no event's number reads {what}")
+
+
+def _verify_removed(conn, cid, removed, *, pending=None, check=None):
     """Prove every event and description that a complete removal names against its newest number."""
+    if removed.events or removed.descriptions:
+        _verify_read(conn, cid, max(
+            named.commit_seq for named in (*removed.events.values(), *removed.descriptions.values())), pending)
     if removed.events:
         found = {}
         for txn in _rows(conn.execute(
@@ -451,7 +495,7 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
         through = txn["txn_id"]
         if removed.open_at is None or through < removed.open_at:
             proven = through, business, generation
-    _verify_removed(conn, cid, removed, check=check)
+    _verify_removed(conn, cid, removed, pending=pending, check=check)
     if pending is not None:
         verify_event(conn, pending)
         describe(pending)

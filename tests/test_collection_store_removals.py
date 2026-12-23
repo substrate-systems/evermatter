@@ -63,10 +63,10 @@ def triggers(conn):
     return sorted(conn.execute("SELECT name,tbl_name,sql FROM sqlite_master WHERE type='trigger'"))
 
 
-def lifted(conn, table, statement, parameters=()):
-    """Run one change of a history table with exactly that table's update triggers away."""
+def lifted(conn, table, statement, parameters=(), *, verb="UPDATE"):
+    """Run one change of a history table with exactly that table's triggers on ``verb`` away."""
     taken = conn.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger' AND tbl_name=? "
-                         "AND sql LIKE '%BEFORE UPDATE%'", (table,)).fetchall()
+                         "AND sql LIKE ?", (table, f"%BEFORE {verb}%")).fetchall()
     for name, _ in taken:
         conn.execute(f'DROP TRIGGER "{name}"')
     conn.execute(statement, parameters)
@@ -690,6 +690,71 @@ def test_a_removal_that_names_a_second_event_of_the_same_number_does_not_hide_th
     chain.verify_store_chain(conn)
     lifted(conn, "item_versions", "UPDATE item_versions SET values_json=replace(values_json,'100','999') WHERE row_version=1")
     with pytest.raises(chain.StoreChainError, match="two events hold one stored number"):
+        cold(conn)
+
+
+def wrote(store, tmp_path, operation):
+    """A store whose newest event of ``operation`` wrote a version, a description or a source."""
+    if operation == "legacy_import":
+        root, path = _items(tmp_path, profile="records", values={"title": "First"}, body="Quiet.\n")
+        with _capture(tmp_path, root, path) as (audit, captured), store.connection:
+            store.connection.execute("BEGIN")
+            legacy_import.import_legacy_collection(store.connection, captured, audit=audit, context=CONTEXT)
+        return store.connection
+    create(store)
+    source = "Knowledge Base/Sources/count.md"
+    (store.root / source).parent.mkdir(parents=True)
+    (store.root / source).write_text("---\ntype: source\nexomem_id: 0c9a3f1e-1111-4222-8333-944455556666\n---\n\nCount.\n")
+    add(store, "First", sources=(source,))
+    if operation == "update":
+        change(store, "Quiet")
+    if operation == "bulk_upsert":
+        written = store.bulk_upsert_records(CID, rows=[{"item": {"title": "Second"}}, {"item": {"title": "Third"}}], why="capture", source=source,
+                                  expected_container_hash=store.current_guards(CID)[0])
+        assert written["committed"], written["rows"]
+    if operation == "revise":
+        text = store.connection.execute("SELECT manifest_text FROM collection_manifests").fetchone()[0]
+        revise(store, text, text + "\nQuiet.\n")
+    return store.connection
+
+
+@pytest.mark.parametrize("operation,table,change,reason", [
+    ("append", "txns", "operation='store_reconcile'", "reads a stored version"),
+    ("append", "txns", "operation='rebaseline'", "reads a stored version"),
+    ("update", "audit_effects", None, "reads a stored version"),
+    ("bulk_upsert", "audit_effects", None, "reads a stored version"),
+    ("bulk_upsert", "txns", "operation='append'", "several effects"),
+    ("legacy_import", "txns", "legacy_event_json='{}'", "reads a stored version"),
+    ("revise", "txns", "manifest_version_after=1", "reads a stored description"),
+    ("append", "txns", "event_version=1", "reads a stored source"),
+])
+def test_a_removal_does_not_free_what_an_event_wrote_by_giving_it_another_form(
+        store, tmp_path, operation, table, change, reason):
+    """A number made for the changed form fits it, so the rest of what the event wrote would be proven by nothing."""
+    conn = wrote(store, tmp_path, operation)
+    txn = dict(next(history._rows(conn.execute(
+        "SELECT * FROM txns WHERE operation=? ORDER BY txn_id DESC LIMIT 1", (operation,)))))
+    cold(conn)
+    if change is None:
+        conn.execute("PRAGMA foreign_keys=OFF")
+        last = conn.execute("SELECT max(ordinal) FROM audit_effects WHERE txn_id=?", (txn["txn_id"],)).fetchone()[0]
+        for name_, one, ordinal in (("version_source_bindings", "auth_txn_id", "auth_effect_ordinal"), (table, "txn_id", "ordinal")):
+            lifted(conn, name_, f"DELETE FROM {name_} WHERE {one}=? AND {ordinal}=?", (txn["txn_id"], last), verb="DELETE")
+    else:
+        if "operation='" in change and operation == "append":
+            facts = ("counts", "ids", "acknowledged_gap_codes", "gap_fingerprint", "checkpoint_snapshot_hash")
+            lifted(conn, table, "UPDATE txns SET receipt_json=? WHERE txn_id=?",
+                   (json.dumps(dict.fromkeys(facts, {})), txn["txn_id"]))
+        lifted(conn, table, f"UPDATE txns SET {change} WHERE txn_id=?", (txn["txn_id"],))
+    txn = dict(next(history._rows(conn.execute("SELECT * FROM txns WHERE txn_id=?", (txn["txn_id"],)))))
+    with pytest.MonkeyPatch.context() as trusting:
+        # The person who holds the file computes the number with a checker of their own.
+        trusting.setattr(history, "_fail", lambda *_: None)
+        number = history.removed_event_number(conn, txn)
+    forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {
+        removals.EVENTS: [f"{txn['event_hash']}:{number}"]}})
+    chain.verify_store_chain(conn)
+    with pytest.raises(chain.StoreChainError, match=reason):
         cold(conn)
 
 
