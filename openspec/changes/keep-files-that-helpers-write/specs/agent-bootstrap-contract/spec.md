@@ -1,8 +1,22 @@
 ## ADDED Requirements
 
+### Requirement: An upload ticket is not a save
+
+A client hook SHALL count a file as kept only when a reply proves it: a committed or already stored receipt from a save, or the receipt that the upload block prints in a shell result. A reply that only issues an upload ticket SHALL NOT count as a write to the knowledge base, for the file check and for the capture reminder.
+
+#### Scenario: A ticket without a send
+
+- **WHEN** a turn lands work, and its only Evermatter call is a `save_source` with `upload` whose reply issues a ticket, and nothing is sent
+- **THEN** the capture reminder fires as it does for a turn without a save
+
+#### Scenario: The upload block printed a receipt
+
+- **WHEN** the turn also ran the upload block and its output holds the receipt of the saved file
+- **THEN** the turn counts as a write and that file counts as kept
+
 ### Requirement: The Stop hook learns of files from reports
 
-On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL check for files that this session's work produced and that no save names. It SHALL learn of them from reports: the last assistant message of each helper or workflow helper that finished since the last look, and the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the check SHALL wait.
+On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look for files that this session's work produced and that are not proven kept. It SHALL learn of them from the last message of each helper or workflow helper that finished since the last look, and from the reply of the main conversation. It SHALL NOT depend on which tool wrote a file or carried a report. While the client reports a running helper or workflow, the check SHALL wait.
 
 #### Scenario: Helpers wrote reports and the conclusions were saved
 
@@ -26,7 +40,7 @@ On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL chec
 
 ### Requirement: The file check counts files by structure
 
-A file that a report names SHALL count when it is regular, visible, not empty and within the size limit, changed after that helper started or, for the main reply, since the last look, and lies outside every git working tree and the client's own configuration folder. A file in the same folder with the same file name extension SHALL count under the same tests. The hook SHALL NOT use a list of topic words or file types.
+A file that a report names SHALL count when it is regular, not empty and within the size limit, has no hidden part in its path, changed after that helper started or, for the main reply, since the last look, and lies outside every git working tree. A file in the same folder with the same file name extension SHALL count under the same tests. The hook SHALL NOT use a list of topic words or file types.
 
 #### Scenario: A report names one file of several
 
@@ -43,32 +57,37 @@ A file that a report names SHALL count when it is regular, visible, not empty an
 - **WHEN** a helper's report names a file that last changed before the helper started
 - **THEN** the hook does not name it
 
-### Requirement: The file check is one short reminder
+### Requirement: The file check is one short reminder with a full list
 
-The reminder SHALL give folders, counts and a bounded number of quoted file names. It SHALL say that `saving_without_asking` governs the saves, that scratch and program code are skipped, that an outside source which a conclusion cites is kept too, and that the user is told which files could not be kept. Its fixed text and its list SHALL each have a byte ceiling that a test asserts.
+The reminder SHALL give folders, counts, a bounded number of quoted names, and the path of one private file of the session that lists every file it covers. It SHALL say that `saving_without_asking` governs the saves, what to skip, that a cited outside source is kept too, and that the user is told which files could not be kept. Its text SHALL have byte ceilings that a test asserts. Only files that the list holds SHALL count as named.
 
 #### Scenario: Many files stay one short reminder
 
 - **WHEN** helpers wrote a hundred reports into one folder
-- **THEN** the reminder gives the folder, the count and at most eight names, within its byte ceilings
+- **THEN** the reminder gives the folder, the count, at most eight names and the path of the list, and the list holds all hundred
 
 #### Scenario: A file name cannot add a line
 
 - **WHEN** a file name holds a quote or a line break
-- **THEN** the reminder shows the name quoted and without control characters
+- **THEN** the reminder and the list show the name quoted and without control characters
 
-### Requirement: The file check names the same bytes once
+### Requirement: The file check names a file at most twice
 
-The check SHALL name the same bytes at most once in a session, and SHALL NOT name a file whose path or SHA-256 a successful save in the turn carries. It SHALL be separate from the capture reminder: a save in the turn, a missing landing and the cooldown SHALL NOT silence it, and it SHALL NOT change when the capture reminder or the episode ask fires. One Stop SHALL continue the turn at most once, and a continued Stop SHALL send nothing.
+The check SHALL name a file that is not proven kept once more at a later Stop, and SHALL NOT name it a third time. The limit SHALL hold for a path whose bytes change and for the same bytes under another path. A file that is proven kept SHALL NOT be named. A save in the turn, a missing landing and the cooldown SHALL NOT silence the check. One Stop SHALL continue the turn at most once, and a continued Stop SHALL send nothing.
 
-#### Scenario: Files are named once
+#### Scenario: A save was refused
 
-- **WHEN** a reminder named a file, and a later Stop finds the same bytes at the same path or at another one
-- **THEN** the hook does not name it again
+- **WHEN** a reminder named a report and the save of it was refused
+- **THEN** a later Stop names that report once more, and no Stop after that does
+
+#### Scenario: A log keeps changing
+
+- **WHEN** a helper's report names a log that a running program changes between all Stops
+- **THEN** the check names it at two Stops at most
 
 #### Scenario: A saved file is not named
 
-- **WHEN** a successful save in the turn carries the path or the SHA-256 of a report
+- **WHEN** a receipt in the transcript carries the SHA-256 of a report
 - **THEN** the hook does not name that report
 
 #### Scenario: Two checks are due
@@ -78,14 +97,14 @@ The check SHALL name the same bytes at most once in a session, and SHALL NOT nam
 
 ### Requirement: The file check stays local and bounded
 
-The hook SHALL call no service for the file check. It SHALL bound the transcripts, the bytes and the time that it spends, and SHALL continue an unfinished look at the next Stop. A missing or unreadable transcript, or state that cannot be written, SHALL give no reminder and no error.
+The hook SHALL call no service for the file check. It SHALL bound the transcripts, the bytes and the time that it spends, and SHALL continue an unfinished look at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
 
 #### Scenario: The time limit ends a look
 
 - **WHEN** the time limit ends a look before all helper transcripts were read
 - **THEN** the next Stop reads the remaining ones
 
-#### Scenario: State cannot be written
+#### Scenario: The list cannot be written
 
 - **WHEN** the hook cannot store which files it is about to name
-- **THEN** it sends no file check, so that none can repeat
+- **THEN** it sends no file check, so that none can repeat without end
