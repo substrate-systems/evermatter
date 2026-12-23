@@ -12,9 +12,10 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+
+from .. import mutation_terminal
 
 OPERATION = "statement_remove"
 #: The version of the fixed list that `history.removed_event_number` and `history.removed_description_number`
@@ -23,9 +24,8 @@ FORMAT = 1
 EVENTS = "removed_events"
 DESCRIPTIONS = "removed_descriptions"
 
-_HEX64 = "[0-9a-f]{64}"
-_EVENT = re.compile(f"({_HEX64}):({_HEX64})")
-_DESCRIPTION = re.compile(f"([1-9][0-9]*):({_HEX64}):({_HEX64})")
+_EVENT = mutation_terminal.CONTROL_ID_PATTERNS[EVENTS]
+_DESCRIPTION = mutation_terminal.CONTROL_ID_PATTERNS[DESCRIPTIONS]
 
 
 def number(kind: str, material: Mapping) -> str:

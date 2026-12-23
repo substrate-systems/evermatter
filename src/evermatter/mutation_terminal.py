@@ -3926,8 +3926,8 @@ CONTROL_ID_PATTERNS = {
     "member_sha256": _HEX64,
     "rows_digest": _HEX64,
     # The stored number, then the number of what a removal left; a description's version stands first.
-    "removed_events": re.compile(r"[0-9a-f]{64}:[0-9a-f]{64}"),
-    "removed_descriptions": re.compile(r"[1-9][0-9]{0,18}:[0-9a-f]{64}:[0-9a-f]{64}"),
+    "removed_events": re.compile(r"([0-9a-f]{64}):([0-9a-f]{64})"),
+    "removed_descriptions": re.compile(r"([1-9][0-9]{0,18}):([0-9a-f]{64}):([0-9a-f]{64})"),
 }
 
 

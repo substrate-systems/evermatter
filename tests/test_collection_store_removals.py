@@ -460,6 +460,28 @@ def test_a_warm_proof_refuses_a_finished_removal_whose_cut_does_not_fit(store):
             history.verify(conn, CID, proofs=proofs)
 
 
+def test_a_stop_between_two_named_events_leaves_nothing_proven(store, monkeypatch):
+    create(store)
+    for key, title in ((KEY, "First"), (OTHER, "Second")):
+        add(store, title, key, body=f"{WORDS}.\n")
+    forget(store)
+    conn, proofs, read, original = store.connection, history.PrefixProofs(), [], history.removed_event_number
+
+    class Stopped(Exception):
+        pass
+
+    def stop():
+        if read:
+            raise Stopped
+
+    with monkeypatch.context() as watched:
+        watched.setattr(history, "removed_event_number", lambda _conn, txn: read.append(txn) or original(_conn, txn))
+        with pytest.raises(Stopped):
+            history.verify(conn, CID, proofs=proofs, check=stop)
+    assert len(read) == 1 and proofs.collections.get(CID) is None
+    assert history.verify(conn, CID, proofs=proofs) == cold(conn)
+
+
 def test_an_open_list_does_not_count_and_nothing_else_may_follow_it(store, monkeypatch):
     create(store)
     add(store, WORDS, why=WORDS)
