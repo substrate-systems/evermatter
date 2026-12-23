@@ -1773,6 +1773,27 @@ def with_coverage(vault_root: Path, result: dict[str, Any], *, later_page: bool 
     """
     from .governance.principal import invocation_served
 
+    connected = connected_source(vault_root, result)
+    if connected is None:
+        return result
+    row, collection_id = connected
+    if later_page:
+        block: Any = ON_FIRST_PAGE
+    else:
+        block = coverage(vault_root, row, collection_id, served=False)
+        note = _lead(row, block) + (_stale(row, block) + _gap(row, block) + _unmarked(row, block))
+        # The note leads the block and the block leads the reply: an agent reads a long page of rows top
+        # down and, asked for a bare number, keeps what it met first.
+        block = {"note": note, **block} if note else block
+    invocation = invocation_served()
+    if invocation is None:
+        return {"coverage": block, **result}
+    invocation[_HELD_COVERAGE] = (collection_id, block)
+    return result
+
+
+def connected_source(vault_root: Path, result: Mapping[str, Any]) -> tuple[connected_sources.Provider, str] | None:
+    """The source that keeps the collection of a query reply, with the collection's id, or None for any other reply."""
     source = result.get("source")
     # A typed query names its collection in `source`; the plain query_records form, which agents use most, answers
     # with `collection_id` only.
@@ -1781,26 +1802,12 @@ def with_coverage(vault_root: Path, result: dict[str, Any], *, later_page: bool 
     else:
         collection_id = result.get("collection_id")
     if not isinstance(collection_id, str) or not collection_id:
-        return result
+        return None
     for state in source_runs.records(vault_root, "run"):
-        if state.get("collection_id") == collection_id:
-            row = connected_sources.provider(state["provider"], "source")
-            if row is None:
-                continue
-            if later_page:
-                block: Any = ON_FIRST_PAGE
-            else:
-                block = coverage(vault_root, row, collection_id, served=False)
-                note = _lead(row, block) + (_stale(row, block) + _gap(row, block) + _unmarked(row, block))
-                # The note leads the block and the block leads the reply: an agent reads a long page of rows top
-                # down and, asked for a bare number, keeps what it met first.
-                block = {"note": note, **block} if note else block
-            invocation = invocation_served()
-            if invocation is None:
-                return {"coverage": block, **result}
-            invocation[_HELD_COVERAGE] = (collection_id, block)
-            return result
-    return result
+        if (state.get("collection_id") == collection_id
+                and (row := connected_sources.provider(state["provider"], "source")) is not None):
+            return row, collection_id
+    return None
 
 
 #: The invocation's key for coverage that waits for the dispatcher to release its reply (`attach_coverage`).

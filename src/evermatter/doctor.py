@@ -25,6 +25,9 @@ import importlib
 import importlib.util
 import json
 import os
+import platform
+import plistlib
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -37,7 +40,15 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from . import __version__, cuda_containment, env_compat, install_info, media_types, process_memory
+from . import (
+    __version__,
+    cuda_containment,
+    env_compat,
+    install_info,
+    media_types,
+    process_memory,
+    service_python,
+)
 from .cli_ops import OpError
 from .collection_store.ownership import reader as ownership_reader
 from .kbdir import managed_join, managed_root, managed_root_label
@@ -133,6 +144,9 @@ class DoctorCheck:
     message: str
     remediation: str | None = None
     details: dict | None = None
+    #: False for a fault that a restart does not cause and a newer release may fix. The check still
+    #: shows `fail`; the report's `success`, which the upgrade and restart preflights read, ignores it.
+    blocks_start: bool = True
 
     def as_dict(self) -> dict:
         data = {
@@ -143,6 +157,8 @@ class DoctorCheck:
         }
         if self.details is not None:
             data["details"] = self.details
+        if not self.blocks_start:
+            data["blocks_start"] = False
         return data
 
 
@@ -153,7 +169,7 @@ class DoctorReport:
 
     @property
     def success(self) -> bool:
-        return not any(c.status == "fail" for c in self.checks)
+        return not any(c.status == "fail" and c.blocks_start for c in self.checks)
 
     def as_dict(self) -> dict:
         return {
@@ -170,6 +186,7 @@ def _check(
     remediation: str | None = None,
     *,
     details: dict | None = None,
+    blocks_start: bool = True,
 ) -> DoctorCheck:
     return DoctorCheck(
         id=id_,
@@ -177,6 +194,7 @@ def _check(
         message=message,
         remediation=remediation,
         details=details,
+        blocks_start=blocks_start,
     )
 
 
@@ -4073,7 +4091,7 @@ def _check_remote_probes() -> list[DoctorCheck]:
 
 
 def _check_latency() -> DoctorCheck:
-    """Independent ledger, activation-log and retained-ring latency evidence."""
+    """The judge's verdicts, then independent ledger, activation-log and retained-ring evidence."""
     from . import call_ledger, latency_watch, query_log
 
     details: dict[str, object] = {"contract_revision": latency_watch.contract_revision()}
@@ -4101,6 +4119,15 @@ def _check_latency() -> DoctorCheck:
             sources[name] = {"population": "retained", "observation_failures": live.failures}
         except Exception:  # noqa: BLE001 - one failed source cannot hide another
             sources[name] = {"population": "unavailable", "observation_failures": 1}
+    try:
+        judge = latency_watch.judged(now=now)
+        core, restarted, coverage = judge.verdicts(now=now), judge.restarted(now), judge.coverage(now)
+    except Exception:  # noqa: BLE001 - an unreadable judge is one more unavailable source
+        core, restarted, coverage = [], None, None
+        sources["latency-judge"] = {"failed_reads": 1, "population": "unavailable"}
+    details["core"] = core
+    core_text = latency_watch.core_summary(core) if core else "The sub-second commands could not be judged."
+    core_text = " ".join(filter(None, (restarted, coverage, core_text)))
     details["sources"] = sources
     # Caller identities stay internal to the watch for bootstrap isolation.
     details["rows"] = [{key: value for key, value in row.items() if key != "client"} for row in rows]
@@ -4109,11 +4136,17 @@ def _check_latency() -> DoctorCheck:
                 f"({row['samples']} known timings); dominant spans: "
                 + ", ".join(f"{span['name']} {span['ms']} ms over {span['calls']} call(s)"
                             for span in row["dominant_spans"][:3]) for row in rows if row["breach"]]
-    incomplete = details["contract_revision"] is None or any(source.get("failed_reads") or source.get("malformed_rows")
+    incomplete = restarted or details["contract_revision"] is None or any(source.get("failed_reads") or source.get("malformed_rows")
                      or source.get("unknown_window_rows") or source.get("observation_failures")
                      for source in sources.values())
-    if warnings:
-        return _check("latency", "warn", "; ".join(warnings),
+    if any(row["open"] for row in core):
+        return _check("latency", "fail", "; ".join([core_text, *warnings]),
+                      "Fix the slow command, or go back to a release that met the limit. "
+                      + latency_watch.CLOSING_RULE,
+                      details=details, blocks_start=False)
+    # nosemgrep: ep-word-set -- two of the judge's closed states.
+    if warnings or any(row["verdict"] in ("slow", "slow in bursts") for row in core):
+        return _check("latency", "warn", "; ".join([*warnings, core_text]),
                       "Read the independent source coverage and dominant spans in docs/observability.md.",
                       details=details)
     message = "No observed latency breach; acceptance is not measured."
@@ -4123,7 +4156,7 @@ def _check_latency() -> DoctorCheck:
         message += " Some populations have insufficient samples."
     if incomplete:
         message += " Source coverage is incomplete or unavailable."
-    return _check("latency", "warn" if incomplete else "pass", message, details=details)
+    return _check("latency", "warn" if incomplete else "pass", f"{message} {core_text}", details=details)
 
 
 #: The census window, the most rows one doctor run reads for it, and the most
@@ -4588,6 +4621,87 @@ def _check_unattended_upgrade() -> DoctorCheck:
     )
 
 
+def _is_python(path: str) -> bool:
+    return Path(path).name.lower().startswith("python")
+
+
+def _service_interpreter() -> str | None:
+    """The interpreter that the installed service's worker starts with.
+
+    None without an installed service, and for one that starts through a wrapper: asking a wrapper could start it.
+    """
+    from . import install_names, managed_runtime, state_move
+
+    if os.name == "nt":
+        # Release boundary: a service installed before the rename keeps its name; the D5 removal review drops the older names.
+        for name in ("evermatter", "exomem", "kb-mcp"):
+            application = (state_move._windows_service_parameters(name) or {}).get("Application")
+            if application:
+                return application if _is_python(application) else None
+        return None
+    install = install_names.current_posix_install(platform.system(), Path.home(), os.environ)
+    try:
+        unit = install.unit_path.read_bytes()
+        if platform.system() == "Darwin":
+            python = plistlib.loads(unit)["ProgramArguments"][0]
+        else:
+            starts = [line for line in unit.decode("utf-8").splitlines() if line.startswith("ExecStart=")]
+            python = managed_runtime.active_worker_python() or shlex.split(starts[-1].partition("=")[2])[0]
+        return python if _is_python(python) else None
+    except (OSError, ValueError, LookupError, plistlib.InvalidFileException):
+        return None
+
+
+def _running_build(python: str) -> str | None:
+    """The interpreter build that the running worker loaded, or None when no worker runs or the system does not say.
+
+    uv can move the link behind `python` while the worker runs, and the worker keeps what it loaded.
+    """
+    if not sys.platform.startswith("linux"):
+        return None
+    for pid, _rss, command, _private in _posix_process_samples():
+        if command.startswith(f"{python} ") and ("--transport" in command or ".service_manager worker" in command):
+            try:
+                return os.readlink(f"/proc/{pid}/exe")
+            except OSError:
+                return None
+    return None
+
+
+def _check_service_sqlite() -> DoctorCheck | None:
+    """Say which SQLite the service runs. An old one never fails doctor, which upgrades run before they start the service."""
+    python = _service_interpreter()
+    if python is None:
+        return None
+    installed = service_python.sqlite_of(python)
+    build = _running_build(python)
+    running = service_python.sqlite_of(build) if build else installed
+    if running is None:
+        return _check(
+            "service.sqlite", "warn", "Could not read which SQLite the service runs.",
+            f"Restart the service and run doctor again. If this stays, check that its Python starts: {python}",
+        )
+    found = ".".join(map(str, running))
+    details = {"python": python, "running": found, "installed": ".".join(map(str, installed or ())) or None}
+    if service_python.wal_reset_fixed(running):
+        return _check(
+            "service.sqlite", "pass", f"The service runs SQLite {found}, new enough for the Rust save core.", details=details,
+        )
+    if installed is not None and service_python.wal_reset_fixed(installed):
+        remediation = f"Restart the service. Its Python already has SQLite {details['installed']}."
+    else:
+        script = "pwsh -File scripts/upgrade.ps1" if os.name == "nt" else "bash scripts/upgrade.sh"
+        remediation = (
+            f"Run `{script}`, which moves the service to a Python with a newer SQLite. "
+            "If it warns that uv could not provide one, run `uv self update` and upgrade again."
+        )
+    return _check(
+        "service.sqlite", "warn",
+        f"The service runs SQLite {found}, too old for the Rust save core. Saves work and go through Python.",
+        remediation, details=details,
+    )
+
+
 def _check_legacy_tool_references() -> DoctorCheck:
     """Warn about permission rules and hooks of the user's that no server answers any more.
 
@@ -4945,6 +5059,8 @@ def _doctor_report(
     checks.append(_check_idempotency_store())
     checks.append(_check_managed_hook_refresh())
     checks.append(_check_unattended_upgrade())
+    if (service_sqlite := _check_service_sqlite()) is not None:
+        checks.append(service_sqlite)
     checks.append(_check_legacy_tool_references())
 
     return DoctorReport(profile=profile, checks=checks)
@@ -4966,7 +5082,8 @@ def render_human(report: DoctorReport) -> str:
         lines.append("")
         lines.append(status.upper())
         for check in rows:
-            lines.append(f"- {check.id}: {check.message}")
+            note = " (does not block an upgrade or restart)" if status == "fail" and not check.blocks_start else ""
+            lines.append(f"- {check.id}: {check.message}{note}")
             if check.remediation:
                 lines.append(f"  fix: {check.remediation}")
     return "\n".join(lines)
