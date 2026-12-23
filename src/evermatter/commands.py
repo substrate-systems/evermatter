@@ -206,6 +206,7 @@ from . import state_paths as state_paths_module
 from . import structured_files as structured_files_module
 from . import topic_brief as topic_brief_module
 from . import traversal_profiles as traversal_profiles_module
+from . import unit_listing as unit_listing_module
 from . import vault_skills as vault_skills_module
 from . import vocabulary_delta as vocabulary_delta_module
 from . import vocabulary_evidence as vocabulary_evidence_module
@@ -3185,7 +3186,30 @@ def op_find(
 
         # Projected retrieval serves another principal and has no face lane.
         raise face_search.owner_only()
-    if continuation is not None and projection_runtime is None:
+    # search_memory asks an owner's unit filter search for a complete list: its total, and a
+    # `continuation` that pages past the first page. Any other caller keeps its ordinary page.
+    unit_listing: unit_listing_module.UnitListing | None = None
+    if (
+        projection_runtime is None
+        and unit_listing_module.is_requested()
+        and not egress_module.caller_restricted(vault_root, purpose=purpose)
+    ):
+        unit_listing = unit_listing_module.for_request(
+            {
+                "query": query, "types": types, "projects": projects, "tags": tags, "speakers": speakers,
+                "file_types": file_types, "exclude_file_types": exclude_file_types,
+                "categories": categories, "kinds": kinds, "source_kinds": source_kinds,
+                "domains": domains, "relations": relations, "relation_of": relation_of,
+                "relation_direction": relation_direction, "filters": filters, "people": people,
+                "result_level": result_level, "limit": limit, "scope": scope, "mode": mode,
+                "prefer_compiled": prefer_compiled, "prefer_source_passages": prefer_source_passages,
+                "prefer_active": prefer_active, "prefer_used": prefer_used,
+                "widen_outside_kb": widen_outside_kb, "purpose": purpose, "temporal": temporal,
+            },
+            limit=limit,
+            continuation=continuation,
+        )
+    elif continuation is not None and projection_runtime is None:
         raise projection_runtime_module.ProjectedContinuationUnavailable(
             "INVALID_CONTINUATION: continuation is invalid or expired"
         )
@@ -3403,7 +3427,11 @@ def op_find(
                     dimension_check_out=dimension_check,
                     dimension_groups_out=dimension_groups,
                     partial_coverage_out=partial_coverage,
+                    unit_listing=unit_listing,
                 )
+            if unit_listing is not None and unit_listing.cursor is not None and not unit_listing.applied:
+                # Only a search that lists units completely mints a continuation; never serve a first page for one.
+                raise unit_listing_module.not_continuable()
         # Values of small datasets are a separate lane that `find` does not run. It answers an
         # unfiltered text query, and `annotate_hits` below releases its hits only at full level.
         if (
@@ -3647,8 +3675,10 @@ def op_find(
     )
     # An exact dimension scan stopped at its designed bound: no lane failed, and more matches may exist.
     partial_coverage_marker = sorted(set(partial_coverage)) or None
+    listing_fields = unit_listing_module.reply_fields(unit_listing)
     if (
-        timings_dict is None
+        not listing_fields
+        and timings_dict is None
         and timings_suppressed is None
         and warming is None
         and degraded_marker is None
@@ -3677,6 +3707,7 @@ def op_find(
         out["timings_suppressed"] = timings_suppressed
     if projected_continuation is not None:
         out["continuation"] = projected_continuation
+    out.update(listing_fields)
     if warming is not None:
         out["warming"] = warming
     if degraded_marker is not None:
@@ -7670,8 +7701,9 @@ def op_ask_memory(
 
         return passage_evidence.search_memory(vault_root, locals())
     with recall_timing_module.measure_recall(include_timings) as trace:
-        # Reuse request-local placement work; terminal egress opens fresh scopes.
-        with state_paths_module.resolution_scope():
+        # Reuse request-local placement work; terminal egress opens fresh scopes. A unit filter
+        # search lists its matches completely: a total, and a continuation past the first page.
+        with state_paths_module.resolution_scope(), unit_listing_module.requested():
             result = op_find(
                 vault_root,
                 query=query,
@@ -7885,6 +7917,32 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
+def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
+    """The first line of a page of a complete list: how many match in all, and the call for the rest."""
+    total, offset = int(envelope["total"]), int(envelope.get("offset") or 0)
+    noun = "match" if total == 1 else "matches"
+    if not offset and envelope.get("continuation") is None:
+        summary = f"Found {shown} {'match' if shown == 1 else 'matches'}."
+    elif not offset:
+        summary = f"Found {shown} of {total} {noun}."
+    elif shown:
+        summary = f"Showing matches {offset + 1} to {offset + shown} of {total}."
+    else:
+        summary = f"No matches left after the first {offset} of {total}."
+    if envelope.get("continuation") is not None:
+        following = max(1, min(shown, total - offset - shown))
+        summary += (
+            " Call search_memory again with the same arguments and more set to this reply's "
+            f"continuation for the next {following}."
+        )
+    if envelope.get("list_changed"):
+        summary = (
+            "The list changed since the first page, so a match may repeat or be missing; "
+            "search again without more for an exact list. " + summary
+        )
+    return summary
+
+
 def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     """Shape a search result for the agent: a summary, the hits, and one notice when partial.
 
@@ -7921,6 +7979,10 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
             "The dimension filter ran only on the best matches and kept "
             f"{kept} {'match' if kept == 1 else 'matches'}; more may exist."
         )
+    elif isinstance(envelope.get("total"), int) and (
+        hits or envelope.get("offset") or envelope.get("list_changed")
+    ):
+        summary = _listing_summary(len(hits), envelope)
     elif hits:
         summary = f"Found {len(hits)} {'match' if len(hits) == 1 else 'matches'}."
     elif during_parser_pass:

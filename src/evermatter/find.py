@@ -59,6 +59,7 @@ from . import (
     view_lag,
 )
 from . import ranking_config as _ranking_config
+from . import unit_listing as unit_listing_module
 from .find_types import (
     LENT_FRAME,
     LENT_PATH,
@@ -1809,6 +1810,7 @@ def find(
     dimension_check_out: dict[str, int] | None = None,
     dimension_groups_out: list[dimension_display.GroupRequest] | None = None,
     partial_coverage_out: list[str] | None = None,
+    unit_listing: unit_listing_module.UnitListing | None = None,
     _catalog_admission: Any | None = None,
     _pending_coverage: Any | None = None,
     _cache_probe: bool = False,
@@ -2402,6 +2404,14 @@ def find(
             decision="skipped",
             reason="result_level_unit",
         )
+        # A complete list is exact only when every eligible unit is a hit: a relation, person or
+        # dimension check on the hits, or a grouping, keeps the search's ordinary page.
+        listing = (
+            unit_listing
+            if unit_listing is not None and not relation_active and face_restriction is None
+            and dimension_check is None and not group_keys
+            else None
+        )
         unit_cache_key: tuple | None = None
         if cache_size > 0:
             with _span(timings, "freshness"):
@@ -2430,6 +2440,7 @@ def find(
                 resolved_config,
                 _origin_view(vault_root),
                 source_corrections.silence(vault_root),
+                None if listing is None else listing.cache_key(),
             )
             unit_cache_key = (unit_request_key, unit_fresh)
             with _span(timings, "cache_lookup", source=find_types.SOURCE_CACHE):
@@ -2440,6 +2451,8 @@ def find(
             if cached_units is not None and _current(cached_units[1]):
                 cached_hits = _cached_selection_hits(vault_root, cached_units[0], pending)
                 partial_coverage.extend(cached_units[2])
+                if listing is not None:
+                    listing.restore(cached_units[3])
                 _note_projection_lag()
                 if timings is not None:
                     timings.cache["hit"] = True
@@ -2500,6 +2513,7 @@ def find(
                 prepared_queries=_prepared_queries,
                 parent_reads=unit_reads,
                 _defer_hydration=True,
+                _listing=listing,
             )
         if relation_paths is not None:
             # A unit qualifies through its parent page (per-unit edge anchoring is
@@ -2553,7 +2567,10 @@ def find(
                 and not _budget_yielded() and _publishable()
             ):
                 with _FIND_CACHE_LOCK:
-                    _FIND_CACHE[unit_cache_key] = (copy.deepcopy(verified), _dependency(), tuple(partial_coverage))
+                    _FIND_CACHE[unit_cache_key] = (
+                        copy.deepcopy(verified), _dependency(), tuple(partial_coverage),
+                        None if listing is None else listing.result(),
+                    )
                     _FIND_CACHE_CHECKPOINTS.pop(unit_cache_key, None)
                     _FIND_CACHE.move_to_end(unit_cache_key)
                     _trim_find_cache(cache_size)
@@ -4365,8 +4382,13 @@ def _find_semantic_units(
     _candidate_window: _UnitCandidateWindow | None = None,
     _dimension_window: int | None = None,
     _dimension_parents: set[str] | None = None,
+    _listing: unit_listing_module.UnitListing | None = None,
 ) -> list[SemanticUnitHit]:
-    """Rank current, exactly eligible units through lexical and vector lanes."""
+    """Rank current, exactly eligible units through lexical and vector lanes.
+
+    With `_listing`, an exact plan's whole eligible list is ranked: the listing records its
+    length and the page it shows, and the hits are that page instead of the first `limit`.
+    """
     from . import lexstore
 
     def proposed_parents() -> set[str]:
@@ -4506,6 +4528,24 @@ def _find_semantic_units(
     )
     bound = window * _DIMENSION_MEMBER_WINDOWS
     exact_eligibility = dnf_clauses is not None or (indexed_dimensions and not pushed_dimensions)
+    # Only an exact plan read whole knows every eligible unit, and so how many there are.
+    listing = (
+        _listing
+        if exact_eligibility and limit is not None and max_catalog_candidates is None
+        and _candidate_window is None and _dimension_window is None
+        else None
+    )
+
+    def page_of(ordered_keys: Callable[[], list[unit_listing_module.Key]], *, recency: bool) -> slice:
+        # The first `limit`, or with a complete list the page it places in the whole order.
+        if listing is None:
+            return slice(0, limit)
+        start, stop = listing.place(ordered_keys(), recency=recency)
+        return slice(start, stop)
+
+    def key_of(unit_ref: str, record: tuple[Any, Any, int]) -> unit_listing_module.Key:
+        return (record[0].updated or "0000-00-00", record[0].rel_path, record[2], unit_ref)
+
     if exact_eligibility:
         # Exact eligibility is normal-table metadata only. Hybrid/vector
         # content ranking consumes this finite candidate set independently,
@@ -4519,8 +4559,9 @@ def _find_semantic_units(
             )
             exact_checkpoint = recall_checkpoint
             exact_allow_delta = True if repair is None else repair
+            # A complete list counts every eligible unit, so it reads the whole plan below.
             bounded_filter_only = (
-                not query.strip() and limit is not None
+                not query.strip() and limit is not None and listing is None
                 and (indexed_dimensions or not algebra.post_filter_required)
             )
             if bounded_filter_only:
@@ -4673,17 +4714,22 @@ def _find_semantic_units(
 
     if not query.strip():
         if not records:
+            if listing is not None:
+                listing.place([], recency=True)
             return finish([])
-        ordered = sorted(
-            records.values(),
-            key=lambda record: (
-                record[0].updated or "0000-00-00",
-                record[0].rel_path,
-                -record[2],
+        ordered_items = sorted(
+            records.items(),
+            key=lambda item: (
+                item[1][0].updated or "0000-00-00",
+                item[1][0].rel_path,
+                -item[1][2],
             ),
             reverse=True,
         )
-        selected = ordered if limit is None else ordered[:limit]
+        ordered = [record for _unit_ref, record in ordered_items]
+        selected = ordered if limit is None else ordered[
+            page_of(lambda: [key_of(*item) for item in ordered_items], recency=True)
+        ]
         ordered_hits = [
             _semantic_unit_hit(page, unit, bm25_rank=None, bm25_score=None)
             for page, unit, _source_order in selected
@@ -4701,6 +4747,8 @@ def _find_semantic_units(
         if not records:
             if candidate_window_exhausted and pushed_dimensions and limit is not None:
                 return widen()
+            if listing is not None:
+                listing.place([], recency=False)
             return finish([])
         needles = find_results.literal_needles(query.lower())
         ordered = sorted(
@@ -4730,7 +4778,9 @@ def _find_semantic_units(
         if candidate_window_exhausted and pushed_dimensions and limit is not None and short:
             # Recency is the final order, so only a short or superseded prefix needs more rows.
             return widen()
-        selected = ordered if limit is None else ordered[:limit]
+        selected = ordered if limit is None else ordered[page_of(
+            lambda: [key_of(record[1].unit_ref, record) for record in ordered], recency=not prefer_active,
+        )]
         hits = []
         for record in selected:
             hit = _semantic_unit_hit(record[0], record[1], bm25_rank=None, bm25_score=None)
@@ -4872,6 +4922,8 @@ def _find_semantic_units(
     if not records:
         if candidate_window_exhausted and pushed_dimensions and limit is not None:
             return widen()
+        if listing is not None:
+            listing.place([], recency=False)
         if candidate_window_exhausted and _candidate_window is None and failed_out is not None:
             failed_out.append(_CANDIDATE_WINDOW_LANE)
             _record_degradation(_CANDIDATE_WINDOW_LANE)
@@ -4999,7 +5051,9 @@ def _find_semantic_units(
         ]
 
     if limit is not None:
-        final_ranking = final_ranking[:limit]
+        final_ranking = final_ranking[page_of(
+            lambda: [key_of(unit_ref, records[unit_ref]) for unit_ref in final_ranking], recency=False,
+        )]
     if candidate_window_exhausted and pushed_dimensions and limit is not None and len(final_ranking) < limit:
         return widen()
     if (candidate_window_exhausted and _candidate_window is None

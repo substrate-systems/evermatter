@@ -287,3 +287,153 @@ def test_nonempty_frame_text_inherits_parent_category_without_a_walk(
     )
 
     assert [hit.path for hit in hits] == ["Knowledge Base/Evidence/clip.mp4.md"]
+
+
+# --- A complete list: search_memory's unit filter search counts and pages every match ----------
+
+_GOAL_FILTER = {"unit.category": {"$eq": "config"}}
+
+
+def _listing_vault(tmp_path: Path, pages: int, units: int) -> Path:
+    """A vault of `pages` pages, each holding `units` config units and one rule unit; page `n` is
+    updated on day `n`, so the newest page lists first."""
+    from conftest import initialize_vault_state_offline
+
+    vault = tmp_path / "listing"
+    vault.mkdir()
+    initialize_vault_state_offline(vault, source="complete list fixture")
+    for page in range(pages):
+        _write_listing_page(vault, page, units, updated=f"2026-{1 + page // 28:02d}-{1 + page % 28:02d}")
+    _refresh_catalog(vault)
+    return vault
+
+
+def _write_listing_page(vault: Path, page: int, units: int, *, updated: str) -> None:
+    body = "\n".join(f"- [config] listed p{page:03d} u{unit} ^p{page:03d}u{unit}" for unit in range(units))
+    path = vault / "Knowledge Base" / "Notes" / f"listed-{page:03d}.md"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    page_id = uuid.uuid5(uuid.NAMESPACE_URL, f"complete-list:{page}")
+    path.write_text(
+        f"---\ntype: insight\ntitle: listed {page:03d}\nexomem_id: {page_id}\nstatus: active\n"
+        f"updated: {updated}\n---\n\n# listed {page:03d}\n\n{body}\n- [rule] other p{page:03d} ^r{page:03d}\n",
+        encoding="utf-8",
+    )
+
+
+def _refresh_catalog(vault: Path) -> None:
+    _seed_live_freshness(vault, sorted(vault.rglob("*.md")))
+    lexstore.ensure_fresh(vault)
+    find_module.clear_cache()
+
+
+def _search_page(vault: Path, *, limit: int, more: str | None = None, filters: dict | None = None) -> dict:
+    from evermatter import commands
+
+    return commands.op_ask_memory(
+        vault, query="", filters=filters or _GOAL_FILTER, scope="kb-only", mode="keyword",
+        limit=limit, continuation=more, graph=False,
+    )
+
+
+def _labels(reply: dict) -> list[str]:
+    return [hit["excerpt"].removeprefix("listed ") for hit in reply["hits"]]
+
+
+def _expected_order(pages: int, units: int) -> list[str]:
+    return [f"p{page:03d} u{unit}" for page in reversed(range(pages)) for unit in range(units)]
+
+
+@needs_fts5
+def test_a_cut_list_reports_its_exact_total_and_keeps_todays_first_page(tmp_path: Path) -> None:
+    """Catches a total that counts more or fewer than match, and a first page that differs from
+    the search without a complete list."""
+    vault = _listing_vault(tmp_path, pages=12, units=2)
+    plain = find_module.find(
+        vault, query="", filters=_GOAL_FILTER, scope="kb-only", mode="keyword", graph=False, limit=5,
+    )
+    find_module.clear_cache()
+
+    reply = _search_page(vault, limit=5)
+
+    assert reply["total"] == 24
+    assert [hit["excerpt"] for hit in reply["hits"]] == [hit.excerpt for hit in plain]
+    assert reply["user_summary"].startswith(
+        "Found 5 of 24 matches. Call search_memory again with the same arguments and more set to "
+        "this reply's continuation for the next 5."
+    )
+    whole = _search_page(vault, limit=50)
+    assert (whole["user_summary"], whole["total"], "continuation" in whole) == ("Found 24 matches.", 24, False)
+
+
+@needs_fts5
+def test_paging_past_one_hundred_returns_every_match_once_in_order(tmp_path: Path) -> None:
+    """Catches the 100-hit ceiling, a page that repeats or skips a unit, and a page out of order."""
+    vault = _listing_vault(tmp_path, pages=46, units=5)
+    seen: list[str] = []
+    more = None
+    summaries = []
+    while True:
+        reply = _search_page(vault, limit=100, more=more)
+        summaries.append(reply["user_summary"].split(" Call")[0])
+        seen.extend(_labels(reply))
+        more = reply.get("continuation")
+        if more is None:
+            break
+
+    assert seen == _expected_order(46, 5)
+    assert summaries == [
+        "Found 100 of 230 matches.", "Showing matches 101 to 200 of 230.", "Showing matches 201 to 230 of 230.",
+    ]
+
+
+@needs_fts5
+def test_a_save_between_pages_says_the_list_changed_instead_of_hiding_it(tmp_path: Path) -> None:
+    """Catches a continued page that serves a reordered list as if it were exact."""
+    vault = _listing_vault(tmp_path, pages=6, units=2)
+    first = _search_page(vault, limit=4)
+    # The oldest page is saved again with today's date: it moves to the top of the list.
+    _write_listing_page(vault, 0, 2, updated="2026-12-23")
+    _refresh_catalog(vault)
+
+    second = _search_page(vault, limit=4, more=first["continuation"])
+
+    assert second["list_changed"] is True
+    assert second["user_summary"].startswith(
+        "The list changed since the first page, so a match may repeat or be missing; "
+        "search again without more for an exact list."
+    )
+    # The page resumes after the last unit shown, in the list as it stands now.
+    assert _labels(first) == ["p005 u0", "p005 u1", "p004 u0", "p004 u1"]
+    assert _labels(second) == ["p003 u0", "p003 u1", "p002 u0", "p002 u1"]
+    unchanged = _search_page(vault, limit=4, more=_search_page(vault, limit=4)["continuation"])
+    assert "list_changed" not in unchanged
+
+
+@needs_fts5
+def test_a_continuation_from_another_search_is_refused_naming_what_to_change(tmp_path: Path) -> None:
+    """Catches a continuation that silently pages a different search."""
+    from evermatter import cli_ops
+
+    vault = _listing_vault(tmp_path, pages=6, units=2)
+    token = _search_page(vault, limit=4)["continuation"]
+
+    with pytest.raises(cli_ops.OpError) as refused:
+        _search_page(vault, limit=4, more=token, filters={"unit.category": {"$eq": "rule"}})
+
+    assert refused.value.code == "INVALID_CONTINUATION"
+    assert refused.value.message == "This more value continues a different search."
+    assert "same query, filters, scope and limit" in refused.value.remediation
+
+
+@needs_fts5
+def test_a_continuation_passes_the_egress_credential_scrubber_unchanged(tmp_path: Path) -> None:
+    """Catches a continuation that the reply's credential scrubber replaces with its notice, which
+    leaves the agent nothing to send back."""
+    from evermatter.governance import scrubber
+
+    vault = _listing_vault(tmp_path, pages=6, units=2)
+    reply = _search_page(vault, limit=4)
+
+    scrubbed, blocked = scrubber.scrub_value(reply)
+
+    assert (scrubbed["continuation"], blocked) == (reply["continuation"], False)
