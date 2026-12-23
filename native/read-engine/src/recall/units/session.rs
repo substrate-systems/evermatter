@@ -273,7 +273,7 @@ impl<'a> Session<'a> {
         }
         let own = self.reader.stored_frontmatter(path)?.ok_or(Reason::PageUnported)?;
         let page = Page { path: path.to_owned(), own };
-        if !page.kind()?.is_some_and(|kind| rules.compiled.contains(&kind)) || self.broad(&page)? {
+        if !page.kind()?.is_some_and(|kind| rules.compiled.contains(&kind)) || self.broad(&page) {
             return Ok(None);
         }
         let status = match page.own.get("status") {
@@ -293,22 +293,13 @@ impl<'a> Session<'a> {
         Ok((!replaced).then_some(page))
     }
 
-    fn broad(&self, page: &Page) -> Result<bool, Reason> {
-        let tags: Vec<&str> = match page.own.get("tags") {
-            None | Some(Value::Null) => return Ok(false),
-            Some(Value::Array(tags)) => {
-                tags.iter().map(|tag| tag.as_str().ok_or(Reason::PageUnported)).collect::<Result<_, _>>()?
-            }
-            // Python reads a list alone (`activation.structurally_placed`): `tags: hub` makes no hub.
-            Some(_) => return Ok(false),
-        };
-        for tag in tags {
-            let tag = fold::casefold(tag.trim_matches(space));
-            if tag.is_some_and(|tag| self.rules.broad_tags.contains(tag.trim_start_matches('#'))) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
+    /// Python reads a list alone (`activation.structurally_placed`): `tags: hub` makes no hub. Neither does a tag that is
+    /// a number or a day.
+    fn broad(&self, page: &Page) -> bool {
+        let Some(Value::Array(tags)) = page.own.get("tags") else { return false };
+        tags.iter().filter_map(Value::as_str).filter_map(|tag| fold::casefold(tag.trim_matches(space))).any(|tag| {
+            self.rules.broad_tags.contains(tag.trim_start_matches('#'))
+        })
     }
 
     /// The units of a page that have an address and no fault.

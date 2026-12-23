@@ -634,8 +634,8 @@ ONE = pytest.mark.parametrize("engine", [1 << 30], indirect=True)
 
 @ONE
 def test_the_newest_note_is_the_state_though_it_has_no_title_property(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
-    """A person who asks about the Marrow depot hears "Depot opens at eight" as its latest note, though a newer note says
-    that it is closed. The newer note has its title only as a heading, and the engine passes over it."""
+    """A newer note says that the Marrow depot is closed, and it has its title only as a heading. The engine passed over it
+    and told a person who asked that the latest note is "Depot opens at eight"."""
     note = "---\ntype: insight\nstatus: active\n{}updated: {}\n---\n\n# {}\n\nAbout [[Products/marrow-depot]].\n"
     pages = {
         "Knowledge Base/Products/marrow-depot.md": "---\ntype: note\ntitle: Marrow depot\n---\n\n# Marrow depot\n\nThe depot by the harbour.\n",
@@ -650,7 +650,7 @@ def test_the_newest_note_is_the_state_though_it_has_no_title_property(engine, tm
 @ONE
 def test_a_note_without_front_matter_is_a_state_too(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """The only note about the Copper lamp is plain Markdown without front matter. Python names it as the lamp's latest
-    note; the engine says nothing of any state, so the lamp looks as if nothing were known of it."""
+    note. The engine said nothing of any state, as if nothing were known of the lamp."""
     pages = {
         "Knowledge Base/Products/copper-lamp.md": "---\ntype: note\ntitle: Copper lamp\n---\n\n# Copper lamp\n\nIt hangs by the door.\n",
         "Knowledge Base/Notes/Insights/lamp-is-cracked.md": "# Lamp is cracked\n\nAbout [[Products/copper-lamp]].\n",
@@ -661,12 +661,13 @@ def test_a_note_without_front_matter_is_a_state_too(engine, tmp_path, monkeypatc
 
 
 @ONE
-def test_a_page_with_its_tag_as_plain_text_keeps_its_rules_in_force(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
+@pytest.mark.parametrize("tags", ["hub", "[2026, kiln]"])
+def test_a_page_with_its_tag_as_plain_text_keeps_its_rules_in_force(engine, tmp_path, monkeypatch, packets, coordinator_url, tags):  # noqa: F811
     """The page on the Tallow kiln holds a decision and a preference. Its front matter says `tags: hub` and not
-    `tags: [hub]`. Python serves the rule and the position; the engine takes the page for a hub, leaves both out, and says
-    that there is none."""
+    `tags: [hub]`, so it is no hub, and Python serves both. The engine took it for a hub and said that there is none. It
+    refused the page when a tag was a number."""
     pages = {"Knowledge Base/Notes/Insights/tallow-kiln.md": (
-        "---\nevermatter_id: 2eab97f1-5f25-4bb5-a6ec-1606b0ee0950\ntype: insight\nstatus: active\ntags: hub\n"
+        "---\nevermatter_id: 2eab97f1-5f25-4bb5-a6ec-1606b0ee0950\ntype: insight\nstatus: active\ntags: " + tags + "\n"
         "title: Tallow kiln schedule\n---\n\n# Tallow kiln schedule\n\n"
         "- [decision] The kiln fires on Mondays ^monday\n- [preference] A slow candle suits the kiln ^candle\n"
     )}
@@ -725,7 +726,7 @@ def test_a_method_beside_a_block_that_replaces_one_of_another_page(engine, tmp_p
 @ONE
 def test_a_follow_up_is_about_the_page_that_was_named_and_not_its_neighbour(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """A person asks what the Tallow works ledger says, and then "Draft it". Python goes on with the ledger. The engine
-    offers the Tallow works beside it as an open question, only because the two pages are linked."""
+    offered the Tallow works beside it as an open question, only because the two pages are linked."""
     pages = {
         "Knowledge Base/Products/tallow-works.md": page(1, "Tallow works", "Candles are poured here.", "note"),
         "Knowledge Base/Products/tallow-works-ledger.md": page(2, "Tallow works ledger", "The costs of the [[Products/tallow-works]].", "note"),
@@ -739,7 +740,7 @@ def test_a_follow_up_is_about_the_page_that_was_named_and_not_its_neighbour(engi
 @ONE
 def test_a_question_word_in_an_earlier_message_does_not_name_a_collection(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """The earlier message shares two words with the collection's title and asks "how much". To Python the message names
-    nothing for sure, so "Draft it" is about nothing known. The engine counts the question word as evidence and says
+    nothing for sure, so "Draft it" is about nothing known. The engine counted the question word as evidence and said
     that the turn is about the collection."""
     args = after("Draft it", "How much is in the store of marrow?")
     packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, {}, args, (collection("Marrow store"),))
@@ -750,7 +751,7 @@ def test_a_question_word_in_an_earlier_message_does_not_name_a_collection(engine
 @ONE
 def test_a_refresh_finds_a_collection_by_its_short_name(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """An agent refreshes its task on "the Marrow", which is the collection "Marrow (old)". Python finds the collection
-    and reads its rows. The engine says that the turn reached nothing."""
+    and reads its rows. The engine said that the turn reached nothing."""
     args = {"turn": "late", "trigger": "task_refresh", "conversation": {"focus": "How full is the Marrow?"}}
     packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, {}, args, (collection("Marrow (old)"),))
     assert reached(packet) == [("Marrow (old)", "resolved")]
@@ -760,7 +761,7 @@ def test_a_refresh_finds_a_collection_by_its_short_name(engine, tmp_path, monkey
 @ONE
 def test_a_vault_with_a_collection_lists_the_same_pages_for_a_title(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """Seven notes are titled "Tallow press", and the reply has room for three. In a vault that holds a collection, Python
-    scores them in another way than the engine, so the two show other notes in another order."""
+    counts the words of other pages than in one without. The engine did not, and showed other notes in another order."""
     bodies = {
         "Insights/tallow-press": "It stands in the yard and was bought from a chandler who had no room for it.",
         "Patterns/tallow-press": "Press the tallow twice in the press.",
@@ -782,8 +783,8 @@ def test_a_vault_with_a_collection_lists_the_same_pages_for_a_title(engine, tmp_
 
 @ONE
 def test_a_turn_that_names_thirty_pages_counts_what_it_leaves_out(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
-    """A person pastes a list of thirty pages. Python keeps at most 24 of the things that a turn may mean, and the engine
-    keeps all of them, so the two say another number of pages that are not shown."""
+    """A person pastes a list of thirty pages. Python keeps at most 24 of the things that a turn may mean. The engine kept
+    all of them, and named another number of pages that are not shown."""
     titles = [f"Tallow works {at}" for at in range(100, 130)]
     pages = {f"Knowledge Base/Products/{title.lower().replace(' ', '-')}.md": page(at, title, "Candles.", "note")
              for at, title in enumerate(titles)}
@@ -796,7 +797,7 @@ def test_a_turn_that_names_thirty_pages_counts_what_it_leaves_out(engine, tmp_pa
 @ONE
 def test_a_page_without_a_date_does_not_come_before_one_with_an_odd_date(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
     """Two pages each hold a preference; one has no `updated`, the other says `updated: soon`. To Python neither has a
-    date, so the later page's comes first. The engine takes the missing date for a day of the year nought and puts that
+    date, so the later page's comes first. The engine took the missing date for a day of the year nought and put that
     page's preference first."""
     undated = page(1, "Copper lamp", "- [preference] A brass wick suits it ^wick")
     odd = page(2, "Sable shed", "- [preference] A tin roof suits it ^roof").replace("title:", "updated: soon\ntitle:", 1)
@@ -809,8 +810,8 @@ def test_a_page_without_a_date_does_not_come_before_one_with_an_odd_date(engine,
 
 @ONE
 def test_the_origins_of_a_lead_stand_in_order(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
-    """The turn's words find a collection and the focus's words claim it. Python lists the origins as turn, focus; the
-    engine as focus, turn. A person sees no other fact, but the reply and its generation are not the same."""
+    """The turn's words find a collection and the focus's words claim it. Python lists the origins as turn, focus. The
+    engine wrote focus, turn: the same facts, and another generation of the reply."""
     named = ("Copper lamp", "Marrow depot", "Sable shed", "Ivory gate", "Harbour crane", "Kiln yard")
     pages = {f"Knowledge Base/Products/{title.lower().replace(' ', '-')}.md": page(at, title, "Built of oak.", "note")
              for at, title in enumerate(named)}
@@ -824,8 +825,8 @@ def test_the_origins_of_a_lead_stand_in_order(engine, tmp_path, monkeypatch, pac
 
 @ONE
 def test_the_keys_of_a_refresh_stand_in_order(engine, tmp_path, monkeypatch, packets, coordinator_url):  # noqa: F811
-    """With `trigger=task_refresh` and little room, Python writes `trigger` and `intent_resolution` before `next_action`,
-    and the engine after it. The same things are said, but the reply is not the same byte for byte."""
+    """With `trigger=task_refresh` and little room, Python writes `trigger` and `intent_resolution` before `next_action`.
+    The engine wrote them after it, so the reply was not the same byte for byte."""
     packet, reply = told(engine, tmp_path, monkeypatch, packets, coordinator_url, {},
                          {"turn": "late", "max_chars": 500, "trigger": "task_refresh"})
     assert {"trigger", "next_action"} <= set(packet)
