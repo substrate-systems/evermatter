@@ -14672,9 +14672,10 @@ def _delete_derived_rows(conn: sqlite3.Connection) -> None:
 
 
 def clear_derived_rows(conn: sqlite3.Connection) -> None:
-    """Empty the graph in the caller's transaction, for an owner that derives every page again before it serves.
+    """Empty the graph in the caller's transaction, for an owner that derives every page again.
 
-    A unit link projection that was current stays current: it is as empty as the graph that it projects.
+    That owner admits no reader before then. A unit link projection that was current stays current:
+    it is as empty as the graph that it projects.
     """
     current = unit_links_generation_current(conn)
     _delete_derived_rows(conn)
