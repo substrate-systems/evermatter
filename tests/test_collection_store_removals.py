@@ -423,7 +423,7 @@ def test_a_warm_proof_checks_the_cut_once_the_last_part_is_stored_and_not_before
     with monkeypatch.context() as watched:
         watched.setattr(history, "removed_event_number",
                         lambda _conn, txn: checked.append(txn["event_hash"]) or original(_conn, txn))
-        watched.setattr(history, "verify_event", lambda _conn, txn: checked.append(txn["operation"]))
+        watched.setattr(history, "verify_event", lambda _conn, txn, **_options: checked.append(txn["operation"]))
         assert history.verify(conn, CID, proofs=warm) == through + 3
         assert sorted(checked) == sorted([*(event.split(":")[0] for event in events), *[removals.OPERATION] * 3])
         checked.clear()
