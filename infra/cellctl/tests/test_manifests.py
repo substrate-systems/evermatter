@@ -510,6 +510,20 @@ def test_a_kept_liveness_timing_changes_only_the_liveness_probe() -> None:
     assert old == new
 
 
+def test_a_storage_raise_changes_the_pod_template_whatever_the_liveness_timing() -> None:
+    # automate-cloud-releases D10: the storage size is a render digest input, and the digest is in the pod template. So
+    # a raise replaces the pod by itself, and there is no serving pod whose earlier timing could be kept.
+    kept = {"periodSeconds": 10, "timeoutSeconds": 2, "failureThreshold": 3}
+
+    def template(storage_gib: int, digest: str) -> dict:
+        spec = _spec(storage_gib=storage_gib, render_digest=digest, liveness_timing=kept)
+        return render_statefulset(spec)["spec"]["template"]
+
+    before, after = template(10, "a" * 64), template(20, "b" * 64)
+    assert before != after
+    assert template(20, "a" * 64) == before  # the digest is the only trace of the size in the pod
+
+
 def test_pvc_uses_the_encrypted_storage_class() -> None:
     pvc = render_pvc(_spec(storage_gib=25))
     assert pvc["spec"]["storageClassName"] == STORAGE_CLASS

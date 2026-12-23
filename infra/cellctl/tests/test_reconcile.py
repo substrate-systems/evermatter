@@ -2700,6 +2700,38 @@ async def test_an_upgrade_brings_the_current_liveness_timing_and_a_routine_apply
         await connection.close()
 
 
+async def test_a_storage_raise_replaces_the_pod_by_its_digest_and_a_pass_without_one_keeps_it(
+    cell_db: CellDatabase,
+) -> None:
+    # automate-cloud-releases D10: an unchanged cell keeps the earlier timing for every pass. A raise re-applies the
+    # cell as a digest change, which waits for the cell's window and replaces its pod with either timing.
+    from cellctl.manifests import RENDER_DIGEST_ANNOTATION
+
+    cell_id = "aaaaaaaaaaaaaaaa"
+    await _seed_cell(cell_db, cell_id, "tenant-a")
+    connection = await asyncpg.connect(cell_db.dsn(role="exomem_cellctl"))
+    cluster = FakeClusterGateway()
+    now = datetime(2026, 1, 1, 12, tzinfo=UTC)
+    try:
+        await _converge(connection, cluster, cell_id, now - timedelta(minutes=5))
+        serving = _render_earlier_liveness(cluster, cell_id)
+        cluster.observations[cell_id] = _observed_from_applied(cluster, cell_id)
+        await _pass(connection, cluster, now)
+        assert _statefulset(cluster, cell_id)["spec"]["template"] == serving
+
+        await _set_storage(cell_db, cell_id, 20)
+        await _pass(connection, cluster, now + timedelta(minutes=1))
+        raised = deepcopy(_statefulset(cluster, cell_id)["spec"]["template"])
+        assert _liveness_timing(_statefulset(cluster, cell_id)) == LIVENESS_TIMING
+        raised["spec"]["containers"][0]["livenessProbe"].update(EARLIER_LIVENESS_TIMING)
+        assert raised != serving  # the earlier timing would not have kept this pod
+        digest = raised["metadata"]["annotations"].pop(RENDER_DIGEST_ANNOTATION)
+        assert digest != serving["metadata"]["annotations"].pop(RENDER_DIGEST_ANNOTATION)
+        assert raised == serving
+    finally:
+        await connection.close()
+
+
 async def test_every_waiting_target_is_read_in_one_batch_per_pass(cell_db: CellDatabase) -> None:
     # automate-cloud-releases D10: a catalogue-identity release can leave a target waiting on every node at once;
     # one read per row would add each unreadable target's timeout to the pass.
