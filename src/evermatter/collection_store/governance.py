@@ -3969,8 +3969,8 @@ class OperationAuthorization:
         except (*_PROJECTION_RELEASE_ERRORS, OpError):
             return {}
         admit = connector_boundary.scopes_filter(self.root, self.who)
-        # A RAW marking or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
-        plain = [path for path in paths if not raw_protection.marked(path) and not ownership.relevant(path)]
+        # A floor or a collection's placement decides more than a page's scopes, so `allows_file` decides those.
+        plain = [path for path in paths if not raw_protection.floored(path) and not ownership.relevant(path)]
         deadline = runtime.current_deadline()
         answers: dict[str, bool] = {}
         for start in range(0, len(plain), store_read.KEYS_PER_QUERY):

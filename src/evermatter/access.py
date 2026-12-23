@@ -45,8 +45,6 @@ TIER_EXCLUDED = "excluded"
 TIER_READONLY = "readonly"
 TIER_APPEND_ONLY = "append-only"
 TIER_READ_WRITE = "read-write"
-#: A path with more than one place takes the last of its tiers in this order (`tier_in`).
-_STRICTEST_LAST = (TIER_READ_WRITE, TIER_APPEND_ONLY, TIER_READONLY, TIER_EXCLUDED)
 
 
 @functools.cache
@@ -389,19 +387,7 @@ def access_tier(vault_root: Path, rel_path: str) -> str:
 
 
 def tier_in(cfg: dict[str, list[str]], rel_path: str, *, translated_for: Layout | None = None) -> str:
-    """The tier that the parsed config `cfg` gives `rel_path`, for a caller that holds a config of its own.
-
-    A file at its place in the vault's other layout takes the strictest tier of its places (`layout.places`).
-    """
-    # layout imports modules that import access, so it waits for the first call.
-    from . import layout
-
-    return max(
-        (_tier_at(cfg, place, translated_for) for place in layout.places(rel_path, translated_for)), key=_STRICTEST_LAST.index,
-    )
-
-
-def _tier_at(cfg: dict[str, list[str]], rel_path: str, translated_for: Layout | None) -> str:
+    """The tier that the parsed config `cfg` gives `rel_path`, for a caller that holds a config of its own."""
     kb_rel = _kb_relative(rel_path, translated_for)
     if _matches(cfg["excluded"], kb_rel, translated=translated_for is not None):
         return TIER_EXCLUDED
@@ -422,10 +408,7 @@ def _excluded_under(cfg: dict[str, list[str]], fail_closed: bool, rel_path: str)
         # process. Falling back to the built-in defaults here would publish
         # every `excluded` tree, so refuse the whole vault until a read lands.
         return True
-    # layout imports modules that import access, so it waits for the first call.
-    from . import layout
-
-    return any(_matches(cfg["excluded"], _kb_relative(place)) for place in layout.places(rel_path))
+    return _matches(cfg["excluded"], _kb_relative(rel_path))
 
 
 def is_indexable(vault_root: Path, rel_path: str) -> bool:

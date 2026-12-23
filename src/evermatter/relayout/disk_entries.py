@@ -243,6 +243,16 @@ def move_paths(
                 _flush(root, old, new)
 
 
+def holds(root: Path, path: str, digest: str) -> bool:
+    """Whether a file at `path` holds the bytes that `digest` names."""
+    try:
+        with held_fs.acquire(projector.anchor(root)).require() as fs:
+            found = projector.observe(fs, path)
+    except held_fs.HeldFsError:
+        return False  # a folder or a link stands there
+    return found is not None and found.sha256 == digest
+
+
 def observe_page(fs: held_fs.HeldFilesystem, path: str) -> projector.OnDisk:
     found = projector.observe(fs, path, keep_body=True)
     if found is None or found.body is None or found.identity.link_count != 1:

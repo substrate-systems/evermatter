@@ -22,7 +22,7 @@ from dataclasses import dataclass, replace
 from functools import lru_cache
 from pathlib import Path
 from threading import Lock
-from typing import Any, Literal, TypeVar
+from typing import Any, Literal
 
 from .. import (
     context_refs,
@@ -58,7 +58,7 @@ _SNAPSHOT_MEMO: OrderedDict[
     tuple[_SelectorKey, str, str, str, frozenset[str] | None, tuple[str, ...] | None], frozenset[str]
 ] = OrderedDict()
 _PATH_MEMO: OrderedDict[
-    tuple[_SelectorKey, str, str, tuple[companions.BoundSnapshot, ...], tuple[companions.StoredOriginalProof, ...], frozenset[str] | None], MembershipOutcome
+    tuple[_SelectorKey, str, tuple[companions.BoundSnapshot, ...], tuple[companions.StoredOriginalProof, ...], frozenset[str] | None], MembershipOutcome
 ] = OrderedDict()
 
 
@@ -95,6 +95,7 @@ class MembershipOutcome:
         "artifact_mismatch",
         "companion_ambiguous",
         "lineage_unproven",
+        "place_unproven",
     ] | None = None
     # Includes the proven scopes. None means this outcome has no bound on unresolved membership.
     possible_scope_ids: frozenset[str] | None = None
@@ -102,9 +103,8 @@ class MembershipOutcome:
     def require_classified(self) -> frozenset[str]:
         if self.state == "classified":
             return self.scope_ids
-        # ClassesUnproven is defined below; the method runs only after the module has loaded.
-        unresolved = ClassesUnproven if self.reason == _LINEAGE_UNPROVEN else MembershipUnresolved
-        raise unresolved(
+        # `_UNPROVEN` is defined below; the method runs only after the module has loaded.
+        raise _UNPROVEN.get(self.reason, MembershipUnresolved)(
             f"non-Markdown membership is unresolved: {self.reason or 'unknown'}"
         )
 
@@ -154,10 +154,9 @@ class MetadataSubject:
     sensitivity: tuple[str, ...] | None = None
 
 
-_Subject = TypeVar("_Subject", bound=MetadataSubject)
-
 #: The reason of a binary's outcome whose classes the store cannot prove.
 _LINEAGE_UNPROVEN = "lineage_unproven"
+_PLACE_UNPROVEN = "place_unproven"
 
 
 class ClassesUnproven(MembershipUnresolved):
@@ -165,6 +164,22 @@ class ClassesUnproven(MembershipUnresolved):
 
     A decision for a caller from whom nothing is withheld may treat the item as unclassified; any other withholds it.
     """
+
+
+class PlaceUnproven(ClassesUnproven):
+    """The item lies where the managed folder was before a relayout (`layout.at_former_place`), so no scope can place it.
+
+    Nobody settles this but the owner, who moves or deletes the item, so a caller from whom nothing is withheld
+    reads it everywhere until then.
+    """
+
+
+_UNPROVEN = {_LINEAGE_UNPROVEN: ClassesUnproven, _PLACE_UNPROVEN: PlaceUnproven}
+
+
+def _require_current_place(rel_path: str) -> None:
+    if layout.at_former_place(rel_path):
+        raise PlaceUnproven("the item lies in the folder that the vault was moved out of")
 
 
 def class_scopes(policy: Policy, classes: tuple[str, ...] | None) -> frozenset[str]:
@@ -324,40 +339,11 @@ def class_scopes_of(scope: Scope, classes: tuple[str, ...] | None) -> frozenset[
     return frozenset((scope.id,)) if not frozenset(classes).isdisjoint(scope.sensitivity) else frozenset()
 
 
-def _at_places(
-    policy: Policy, rel_path: str, scopes_at: Callable[[str], frozenset[str]],
-    translated_for: layout.Layout | None = None,
-) -> frozenset[str]:
-    """The scopes of the item at `rel_path`: those that `scopes_at` finds at each of its places (`layout.places`).
-
-    Every rule of this module finds an item's scopes through here, so an item at its place in the vault's other layout
-    never loses a scope. Another scope only restricts. The residual scope follows the first place, where the item
-    belongs, because the selectors name most items there alone.
-    """
-    home, *others = layout.places(rel_path, translated_for)
-    found = scopes_at(home)
-    for place in others:
-        found |= scopes_at(place) - {policy.residual_scope_id}
-    return found
-
-
-def _placed(subject: _Subject, place: str) -> _Subject:
-    return subject if place == subject.path else replace(subject, path=place)
-
-
-def _selectors_at(
-    subject: MetadataSubject, policy: Policy, translated_for: layout.Layout | None = None,
-) -> frozenset[str]:
-    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject, translated_for))
-
-
 def evaluate_metadata_selectors(
     subject: MetadataSubject, policy: Policy, translated_for: layout.Layout | None = None,
 ) -> frozenset[str]:
     """The scopes whose selectors match `subject`; the residual scope selects nothing here."""
-    return _at_places(
-        policy, subject.path, lambda place: _selectors_at(_placed(subject, place), policy, translated_for), translated_for,
-    )
+    return frozenset(key for key, scope in policy.scopes.items() if _scope_matches(scope, subject, translated_for))
 
 
 def _complete(
@@ -381,7 +367,7 @@ def _complete(
 
 def evaluate_metadata(subject: MetadataSubject, policy: Policy) -> frozenset[str]:
     """An item's membership from established identity metadata, including residual completion."""
-    return _at_places(policy, subject.path, lambda place: _complete(policy, _selectors_at(_placed(subject, place), policy)))
+    return _complete(policy, evaluate_metadata_selectors(subject, policy))
 
 
 def _path_ref_excludes(scope: Scope, rel_path: str, translated_for: layout.Layout | None = None) -> bool:
@@ -407,17 +393,9 @@ def _registry_assignment(vault_root: Path | None, rel_path: str, policy: Policy)
     if vault_root is None:
         return None
     try:
-        return assigned_at_places(rel_path, lambda place: instances.bound_scopes(vault_root, place, policy))
+        return instances.bound_scopes(vault_root, rel_path, policy)
     except ValueError as error:
         raise MembershipUnresolved("registry binding is unavailable") from error
-
-
-def assigned_at_places(
-    rel_path: str, assigned: Callable[[str], frozenset[str] | None], translated_for: layout.Layout | None = None,
-) -> frozenset[str] | None:
-    """What a registry binding assigns to `rel_path` at each of its places, or None when it classifies none of them."""
-    found = [scopes for place in layout.places(rel_path, translated_for) if (scopes := assigned(place)) is not None]
-    return frozenset().union(*found) if found else None
 
 
 def _classified_by_registry(
@@ -471,22 +449,21 @@ def evaluate_subject(
     *, translated_for: layout.Layout | None = None, public_storage: bool | None = None,
 ) -> frozenset[str]:
     """The page's scopes. A planner can supply a policy already translated for another layout."""
+    if translated_for is None:
+        # Before the empty policy: a batch of stored pages then sends this page to the chain that asks who reads it.
+        _require_current_place(subject.path)
     if policy.empty or not policy.scopes:
         return frozenset()
     if assigned is _ASSIGNMENT_UNSET:
         assigned = _registry_assignment(root, subject.path, policy)
-
-    def scopes_at(place: str) -> frozenset[str]:
-        matched = _markdown_scopes_at(_placed(subject, place), policy, translated_for) | (assigned or frozenset())
-        if policy.residual_scope_id is None or matched - policy.class_scope_ids:
-            return matched
-        return _complete(
-            policy, matched,
-            classified=(assigned is not None or public_storage) if public_storage is not None else
-            _classified_by_registry(root, place, assigned, policy),
-        )
-
-    return _at_places(policy, subject.path, scopes_at, translated_for)
+    matched = _evaluate_markdown_scopes(subject, policy, translated_for) | (assigned or frozenset())
+    if policy.residual_scope_id is None or matched - policy.class_scope_ids:
+        return matched
+    return _complete(
+        policy, matched,
+        classified=(assigned is not None or public_storage) if public_storage is not None else
+        _classified_by_registry(root, subject.path, assigned, policy),
+    )
 
 
 def subject_inputs(root: Path, policy: Policy) -> tuple:
@@ -499,8 +476,10 @@ def subject_inputs(root: Path, policy: Policy) -> tuple:
     from . import connector_boundary  # imports this module, so it loads on use
 
     requirement = json.dumps(connector_boundary.read_requirement(root), sort_keys=True)
-    return (str(root), policy.fingerprint, managed_root_rel(), hashlib.sha256(requirement.encode()).hexdigest(),
-            layout.selector_areas())
+    inputs = (str(root), policy.fingerprint, managed_root_rel(), hashlib.sha256(requirement.encode()).hexdigest(),
+              layout.selector_areas())
+    # Only a vault that moved has a former folder, so no other vault derives its rows again.
+    return (*inputs, former) if (former := layout.former_folder()) else inputs
 
 
 def _page_membership(
@@ -513,11 +492,7 @@ def _page_membership(
     return evaluate_subject(page.vault_root, subject, policy, assigned)
 
 
-def _evaluate_markdown_scopes(subject: MarkdownSubject, policy: Policy) -> frozenset[str]:
-    return _at_places(policy, subject.path, lambda place: _markdown_scopes_at(_placed(subject, place), policy))
-
-
-def _markdown_scopes_at(
+def _evaluate_markdown_scopes(
     subject: MarkdownSubject, policy: Policy, translated_for: layout.Layout | None = None,
 ) -> frozenset[str]:
     if subject.frontmatter_valid:
@@ -528,7 +503,7 @@ def _markdown_scopes_at(
             # Only identity selectors require valid identity; legacy IDs must
             # not block unrelated path or metadata membership.
             raise MembershipUnresolved("malformed governed identity leaves membership unresolved")
-        return _selectors_at(subject, policy, translated_for)
+        return evaluate_metadata_selectors(subject, policy, translated_for)
 
     matched: set[str] = set()
     for scope_id, scope in policy.scopes.items():
@@ -560,20 +535,17 @@ def evaluate_path_selectors(
     """
     if policy.empty or not policy.scopes:
         return frozenset()
+    _require_current_place(rel_path)
     assigned = _registry_assignment(vault_root, rel_path, policy)
-
-    def scopes_at(place: str) -> frozenset[str]:
-        matched = frozenset(
-            {key for key, scope in policy.scopes.items()
-             if not _path_ref_excludes(scope, place) and _path_ref_matches(scope, place)}
-            | (assigned or frozenset())
-        )
-        return _complete(
-            policy, matched, classified=_classified_by_registry(vault_root, place, assigned, policy),
-            directory=lambda: known_directory or _is_directory(vault_root, rel_path),
-        )
-
-    return _at_places(policy, rel_path, scopes_at)
+    matched = frozenset(
+        {key for key, scope in policy.scopes.items()
+         if not _path_ref_excludes(scope, rel_path) and _path_ref_matches(scope, rel_path)}
+        | (assigned or frozenset())
+    )
+    return _complete(
+        policy, matched, classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
+        directory=lambda: known_directory or _is_directory(vault_root, rel_path),
+    )
 
 
 def prospective_scopes(
@@ -648,18 +620,14 @@ def evaluate_binary_subject(
     """Evaluate a planned binary from explicit registry membership and byte-bound provenance."""
     if policy.empty or not policy.scopes:
         return frozenset()
-
-    def scopes_at(place: str) -> frozenset[str]:
-        matched, undecided = _binary_selectors(place, policy, assigned, translated_for)
-        if undecided:
-            try:
-                matched |= _match_companion(undecided, companion())
-            except companions.CompanionClassificationError as error:
-                if assigned is None or error.reason != "descriptor_missing":
-                    raise MembershipUnresolved(error.reason) from error
-        return _complete(policy, frozenset(matched) | inherited, classified=assigned is not None or classified_registry)
-
-    return _at_places(policy, path, scopes_at, translated_for)
+    matched, undecided = _binary_selectors(path, policy, assigned, translated_for)
+    if undecided:
+        try:
+            matched |= _match_companion(undecided, companion())
+        except companions.CompanionClassificationError as error:
+            if assigned is None or error.reason != "descriptor_missing":
+                raise MembershipUnresolved(error.reason) from error
+    return _complete(policy, frozenset(matched) | inherited, classified=assigned is not None or classified_registry)
 
 
 def evaluate_path_only(
@@ -675,14 +643,10 @@ def evaluate_path_only(
     Unproven classes make the outcome unresolved and retain every class scope: a caller that narrows by the
     retained scopes then withholds the item, as it would withhold one that holds each class.
     """
-    home, *others = (
-        _path_only_outcome(
-            vault_root, rel_path, policy, place, proposed_companion=proposed_companion, artifact_copy=artifact_copy,
-            resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes,
-        )
-        for place in layout.places(rel_path)
+    outcome = _path_only_outcome(
+        vault_root, rel_path, policy, proposed_companion=proposed_companion, artifact_copy=artifact_copy,
+        resolve_bytes=resolve_bytes, include_possible_scopes=include_possible_scopes,
     )
-    outcome = _joined(policy, home, others)
     # A writer's proposed file is new material: a label must not stop it from being kept (`connector_boundary`).
     if not policy.class_scope_ids or proposed_companion is not None:
         return outcome
@@ -705,29 +669,14 @@ def evaluate_path_only(
     )
 
 
-def _joined(policy: Policy, home: MembershipOutcome, others: list[MembershipOutcome]) -> MembershipOutcome:
-    """The outcome of a file with more than one place, joined as `_at_places` joins scopes. An unresolved place decides."""
-    for other in others:
-        possible = [
-            item.scope_ids if item.state == "classified" else item.possible_scope_ids for item in (home, other)
-        ]
-        home = MembershipOutcome(
-            home.state if other.state == "classified" else other.state,
-            home.scope_ids | (other.scope_ids - {policy.residual_scope_id}),
-            home.reason or other.reason,
-            possible_scope_ids=None if possible[0] is None or possible[1] is None else possible[0] | possible[1],
-        )
-    return home
-
-
 def _path_only_outcome(
-    vault_root: Path, rel_path: str, policy: Policy, place: str, *,
+    vault_root: Path, rel_path: str, policy: Policy, *,
     proposed_companion: companions.BoundCompanion | None = None,
     artifact_copy: reserved_paths.GenericFileCopy | None = None,
     resolve_bytes: bool = True,
     include_possible_scopes: bool = False,
 ) -> MembershipOutcome:
-    """Classify a non-Markdown item's path/ref membership at one of its places without reading it.
+    """Classify a non-Markdown item's path/ref membership without reading it.
 
     `find_corpus.parse_page` cannot decode a binary, and the caller used to
     read that failure as `None` — a value overloaded to mean both "unreadable"
@@ -750,6 +699,11 @@ def _path_only_outcome(
     """
     if policy.empty or not policy.scopes:
         return MembershipOutcome("classified", frozenset())
+    if layout.at_former_place(rel_path):
+        return MembershipOutcome(
+            "unresolved", frozenset(), _PLACE_UNPROVEN,
+            possible_scope_ids=frozenset(policy.scopes) if include_possible_scopes else None,
+        )
 
     dependency = None
     inherited = frozenset()
@@ -767,26 +721,31 @@ def _path_only_outcome(
         except (ValueError, OSError, reserved_paths.ReservedPathLeafError, MembershipUnresolved):
             return MembershipOutcome("unresolved", frozenset(), "companion_unsafe")
 
-    assigned = _registry_assignment(vault_root, rel_path, policy)
+    from ..vocabulary import instances
+
+    try:
+        assigned = instances.bound_scopes(vault_root, rel_path, policy)
+    except ValueError as error:
+        raise MembershipUnresolved("registry binding is unavailable") from error
 
     def classified(scope_ids: set[str]) -> MembershipOutcome:
         return MembershipOutcome("classified", _complete(
             policy, frozenset(scope_ids) | inherited,
-            classified=_classified_by_registry(vault_root, place, assigned, policy),
+            classified=_classified_by_registry(vault_root, rel_path, assigned, policy),
             directory=lambda: _is_directory(vault_root, rel_path),
         ))
 
     if resolve_bytes:
-        matched, undecided = _binary_selectors(place, policy, assigned)
+        matched, undecided = _binary_selectors(rel_path, policy, assigned)
     else:
         matched = set(assigned or ())
         undecided = []
         for scope_id, scope in policy.scopes.items():
-            if _path_ref_excludes(scope, place):
+            if _path_ref_excludes(scope, rel_path):
                 continue
             if scope_id in matched:
                 continue
-            positive = _path_ref_matches(scope, place)
+            positive = _path_ref_matches(scope, rel_path)
             identity_positive = any(
                 memory_refs.parse_memory_ref(ref) is not None for ref in scope.refs
             )
@@ -834,7 +793,7 @@ def _path_only_outcome(
             if assigned is not None and error.reason == "descriptor_missing":
                 return classified(matched)
             return MembershipOutcome("unresolved", frozenset(matched), error.reason)
-        memo_key = (_selector_key(policy), rel_path, place, companion.identities, companion.stored_originals, assigned)
+        memo_key = (_selector_key(policy), rel_path, companion.identities, companion.stored_originals, assigned)
         cached = _PATH_MEMO.get(memo_key) if proposed_companion is None and dependency is None else None
         if cached is not None:
             _PATH_MEMO.move_to_end(memo_key)
@@ -1054,8 +1013,9 @@ def held_scope_basis(
     The split must give the same scopes as the full rule today, so a later change to one rule that
     misses the other sends the row to full verification instead of a held release.
     """
-    if policy.class_scope_ids:
+    if policy.class_scope_ids or layout.at_former_place(page.rel_path):
         # A held basis keeps own scopes with the page's bytes, and a class scope moves without them.
+        # A page at a former place has no own scopes to keep.
         return None
     basis = _split_scope_basis(page, policy, content_hash=content_hash)
     if basis is None or basis[1] is None or page.vault_root is None:
@@ -1150,6 +1110,7 @@ def evaluate(page: ParsedPage, policy: Policy) -> frozenset[str]:
     """Return the set of scope ids `page` belongs to under `policy`, memoized."""
     if policy.empty or not policy.scopes:
         return frozenset()
+    _require_current_place(page.rel_path)
     edge = _edge_of(page)
     inherited = _inherited_page_scopes(page, edge, policy) if edge is not None else frozenset()
     classes = effective_classes(page.vault_root, page.rel_path, policy, page.snapshot_hash)
@@ -1212,6 +1173,7 @@ def cached_snapshot_membership(
     """Reuse byte-bound membership, with current registry assignment, or miss."""
     if policy.empty or not policy.scopes:
         return None
+    _require_current_place(rel_path)
     if document_containers.in_payload_tree(rel_path):
         return None  # Parent authority is mutable even when child bytes are unchanged.
     key = _snapshot_key(vault_root, rel_path, policy, content_hash)
@@ -1233,6 +1195,7 @@ def evaluate_snapshot(
     """
     if policy.empty or not policy.scopes:
         return frozenset()
+    _require_current_place(page.rel_path)
     if (edge := _edge_of(page)) is not None:
         inherited = _inherited_page_scopes(page, edge, policy)
         classes = () if authored else effective_classes(page.vault_root, page.rel_path, policy, content_hash)

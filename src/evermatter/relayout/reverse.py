@@ -70,10 +70,10 @@ def placement(
 def _nested_folder(
     root: Path, folder: str, fact: PageFact | None, registry: layout.Registry, projects: project_keys.ProjectRegistry,
 ) -> str:
-    if kbdir.managed_split(f"{folder}/", layout=kbdir.Layout.NESTED) is not None:
+    if layout.at_former_place(folder):
         # A device brought this page back at its place in `nested`. It keeps that place, and the plan refuses it when
         # another page goes there.
-        return folder
+        return kbdir.managed_join(folder.partition("/")[2], layout=kbdir.Layout.NESTED).rstrip("/")
     definition = registry.note_type(fact.type_value) if fact is not None else None
     area = layout.area_folder(definition, kbdir.Layout.ROOT) if definition is not None else None
     if area is not None and vault_name_key(area) == vault_name_key(folder) and definition.partition != "none":

@@ -58,6 +58,7 @@ from .. import (
     context_refs,
     find_corpus,
     held_fs,
+    layout,
     memory_refs,
     obsidian_links,
     originals,
@@ -576,7 +577,7 @@ def _receipt_ordinary_path(vault_root: Path, rel_path: str) -> bool:
 
     # `ownership.relevant`, not `owned`: a layer page can become store-owned with no byte change, and `owned`
     # needs a store read. Do not merge this with the `owned` test of `release_level_for` (design D2).
-    return not (raw_protection.marked(rel_path) or document_containers.in_payload_tree(rel_path)
+    return not (raw_protection.floored(rel_path) or document_containers.in_payload_tree(rel_path)
                 or ownership.relevant(rel_path) or bound_writer(vault_root) is not None)
 
 
@@ -647,7 +648,7 @@ def _receipt_row_skipped(
     ):
         return True
     return (decision is not None and _file_policy_empty(vault_root, policy)
-            and not raw_protection.marked(rel_path))
+            and not raw_protection.floored(rel_path))
 
 
 def _outcome_for_decision(
@@ -4990,7 +4991,8 @@ def page_release_filter(
 ) -> Callable[[str], bool] | None:
     """`quick_page_visible` for many pages in one request, or `None` when
     every page is released: an ungoverned vault with no tombstone, where none
-    of `pages` (every page the caller will ask about) carries the RAW mark.
+    of `pages` (every page the caller will ask about) has an intrinsic floor
+    (`raw_protection.floored`).
     Without `pages` a callable is always returned, since a marked original
     can be withheld even under an empty policy.
 
@@ -5005,7 +5007,7 @@ def page_release_filter(
     memo: dict[tuple, Decision | None] = {}
     if _file_policy_empty(root, policy, principal=who):
         tombstones = lifecycle.tombstoned_paths(root)
-        if (not tombstones and pages is not None and not any(map(raw_protection.marked, pages))
+        if (not tombstones and pages is not None and not any(map(raw_protection.floored, pages))
                 and connector_boundary.unrestricted(root, who)):
             return None
         if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones:
@@ -6998,7 +7000,10 @@ def _decide_markdown_snapshot(
             scope_ids = membership_module.evaluate_snapshot(
                 parsed, policy, content_hash=content_hash
             )
-        except membership_module.MembershipUnresolved:
+        except membership_module.MembershipUnresolved as unresolved:
+            placeless = isinstance(unresolved, membership_module.PlaceUnproven)
+            scope_ids = _unproven_classes_scopes(vault_root, principal) if placeless else None
+        if scope_ids is None:
             _record_blocked_outcome(principal.audience_id)
             return None
         active_grants, _session_identity = _active_grants_for_snapshot(
@@ -9502,9 +9507,10 @@ def _release_level_for_path_only_snapshot(
             scope_ids = membership_module.evaluate_path_only(
                 vault_root, rel_path, policy, resolve_bytes=resolve_bytes
             ).require_classified()
-    except membership_module.MembershipUnresolved:
-        scope_ids = None
-        if place_by_bytes and _is_folder(vault_root, rel_path):
+    except membership_module.MembershipUnresolved as unresolved:
+        placeless = isinstance(unresolved, membership_module.PlaceUnproven)
+        scope_ids = _unproven_classes_scopes(vault_root, who) if placeless else None
+        if scope_ids is None and place_by_bytes and _is_folder(vault_root, rel_path):
             # A folder holds no metadata that a semantic selector could match, so its path alone places it
             # (a Records collection's item folder, under a tag scope, would otherwise hide from its owner).
             # Any folder is placed this way, not only the item folder (the collection's own check is no item
@@ -10706,6 +10712,8 @@ def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
         nonlocal basis
         if basis is None:
             basis = release_basis(vault_root)
+        if layout.at_former_place(path):
+            return caller_restricted(vault_root, principal=basis.who)
         if basis.withheld or basis.policy.empty:
             return False
         try:
@@ -10844,7 +10852,7 @@ def scope_set_level(basis: ReleaseBasis, scopes: frozenset[str]) -> int:
 
 
 def _unproven_classes_scopes(vault_root: Path, who: RequestPrincipal) -> frozenset[str] | None:
-    """The scopes that decide an item whose sensitivity classes the store cannot prove yet, or None to withhold it.
+    """The scopes that decide an item whose sensitivity classes or place prove none, or None to withhold it.
 
     A caller from whom nothing is withheld reads the item in no scope, as in file mode, where it gets no filter at
     all; a bound store decides the owner's pages too. Any other caller gets no decision, so every consumer withholds

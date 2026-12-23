@@ -109,13 +109,13 @@ def _record_rels() -> tuple[str, str]:
     return f"{root_folder}/{RECORD_NAME}", f"{wrapper_folder}/{RECORD_NAME}"
 
 
-def product_names(vault_root: Path) -> frozenset[str]:
+def product_names(vault_root: Path | None) -> frozenset[str]:
     """The top-level names that the product owns at the managed root of a `root` vault, as comparison keys (`vault_name_key`).
 
     They are the names `init` creates, the collection layers, the machinery folders, the access file
     and the folders that the reserved-path registry gives vault-canonical families. A folder of the
     vault that holds any of these cannot be listed as unmanaged: the product would write into it, or
-    refuse its own feature there.
+    refuse its own feature there. None reads no vault and leaves out the areas of its own registries.
     """
     from . import access, init
 
@@ -127,6 +127,11 @@ def product_names(vault_root: Path) -> frozenset[str]:
         if family.placement is reserved_paths.StatePlacement.VAULT_CANONICAL:
             names.update(tree.partition("/")[0] for tree in family.trees)
     return frozenset(vault_name_key(name) for name in names)
+
+
+@lru_cache(maxsize=1)
+def _shipped_names() -> frozenset[str]:
+    return product_names(None)
 
 
 def _parse_record(text: str, where: str, vault_root: Path) -> LayoutRecord:
@@ -325,35 +330,57 @@ _ANSWERS_LOCK = threading.Lock()
 _ANSWERS_LIMIT = 256
 
 
-def _fingerprint(root: Path) -> tuple | None:
-    """What `inspect` reads, as it stands now, in a few stats and no walk; None when it cannot be taken.
+def _held(root: Path, rel: str, *, stored: bool) -> tuple:
+    """How the vault holds the file `rel`: a stored page (its revision and hash) or a file (its stat signature
+    and inode). The second item is None when the vault holds none."""
+    from .vault_store import read
 
-    The record is a stored page (its revision and hash) or a file (its stat signature and inode),
-    and each schema folder counts as present or absent. A record that an editor rewrites in place
+    if stored:
+        try:
+            meta = read.owned_meta(root, rel)
+        except FileNotFoundError:
+            return "stored", None  # the store serves this path and holds no page
+        if meta is not None:
+            return "stored", meta.revision, meta.sha256
+    try:
+        found = os.stat(f"{os.fspath(root)}/{rel}")
+    except (FileNotFoundError, NotADirectoryError):
+        return "file", None
+    return "file", signature_from_stat(found), found.st_ino
+
+
+def _relayout_record(root: Path, *, stored: bool) -> tuple:
+    """How a `root` vault holds its relayout record (`_held`)."""
+    return _held(root, f"{schema_folder(Layout.ROOT)}/{reserved_paths.RELAYOUT_RECORD_NAME}", stored=stored)
+
+
+def was_moved(root: Path) -> bool:
+    """Whether a relayout made the vault at `root` a `root` vault: it then holds a relayout record.
+
+    A record that cannot be read counts as one, because a vault that never moved has none to fail on.
+    """
+    from .vault_store import mode
+
+    try:
+        return _relayout_record(root, stored=mode.store_mode_for_reads(root))[1] is not None
+    except Exception:  # noqa: BLE001 - the doubt withholds (`at_former_place`); `inspect` names a store that fails
+        return True
+
+
+def _fingerprint(root: Path) -> tuple | None:
+    """What `inspect` and `was_moved` read, as it stands now, in a few stats and no walk; None when it cannot be taken.
+
+    Each schema folder counts as present or absent. A record that an editor rewrites in place
     within a single clock tick and at its old size is not seen; every Evermatter writer replaces the file.
     """
-    from .vault_store import mode, read
+    from .vault_store import mode
 
     base = os.fspath(root)
-    taken: list[object] = []
     try:
         stored = mode.store_mode_for_reads(root)  # read once: it holds until the manifest changes
-        for rel in _record_rels():
-            if stored:
-                try:
-                    meta = read.owned_meta(root, rel)
-                except FileNotFoundError:
-                    taken.append(("stored", None))  # the store serves this path and holds no page
-                    continue
-                if meta is not None:
-                    taken.append(("stored", meta.revision, meta.sha256))
-                    continue
-            try:
-                found = os.stat(f"{base}/{rel}")
-            except (FileNotFoundError, NotADirectoryError):
-                taken.append(("file", None))
-            else:
-                taken.append(("file", signature_from_stat(found), found.st_ino))
+        taken: list[object] = [_held(root, rel, stored=stored) for rel in _record_rels()]
+        if taken[0][1] is not None:  # a `root` vault's record
+            taken.append(_relayout_record(root, stored=stored))
         taken.extend(os.path.isdir(f"{base}/{folder}") for folder in _schema_folders())
     except Exception:  # noqa: BLE001 - what cannot be fingerprinted is read afresh, and `inspect` names the failure
         return None
@@ -379,11 +406,8 @@ def managed_of(vault_root: Path) -> Managed:
     if fingerprint is not None and cached is not None and cached[0] == fingerprint:
         return cached[1]
     resolved = inspect(root)
-    record = resolved.record
-    # Vault creation writes a record in `root` only, so a `nested` record is one that a move back wrote.
-    answer = Managed(
-        resolved.layout, record.unmanaged if record else (), moved_back=resolved.layout is Layout.NESTED and record is not None,
-    )
+    former = vault_name_key(kbdir.kb_dirname()) if resolved.layout is Layout.ROOT and was_moved(root) else ""
+    answer = Managed(resolved.layout, resolved.record.unmanaged if resolved.record else (), former)
     if fingerprint is not None:
         with _ANSWERS_LOCK:
             if len(_ANSWERS) >= _ANSWERS_LIMIT:
@@ -685,8 +709,7 @@ _READING = threading.local()
 def selector_areas() -> Areas | None:
     """The areas that an authored path selector reads below `Notes/` in the vault this process serves.
 
-    None in a `nested` vault that never moved: a selector and a path are read as written there. In `root`, and in a
-    vault that moved back (`places`), the areas come from the
+    None in `nested`: a selector is read as written there. In `root` the areas come from the
     note-type and home registries, read once and read again only when a cached registry changes
     (`vocabulary_registry.generation`). A caller that keys a memo by a selector's answer keys it by
     this value.
@@ -698,7 +721,7 @@ def selector_areas() -> Areas | None:
     """
     global _AREAS
     managed = kbdir.bound()
-    if managed.layout is not Layout.ROOT and not managed.moved_back:
+    if managed.layout is not Layout.ROOT:
         return None
     served = _SERVED
     if served is None or served[0] is not managed:
@@ -719,6 +742,34 @@ def selector_areas() -> Areas | None:
         areas = kept[2]  # the same object, so a memo keyed by it stays valid
     _AREAS = (generation, root, areas)
     return areas
+
+
+def at_former_place(rel: str) -> bool:
+    """Whether `rel` lies in the folder that a relayout moved this vault out of, so that nothing proves its scopes.
+
+    A page that comes back there (from a device that was offline, from the trash) keeps the path that the policy
+    named before the move, and no selector names that path now. A vault that never moved has no such place.
+    """
+    former = kbdir.bound().former
+    if not former or vault_name_key(rel.replace("\\", "/").strip("/").partition("/")[0]) != former:
+        return False
+    return bool(former_folder())
+
+
+def former_folder() -> str:
+    """The folder, as a comparison key, that a relayout moved the served vault out of; empty when old places are unknown.
+
+    `--apply` refuses a folder whose name the product uses at the root. An earlier release moved such a vault. Its old
+    and new places are the same, so nothing tells them apart and the answer is empty.
+    """
+    former = kbdir.bound().former
+    if not former or former in _shipped_names():
+        return ""
+    try:
+        areas = selector_areas()
+    except LayoutError:
+        return former  # the registries cannot be read: the doubt withholds
+    return "" if areas is not None and former in {vault_name_key(name) for name in areas.names} else former
 
 
 def _read_areas(root: Path, previous: Areas | None) -> Areas:
@@ -782,40 +833,12 @@ def read_selectors(values: tuple[str, ...]) -> tuple[str, ...]:
     the values and the areas, so a policy or registry read translates once, not once per page.
     """
     areas = selector_areas()
-    return values if areas is None or kbdir.bound().layout is Layout.NESTED else _read_selectors(values, areas)
+    return values if areas is None else _read_selectors(values, areas)
 
 
 def read_selector(value: str) -> str:
     """One authored path selector value, read in the layout that this process serves."""
     return read_selectors((value,))[0]
-
-
-def places(rel_path: str, translated_for: Layout | None = None) -> tuple[str, ...]:
-    """The places whose path scopes and access tier the file at `rel_path` takes. The first is where a relayout puts it.
-
-    A device that was offline during a move can bring a file back at its place in the other layout. A selector is read
-    in the served layout, so it would miss that file at its own path alone and release it. In `root` such a place lies
-    under the former wrapper. In a `nested` vault that moved back it lies outside the wrapper, where a file of the
-    owner can lie too: that file then takes the scopes that it had in `root`. Every other file has only its own place.
-
-    `translated_for` is the layout of a planned move. The vault that a move back plans for counts as moved back.
-    """
-    served = kbdir.bound()
-    wanted = served.layout if translated_for is None else translated_for
-    if wanted is Layout.NESTED and wanted is served.layout and not served.moved_back:
-        return (rel_path,)
-    inside = kbdir.managed_split(rel_path, key=str.casefold, layout=Layout.NESTED)
-    if (inside is None) is (wanted is Layout.ROOT):
-        return (rel_path,)
-    found: tuple[str, ...]
-    if inside is not None:
-        # The path drops its wrapper as a selector does, so both name the same place.
-        found = (translate_path(inside, wanted, selector_areas() or Areas()), inside, rel_path)
-    else:
-        found = (kbdir.managed_join(rel_path, layout=wanted), rel_path)
-        if (selector_areas() or Areas()).has_area(rel_path.partition("/")[0], exact=True):
-            found = (kbdir.managed_join(f"{note_types.NOTES_FOLDER}/{rel_path}", layout=wanted), *found)
-    return tuple(dict.fromkeys(found))
 
 
 @lru_cache(maxsize=256)
@@ -829,9 +852,9 @@ def fold_selector_identity(fingerprint: str) -> str:
 
     In `root` a `Notes/<Area>/` selector selects the area's folder only while `<Area>` is registered,
     so the same file bytes name other pages once a registry save adds an area. Every index, cache and
-    recall checkpoint that follows such a fingerprint must therefore follow the area set too. In a
-    `nested` vault that never moved a selector is read as written, so the fingerprint comes back as it is
-    and no stored state of such a vault is invalidated.
+    recall checkpoint that follows such a fingerprint must therefore follow the area set too. In
+    `nested` a selector is read as written, so the fingerprint comes back as it is and no stored
+    state of a `nested` vault is invalidated.
 
     Fold a fingerprint that is a pure function of live files (`_access.yaml`) and is rebuilt when it
     moves. Do not fold the governance `Policy.fingerprint`: a stored policy generation is verified by

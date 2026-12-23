@@ -667,8 +667,9 @@ def _check_vault_layout(vault_root: Path | None, vault_check: DoctorCheck) -> li
     check then warns that no layout was read, and never reports `nested` for a folder that is
     no vault. Otherwise the warning follows the layout's state (`layout_report.settled`): an
     unresolved or unknown layout, a second schema folder (beside the record, or beside the
-    wrapper's when there is no record), or an `unmanaged` entry that holds a product name (or a
-    check of it that could not run) is not settled, whether or not the report found a remedy to name.
+    wrapper's when there is no record), an `unmanaged` entry that holds a product name, a file in the
+    folder that a relayout moved the vault out of, or a check of the last two that could not run is
+    not settled, whether or not the report found a remedy to name.
     """
     if vault_root is None:
         return []

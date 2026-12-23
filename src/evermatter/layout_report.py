@@ -7,7 +7,8 @@ refusal that vault resolution and service start raise for a vault-root schema fo
 record is a finding here, and its remedy names the record to write. A vault-root schema folder
 beside the wrapper's, with no record, is reported as a leftover beside a `nested` vault. A
 `root` record entry under `unmanaged` that holds a name Evermatter keeps is reported with its fix,
-and an unreadable registry leaves that check unknown, never empty.
+and an unreadable registry leaves that check unknown, never empty. A file in the folder that a relayout
+moved the vault out of is reported with what to do about it, because only the unrestricted owner reads it.
 
 The report reads the disk through `layout.inspect` each time and keeps no cache: it must show
 what the vault holds now, which `layout.of` (the cached answer that service start uses) may not.
@@ -15,11 +16,12 @@ what the vault holds now, which `layout.of` (the cached answer that service star
 
 from __future__ import annotations
 
+import os
 import sqlite3
 from pathlib import Path
 from typing import Any
 
-from . import layout
+from . import kbdir, layout
 from .cli_ops import OpError
 from .held_fs import vault_name_key
 
@@ -28,6 +30,8 @@ from .held_fs import vault_name_key
 #: pair that this report fixes; the other values come from `layout.Layout`.
 UNRESOLVED = "unresolved"
 UNKNOWN = "unknown"
+#: How many files in the former managed folder the report names, each with its repair.
+_SAMPLE = 5
 
 
 def _leftover_remedy(folders: tuple[str, ...], record: layout.LayoutRecord) -> str:
@@ -66,13 +70,15 @@ def _stray_remedy(folders: tuple[str, ...]) -> str:
 def settled(found: dict[str, Any]) -> bool:
     """Whether a `report` result shows a layout that nothing leaves in doubt.
 
-    It is resolved, with no second schema folder and no `unmanaged` entry that holds a product name,
-    and that last check ran.
+    It is resolved, with no second schema folder, no `unmanaged` entry that holds a product name and no
+    file in the former managed folder, and those last two checks ran.
     """
+    former = found["former_folder"]
     return (
         found["layout"] not in (UNRESOLVED, UNKNOWN)
         and not found["leftover_schema_folders"]
         and found["owned_unmanaged"] == []
+        and (former is None or former["files"] == 0)
     )
 
 
@@ -103,6 +109,7 @@ def _unknown(outcome: str, remedy: str | None, diagnostics: dict[str, Any]) -> d
         "record": None,
         "leftover_schema_folders": [],
         "owned_unmanaged": [],
+        "former_folder": None,
         "remedy": remedy,
         "diagnostics": diagnostics,
     }
@@ -114,7 +121,8 @@ def report(vault_root: Path) -> dict[str, Any]:
     Keys: `outcome` (a sentence to repeat as it is), `layout` (`nested`, `root`, `unresolved`
     or `unknown`), `record` (its `path`, `layout` and `unmanaged`, or None when the vault has
     none), `leftover_schema_folders` (a second schema folder beside a record), `owned_unmanaged`
-    (record entries that hold a name the product writes into; None when that was not checked), `remedy` (what
+    (record entries that hold a name the product writes into; None when that was not checked), `former_folder`
+    (`_former_folder`), `remedy` (what
     to change, or None when nothing needs a person) and `diagnostics` (the error's code, with
     its message when the layout is unresolved, else None).
     """
@@ -127,6 +135,7 @@ def report(vault_root: Path) -> dict[str, Any]:
             "record": None,
             "leftover_schema_folders": [],
             "owned_unmanaged": [],
+            "former_folder": None,
             "remedy": error.remediation,
             "diagnostics": {"code": error.code, "message": error.message},
         }
@@ -152,15 +161,12 @@ def report(vault_root: Path) -> dict[str, Any]:
     owned, unchecked = _owned_unmanaged(vault_root, record)
     diagnostics = None
     if unchecked is not None:
-        code = str(getattr(unchecked, "code", None) or type(unchecked).__name__)
-        diagnostics = {"code": code, "message": str(unchecked)}
+        diagnostics = _diagnostics(unchecked)
         outcome += (
             f" Whether an `unmanaged` entry holds a name Evermatter keeps was not checked: its registries could not "
-            f"be read ({code})."
+            f"be read ({diagnostics['code']})."
         )
-        # A failure that names its own fix keeps it, so a busy store says retry; any other failed read names the registry files.
-        named = unchecked if isinstance(unchecked, OpError) else layout.registry_read_error(vault_root)
-        unread_remedy = f"{named.remediation} Then run status again."
+        unread_remedy = _unread_remedy(vault_root, unchecked)
         remedy = unread_remedy if remedy is None else f"{remedy} {unread_remedy}"
     if owned:
         # Resolution accepts such a record (a later release can add the name), so the report is where it shows:
@@ -178,6 +184,15 @@ def report(vault_root: Path) -> dict[str, Any]:
             )
         owned_remedy += ", so that Evermatter manages it."
         remedy = owned_remedy if remedy is None else f"{remedy} {owned_remedy}"
+    former, unread = _former_folder(vault_root, resolved)
+    if former is not None:
+        sentence, former_remedy = _former_outcome(former)
+        outcome += sentence
+        if unread is not None:
+            diagnostics = diagnostics or _diagnostics(unread)
+            former_remedy = _unread_remedy(vault_root, unread)
+        if former_remedy:
+            remedy = former_remedy if remedy is None else f"{remedy} {former_remedy}"
     return {
         "outcome": outcome,
         "layout": resolved.layout.value,
@@ -188,9 +203,116 @@ def report(vault_root: Path) -> dict[str, Any]:
         ),
         "leftover_schema_folders": list(leftover),
         "owned_unmanaged": owned,
+        "former_folder": former,
         "remedy": remedy,
         "diagnostics": diagnostics,
     }
+
+
+def _diagnostics(error: Exception) -> dict[str, str]:
+    return {"code": str(getattr(error, "code", None) or type(error).__name__), "message": str(error)}
+
+
+def _unread_remedy(vault_root: Path, error: Exception) -> str:
+    """What to do about a check that did not run.
+
+    A failure that names its own fix keeps it, so a busy store says retry; any other failed read names the registry files.
+    """
+    named = error if isinstance(error, OpError) else layout.registry_read_error(vault_root)
+    return f"{named.remediation} Then run status again."
+
+
+def _former_folder(
+    vault_root: Path, resolved: layout.Resolved,
+) -> tuple[dict[str, Any] | None, Exception | None]:
+    """The folder that a relayout moved this vault out of, or None when none did, and the error when it was not read.
+
+    `files` counts the pages and binaries that lie there now (None when that is unknown), and `sample` names some with
+    their repair. Only a caller from whom nothing is withheld reads them (`layout.at_former_place`). `withheld` is False
+    when the product uses the folder's name at the root: a relayout refuses such a vault now, and an earlier release
+    moved it. Nothing tells its old places from its new ones, so the count is 0 there.
+    """
+    if resolved.layout is not layout.Layout.ROOT or not layout.was_moved(vault_root):
+        return None, None
+    found: dict[str, Any] = {"name": kbdir.kb_dirname(), "withheld": True, "files": None, "sample": []}
+    try:
+        if vault_name_key(found["name"]) in layout.product_names(vault_root):
+            return {**found, "withheld": False, "files": 0}, None
+        files = _files_below(vault_root, found["name"])
+        sample = _repairs(vault_root, files[:_SAMPLE]) if files else []
+    except Exception as error:  # noqa: BLE001 - status and doctor report a failed read; they never raise on it
+        return found, error
+    return {**found, "files": len(files), "sample": sample}, None
+
+
+def _files_below(vault_root: Path, name: str) -> list[str]:
+    """Each page and binary in the top-level folder `name`, whose spelling can differ in case or Unicode form."""
+    from .vault_store import ownership
+
+    def unread(error: OSError) -> None:
+        raise error
+
+    with os.scandir(vault_root) as entries:
+        tops = [entry.path for entry in entries
+                if vault_name_key(entry.name) == vault_name_key(name) and entry.is_dir(follow_symlinks=False)]
+    files = [
+        (Path(folder) / leaf).relative_to(vault_root).as_posix()
+        for top in tops for folder, _folders, leaves in os.walk(top, onerror=unread) for leaf in leaves
+    ]
+    kinds = ownership.classify_many(files, kbdir.Managed(layout.Layout.ROOT))
+    return sorted(path for path, kind in kinds.items() if kind is not ownership.Ownership.NONE)
+
+
+def _repairs(vault_root: Path, files: list[str]) -> list[dict[str, str]]:
+    """What the owner does about each file: it goes to its new place only when no other file is there and no trace
+    says that the file was deleted or moved again after the relayout."""
+    from . import relayout_record, reserved_paths
+    from .governance import lifecycle
+    from .vault_store import read
+
+    record = f"{layout.schema_folder(layout.Layout.ROOT)}/{reserved_paths.RELAYOUT_RECORD_NAME}"
+    text = read.owned_bytes(vault_root, record)
+    recorded = relayout_record.new_places((vault_root / record).read_bytes() if text is None else text)
+    registry = layout.load_registry(vault_root)
+    tombstones = lifecycle.tombstoned_paths(vault_root)
+    found = []
+    for path in files:
+        old = kbdir.managed_join(path.partition("/")[2], layout=layout.Layout.NESTED)
+        new = recorded.get(old) or layout.translate_path(old, layout.Layout.ROOT, registry)
+        if any(lifecycle.is_tombstoned_in(tombstones, place) for place in (path, old, new)):
+            repair = f"{path} was deleted. Decide whether you want this copy."
+        elif os.path.lexists(vault_root / new):
+            repair = f"{new} already exists. Compare {path} with it, then keep one of the two."
+        elif old in recorded:
+            repair = (
+                f"The relayout moved {old} to {new}, where it is no longer: it was deleted or moved again. "
+                f"Decide whether you want the copy at {path}."
+            )
+        else:
+            repair = f"Move {path} to {new}."
+        found.append({"path": path, "repair": repair})
+    return found
+
+
+def _former_outcome(former: dict[str, Any]) -> tuple[str, str]:
+    """The sentence for the former managed folder, and what to do about the files in it; both empty when it holds none."""
+    name, files = former["name"], former["files"]
+    if not former["withheld"]:
+        return (
+            f" An earlier release moved this vault out of {name}/, and Evermatter also uses that folder name at the vault "
+            "root. A file that comes back to its old place there looks like one at its new place, so its path decides who "
+            "reads it."
+        ), ""
+    if files is None:
+        return f" Whether files lie in {name}/, the folder that a relayout moved this vault out of, was not checked.", ""
+    if not files:
+        return "", ""
+    count = "1 file lies" if files == 1 else f"{files} files lie"
+    more = " Then run status again for the others." if files > len(former["sample"]) else ""
+    return (
+        f" {count} in {name}/, the folder that a relayout moved this vault out of. No scope is proven there, so only the "
+        "unrestricted owner reads them."
+    ), " ".join(item["repair"] for item in former["sample"]) + more
 
 
 def _owned_unmanaged(

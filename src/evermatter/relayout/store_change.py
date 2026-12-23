@@ -308,8 +308,8 @@ def finish_derivation(writer: CollectionWriter, pending: journal.Pending, *, rev
 def require_membership(root: Path, audit: dict, moved: dict[str, str], restored: Collection[str]) -> dict:
     """Prove who may read the vault after a move, and report each file that came or went since the plan.
 
-    One that came stands where it stood, and it takes the path scopes of its place in the other layout too
-    (`layout.places`), so a restricted reader gains nothing from it.
+    One that came stands where it stood. Below the former managed folder of a `root` vault only the unrestricted owner
+    reads it (`layout.at_former_place`).
     """
     came, gone = disclosure.require_membership(root, audit, moved, restored)
     with read.snapshot(root) as view:

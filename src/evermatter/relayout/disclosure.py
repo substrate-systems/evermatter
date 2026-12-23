@@ -44,7 +44,7 @@ from ..cli_ops import OpError
 from ..governance import connector_boundary, lifecycle, membership
 from ..governance import policy as governance_policy
 from ..held_fs import vault_name_key
-from ..vault_store import ownership
+from ..vault_store import ownership, read
 from ..vocabulary import instances
 from . import disk_entries, path_authority, payload_proof
 from .facts import COMPANION_FIELDS, PARENT_MEDIA, PageFact
@@ -773,8 +773,10 @@ def _tiers(
     translated = {name: list(_translate(cfg[name], plan.registry, plan.target)) for name in ("readonly", "excluded")}
     members = {}
     for current, new in sorted(_disclosure_paths(plan).items()):
-        before_tier = access.tier_in(original, current, translated_for=plan.current)
         after_tier = access.tier_in(translated, new, translated_for=plan.target)
+        # A path at a former place proves no tier and no scope, so a move back takes nothing from the item.
+        before_tier = (after_tier if layout.at_former_place(current)
+                       else access.tier_in(original, current, translated_for=plan.current))
         result.before[before_tier] += 1
         result.after[after_tier] += 1
         if _governed_path(current):
@@ -849,7 +851,11 @@ def build(
         retired=plan.retired, restored=restored_bytes,
     )
 
-    today_tree = _Tree((path, path) for path in (*moved, *plan.retired, *(item.current_path for item in plan.unmappable)))
+    # A folder value reaches an item at a former place again after the move back, so it is counted at its place of today.
+    today_tree = _Tree(
+        (layout.translate_path(path, plan.current, plan.registry) if layout.at_former_place(path) else path, path)
+        for path in (*moved, *plan.retired, *(item.current_path for item in plan.unmappable))
+    )
     after_tree = _Tree((new, old) for old, new in after_paths.items())
     bindings, requirement = _bindings(root, plan, today_tree, after_tree)
     tiers = _tiers(cfg_state, cfg_detail, cfg, plan, today_tree, after_tree)
@@ -947,13 +953,11 @@ def _assignment(
     )
 
     def assigned(path: str) -> frozenset[str] | None:
-        return None if bound is None else membership.assigned_at_places(
-            path, lambda place: instances.scopes_from_storage(bound, place, policy), target,
-        )
+        return None if bound is None else instances.scopes_from_storage(bound, path, policy)
 
     def public(item: str) -> bool:
         # Default public overlays and history move with the schema. An armed binding is classified by its own paths.
-        return bound is None and policy.residual_scope_id is not None and instances.public_storage(root, layout.places(item)[0])
+        return bound is None and policy.residual_scope_id is not None and instances.public_storage(root, item)
 
     return assigned, public
 
@@ -1008,11 +1012,7 @@ def require_membership(
                     f"{stands[0]} is no regular file outside the managed folder any more. {repair(stands[0])}",
                 )
             if back := [path for path in unread if path in moved or path in audit["retired"]]:
-                raise OpError(
-                    "RELAYOUT_DISCLOSURE_CHANGED",
-                    f"{back[0]} is again at the place that the relayout took it from. Move it out of the vault, then run the "
-                    "same command again. If it holds a change, make that change at the new place when the service runs.",
-                )
+                raise _came_back(root, back[0], moved.get(back[0]))
             inventory.leave_out(unread)
             outside = planned
         present = [*managed, *sorted(outside)]
@@ -1065,6 +1065,24 @@ def require_membership(
     return unread, sorted(path for path in gone if not os.path.lexists(root / path))
 
 
+def _came_back(root: Path, path: str, new: str | None) -> OpError:
+    """The refusal of a file that stands where the move took it from. The store holds no bytes of a binary, so the file
+    can be the only good copy of one that changed before its rename, or whose new place another file took."""
+    repair = (
+        "Move it out of the vault, then run the same command again. Keep it when it holds a change, and make that change "
+        "when the service runs."
+    )
+    if new is not None:
+        with read.snapshot(root) as view:
+            binary = view.binary(new)
+        if binary is not None and not disk_entries.holds(root, new, binary.sha256):
+            repair = (
+                f"{new} does not hold the recorded bytes, so this can be the only good copy. Do not delete it. If another file "
+                f"is at {new}, move that file out of the vault. Move this one to {new}, then run the same command again."
+            )
+    return OpError("RELAYOUT_DISCLOSURE_CHANGED", f"{path} is again at the place that the relayout took it from. {repair}")
+
+
 def _differs(problem: str) -> OpError:
     """A difference that no single file explains."""
     return OpError("RELAYOUT_DISCLOSURE_CHANGED", f"{problem} If no file has changed since the move: {disk_entries.RESTORE_IT}")
@@ -1111,6 +1129,8 @@ def _count_members(
                 continue
             else:
                 then = after.scopes(item) if item in after_paths else frozenset()
+            if layout.at_former_place(item):
+                before = then  # as `_tiers`
             if before is None or then is None:
                 unresolved = elsewhere.get(item, "membership_unresolved_" + ("today" if before is None else "after"))
                 not_evaluated[unresolved] += 1
