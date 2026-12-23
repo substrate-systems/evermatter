@@ -15,7 +15,7 @@ Two gaps leave an agent guessing which category words to use:
   - The rules are fixed and use no model, so the Rust port can match the reply byte for byte.
   - Ties between categories join as the first source if the tie change ships (`relate-signals-and-widen-search`).
 - **A list of the categories in use.** An agent can ask `search_memory` for the categories in use with their counts, through `options.list_categories`. The counts fall within the request's scope, so the agent sees which words the vault uses before it guesses, not only when a search comes back short.
-- **The save tools list the categories.** `add_observation` and `edit_note` describe `category` with the text from commit `6168c179b7` (`_CATEGORY_HELP` in `public_tools.py`). The text lists the shipped categories and says when a statement needs two. It also adds contrasts between close categories, such as that a goal has an end. The contrasts are taken from a new `contrast` line in the shipped category pack, not from code.
+- **The save tools list the categories.** `add_observation` describes `category`, and `edit_note` points to it, with the text from commit `6168c179b7` (`_CATEGORY_HELP` in `public_tools.py`). The text lists the shipped categories and says when a statement needs two. It also adds contrasts between close categories, such as that a goal has an end. The contrasts are taken from a new `contrast` line in the shipped category pack, not from code.
 - **Real-model proof.** This change reruns the two-category capture cases on a real model. It also checks that an agent given `near_categories` searches again with one of them. Both runs start failure-first, against the base commit.
 
 ## Constraints

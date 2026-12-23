@@ -250,9 +250,17 @@ def homes(vault_root: Path, snapshot: Snapshot) -> Usage:
 def categories(vault_root: Path, snapshot: Snapshot, *, unregistered: bool = False) -> Usage:
     """Semantic units per category, from the graph's unit nodes; a unit counts once under each of its categories.
 
-    Only registered keys count unless `unregistered`, which keeps every resolved key that a unit carries:
-    an open category is valid without an entry.
+    Only registered keys count unless `unregistered`, which keeps every resolved key that a unit carries and
+    that is a valid category key: an open category is valid without an entry. A heading label that the category
+    parser refuses, such as a dated log line, is a stored label and never a category a search can name.
     """
+    from ..semantic_units import canonicalize_category
+
+    def openly_valid(key: str) -> bool:
+        try:
+            return canonicalize_category(key) == key
+        except ValueError:
+            return False
 
     def read() -> Usage:
         labels = (
@@ -283,7 +291,7 @@ def categories(vault_root: Path, snapshot: Snapshot, *, unregistered: bool = Fal
             if others:
                 keys.update(canonical(label) for label in json.loads(others))
             for key in keys:
-                if key is not None and (unregistered or key in snapshot.entries):
+                if key is not None and (key in snapshot.entries or (unregistered and openly_valid(key))):
                     counts[key] = counts.get(key, 0) + count
         return Usage(
             True,

@@ -58,6 +58,7 @@ from . import (
     unit_rows,
     view_lag,
 )
+from . import category_counts as category_counts_module
 from . import ranking_config as _ranking_config
 from . import unit_listing as unit_listing_module
 from .find_types import (
@@ -2201,27 +2202,32 @@ def find(
             )
         return key
 
-    filter_plan = structured_filters.compile_filter(
-        filters,
-        shortcuts=structured_filters.FilterShortcuts(
-            types=tuple(types or ()),
-            projects=tuple(projects or ()),
-            tags=tuple(tags or ()),
-            speakers=tuple(speakers or ()),
-            file_types=tuple(file_types or ()),
-            exclude_file_types=tuple(exclude_file_types or ()),
-            categories=tuple(categories or ()),
-            source_kinds=tuple(source_kinds or ()),
-            domains=tuple(domains or ()),
-            kinds=tuple(kinds or ()),
-            updated_after=updated_after,
-            updated_before=updated_before,
-            recency_days=recency_days,
-        ),
-        resolve_category=lambda value: _resolve_language_value(value, namespace="category"),
-        resolve_kind=lambda value: _resolve_language_value(value, namespace="kind"),
-        resolve_dimension=_resolve_dimension_name,
+    shortcuts = structured_filters.FilterShortcuts(
+        types=tuple(types or ()),
+        projects=tuple(projects or ()),
+        tags=tuple(tags or ()),
+        speakers=tuple(speakers or ()),
+        file_types=tuple(file_types or ()),
+        exclude_file_types=tuple(exclude_file_types or ()),
+        categories=tuple(categories or ()),
+        source_kinds=tuple(source_kinds or ()),
+        domains=tuple(domains or ()),
+        kinds=tuple(kinds or ()),
+        updated_after=updated_after,
+        updated_before=updated_before,
+        recency_days=recency_days,
     )
+
+    def compiled(shortcuts: structured_filters.FilterShortcuts) -> structured_filters.FilterPlan:
+        return structured_filters.compile_filter(
+            filters,
+            shortcuts=shortcuts,
+            resolve_category=lambda value: _resolve_language_value(value, namespace="category"),
+            resolve_kind=lambda value: _resolve_language_value(value, namespace="kind"),
+            resolve_dimension=_resolve_dimension_name,
+        )
+
+    filter_plan = compiled(shortcuts)
     # Membership lookups are registry reads; the graph read waits until a cache miss. Indexed
     # proposals precede exact selected membership; file-mode edge dimensions still check the hits.
     requested_plan = filter_plan
@@ -2453,6 +2459,8 @@ def find(
                 partial_coverage.extend(cached_units[2])
                 if listing is not None:
                     listing.restore(cached_units[3])
+                    if (counting := category_counts_module.current()) is not None:
+                        counting.store = cached_units[4]
                 _note_projection_lag()
                 if timings is not None:
                     timings.cache["hit"] = True
@@ -2514,6 +2522,11 @@ def find(
                 parent_reads=unit_reads,
                 _defer_hydration=True,
                 _listing=listing,
+                _count_plan=(
+                    None if listing is None or dimension_lookups is not None
+                    or category_counts_module.current() is None
+                    else lambda key: _withhold_positions(vault_root, compiled(replace(shortcuts, categories=(key,))))
+                ),
             )
         if relation_paths is not None:
             # A unit qualifies through its parent page (per-unit edge anchoring is
@@ -2567,9 +2580,12 @@ def find(
                 and not _budget_yielded() and _publishable()
             ):
                 with _FIND_CACHE_LOCK:
+                    counting = category_counts_module.current()
                     _FIND_CACHE[unit_cache_key] = (
                         copy.deepcopy(verified), _dependency(), tuple(partial_coverage),
                         None if listing is None else listing.result(),
+                        # The list's store count, current while the entry is.
+                        None if listing is None or counting is None else counting.store,
                     )
                     _FIND_CACHE_CHECKPOINTS.pop(unit_cache_key, None)
                     _FIND_CACHE.move_to_end(unit_cache_key)
@@ -3497,6 +3513,64 @@ def _eligible_unit_records(
     return eligible
 
 
+def _store_counts(
+    vault_root: Path,
+    plan: structured_filters.FilterPlan,
+    plan_for: Callable[[str], structured_filters.FilterPlan],
+    *,
+    scope: str,
+    freshness: tuple,
+    recall_checkpoint: Any,
+    allowed_parent_paths: set[str] | None,
+    released_parent_paths: set[str] | None,
+) -> category_counts_module.Store | None:
+    """The store count of the request's complete list with other categories, or None when the store cannot
+    count it exactly.
+
+    Each key is the request with its category shortcut set to that key (`plan_for`), counted as the list's
+    own `count_out` counts: its category and kind clauses, the filter columns it needs, the scope, the
+    parents and the released parents. A plan whose filters the store cannot resolve exactly gets no count.
+    """
+    from . import lexstore
+
+    algebra = structured_filters.plan_index_candidates(plan)
+    if algebra.status != "complete":
+        return None
+    filtered = bool(plan.index_dimensions) or algebra.post_filter_required
+    if filtered:
+        eligibility = structured_filters.plan_index_eligibility(plan)
+        if not (eligibility.resolvable and eligibility.exact):
+            return None
+
+    def counts(keys: Sequence[str], keep_counting: Callable[[], bool]) -> dict[str, int] | None:
+        sets: list[tuple[str, tuple | None, Any | None]] = []
+        for key in keys:
+            key_plan = plan_for(key)
+            sets.append((
+                key, structured_filters.plan_index_candidates(key_plan).clauses, key_plan if filtered else None,
+            ))
+        counted: dict[str, int] = {}
+        result = lexstore.search_semantic_units_result(
+            vault_root,
+            "",
+            k=0,
+            scope=scope,
+            freshness=freshness,
+            recall_checkpoint=recall_checkpoint,
+            allowed_parent_paths=allowed_parent_paths,
+            admitted_parent_paths=allowed_parent_paths,
+            released_parent_paths=released_parent_paths,
+            _validate_current=False,
+            clause_counts=sets,
+            counts_out=counted,
+            keep_counting=keep_counting,
+        )
+        # A read that the clock stopped keeps the counts it made; the rest are reported as not counted.
+        return counted if result.readiness.complete or result.readiness.status == "deadline" else None
+
+    return category_counts_module.Store(counts)
+
+
 def _withhold_positions(
     vault_root: Path, plan: structured_filters.FilterPlan
 ) -> structured_filters.FilterPlan:
@@ -4383,6 +4457,7 @@ def _find_semantic_units(
     _dimension_window: int | None = None,
     _dimension_parents: set[str] | None = None,
     _listing: unit_listing_module.UnitListing | None = None,
+    _count_plan: Callable[[str], structured_filters.FilterPlan] | None = None,
 ) -> list[SemanticUnitHit]:
     """Rank current, exactly eligible units through lexical and vector lanes.
 
@@ -4540,6 +4615,12 @@ def _find_semantic_units(
     )
     if listing is not None:
         listing.observe(unit_listing_module.revision(snapshot.for_scope(scope)))
+        if _count_plan is not None and not query.strip() and (counting := category_counts_module.current()):
+            counting.store = _store_counts(
+                vault_root, plan, _count_plan, scope=scope, freshness=snapshot.for_scope(scope),
+                recall_checkpoint=recall_checkpoint, allowed_parent_paths=allowed_parent_paths,
+                released_parent_paths=released_parent_paths,
+            )
     # The bounded seek's store count of the list's candidates, and whether its read reached the end.
     seek_count: int | None = None
     seek_exhausted = True

@@ -605,7 +605,7 @@
               "type": "array"
             }
           ],
-          "description": "Omit to keep categories. One observation can need several keys. Check each clause, including conditions. If it both states something and sets a limit, list the two keys, primary first. Choose the best key for each distinct role. Use one key for one role. decision, fact, finding, insight, constraint, requirement, assumption, risk, problem, question, action, technique, preference, goal (has an end; a lasting direction is not a goal), code, design, config. For local keys call schema.inspect for categories."
+          "description": "Omit to keep categories. Choose keys as add_observation's category says."
         },
         "text": {
           "type": "string"

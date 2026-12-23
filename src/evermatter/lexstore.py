@@ -5972,6 +5972,9 @@ def search_semantic_units_result(
     scan_whole_pages: bool = False,
     after: tuple[str, str, int] | None = None,
     count_out: list[int] | None = None,
+    clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
+    counts_out: dict[str, int] | None = None,
+    keep_counting: Callable[[], bool] | None = None,
 ) -> CatalogQueryResult[list[SemanticUnitLexicalHit]]:
     """Typed exact-category unit query preserving every catalog outcome.
 
@@ -5982,6 +5985,8 @@ def search_semantic_units_result(
     `after` starts an unranked read after that `(updated, parent_path, source_order)` key, in the
     read's own order (a keyset seek); `count_out` receives the count of the candidate rows that
     the same read proposes from the first row, on the same snapshot: no fewer than its matches.
+    `clause_counts` reads no rows: `counts_out` receives, for each `(key, clauses, filter_plan)`, the
+    `count_out` count of that key's clauses and filter, until `keep_counting` says to stop.
     `validated` keeps each row stamp's currency check
     for the caller's request, so several queries over the same parents read each one once. A request
     shares it across its activation lanes, so a parent whose file changes
@@ -5997,7 +6002,7 @@ def search_semantic_units_result(
         )
     category_keys = tuple(sorted({canonicalize_category(v) for v in categories or ()}))
     kind_keys = tuple(sorted({canonicalize_category(v) for v in kinds or ()}))
-    if not (category_keys or kind_keys or clauses or filter_plan is not None):
+    if not (category_keys or kind_keys or clauses or filter_plan is not None or clause_counts is not None):
         return CatalogQueryResult(
             None, CatalogReadiness("unsupported", False, backend())
         )
@@ -6037,6 +6042,9 @@ def search_semantic_units_result(
         scan_whole_pages=scan_whole_pages,
         after=after,
         count_out=count_out,
+        clause_counts=clause_counts,
+        counts_out=counts_out,
+        keep_counting=keep_counting,
     )
     if not result.readiness.complete or not _validate_current:
         return result
@@ -6111,6 +6119,14 @@ def search_semantic_units_result(
     return CatalogQueryResult(
         None, CatalogReadiness("stale", False, result.readiness.backend)
     )
+
+
+def _released_bound(parents: Set[str] | None, released: Set[str] | None) -> tuple[list[str], list[Any]]:
+    """The SQL that keeps a unit count to released parents, when the parent bound does not already."""
+    if released is None or (parents is not None and parents <= released):
+        return [], []
+    kept = released if parents is None else set(parents) & set(released)
+    return ["u.parent_path IN (SELECT value FROM json_each(?))"], [json.dumps(sorted(kept), ensure_ascii=False)]
 
 
 def search_semantic_parent_paths(
@@ -16214,6 +16230,9 @@ class LexicalStore:
         scan_whole_pages: bool = False,
         after: tuple[str, str, int] | None = None,
         count_out: list[int] | None = None,
+        clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
+        counts_out: dict[str, int] | None = None,
+        keep_counting: Callable[[], bool] | None = None,
     ) -> CatalogQueryResult[list[SemanticUnitLexicalHit]]:
         """Ready-catalogue unit query, optionally ranking bounded material terms.
 
@@ -16224,7 +16243,7 @@ class LexicalStore:
         span the corpus; without statistics the planner reads every unit of the
         categories first.
         """
-        if not (categories or kinds or clauses or query_units or filter_plan is not None):
+        if not (categories or kinds or clauses or query_units or filter_plan is not None or clause_counts is not None):
             return CatalogQueryResult(
                 None, CatalogReadiness("unsupported", False, backend())
             )
@@ -16268,6 +16287,7 @@ class LexicalStore:
                 selected_units=view, statistics=statistics, parents_first=parents_first,
                 filter_plan=filter_plan, scan_limit=scan_limit, scan_stopped=scan_stopped,
                 scan_whole_pages=scan_whole_pages, after=after, count_out=count_out,
+                clause_counts=clause_counts, counts_out=counts_out, keep_counting=keep_counting,
             )
 
         return self._serve_from_ready_catalog_result(
@@ -16278,6 +16298,56 @@ class LexicalStore:
             recall_checkpoint=recall_checkpoint,
             allow_delta=allow_delta,
         )
+
+    def _unit_counts(
+        self,
+        conn: sqlite3.Connection,
+        view: _SelectedUnits,
+        col: str,
+        clause_counts: Sequence[tuple[str, tuple | None, Any | None]],
+        parents: Set[str] | None,
+        released: Set[str] | None,
+        *,
+        registry_scope: str | None,
+        keep_counting: Callable[[], bool] | None,
+        counts_out: dict[str, int] | None,
+    ) -> None:
+        """The `count_out` count of each key's own clauses and filter: the units of the scope that its
+        category and kind clauses propose and its filter's columns admit, within the parents and the
+        released parents. It reads ids, categories and page columns only."""
+        from . import structured_filters
+
+        bounds: list[str] = []
+        bound_params: list[Any] = []
+        if parents is not None:
+            bounds.append("u.parent_path IN (SELECT value FROM json_each(?))")
+            bound_params.append(json.dumps(sorted(parents), ensure_ascii=False))
+        released_bound, released_params = _released_bound(parents, released)
+        bounds.extend(released_bound)
+        bound_params.extend(released_params)
+        for key, clauses, filter_plan in clause_counts:
+            if keep_counting is not None and not keep_counting():
+                return
+            predicate, params = view.predicate(
+                view.plans(categories=None, kinds=None, clauses=clauses, registry_scope=registry_scope)
+            )
+            where, page_join = [f"u.{col} = 1", predicate], ""
+            if filter_plan is not None:
+                eligibility = structured_filters.plan_index_eligibility(filter_plan)
+                self._require_row_key_projection(conn, eligibility)
+                proposal, proposed_params = _eligibility_sql(
+                    conn, eligibility.expr, unit_missing=False, labels=_selected_axis_labels(self.vault_root, conn),
+                )
+                where.append(f"({proposal}) IS NOT 0")
+                params = [*params, *proposed_params]
+                page_join = f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
+            count = conn.execute(
+                f"SELECT COUNT(*) FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
+                f"WHERE {' AND '.join([*where, *bounds])}",
+                [*params, *bound_params],
+            ).fetchone()[0]
+            if counts_out is not None:
+                counts_out[key] = int(count)
 
     def _semantic_unit_query(
         self,
@@ -16305,6 +16375,9 @@ class LexicalStore:
         scan_whole_pages: bool = False,
         after: tuple[str, str, int] | None = None,
         count_out: list[int] | None = None,
+        clause_counts: Sequence[tuple[str, tuple | None, Any | None]] | None = None,
+        counts_out: dict[str, int] | None = None,
+        keep_counting: Callable[[], bool] | None = None,
     ) -> list[SemanticUnitLexicalHit]:
         """Units whose own selected meaning matches, ranked, then limited to `k`.
 
@@ -16327,6 +16400,18 @@ class LexicalStore:
             self.vault_root, conn, admitted=admitted_parent_paths, released=released_parent_paths,
             filter_plan=filter_plan,
         )
+        # Both sets bound the parents, so one list of the pages in both reaches SQL.
+        parents = (
+            admitted_parent_paths if allowed_parent_paths is None
+            else allowed_parent_paths if admitted_parent_paths is None
+            else set(allowed_parent_paths).intersection(admitted_parent_paths)
+        )
+        if clause_counts is not None:
+            self._unit_counts(
+                conn, view, col, clause_counts, parents, released_parent_paths,
+                registry_scope=registry_scope, keep_counting=keep_counting, counts_out=counts_out,
+            )
+            return []
         plans = view.plans(
             categories=categories, kinds=kinds, clauses=dnf_clauses, registry_scope=registry_scope
         )
@@ -16348,12 +16433,6 @@ class LexicalStore:
             clauses.append(f"({proposal}) IS NOT 0")
             params.extend(proposed_params)
             page_join = f" JOIN {lexical_source(conn, 'pages')} p ON p.path = u.parent_path"
-        # Both sets bound the parents, so one list of the pages in both reaches SQL.
-        parents = (
-            admitted_parent_paths if allowed_parent_paths is None
-            else allowed_parent_paths if admitted_parent_paths is None
-            else set(allowed_parent_paths).intersection(admitted_parent_paths)
-        )
         if parents is not None:
             clauses.append("u.parent_path IN (SELECT value FROM json_each(?))")
             params.append(json.dumps(sorted(parents), ensure_ascii=False))
@@ -16362,11 +16441,9 @@ class LexicalStore:
         if count_out is not None:
             # The candidates of the whole list on this snapshot, released parents only, before any seek.
             counted, counted_params = list(clauses), list(params)
-            if released_parent_paths is not None and (parents is None or not parents <= released_parent_paths):
-                counted.append("u.parent_path IN (SELECT value FROM json_each(?))")
-                counted_params.append(json.dumps(sorted(
-                    released_parent_paths if parents is None else set(parents) & set(released_parent_paths)
-                ), ensure_ascii=False))
+            released_bound, released_params = _released_bound(parents, released_parent_paths)
+            counted.extend(released_bound)
+            counted_params.extend(released_params)
             count_out.append(int(conn.execute(
                 f"SELECT COUNT(*) FROM {lexical_source(conn, 'semantic_units')} u{page_join} "
                 f"WHERE {' AND '.join(counted)}",

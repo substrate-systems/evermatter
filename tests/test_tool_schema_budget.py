@@ -200,13 +200,12 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # file with the skill's upload block and that a skill expecting a command in the reply is out of date, about 110 B; the save
 # tools' `upload` field and `download_files` changed by a few bytes. Rebased onto main of 2026-12-22, the merged wire is
 # 43,254 bytes. Round the total and the upload_files ceiling up to the next 10 bytes.
-# `add_observation.category` and `edit_note.category` list the shipped core categories from the registry, with the
-# pack's `contrast` line where one exists, and say when to list two keys (name-near-categories-and-list-signals D8):
-# an agent filed a statement that both states something and sets a limit under one key. The merged wire is
-# 44,123 bytes. Round the total and the two ceilings up to the next 10 bytes. `search_memory` names
-# `list_categories` among its rare settings, the categories in use with their counts in the request's scope (D7):
-# the merged wire is 44,140 bytes.
-TOTAL_BUDGET = 44_140
+# `add_observation.category` lists the shipped core categories from the registry, with the pack's `contrast` line
+# where one exists, and says when to list two keys (name-near-categories-and-list-signals D8): an agent filed a
+# statement that both states something and sets a limit under one key. `edit_note.category` points to it.
+# `search_memory` names `list_categories` among its rare settings (D7). The merged wire is 43,704 bytes. Round the
+# total and the add_observation ceiling up to the next 10 bytes.
+TOTAL_BUDGET = 43_710
 
 #: Per-tool ceilings for the tools that discovery lists.
 TOOL_CEILINGS: dict[str, int] = {
@@ -221,7 +220,7 @@ TOOL_CEILINGS: dict[str, int] = {
     "download_files": 550,
     # Claim-level supersede/assess/link actions joined edit_note on 2026-11-24
     # (add-unit-level-supersession).
-    "edit_note": 4120,
+    "edit_note": 3760,
     "edit_plan_item": 780,
     "edit_record": 1300,
     # inspect_name_drift joined the read door on 2026-11-23 (align-names-with-titles); faces.status on 2026-11-27

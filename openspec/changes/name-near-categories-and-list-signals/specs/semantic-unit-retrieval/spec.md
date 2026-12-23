@@ -12,11 +12,19 @@ When a search through `options.categories`, where the complete list runs, has a 
 - **THEN** its reply carries no `near_categories`
 
 ### Requirement: Near Category Counts Fall Within The Request
-A near category's `count` SHALL be the number of units that the same request, with the same filters, scope and caller, would match for that category. An entry whose count is zero SHALL be left out. Candidates SHALL be categories that current statements carry, registered or not. An asked category SHALL NOT be a near category.
+A near category's `count` SHALL be the store count of the units the same request, with its filters, scope and caller, would match for that category, one per candidate. Where the store cannot count the request exactly, as with query text, `count` SHALL be null and the first line SHALL say so. A zero count SHALL be left out. Candidates SHALL be categories that current statements carry, registered or not. An asked category SHALL NOT be a near category.
 
 #### Scenario: A project-scoped search promises only its own lines
 - **WHEN** `aim` has 12 statements in the vault, 2 of them in project `shop`, and a search for `goal` scoped to `shop` finds nothing
 - **THEN** `near_categories` names `aim` with count 2
+
+#### Scenario: A search with query text gets names without counts
+- **WHEN** a search for `goal` with the query text `statement` finds nothing
+- **THEN** `near_categories` names the candidates with `count` null, and the first line says they were not counted
+
+#### Scenario: A heading label no search can name is not a candidate
+- **WHEN** a page holds a dated log heading whose label the category parser refuses
+- **THEN** that label is never a near category and never in `categories_in_use`, and the search does not fail
 
 #### Scenario: A registered word nobody uses is not suggested
 - **WHEN** the vault registers `ambition` but no current statement carries it, and a search for `goal` finds nothing
@@ -34,14 +42,18 @@ A candidate SHALL be near by close spelling, with `why` "spelled like" and the a
 - **THEN** both replies carry the same `near_categories`, byte for byte
 
 ### Requirement: Near Categories Stay Within The Request's Time
-Near categories SHALL be computed within the request's remaining time budget. When the budget runs out first, the reply SHALL carry no `near_categories` and its diagnostics part SHALL say that they were skipped for time. The list of categories in use MAY be cached per store revision, and a cache SHALL NOT change the entries.
+Near categories SHALL be counted on a clock of at most 1.5 seconds, ending the delivery reserve before the request's deadline, bound where no budget is. When it runs out, counted entries SHALL keep their counts, the rest SHALL carry `count` null, and diagnostics SHALL say they were skipped for time. The list of categories in use MAY be cached per store revision, and a cache SHALL NOT change the entries.
 
-#### Scenario: A slow count leaves the field out
-- **WHEN** the request's time budget runs out before the counts finish
+#### Scenario: A clock that runs out before any count leaves the field out
+- **WHEN** less than the delivery reserve and a stage reserve is left when the counts would start
 - **THEN** the reply carries the search results without `near_categories`, and its diagnostics say they were skipped for time
 
+#### Scenario: A clock that runs out part way keeps what it counted
+- **WHEN** the clock runs out after the first candidate is counted
+- **THEN** that entry keeps its count, the others carry `count` null, and the first line says they were not counted
+
 ### Requirement: An Agent Can List The Categories In Use
-`search_memory` SHALL accept `list_categories: true` in `options` and count the 64 most used categories in use, or the named ones, within the request's filters, scope and caller, through one budgeted union search. `categories_in_use` SHALL list each counted category by count then key, without zero counts, with `categories_beyond_pool` and `categories_not_counted`. Query text or `more` SHALL be refused with `INVALID_ARGUMENT`.
+`search_memory` SHALL accept `list_categories: true` in `options` and count the 64 most used categories in use, or the named ones, within the request, as near categories are counted. `categories_in_use` SHALL list each counted category by count then key, without zero counts, with `categories_beyond_pool` and `categories_not_counted`, null when unknown. Query text, `more` or over 64 named categories SHALL be refused with `INVALID_ARGUMENT`.
 
 #### Scenario: The list stays within the project
 - **WHEN** an owner asks `list_categories` scoped to project `shop` with no other filter, where 9 `goal` and 2 `aim` statements sit
@@ -60,12 +72,12 @@ Near categories SHALL be computed within the request's remaining time budget. Wh
 - **THEN** it is refused with `INVALID_ARGUMENT`, saying that the list has no further page and to name less used categories in `categories` instead
 
 ### Requirement: The Category List Follows The Complete List's Rules
-The list of categories in use SHALL be served only where the complete list runs; elsewhere the reply SHALL carry no counts and its first line SHALL say why. It SHALL keep within the request's time budget as near categories do, and the same request with no write between SHALL give the same bytes.
+The list of categories in use SHALL be served only where the complete list runs; elsewhere the reply SHALL carry no counts and its first line SHALL say why. It SHALL keep to the clock of near categories, and the same request with no write between SHALL give the same bytes.
 
 #### Scenario: A restricted caller gets no counts
 - **WHEN** a restricted caller sets `list_categories`
 - **THEN** the reply carries no `categories_in_use`, and its first line says that the list is not available to this caller
 
 #### Scenario: The time runs out before the counts finish
-- **WHEN** the request's time budget runs out before the list's count finishes
-- **THEN** `categories_in_use` is empty, `categories_not_counted` holds the number of candidates, and the diagnostics say the count was skipped for time
+- **WHEN** the clock runs out after the first candidate of three is counted
+- **THEN** `categories_in_use` holds that candidate, `categories_not_counted` holds 2, the first line says 2 more were not counted, and the diagnostics say the count was skipped for time

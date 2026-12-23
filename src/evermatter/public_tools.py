@@ -676,7 +676,10 @@ class EditNote(Wire):
     check_by: str | None = Field(default=None, description="A date to revisit the claim.")
     kind: str | None = Field(default=None, description="A kind such as hypothesis; needed to turn a plain observation into a claim.")
     as_of: str | None = Field(default=None, description="The date the claim started holding.")
-    category: str | list[str] | None = Field(default=None, description="Omit to keep categories. " + _CATEGORY_HELP)
+    category: str | list[str] | None = Field(
+        default=None,
+        description="Omit to keep categories. Choose keys as add_observation's category says.",
+    )
     text: str | None = None
     context: str | None = None
     links: list[Link] | None = Field(default=None, description="For edit_observation the full list; otherwise links to add.")

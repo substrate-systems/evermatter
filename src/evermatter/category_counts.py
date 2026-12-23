@@ -2,9 +2,11 @@
 
 A category search that finds fewer than `SHORT_TOTAL` units names up to `MAX_NEAR` categories in use near
 the asked ones. A `list_categories` search counts the `POOL_CAP` most used categories in use, or the ones it
-names. Each count is one union search over the candidates that reads the complete list of the owner's unit
-search (`unit_listing`) with the same filters, scope and caller as the request, so a count is never more
-than the request could return.
+names. Each candidate is one store count (`Store`) on the read that the request's complete list
+(`unit_listing`) makes, with only its category clauses changed: the same scope, filters, parents and
+released parents, so a count is never fewer than the matches the request could return with that category.
+A request whose list the store does not count, such as one with query text, gets candidates without counts.
+All counting runs on a clock of at most `COUNT_SECONDS` that leaves the reply its delivery reserve.
 
 The rules are fixed and read no model, so another engine can give the same bytes: candidates by close
 spelling (`close`), then by vault-wide use; each counted within the request; sorted by source, count
@@ -19,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from . import request_budget, unit_listing
+from . import request_budget
 from .structured_filters import MAX_LIST_VALUES
 
 #: A category search with fewer matches than this names near categories.
@@ -28,10 +30,10 @@ SHORT_TOTAL = 3
 MAX_NEAR = 5
 #: How many of the vault's most used categories join the candidates.
 MOST_USED = 16
-#: The most candidates one scoped count reads: the bound of a category shortcut list.
+#: The most candidates one request counts, one store count each: the bound of a category shortcut list.
 POOL_CAP = MAX_LIST_VALUES
-#: Seconds the counts leave on the request's clock for the reply; with less left they do not start.
-RESERVE_SECONDS = 1.0
+#: The longest the counts of one request run, on a clock that leaves `request_budget.DELIVERY_RESERVE_SECONDS`.
+COUNT_SECONDS = 1.5
 #: The shortest whole underscore-separated part that makes two keys close.
 SHARED_PART_CHARS = 3
 #: The longest shorter key that one edit makes close; a longer pair is close within two.
@@ -40,9 +42,22 @@ ONE_EDIT_CHARS = 5
 #: Candidate sources, in reply order. A tie (`relate-signals-and-widen-search`) would come first.
 TIE, SPELLING, USE = 0, 1, 2
 
-#: The `diagnostics` entries a reply carries when a count did not finish.
+#: Why a count is missing, as a reply's `diagnostics` entry names it: the clock ran out, the store could not
+#: count just now, or the request's list is not one the store counts.
 SKIPPED_FOR_TIME = "skipped_for_time"
 UNAVAILABLE = "unavailable"
+NOT_COUNTED = "not_counted"
+
+#: The store count of the request with each key as its category, until the callable says to stop;
+#: None when the store cannot count just now. A key left out was not counted.
+StoreCounts = Callable[[Sequence[str], Callable[[], bool]], "dict[str, int] | None"]
+
+
+@dataclass(frozen=True)
+class Store:
+    """The request's own store count, which `find` offers when the store counts its complete list exactly."""
+
+    counts: StoreCounts
 
 
 @dataclass
@@ -55,12 +70,16 @@ class Request:
     restricted: bool = False
     #: The complete list ran for this request.
     applied: bool = False
+    #: The store count that the request's complete list offers; None when the store does not read it.
+    store: Store | None = None
     #: The counted categories of a `list_categories` search, by key.
     counts: dict[str, int] | None = None
+    #: How many of a `list_categories` search's categories were not counted.
+    not_counted: int = 0
     #: The resolved asked categories of a short category search, and its near categories.
     asked: tuple[str, ...] = ()
     near: list[dict[str, Any]] | None = None
-    #: Why the counts are missing: `SKIPPED_FOR_TIME` or `UNAVAILABLE`.
+    #: Why some or all counts are missing: `SKIPPED_FOR_TIME`, `UNAVAILABLE` or `NOT_COUNTED`.
     missing: str | None = None
 
 
@@ -153,22 +172,33 @@ def _why(candidate: Candidate) -> str:
 
 
 def near(pool: Sequence[Candidate], counts: Mapping[str, int]) -> list[dict[str, Any]]:
-    """The near categories of a short search: the pool's counted candidates, at most `MAX_NEAR`.
+    """The near categories of a short search, at most `MAX_NEAR`: the counted candidates, then the ones that
+    were not counted, with `count` None.
 
-    A candidate the request counts zero times is left out. Entries sort by source, count descending, then key.
+    A candidate the request counts zero times is left out. Counted entries sort by source, count descending,
+    then key; the others keep the pool's order.
     """
     counted = [candidate for candidate in pool if counts.get(candidate.key, 0) > 0]
     counted.sort(key=lambda item: (item.source, -counts[item.key], item.key))
+    uncounted = [candidate for candidate in pool if candidate.key not in counts]
     return [
-        {"category": candidate.key, "count": counts[candidate.key], "why": _why(candidate)}
-        for candidate in counted[:MAX_NEAR]
+        {"category": candidate.key, "count": counts.get(candidate.key), "why": _why(candidate)}
+        for candidate in (counted + uncounted)[:MAX_NEAR]
     ]
 
 
 def near_line(asked: Sequence[str], entries: Sequence[Mapping[str, Any]]) -> str:
-    """The first-line clause that names the near categories with their counts."""
-    named = ", ".join(f"{entry['category']} ({entry['count']})" for entry in entries)
-    return f"Categories in use near {' or '.join(asked)}: {named}."
+    """The first-line clause that names the near categories with their counts, and says which have none."""
+    named = ", ".join(
+        entry["category"] if entry["count"] is None else f"{entry['category']} ({entry['count']})"
+        for entry in entries
+    )
+    line = f"Categories in use near {' or '.join(asked)}: {named}."
+    if all(entry["count"] is None for entry in entries):
+        return f"{line} They were not counted in this search."
+    if any(entry["count"] is None for entry in entries):
+        return f"{line} The ones without a number were not counted in this search."
+    return line
 
 
 def list_pool(in_use: Mapping[str, int]) -> tuple[list[str], int]:
@@ -186,78 +216,78 @@ def list_entries(counts: Mapping[str, int]) -> list[dict[str, Any]]:
     ]
 
 
-def list_line(entries: Sequence[Mapping[str, Any]], beyond: int) -> str:
+def list_line(entries: Sequence[Mapping[str, Any]], beyond: int, not_counted: int = 0) -> str:
     """The first line of a `list_categories` reply: the first `MAX_NEAR` entries, and what was not counted."""
     if not entries:
-        line = "No categories are in use in this scope."
+        line = (
+            "No categories are in use in this scope." if not not_counted
+            else "The time ran out before any category in use was counted."
+        )
     else:
         shown = ", ".join(f"{entry['category']} ({entry['count']})" for entry in entries[:MAX_NEAR])
         more = ", and more" if len(entries) > MAX_NEAR else ""
         noun = "category" if len(entries) == 1 else "categories"
         line = f"Found {len(entries)} {noun} in use: {shown}{more}."
+    if not_counted and entries:
+        line += (
+            f" The time ran out before {not_counted} more {'was' if not_counted == 1 else 'were'} counted."
+        )
     if beyond:
         line += (
-            f" {beyond} less used {'category was' if beyond == 1 else 'categories were'} not counted;"
-            " name them in categories to count them."
+            f" {beyond} {'category' if beyond == 1 else 'categories'} less used in the vault"
+            f" {'was' if beyond == 1 else 'were'} not counted; name them in categories to count them."
         )
     return line
-
-
-#: One page of the complete list: `(cursor) -> (hits, next cursor, whether the complete list ran)`.
-PageReader = Callable[[unit_listing.Cursor | None], tuple[Sequence[Any], unit_listing.Cursor | None, bool]]
-
-
-def unit_categories(hit: Any) -> tuple[str, ...]:
-    """Every resolved category of a unit hit, primary first."""
-    several = getattr(hit, "categories", None) or ()
-    return tuple(several) or (str(getattr(hit, "category", "") or ""),)
 
 
 @dataclass
 class Outcome:
     """What a count found, or why it has no answer."""
 
+    #: The counted keys; a key left out was not counted. None when nothing was.
     counts: dict[str, int] | None = None
-    #: Why there are no counts: `SKIPPED_FOR_TIME` or `UNAVAILABLE`; None when there are.
+    #: Why some or all keys were not counted: `SKIPPED_FOR_TIME`, `UNAVAILABLE` or `NOT_COUNTED`.
     missing: str | None = None
 
 
-def count(read_page: PageReader, wanted: Iterable[str]) -> Outcome:
-    """Count each unit of the complete list once under each `wanted` category it carries.
+@contextlib.contextmanager
+def clock() -> Iterator[request_budget.RequestBudget | None]:
+    """The counts' own clock: at most `COUNT_SECONDS`, ending `request_budget.DELIVERY_RESERVE_SECONDS` before
+    the request's deadline. A call that binds no budget, as REST and the command line do, gets one of
+    `COUNT_SECONDS`."""
+    if request_budget.current() is None:
+        with request_budget.bound_to(COUNT_SECONDS) as budget:
+            yield budget
+        return
+    with request_budget.leaving(request_budget.DELIVERY_RESERVE_SECONDS), request_budget.capped(COUNT_SECONDS):
+        yield request_budget.current()
 
-    The pages run within the request's time budget less `RESERVE_SECONDS`, on a budget of their own so that a
-    count stopped at the deadline marks no part of the search as cut: it only leaves its answer out.
+
+def count(store: Store | None, wanted: Sequence[str]) -> Outcome:
+    """One store count per key of `wanted`, at most `POOL_CAP`, on the counts' `clock`.
+
+    A count stopped by the clock keeps the keys it counted and names the rest missing: it marks no part of
+    the search as cut. Without a `store` nothing is counted.
     """
     from .find import RetrievalIndexWarming, SearchDeadlineReached
 
-    keep = set(wanted)
-    parent = request_budget.current()
-    if parent is not None and not parent.can_afford(RESERVE_SECONDS):
-        return Outcome(missing=SKIPPED_FOR_TIME)
-    own = None if parent is None else request_budget.RequestBudget(seconds=parent.remaining() - RESERVE_SECONDS)
-    token = request_budget.set_current(own) if own is not None else None
-    counts: dict[str, int] = {}
-    try:
-        cursor: unit_listing.Cursor | None = None
-        while True:
-            if own is not None and own.remaining() <= 0:
-                return Outcome(missing=SKIPPED_FOR_TIME)
-            hits, cursor, applied = read_page(cursor)
-            if not applied:
-                # The request's own list ran, so the same request with other categories runs it too.
-                return Outcome(missing=UNAVAILABLE)
-            for hit in hits:
-                for key in set(unit_categories(hit)):
-                    if key in keep:
-                        counts[key] = counts.get(key, 0) + 1
-            if cursor is None:
-                return Outcome(counts=counts)
-    except SearchDeadlineReached:
-        return Outcome(missing=SKIPPED_FOR_TIME)
-    except request_budget.ReadBudgetExhausted:
-        return Outcome(missing=SKIPPED_FOR_TIME)
-    except RetrievalIndexWarming:
+    if store is None:
+        return Outcome(missing=NOT_COUNTED)
+    keys = list(dict.fromkeys(wanted))[:POOL_CAP]
+    with clock() as budget:
+
+        def keep_counting() -> bool:
+            return budget is None or budget.remaining() > 0
+
+        if not keep_counting():
+            return Outcome(missing=SKIPPED_FOR_TIME)
+        try:
+            counts = store.counts(keys, keep_counting)
+        except (SearchDeadlineReached, request_budget.ReadBudgetExhausted):
+            return Outcome(missing=SKIPPED_FOR_TIME)
+        except (RetrievalIndexWarming, ValueError):
+            # A key the store cannot plan, or a registry it cannot read just now.
+            return Outcome(missing=UNAVAILABLE)
+    if counts is None:
         return Outcome(missing=UNAVAILABLE)
-    finally:
-        if token is not None:
-            request_budget.reset_current(token)
+    return Outcome(counts=counts, missing=None if len(counts) == len(keys) else SKIPPED_FOR_TIME)

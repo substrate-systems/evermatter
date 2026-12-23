@@ -3,13 +3,14 @@ in use, and the save tools tell close categories apart.
 
 Pins OpenSpec change ``name-near-categories-and-list-signals``: the near categories of a search through
 ``options.categories`` that finds fewer than three units (D1, D2), ``options.list_categories`` (D7), and the
-save tools' category text (D8). Every count reads the complete list of the same request, so it falls within
-its filters, scope and caller.
+save tools' category text (D8). Every count is a store count on the read of the same request's complete
+list, with only its categories changed, so it falls within its filters, scope and caller.
 """
 
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from pathlib import Path
 from typing import Any
@@ -121,19 +122,18 @@ def test_a_search_for_an_unused_category_names_the_categories_in_use_near_it(tmp
 
 
 @needs_fts5
-def test_a_search_with_three_matches_is_byte_for_byte_unchanged(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Catches a search that found enough getting suggestions, or any other change to its reply."""
-    vault = _goal_vault(tmp_path)
+def test_a_search_with_three_matches_is_byte_for_byte_the_reply_before_this_change(tmp_path: Path) -> None:
+    """Catches a search that found enough getting suggestions, or any other change to its reply. The fixture
+    is the reply of the tree before this change, so it cannot share a defect with the change."""
+    base = json.loads((PARITY / "three_match_base_reply.json").read_text(encoding="utf-8"))
+    vault = _vault(tmp_path, {name: tuple(page) for name, page in base["vault"].items()})
 
-    with_counts = _search(vault, query="", categories=["shop_goal"])
-    find_module.clear_cache()
-    monkeypatch.setattr(commands, "_count_categories", lambda *args, **kwargs: None)
-    before_this_change = _search(vault, query="", categories=["shop_goal"])
+    reply = _search(vault, **base["request"])
 
-    assert with_counts["user_summary"] == "Found 3 matches."
-    assert json.dumps(with_counts, sort_keys=True) == json.dumps(before_this_change, sort_keys=True)
+    assert reply["user_summary"] == "Found 3 matches."
+    assert json.dumps(reply, ensure_ascii=False, sort_keys=True) == json.dumps(
+        base["reply"], ensure_ascii=False, sort_keys=True
+    )
 
 
 
@@ -273,17 +273,66 @@ def test_the_same_request_gives_the_same_bytes_warm_and_with_every_cache_cleared
     assert shown(warm_up) == shown(warm) == shown(cold)
 
 
+def _slow_counts(monkeypatch: pytest.MonkeyPatch, *, cap: float, each: float) -> list[str]:
+    """Each store count takes `each` seconds on a counts' clock of `cap`; returns the keys counted."""
+    monkeypatch.setattr(category_counts, "COUNT_SECONDS", cap)
+    counted: list[str] = []
+    real = lexstore.search_semantic_units_result
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("clause_counts") is None:
+            return real(*args, **kwargs)
+        keep = kwargs["keep_counting"]
+
+        def keep_counting() -> bool:
+            time.sleep(each)
+            return keep()
+
+        result = real(*args, **{**kwargs, "keep_counting": keep_counting})
+        counted.extend(kwargs["counts_out"])
+        return result
+
+    monkeypatch.setattr(lexstore, "search_semantic_units_result", slow)
+    return counted
+
+
 @needs_fts5
-def test_a_request_out_of_time_leaves_the_field_out_and_says_so(
+def test_a_deadline_in_the_middle_of_the_counts_keeps_what_was_counted_and_says_so(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches a count that overruns the request's deadline, or a field dropped without a word."""
+    """Catches counts that overrun their clock, a request with no bound budget counting without one, and
+    candidates left out without a word when the clock stops the counts part way."""
+    vault = _goal_vault(tmp_path)
+    # No budget is bound, as over REST and the command line: the counts' own clock stops them after one count.
+    counted = _slow_counts(monkeypatch, cap=1.0, each=0.6)
+
+    started = time.monotonic()
+    reply = _search(vault, query="", categories=["goal"])
+
+    assert time.monotonic() - started < 10
+    assert counted == ["shop_goal"]
+    assert reply["near_categories"] == [
+        {"category": "shop_goal", "count": 3, "why": "spelled like goal"},
+        {"category": "aim", "count": None, "why": "often used"},
+        {"category": "rule", "count": None, "why": "often used"},
+    ]
+    assert reply["user_summary"] == (
+        "Found no matches. Categories in use near goal: shop_goal (3), aim, rule."
+        " The ones without a number were not counted in this search."
+    )
+    assert "near_categories_skipped_for_time" in reply["diagnostics"]
+
+
+@needs_fts5
+def test_the_counts_leave_the_reply_its_delivery_reserve(tmp_path: Path) -> None:
+    """Catches counts that spend the time the reply needs to reach the agent."""
     from evermatter import request_budget
 
     vault = _goal_vault(tmp_path)
-    # More time kept back for the reply than the request has: the counts cannot start.
-    monkeypatch.setattr(category_counts, "RESERVE_SECONDS", 10_000.0)
-    token = request_budget.set_current(request_budget.RequestBudget(seconds=120.0))
+    # Less than a stage reserve is left once the delivery reserve is kept back: the counts do not start.
+    token = request_budget.set_current(
+        request_budget.RequestBudget(seconds=request_budget.DELIVERY_RESERVE_SECONDS + 0.9)
+    )
     try:
         reply = _search(vault, query="", categories=["goal"])
     finally:
@@ -292,6 +341,74 @@ def test_a_request_out_of_time_leaves_the_field_out_and_says_so(
     assert "near_categories" not in reply
     assert reply["user_summary"] == "Found no matches."
     assert "near_categories_skipped_for_time" in reply["diagnostics"]
+
+
+@needs_fts5
+def test_a_search_with_query_text_names_near_categories_without_counts(tmp_path: Path) -> None:
+    """Catches a ranked search paying for counts the store cannot give it, or names that read as counted."""
+    vault = _goal_vault(tmp_path)
+
+    reply = _search(vault, query="statement", categories=["goal"])
+
+    assert reply["near_categories"] == [
+        {"category": "shop_goal", "count": None, "why": "spelled like goal"},
+        {"category": "aim", "count": None, "why": "often used"},
+        {"category": "rule", "count": None, "why": "often used"},
+    ]
+    assert reply["user_summary"] == (
+        "Found no matches. Categories in use near goal: shop_goal, aim, rule. They were not counted in this search."
+    )
+    assert "near_categories_not_counted" in reply["diagnostics"]
+
+
+def _log_vault(tmp_path: Path) -> Path:
+    """The goal vault with an activity log whose dated headings the category parser refuses."""
+    vault = _goal_vault(tmp_path)
+    log = vault / "Knowledge Base" / "log.md"
+    log.write_text(
+        "# Activity log\n\n## [2026-05-08] note | Notes/Research/engine-architecture\n\nA note was filed.\n\n"
+        "## [2026-05-09] add | Sources/sessions/design\n\nA source was added.\n",
+        encoding="utf-8",
+    )
+    _refresh(vault)
+    return vault
+
+
+@needs_fts5
+def test_a_dated_log_heading_is_never_a_category_in_use(tmp_path: Path) -> None:
+    """Catches a stored heading label that no search can name joining the counts, which made a valid empty
+    search and the list fail with an invalid filter value."""
+    from evermatter import semantic_language_registry
+    from evermatter.vocabulary import registry, usage
+
+    vault = _log_vault(tmp_path)
+    snapshot = registry.load(semantic_language_registry.CATEGORY_SPEC, vault)
+
+    with library_scope():
+        in_use = usage.categories_in_use(vault, snapshot)
+    near = _search(vault, query="", categories=["note"])
+    listed = _search(vault, query="", list_categories=True)
+
+    assert dict(in_use.counts) == {"aim": 12, "rule": 4, "shop_goal": 3}
+    assert near["user_summary"].startswith("Found no matches. Categories in use near note: ")
+    assert listed["categories_in_use"] == [
+        {"category": "aim", "count": 12}, {"category": "rule", "count": 4}, {"category": "shop_goal", "count": 3},
+    ]
+
+
+def test_a_count_the_store_cannot_plan_is_unavailable_not_an_error() -> None:
+    """Catches a category the store cannot plan failing the whole search instead of leaving the counts out."""
+    from evermatter import structured_filters
+
+    def refuses(clause_sets: Any, keep_counting: Any) -> dict[str, int]:
+        raise structured_filters.FilterError(
+            "INVALID_FILTER_VALUE", "$.shortcuts.categories[0]", "not a category",
+            expected="a category", remediation="Name a category.",
+        )
+
+    outcome = category_counts.count(category_counts.Store(refuses), ["aim"])
+
+    assert outcome == category_counts.Outcome(missing=category_counts.UNAVAILABLE)
 
 
 @needs_fts5
@@ -353,7 +470,7 @@ def test_a_list_says_how_many_categories_lie_beyond_the_counted_pool(
     assert reply["categories_beyond_pool"] == 1
     assert reply["user_summary"] == (
         "Found 2 categories in use: goal (9), rule (4)."
-        " 1 less used category was not counted; name them in categories to count them."
+        " 1 category less used in the vault was not counted; name them in categories to count them."
     )
 
 
@@ -369,27 +486,63 @@ def test_a_list_that_names_categories_counts_those_within_the_request(tmp_path: 
 
 
 @needs_fts5
-def test_a_list_out_of_time_says_how_many_categories_were_not_counted(
+def test_a_list_stopped_part_way_says_how_many_categories_were_not_counted(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Catches a list that overruns the deadline, or an empty list that reads as no categories in use."""
-    from evermatter import request_budget
-
+    """Catches a list that overruns its clock, or a cut list that reads as every category in use."""
     vault = _shop_vault(tmp_path)
-    monkeypatch.setattr(category_counts, "RESERVE_SECONDS", 10_000.0)
-    token = request_budget.set_current(request_budget.RequestBudget(seconds=120.0))
-    try:
-        reply = _search(vault, query="", list_categories=True)
-    finally:
-        request_budget.reset_current(token)
+    counted = _slow_counts(monkeypatch, cap=1.0, each=0.6)
 
+    reply = _search(vault, query="", list_categories=True)
+
+    assert counted == ["goal"]
     assert reply == {
-        "user_summary": "The time ran out before the categories in use were counted, so none are listed.",
-        "categories_in_use": [],
+        "user_summary": "Found 1 category in use: goal (9). The time ran out before 2 more were counted.",
+        "categories_in_use": [{"category": "goal", "count": 9}],
         "categories_beyond_pool": 0,
-        "categories_not_counted": 3,
+        "categories_not_counted": 2,
         "diagnostics": ["categories_in_use_skipped_for_time"],
     }
+
+
+@needs_fts5
+def test_a_list_whose_in_use_categories_cannot_be_read_says_nothing_is_known(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Catches unknown numbers reported as 0 when the graph cannot say which categories are in use."""
+    from evermatter.vocabulary import usage
+
+    vault = _shop_vault(tmp_path)
+    monkeypatch.setattr(usage, "categories_in_use", lambda *args, **kwargs: usage.Usage(False))
+
+    reply = _search(vault, query="", list_categories=True)
+
+    assert reply == {
+        "user_summary": "The categories in use cannot be counted just now.",
+        "categories_in_use": [],
+        "categories_beyond_pool": None,
+        "categories_not_counted": None,
+        "diagnostics": ["categories_in_use_unavailable"],
+    }
+
+
+@needs_fts5
+def test_a_list_refuses_more_named_categories_than_it_counts_and_names_that_are_not_categories(
+    tmp_path: Path,
+) -> None:
+    """Catches named categories cut silently at the bound, and a list of no valid names that reads as a vault
+    with no categories in use."""
+    from evermatter.cli_ops import OpError
+
+    vault = _shop_vault(tmp_path)
+    too_many = [f"aim_{index}" for index in range(category_counts.POOL_CAP + 1)]
+
+    with pytest.raises(OpError, match="at most 64 named categories") as refused:
+        _search(vault, query="", categories=too_many, list_categories=True)
+    assert refused.value.code == "INVALID_ARGUMENT"
+    with pytest.raises(OpError, match="None of the named categories") as unnamed:
+        _search(vault, query="", categories=["  "], list_categories=True)
+    assert unnamed.value.code == "INVALID_ARGUMENT"
 
 
 @needs_fts5
@@ -498,7 +651,9 @@ def test_the_save_text_lists_every_core_category_and_says_when_to_list_two() -> 
         assert entry.key in text
     assert "list the two keys, primary first" in text
     assert "goal (has an end; a lasting direction is not a goal)" in text
-    assert public_tools.EditNote.model_fields["category"].description == "Omit to keep categories. " + text
+    assert public_tools.EditNote.model_fields["category"].description == (
+        "Omit to keep categories. Choose keys as add_observation's category says."
+    )
 
 
 def test_a_pack_line_changes_the_save_text_with_no_code_change(monkeypatch: pytest.MonkeyPatch) -> None:

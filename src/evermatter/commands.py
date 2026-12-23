@@ -7850,7 +7850,7 @@ def _add_near_categories(reply: dict[str, Any], counting: category_counts_module
         reply["user_summary"] = (
             f"{reply['user_summary']} {category_counts_module.near_line(counting.asked, counting.near)}"
         )
-    elif counting.missing is not None:
+    if counting.missing is not None:
         reply.setdefault("diagnostics", []).append(f"near_categories_{counting.missing}")
 
 
@@ -7885,6 +7885,7 @@ def _category_list_pool(vault_root: Path, categories: list[str] | None) -> tuple
     Named categories are counted as named. Otherwise the `category_counts.POOL_CAP` most used categories in use
     are counted, read once per state of the graph rows (`usage.categories_in_use`).
     """
+    from .cli_ops import OpError
     from .vocabulary import registry as vocabulary_registry
     from .vocabulary import usage as vocabulary_usage
 
@@ -7895,25 +7896,44 @@ def _category_list_pool(vault_root: Path, categories: list[str] | None) -> tuple
         named = list(dict.fromkeys(
             resolved for raw in categories if (resolved := snapshot.typed.resolve_category(str(raw)).resolved)
         ))
-        return named[: category_counts_module.POOL_CAP], 0
+        if len(named) > category_counts_module.POOL_CAP:
+            raise OpError(
+                "INVALID_ARGUMENT",
+                f"list_categories counts at most {category_counts_module.POOL_CAP} named categories,"
+                f" and {len(named)} were named.",
+                f"Name at most {category_counts_module.POOL_CAP} categories, or leave categories out to count"
+                " the most used ones.",
+            )
+        if not named:
+            raise OpError(
+                "INVALID_ARGUMENT",
+                "None of the named categories is a category name, so there is nothing to count.",
+                "Name categories that start with a letter, or leave categories out to count the most used ones.",
+            )
+        return named, 0
     in_use = vocabulary_usage.categories_in_use(vault_root, snapshot)
     if not in_use.available:
-        return _category_list_missing(category_counts_module.UNAVAILABLE, 0, 0)
+        # A first search after a start may find the graph still loading; nothing is known of the pool.
+        return _category_list_missing(category_counts_module.UNAVAILABLE, None, None)
     if not in_use.counts:
         return _category_list_counted([], 0)
     return category_counts_module.list_pool(in_use.counts)
 
 
-def _category_list_counted(entries: list[dict[str, Any]], beyond: int) -> dict[str, Any]:
-    return {
-        "user_summary": category_counts_module.list_line(entries, beyond),
+def _category_list_counted(entries: list[dict[str, Any]], beyond: int, not_counted: int = 0) -> dict[str, Any]:
+    reply: dict[str, Any] = {
+        "user_summary": category_counts_module.list_line(entries, beyond, not_counted),
         "categories_in_use": entries,
         "categories_beyond_pool": beyond,
-        "categories_not_counted": 0,
+        "categories_not_counted": not_counted,
     }
+    if not_counted:
+        reply["diagnostics"] = [f"categories_in_use_{category_counts_module.SKIPPED_FOR_TIME}"]
+    return reply
 
 
-def _category_list_missing(missing: str, beyond: int, not_counted: int) -> dict[str, Any]:
+def _category_list_missing(missing: str, beyond: int | None, not_counted: int | None) -> dict[str, Any]:
+    """A `list_categories` reply with no counts; a number nobody knows is None, never 0."""
     first = (
         "The time ran out before the categories in use were counted, so none are listed."
         if missing == category_counts_module.SKIPPED_FOR_TIME
@@ -7936,13 +7956,15 @@ def _category_list_reply(
     reply: dict[str, Any]
     if counting.restricted:
         reply = {"user_summary": _CATEGORY_LIST_NOT_AVAILABLE}
-    elif not counting.applied:
+    elif not counting.applied or counting.missing == category_counts_module.NOT_COUNTED:
         reply = {"user_summary": _CATEGORY_LIST_NOT_COUNTABLE}
     elif counting.counts is None:
         missing = counting.missing or category_counts_module.UNAVAILABLE
         reply = _category_list_missing(missing, beyond, len(keys))
     else:
-        reply = _category_list_counted(category_counts_module.list_entries(counting.counts), beyond)
+        reply = _category_list_counted(
+            category_counts_module.list_entries(counting.counts), beyond, counting.not_counted
+        )
     if shaped.get("notice"):
         reply["notice"] = shaped["notice"]
     return reply
@@ -8107,8 +8129,9 @@ def _count_categories(
     search's categories, or the categories in use near a category search with fewer than
     `category_counts.SHORT_TOTAL` matches.
 
-    The count reads the complete list of the same request, page by page, with only the categories
-    changed: the same filters, scope and caller, so it never names more than the request could return.
+    Each candidate is one store count on the request's own read (`category_counts.Store`), with only the
+    categories changed, so it never names more than the request could return. All of it runs on the counts'
+    clock (`category_counts.clock`).
     """
     from .vocabulary import registry as vocabulary_registry
     from .vocabulary import usage as vocabulary_usage
@@ -8116,9 +8139,10 @@ def _count_categories(
     categories = find_request.get("categories")
     if counting.listing:
         # `op_ask_memory` already put the categories to count in the request.
-        keys = list(categories or ())
-        outcome = category_counts_module.count(_union_page_reader(vault_root, find_request, listing, keys), keys)
+        keys = list(dict.fromkeys(categories or ()))
+        outcome = category_counts_module.count(counting.store, keys)
         counting.counts, counting.missing = outcome.counts, outcome.missing
+        counting.not_counted = len(keys) - len(outcome.counts or {})
         return
     if not categories or listing.total >= category_counts_module.SHORT_TOTAL:
         return
@@ -8127,52 +8151,25 @@ def _count_categories(
     asked = tuple(dict.fromkeys(
         resolved for raw in categories if (resolved := snapshot.typed.resolve_category(str(raw)).resolved)
     ))
-    if not request_budget_module.can_afford(category_counts_module.RESERVE_SECONDS):
-        counting.missing = category_counts_module.SKIPPED_FOR_TIME
-        return
-    in_use = vocabulary_usage.categories_in_use(vault_root, snapshot)
+    with category_counts_module.clock() as budget:
+        if budget is not None and budget.remaining() <= 0:
+            counting.missing = category_counts_module.SKIPPED_FOR_TIME
+            return
+        in_use = vocabulary_usage.categories_in_use(vault_root, snapshot)
     if not in_use.available:
+        # A first search after a start may find the graph still loading.
         counting.missing = category_counts_module.UNAVAILABLE
         return
     pool = category_counts_module.candidates(asked, in_use.counts)
     if not pool:
         return
-    keys = [candidate.key for candidate in pool]
-    outcome = category_counts_module.count(_union_page_reader(vault_root, find_request, listing, keys), keys)
-    if outcome.counts is None:
-        counting.missing = outcome.missing
+    outcome = category_counts_module.count(counting.store, [candidate.key for candidate in pool])
+    counting.missing = outcome.missing
+    if outcome.counts is None and outcome.missing != category_counts_module.NOT_COUNTED:
         return
-    entries = category_counts_module.near(pool, outcome.counts)
+    entries = category_counts_module.near(pool, outcome.counts or {})
     if entries:
         counting.asked, counting.near = asked, entries
-
-
-def _union_page_reader(
-    vault_root: Path,
-    find_request: Mapping[str, Any],
-    listing: unit_listing_module.UnitListing,
-    keys: list[str],
-) -> category_counts_module.PageReader:
-    """Read one union search over `keys`, a page of the request's complete list at a time."""
-
-    def read_page(cursor: unit_listing_module.Cursor | None) -> tuple[list[Any], Any, bool]:
-        page = unit_listing_module.UnitListing(
-            request=listing.request, page_size=unit_listing_module.PAGE_CAP, cursor=cursor,
-        )
-        hits = find_module.find(
-            vault_root,
-            **{**find_request, "categories": keys},
-            limit=unit_listing_module.PAGE_CAP,
-            degraded_out=[],
-            failed_out=[],
-            dimension_check_out={},
-            dimension_groups_out=[],
-            partial_coverage_out=[],
-            unit_listing=page,
-        )
-        return list(hits), page.next, page.applied
-
-    return read_page
 
 
 def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:

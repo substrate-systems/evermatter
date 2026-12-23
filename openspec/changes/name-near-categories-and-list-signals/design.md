@@ -32,28 +32,32 @@ Rejected:
 ### D2. Which categories, counted how
 
 1. **Candidates.**
-   - `usage.categories()` gains a mode that keeps unregistered keys, because open categories are valid unregistered and the owner's word may be one.
+   - `usage.categories()` gains a mode that keeps unregistered keys, because open categories are valid unregistered and the owner's word may be one. It keeps only keys that pass the category parser (`canonicalize_category`), so a stored heading label that no search can name, such as a dated log heading, never joins the candidates.
    - The candidates are the categories within close spelling of an asked category, plus the 16 most used in the vault by that read's count, then key.
    - Ties come first if the tie change ships.
    - An asked category is never a candidate. The pool is cut at 64 by source, vault count, then key, the bound of a shortcut list.
 2. **Counts.**
-   - One union search over the pool runs through the complete-list reader with the request's own filters, scope and caller, reading ids and categories only.
-   - It counts each unit once under each pool category it carries.
+   - Each candidate gets one store count, at most 64 per request. It is the `COUNT` that the complete list already makes for its total, on the same read: the request with its category shortcut set to that candidate, through its category and kind clauses, the filter columns it needs, its scope, its parents and its released parents. It reads ids, categories and page columns only, never a unit's text.
+   - The store counts only a request whose list it counts exactly: an empty query, an exact category plan, and filters that the catalogue resolves exactly. A request with query text, or a filter the store cannot resolve exactly, gets the candidates with `count` null, a first line that says they were not counted, and `near_categories_not_counted` in diagnostics.
    - A candidate with a count of zero is dropped. So a project-scoped search names only categories it can return, with counts it can return.
-3. **Close spelling.** Two resolved keys are close when they share a whole underscore-separated part of at least three characters (`goal` and `shop_goal`). They are also close when their edit distance, counted in code points, is at most 1 where the shorter key has at most five characters, and at most 2 otherwise. Edit distance and splitting on `_` port byte for byte. A similarity ratio would depend on the library.
+3. **Close spelling.** Two resolved keys are close when they share a whole underscore-separated part of at least three characters (`goal` and `shop_goal`). They are also close when their edit distance is at most 1 where the shorter key has at most five characters, and at most 2 otherwise. Every length and distance counts Unicode code points, never bytes or UTF-16 units, so the Rust port counts `chars()`. Edit distance and splitting on `_` port byte for byte. A similarity ratio would depend on the library.
 4. **Order and reasons.**
    - Sources come in this order: tie (if shipped), spelling, use. A candidate reached by several keeps the first.
    - Entries sort by source, count descending, then key, and the first five are kept.
    - `why` is "spelled like" plus the asked category, or "often used".
    - The first line names the entries with their counts, such as "Categories in use near goal: shop_goal (3), aim (12)."
 5. **Time and cache.**
-   - Both reads run within the request's remaining time budget. When the budget runs out first, the reply carries no `near_categories`, and the diagnostics part says that they were skipped for time.
+   - The read of the categories in use and the counts run on a clock of their own: at most 1.5 seconds (`COUNT_SECONDS`), ending `DELIVERY_RESERVE_SECONDS` before the request's deadline (`request_budget.leaving` then `capped`). A call that binds no budget, as REST and the command line do, gets a clock of 1.5 seconds (`bound_to`). The clock is checked before each count.
+   - When the clock runs out before any count, the reply carries no `near_categories`, and diagnostics say `near_categories_skipped_for_time`. When it runs out part way, the counted candidates keep their counts, the rest follow with `count` null, and the first line and diagnostics say so.
+   - A first search after a process starts can find the graph rows still loading. That search gets no `near_categories` and `near_categories_unavailable` in diagnostics; a later search counts.
+   - A count that the store cannot plan, or a registry it cannot read, leaves the counts out as unavailable and never fails the search.
    - The list of categories in use is cached per process, keyed on the store revision (store mode) or, outside the store, the generation of the graph rows that `usage.categories` reads (they are filled by a background drain and can lag the catalogue revision), so repeated short searches without a write read it once.
-   - The scoped count is never cached, because it depends on the request.
+   - The scoped counts are never cached, because they depend on the request. A cached search keeps the means to count with its entry, valid while the entry is current.
    - The cache changes no entry. A parity case runs within the budget.
 
 Rejected:
 - **Vault-wide counts.** A project-scoped search would promise lines it cannot return.
+- **A union search paged through the complete list.** The first build counted by reading every unit of the union a page at a time. Its cost grew with the vault for each request, it could spend the time the reply needs, and it had no bound where no budget was bound.
 - **Registered categories only.** A registered word that no statement carries is no help, and an unregistered word in use would be missed.
 - **A new table of category counts.** The graph rows hold the counts already.
 
@@ -63,7 +67,7 @@ Closeness in meaning through the embedding model is left for later. A source tha
 
 ### D4. The save tools list the categories
 
-`add_observation` and `edit_note` describe `category` with the text of `6168c179b7`:
+`add_observation` describes `category` with the text of `6168c179b7`, and `edit_note` points to it instead of repeating it, so the text is sent once:
 - one statement can need several keys;
 - check each clause, including conditions;
 - a statement that both states something and sets a limit lists the two keys, primary first;
@@ -88,14 +92,14 @@ Both runs are small and failure-first. They stay within the metered-spend rule a
 
 `search_memory` gains `list_categories: true` in `options`. The reply carries `categories_in_use` instead of hits: each counted category that the units matching the request carry, with its count.
 - **Candidates.** The list counts the 64 most used categories in use, by vault count then key, from the same cached `usage.categories_in_use()` that D2 reads. A request that also names `categories` counts those, as named, instead.
-- **Counts.** Each candidate is counted within the request's own filters, scope and caller through the same budgeted union count as D2: one exact search over the candidates, which reads the complete list a page at a time, ids and categories only, a unit counted once under each candidate it carries. The union over named categories is an exact plan, so the count runs for a request with only a scope.
+- **Counts.** Each candidate gets the same store count as in D2, one per candidate within the request's own filters, scope and caller, at most 64. The list runs its search over the named candidates, an exact plan, so it counts a request with only a scope. More than 64 named categories are refused with `INVALID_ARGUMENT` instead of being cut, and a request whose named categories are all invalid names is refused saying so.
 - **Order and size.** Entries sort by count descending, then key, and a zero count is left out. `categories_beyond_pool` says how many categories in use lie beyond the 64, and the first line says to name them in `categories` to count them. The list does not page, so a `more` value with `list_categories` is refused with `INVALID_ARGUMENT`, naming that fix.
 - **Where it runs.**
   - The list runs only where the complete list runs, like near categories. A restricted caller gets no counts and a first line that says the list is not available to it. A search that checks relations, people or dimensions on its hits, or asks for pages or passages, gets no counts and a first line that says why.
   - A request with query text is refused with `INVALID_ARGUMENT`, because a search by meaning has no true count. The fix is to leave out the text.
-- **Time and parity.** The count stays within the request's time budget as D2 does. When the time runs out, the reply lists none and `categories_not_counted` says how many candidates were not counted, so the agent knows the list is partial. It uses no model, and gives the same bytes in both engines.
+- **Time and parity.** The counts run on the clock of D2. When it runs out, the reply lists what was counted, `categories_not_counted` says how many candidates were not, and the first line says so, so the agent knows the list is partial. When the categories in use cannot be read, `categories_beyond_pool` and `categories_not_counted` are null, never 0. The vault-wide remainder reads "less used in the vault". It uses no model, and gives the same bytes in both engines.
 
-Near categories and the list read the same cached categories in use and count through the same union read.
+Near categories and the list read the same cached categories in use and count through the same store count.
 
 Rejected:
 - **`schema.inspect` of `categories`.** It counts the whole vault and only registered keys. A project-scoped question would get counts it cannot return.
@@ -116,5 +120,5 @@ Rejected:
 
 ## Risks / Trade-offs
 
-- The scoped count reads ids and categories of every unit the request would match for up to 64 categories. It is bounded by the time budget and runs only on short searches.
+- The scoped counts are up to 64 `COUNT` queries over the category and parent indexes. They are bounded by their 1.5-second clock and run only on short searches and lists.
 - The 16 most used categories are taken vault-wide, so a word heavily used in one project but rare overall is found only by spelling.
