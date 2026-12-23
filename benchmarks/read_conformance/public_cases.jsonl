@@ -129,3 +129,25 @@
 {"args": {"collection": "Harbor deliveries"}, "fixture": "file", "id": "file-mode-records", "op": "records", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "file", "id": "file-mode-search", "op": "search", "principal": "owner"}
 {"args": {"turn": "What do we know about the harbor tides?"}, "fixture": "file", "id": "file-mode-recall", "op": "recall", "principal": "owner"}
+{"args": {"limit": 5, "more": {"page": 2}, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-last-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"built": true}, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-changed", "op": "search", "principal": "owner"}
+{"args": {"limit": 50, "more": {"page": 2}, "options": {"result_level": "unit"}, "query": "gull"}, "fixture": "signals", "id": "search-ranked-pool-end", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["sighting"]}}, "fixture": "signals", "id": "search-unit-list-whole", "op": "search", "principal": "owner"}
+{"args": {"limit": 4, "more": {"built": true}, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-changed-last-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-first-page-cut", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"page": 4}, "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-related-page", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "widen_categories": true}, "query": "harbor"}, "fixture": "signals", "id": "search-widened-ranked-by-text", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "result_level": "page", "widen_categories": true}}, "fixture": "signals", "id": "search-widened-page-search", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "mode": "keyword", "widen_categories": true}, "query": "harbor"}, "fixture": "signals", "id": "search-widened-keyword-no-match", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "mode": "keyword", "widen_categories": true}, "query": "terns"}, "fixture": "signals", "id": "search-widened-keyword-query", "op": "search", "principal": "owner"}
+{"args": {"options": {"widen_categories": true}}, "fixture": "signals", "id": "search-widen-without-categories", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "result_level": "passage", "widen_categories": true}}, "fixture": "signals", "id": "search-widen-passage", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"]}, "projects": ["quay"]}, "fixture": "signals", "id": "search-near-categories-tie-first", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "mode": "keyword"}, "query": "terns"}, "fixture": "signals", "id": "search-near-categories-not-counted", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["sighting", "finding"], "list_categories": true}}, "fixture": "signals", "id": "search-list-categories-named", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["7"], "list_categories": true}}, "fixture": "signals", "id": "search-list-categories-invalid-category", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true}, "query": "harbor"}, "fixture": "signals", "id": "search-list-categories-with-query", "op": "search", "principal": "owner"}
+{"args": {"more": "ul1.notminted", "options": {"list_categories": true}}, "fixture": "signals", "id": "search-list-categories-with-more", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true, "result_level": "page"}}, "fixture": "signals", "id": "search-list-categories-not-countable", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "relations": ["part_of"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-relation-check", "op": "search", "principal": "owner"}
+{"args": {"filters": {"unit.dimension": {"$eq": "order"}}, "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-dimension-check", "op": "search", "principal": "owner"}

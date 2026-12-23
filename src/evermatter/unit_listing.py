@@ -253,11 +253,15 @@ def spell(payload: Mapping[str, Any]) -> str:
 
 
 def unspell(token: str, prefix: str) -> Any:
-    """The payload of a `more` value that starts with `prefix`; ValueError for one past the size bound."""
+    """The payload of a `more` value that starts with `prefix`; ValueError for one past the size bound, and
+    for a body that `spell` would not write: upper case, padding, or unused bits that are not zero."""
     body = token.removeprefix(prefix)
     if len(body) > _MAX_BODY_CHARS:
         raise ValueError("payload too large")
-    return json.loads(base64.b32decode(body.upper() + "=" * (-len(body) % 8)))
+    raw = base64.b32decode(body.upper() + "=" * (-len(body) % 8))
+    if base64.b32encode(raw).decode("ascii").rstrip("=").lower() != body:
+        raise ValueError("not the spelling that search_memory writes")
+    return json.loads(raw)
 
 
 def _refusal(message: str, remediation: str) -> cli_ops.OpError:

@@ -140,6 +140,38 @@ def test_a_ranked_token_is_frozen_byte_for_byte_and_decodes_to_its_cursor(
     assert rp.decode(token, RANKED_DIGEST) == cursor
 
 
+_BASE32 = "abcdefghijklmnopqrstuvwxyz234567"
+
+
+def _respelled(token: str) -> dict[str, str]:
+    """`token` spelled in ways that decode to the same bytes, none of which encode writes."""
+    prefix, body = token[:4], token[4:]
+    # The last character's lowest bit lies past the payload's last byte whenever the body's bits do not fill it.
+    assert len(body) * 5 % 8 and not _BASE32.index(body[-1]) & 1
+    return {
+        "upper case": prefix + body.upper(),
+        "one upper-case letter": prefix + body[:-1] + body[-1].upper(),
+        "padding": prefix + body + "=" * (-len(body) % 8),
+        "a set unused bit": prefix + body[:-1] + _BASE32[_BASE32.index(body[-1]) | 1],
+    }
+
+
+@pytest.mark.parametrize("spelling", ["upper case", "one upper-case letter", "padding", "a set unused bit"])
+@pytest.mark.parametrize(("module", "token", "digest"), [
+    pytest.param(ul, UL_VECTORS[0][2], LIST_DIGEST, id="ul1"),
+    pytest.param(rp, RP_VECTORS[0][2], RANKED_DIGEST, id="rp1"),
+])
+def test_a_token_decodes_only_in_the_spelling_that_encode_writes(
+    module: Any, token: str, digest: str, spelling: str,
+) -> None:
+    respelled = _respelled(token)[spelling]
+    assert respelled != token and _payload(respelled, token[:4]) == _payload(token, token[:4])
+    with pytest.raises(ul.cli_ops.OpError) as refused:
+        module.decode(respelled, digest)
+    assert refused.value.code == "INVALID_CONTINUATION"
+    assert refused.value.message.startswith("more is not a value that search_memory returned")
+
+
 @pytest.mark.parametrize(("expansion", "digest"), [
     (category_ties.Expansion(asked=("finding",)), "2cea6f8c38c55b35"),
     (category_ties.Expansion(asked=("finding",), added=("sighting",),

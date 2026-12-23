@@ -268,6 +268,7 @@ TIED: Sequence[Step] = (
     _note(
         "Quay sighting notes",
         "Birds were counted on the invented quay.\n\n## Observations\n- [sighting] Two terns on the quay #harbor",
+        project="quay",
     ),
     _inspected_ties(),
     _saved_ties({"attributes": {"tie_kind": "kind_of", "from": "sighting", "to": "finding", "review": "proposed"}},
@@ -276,9 +277,38 @@ TIED: Sequence[Step] = (
     _saved_ties({"attributes": {"review": "accepted"}}, "Invented acceptance for the conformance fixtures."),
 )
 
-# The first page of a complete list, asked before the last save: a case continues it after that save, so the list changed
-# under it. A case names it as `"more": {"built": true}` with the same arguments.
+# Pages asked before the last save: a case continues one after that save, so the list or the ranking changed under
+# it. A case names it as `"more": {"built": true}` with the same arguments, and continues the last page that search
+# returned. The list of four reaches its end on page two.
 EARLIER_LIST: Step = ("search_memory", {"options": {"categories": ["finding"]}, "limit": 2})
+
+
+@dataclass(frozen=True)
+class Continues:
+    """The next page of the search that the previous step asked: its `arguments` with the continuation that step returned."""
+
+    arguments: dict[str, Any]
+
+    def __call__(self, replies: Sequence[Any]) -> dict[str, Any]:
+        return {**self.arguments, "more": replies[-1]["continuation"]}
+
+
+# A ranking says it changed only from its third page: page two records the ranking that page three compares.
+_EARLIER_RANKED = {"query": "harbor", "limit": 2}
+EARLIER_SEARCHES: Sequence[Step] = (
+    EARLIER_LIST,
+    ("search_memory", {"options": {"categories": ["finding"]}, "limit": 4}),
+    ("search_memory", _EARLIER_RANKED),
+    ("search_memory", Continues(_EARLIER_RANKED)),
+)
+# One page of more statements than a ranked search can page through, so a case reaches the end of its pool.
+CROWDED: Step = _note(
+    "Breakwater gull tally",
+    "Gulls were counted on the invented breakwater.\n\n## Observations\n"
+    + "\n".join(f"- [tally] Gull {number} rested on the breakwater" for number in range(1, 121))
+    # More categories in use than a list's first line names.
+    + "\n- [wind] A west wind at dawn\n- [swell] A low swell\n- [cloud] High cloud by noon\n- [visitor] One walker",
+)
 
 
 @dataclass(frozen=True)
@@ -299,7 +329,7 @@ FIXTURES: dict[str, Fixture] = {
                     *JUST_SAVED), STORE, NESTED),
     "file": Fixture(lambda at: (*OPEN_PAGES, *RECORDS), FILE),
     # The pages of `open` without its records, a tie between two categories, and a list asked before the last save.
-    "signals": Fixture(lambda at: (*OPEN_PAGES, *TIED, EARLIER_LIST, *JUST_SAVED), STORE),
+    "signals": Fixture(lambda at: (*OPEN_PAGES, *TIED, CROWDED, *EARLIER_SEARCHES, *JUST_SAVED), STORE),
 }
 
 

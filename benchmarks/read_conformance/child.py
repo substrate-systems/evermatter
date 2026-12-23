@@ -73,14 +73,16 @@ async def _continued(door: Any, case: Case, built: Sequence[tuple[str, Any, Any]
 
     A continuation carries the revision of the memory it was cut at, so the case file cannot hold one. ``{"page": n}``
     is the continuation that page n - 1 of the search returns now: of the case's own search, or of the one in ``"of"``.
-    ``{"built": true}`` is the one that the same search returned while the fixture was built, before its last save.
+    ``{"built": true}`` is the one that the last page of the same search returned while the fixture was built, before its
+    last save: a step that continues a search (`fixtures.Continues`) is a page of that search.
     """
     more = case.args.get("more")
     if not isinstance(more, dict):
         return case
     asked = {name: value for name, value in case.args.items() if name != "more"}
     if more.get("built"):
-        replies = [reply for tool, arguments, reply in built if tool == case.tool and arguments == asked]
+        replies = [reply for tool, arguments, reply in built
+                   if tool == case.tool and asked in (arguments, getattr(arguments, "arguments", None))]
         token = replies[-1].get("continuation") if replies and isinstance(replies[-1], dict) else None
     else:
         first, token = more.get("of", asked), None

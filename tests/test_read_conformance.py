@@ -397,6 +397,10 @@ def test_a_search_case_continues_the_page_that_the_search_returns_at_run_time() 
     built = [("search_memory", asked, {"continuation": "ul1.before-the-last-save"})]
     assert asyncio.run(_continued(Pages(), case({"built": True}), built)).args["more"] == "ul1.before-the-last-save"
     assert fixtures.EARLIER_LIST in fixtures.steps("signals")
+    # A build step that continues the search is its later page, so the case continues the last one.
+    paged = [*built, ("search_memory", fixtures.Continues(asked), {"continuation": "ul1.page-two-before-the-save"})]
+    assert fixtures.Continues(asked)([{"continuation": "ul1.x"}]) == {**asked, "more": "ul1.x"}
+    assert asyncio.run(_continued(Pages(), case({"built": True}), paged)).args["more"] == "ul1.page-two-before-the-save"
     with pytest.raises(RuntimeError, match="returned no continuation"):
         asyncio.run(_continued(Pages(), case({"built": True}), []))
 

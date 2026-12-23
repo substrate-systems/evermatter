@@ -52,7 +52,7 @@ The governed projected path keeps its own continuation contract. Restricted call
 
 ## D7. Frozen values for a port
 
-A port checks itself against these values; `tests/test_search_token_vectors.py` asserts each of them byte for byte, so a change of format fails there. Every input is invented. A `more` value is its prefix, `ul1.` or `rp1.`, then a body. The body is the payload written as Python's `json.dumps(payload, sort_keys=True, ensure_ascii=True)` writes it: keys in code point order, `", "` between items, `": "` after a key, no space inside brackets, every character above U+007E as a lower-case `\uXXXX` escape (a surrogate pair above U+FFFF), and integers in decimal. Those ASCII bytes are encoded in RFC 4648 base32, the `=` padding is dropped, and the letters are written in lower case. Nothing is compressed or signed. A decoder refuses a body that would decode to more than 8,192 bytes before it decodes it.
+A port checks itself against these values; `tests/test_search_token_vectors.py` asserts each of them byte for byte, so a change of format fails there. Every input is invented. A `more` value is its prefix, `ul1.` or `rp1.`, then a body. The body is the payload written as Python's `json.dumps(payload, sort_keys=True, ensure_ascii=True)` writes it: keys in code point order, `", "` between items, `": "` after a key, no space inside brackets, every character above U+007E as a lower-case `\uXXXX` escape (a surrogate pair above U+FFFF), and integers in decimal. Those ASCII bytes are encoded in RFC 4648 base32, the `=` padding is dropped, and the letters are written in lower case. Nothing is compressed or signed. A decoder refuses a body that would decode to more than 8,192 bytes before it decodes it, and accepts only the spelling that the encoder writes: a body with an upper-case letter, with padding, or whose last character sets a bit past the payload's last byte is refused as an edited value, though it decodes to the same bytes.
 
 A request digest is the first 16 hex of the SHA-256 of the request fields as JSON with sorted keys, compact separators and UTF-8 text. A ranked request adds `pack`, its ranking switches and `"paging": "ranked"` before the digest.
 
@@ -101,6 +101,65 @@ The tie expansion digest (`relate-signals-and-widen-search`) is the first 16 hex
 | `goal` | `vision`: "related to goal" | `5dfd2da741854fac` |
 | `café`, `港口` | `naïve`: "a kind of café" | `c3cf137da81cae0c` |
 | `direction`, `level_2` | `menu_direction`: "a kind of direction", `level_3`: "a kind of level_2"; 7 cut off | `d27591df19446d1b` |
+
+### Reply shapes and their cases
+
+A reply shape is a first-line form, a `next_action` state or a set of keys of a `search_memory` reply that this change, `list-every-unit-filter-match` or `relate-signals-and-widen-search` added or changed. Each has a case of the `signals` fixture in `benchmarks/read_conformance/public_cases.jsonl` (the `search-` prefix is left out here), or is open: no fixture or case reaches it yet, and task 2.6 ports it from the code and its unit tests alone. Numbers in a form are written N, A to B and T.
+
+| Branch | Form | Case |
+|---|---|---|
+| Ranked page one, cut | "Found N matches; more may match.", `more_results` | `ranked-first-page` |
+| Ranked page, continued | "Found N more matches, A to B; more may match.", `more_results` | `ranked-continued-page` |
+| Ranked page, the last | "...; these are the last.", no `next_action`, no `continuation` | `ranked-last-page` |
+| Ranked page, at the pool's end | "...; more may match, but this search cannot show more of them.", `narrow_search` | `ranked-pool-end` |
+| Ranked page, ranking changed | "The ranking changed since the previous page, so a match may repeat or be missing. " before the line, `list_changed` key | `ranked-changed` |
+| Ranked page, continued and empty | "Found no more matches after the first N." or "...; more may match." | open: needs a ranking that shrinks between pages |
+| Ranked page one, not cut | "Found N matches.", no paging keys | unchanged; `query` of the `open` fixture |
+| List, whole | "Found N matches.", `total` and `total_exact` | `unit-list-whole` |
+| List page one, cut | "Found N of T matches.", `more_results` | `unit-list-first-page` |
+| List page one, cut, total not exact | "Found N of up to T matches." | open: no fixture leaves a first page's total uncertain |
+| List page, continued | "Showing matches A to B of T.", `offset` | `unit-list-continued-page` |
+| List page, list changed | "... of up to T. The memory changed since the first page, so a match saved or edited since then may be missing.", `list_changed` key, `more_results` | `unit-list-changed` |
+| List page, list changed, the last | the same line, `next_action` state `list_changed`, no `continuation` | `unit-list-changed-last-page` |
+| List page, continued and empty | "No matches left after the first N.", no `next_action` | open: needs matches that leave between pages |
+| Widened list, whole | "Found N matches: E exact, R related.", `tiers` | `widened-tiers` |
+| Widened list page one, cut | "Found N of T matches: E exact, R related." | `widened-first-page-cut` |
+| Widened list page, in the related tier | "Showing matches A to B of T: E exact, R related." | `widened-related-page` |
+| Widened keyword search | "Found N matches: 0 exact, R related.", from a query in keyword mode | `widened-keyword-query` |
+| Widened list, no match | "Found no matches.", `tiers`, `search_miss` | `widened-keyword-no-match` |
+| Widen note, ranked by text | "Related categories were not added because a search ranked by its text has no complete list; set mode to keyword to add them." | `widened-ranked-by-text` |
+| Widen note, relation check | "... because of the relation check." | `widened-relation-check` |
+| Widen note, dimension check | "... because of the dimension check.", `dimension_groups` | `widened-dimension-check` |
+| Widen note, person check | "... because of the person check." | open: the fixture has face search off, so `FACES_OFF` refuses first |
+| Widen note, page search | "... because this is a page search." | `widened-page-search` |
+| Widen note, connection without ties | "... because this connection cannot use category ties." | open: every case runs as the owner |
+| Widen note, no complete list | "... because this search has no complete list.", after a ranked `more` or a list that did not run | open: no case reaches either |
+| Widen note, ties left out | "N tied categories were left out, because a widened search covers at most 64 categories." | open: needs more than 64 tied categories |
+| Near categories, counted | "Categories in use near X: A (N), B (N).", `near_categories`, `search_miss` | `near-categories` |
+| Near categories after a hit | the same clause after "Found 1 match." | `unit-list-whole` |
+| Near categories, a tie first | "... To include the tied categories, search again with widen_categories." | `near-categories-tie-first` |
+| Near categories, not counted | "... They were not counted in this search.", diagnostic `near_categories_not_counted` | `near-categories-not-counted` |
+| Near categories, some counted | "... The ones without a number were not counted in this search." | open: needs the counting clock to run out mid-way |
+| Near categories, skipped for time or unavailable | no clause, diagnostic `near_categories_skipped_for_time` or `near_categories_unavailable` | open: needs the clock or the store to fail |
+| Category list | "Found N categories in use: A (N), ..., and more.", `categories_in_use`, `categories_beyond_pool`, `categories_not_counted` | `list-categories` |
+| Category list, named | "Found N categories in use: A (N), B (N)." | `list-categories-named` |
+| Category list, not countable | "The categories in use cannot be counted for this search, ..." | `list-categories-not-countable` |
+| Category list, none in use | "No categories are in use in this scope." | open: no fixture scope without categories |
+| Category list, beyond the pool | "... N categories less used in the vault were not counted; name them in categories to count them." | open: needs more categories than the pool holds |
+| Category list, clock or store | "The time ran out ...", "The categories in use cannot be counted just now." | open: needs the clock or the store to fail |
+| Category list, other callers | "The list of categories in use is not available to this caller." | open: every case runs as the owner |
+| Refusal, value not minted | `INVALID_CONTINUATION`, "More is not a value that search_memory returned. ..." | `unit-list-continuation-not-minted`, `ranked-continuation-not-minted` |
+| Refusal, value of another search | `INVALID_CONTINUATION`, "This more value continues a different search. ..." | `continuation-of-another-search` |
+| Refusal, value past its size or spelling | the not-minted refusal | unit tests only: `test_search_next_page`, `test_search_token_vectors` |
+| Refusal, widen without categories | `INVALID_ARGUMENT`, "widen_categories needs the categories to widen. ..." | `widen-without-categories` |
+| Refusal, widen with the category list | `INVALID_ARGUMENT`, "list_categories counts the categories as named, so it does not widen them. ..." | `widen-with-list-categories` |
+| Refusal, widen a passage search | `INVALID_PASSAGE_OPTION`, "Remove widen_categories when result_level is passage. ..." | `widen-passage` |
+| Refusal, category list with a query | `INVALID_ARGUMENT`, "list_categories counts exact matches, and a search by query text has no true count. ..." | `list-categories-with-query` |
+| Refusal, category list with more | `INVALID_ARGUMENT`, "The list of categories in use has no further page. ..." | `list-categories-with-more` |
+| Refusal, category list of an invalid name | `INVALID_FILTER_VALUE`, from the category filter's own check | `list-categories-invalid-category` |
+| Refusal, category list of no category name or too many | `INVALID_ARGUMENT`, "None of the named categories is a category name, ..." or "list_categories counts at most N named categories, ..." | open: the category filter's own check refused the case tried first |
+| Refusal, more or deep under a read view | the read view's refusal | open: every case runs as the owner |
+| `next_action` while the index warms | `INDEX_WARMING` | open: needs a warming index |
 
 ## Risks
 

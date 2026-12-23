@@ -152,7 +152,7 @@ A ranked page's `more` value SHALL be versioned, spelled in lower-case base32 so
 
 ### Requirement: A More Value's Decoding Is Bounded
 
-The decoder SHALL refuse a value whose body would decode to more than a fixed small size before it decodes the body, and SHALL refuse a deeply nested payload, each with the edited-value refusal.
+The decoder SHALL refuse a value whose body would decode to more than a fixed small size before it decodes the body, SHALL refuse a body in any spelling other than the one the encoder writes, and SHALL refuse a deeply nested payload, each with the edited-value refusal.
 
 #### Scenario: A hostile value is refused cheaply
 
