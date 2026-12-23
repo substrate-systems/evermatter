@@ -283,6 +283,34 @@ def test_the_recall_job_embeds_the_files_that_the_store_does_not_own_and_leaves_
     assert others and all(rel.endswith("/_collection.md") for rel in others)
 
 
+def test_the_recall_job_encodes_only_the_new_text_of_a_changed_file_outside_the_store(stored, encoder, monkeypatch):
+    # Defect: one new line in a long log had all of its texts encoded again at the next start.
+    monkeypatch.setattr(recall_migration, "_embedding_skip_reason", lambda: None)
+    monkeypatch.setattr(
+        recall_migration, "_target_identity", lambda: recall_space.current_identity(embeddings.VECTOR_DIM)
+    )
+    monkeypatch.setenv("EVERMATTER_INDEX_SCOPE", "vault")
+    outside = stored / "Elsewhere" / "Outside.md"
+    outside.parent.mkdir()
+    sections = [f"## Entry {n}\n\n{f'A lantern of lot {n} hangs by the harbour gate. ' * 40}\n" for n in range(6)]
+    outside.write_text("---\ntitle: Outside\n---\n# Outside\n\n" + "\n".join(sections), encoding="utf-8")
+    catch_up(stored)
+    assert recall_migration.run(stored, threading.Event()) == "current"
+    held = chunk_texts(stored, "Elsewhere/Outside.md")
+    assert len(held) > 3
+    before = len(encoder.texts)
+
+    with outside.open("a", encoding="utf-8") as log:
+        log.write("\n## Entry 6\n\nA new buoy was moored today.\n")
+    os.utime(outside, (outside.stat().st_atime, outside.stat().st_mtime + 5))
+    find.clear_cache()
+    assert recall_migration.run(stored, threading.Event()) == "current"
+
+    encoded, now = encoder.texts[before:], chunk_texts(stored, "Elsewhere/Outside.md")
+    assert any("buoy" in text for text in now)
+    assert encoded and not set(encoded) & set(held)
+
+
 @pytest.mark.parametrize("ends, marked", [("failed", True), ("disabled", False)])
 def test_a_failed_recall_job_keeps_the_mark_and_a_switched_off_one_does_not(stored, encoder, monkeypatch, ends, marked):
     # Defect: a job that stopped on an error cleared the mark, although files outside the store had no vectors.

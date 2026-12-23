@@ -390,11 +390,11 @@ def _pass(
     serving = embeddings.get_embedding_index(vault_root)
     serving_identity = serving.identity
     # Only a sidecar in the build's own space can give it vectors; a refused
-    # or other-model sidecar never can.
+    # or other-model sidecar never can. A pass over the serving sidecar itself
+    # reuses its rows the same way: a file that grew keeps most of its texts.
     donor = (
         serving
-        if serving.path != shadow.path
-        and serving_identity is not None
+        if serving_identity is not None
         and serving_identity.accepts(plan_.target.model, plan_.target.fingerprint)
         else None
     )
