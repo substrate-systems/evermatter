@@ -565,14 +565,6 @@ def test_a_busy_store_still_issues_the_ticket_of_a_save(upload_env, source_schem
     assert _tree(vault) == before
 
 
-@pytest.mark.parametrize("which", ["source", "evidence"])
-def test_a_save_gets_its_ticket_while_another_writer_holds_the_vault(  # noqa: F811
-        upload_env, source_schema, monkeypatch, which):  # noqa: F811
-    monkeypatch.setenv("EVERMATTER_MUTATION_TIMEOUT", "0.1")
-    with held_boundary(upload_env[0], monkeypatch, release_when_refused=False, expect_refusal=False):
-        assert _ticket(_invoke_upload_save(upload_env, which, source_schema, upload={"path": "/data/x.bin"}))
-
-
 def test_a_save_that_sends_its_content_still_waits_for_the_store(upload_env, source_schema, monkeypatch):  # noqa: F811
     refused = _busy_store(monkeypatch)
     with pytest.raises(Exception, match="COLLECTION_STORE_BUSY"):

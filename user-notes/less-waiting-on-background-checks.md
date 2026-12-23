@@ -1,4 +1,4 @@
 ---
-title: Less waiting on background checks
+title: Quicker checks in Claude Code
 ---
-The small checks that Evermatter runs beside your chat now start faster, so they use less of your computer's time.
+If you run Evermatter on your own computer, the small checks beside your chat in Claude Code now start faster.
