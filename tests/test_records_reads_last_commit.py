@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import itertools
+import json
 import sqlite3
 import threading
 import time
@@ -573,6 +574,57 @@ def _one_oauth_login_across_a_refresh(tmp_path, monkeypatch):
     app = _OAuthApp(tmp_path, monkeypatch)
     first = app.sign_in()
     return partial(_call_over, app, first), partial(_call_over, app, app.refresh())
+
+
+def test_another_process_sees_which_saves_the_store_thread_owes_each_login(service, tmp_path, monkeypatch):
+    """Catches a read door that answers a login without the save it just sent, waits for another login's save, or
+    waits for one that ended."""
+    from evermatter import client_saves, read_door, runtime_state
+
+    runtime_directory = tmp_path / "runtime"
+    runtime_directory.mkdir(mode=0o700)
+    monkeypatch.setattr(runtime_state, "worker_directory", lambda: runtime_directory)
+    monkeypatch.setenv(read_door.CONTROL_ENV, str(tmp_path / "control.sock"))
+    app = _OAuthApp(tmp_path, monkeypatch)
+    root, server, saver = service.root, runtime._server(service.root), app.sign_in()
+    refreshed, other = app.refresh(), app.sign_in()
+
+    def owed(token, collection=CID):
+        with app.over(token) as who, request_scope(who):
+            return runtime.owed_to_request(root, collection)
+
+    assert owed(saver) is None, "the worker has told nothing yet"
+    with ThreadPoolExecutor(max_workers=1) as pool, store_thread_held(server):
+        saving = pool.submit(_call_over, app, saver, root, "record_memory", action="append", collection=CID,
+                             item={"title": "Told"}, why="a save that waits")
+        _until(lambda: client_saves.owed(root))
+        assert [owed(token) for token in (saver, refreshed, other)] == [1, 1, 0]
+        assert owed(saver, "Any title") == 1, "a title may name the collection"
+        assert owed(saver, "12345678-90ab-4def-9234-567890abcdef") == 0
+        told = runtime_state.vault_file(runtime_state.SAVES_FILE, root).read_text(encoding="utf-8")
+        assert "Told" not in told and "reader" not in told
+    assert saving.result(timeout=10)["outcome"] == "committed"
+    _until(lambda: owed(saver) == 0)
+
+
+def test_the_read_door_leaves_no_receipt_that_the_workers_own_filter_would_not(service):
+    """Catches a door that writes a receipt at every read for a collection that the worker releases without one, and
+    one that takes its decision about a source for a decision about each member that names the same page."""
+    from evermatter import read_door_serve
+    from evermatter.governance import egress
+
+    root = service.root
+    reply = json.loads(json.dumps(call(root, "record_memory", **QUERY)))
+    paths = [source["path"] for source in reply["source_versions"]]
+
+    def recorded(reply, paths):
+        with (request_scope(OWNER), egress.disclosure_boundary(root, "record_memory") as collector,
+              read_door_serve._store_view(root), egress.decided_slots(read_door_serve._decided(reply, paths))):
+            assert egress.postfilter("record_memory", reply, root) == reply
+        return len(collector.outcomes)
+
+    assert paths and recorded(reply, paths) == 0
+    assert recorded(reply, []) == recorded({**reply, "quoted": {"path": paths[0]}}, paths) == 1
 
 
 @pytest.mark.parametrize("over", [

@@ -68,6 +68,7 @@ from .. import (
     memory_refs,
     obsidian_links,
     originals,
+    read_door,
     request_budget,
     reserved_paths,
     state_paths,
@@ -348,6 +349,7 @@ _DISCLOSURE_COLLECTOR: ContextVar[DisclosureCollector | None] = ContextVar(
     "exomem_disclosure_collector", default=None
 )
 _CHECKING_CANDIDATES: ContextVar[DisclosureCollector | None] = ContextVar("checking_candidates", default=None)
+_DECIDED_SLOTS: ContextVar[tuple[tuple[tuple[str | int, ...], str], ...]] = ContextVar("decided_slots", default=())
 _DISCLOSURE_BOUNDARY_OWNERS: ContextVar[tuple[bool, ...]] = ContextVar(
     "exomem_disclosure_boundary_owners", default=()
 )
@@ -423,6 +425,19 @@ def checking_candidates() -> Iterator[None]:
         yield
     finally:
         _CHECKING_CANDIDATES.reset(token)
+
+
+@contextmanager
+def decided_slots(slots: Iterable[tuple[tuple[str | int, ...], str]]) -> Iterator[None]:
+    """Filter a reply whose caller already decided the path in each of these members, named by their location.
+
+    For the read door: a store reply that another process built carries no canonical evidence of these members, which
+    the worker's own reply does (`metadata_references`). The same path in any other member is decided as always."""
+    token = _DECIDED_SLOTS.set(tuple(slots))
+    try:
+        yield
+    finally:
+        _DECIDED_SLOTS.reset(token)
 
 
 @contextmanager
@@ -754,8 +769,12 @@ def emit_boundary_receipt(
     admit_connection: Callable[[sqlite3.Connection], None] | None = None,
     on_disclosure_commit: Callable[[], None] | None = None,
     bounded_evidence: bool = False,
+    write: Callable[..., Any] | None = None,
 ) -> bool:
-    """Synchronously append evidence. Report whether the disclosure receipt committed."""
+    """Synchronously append evidence. Report whether the disclosure receipt committed.
+
+    ``write`` takes the place of ``receipts.append_event``: a read that never leaves only notes what its receipts say.
+    """
     owners = _DISCLOSURE_BOUNDARY_OWNERS.get()
     if collector.sink or not owners or not owners[-1]:
         return False
@@ -779,7 +798,8 @@ def emit_boundary_receipt(
                     event["admit_connection"] = admit_connection
             if bounded_evidence:
                 event["bounded_evidence"] = True
-            receipts.append_event(collector.vault_root, **event)
+            (write or receipts.append_event)(collector.vault_root, **event)
+            read_door.left_to_record("receipt", event=event["event_type"], payload=event["payload"])
 
     retry = _DISCLOSURE_RETRY.get()
     if retry is not None and retry.boundary_id != collector.boundary_id:
@@ -8443,6 +8463,7 @@ def postfilter(
     ):
         request_budget.checkpoint()
         value = _postfilter(command_name, result, vault_root, request_kwargs=request_kwargs)
+        read_door.left_filtered(result, value)
         if command_name == "record_memory":
             from ..record_governance import finish_query_fragment
 
@@ -14290,7 +14311,8 @@ def filter_withheld_entries(
             return payload
         inspection_evidence = operation.validate_inspection_projection(payload, writer.handle, writer=writer)
         metadata_evidence = inspection_evidence
-    metadata_references = dict(metadata_evidence.references) if metadata_evidence is not None else {}
+    metadata_references = dict(
+        _DECIDED_SLOTS.get() if metadata_evidence is None else metadata_evidence.references)
     primary_paths = payload.primary_paths if isinstance(payload, RelocationPreview) else ()
     policy = operation.policy if operation is not None else policy_module.load(vault_root)
     tombstones = operation.tombstones if operation is not None else None

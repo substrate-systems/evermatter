@@ -5,6 +5,73 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.258.0](https://github.com/substrate-systems/evermatter/compare/v0.257.0...v0.258.0) (2026-12-23)
+
+
+### What's new
+
+- **Saves work after a big rename**
+
+  After you rename a page that many others link to\, new saves go through straight away instead of being turned away until all your notes are read again\.
+
+- **Notes connect to the sources they cite**
+
+  When a note lists the sources it came from or the note it replaces by a short name\, Evermatter now connects it to those pages\, including for notes you saved before\.
+
+- **Updates finish on a busy computer**
+
+  An update that takes hold slowly on a busy computer is no longer reported as failed\, and its last steps now run too\.
+
+- **Old failed saves stay out of other answers**
+
+  Your assistant no longer brings up an old failed save in an unrelated answer\. It tells you after it saves something for you\, or when you ask\.
+
+- **What you asked to forget stays out of answers**
+
+  When you ask your assistant to forget part of a saved conversation\, searches and recall use the corrected version and no longer quote the old one\.
+
+- **A plugin for Antigravity**
+
+  Evermatter now has a plugin for Antigravity\. It connects the assistant to your memory and\, at the highest involvement level\, reminds it to save what lasts\.
+
+- **Upgrading a memory no longer stops**
+
+  Upgrading an older memory to the faster way of keeping it now works when a sensitive page also carries its list of connections\, where before the upgrade refused\.
+
+- **Deleting and restoring private pages is faster**
+
+  Deleting a restricted page\, or bringing it back from the trash\, is now much quicker\, even when you have a long history\.
+
+- **New collections answer to their title**
+
+  Naming a collection by its title just after it was made now says it is still being set up and to try again\, instead of saying that no such title is available\.
+
+- **Restored memories are searchable sooner**
+
+  After you restore or import your memories\, search by meaning covers all of them sooner\, because each page is now prepared once instead of twice\.
+
+- **Searching right after a restore works**
+
+  A search made right after setting up\, or after restoring a backup\, is now answered instead of being refused and leaving later searches slower until a restart\.
+
+
+### Features
+
+* **plugins:** bring recall and saving to the Codex, Antigravity and Grok Build plugins ([#4392](https://github.com/substrate-systems/evermatter/issues/4392)) ([ee5b1b1](https://github.com/substrate-systems/evermatter/commit/ee5b1b1999c492a82d4f5006fbfe68ceb1b7535e))
+
+
+### Bug Fixes
+
+* **graph:** follow a short frontmatter link to the page it names ([#4407](https://github.com/substrate-systems/evermatter/issues/4407)) ([02318ad](https://github.com/substrate-systems/evermatter/commit/02318ad2d836f1bd9f745409f4c141e72f4b1f8a))
+* **saves:** keep old failed saves out of other answers and say which save failed ([#4409](https://github.com/substrate-systems/evermatter/issues/4409)) ([1c65dcd](https://github.com/substrate-systems/evermatter/commit/1c65dcd27b5fff2cdd8695df0ecb00fd0a5d7246))
+* **sources:** let no reply name or quote a replaced Source ([#4401](https://github.com/substrate-systems/evermatter/issues/4401)) ([1b49c24](https://github.com/substrate-systems/evermatter/commit/1b49c24c5ab335b631f92a4b0c123c7c0d8c032f))
+* **store:** clear the faults that block the store-mode acceptance run ([#4400](https://github.com/substrate-systems/evermatter/issues/4400)) ([3984fa8](https://github.com/substrate-systems/evermatter/commit/3984fa8f915db480b8dabd9839b1411ad2426fd1))
+* **store:** keep page saves landing after a change to many pages ([#4408](https://github.com/substrate-systems/evermatter/issues/4408)) ([06a5ce2](https://github.com/substrate-systems/evermatter/commit/06a5ce2871d95d6515ee22a22ade62a0120df31d))
+* **store:** migrate a sensitive page that still carries its relationships block ([#4402](https://github.com/substrate-systems/evermatter/issues/4402)) ([f609d08](https://github.com/substrate-systems/evermatter/commit/f609d08cb1373c4499cd5e196216eccc478bb84c))
+
+Acceptance unavailable: it is turned off.
+
+
 ## [0.257.0](https://github.com/substrate-systems/evermatter/compare/v0.256.0...v0.257.0) (2026-12-22)
 
 
