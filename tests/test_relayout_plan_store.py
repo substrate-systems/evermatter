@@ -1114,7 +1114,7 @@ def test_the_relayout_removes_the_notes_hub_and_the_revert_brings_it_and_its_lin
     assert admission.store_mode_route(stored, "relayout", lambda *args: occupy_the_hub_path(*args, taken))["status"] == "written"
     blocked = plan(stored, layout.Layout.NESTED)
     assert [(item.current_path, item.also) for item in blocked.unmappable] == [("Notes/index.md", (hub,))]
-    with pytest.raises(OpError, match="Resolve the placement of Notes/index.md"):
+    with pytest.raises(OpError, match="Start the service, give Notes/index.md another place"):
         preflight.require_plan(blocked)
     freed = write.StoreChange(write.Origin.GOVERNED, "Free the hub's name", deletes=(write.PageDelete("Notes/index.md"),))
     assert admission.store_mode_route(stored, "relayout", lambda *args: occupy_the_hub_path(*args, freed))["status"] == "written"
@@ -2050,7 +2050,7 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
 
     # Two pages now want one place in `nested`, and one page came back that was deleted at its new place.
     error = walk.refused(walk.command("--revert"), behind_marker=False)
-    assert f"{late} and Late.md want the same place" in error and "give one of the two another place" in error, error
+    assert f"{late} and Late.md cannot both" in error and f"Start the service, give {late} another place" in error, error
     deleted, returned = "Sources/Articles/withdrawn.md", f"{KB}/Sources/Articles/withdrawn.md"
     take_in(deleted)
     with library_scope():

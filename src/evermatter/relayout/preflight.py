@@ -185,8 +185,8 @@ def require_plan(plan: RelayoutPlan) -> None:
         if plan.target is layout.Layout.NESTED and first.also:
             raise OpError(
                 "RELAYOUT_UNMAPPABLE",
-                f"{first.current_path} and {first.also[0]} want the same place in the managed folder. Start the service, "
-                f"give one of the two another place, {again}",
+                f"{first.current_path} and {first.also[0]} cannot both get their places in the managed folder. Start the "
+                f"service, give {first.current_path} another place, {again}",
             )
         raise OpError("RELAYOUT_UNMAPPABLE", f"Resolve the placement of {first.current_path} in relayout --plan.")
     if (plan.registry_findings or plan.diagnostics.get("unreadable_files")
