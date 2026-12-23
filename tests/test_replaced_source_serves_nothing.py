@@ -7,6 +7,7 @@ the refusal of an edit tells it to. A reply that still quotes the old page has f
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -24,6 +25,7 @@ from evermatter import (
     embeddings,
     episode_capture,
     epistemic_graph,
+    evolution,
     find,
     find_corpus,
     find_types,
@@ -186,6 +188,107 @@ def test_a_page_that_links_to_a_replaced_source_shows_no_title_for_it(vault, sou
     page = after["page"]
     assert decided in page["body"] and [unit["text"] for unit in page["units"]] == [decided]
     assert page["links"] == {"inbound": [], "outbound": [target]}
+
+
+@pytest.mark.parametrize("spelling", ["path", "short name"])
+def test_the_history_of_a_page_does_not_follow_a_link_to_a_replaced_source(vault, source_schema, vault_backend, spelling):
+    """Catches a chain that resolves its own link and lists the path and the title of the replaced page."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    target = old.path.removesuffix(".md")
+    if spelling == "short name":
+        target = target.rpartition("/")[2]
+    note = "Knowledge Base/Notes/Insights/week-plan.md"
+    (vault / note).parent.mkdir(parents=True, exist_ok=True)
+    (vault / note).write_text(
+        f'---\ntitle: Week plan\ntype: insight\nsuperseded_by: "[[{target}]]"\n---\n\n# Week plan\n\nCook marrow soup for two.\n',
+        encoding="utf-8",
+    )
+
+    def history() -> str:
+        return json.dumps(evolution.evolution_for_path(vault, path=note), default=str)
+
+    assert old.path in history(), "control: the chain reaches the page before it is replaced"
+    _replace(vault, source_schema, old)
+    _seed(vault)
+    prepare_vault(vault)
+    with backend_writer(vault):
+        after = history()
+    assert note in after and old.path not in after and FORGOTTEN not in after
+
+
+@pytest.mark.parametrize("spelling", ["path", "short name"])
+def test_an_audit_finding_that_rests_on_a_replaced_source_goes(vault, source_schema, vault_backend, spelling):
+    """Catches a finding on a page that still speaks, whose words name the replaced page that two notes share or
+    that ends a chain."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    target = old.path.removesuffix(".md")
+    if spelling == "short name":
+        target = target.rpartition("/")[2]
+    folder = "Knowledge Base/Notes/Insights"
+    for name, field in {
+        "root-a": f'sources: ["[[{target}]]"]', "root-b": f'sources: ["[[{target}]]"]',
+        "root-n": 'sources: ["[[root-a]]", "[[root-b]]"]',
+        "head-x": f'superseded_by: "[[{target}]]"', "head-y": 'supersedes: ["[[head-x]]"]',
+    }.items():
+        (vault / folder).mkdir(parents=True, exist_ok=True)
+        (vault / folder / f"{name}.md").write_text(
+            f"---\ntitle: {name}\ntype: insight\n{field}\n---\n\n# {name}\n\nWords.\n", encoding="utf-8")
+    kinds = ["derivation_double_counting", "supersession_integrity"]
+
+    def report() -> str:
+        return json.dumps(commands.op_audit(vault, categories=kinds, detail="full"), default=str)
+
+    before = report()
+    assert old.path in before and all(kind in before for kind in kinds), "control: both findings name the page"
+    _replace(vault, source_schema, old)
+    _seed(vault)
+    prepare_vault(vault)
+    with backend_writer(vault):
+        after = report()
+    assert old.path not in after and "multi_headed_chain" not in after
+
+
+def test_an_audit_finding_keeps_the_pages_that_still_speak(vault, source_schema, vault_backend):
+    """Catches a real defect between pages that speak that goes because a replaced page also belongs to it."""
+    old = _save(vault, source_schema, title=f"Odile joins the {FORGOTTEN}", content=BODY)
+    target = old.path.removesuffix(".md")
+    folder = "Knowledge Base/Notes/Insights"
+    (vault / folder).mkdir(parents=True, exist_ok=True)
+    for name, fields in {
+        # Two notes supersede the Source itself.
+        "fork-a": [f'supersedes: ["[[{target}]]"]'], "fork-b": [f'supersedes: ["[[{target}]]"]'],
+        # Three cited pages share one ancestor, and the Source is one of the three.
+        "root-c": ["tags: [choir-night]"], "root-a": ['sources: ["[[root-c]]"]', "tags: [choir-night]"],
+        "root-b": ['sources: ["[[root-c]]"]', "tags: [Choir_Night]"],
+        "root-n": [f'sources: ["[[root-a]]", "[[root-b]]", "[[{target}]]"]'],
+    }.items():
+        (vault / folder / f"{name}.md").write_text(
+            "\n".join(["---", f"title: {name}", "type: insight", *fields, "---", "", f"# {name}", "", "Words.", ""]),
+            encoding="utf-8")
+    stored = vault / old.path
+    text = stored.read_text(encoding="utf-8")
+    text = re.sub(r"(?m)^(tags|sources):.*\n(?:[ -]+.*\n)*", "", text)
+    stored.write_text(text.replace("---\n", '---\ntags: [Choir_Night]\nsources: ["[[root-c]]"]\n', 1), encoding="utf-8")
+    old = type(old)(old.path, stored.read_text(encoding="utf-8"))
+    kinds = ["derivation_double_counting", "supersession_integrity", "tag_inconsistency"]
+
+    def report() -> dict[str, str]:
+        found = commands.op_audit(vault, categories=kinds, detail="full")["findings"]
+        return {kind: json.dumps([row for row in found if row["category"] == kind], default=str) for kind in kinds}
+
+    before = report()
+    assert all(old.path in rows for rows in before.values()), "control: each finding names the page"
+    _replace(vault, source_schema, old)
+    _seed(vault)
+    prepare_vault(vault)
+    with backend_writer(vault):
+        after = report()
+    assert not any(old.path in rows for rows in after.values())
+    assert "2 current heads" in after["supersession_integrity"]
+    assert "fork-a" in after["supersession_integrity"] and "fork-b" in after["supersession_integrity"]
+    assert "2 of this page's cited sources" in after["derivation_double_counting"]
+    assert "root-c" in after["derivation_double_counting"]
+    assert "root-b" in after["tag_inconsistency"]
 
 
 def test_a_title_that_both_pages_have_names_the_one_that_speaks(vault, source_schema):

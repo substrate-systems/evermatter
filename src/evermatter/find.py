@@ -7365,16 +7365,16 @@ def _transcript_match(
 def _cites_source(vault_root: Path, page: ParsedPage, source_path: str) -> bool:
     from . import transcript_passages
 
-    targets = _listed_sources(page)
+    targets = _listed_sources(vault_root, page)
     targets.extend(find_results.wikilink_targets(page.search_body))
     return transcript_passages.cites_path(targets, source_path)
 
 
-def _listed_sources(page: ParsedPage) -> list[str]:
-    """The links that `page` lists in its source fields, as written (`epistemic_graph.source_fields`)."""
+def _listed_sources(vault_root: Path, page: ParsedPage) -> list[str]:
+    """The pages that `page` lists in its source fields (`epistemic_graph.source_fields`)."""
     from . import epistemic_graph
 
-    return epistemic_graph.source_links(page.frontmatter)
+    return epistemic_graph.source_link_paths(vault_root, page.frontmatter)
 
 
 #: The step that places a note's cited recording after it; `budget.skipped` names it on a deadline skip.
@@ -8613,7 +8613,9 @@ def _find_semantic(
                 page for _path, page, _excerpt in selected
                 if type_basis.selects(page.page_type, note_types.ranks_as_compiled)
             ]
-            listed = {page.rel_path: transcript_passages.cited_paths(_listed_sources(page)) for page in notes}
+            listed = {
+                page.rel_path: transcript_passages.cited_paths(_listed_sources(vault_root, page)) for page in notes
+            }
             wanted = {path for paths in listed.values() for path in paths if admissible(path)}
             listed_scores = None
             uncalibrated = False
@@ -9071,7 +9073,7 @@ def _find_semantic(
                 note = _page_of(hit.path)
                 if note is None or not type_basis.selects(note.page_type, note_types.ranks_as_compiled):
                     return None
-                return _listed_sources(note)
+                return _listed_sources(vault_root, note)
 
             shown_before = [hit.path for hit in hits[:limit]]
             hits, cited_outcome, placement = _place_cited_recording(
@@ -10028,6 +10030,8 @@ _TOMBSTONE_PROOF_REBUILDS: dict[Path, Future] = {}
 #: Vaults with a background corpus warm running for a Records query's link index; same lock as above.
 _LINK_INDEX_WARMS: dict[Path, Future] = {}
 _STORE_CORPUS_WARMS: dict[Path, Future] = {}
+#: Vaults whose running corpus warm was asked for again; same lock as above.
+_STORE_CORPUS_WARMS_ASKED_AGAIN: set[Path] = set()
 
 
 def _follower_wait_seconds(*, allow_fallback: bool) -> float:
@@ -10184,6 +10188,7 @@ def schedule_store_corpus_warm(vault_root: Path, *, stop: threading.Event) -> bo
         "exomem-store-corpus-warm",
         stop=stop,
         optional=False,
+        asked_again=_STORE_CORPUS_WARMS_ASKED_AGAIN,
     ) is not None
 
 
@@ -10203,32 +10208,50 @@ def _schedule_resolver_warm(
     *,
     stop: threading.Event | None = None,
     optional: bool = True,
+    asked_again: set[Path] | None = None,
 ) -> Future | None:
     """Run `build(root)` once on a daemon thread, unless one already runs in `inflight`.
 
-    Return the shared result, or None if no build could start.
+    Return the shared result, or None if no build could start. A running build can have read before the change
+    that a later request is about. With ``asked_again``, such a request makes the thread build again before it
+    leaves `inflight`. Two builds in a row without a result end the thread whatever was asked, so a build that
+    cannot succeed does not repeat for as long as requests come.
     """
     if optional and os.environ.get("EVERMATTER_DISABLE_RESOLVER_WARM"):
         return None
     key = Path(root)
     with _RECALL_REBUILD_LOCK:
         if key in inflight:
+            if asked_again is not None:
+                asked_again.add(key)
             return inflight[key]
         result = inflight[key] = Future()
 
     def _run() -> None:
-        value = None
-        try:
-            with foreground_priority.bulk(stop=stop, owner=_warm_owner(key)):
-                value = build(key)
-        except foreground_priority.BulkCancelled:
-            return
-        except Exception as error:  # noqa: BLE001 - a daemon must not escape
-            log.warning("background rebuild %s failed (%s)", thread_name, type(error).__name__)
-        finally:
-            with _RECALL_REBUILD_LOCK:
-                inflight.pop(key)
-            result.set_result(value)
+        value: object = True
+        again = True
+        while again:
+            before, value, again = value, None, False
+            try:
+                with foreground_priority.bulk(stop=stop, owner=_warm_owner(key)):
+                    value = build(key)
+                again = True
+            except foreground_priority.BulkCancelled:
+                pass
+            except Exception as error:  # noqa: BLE001 - a daemon must not escape
+                log.warning("background rebuild %s failed (%s)", thread_name, type(error).__name__)
+                again = True
+            finally:
+                # One step under the lock, so that no request falls between the look at the mark and the pop.
+                with _RECALL_REBUILD_LOCK:
+                    asked = asked_again is not None and key in asked_again
+                    again = again and asked and bool(before or value)
+                    if asked:
+                        asked_again.discard(key)
+                    if not again:
+                        inflight.pop(key)
+                if not again:
+                    result.set_result(value)
 
     # A literal thread name, like every other Evermatter thread: names reach the
     # log through `JsonLinesFormatter`, and hosted-cell redaction blanks a
@@ -11327,8 +11350,14 @@ def on_store_commit(
                 semantic_contract.advance_corpus_for_store_commit(
                     root, before[1], after[1], list(paths)
                 )
-            elif not semantic_contract.advance_corpus_to_audit_point(root, named=paths):
-                runtime.request_corpus_warm(root)
+            else:
+                advanced = False
+                try:
+                    advanced = semantic_contract.advance_corpus_to_audit_point(root, named=paths)
+                finally:
+                    # An advance that raised leaves the corpus behind as one that declined does.
+                    if not advanced:
+                        runtime.request_corpus_warm(root)
     except Exception:  # noqa: BLE001 - the commit has landed; a context left behind is reconciled by its next reader.
         log.debug("corpus context left behind by a store commit", exc_info=True)
 

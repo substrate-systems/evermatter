@@ -334,8 +334,9 @@ class SaveNoticeMiddleware(Middleware):
     saves that the view does not hold.
     """
 
-    def __init__(self, vault_root: Path) -> None:
+    def __init__(self, vault_root: Path, *, surface_descriptor: capabilities.ActiveSurfaceDescriptor) -> None:
         self.vault_root = vault_root
+        self.surface_descriptor = surface_descriptor
 
     async def on_call_tool(self, context, call_next):
         from . import write_intake, write_intake_notice
@@ -349,9 +350,12 @@ class SaveNoticeMiddleware(Middleware):
             return result
         if write_intake.preparing_reference() or write_intake.drainer_for(self.vault_root) is None:
             return result
-        notice = await to_thread.run_sync(
-            write_intake_notice.save_notice, self.vault_root, effective_principal(),
-        )
+        # The tool bound its surface for its own call only, and the notice names a tool: bind the surface that this
+        # server lists, or the notice names a command that the agent does not have.
+        with capabilities.active_surface(self.surface_descriptor):
+            notice = await to_thread.run_sync(
+                write_intake_notice.save_notice, self.vault_root, effective_principal(),
+            )
         if notice is None:
             return result
         tool = await context.fastmcp_context.fastmcp.get_tool(context.message.name)
@@ -1528,7 +1532,7 @@ def build_server(
     mcp.add_middleware(CallTraceMiddleware(
         hosted=cloud, vault_root=runtime.vault_root, surface_descriptor=surface_descriptor,
     ))
-    mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root))
+    mcp.add_middleware(SaveNoticeMiddleware(runtime.vault_root, surface_descriptor=surface_descriptor))
     mcp.add_middleware(RenderedRefusalMiddleware(runtime.vault_root))
     mcp.add_middleware(ReadViewEchoMiddleware())
     available = {command.name for command in product_commands}
