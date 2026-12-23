@@ -173,6 +173,10 @@ class Recorder:
         (self.out / f"{held['name']}.json").write_text(json.dumps(held, ensure_ascii=False), encoding="utf-8")
         self.made["captures"] += 1
 
+    def unprepared(self, at: Any, says: str) -> None:
+        """A step that only prepares the vault failed: the calls after it are recorded, and a test names it."""
+        (self.out / f"{len(list(self.out.iterdir()))}.unprepared").write_text(json.dumps([*at, says]), encoding="utf-8")
+
 
 def main() -> int:
     recorder = Recorder()
@@ -189,7 +193,7 @@ def main() -> int:
             outcome = await served(self, at, step, arguments)
             says = child.answered(step, outcome.error, outcome.reply)
             if "--saves" in sys.argv and says not in {child.SAVED, child.READ}:
-                raise RuntimeError(f"a step that only prepares the vault failed: {step.tool}: {says}")
+                recorder.unprepared(at, f"{step.tool}: {says}: {outcome.error}")
             if isinstance(outcome.reply, dict):
                 # What a reader calls a unit without a name holds the version of its page.
                 units = outcome.reply.get("units", ())

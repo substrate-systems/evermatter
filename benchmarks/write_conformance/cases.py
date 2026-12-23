@@ -418,12 +418,14 @@ CASES: tuple[Case, ...] = (
         _read(_LONG, "units"),
     )),
     # A page says in its header and in lines of its prose what it relates to. The answer to an edit of it, and to one of a
-    # page at the other end, has every one of these, although the save changes none.
+    # page at the other end, has every one of these, although the save changes none. Another hand wrote relations that a save
+    # of Python's would refuse.
     Case("edit_note/stated", (
         _observe(_ROSTER, "The gauge rota was agreed", meanwhile=(_page("Gauge repair log", 0xE6, front=(
-            'evidence: "[[Harbor tide log]]"\nrelated:\n  - Gauge reading method\n  - "[[No such gauge]]"\n')),)),
+            'evidence: "[[Harbor tide log]]"\nrelated:\n  - Gauge reading method\n  - "[[No such gauge]]"\n'),
+            text=f"Another hand wrote this page.\n\n## Relations\n- relates_to [[{_TIDE}]]\n- mentions [[Dockside memo]]"),)),
         _create("Gauge reading method", f"Read it at dawn.\n\n## Relations\n- supports [[{_TIDE}]]\n"
-                "- relates_to [[Gauge repair log]]\n- depends_on [[No such gauge]]\n\n"
+                "- cites [[Gauge repair log]]\n- depends_on [[No such gauge]]\n\n"
                 "## Observations\n- [finding] The gauge reads low #harbor"),
         _edit("Gauge reading method", "replace_text", old_text="at dawn", new_text="at dusk"),
         _edit("Gauge repair log", "set_tags", tags=["harbor"]), _observe(_TIDE, "The gauge agreed with the log"),

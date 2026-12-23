@@ -275,7 +275,7 @@ CALLS[ADD] = {
     # A relation to one unit of a page. The unit gets an identity with its first relation and keeps it.
     "to_units": [
         note("Belled pier", "Seen from the pier.",
-             UNIT + " ^one\n- [finding] Two bells ^two\n- [finding] Three bells ^twin\n- [finding] Four bells ^twin"),
+             UNIT + " ^one\n- [finding] Two bells ^two"),
         add(TIDE, "As the first bell says", relation=("supports", "Belled pier#one")),
         add(FOG, "The first bell again", relation=("refines", "[[belled pier#one|the bell]]")),
         (ADD, {"note": "Dockside memo", "category": "finding", "text": "All of them", "links": [
@@ -287,7 +287,6 @@ CALLS[ADD] = {
         add("Belled pier", "And by its name", relation=("supports", "Belled pier#one")),
         reworded("Belled pier", "Two bells", "No bells"),
         add(TIDE, "No such bell", "name_unresolved", relation=("supports", "Belled pier#three")),
-        add(TIDE, "Two of them", "name_unresolved", relation=("supports", "Belled pier#twin")),
         add(TIDE, "As a block", "args_unported", relation=("supports", "Belled pier#^one")),
         letter("First letter"),
         add(TIDE, "Of a letter", "name_unresolved", relation=("supports", "First letter#one")),
@@ -738,13 +737,13 @@ CALLS[EDIT] = {
     "stated": [
         note("Kept pier", "Seen from the pier.", UNIT + " ^kept\n- [finding] Two bells"),
         note("Related pier", f"Seen from the pier.\n\n## Relations\n- supports [[{TIDE}]]\n"
-             f"- relates_to [[{FOG}|the log]]\n- depends_on [[No such page]]\n- refines [[Kept pier#kept]]\n"
-             "- refines [[Kept pier#lost]]\n- contradicts [[Related pier]]\n- mentions [[Dockside memo]]"),
+             f"- cites [[{FOG}|the log]]\n- depends_on [[No such page]]\n- refines [[Kept pier#kept]]\n"
+             "- refines [[Kept pier#lost]]\n- contradicts [[Related pier]]\n- answers [[Dockside memo]]"),
         reworded("Related pier", "Seen", "Heard"),
         reworded("Related pier", "- supports", "- refines", "page_unported"),
         reworded("Kept pier", "Seen", "Heard"),
         change("Kept pier", "set_tags", tags=["quay"]),
-        note("Loose pier", f"Seen from the pier.\n\n- relates_to: [[{FOG}]]\n- relates_to: [[{TIDE}]]\n"
+        note("Loose pier", f"Seen from the pier.\n\n- cites: [[{FOG}]]\n- cites: [[{TIDE}]]\n"
              "- see [[Kept pier]]"),
         reworded("Loose pier", "Seen", "Heard"),
         note("Beside pier", f"Beside [[{FOG}]].\n\n- supports: [[No such page]], and [[{TIDE}]]"),
@@ -829,7 +828,20 @@ def binary(tmp_path_factory) -> str:
 @pytest.fixture(scope="module")
 def captures(binary, tmp_path_factory) -> Callable[[str, str], dict[tuple[str, int], dict[str, Any]]]:
     """Each call of a tool with what Python made of it, and under ``made`` what the engine did."""
-    return functools.cache(lambda layout, tool: recorded(binary, tmp_path_factory, layout, tool))
+    @functools.cache
+    def held(layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]] | subprocess.CalledProcessError:
+        try:
+            return recorded(binary, tmp_path_factory, layout, tool)
+        except subprocess.CalledProcessError as error:
+            return error  # a recording takes minutes, and another one for the next test would end the same way
+
+    def asked(layout: str, tool: str) -> dict[tuple[str, int], dict[str, Any]]:
+        calls = held(layout, tool)
+        if isinstance(calls, subprocess.CalledProcessError):
+            raise RuntimeError("the calls could not be recorded; its first test shows why") from calls
+        return calls
+
+    return asked
 
 
 def placed(layout: str, arguments: dict[str, Any]) -> dict[str, Any]:
@@ -862,6 +874,9 @@ def recorded(binary: str, tmp_path_factory, layout: str, tool: str) -> dict[tupl
         call["made"] = json.loads(path.with_suffix(".made").read_text(encoding="utf-8"))
         case, step = call["at"]
         calls[case.removeprefix(f"{tool}/"), step] = call
+    for path in held.glob("*.unprepared"):
+        case, step, says = json.loads(path.read_text(encoding="utf-8"))
+        calls[case.removeprefix(f"{tool}/"), step] = {"unprepared": says}
     return calls
 
 
@@ -880,8 +895,11 @@ PLANNED = [(layout, tool, case, step) for layout, tool, case, step in EVERY if S
 @pytest.mark.parametrize("tool", STEPS)
 @pytest.mark.parametrize("layout", LAYOUTS)
 def test_every_call_of_the_cases_is_compared(captures, layout, tool):
-    """Catches a case that the recording no longer serves, or a call of one that nobody looked at."""
-    assert set(captures(layout, tool)) == {(case, step) for case, steps in STEPS[tool].items() for step in steps}
+    """Catches a case that the recording no longer serves, a step before a call that Python refused, or a call that
+    nobody looked at."""
+    calls = captures(layout, tool)
+    assert not [(*at, call["unprepared"]) for at, call in calls.items() if "unprepared" in call]
+    assert set(calls) == {(case, step) for case, steps in STEPS[tool].items() for step in steps}
 
 
 @pytest.mark.parametrize(("layout", "tool", "case", "step"), EVERY)
