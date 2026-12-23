@@ -170,6 +170,11 @@ class PendingOverlay:
     def empty(self) -> bool:
         return not self.paths
 
+    @property
+    def released(self) -> frozenset[str]:
+        """The waiting pages that only the word index is proven to hold (`releasing`)."""
+        return self.waiting - self.paths
+
     def covers(self, rel_path: str) -> bool:
         """Whether pending custody owns this canonical identity."""
         return rel_path in self.paths
@@ -189,11 +194,6 @@ class PendingOverlay:
     def shadow_set(self, rel_paths: AbstractSet[str]) -> frozenset[str]:
         """`shadow` for a whole path set: one set difference, not a Python loop."""
         return frozenset(rel_paths - self.paths)
-
-    def shadow_waiting(self, rel_paths: Iterable[str]) -> list[str]:
-        """`shadow` for evidence that does not come from the word index: a released page is dropped too."""
-        waiting = self.waiting
-        return [rel_path for rel_path in rel_paths if rel_path not in waiting]
 
     def unproven_pages(self) -> tuple[str, ...]:
         """The waiting pages that this overlay holds no body for: the only ones that `releasing` can release."""

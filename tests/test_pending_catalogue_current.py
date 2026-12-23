@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 import test_pending_recall_delta as delta
 from test_derived_identifier_egress import _govern, _principal
@@ -316,6 +317,106 @@ def test_a_reply_stays_incomplete_when_every_waiting_page_is_released(tmp_path: 
     assert len(delta._keyword(tmp_path, "waiting page", degraded=degraded)) == 3
     assert find_module._PENDING_VISIBILITY_COMPONENT in degraded
     assert not find_module._FIND_CACHE
+
+
+PIER = "Knowledge Base/Notes/pier.md"
+REL_ID = "11111111-aaaa-4aaa-8aaa-000000000001"
+PIER_ID = "11111111-aaaa-4aaa-8aaa-000000000002"
+
+
+def _released_with_older_evidence(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`REL` waits and only the word index holds its new text. Its vectors, unit vectors and edges hold the old one.
+
+    The old rows match every query best, and there are more of them than the vector lane reads.
+    """
+    from evermatter import embedding_index, embeddings, epistemic_graph, semantic_index
+
+    def vector(first: float, second: float = 0.0) -> np.ndarray:
+        row = np.zeros(embeddings.VECTOR_DIM, dtype=np.float32)
+        row[:2] = first, second
+        return row / np.linalg.norm(row)
+
+    old = _text(
+        "Old text zetaold.\n\n- [config] The old crane is zetaold ^crane\n\n"
+        f"## Relations\n\n- supersedes [[{PIER.removesuffix('.md')}]]", identity=REL_ID,
+    )
+    pier = _text("The pier bell zetapier.\n\n- [config] The bell is zetapier ^bell", title="Pier", identity=PIER_ID)
+    delta._seed_corpus(vault)
+    delta._write(vault, REL, old)
+    delta._write(vault, PIER, pier)
+    index = embeddings.get_embedding_index(vault)
+    index.upsert_file(REL, ["Old text zetaold."] * 200, np.stack([vector(1.0)] * 200), 1.0)
+    index.upsert_file(PIER, ["The pier bell zetapier."], np.stack([vector(0.8, 0.2)]), 1.0)
+    for rel, row in ((REL, vector(1.0)), (PIER, vector(0.8, 0.2))):
+        state = semantic_index.build_parent_index_state(vault, vault / rel)
+        index.upsert_semantic_units(state, np.stack([row] * len(embedding_index.occurrence_rows(state))), 1.0)
+    index.all_vectors()
+    delta._prime(vault)
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+    related = find_module.find(vault, query="", scope="kb-only", mode="keyword", relations=["supersedes"])
+    assert {hit.path for hit in related} == {REL, PIER}
+    monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
+    monkeypatch.setattr(embeddings, "embed_texts", lambda _texts, *, is_query: np.stack([vector(1.0)]))
+
+    new = _text("New text zetanew.\n\n- [config] The new crane is zetanew ^crane", day=2, identity=REL_ID)
+    _publish(vault, "batch-crane", (REL, old, new))
+    _index(vault, REL, new)
+    _overflow(vault)
+    pending_recall.reset()
+    find_module.reset_page_and_result_caches()
+
+
+def _hits(vault: Path, query: str, **options) -> list[dict]:
+    failed: list[str] = []
+    hits = find_module.find(vault, query=query, scope="kb-only", failed_out=failed, limit=5, **options)
+    assert failed == []
+    return [hit.as_dict() for hit in hits]
+
+
+def test_the_vectors_of_a_released_page_give_no_evidence(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _released_with_older_evidence(tmp_path, monkeypatch)
+    # The old rows would fill the lane's window, and the other page would not be found.
+    assert [hit["path"] for hit in _hits(tmp_path, "crane", mode="vector", graph=False)] == [PIER]
+
+    [hit] = [hit for hit in _hits(tmp_path, "zetanew", mode="hybrid") if hit["path"] == REL]
+    assert "vector_rank" not in hit["signals"] and "vector_score" not in hit["signals"]
+    assert "zetanew" in hit["excerpt"] and "zetaold" not in str(hit)
+
+
+def test_the_unit_vectors_of_a_released_page_do_not_stop_the_unit_lane(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One stale row empties the lane, and with an exact filter one missing row does."""
+    _released_with_older_evidence(tmp_path, monkeypatch)
+    for options in ({}, {"categories": ["config"]}):
+        found = _hits(tmp_path, "crane", mode="vector", result_level="unit", **options)
+        assert [(hit["source_anchor"], hit["signals"]["vector_rank"]) for hit in found] == [("bell", 1)], options
+
+        found = _hits(tmp_path, "zetanew", mode="hybrid", result_level="unit", **options)
+        [hit] = [hit for hit in found if hit["source_anchor"] == "crane"]
+        assert "vector_rank" not in hit["signals"] and "zetaold" not in str(hit), options
+
+
+def test_the_edges_of_a_released_page_give_no_evidence(
+    tmp_path: Path, low_limit: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The graph still holds the relation that the new text dropped."""
+    _released_with_older_evidence(tmp_path, monkeypatch)
+    monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    for query, only in (("zetanew", REL), ("zetapier", PIER)):
+        [hit] = _hits(tmp_path, query, mode="hybrid")
+        assert hit["path"] == only and "graph" not in str(hit["signals"])
+
+    assert _hits(tmp_path, "zetanew", mode="keyword", relations=["supersedes"]) == []
+    for operator in ("$eq", "$ne"):
+        found = _hits(
+            tmp_path, "", mode="keyword", result_level="unit",
+            filters={"$and": [{"unit.dimension": {operator: "currency"}}, {"unit.category": {"$eq": "config"}}]},
+        )
+        # Whether the released page has such an edge is unknown, so neither answer names it.
+        assert "crane" not in [hit["source_anchor"] for hit in found], operator
 
 
 def test_a_file_edited_after_its_save_is_not_served_from_the_index(tmp_path: Path, low_limit: None) -> None:

@@ -768,6 +768,16 @@ class FreshnessSnapshot:
             )
         return visible
 
+    @property
+    def waiting_paths(self) -> frozenset[str]:
+        """Every page under pending custody, a released one too. Their vectors can hold an older text."""
+        return frozenset() if self._pending is None else self._pending.waiting
+
+    @property
+    def released_paths(self) -> frozenset[str]:
+        """The waiting pages that the word lanes may use. Their graph edges can hold an older text."""
+        return frozenset() if self._pending is None else self._pending.released
+
     def proven_recall_paths(self, scope: str) -> frozenset[str]:
         """Recall paths the catalogue's checkpoint-proved projection admitted, else none.
 
@@ -1309,9 +1319,13 @@ def _cached_selection_hits(vault_root: Path, hits: list[Any], pending: Any) -> l
     return selected
 
 
-def _without_shadowed(by_path: dict, shadowed: AbstractSet[str]) -> dict:
-    """Drop per-path persistent-lane evidence for the pages that a pending identity shadows."""
-    return {rel_path: value for rel_path, value in by_path.items() if rel_path not in shadowed}
+def _without_shadowed(by_path: dict, pending: Any) -> dict:
+    """Drop per-path persistent-lane evidence a pending identity shadows."""
+    return {
+        rel_path: value
+        for rel_path, value in by_path.items()
+        if not pending.covers(rel_path)
+    }
 
 
 def _merge_pending_walk(
@@ -2327,10 +2341,11 @@ def find(
     # surfaced to the response envelope — a documented follow-up; the deprecated
     # key still resolves and matches correctly.
     def _relations():
-        return _resolve_relation_filter(
+        paths, provenance, findings = _resolve_relation_filter(
             vault_root, relations=relations, relation_of=relation_of,
             relation_direction=relation_direction, keep=admit_path, snapshot=snapshot,
         )
+        return None if paths is None else paths - snapshot.released_paths, provenance, findings
 
     relation_paths, relation_provenance = None, {}
     if deferred_relations:
@@ -4766,17 +4781,21 @@ def _find_semantic_units(
         "reason": "requested_mode_keyword",
     }
     if mode in {"hybrid", "vector"}:
+        waiting_parents = snapshot.waiting_paths
         vector_allowed_refs: set[str] | None = None
         if exact_eligibility:
             # The allow-set is branch-correlated and bounded: it pushes the same
             # DNF clauses down so only rows satisfying a real `(category AND
             # kind)` branch are admitted — never the giant all-unit query under a
             # flattened cross-product filter.
-            vector_allowed_refs = {row.unit_ref for row in indexed or ()}
+            # The lane never ranks the units of a waiting page, so their absence is no gap.
+            vector_allowed_refs = {
+                row.unit_ref for row in indexed or () if row.parent_path not in waiting_parents
+            }
         vector_candidate_limit = (
             len(vector_allowed_refs) if vector_allowed_refs is not None else window + 1
         )
-        vector_parent_paths = snapshot.recall_paths(scope)
+        vector_parent_paths = snapshot.recall_paths(scope) - waiting_parents
         if allowed_parent_paths is not None:
             vector_parent_paths = vector_parent_paths & allowed_parent_paths
         # A dimension's members when the vector lane ranks them alone, else its newest members.
@@ -5825,6 +5844,13 @@ def _dimension_edges(
             # Debt (make-epistemic-language-dynamic design): the outcome advises a retry, though
             # after a direct file edit only a reconcile ends this state.
             raise RetrievalIndexWarming(site="relation_graph_rebuilding", status="warming")
+    released = snapshot.released_paths
+    if released:
+        # Only the word index is proven to hold a released page's text; the graph can hold its older edges.
+        edges = replace(edges, edges=tuple(
+            edge for edge in edges.edges
+            if edge.source_path not in released and edge.target_path not in released
+        ))
     return edges
 
 
@@ -5912,10 +5938,13 @@ def _check_dimensions_on_hits(
     )
     dimensions = epistemic_dimensions.UnitDimensions.from_edges(lookups, edges.edges)
     checked = plan.with_dimensions(dimensions)
+    # A released page's edges are unknown, and a negated dimension would read them as absent.
+    released = snapshot.released_paths
     kept = [
         hit
         for hit in hits
-        if structured_filters.evaluate_filter(
+        if hit.parent_path not in released
+        and structured_filters.evaluate_filter(
             checked, page={"path": hit.parent_path}, unit=_unit_view_of(hit)
         )
     ]
@@ -8298,7 +8327,7 @@ def _find_semantic(
             query_vector_provider=query_vector_provider,
             prepared_queries=prepared_queries,
             shadow=(pending.shadow if pending is not None and not pending.empty else None),
-            shadow_waiting=(pending.shadow_waiting if pending is not None and pending.waiting else None),
+            waiting=(pending.waiting if pending is not None else frozenset()),
         )
     except lexstore.CatalogUnavailable as error:
         # `collect_candidates` lets only its ranking query's refusal out, so a deadline stop names that lane.
@@ -8380,22 +8409,19 @@ def _find_semantic(
     graph_provenance_by_path = bundle.graph_provenance_by_path
     usage_map = bundle.usage_map
 
-    if pending is not None and pending.waiting:
+    if pending is not None and not pending.empty:
         # The lane rankings themselves were shadowed at their source, before
         # fusion and every lane cap. What remains here are the per-path evidence
         # maps, which are tallied outside those lists -- graph in-degree is
         # counted for every neighbour edge, for instance -- and which describe
-        # the generation the persistent sidecars still hold. So they stay out for a
-        # released page too: only the word index is proven to hold its text. The frame
-        # that stands for a page can come from the word index, so that map keeps it.
-        waiting = pending.waiting
-        chunk_text_by_path = _without_shadowed(chunk_text_by_path, waiting)
-        vector_score_by_path = _without_shadowed(vector_score_by_path, waiting)
-        clip_score_by_path = _without_shadowed(clip_score_by_path, waiting)
-        clip_frame_ts_by_path = _without_shadowed(clip_frame_ts_by_path, waiting)
-        frame_attribution = _without_shadowed(frame_attribution, pending.paths)
-        graph_in_degree_by_path = _without_shadowed(graph_in_degree_by_path, waiting)
-        graph_provenance_by_path = _without_shadowed(graph_provenance_by_path, waiting)
+        # the generation the persistent sidecars still hold.
+        chunk_text_by_path = _without_shadowed(chunk_text_by_path, pending)
+        vector_score_by_path = _without_shadowed(vector_score_by_path, pending)
+        clip_score_by_path = _without_shadowed(clip_score_by_path, pending)
+        clip_frame_ts_by_path = _without_shadowed(clip_frame_ts_by_path, pending)
+        frame_attribution = _without_shadowed(frame_attribution, pending)
+        graph_in_degree_by_path = _without_shadowed(graph_in_degree_by_path, pending)
+        graph_provenance_by_path = _without_shadowed(graph_provenance_by_path, pending)
 
     # Pre-compute per-mode rank lookups so we can tag each Hit's signals.
     vector_rank_by_path = {p: i + 1 for i, p in enumerate(vector_ranking)}
