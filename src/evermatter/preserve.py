@@ -2353,7 +2353,7 @@ def set_speech_tracks_pin(content: str, tracks: Sequence[Track] | None) -> str:
 
 
 class _OneLineDumper(yaml.SafeDumper):
-    """Write a hand-edited value on one line, which is all that `_set_frontmatter_field` replaces later.
+    """Write a hand-edited value on one line, as every field that the writers here set.
 
     JSON cannot hold every value that YAML reads, such as a date as a key. Plain YAML style spreads a text
     with a line break over several lines, so every text is double-quoted, with its line breaks escaped.
@@ -3033,7 +3033,7 @@ def update_sidecar_processing_pending(
 
 
 def _set_frontmatter_field(content: str, field: str, value: str) -> str:
-    """Set `field: value` in the leading `---` frontmatter (replace or insert)."""
+    """Set `field: value` in the leading `---` frontmatter (replace or insert). The whole old value goes."""
     if not content.startswith("---"):
         return content
     original = content
@@ -3044,13 +3044,31 @@ def _set_frontmatter_field(content: str, field: str, value: str) -> str:
         return original
     head, body = content[:end], content[end:]
     pattern = re.compile(rf"(?m)^{re.escape(field)}:.*$")
-    if pattern.search(head):
-        line = f"{field}: {value}"
-        head = pattern.sub(lambda _match: line, head, count=1)  # a callable: a backslash in a value is no template escape
+    match = pattern.search(head)
+    if match:
+        stop = max(match.end(), _value_stop(head, field, match.start()))
+        head = f"{head[:match.start()]}{field}: {value}{head[stop:]}"
     else:
         head = head.rstrip("\n") + f"\n{field}: {value}"
     updated = head + body
     return original if updated == content else with_newline(updated, newline)
+
+
+def _value_stop(head: str, field: str, start: int) -> int:
+    """Where the value of the `field` that starts at `start` ends, its last line break left out.
+
+    0 when the block cannot be read as YAML: then only the field's first line is known.
+    """
+    from .record_formats import FrontmatterSpliceError, frontmatter_entry_spans
+
+    block = head + "\n"
+    try:
+        span = frontmatter_entry_spans(block).get(field)
+    except FrontmatterSpliceError:
+        return 0
+    if span is None or span[0] != start:
+        return 0
+    return span[1] - (block[span[1] - 1] == "\n")
 
 
 def _set_extracted_text(content: str, text: str, low_confidence: str = "") -> str:

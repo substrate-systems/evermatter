@@ -232,6 +232,38 @@ def test_a_page_that_lists_no_voices_still_refuses_a_label_that_no_line_holds(va
     assert f"it carries {carried}" in str(refused.value)
 
 
+@pytest.mark.parametrize(
+    "old",
+    [
+        "speakers:\n- A\n- B\n",
+        "speakers:\n  - A\n\n  - B\n",
+        "speakers: [A,\n  B\n]\n",
+        "speakers: |\n  A\n\n  B\n",
+    ],
+    ids=["block list", "indented list with a blank line", "flow list over lines", "block scalar"],
+)
+@pytest.mark.parametrize("rest", ["\n# a note\ntitle: talk\n", ""], ids=["before other lines", "as the last field"])
+def test_setting_a_field_replaces_its_whole_old_value_and_nothing_after_it(old: str, rest: str) -> None:
+    before = f"---\nid: 1\n{old}{rest}---\n\nbody\n"
+
+    after = preserve._set_frontmatter_field(before, "speakers", "[Host]")
+
+    assert after == f"---\nid: 1\nspeakers: [Host]\n{rest}---\n\nbody\n"
+
+
+def test_a_rename_on_a_page_that_lists_its_voices_one_a_line_leaves_a_header_that_reads(vault: Path) -> None:
+    relative, page = _attached(vault)
+    text = page.read_text(encoding="utf-8")
+    block = text.replace("speakers: [Speaker A, Speaker B]\n", "speakers:\n- Speaker A\n- Speaker B\n")
+    assert block != text
+    page.write_text(block, encoding="utf-8")
+
+    _rename(vault, relative, {"Speaker A": "Host"})
+
+    assert _fields(page)["speakers"] == ["Host", "Speaker B"]
+    assert "\n- Speaker" not in page.read_text(encoding="utf-8")
+
+
 # --- Names carried across a reprocess -----------------------------------------------------------
 
 
