@@ -702,7 +702,7 @@ impl<'a> Cursor<'a> {
             return Err(Outside("flow scalar shape"));
         }
         self.at += value.len();
-        resolve(value)
+        Ok(resolve(value)?)
     }
 }
 
