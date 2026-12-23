@@ -7,7 +7,7 @@ use super::plan::{Base, Plan, Write};
 use super::{relations, Refusal};
 use crate::derive::unicode::{casefold, nfc, require_assigned, Version};
 use crate::edge::text::fields::{changed, claim, fields};
-use crate::edge::text::{shared, Body};
+use crate::edge::text::{shared, superseded, Body};
 use crate::model::PageRef;
 use crate::protocol::Reason;
 use crate::sha256::hex_digest;
@@ -84,6 +84,10 @@ pub fn images(tx: &Connection, plan: &Plan) -> Result<Vec<Image>, Refusal> {
                 shared::apply(edits, &before.as_ref().ok_or(Refusal::Conflict)?.body, &mut trim)?
             }
             Write::Anchors { gains, .. } => shared::anchored(gains, &before.as_ref().ok_or(Refusal::Conflict)?.body)?,
+            Write::Superseded { link, second, .. } => {
+                let held = std::str::from_utf8(&before.as_ref().ok_or(Refusal::Conflict)?.body).ok();
+                held.and_then(|held| superseded::marked(held, link, second)).ok_or(Refusal::EdgeCheck)?
+            }
             Write::Prepared { record, .. } => {
                 let written = |page: &PageRef| images.iter().flatten().find(|image| image.page == *page);
                 record
@@ -119,6 +123,10 @@ fn kept(plan: &Plan, write: &Write, before: &Stored) -> Result<(), Refusal> {
             Write::History(entry) => entry.id() == kept_by && entry.of() == page && entry.kept_sha256() == before.sha256,
             _ => false,
         }),
+        // A page that says so stays behind the current ones, so the page that it names has to come with it.
+        Write::Superseded { by, .. } => {
+            plan.writes.iter().any(|other| matches!(other, Write::Create { page, .. } if page == by))
+        }
         // The review state holds no text of a person, and the other two keep the text themselves.
         Write::State { page, .. } | Write::Prepared { page, .. } => page.as_str().ends_with(".json"),
         Write::Shared { .. } | Write::Anchors { .. } => true,
@@ -323,6 +331,8 @@ mod tests {
     use crate::model::HistoryId;
 
     const OLD: &str = "# A\n\nold\n";
+    /// A page with a header.
+    const HEADED: &str = "---\nstatus: active\n---\n\n# D\n";
 
     fn page(path: &str) -> PageRef {
         PageRef::new(path).unwrap()
@@ -354,8 +364,9 @@ mod tests {
     fn planned(writes: Vec<Write>) -> Result<usize, Refusal> {
         let store = Connection::open_in_memory().unwrap();
         store.execute_batch("CREATE TABLE store_pages(path, revision, sha256, body, frontmatter_json)").unwrap();
-        for path in ["Notes/A.md", "Notes/B.md", "Notes/state.json", "_Schema/state.json", "_Schema/kinds.yaml"] {
-            let held = params![path, 3, hex_digest(OLD.as_bytes()), OLD.as_bytes()];
+        let bare = ["Notes/A.md", "Notes/B.md", "Notes/state.json", "_Schema/state.json", "_Schema/kinds.yaml"];
+        for (path, text) in bare.map(|path| (path, OLD)).into_iter().chain([("Notes/D.md", HEADED)]) {
+            let held = params![path, 3, hex_digest(text.as_bytes()), text.as_bytes()];
             store.execute("INSERT INTO store_pages VALUES (?1, ?2, ?3, ?4, NULL)", held).unwrap();
         }
         let plan = Plan {
@@ -394,6 +405,27 @@ mod tests {
         assert_eq!(planned(vec![replace(OLD)]), Err(Refusal::BytesUnkept));
         let moved = "# A\n\nanother\n";
         assert_eq!(planned(vec![entry(id, "Notes/A.md", moved), replace(moved)]), Err(Refusal::Conflict));
+    }
+
+    /// A page marked without its successor would vanish from the current ones, and nothing would stand in its place.
+    #[test]
+    fn a_page_is_superseded_only_beside_the_page_that_takes_its_place() {
+        let marked = |path: &str, text: &str, by: &str| Write::Superseded {
+            page: page(path),
+            base: base(text),
+            by: page(by),
+            link: "Notes/C".into(),
+            second: "2026-03-10T09:00:21Z".into(),
+        };
+        let created = || Write::Create { page: page("Notes/C.md"), body: Body::whole("# C\n") };
+        let older = |by: &str| marked("Notes/D.md", HEADED, by);
+        assert_eq!(planned(vec![older("Notes/C.md"), created()]), Ok(2));
+        for wrong in [vec![older("Notes/C.md")], vec![older("Notes/A.md"), created()]] {
+            assert_eq!(planned(wrong), Err(Refusal::BytesUnkept));
+        }
+        assert_eq!(planned(vec![marked("Notes/D.md", OLD, "Notes/C.md"), created()]), Err(Refusal::Conflict));
+        // A page without a header can name no successor.
+        assert_eq!(planned(vec![marked("Notes/A.md", OLD, "Notes/C.md"), created()]), Err(Refusal::EdgeCheck));
     }
 
     /// `State` needs no entry, so any other page that passes for one is lost. A registry changes every derived row.

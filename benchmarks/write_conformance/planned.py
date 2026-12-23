@@ -94,6 +94,13 @@ def _gains(old: str, new: str) -> list[tuple[int, str]]:
     return gains
 
 
+def _superseded(new: str, created: list[str]) -> dict[str, str] | None:
+    """What the older page of a supersession says now, from which the engine makes its text. None for another change."""
+    link = re.search(r'^superseded_by:\n  - "\[\[(.+)\]\]"\n---$', new, re.MULTILINE)
+    second = re.search(r"^updated: (.+)$", new, re.MULTILINE)
+    return {"by": created[-1], "link": link[1], "second": second[1]} if created and link and second else None
+
+
 def _prepared(text: str, after: list[Any]) -> dict[str, Any] | None:
     """The prepared transition in ``text``, whose digest covers the first of the puts ``after`` it."""
     from evermatter import relation_review
@@ -166,6 +173,7 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
     entries = [_history(json.loads(put.body), folder) for put in puts if put.rel.startswith(f"{folder}/")]
     keeps = {entry["of"]: entry["transition"] for entry in entries}
     gaining = {landing.identity.parent_path for landing in change.anchor_landings}
+    created = [put.rel for put in puts if put.rel not in stored and put.rel.endswith(".md")]
     writes: list[dict[str, Any]] = []
     for at, put in enumerate(puts):
         if put.on_disk_mtime_ns is not None or put.media_allocation:
@@ -187,6 +195,8 @@ def plan(vault: Path, conn: sqlite3.Connection, change: Any) -> dict[str, Any]:
             writes.append({"kind": "replace", "page": rel, "base": held[:2], "text": text, "kept_by": keeps[rel]})
         elif rel in gaining:
             writes.append({"kind": "anchors", "page": rel, "base": held[:2], "gains": _gains(held[2], text)})
+        elif marked := _superseded(text, created):
+            writes.append({"kind": "superseded", "page": rel, "base": held[:2], **marked})
         else:
             raise Unplanned(f"no history entry keeps the text that goes from {rel}")
     written = {put.rel for put in puts}

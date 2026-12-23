@@ -740,4 +740,7 @@ CASES: tuple[Case, ...] = (
     )),
 )
 
+from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402 (it builds on the helpers above)
+
+CASES += _SUPERSEDE
 BY_ID = {case.id: case for case in CASES}
