@@ -100,12 +100,14 @@ fn decider(command: Command) -> Option<Decide> {
         Command::EditNote => Some(crate::note::edit_note),
         Command::SaveEpisode => Some(crate::source::save_episode),
         Command::SaveSource => Some(crate::source::save_source),
+        Command::SaveEvidence => Some(crate::source::save_evidence),
         Command::AddRecord => Some(crate::record::add_record),
         Command::EditRecord => Some(crate::record::edit_record),
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
         Command::SupersedeNote
         | Command::SaveEvidence
+        | Command::SaveSource
         | Command::DecideReviewItem
         | Command::DismissSaves
         | Command::MemorySettings
