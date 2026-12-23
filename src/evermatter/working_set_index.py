@@ -3340,7 +3340,12 @@ class WorkingSetIndex:
 
     def _candidate_now(self, row: AnchorRow, signature: str) -> _Candidate | None:
         """What the page or manifest of `row` makes as it reads now; None when it is no anchor or cannot be read."""
-        from . import activation_conventions, recall_policy, record_governance, structured_collections
+        from . import (
+            activation_conventions,
+            recall_policy,
+            record_governance,
+            structured_collections,
+        )
         from .cli_ops import OpError
         from .collection_store.connection import CollectionStoreError
 
