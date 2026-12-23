@@ -1422,7 +1422,10 @@ def _unit_id_of_own_reference(document: Any, unit: str) -> str:
         # A path reference to a note that has an id now: leave it to the id or anchor lookup.
         return unit
     # A note without an id issues a path reference; compare it in the stored scheme, as ids are.
-    own = named == own_id if named is not None else context_refs.stored(parent) == context_refs.stored(document.parent_ref)
+    if named is not None:
+        own = named == own_id
+    else:
+        own = context_refs.stored(parent) == context_refs.stored(document.parent_ref)
     if not own:
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",

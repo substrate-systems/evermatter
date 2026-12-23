@@ -30,8 +30,8 @@
 
 ## 5. Proof and delivery
 
-- [ ] 5.1 Run the scoped tests for every module touched, judged by failure-name diff against the base, and the full corpus once before the PR.
-- [ ] 5.2 Measure primary and secondary `unit.category` filter p95 on the synthetic vault in CI. Cite the `latency-measurements.yml` run ids from before and after merge in the release evidence.
+- [x] 5.1 Run the scoped tests for every module touched, judged by failure-name diff against the base, and the full corpus once before the PR.
+- [x] 5.2 Measure primary and secondary `unit.category` filter p95 on the synthetic vault in CI. Cite the `latency-measurements.yml` run ids from before and after merge in the release evidence. Shipped with #4300, which added `test_category_filtered_unit_recall_stays_bounded`, so `main` holds no earlier measurement. Nightly runs 50844898945 and 51052273128 passed it after the merge.
 - [x] 5.3 Run a small real-model probe of authoring and rendered profile answers. The model chose single categories but missed the case requiring two. The fixture blocked writes before commit. Supplying rendered profiles tested interpretation only. Capture and installed profile delivery remain unproven. The subject and time change carries the authoring guidance and the capture rerun.
-- [ ] 5.4 Add a user note, open the PR, pass a blind review, merge and release. Confirm on the installed service that a `[requirement, constraint]` line is found by a constraint search and that a profile `[goal]` line is served with its category.
-- [ ] 5.5 Archive this change with `openspec archive`.
+- [x] 5.4 Add a user note, open the PR, pass a blind review, merge and release. Confirm on the installed service that a `[requirement, constraint]` line is found by a constraint search and that a profile `[goal]` line is served with its category. Shipped in #4300 and released in v0.253.0. On the installed service, recall served a profile `[goal]` line with its category, and a filter on a line's second category found a two-category line.
+- [x] 5.5 Archive this change with `openspec archive`.

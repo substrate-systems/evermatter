@@ -2127,7 +2127,9 @@ def test_supersede_accepts_the_path_unit_ref_of_a_note_without_an_id(tmp_path: P
     page = _write_page(tmp_path, source=source.replace(f"exomem_id: {PAGE_ID}\n", ""))
     unit_ref = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]["unit_ref"]
     assert memory_refs.parse_memory_ref(unit_ref.partition("#")[0]) is None
-    call = dict(path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.")
+    call = dict(
+        path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.",
+    )
     # Another page can use the same anchor; its path reference must not land here.
     elsewhere = unit_ref.replace("observe.md#", "other.md#")
     with pytest.raises(ValueError, match="belongs to another note"):
