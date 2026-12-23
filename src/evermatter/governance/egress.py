@@ -13943,6 +13943,13 @@ def _names_own_item(location: tuple[Any, ...]) -> bool:
         len(location) > 1 and location[-2] in _WRITER_KEYED_FIELDS)
 
 
+def _in_writer_keyed(location: tuple[Any, ...]) -> bool:
+    """Whether the value at `location` stands directly under a key that a writer chose."""
+    while location and isinstance(location[-1], int):
+        location = location[:-1]
+    return len(location) > 1 and location[-2] in _WRITER_KEYED_FIELDS
+
+
 def _as_key(key: str) -> dict[str, str]:
     """A key of a mapping as an entry that the cross-check can decide. A writer can choose a key, such as the name of a
     collection's field, so it is judged as a writer's text and never as an item of the answer."""
@@ -13968,7 +13975,9 @@ def _entry_candidate_paths(
     request_budget.checkpoint()
     found: list[str] = []
 
-    def _add(value: Any, own_text: bool = own_fields) -> None:
+    def _add(value: Any, own_text: bool = own_fields, place: tuple[Any, ...] = location) -> None:
+        if own_text and _in_writer_keyed(place):
+            return  # Refusing it would leave out the mapping only for a withheld page. The gate marks it in both cases.
         if isinstance(value, str):
             if reference_markup is not None:
                 found.extend(reference_markup(value, directory))
@@ -14017,7 +14026,7 @@ def _entry_candidate_paths(
     if isinstance(entry, Mapping):
         for name, value in entry.items():
             if _is_identifier_key(name):
-                _add(value, own_fields and not _names_own_item((*location, name)))
+                _add(value, own_fields and not _names_own_item((*location, name)), (*location, name))
             elif name in _ENTRY_TEXT_FIELDS and isinstance(value, str):
                 for target in _WIKILINK_ANYWHERE.findall(value):
                     _add(target)

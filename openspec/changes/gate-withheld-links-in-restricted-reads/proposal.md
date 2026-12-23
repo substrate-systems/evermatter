@@ -145,6 +145,7 @@ The gate needs the census of the vault's files for an answer that holds a refere
 - A caller that sends a whole guess learns that it is right: a complete `item_key`, a property name that a filter tests for, a `unit`, a `tag` or a value that is looked up by its exact text, and a text whose hash is `content_hash`.
 - Positions and lengths count stored characters, so they show how long a marked passage is.
 - A list of collections stops comparing them with pages when half of its time is spent. The time spent on a withheld page's observations counts, so under load `coverage_not_measured` can name a collection sooner than in a vault without that page.
+- An answer can repeat a writer's own row or mapping in a place that this change does not know, such as the row inside a curation plan that the caller proposes. A path there, under a field named `path` or another name that Evermatter uses for paths, is left out when a withheld file has it, and printed or marked when none has.
 
 ## Capabilities
 

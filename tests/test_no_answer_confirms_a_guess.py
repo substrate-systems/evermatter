@@ -29,6 +29,8 @@ PAGE, FILE = "Private/closed/plan.md", "Private/closed/scan.pdf"
 #: These stay readable as a text, for a withheld and an absent file alike: no file ending, one of data, a spaced folder.
 STEM, TABLE, SPACED = "Private/closed/plan", "Private/closed/data.csv", "Private stuff/closed/plan.md"
 TEXTS = [STEM, TABLE, SPACED]
+#: Guesses inside the managed root, which no answer prints anywhere, prose included.
+INNER, INNER_FILE, INNER_STEM = (f"Knowledge Base/Notes/closed/draft{ending}" for ending in (".md", ".pdf", ""))
 NOTES = "Knowledge Base/Notes"
 #: The guess in each property that a read, a list, a graph or a review prints, and in some that none knows.
 PROPERTIES: dict[str, dict[str, Any]] = {
@@ -42,9 +44,14 @@ PROPERTIES: dict[str, dict[str, Any]] = {
         "path": PAGE, "source_path": FILE, "url": PAGE, "author": PAGE,
     },
 }
+_INSIDE = {PAGE: INNER, FILE: INNER_FILE, STEM: INNER_STEM, TABLE: INNER.partition("/")[2], SPACED: INNER_FILE.partition("/")[2]}
+for _name in ("references", "words"):
+    PROPERTIES[f"{_name}-inside"] = {
+        key: [_INSIDE[item] for item in value] if isinstance(value, list) else _INSIDE.get(value, value)
+        for key, value in PROPERTIES[_name].items()}
 #: Keys that the writer chose: the metadata of a block, and a comment, whose value ends at a space.
 KEYED = "\n".join([
-    *(f"## Decision\n\n- path: {guess}\n- paths: {guess}\n- plan: {guess}\n\nA zebra block.\n" for guess in (PAGE, TABLE, SPACED)),
+    *(f"## Decision\n\n- path: {guess}\n- paths: {guess}\n- plan: {guess}\n- source_path: {guess}\n\nA zebra block.\n" for guess in (PAGE, TABLE, SPACED, INNER, INNER_STEM)),
     *(f"- A tagged line. <!-- {key}:{guess} -->" for guess in (PAGE, TABLE) for key in ("path", "plan")),
 ])
 #: A manifest that is only validated, with a field for each guess: a writer chooses the names of fields.
@@ -91,7 +98,7 @@ def _sent(question: tuple[str, dict[str, Any]]) -> list[Any]:
 def _questions(world) -> list[tuple[str, dict[str, Any]]]:
     asked: list[tuple[str, dict[str, Any]]] = []
     # A page that holds the guesses, and then each guess itself.
-    for name, page in (*((name, f"{NOTES}/guess-{name}.md") for name in PROPERTIES), ("page", PAGE), ("spaced", SPACED), ("table", TABLE)):
+    for name, page in (*((name, f"{NOTES}/guess-{name}.md") for name in PROPERTIES), ("page", PAGE), ("spaced", SPACED), ("table", TABLE), ("inner", INNER)):
         asked += [("read_memory", {"path": page, "links": True, "units": True, "history": True}), ("get", {"path": page}),
                   ("get", {"path": page, "frontmatter_only": True}), ("fetch", {"id": page}), ("graph_context", {"path": page}),
                   ("find", {"query": f"guess-{name} zebra", "detail": "full"}), ("evolution", {"path": page}),
@@ -126,6 +133,9 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     plan = {"status": "planned", "lifecycle": "active", "commitment": "considering", "horizon": "quarter"}
     items = ((ledgers.LEDGER, {"label": PAGE, "status": "settled", "path": PAGE, **whole}),
              (rows.PLANS, {**plan, "title": PAGE, "label": "titled", "path": PAGE, **whole}),
+             *((collection, {**named, "label": f"inside {collection}", "path": INNER, "whole": INNER, "source": INNER_STEM,
+                             "beside": INNER_FILE, "note": INNER, "files": [INNER, INNER_FILE], "sources": [INNER]})
+               for collection, named in ((ledgers.LEDGER, {"status": "settled"}), (rows.PLANS, {**plan, "title": INNER}))),
              (rows.PLANS, {**plan, "title": "A folder", "label": "folder", "path": "Private/closed"}))
     with request_scope(owner_principal()):
         for number, (collection, item) in enumerate(items):
@@ -145,9 +155,9 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     assert any(TABLE in place for place in named), "the manifest was refused, so no answer printed the names of its fields"
     # The first round built the caches that a later answer reports on.
     absent = answers()
-    for path in (PAGE, SPACED):
+    for path in (PAGE, SPACED, INNER):
         rows._page(world.root, path, "- A line of the owner. <!-- conv:2026-01-01 -->")
-    for path in (FILE, TABLE):
+    for path in (FILE, TABLE, INNER_FILE):
         (world.root / path).write_text("a,b\n", encoding="utf-8")
     withheld = answers()
 
@@ -159,7 +169,8 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
         printed = {place: text for place, text in after.items()
                    if (re.search(r"Private/closed/(plan\.md|scan\.pdf)|line of the owner", f"{place} {text}")
                        or SPACED in str(text) and re.match(r"/(supersedes|superseded_by|sources|provenance)\b", place))
-                   and not re.search("zebra|A tagged line|^Decision: path", str(text)) and not {PAGE, SPACED} & {*map(str, _sent(question))}}
+                   and not re.search("zebra|A tagged line|^Decision: path", str(text)) and not {PAGE, SPACED} & {*map(str, _sent(question))}
+                   or "closed/draft" in f"{place} {text}" and not {INNER, INNER_FILE} & {*map(str, _sent(question))}}
         if printed:
             wrong.append(("prints the path", question, printed))
         differs = {place: _parting(before.get(place, "-"), after.get(place, "-")) for place in sorted({*before, *after})
