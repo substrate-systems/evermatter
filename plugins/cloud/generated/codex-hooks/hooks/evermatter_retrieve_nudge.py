@@ -1445,6 +1445,7 @@ _FETCH_ENDS_MAX_BYTES = 8192
 #: The ends that one request tells, and the age after which an end is told no more.
 _FETCH_ENDS_TOLD, _FETCH_ENDS_SECONDS = 16, 86400
 _FETCH_END = re.compile(r"[a-z]+\.[0-9a-f]{16}\.[a-z_]+\.[0-9]{1,6}")  # `KIND.ID.END.MS`
+_FETCH_TIME = re.compile(r"[0-9]{1,11}")  # the epoch second behind it
 
 
 def _fetch_ends_path() -> Path:
@@ -1452,10 +1453,10 @@ def _fetch_ends_path() -> Path:
     return _state_core().hook_cadence_path(_hook_home()).with_name("fetch_ends")
 
 
-def _fetch_ends() -> dict[str, int]:
+def _fetch_ends() -> dict[str, int] | None:
     """How the fetches of the last day ended that no service has heard of (`_FETCH_END`), with the time of each,
-    oldest first. The file is a log: a line with a `-` takes back the end that a service has heard of since. A
-    damaged line is left out, so it reaches no header and costs no other end."""
+    oldest first; None for a file that cannot be read. The file is a log: a line with a `-` takes back the end that a
+    service has heard of since. A damaged line is left out, so it reaches no header and costs no other end."""
     found: dict[str, int] = {}
     try:
         raw = _state_core().read_nudge_file(_fetch_ends_path(), _FETCH_ENDS_MAX_BYTES, private=True)
@@ -1463,32 +1464,34 @@ def _fetch_ends() -> dict[str, int]:
             end, _, at = line.rpartition(".")
             if line.startswith("-"):
                 found.pop(line[1:], None)
-            elif at.isdecimal() and _FETCH_END.fullmatch(end):
+            elif _FETCH_TIME.fullmatch(at) and _FETCH_END.fullmatch(end):
                 found[end] = int(at)
-    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        now = time.time()
+        return {end: at for end, at in found.items() if 0 <= now - at <= _FETCH_ENDS_SECONDS}
+    except FileNotFoundError:
         return {}
-    now = time.time()
-    return {end: at for end, at in found.items() if 0 <= now - at <= _FETCH_ENDS_SECONDS}
+    except Exception:  # noqa: BLE001 - hook must never break prompt submission
+        return None
 
 
 def _keep_fetch_end(name: str, told: list[str], gathered: tuple[dict | None, str] | None, started: float) -> None:
     """Keep how the fetch `name` ended, for the next one to tell, and take back the ends that an answered one told.
 
     A fetch that sent nothing has no end. Each fetch only adds to the file, so sessions that fetch at the same time
-    lose nothing. A long file is written anew, and an end that is lost there stays unknown to the service, which
-    never takes it for one that arrived. Never raises."""
+    lose nothing. A long file is written anew, and so is one that cannot be read, or no end would be told any more. An
+    end that is lost there stays unknown to the service, which never takes it for one that arrived. Never raises."""
     try:
         if gathered is not None and gathered[1] == "none":
             return
         arrived = gathered is not None and gathered[0] is not None
         end = "arrived" if arrived else "gave_up" if gathered is None else "failed"
         waited, path = min(int((time.monotonic() - started) * 1000), 999_999), _fetch_ends_path()
-        heard = told if arrived else []
-        long = path.exists() and path.stat().st_size > _FETCH_ENDS_MAX_BYTES // 2
-        lines = [f"{left}.{at}" for left, at in _fetch_ends().items() if left not in heard] if long else [
+        heard, kept = told if arrived else [], _fetch_ends()
+        anew = kept is None or path.exists() and path.stat().st_size > _FETCH_ENDS_MAX_BYTES // 2
+        lines = [f"{left}.{at}" for left, at in (kept or {}).items() if left not in heard] if anew else [
             f"-{left}" for left in heard]
         lines.append(f"{name}.{end}.{waited}.{int(time.time())}")
-        _state_core().write_nudge_file(path, "".join(f"{line}\n" for line in lines).encode("ascii"), append=not long)
+        _state_core().write_nudge_file(path, "".join(f"{line}\n" for line in lines).encode("ascii"), append=not anew)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         pass
 
@@ -5785,7 +5788,7 @@ def _bounded_session_fetch(
     session's transcript, read for the repositories the session touched (`_session_context_packet`)."""
     deadline = started + (SESSION_CONTEXT_BUDGET_SECONDS if budget is None else budget)
     request = (session_id, cwd, continuity, max_chars, deadline)
-    name, ends, now = f"{kind}.{secrets.token_hex(8)}", _fetch_ends(), int(time.time())
+    name, ends, now = f"{kind}.{secrets.token_hex(8)}", _fetch_ends() or {}, int(time.time())
     told = list(ends)[-_FETCH_ENDS_TOLD:]
     header = ",".join((name, *(f"{end}.{max(now - ends[end], 0)}" for end in told)))
 
