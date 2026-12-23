@@ -208,7 +208,7 @@ A page that a removal deletes SHALL take the way of every deletion, its proof an
 
 ### Requirement: A title or file name with the words is renamed
 
-Where a title or a file name holds the words, removal SHALL give a page that stays a name without them, one that no proof of a deletion holds, and SHALL repoint links to it. The rename SHALL NOT record the old name anywhere, and SHALL take older old-path entries with the words out of the page. The answer SHALL say that an old outside link then finds nothing. A path with the words in a log, journal or index line SHALL follow the new name, or read `removed on request` where the page was deleted.
+Where a title or a file name holds the words, removal SHALL give a page that stays a name without them, one that no proof of a deletion holds, and SHALL repoint links to it. The rename SHALL NOT record the old name anywhere, and SHALL take older old paths with the words out of the page. The answer SHALL say that an old outside link then finds nothing. A path with the words in a log, journal or index line SHALL follow the page's present path, or read `removed on request` where the page was deleted.
 
 #### Scenario: A file name with the words
 
@@ -217,6 +217,23 @@ Where a title or a file name holds the words, removal SHALL give a page that sta
 - **THEN** the page has a new name and links in the memory resolve to it
 - **AND** no page field, history entry, activity log, journal or index line holds either old name
 - **AND** the answer says that an old link from outside now finds nothing
+
+### Requirement: A new path is never more open than the old one
+
+A path that a removal gives to a page SHALL be withheld from every reader from whom the old path was withheld, and SHALL stay under every rule that governed the old one. Where no such path exists, the page SHALL keep its path, in the page and in the proof of its deletion, and the answer SHALL name it as still holding the words.
+
+#### Scenario: A rule withholds a folder
+
+- **GIVEN** an access rule that withholds a folder whose name holds the words
+- **WHEN** a page in that folder is marked whole
+- **THEN** at no step of the removal can a reader see the page who could not see it before
+- **AND** where every path without the words would be more open, the page is deleted under its old path and the answer names that path
+
+#### Scenario: A rule matches the old file name
+
+- **GIVEN** an access rule that matches the file name of a page that stays
+- **WHEN** a removal would give the page a name that the rule does not match
+- **THEN** it chooses a path that is withheld from the same readers, or keeps the name and names it
 
 ### Requirement: Some paths with the words stay and are named
 
