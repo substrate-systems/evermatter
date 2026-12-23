@@ -90,7 +90,10 @@ class Collections(Served):
                  changes={"status": status})
 
     def remove(self, path: str) -> None:
-        """Take a collection's one row away: a store retracts it, and in a vault of files its file is deleted by hand."""
+        """Take a collection's one row away: a store retracts it, and in a vault of files its file is deleted by hand.
+
+        No row moves the freshness key of a vault of files, so such a deletion alone waits for the next write to it.
+        """
         if self.live:
             (row,) = self.run("record_memory", action="query", collection=path)["rows"]
             self.run("record_memory", action="retract", collection=path, item_id=row["id"], why="It never was.")
@@ -98,6 +101,7 @@ class Collections(Served):
         (item,) = (self.root / path).with_name("Items").glob("*.md")
         item.unlink()
         pages._watched(self.root)  # the service's file watcher reports it
+        self.row(ROPE, "coiled")
 
 
 @pytest.fixture(params=["files", "store"])
@@ -193,8 +197,11 @@ def test_a_renamed_and_an_archived_collection_read_as_they_are_now(kept, monkeyp
     kept.warm()
     later = _listed(_recall(kept.root, "", caller)), _views_of(kept, caller)
     for files, listed, status in (*said, ("after the background pass", *later)):
-        assert listed["map"][CRANE][0] == listed["list"][CRANE][0] == HOIST_TITLE, files
-        assert listed["map"][CRANE][2] == listed["list"][CRANE][1] == HOISTS, files
+        if files == "the files wait":
+            # The release check serves a stored page only as the store renders it now, so nothing names these two yet.
+            assert not {CRANE, DEPOT} & (listed["map"].keys() | listed["list"].keys() | status.keys()), files
+            continue
+        assert (listed["map"][CRANE][0], listed["map"][CRANE][2]) == listed["list"][CRANE] == (HOIST_TITLE, HOISTS), files
         assert DEPOT not in listed["map"] and (caller is not OWNER or status[DEPOT][1] == "retired"), files
         assert (listed, status) == later, files
 

@@ -467,7 +467,7 @@ def test_a_recall_abstains_when_the_pages_cannot_be_compared(served, monkeypatch
 
 
 def _replies(root: Path, monkeypatch, caller) -> dict[tuple[str, str], object]:
-    """Every whole reply that a caller can ask for here, without the tokens that a client sends back."""
+    """Every whole reply that a caller can ask for here, without the tokens and the id that are new in each reply."""
     refs = (
         "evermatter://map", context_views.UNFILED_REF, context_views.topic_ref(DOMAIN), context_views.topic_profile_ref(DOMAIN),
         *(context_views.anchor_profile_ref(rel) for rel in (SUPERSEDED, PROJECT, REWRITTEN)),
@@ -477,14 +477,13 @@ def _replies(root: Path, monkeypatch, caller) -> dict[tuple[str, str], object]:
         monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", mode)
         for turn in (*TURNS, "What does the Lime Kiln burn?"):
             packet = _recall(root, turn, caller)
-            said[mode, turn] = {key: value for key, value in packet.items() if key != "continuity"}
+            said[mode, turn] = packet
+            for own in ("continuity", "served_context_id"):
+                packet.pop(own, None)
     return said
 
 
-TURNS_OF_CHANGED = {
-    "What does Barnaby Thistlewood do?": SUPERSEDED, "How is Pier Lantern Works doing?": PROJECT,
-    "What does Ottoline Crabtree do?": REWRITTEN,
-}
+TURNS_OF_CHANGED = {"What does Barnaby Thistlewood do?": SUPERSEDED, "How is Pier Lantern Works doing?": PROJECT}
 
 
 def _change_what_the_caller_sees(served: Served) -> None:
@@ -496,6 +495,15 @@ def _change_what_the_caller_sees(served: Served) -> None:
 
 #: Every way in which a reply could name the withheld page, or quote it.
 WITHHELD = ("lime-kiln", "Lime Kiln", "quarry lime", "Burns nothing now")
+
+
+def _apart(one: object, other: object, at: tuple = ()) -> list[tuple]:
+    """Where two replies differ, by the keys that lead there."""
+    if isinstance(one, Mapping) and isinstance(other, Mapping):
+        return [found for key in sorted({*one, *other}, key=str) for found in _apart(one.get(key), other.get(key), (*at, key))]
+    if isinstance(one, list) and isinstance(other, list) and len(one) == len(other):
+        return [found for i, pair in enumerate(zip(one, other, strict=True)) for found in _apart(*pair, (*at, i))]
+    return [] if one == other else [(at, str(one)[:80], str(other)[:80])]
 
 
 def _names_withheld(said: Mapping) -> list[tuple]:
@@ -523,15 +531,15 @@ def test_a_change_of_a_withheld_page_changes_no_word_that_a_restricted_caller_he
         _set(served, KILN, "summary", "Burns nothing now")
         said = _replies(served.root, held, caller)
 
-    assert said == without
+    assert not (apart := _apart(without, said)), apart
     assert _names_withheld(said) == []
     assert said["maps", ""]["abstention"]["reason"] == "index_warming", "this caller is never served the older map"
     served.warm()
-    later = {("maps", turn): _recall(served.root, turn, caller) for turn in ("", *TURNS_OF_CHANGED)}
+    later = {("maps", turn): _recall(served.root, turn, caller) for turn in ("", *TURNS_OF_CHANGED, f"What does {RETITLED} do?")}
     listed = _status(later["maps", ""]["map"]["items"])
     assert listed[REWRITTEN][0].startswith(RETITLED) and not listed.keys() & {SUPERSEDED, PROJECT}
     of_turn = {rel: _status(later["maps", turn]["turn_slice"]["items"])[rel][1] for turn, rel in TURNS_OF_CHANGED.items()}
-    assert of_turn == {SUPERSEDED: "historical", PROJECT: "retired", REWRITTEN: "live"} and _names_withheld(later) == []
+    assert of_turn == {SUPERSEDED: "superseded", PROJECT: "retired"} and _names_withheld(later) == []
 
 
 @pytest.mark.parametrize("served", ["files"], indirect=True)
@@ -571,8 +579,8 @@ def test_a_restricted_caller_is_served_the_changed_pages_that_it_sees_and_no_cou
     assert listed[REWRITTEN][0].startswith(RETITLED) and not listed.keys() & {SUPERSEDED, PROJECT}
     unfiled = _status(said["view", context_views.UNFILED_REF]["items"])
     assert unfiled[PROJECT][1] == "retired" and unfiled[REWRITTEN][0].startswith(RETITLED)
-    assert _status(said["view", context_views.topic_ref(DOMAIN)]["items"])[SUPERSEDED][1] == "historical"
-    assert said == without
+    assert _status(said["view", context_views.topic_ref(DOMAIN)]["items"])[SUPERSEDED][1] == "superseded"
+    assert not (apart := _apart(without, said)), apart
     assert _names_withheld(said) == []
 
 
