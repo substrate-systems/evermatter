@@ -286,6 +286,7 @@ def claim_keys(value: object) -> frozenset[str]:
 
     A ref names its page before any fragment, by the rule that admits a `sources` value
     (`vault.split_wikilink_target`), so a citation of a unit or an anchor names the page that holds it.
+    A path or a title gives the dependency index's keys and the key that Obsidian's rule compares (`_link_key`).
     """
     from .. import epistemic_graph, vault
 
@@ -297,7 +298,20 @@ def claim_keys(value: object) -> frozenset[str]:
     keys = {key for key in (ref_key(page), ref_key(text)) if key is not None}
     if keys:
         return frozenset(keys)
-    return frozenset(epistemic_graph.dependency_lookup_keys(text))
+    return frozenset(epistemic_graph.dependency_lookup_keys(text) | ({_link_key(page)} - {""}))
+
+
+def _link_key(text: str) -> str:
+    """The key of a link's page part or of a stored path, as `obsidian_links.IndexResolver` compares the two."""
+    from .. import held_fs, obsidian_links
+
+    return held_fs.vault_name_key(obsidian_links.without_suffix(text.strip().strip("/")))
+
+
+def _trailing(key: str) -> set[str]:
+    """`key` and every shorter trailing path of it, cut at a folder boundary."""
+    parts = key.split("/")
+    return {"/".join(parts[start:]) for start in range(len(parts))}
 
 
 #: An item's claims: each `(lookup key, reverse)` with the target, as its author wrote it, that gave the key.
@@ -312,17 +326,41 @@ def _claim(claims: Claims, target: str, *, reverse: bool = False, both: bool = F
             claims.setdefault((key, int(not reverse)), str(target))
 
 
-def page_names(path: str, title: str | None, identity: str | None, priors: Iterable[str]) -> set[str]:
-    """Every lookup key the page answers to: its path, stem and title keys, its identity and prior paths."""
-    from .. import epistemic_graph, memory_refs
+#: The version of the rule that gives an item its names (`page_names`). The claim-rules digest and the registry pass's
+#: cursor carry it, so a store derives every item again once after a release that changes the rule. 2: an item answers
+#: to every trailing path of its path.
+NAME_RULE = 2
 
-    names = set(epistemic_graph.dependency_keys_for_page(path, title))
+
+def _path_names(path: str) -> set[str]:
+    """Every lookup key that names the file at `path`: the dependency index's keys, and each trailing path of it.
+
+    A reader resolves a link that gives a trailing path (`vault.normalize_wikilink`, its last step). A trailing path
+    that several items share names each of them here, where a reader resolves it to none: a citation in doubt takes the
+    classes of all. The names carry the rule, not the claims, so an item that comes, moves or goes writes only its own
+    rows, and no citer is derived again.
+    """
+    from .. import epistemic_graph, obsidian_links, vault
+
+    # The dependency index also keys a decomposed link by its title key, which folds fewer letters than a path key.
+    spelled = {_link_key(path), vault.title_key(obsidian_links.without_suffix(path))}
+    return set(epistemic_graph.dependency_keys_for_page(path, None)).union(*map(_trailing, spelled))
+
+
+def page_names(path: str, title: str | None, identity: str | None, priors: Iterable[str]) -> set[str]:
+    """Every lookup key the page answers to: its path keys (`_path_names`), its title key and identity, and the path
+    keys of each path it had before."""
+    from .. import memory_refs, vault
+
+    names = _path_names(path)
+    if title:
+        names.add(vault.title_key(title))
     if identity:
         key = ref_key(memory_refs.memory_ref(identity))
         if key is not None:
             names.add(key)
     for prior in priors:
-        names |= epistemic_graph.dependency_lookup_keys(prior)
+        names |= _path_names(prior)
     return names
 
 
@@ -345,7 +383,8 @@ class ClaimRules:
         return definition is not None and definition.direction == "symmetric"
 
     def digest(self) -> str:
-        """The claim-rules digest (design D7): the inheriting relations, their aliases and the bound fields."""
+        """The claim-rules digest (design D7): the inheriting relations, their aliases, the bound fields and the
+        version of the naming rule that the claims resolve against."""
         definitions = (*self.registry.core.values(), *self.registry.extensions.values())
         relations = sorted(
             (item.key, item.direction) for item in definitions if self.inherits(item.key)
@@ -355,7 +394,7 @@ class ClaimRules:
             for name, binding in self.registry.frontmatter_fields().items() if self.inherits(binding.relation)
         )
         aliases = sorted((alias, key) for alias, key in self.registry.aliases.items() if self.inherits(key))
-        return hashlib.sha256(json.dumps([relations, aliases, fields]).encode()).hexdigest()
+        return hashlib.sha256(json.dumps([relations, aliases, fields, NAME_RULE]).encode()).hexdigest()
 
 
 def claim_rules(root: Path) -> ClaimRules:
@@ -1158,16 +1197,20 @@ def keep_removed_binaries(tx: sqlite3.Connection, root: Path, paths: Iterable[st
         row = tx.execute("SELECT item_id, retired FROM sensitivity_items WHERE key = ?", (key,)).fetchone() if ready else None
         if row is not None and row[1]:
             continue
-        names: list[tuple[str, int]] = [(name, 0) for name in sorted(page_names(path, None, None, ()))]
+        named_now = {(name, 0) for name in page_names(path, None, None, ())}
+        names = sorted(named_now)
         claims: set[str] = set()
         known: set[str] = set()
         if row is not None:
-            names = sorted(tx.execute(_REMOVED_NAMES, (row[0],)).fetchall())
+            stored = set(tx.execute(_REMOVED_NAMES, (row[0],)))
+            names = sorted(stored | named_now)
             claims = {key for (key,) in tx.execute(
                 "SELECT lookup_key FROM sensitivity_claims WHERE stater = ? AND reverse = 0", (row[0],),
             )}
             known = _classes(tx, row[0])
-            _retire_stored(tx, key, row[0])
+            # A binary has no label of its own. A name that its last proof lacks (`NAME_RULE`) still owes its citers
+            # the classes.
+            _retire(tx, key, known, _NAMED, json.dumps(names), pending=not named_now <= stored, inherited=True)
         named = {name for name, reverse in names if not reverse}
         if exact:
             owners = claims | {PATH_KEY + owner for owner in _binary_owners(tx, path, named)}
@@ -1662,6 +1705,8 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
                 version: int, values_json: str | None, body: str | None, encoding: str,
                 view_path: str | None, governance_json: str | None, sources_complete: int | None,
                 created_manifest: int | None, manifest: int) -> None:
+    from .. import epistemic_graph
+
     tx = batch.tx
     fields, shared = known.of(cid)
     item = _item(tx, row_key(row_id))
@@ -1704,8 +1749,9 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
     title = tx.execute("SELECT title FROM pages WHERE path = ?", (view_path,)).fetchone() if view_path != shared else None
     names = _row_names(cid, item_key, view_path, title[0] if title else None, shared)
     if shared:
-        # The page that shows every row discloses each row, so it holds each row's classes.
-        claims.update({(key, 1): shared for key in page_names(shared, None, None, ())})
+        # The page that shows every row discloses each row, so it holds each row's classes. The path is exact, so the
+        # claim needs no trailing path of it: each one would add a stored claim to every row of the collection.
+        claims.update({(key, 1): shared for key in epistemic_graph.dependency_keys_for_page(shared, None)})
     _set_names(batch, item, names)
     _set_claims(batch, item, claims)
     _set_own(batch, item, own)
@@ -1903,11 +1949,11 @@ def rebuild(tx: sqlite3.Connection, root: Path) -> None:
     # Chunks bound the bytes held at once; a claim between chunks resolves when its target takes its names.
     for start in range(0, len(paths), _REBUILD_PAGES):
         derive_pages(tx, root, paths[start:start + _REBUILD_PAGES], source, rules=rules, held=held)
+    mark_ready(tx, rules.digest())  # before the binaries, because it can owe each of them a new proof
     owe_every_binary(tx)
     while binaries := _binary_debt(tx, _REBUILD_PAGES):
         _derive_binaries(tx, binaries)
     owe_every_row(tx)
-    mark_ready(tx, rules.digest())
 
 
 _REBUILD_PAGES = 256
@@ -1952,13 +1998,70 @@ def retired_rows(conn: sqlite3.Connection) -> list[dict[str, Any]]:
     ]
 
 
+def _name_retired_again(tx: sqlite3.Connection) -> None:
+    """Keep the classes of removed items under each trailing path of their retired names (`NAME_RULE`).
+
+    No pass derives a retired name again, because the item is gone. A new name waits to spread (`pending`), so the
+    overlay withholds its citers until the store thread has given them the class. A name that holds the unknown marker
+    gives each trailing path a name of its own for the owner to assess, with the classes that the longer name holds
+    now. A pending removal gets the new names in its inputs. A second run adds nothing.
+    """
+    def shorter(key: str) -> set[str]:
+        # An identity or an exact path (`REF_KEY`, `PATH_KEY`) is no link text, so no trailing path of it is a name.
+        return set() if key.startswith("\x00") else _trailing(key) - {key, ""}
+
+    known = tx.execute(f"SELECT lookup_key, class FROM {RETIRED} WHERE reverse = 0 AND name_id = ''").fetchall()
+    tx.executemany(
+        f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, class, pending) VALUES (?, ?, 1)",
+        sorted({(name, cls) for key, cls in known for name in shorter(key)}),
+    )
+    held: dict[str, dict[str, set[str]]] = {}
+    for removal, key, cls in tx.execute(
+        f"SELECT u.removal_id, u.lookup_key, r.class FROM {RETIRED_UNKNOWN} u LEFT JOIN {RETIRED} r "
+        "ON r.lookup_key = u.lookup_key AND r.reverse = 0 AND r.name_id = u.name_id WHERE u.reverse = 0",
+    ):
+        held.setdefault(removal, {}).setdefault(key, set()).update(() if cls is None else (cls,))
+    for removal, names in held.items():
+        added: dict[str, set[str]] = {}
+        for key, classes in names.items():
+            # A name that the owner assessed as holding no class leaves nothing to keep.
+            for name in shorter(key) - names.keys() if classes else ():
+                added.setdefault(name, set()).update(classes)
+        for name, classes in sorted(added.items()):
+            name_id = uuid.uuid4().hex
+            tx.execute(
+                f"INSERT INTO {RETIRED_UNKNOWN}(lookup_key, reverse, removal_id, name_id) VALUES (?, 0, ?, ?)",
+                (name, removal, name_id),
+            )
+            tx.executemany(
+                f"INSERT INTO {RETIRED}(lookup_key, class, name_id, pending) VALUES (?, ?, ?, 1)",
+                [(name, cls, name_id) for cls in sorted(classes)],
+            )
+        tx.execute(
+            f"UPDATE {REMOVALS} SET unresolved = unresolved + ? WHERE removal_id = ?",
+            (sum(sensitivity_classes.UNKNOWN in classes for classes in added.values()), removal),
+        )
+    for removal in _pending_removals(tx):
+        names = set(removal.names) | {(name, 0) for key in removal.named for name in shorter(key)}
+        if len(names) > len(removal.names):
+            tx.execute(
+                f"UPDATE {REMOVALS} SET inputs = json_set(inputs, '$.names', json(?)) WHERE removal_id = ?",
+                (json.dumps(sorted(names)), removal.removal_id),
+            )
+
+
 def mark_ready(tx: sqlite3.Connection, digest: str) -> None:
-    """Record that every page derived under the claim rules of `digest`; rows derived under others owe a new one."""
+    """Record that every page derived under the claim rules of `digest`; rows and binaries derived under others owe a
+    new proof, and retired names take the names of the current rule."""
     if not owner_tables_present(tx):
         return
     before = tx.execute("SELECT value FROM store_meta WHERE key = ?", (DIGEST,)).fetchone()
+    if before is None or before[0] != digest:
+        _name_retired_again(tx)
     if before is not None and before[0] != digest:
+        # The digest does not say which rule moved. A binary's names follow `NAME_RULE`, so it owes a proof too.
         owe_every_row(tx)
+        owe_every_binary(tx)
     tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, ?)", (DIGEST, digest))
     tx.execute("INSERT OR REPLACE INTO store_meta(key, value) VALUES (?, '1')", (READY,))
 
@@ -3035,9 +3138,9 @@ def _binary_seeds(conn: sqlite3.Connection, paths: list[str]) -> set[int]:
         "SELECT p.value, i.item_id FROM json_each(?) p LEFT JOIN sensitivity_items i ON i.key = ? || p.value",
         (json.dumps(paths), BINARY_KEY),
     ):
-        if item is None:
-            names.update(page_names(path, None, None, ()))
-        else:
+        # The names count for a known binary too: until its new proof, no edge leads to a citer by a new name.
+        names.update(page_names(path, None, None, ()))
+        if item is not None:
             seeds.add(item)
     if names:
         seeds.update(item for (item,) in conn.execute(
@@ -3216,11 +3319,11 @@ def file_classes(root: Path, path: str) -> tuple[str, ...] | None:
 
 
 def _file_classes(root: Path, path: str, memo: dict | None) -> tuple[str, ...] | None:
-    from .. import epistemic_graph, originals
+    from .. import originals
     from ..governance import trusted_views
     from . import mode, read
 
-    names = sorted(epistemic_graph.dependency_keys_for_page(path, None))
+    names = sorted(_path_names(path))
     try:
         if not mode.store_mode_for_reads(root):
             return None

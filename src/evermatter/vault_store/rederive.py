@@ -706,6 +706,7 @@ def _generation() -> dict[str, int]:
         "lexical_schema": lexstore.SCHEMA_VERSION,
         "parser_version": semantic_index.PARSER_VERSION,
         "admission_version": page_admission.FACTS_VERSION,
+        "lineage_names": sensitivity_lineage.NAME_RULE,
     }
 
 
