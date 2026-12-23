@@ -34,7 +34,7 @@ The value carries a digest of the recall scope's freshness triple, which moves w
 
 ### D6. The first line is an outcome
 
-`user_summary` is a sentence the agent can repeat: "Found 25 of 172 matches.", "Showing matches 26 to 50 of 172.", "Found 24 matches." The call for the next page is `next_action`.
+`user_summary` is a sentence the agent can repeat: "Found 25 of 172 matches.", "Showing matches 26 to 50 of 172.", "Found 24 matches." The call for the next page is `next_action`, a move of the same shape as every other (`state`, `say`, `tool`): `more_results` while a `continuation` follows, the state a ranked page shares, and `list_changed` on a last page after the memory changed.
 
 ### D7. Who gets the list
 

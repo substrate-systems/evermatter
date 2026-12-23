@@ -25,13 +25,13 @@ An owner's `search_memory` search whose hits are units through a complete exact 
 
 ### Requirement: A Unit List's First Line Is An Outcome
 
-The `user_summary` of a complete list SHALL be a sentence the agent can repeat to the user: "Found N matches." when the page holds them all, "Found S of T matches." on a cut first page, and "Showing matches A to B of T." on a continued page, where T reads "up to T" while `total_exact` is false. The call for the next page SHALL be in `next_action`, not in `user_summary`.
+The `user_summary` of a complete list SHALL be a sentence the agent can repeat to the user: "Found N matches." when the page holds them all, "Found S of T matches." on a cut first page, and "Showing matches A to B of T." on a continued page, where T reads "up to T" while `total_exact` is false. The call for the next page SHALL be in `next_action`, not in `user_summary`: a move with state `more_results` and tool `search_memory`, shaped like every other move.
 
 #### Scenario: The count is in the first line and the call is not
 
 - **WHEN** a cut first page of 172 unchecked candidates is returned with `limit=25`
 - **THEN** `user_summary` is "Found 25 of up to 172 matches."
-- **AND** only `next_action` mentions `more`
+- **AND** only `next_action` mentions `more`: its `state` is `more_results`, its `tool` is `search_memory` and its `say` names the continuation
 
 ### Requirement: Ranked And Restricted Unit Searches Get No Count
 
@@ -64,10 +64,11 @@ A `more` value SHALL continue only the search that returned it. A value from a s
 
 ### Requirement: A Continued Unit List Says When The Memory Changed
 
-A continued page SHALL start after the last unit shown. When the memory changed since the first page of the walk, the reply SHALL carry `list_changed: true`, `user_summary` SHALL say that a match saved or edited since then may be missing, and `next_action` SHALL say to search again without `more`.
+A continued page SHALL start after the last unit shown. When the memory changed since the first page of the walk, the reply SHALL carry `list_changed: true`, `user_summary` SHALL say that a match saved or edited since then may be missing, and `next_action` SHALL say to search again without `more`: inside the `more_results` move while a `continuation` follows, else as a move with state `list_changed`.
 
 #### Scenario: A save between pages is said, not hidden
 
 - **WHEN** a page of the list moves to the top of the order after the first page was returned, and the agent sends that page's `continuation`
 - **THEN** the next page starts after the last unit shown and repeats none
 - **AND** the reply carries `list_changed: true` and says that a match saved or edited since then may be missing
+- **AND** a last page with no `continuation` carries the move `list_changed`, which says to search again without `more` to include it

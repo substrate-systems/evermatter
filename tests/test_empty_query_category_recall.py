@@ -380,7 +380,9 @@ def test_a_cut_list_reports_its_total_and_keeps_todays_first_page(tmp_path: Path
     # The store counts the candidates without opening them: no fewer than match, so "up to".
     assert (reply["total"], reply["total_exact"]) == (24, False)
     assert reply["user_summary"] == "Found 5 of up to 24 matches."
-    assert "more set to this reply's continuation" in reply["next_action"]
+    move = reply["next_action"]
+    assert (move["state"], move["tool"]) == ("more_results", "search_memory")
+    assert "more set to this reply's continuation for the next page." in move["say"]
     whole = _search_page(vault, limit=50)
     assert (whole["user_summary"], whole["total"], whole["total_exact"], "continuation" in whole) == (
         "Found 24 matches.", 24, True, False,
@@ -466,7 +468,13 @@ def test_a_save_between_pages_continues_after_the_last_unit_shown_and_says_so(tm
         "Showing matches 5 to 8 of up to 12. The memory changed since the first page, "
         "so a match saved or edited since then may be missing."
     )
-    assert second["next_action"].startswith("To include it, search again without more.")
+    assert second["next_action"]["state"] == "more_results"
+    assert second["next_action"]["say"].endswith(
+        "To include a match saved or edited since the first page, search again without more."
+    )
+    # The last page has nothing to continue, so its move is only the way to include the moved unit.
+    assert "continuation" not in third and third["next_action"]["state"] == "list_changed"
+    assert third["next_action"]["say"].startswith("The memory changed since the first page.")
     unchanged = _search_page(vault, limit=4, more=_search_page(vault, limit=4)["continuation"])
     assert "list_changed" not in unchanged
 

@@ -213,6 +213,32 @@ def reply_fields(listing: UnitListing | None) -> dict[str, Any]:
     return fields
 
 
+#: The `next_action` states of a list's reply; `ranked_paging` shares MORE_STATE.
+MORE_STATE = "more_results"
+CHANGED_STATE = "list_changed"
+
+
+def next_state(packet: Mapping[str, Any]) -> str | None:
+    """The `next_action` state a page of a complete list asks for, or None when it asks for none."""
+    if not isinstance(packet.get("total"), int) or not isinstance(packet.get("total_exact"), bool):
+        return None
+    if packet.get("continuation") is not None:
+        return MORE_STATE
+    return CHANGED_STATE if packet.get("list_changed") else None
+
+
+def next_say(state: str, packet: Mapping[str, Any], search_call: str) -> str:
+    """What the agent does next on a page of a complete list, in words that name the call."""
+    again = "To include a match saved or edited since the first page, "
+    if state == MORE_STATE:
+        text = (
+            f"More match. Call {search_call} again with the same arguments and more set to this "
+            "reply's continuation for the next page."
+        )
+        return text + f" {again}search again without more." if packet.get("list_changed") else text
+    return f"The memory changed since the first page. {again}call {search_call} again without more."
+
+
 def inflate(data: bytes) -> bytes:
     """A `more` payload, inflated no further than any minted one: a larger one raises ValueError."""
     inflater = zlib.decompressobj()

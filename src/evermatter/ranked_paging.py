@@ -260,7 +260,7 @@ def summary(shown: int, envelope: Mapping[str, Any]) -> str:
 
 
 #: The `next_action` states of a ranked page: fetch the next page, or narrow the search.
-MORE_STATE = "more_results"
+MORE_STATE = unit_listing_module.MORE_STATE
 NARROW_STATE = "narrow_search"
 
 

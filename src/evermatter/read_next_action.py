@@ -6,7 +6,14 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from . import activation_result, capabilities, mode, ranked_paging, working_set_resolve
+from . import (
+    activation_result,
+    capabilities,
+    mode,
+    ranked_paging,
+    unit_listing,
+    working_set_resolve,
+)
 from .operation_entries import format_call
 
 # Protocol prose bound, reserved before activation packet caching.
@@ -272,11 +279,11 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
         return activation_result.INDEX_WARMING
     if search:
         hits = packet.get("hits", packet.get("results", packet.get("items")))
-        # A ranked page that was cut leads with its paging move: the rest of the answer is one call away.
-        paging = ranked_paging.next_state(packet)
+        # A cut page leads with its paging move: the rest of the answer is one call away.
+        paging = ranked_paging.next_state(packet) or unit_listing.next_state(packet)
         if paging is not None:
             return paging
-        if not hits and isinstance(packet.get("more_may_match"), bool):
+        if not hits and (isinstance(packet.get("more_may_match"), bool) or isinstance(packet.get("total"), int)):
             return None  # a continued page past the last match: nothing was missed
         if not hits:
             return "search_miss"
@@ -334,12 +341,12 @@ def move(
 
 
 def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
-    command = {ranked_paging.MORE_STATE: "search_memory", ranked_paging.NARROW_STATE: "search_memory", activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
+    command = {ranked_paging.MORE_STATE: "search_memory", ranked_paging.NARROW_STATE: "search_memory", unit_listing.CHANGED_STATE: "search_memory", activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
         return _media_view_move(packet)
-    if selected in (ranked_paging.MORE_STATE, ranked_paging.NARROW_STATE):
+    if selected in (ranked_paging.MORE_STATE, ranked_paging.NARROW_STATE, unit_listing.CHANGED_STATE):
         return _paging_move(selected, packet)
     text = templates(
         capabilities.active_call_text("activate_context", {}),
@@ -420,7 +427,9 @@ def _paging_move(selected: str, packet: Mapping[str, Any]) -> dict[str, Any]:
     It names the tool but carries no `args`: the next page takes the search's own arguments, which
     the reply does not repeat, plus `more`.
     """
-    text = ranked_paging.next_say(selected, packet, capabilities.active_call_text("search_memory", {}))
+    call = capabilities.active_call_text("search_memory", {})
+    listed = unit_listing.next_state(packet) is not None
+    text = (unit_listing if listed else ranked_paging).next_say(selected, packet, call)
     if len(text) > MAX_CHARS:
         raise ValueError("next-action prose exceeds its protocol bound")
     return {"state": selected, "say": text, "tool": capabilities.active_spell_call("search_memory", {})[0]}

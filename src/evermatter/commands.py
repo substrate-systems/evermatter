@@ -7949,8 +7949,8 @@ def _cite_search_hits(vault_root: Path, hits: list) -> None:
         hit.update(found.get(hit.get("ref"), {}))
 
 
-def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> tuple[str, str | None]:
-    """The first line of a page of a complete list, how many match in all, and the call for the rest.
+def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> str:
+    """The first line of a page of a complete list: how many match in all.
 
     The line is an outcome the agent can repeat to the user; the call to make next is `next_action`.
     """
@@ -7966,16 +7966,9 @@ def _listing_summary(shown: int, envelope: Mapping[str, Any]) -> tuple[str, str 
         summary = f"Showing matches {offset + 1} to {offset + shown} of {of}."
     else:
         summary = f"No matches left after the first {offset}."
-    steps = []
     if envelope.get("list_changed"):
         summary += " The memory changed since the first page, so a match saved or edited since then may be missing."
-        steps.append("To include it, search again without more.")
-    if following:
-        steps.append(
-            "For the next matches, call search_memory again with the same arguments and more set to this "
-            "reply's continuation."
-        )
-    return summary, " ".join(steps) or None
+    return summary
 
 
 def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
@@ -8017,9 +8010,7 @@ def _agent_search_reply(result: list | dict, *, internals: bool) -> dict:
     elif isinstance(envelope.get("total"), int) and (
         hits or envelope.get("offset") or envelope.get("list_changed")
     ):
-        summary, listing_next = _listing_summary(len(hits), envelope)
-        if listing_next is not None:
-            envelope.setdefault("next_action", listing_next)
+        summary = _listing_summary(len(hits), envelope)
     elif isinstance(envelope.get("more_may_match"), bool):
         # A ranked page that was cut or continued has no true total: it says what it shows.
         summary = ranked_paging_module.summary(len(hits), envelope)

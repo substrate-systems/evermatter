@@ -8,7 +8,7 @@ An owner who asks for every unit of one category ("all my goals") gets the first
 
 - An owner's `search_memory` search whose hits are units through an exact category, kind or unit filter, with no query or in keyword mode, gives a complete list:
   - the reply carries `total` and `total_exact`. The first line counts the matches in all ("Found 25 of 172 matches.", or "of up to 172" while the count is the store's count of candidates);
-  - when more remain, `continuation` holds a `more` value, and `next_action` names the call for the next page;
+  - when more remain, `continuation` holds a `more` value, and `next_action`, a move with state `more_results` like a ranked page's, names the call for the next page;
   - every match can be fetched page after page, past 100. Each page keeps the 100-hit cap;
   - a continued page carries `offset`. When the memory changed since the first page, it carries `list_changed` and says that a unit saved or edited since then may be missing;
   - a `more` value from another search, or one that `search_memory` did not return, is refused with `INVALID_CONTINUATION`, naming what to send.
