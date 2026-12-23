@@ -55,6 +55,11 @@ impl Control {
         Instant::now() >= self.deadline
     }
 
+    /// The reason for a reading that gave no answer: the one to stop now, or `otherwise` while there is time.
+    pub fn refusal(&self, otherwise: Reason) -> Reason {
+        self.stop_reason().unwrap_or(otherwise)
+    }
+
     /// The reason to stop now, if any. A cancellation wins: the worker is waiting on it.
     pub fn stop_reason(&self) -> Option<Reason> {
         if self.cancelled.load(Ordering::Acquire) {

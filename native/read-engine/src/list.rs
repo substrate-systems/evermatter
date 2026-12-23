@@ -13,7 +13,7 @@ use crate::links;
 use crate::protocol::{Reason, Record};
 use crate::read;
 use crate::records::{State, PENDING_CREATE};
-use crate::store::{Window, STORE_FILE};
+use crate::store::{Control, Window, STORE_FILE};
 use crate::yaml::{self, Mode, Y};
 
 /// The parts of the list that the store does not hold (`read_engine_client.records_frame_state`).
@@ -40,7 +40,7 @@ struct Row {
     manifest: Y,
 }
 
-fn rows(conn: &Connection) -> rusqlite::Result<Vec<Option<Row>>> {
+fn rows(conn: &Connection, control: &Control) -> rusqlite::Result<Vec<Option<Row>>> {
     // `automatic_collection.AUTOMATIC_COLLECTION_IDS`
     let mut statement = conn.prepare(
         "SELECT c.collection_id,c.manifest_path,c.generation,json_extract(m.schema_json,'$.natural_key'),\
@@ -51,7 +51,7 @@ fn rows(conn: &Connection) -> rusqlite::Result<Vec<Option<Row>>> {
     )?;
     let rows = statement.query_map([], |row| {
         let manifest = read::split_frontmatter(row.get_ref(4)?.as_str()?)
-            .and_then(|(header, _)| yaml::parse(header, Mode::Frontmatter).ok());
+            .and_then(|(header, _)| yaml::parse_while(header, Mode::Frontmatter, &|| !control.late()).ok());
         let natural_key = J::from_canonical(row.get_ref(3)?.as_str()?);
         Ok(manifest.zip(natural_key).map(|(manifest, natural_key)| {
             let text = |at| row.get::<_, String>(at);
@@ -82,11 +82,11 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
         return Err(Reason::StoreClosed);
     }
     let tombstones = state.tombstones.as_deref().ok_or(Reason::Governance)?;
-    let rows: Vec<Row> = rows(conn)
+    let rows: Vec<Row> = rows(conn, &control)
         .map_err(failed)?
         .into_iter()
         .collect::<Option<_>>()
-        .ok_or(Reason::CollectionShape)?;
+        .ok_or_else(|| control.refusal(Reason::CollectionShape))?;
     if rows.len() > MAX_COLLECTIONS {
         return Err(Reason::ArgsUnported);
     }
@@ -152,4 +152,29 @@ pub(crate) fn serve(state: &State, window: &mut Window) -> Result<(J, Vec<Record
     };
     reply.extend(members);
     Ok((J::Obj(reply), records))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use super::*;
+
+    /// Catches a list that reads every manifest to its end after the deadline.
+    #[test]
+    fn the_manifests_are_read_only_while_there_is_time() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE collections(collection_id,manifest_path,generation,manifest_version,source_path,created_txn,type_name);\
+             CREATE TABLE collection_manifests(collection_id,manifest_version,schema_json,manifest_text);\
+             CREATE TABLE txns(txn_id,receipt_json);\
+             INSERT INTO collections VALUES('tides','Tides/manifest.md',1,1,'Tides','t1','records');\
+             INSERT INTO collection_manifests VALUES('tides',1,'{\"natural_key\":[\"day\"]}','---\ntitle: Tides\n---\n');\
+             INSERT INTO txns VALUES('t1','{}');",
+        )
+        .unwrap();
+        let read = |deadline| rows(&conn, &Control::new(deadline, None)).unwrap().iter().flatten().count();
+        assert_eq!(read(Instant::now()), 0);
+        assert_eq!(read(Instant::now() + Duration::from_secs(60)), 1);
+    }
 }

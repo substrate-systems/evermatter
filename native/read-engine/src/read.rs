@@ -1020,7 +1020,7 @@ impl Reader<'_> {
                 .map_err(self.fail(Reason::StoreError))?;
             // A page that was deleted waits too, with no bytes.
             let Some(body) = body else { continue };
-            match loose::title_of_bytes(&path, &body) {
+            match loose::title_of_bytes(&path, &body, &|| !self.control.late())? {
                 Title::Key(key) if key == wanted.title => {
                     titled.insert(path.clone());
                 }
