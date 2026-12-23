@@ -25,7 +25,9 @@ commits the others, and the run prints how many commits each made and why.
 A `served` run prints the same count, with the engine's name for each save that it left to Python. Python makes such a
 save in both twins, so the two always agree and the step says nothing about the engine. The report counts it as
 `uncompared`, with the engine's reason and the step's name, and so it counts a step that only reads. Only a save that
-the engine made can be `matched`. A difference counts whoever made the step. The reason `deadline` is the machine's: the
+the engine made can be `matched`. A case of which Python made every save compares nothing, so it has to say why
+(`Case.python`, and `python_in` when that holds in one layout alone) and the report lists it. The run fails when such a case
+says nothing, and when a case that says so is served after all. A difference counts whoever made the step. The reason `deadline` is the machine's: the
 engine gives a save back when its commit would hold the store too long, so take a release build and a quiet machine.
 
 A save of the engine carries only a part of the advice that Python gives with a save, so the reference answers with

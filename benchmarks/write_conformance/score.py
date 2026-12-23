@@ -13,7 +13,7 @@ from evermatter.stored_rows import Field
 
 from . import compare
 from .candidate import At
-from .cases import SAVED
+from .cases import BY_ID, SAVED
 from .declared import entries
 
 #: The reason of a step that asks the core for nothing.
@@ -88,6 +88,7 @@ def score(
     python, other = (compare.Twin(twin["columns"], {}, append_only=twin["append_only"], declared=entries(name))
                      for twin in (reference, candidate))
     run = Run(fixture, layout, commits=Counter(candidate["commits"]), audit=candidate["audit"])
+    run.broken += [f"no call: {line}" for line in reference["unasked"]]
     if [step["at"] for step in reference["steps"]] != [step["at"] for step in candidate["steps"]]:
         run.broken.append(f"{fixture}: the twins did not run the same steps")
         return run
@@ -104,7 +105,7 @@ def score(
         run.broken += [f"{at.case}#{at.step}: python itself: {diff.example}"
                        for diff in compare.unproved(python, ours["reply"], claims=ours["claims"])]
         if ours["says"] != ours["expect"]:
-            run.broken.append(f"{at.case}#{at.step}: expected {ours['expect']!r}, python answered {ours['says']!r}")
+            run.broken.append(f"{at.case}#{at.step}: expected {ours['expect']!r}, python answered {ours['says']!r}{_why(ours['reply'])}")
         command = at.case.partition("/")[0]
         if (reason := theirs["python_made"]) not in (None, READS, *_ABOUT_THE_SAVE):
             run.broken.append(f"{at.case}#{at.step}: the engine made no save, for a reason of the run and not of the save: {reason}")
@@ -127,6 +128,35 @@ def score(
         run.steps[-1].diffs.append(Diff("chain:value", f"python {reference['proofs']['chain']} / "
                                                        f"candidate {candidate['proofs']['chain']}"))
     return run
+
+
+def _why(reply: Any) -> str:
+    """What a refusal says, so that a case with a wrong expectation can be put right without another run."""
+    refusal = reply.get("error") if isinstance(reply, dict) else None
+    return f": {str(refusal.get('message'))[:300]}" if isinstance(refusal, dict) else ""
+
+
+def silence(case: str, layout: str) -> str:
+    """Why ``case`` compares none of the engine's saves in ``layout``, as the case list says it."""
+    return BY_ID[case].python if case in BY_ID and layout in BY_ID[case].python_in else ""
+
+
+def unheard(runs: list[Run]) -> dict[str, bool]:
+    """The cases of these runs, and whether Python made each of their steps, so that nothing of the engine's was compared."""
+    found: dict[str, bool] = {}
+    for step in (step for run in runs for step in run.steps if step.at != OPENING):
+        found[step.at.case] = found.get(step.at.case, True) and step.python_made is not None
+    return found
+
+
+def misdeclared(runs: list[Run]) -> list[str]:
+    """The cases that compare none of the engine's saves in these runs of one layout and do not say why, and the reverse.
+
+    Python makes such a save in both twins, so the case finds no difference whatever the engine does.
+    """
+    return [f"{case}: " + ("a save of the engine is compared, so its `python` is out of date" if silence(case, runs[0].layout) else
+                           "Python made every save of it, so it compares nothing, and it does not say why (`Case.python`)")
+            for case, silent in unheard(runs).items() if silent != bool(silence(case, runs[0].layout))]
 
 
 def idle(runs: list[Run]) -> list[str]:

@@ -185,6 +185,17 @@ def _stored_mints(mints: list[Mint], changed: dict[Any, Any]) -> list[Mint]:
     return found
 
 
+def _asked(at: Any, step: Step, replies: list[Any]) -> Any:
+    """What ``step`` sends. An earlier step that went wrong is named with its reply, which no log of the twin holds."""
+    if not callable(step.arguments):
+        return step.arguments
+    try:
+        return step.arguments(replies)
+    except (IndexError, KeyError, TypeError) as absent:
+        said = [f"{json.dumps(reply, default=str):.300}" for reply in replies]
+        raise LookupError(f"{at.case}#{at.step} asks an earlier reply for {absent}: {said}") from None
+
+
 async def _build(work: Path, fixture: str, layout: str, sources: Sources) -> None:
     from read_conformance import coordinator, fixtures
 
@@ -325,7 +336,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
         else:
             view = Whole(camera)
         checked = Whole(Camera(places, store)) if arguments.check else None
-        steps, missed, left = [], [], None
+        steps, missed, unasked, left = [], [], [], None
         for case in chosen:
             replies: list[Any] = []
             for number, step in enumerate(case.steps):
@@ -334,7 +345,11 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 view.ready()
                 sources.step(f"{case.id}#{number}")
                 left_out.clear()
-                sent = step.arguments(replies) if callable(step.arguments) else step.arguments
+                try:
+                    sent = _asked(at, step, replies)
+                except LookupError as absent:
+                    unasked.append(str(absent))
+                    break
                 started, titles_moved = time.perf_counter(), False
                 async with order.reply_first():
                     if step.meanwhile and not arguments.served:
@@ -362,7 +377,7 @@ async def _twin(arguments: argparse.Namespace, sources: Sources) -> dict[str, An
                 })
         return {
             "columns": camera.columns, "append_only": camera.append_only, "opening": view.opening, "steps": steps,
-            "missed": sorted(missed), "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
+            "missed": sorted(missed), "unasked": unasked, "commits": dict(core.made) if core else {}, "timings": getattr(core, "timings", []),
             "audit": _audited(vault, core.core.private / "journal") if arguments.served else None,
             "proofs": _proofs(store), "threads": sorted({thread.name for thread in threading.enumerate()}),
             "sqlite": sqlite3.sqlite_version,
