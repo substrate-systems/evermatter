@@ -250,7 +250,7 @@ downloads only what the provider rows allow, and you download nothing here.
    command, and leave out a link that holds a quote or a space. The command asks for one sign-in and waits up to five
    minutes for it, and its first run installs the client: give the shell call ten minutes. It prints one result for
    each link, in their order. A result with `ok` true names the file's `path`, and its size and SHA-256 matched. For
-   every other file, give the person its link.
+   every other file, give the person its link; after `LINK_NOT_ACCEPTED`, only when a download reply gave that link.
 5. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
 

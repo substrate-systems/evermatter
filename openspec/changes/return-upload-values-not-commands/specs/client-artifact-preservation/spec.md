@@ -400,7 +400,7 @@ The Cloud gateway SHALL answer each upload refusal that it makes itself with a J
 
 ### Requirement: A download reply carries no command
 
-A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. No server reply, error, `outcome` or tool description SHALL carry a download command. An `outcome` SHALL stay a line that can be repeated to the person. Where a Cloud cell sets no link, the reply SHALL name the artifact and say that the person can open it in their own client. A personal server SHALL keep its native MCP blob and HTTPS delivery unchanged.
+A Cloud download reply SHALL drop `next_step` and keep `link`, set where uploads are on. No server reply, error, `outcome` or tool description SHALL carry a download command, and an `outcome` SHALL stay a line to repeat to the person. Without a link, a Cloud reply SHALL name the artifact and say that "Export everything" under "Your data" on the Home page holds every stored original, when Home offers it. A personal server SHALL keep its MCP blob and HTTPS delivery.
 
 #### Scenario: A Cloud cell with uploads on
 
@@ -411,7 +411,7 @@ A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cel
 #### Scenario: No link exists
 
 - **WHEN** an agent asks a Cloud cell with uploads off for an original
-- **THEN** the reply names the artifact and says that the person can open it in their own client, and it carries no command
+- **THEN** the reply names the artifact and names "Export everything" under "Your data" with its condition, and it carries no command
 
 ### Requirement: The skill writes the pinned download command
 
@@ -426,7 +426,7 @@ In every edition except the listed Claude edition, the skill text SHALL write th
 #### Scenario: A file is not kept
 
 - **WHEN** the agent has no such shell, or the result of a file is not `ok`
-- **THEN** it gives the person that file's link
+- **THEN** it gives the person that file's link, which after `LINK_NOT_ACCEPTED` is only a link that a download reply gave
 
 #### Scenario: A saved name with shell characters
 
@@ -440,12 +440,18 @@ In every edition except the listed Claude edition, the skill text SHALL write th
 
 ### Requirement: A blocked or missing link counts as no link
 
-In every edition, the skill text SHALL treat a file whose reply gives no `link`, or a `link` that is not a web address, as one without a link. It SHALL never pass such a value on, and SHALL say what the person can do instead: on Evermatter Cloud, the export under "Your data" on the Home page where it is offered; on a personal server, the reply's `path` in the memory folder.
+A `link` that is absent or no web address counts as none. The skill SHALL never pass it on and SHALL name what works instead: on Cloud the export under "Your data" where offered, else the reply's `path` in the memory folder. An `outcome` SHALL hold an address only where the scrubber passes that sentence unchanged, SHALL otherwise point to a `link` field that passes, and else SHALL name the export.
 
 #### Scenario: The output scrubber blanked a link
 
 - **WHEN** a reply's `link` is the blocked-credential notice
 - **THEN** the assistant says that the file has no link and names what works instead, and it does not hand over the notice
+- **AND** the `outcome` names the export and holds no address
+
+#### Scenario: The scrubber would cut only the address in the outcome
+
+- **WHEN** a Cloud cell keeps a file that is named by its lowercase SHA-256
+- **THEN** the `outcome` holds no address and says that the link is beside it, and the `link` field is intact
 
 ### Requirement: The download command takes the reply's links
 
@@ -468,7 +474,7 @@ In every edition, the skill text SHALL treat a file whose reply gives no `link`,
 
 ### Requirement: A download by link reports each file and overwrites none
 
-The command SHALL print one JSON result for each link and exit 0 only when every file was kept. A failed file SHALL NOT stop the next, and an unfinished sign-in SHALL NOT be asked for again. A file that arrives by link SHALL be kept only when its size and SHA-256 match, in a folder of the output folder named by the first 12 characters of its SHA-256. The same bytes there SHALL count as kept, and other bytes SHALL NOT be overwritten.
+The command SHALL print one JSON result for each link and exit 0 only when every file was kept. A failed file SHALL NOT stop the next, unless its sign-in failed. A file that arrives by link SHALL be kept only when its size and SHA-256 match, in a folder of the output folder named by the first 12 characters of its SHA-256. The same bytes there SHALL count as kept, and other bytes SHALL NOT be overwritten.
 
 #### Scenario: Two originals with one name
 
@@ -484,6 +490,20 @@ The command SHALL print one JSON result for each link and exit 0 only when every
 
 - **WHEN** nobody signs in before the wait ends
 - **THEN** every file reports `SIGN_IN_FAILED`, and the person is asked only once
+
+### Requirement: A download run asks for one sign-in
+
+`cloud download` SHALL open at most one browser sign-in in a run. A sign-in that does not finish, a sign-in request that fails on the network and a 401 after the sign-in SHALL stop the run, and the command SHALL report that file and each further accepted link with `SIGN_IN_FAILED`.
+
+#### Scenario: The token exchange fails on the network
+
+- **WHEN** the person signs in and the token request fails on the network
+- **THEN** no further file is requested and no second sign-in opens
+
+#### Scenario: A later file is refused with 401
+
+- **WHEN** a file was kept and the service answers 401 for the next one
+- **THEN** no second sign-in opens, and that file and each further one report `SIGN_IN_FAILED`
 
 ### Requirement: Cloud imports name a pinned command in skill text
 

@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, quote, urlsplit
 import httpx2
 import pytest
 from fastmcp.client.auth import OAuth
+from mcp.shared.auth import AuthorizationCodeResult
 from test_cloud_upload_bridge import LOGIN_A, TOKEN, _mcp_origin, _run, _sign, _tool
 from test_cloud_upload_bridge import cell as cell
 from test_media_store import _configure, _offload, _preserved
@@ -497,6 +498,95 @@ def test_a_sign_in_that_does_not_finish_is_asked_for_once(tmp_path, capsys, monk
     assert len(seen) == 1
 
 
+def _signing_in(monkeypatch, download, token=None):
+    """The real sign-in library against a stand-in gateway, with only the browser and its callback cut out.
+
+    Returns the paths requested and the browser sign-ins opened.
+    """
+    seen, prompts = [], []
+    server = {"issuer": "https://cloud.example", "authorization_endpoint": "https://cloud.example/authorize",
+              "token_endpoint": "https://cloud.example/token"}
+
+    async def browser(self, url):
+        prompts.append(url)
+
+    async def callback(self):
+        (state,) = parse_qs(urlsplit(prompts[-1]).query)["state"]
+        return AuthorizationCodeResult(code="example-code", state=state)
+
+    def handler(request):
+        seen.append(request.url.path)
+        if request.url.path == "/download":
+            return download(request) if "authorization" in request.headers else httpx2.Response(401)
+        if request.url.path == "/.well-known/oauth-authorization-server":
+            return httpx2.Response(200, json=server)
+        if request.url.path == "/token":
+            if token:
+                return token(request)
+            return httpx2.Response(200, json={"access_token": "example-session", "token_type": "Bearer",
+                                              "expires_in": 3600})
+        return httpx2.Response(404)
+
+    monkeypatch.setattr(OAuth, "redirect_handler", browser)
+    monkeypatch.setattr(OAuth, "callback_handler", callback)
+    monkeypatch.setattr(cloud_download_client, "authorized_api_client", lambda config, oauth=None:
+                        httpx2.AsyncClient(auth=oauth, transport=httpx2.MockTransport(handler)))
+    return seen, prompts
+
+
+def _results(capsys):
+    """The result lines of a run of three links; the sign-in library logs to the same stream."""
+    reports = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{"ok"')]
+    assert [report["file"] for report in reports] == [1, 2, 3]
+    return [report.get("error") for report in reports]
+
+
+def test_a_401_after_the_sign_in_stops_the_run(tmp_path, capsys, monkeypatch):
+    seen, prompts = _signing_in(monkeypatch, lambda request: httpx2.Response(401))
+
+    assert _cli(tmp_path, *_links(_link("a"), _link("b"), _link("c"))) == 1
+
+    assert _results(capsys) == ["SIGN_IN_FAILED"] * 3
+    # The unsigned request and its one retry; nothing is asked for the other files.
+    assert len(prompts) == 1 and seen.count("/download") == 2
+
+
+def test_a_later_401_opens_no_second_sign_in(tmp_path, capsys, monkeypatch):
+    """Defect this prevents: the sign-in library opens the browser again for a later file on its own."""
+    seen, prompts = _signing_in(
+        monkeypatch, lambda request: _served() if request.url.params["path"] == "a" else httpx2.Response(401))
+
+    assert _cli(tmp_path, *_links(_link("a"), _link("b"), _link("c"))) == 1
+
+    assert _results(capsys) == [None, "SIGN_IN_FAILED", "SIGN_IN_FAILED"]
+    assert len(prompts) == 1 and seen.count("/download") == 3
+
+
+def test_a_token_request_that_fails_on_the_network_stops_the_run(tmp_path, capsys, monkeypatch):
+    def offline(request):
+        raise httpx2.ConnectError("example outage", request=request)
+
+    seen, prompts = _signing_in(monkeypatch, lambda request: _served(), token=offline)
+
+    assert _cli(tmp_path, *_links(_link("a"), _link("b"), _link("c"))) == 1
+
+    assert _results(capsys) == ["SIGN_IN_FAILED"] * 3
+    assert len(prompts) == 1 and seen.count("/token") == 1 and seen.count("/download") == 1
+
+
+def test_a_download_that_fails_on_the_network_stops_no_other(tmp_path, capsys, monkeypatch):
+    def serve(request):
+        if request.url.params["path"] == "b":
+            raise httpx2.ReadError("example outage", request=request)
+        return _served()
+
+    seen, _ = _serve_cli(monkeypatch, serve)
+
+    assert _cli(tmp_path, *_links(_link("a"), _link("b"), _link("c"))) == 1
+
+    assert _results(capsys) == [None, "ReadError", None] and len(seen) == 3
+
+
 @pytest.mark.parametrize(("link", "path"), [
     (f"{ROUTE}?path=Archive%2Fsample.txt", "Archive/sample.txt"),
     ("https://elsewhere.example:444/api/evermatter/cloud/download?path=Archive%2Fsample.txt", "Archive/sample.txt"),
@@ -650,6 +740,8 @@ def test_a_saved_name_that_looks_like_a_credential_has_its_link_blanked(cell):
     name = string.ascii_uppercase[:12] + string.ascii_lowercase[12:24] + string.digits + ".pdf"
     path = _preserved(vault, filename=name).relative_to(vault).as_posix()
 
-    (handed,) = _cloud_tool_result(app, _headers_with_app_origin(key), path)["artifacts"]
+    result = _cloud_tool_result(app, _headers_with_app_origin(key), path)
 
+    (handed,) = result["artifacts"]
     assert handed["link"] == scrubber.NOTICE and " " in handed["link"]
+    assert "https" not in result["outcome"] and '"Export everything" under "Your data"' in result["outcome"]

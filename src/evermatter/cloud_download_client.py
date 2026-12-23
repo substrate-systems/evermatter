@@ -12,7 +12,7 @@ from pathlib import Path
 from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import httpx2
-from fastmcp.client.auth.oauth import ClientNotFoundError
+from fastmcp.client.auth.oauth import ClientNotFoundError, OAuth
 from mcp.client.auth.exceptions import OAuthFlowError
 
 from . import wire_headers
@@ -20,6 +20,7 @@ from .cloud_import_client import (
     CloudImportClientConfig,
     add_endpoint_arguments,
     authorized_api_client,
+    cloud_oauth,
     safe_code,
     server_code,
 )
@@ -33,6 +34,24 @@ _LINK_ROUTE = "/api/evermatter/cloud/download"
 # What a browser sign-in raises when it does not finish: nobody answered in time, the person or the server
 # refused, or the client was not accepted.
 _SIGN_IN_FAILURES = (TimeoutError, RuntimeError, OAuthFlowError, ClientNotFoundError)
+_SIGN_IN_UNFINISHED = "the sign-in did not finish, so this file was not fetched"
+_SIGN_IN_REFUSED = "the Cloud service did not accept the sign-in, so this file was not fetched"
+
+
+class _OneSignIn(OAuth):
+    """One run asks the person once.
+
+    The sign-in library starts another browser sign-in on its own when a later request gets a 401, or when the
+    one before it broke off; here that is a failed sign-in instead.
+    """
+
+    _asked = False
+
+    async def redirect_handler(self, authorization_url: str) -> None:
+        if self._asked:
+            raise OAuthFlowError("this run already asked for a sign-in")
+        await super().redirect_handler(authorization_url)
+        self._asked = True
 
 
 class CloudDownloadError(Exception):
@@ -70,7 +89,7 @@ def _failure(error: Exception) -> dict:
     while isinstance(error, BaseExceptionGroup):
         error = error.exceptions[0]
     if isinstance(error, _SIGN_IN_FAILURES):
-        return {"error": "SIGN_IN_FAILED", "message": "the sign-in did not finish, so this file was not fetched"}
+        return {"error": "SIGN_IN_FAILED", "message": _SIGN_IN_UNFINISHED}
     return {"error": type(error).__name__}
 
 
@@ -171,6 +190,8 @@ async def download_original(
                                   follow_redirects=False, timeout=httpx2.Timeout(30, read=120)) as response:
                 if response.is_redirect:
                     raise CloudDownloadError("DOWNLOAD_REDIRECTED", "the Cloud service redirected; refusing to follow it")
+                if response.status_code == 401:
+                    raise CloudDownloadError("SIGN_IN_FAILED", _SIGN_IN_REFUSED)
                 if response.status_code != 200:
                     raise _refusal(response, await _read_refusal(response))
                 # Each accepts the `x-evermatter-` spelling too; writers flip in a later release.
@@ -203,6 +224,11 @@ async def download_original(
             # Another run may have put the same bytes there since the check above.
             if not (by_digest and _holds(final, sha256)):
                 raise
+    except httpx2.RequestError as error:
+        # The client signs in around the download request, so one that failed to another address was the sign-in's.
+        if error.request.url != httpx2.URL(url):
+            raise CloudDownloadError("SIGN_IN_FAILED", _SIGN_IN_UNFINISHED) from None
+        raise
     finally:
         pending.unlink(missing_ok=True)
         if own_api:
@@ -213,12 +239,12 @@ async def download_original(
 async def _download_links(config: CloudImportClientConfig, links: list[str], out_dir: Path, *, api=None) -> bool:
     """Fetch each link under one sign-in and print one result for it; whether every file was kept.
 
-    A file that fails does not stop the next one. A sign-in that fails does, because each further file would ask
-    the person to sign in again.
+    A file that fails does not stop the next one. A sign-in that fails or is refused does, because each further
+    file would ask the person to sign in again.
     """
     own_api = api is None
     if api is None:
-        api = authorized_api_client(config)
+        api = authorized_api_client(config, cloud_oauth(config, _OneSignIn))
     kept_all, sign_in_failure = True, None
     try:
         for number, link in enumerate(links, 1):

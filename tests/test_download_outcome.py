@@ -5,11 +5,16 @@ A sandboxed agent that fetches a person's link itself can read a failed lookup a
 from __future__ import annotations
 
 import hashlib
+import string
 
 import pytest
 
 from evermatter import cloud_cell, cloud_origin, command_surface, commands, preserve
+from evermatter.governance import scrubber
 from evermatter.governance.principal import owner_principal, request_scope
+
+#: What a Cloud reply says instead of a link; the skill's "Recover a stored original" names the same.
+_EXPORT = '"Export everything" under "Your data" on your Home page holds every stored original, when Home offers it.'
 
 
 def _stored(vault):
@@ -27,7 +32,7 @@ def _download(vault, pages):
     ("delivery", "says"),
     [
         ("https", "opens from its link on your own device"),
-        ("cloud", "can be opened in the person's own client; this server offers no link for it"),
+        ("cloud", "has no download link here"),
         ("resource", "is readable here"),
     ],
 )
@@ -50,6 +55,9 @@ def test_the_outcome_names_who_opens_the_file_and_its_proof(vault, monkeypatch, 
     assert "not an Evermatter outage" in reply["if_transfer_fails"]
     if delivery == "cloud":
         assert "Open this link" not in outcome and "uvx" not in outcome
+        assert outcome.endswith(_EXPORT) and "own client" not in outcome
+    else:
+        assert "Export everything" not in outcome
 
 
 def test_a_refused_page_is_counted_and_named(vault, monkeypatch):
@@ -88,3 +96,37 @@ def test_a_cloud_link_leads_for_every_client_and_carries_no_command(vault, monke
     # The line can be repeated to the person as it is: nothing in it speaks to the agent, and it names no command.
     assert "assistant" not in outcome.lower() and "skill" not in outcome.lower()
     assert "uvx" not in outcome and "cloud download" not in outcome
+
+
+@pytest.mark.parametrize("batch", [False, True], ids=["single", "batch"])
+@pytest.mark.parametrize(("name", "field_passes"), [
+    # The `%2F` before a lowercase SHA-256 in a link joins the digest in prose; the field itself passes.
+    (hashlib.sha256(b"an example original").hexdigest() + ".txt", True),
+    # A name that reads as a credential, so the field is blanked too.
+    (string.ascii_uppercase[:12] + string.ascii_lowercase[12:24] + string.digits + ".txt", False),
+], ids=["digest-name", "credential-name"])
+def test_the_outcome_never_holds_a_link_that_the_scrubber_cuts(vault, monkeypatch, name, field_passes, batch):
+    """Defect this prevents: the person is told to open an address that the egress scrubber cut."""
+    monkeypatch.setenv(cloud_cell.CLOUD_MODE_ENV, "1")
+    monkeypatch.setattr(command_surface, "gateway_app_origin", lambda: "https://app.example.com")
+    monkeypatch.setattr(cloud_origin, "upload_enabled", lambda: True)
+    path = preserve.preserve(vault, scope="Test", category="samples", filename=name, content="kept\n").path
+    assert path.endswith(f"/{name}")
+
+    with request_scope(owner_principal(surface="mcp")):
+        which = {"artifacts": [path]} if batch else {"artifact": path}
+        reply = commands.op_transfer_artifact(vault, operation="download", **which)
+    # What a client reads: every reply passes the output scrubber on its way out.
+    sent = scrubber.scrub_value(reply)[0]
+
+    handed = sent["artifacts"][0] if batch else sent
+    outcome = sent["outcome"]
+    assert "https://" not in outcome and "download?path=" not in outcome
+    if field_passes:
+        assert handed["link"].endswith(f"%2F{name}")
+        assert ("is beside this line" if batch else "through `link`") in outcome
+        assert "Export everything" not in outcome
+    else:
+        assert handed["link"] == scrubber.NOTICE
+        assert outcome.endswith(_EXPORT)
+        assert "beside this line" not in outcome and "through `link`" not in outcome
