@@ -65,7 +65,7 @@ def release(tmp_path, built_engine) -> str:
 
 
 #: Why the engine leaves a page to Python that its open store has no rows of. It says so only after it read the store.
-UNREAD = "derivation_behind"
+UNREAD = "index_missing"
 
 
 def pinned(path: Path, identity: dict, **changes) -> dict:

@@ -14,6 +14,7 @@ use crate::protocol::Reason;
 use crate::search::query::space;
 use crate::silence::Silence;
 
+use super::anchors;
 use super::moment::Moment;
 
 pub const ANCHOR: &str = "anchor";
@@ -117,28 +118,37 @@ pub struct Carrier {
     pub class: Option<String>,
 }
 
-/// The state that a catalogue has once it followed every commit.
+/// The state that the index and the catalogue have once they followed every commit.
 pub struct Current<'a> {
     pub freshness_key: &'a str,
+    /// The hash of the project registry.
+    pub projects: &'a str,
     /// `json.dumps(list(index.token()))` of the activation index that the anchors mirror.
     pub activation_token: &'a str,
 }
 
-/// What the catalogue has not followed yet. Its rows are whole, and older than the store. It belongs to a request and
-/// not to the `World`, which many requests share.
+/// What the index and the catalogue have not followed yet. Their rows are whole, and older than the store. It belongs to
+/// a request and not to the `World`, which many requests share.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Lag {
-    /// The pages of the store have moved since the last fold.
-    pub pages: bool,
-    /// The activation index has moved since.
+    /// The activation index is behind. A fold can stamp the catalogue with a newer state than its index has.
     pub index: bool,
+    /// The pages of the store, or the index, have moved since the last fold.
+    pub pages: bool,
     /// Entries wait for a fold of their own.
     pub entries: bool,
 }
 
 impl Lag {
-    pub fn any(self) -> bool {
-        self.pages || self.index || self.entries
+    /// Why a recall is not served now. Entries come first: Python leaves their pages out of parts of the reply, while
+    /// it serves the rows of an older index or fold as they are.
+    pub fn reason(self) -> Option<Reason> {
+        match self {
+            Lag { entries: true, .. } => Some(Reason::EntriesBehind),
+            Lag { index: true, .. } => Some(Reason::IndexBehind),
+            Lag { pages: true, .. } => Some(Reason::CatalogueBehind),
+            _ => None,
+        }
     }
 }
 
@@ -222,9 +232,14 @@ pub fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
         .optional()
 }
 
-/// How far the catalogue is behind. One of another schema, or one that no fold has finished, has no rows to be behind
-/// with, so it refuses.
-pub fn lag(conn: &Connection, placement: &Placement, current: &Current) -> Result<Lag, Reason> {
+/// How far the index and the catalogue are behind. A catalogue of another schema, or one that no fold has finished, has
+/// no rows to be behind with, so it refuses.
+pub fn lag(
+    conn: &Connection,
+    activation: &Connection,
+    placement: &Placement,
+    current: &Current,
+) -> Result<Lag, Reason> {
     let lost = |_: rusqlite::Error| Reason::StoreError;
     let schema: Option<i64> = conn
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
@@ -235,11 +250,11 @@ pub fn lag(conn: &Connection, placement: &Placement, current: &Current) -> Resul
     }
     let is = |key: &str, expected: &str| Ok(meta(conn, key).map_err(lost)?.as_deref() == Some(expected));
     if !is("built", &placement.built)? || !is("entry_tags_filled", "1")? {
-        return Err(Reason::DerivationBehind);
+        return Err(Reason::IndexMissing);
     }
     Ok(Lag {
-        pages: !is("freshness_key", current.freshness_key)?,
-        index: !is("activation_token", current.activation_token)?,
+        index: anchors::behind(activation, current.freshness_key, current.projects)?,
+        pages: !is("freshness_key", current.freshness_key)? || !is("activation_token", current.activation_token)?,
         entries: conn.query_row("SELECT EXISTS (SELECT 1 FROM pending)", [], |row| row.get(0)).map_err(lost)?,
     })
 }
@@ -567,23 +582,37 @@ mod tests {
              CREATE TABLE pending (path TEXT);
              INSERT INTO meta VALUES ('schema_version', 7);
              INSERT INTO catalogue_meta VALUES
-                 ('entry_tags_filled', '1'), ('freshness_key', 'pages 1'), ('activation_token', 'index 1');",
+                 ('entry_tags_filled', '1'), ('freshness_key', 'pages 2'), ('activation_token', 'index 2');",
         )
         .unwrap();
-        let of = |pages: &str, index: &str| {
-            lag(&conn, &placement, &Current { freshness_key: pages, activation_token: index })
+        let index = Connection::open_in_memory().unwrap();
+        index
+            .execute_batch(
+                "CREATE TABLE index_meta (key TEXT PRIMARY KEY, value TEXT);
+                 INSERT INTO index_meta VALUES ('freshness_key', 'pages 2'), ('project_registry_hash', 'projects 2');",
+            )
+            .unwrap();
+        let of = |freshness_key: &str, activation_token: &str, projects: &str| {
+            lag(&conn, &index, &placement, &Current { freshness_key, activation_token, projects })
         };
-        assert_eq!(of("pages 1", "index 1").unwrap_err(), Reason::DerivationBehind, "no fold has finished");
+        let now = || of("pages 2", "index 2", "projects 2").map(|lag| (lag.index, lag.pages, lag.entries));
+        assert_eq!(now(), Err(Reason::IndexMissing), "no fold has finished");
         conn.execute("INSERT INTO catalogue_meta VALUES ('built', 'whole')", []).unwrap();
-        let none = Lag { pages: false, index: false, entries: false };
-        let followed = of("pages 1", "index 1").unwrap();
-        assert_eq!((followed, followed.any()), (none, false));
-        let (pages, index) = (of("pages 2", "index 1").unwrap(), of("pages 1", "index 2").unwrap());
+        assert_eq!(now(), Ok((false, false, false)));
+        assert_eq!(of("pages 2", "index 3", "projects 2").unwrap(), Lag { index: false, pages: true, entries: false });
+        assert_eq!(of("pages 2", "index 2", "projects 3").unwrap(), Lag { index: true, pages: false, entries: false });
+        assert_eq!(of("pages 3", "index 2", "projects 2").unwrap(), Lag { index: true, pages: true, entries: false });
+        let stamped = |key: &str, value: &str| {
+            index.execute("INSERT OR REPLACE INTO index_meta VALUES (?, ?)", [key, value]).unwrap();
+        };
+        stamped("freshness_key", "pages 1");
+        assert_eq!(now(), Ok((true, false, false)), "a fold with the new stamp over an older index");
+        stamped("freshness_key", "pages 2");
+        stamped("store_unread", "1");
+        assert_eq!(now(), Ok((true, false, false)), "a build that could not read the collections of the store");
+        index.execute("DELETE FROM index_meta WHERE key = 'store_unread'", []).unwrap();
         conn.execute("INSERT INTO pending VALUES ('a page')", []).unwrap();
-        let entries = of("pages 1", "index 1").unwrap();
-        assert_eq!(pages, Lag { pages: true, ..none });
-        assert_eq!(index, Lag { index: true, ..none });
-        assert_eq!(entries, Lag { entries: true, ..none });
-        assert!(pages.any() && index.any() && entries.any());
+        assert_eq!(now(), Ok((false, false, true)));
+        assert_eq!(of("pages 3", "index 3", "projects 3").unwrap().reason(), Some(Reason::EntriesBehind));
     }
 }

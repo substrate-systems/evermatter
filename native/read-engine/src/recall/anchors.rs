@@ -87,6 +87,20 @@ pub fn anchors(conn: &Connection, shape: &Shape) -> Result<Arc<Anchors>, Reason>
     Ok(read)
 }
 
+/// Whether the index has not followed the vault's state, its project registry, or a collection that its build could not
+/// read (`working_set_runtime.ensure_index`). A build that changes no anchor moves its stamp and not its token, so this
+/// is read for each request.
+pub fn behind(conn: &Connection, freshness_key: &str, projects: &str) -> Result<bool, Reason> {
+    let meta = |key: &str| -> Result<Option<String>, Reason> {
+        conn.prepare_cached("SELECT value FROM index_meta WHERE key = ?")
+            .and_then(|mut statement| statement.query_row([key], |row| row.get(0)).optional())
+            .map_err(|_| Reason::StoreError)
+    };
+    Ok(meta("freshness_key")?.as_deref() != Some(freshness_key)
+        || meta("project_registry_hash")?.as_deref() != Some(projects)
+        || meta("store_unread")?.is_some_and(|unread| !unread.is_empty()))
+}
+
 fn load(conn: &Connection, shape: &Shape, token: (i64, i64, i64)) -> rusqlite::Result<Anchors> {
     let mut aliases = lists(conn, "SELECT anchor_id, alias FROM anchor_aliases ORDER BY anchor_id, alias")?;
     let mut categories = lists(conn, "SELECT anchor_id, category FROM anchor_categories ORDER BY anchor_id, category")?;

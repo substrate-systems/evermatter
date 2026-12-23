@@ -401,12 +401,12 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             # the engine reads the mark inside its window and stays out until a new service forgets it.
             session_emission.shared(vault_root).note_custody()
             reply = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
-            assert (reply.status, reply.reason) == ("not_served", "derivation_behind")
+            assert (reply.status, reply.reason) == ("not_served", "custody_unknown")
             unshared = await asyncio.to_thread(
                 engine_read, engine_client, vault_root, {"page": path},
                 state=lambda state: {"read": {**state["read"], "store": {**state["read"]["store"], "custody_mark": None}}},
             )
-            assert (unshared.status, unshared.reason) == ("not_served", "derivation_behind"), "no shared mark: unknown"
+            assert (unshared.status, unshared.reason) == ("not_served", "custody_unknown"), "no shared mark: unknown"
             runtime_state.clear_emission(runtime_state.worker_directory())
             served = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": path})
             assert served.served, "a new service forgets the mark"

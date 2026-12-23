@@ -546,7 +546,7 @@ impl<'a> Session<'a> {
                     .map_err(lost)?
             };
             if known.as_deref() != Some(self.image(path)?.0.as_str()) {
-                return Err(Reason::DerivationBehind);
+                return Err(Reason::GraphBehind);
             }
             let mut statement = conn
                 .prepare_cached(

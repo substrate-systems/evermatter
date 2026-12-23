@@ -298,7 +298,7 @@ impl Reach {
         // which it never reads. Python follows the links of both in another way.
         if let Some(seed) = seeds.iter().find(|path| !keys.values().any(|held| held == *path)) {
             let managed = seed.starts_with(&reader.state.vault.managed_prefix);
-            return Err(if managed { Reason::DerivationBehind } else { Reason::PageUnported });
+            return Err(if managed { Reason::GraphBehind } else { Reason::PageUnported });
         }
         let mut proposed = Proposed { reader, config, units, today, pages: HashMap::new() };
         for (direction, near, far) in [("outbound", "src_key", "dst_key"), ("inbound", "dst_key", "src_key")] {

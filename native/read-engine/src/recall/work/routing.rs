@@ -172,11 +172,11 @@ impl Claims {
             .and_then(|mut statement| statement.query_row([], |row| row.get(0)))
             .map_err(reader.fail(Reason::StoreError))?;
         if pending {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::CollectionPending);
         }
         let claims = Claims::held(recall, recall.frame.leads.claims())?;
         if claims.known.iter().any(|(path, _)| !world.carriers.contains_key(path)) {
-            return Err(Reason::DerivationBehind);
+            return Err(Reason::EntryMissing);
         }
         Ok(claims)
     }

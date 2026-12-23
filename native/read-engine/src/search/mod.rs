@@ -469,7 +469,7 @@ pub fn serve(
             if rows.is_empty() {
                 for path in &withheld {
                     if held(path)? {
-                        return Err(Reason::DerivationBehind);
+                        return Err(Reason::VectorsBehind);
                     }
                 }
             }
@@ -575,8 +575,7 @@ pub fn current(reader: &Reader, search: &State) -> Result<(), Reason> {
         Some(value) => value.parse::<i64>().ok(),
     };
     let reflected = number(&derived.registry_revision_key)?;
-    let settled = matches!((reflected, changed), (Some(reflected), Some(changed)) if reflected >= changed)
-        && number(&derived.owner_schema_key)?.is_some_and(|owner| owner >= derived.owner_schema)
+    let ours = number(&derived.owner_schema_key)?.is_some_and(|owner| owner >= derived.owner_schema)
         && number(&derived.admission_key)? == Some(derived.admission);
     let (waiting, schema): (bool, Option<String>) = reader
         .conn
@@ -587,7 +586,13 @@ pub fn current(reader: &Reader, search: &State) -> Result<(), Reason> {
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .map_err(reader.fail(Reason::DerivationBehind))?;
-    if !settled || waiting || schema.as_deref() != Some(&derived.catalogue_schema) {
+    if !ours || schema.as_deref() != Some(&derived.catalogue_schema) {
+        return Err(Reason::RowsOutdated);
+    }
+    if !matches!((reflected, changed), (Some(reflected), Some(changed)) if reflected >= changed) {
+        return Err(Reason::RegistryBehind);
+    }
+    if waiting {
         return Err(Reason::DerivationBehind);
     }
     for overlay in &search.overlays {

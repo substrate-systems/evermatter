@@ -619,7 +619,7 @@ def test_the_engine_answers_the_owners_searches_exactly_as_python_does(vault_roo
                     {"overlays": [{"path": saved[0], "sha256": "0" * 64}]}, "registry_skew"),
                 "rows of another schema": ({"derived": {
                     **read_engine_search_state.search_frame_state(vault_root)["derived"], "catalogue_schema": "0"}},
-                    "derivation_behind"),
+                    "rows_outdated"),
             }
             for shape, (search, reason) in changed.items():
                 reply = await asyncio.to_thread(engine_search, engine_client, vault_root, query, **search)

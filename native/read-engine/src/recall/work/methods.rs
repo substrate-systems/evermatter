@@ -227,7 +227,7 @@ pub fn read(conn: &Connection, rules: &Rules, path: &str, control: &Control) -> 
     let source = page.source.as_ref().ok_or(Reason::PageUnported)?;
     // The worker names a unit only from a reading of the text that the store holds now.
     if stored.as_ref().map_or(!manifest, |stored| stored != source) {
-        return Err(Reason::DerivationBehind);
+        return Err(Reason::UnitsBehind);
     }
     let reference = reference(page.parent_ref.as_deref(), path)?;
     let taken = taken(conn, &page, &reference, path).map_err(fail)?;

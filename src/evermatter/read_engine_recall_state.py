@@ -325,12 +325,20 @@ def _slice() -> dict[str, Any]:
     }
 
 
+@kept
+def _projects(root: Path) -> str:
+    """The hash of the project registry, which the activation index is built from and records."""
+    from . import project_keys
+
+    return project_keys.load_project_registry(root).content_hash
+
+
 def _stamp(root: Path) -> dict[str, str]:
     """What names the state of the recall corpus besides the store's own rows (``freshness.FreshnessSnapshot``)."""
     from . import recall_policy, semantic_index
 
     policy, access = recall_policy.recall_policy_identity(root)
-    return {"parser": str(semantic_index.PARSER_VERSION), "policy": policy, "access": access}
+    return {"parser": str(semantic_index.PARSER_VERSION), "policy": policy, "access": access, "projects": _projects(root)}
 
 
 def _conversation(args: Mapping[str, Any]) -> dict[str, Any]:

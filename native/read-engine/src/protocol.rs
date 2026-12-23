@@ -56,8 +56,38 @@ pub enum Reason {
     Replaced,
     /// The shipped note-type pack differs from the one the engine was built with.
     RegistrySkew,
-    /// Derived rows trail the stored pages in a way the port does not derive.
+    /// A page waits to be derived, and the reply depends on its derived rows.
     DerivationBehind,
+    /// The derived rows are of another parser, schema or admission rule than the worker's.
+    RowsOutdated,
+    /// A vocabulary changed, and the rows that name its entries are not derived again yet.
+    RegistryBehind,
+    /// The names that a link resolves by do not cover every page.
+    LinksBehind,
+    /// The graph holds a page of the reply in another text than the stored one, or not at all.
+    GraphBehind,
+    /// The units of a page are of another text than the stored one, or not whole.
+    UnitsBehind,
+    /// The vectors do not say up to which write they are current, or too many writes came after them.
+    VectorsBehind,
+    /// A committed write waits to be shown by a search or a recall.
+    PendingWrites,
+    /// Whether a committed write is still in custody is not known.
+    CustodyUnknown,
+    /// The recall's index or catalogue is not there, or no build of it has finished.
+    IndexMissing,
+    /// The index of anchors has not followed the pages, the project registry or a collection that it could not read.
+    IndexBehind,
+    /// The catalogue has not followed the pages, or the index that it takes its anchors from.
+    CatalogueBehind,
+    /// Pages wait for the catalogue to take them in, and it says which.
+    EntriesBehind,
+    /// The catalogue has no row of a page that the reply depends on.
+    EntryMissing,
+    /// A page of a skill waits for the catalogue.
+    SkillsBehind,
+    /// A new collection waits to be published.
+    CollectionPending,
     /// The name is not one the port resolves (a title, a stem, an ambiguous or unknown name).
     NameUnresolved,
     /// The citations of the page are ones that the port does not render, or are not ready.
@@ -129,6 +159,21 @@ impl Reason {
             Reason::Replaced => "replaced",
             Reason::RegistrySkew => "registry_skew",
             Reason::DerivationBehind => "derivation_behind",
+            Reason::RowsOutdated => "rows_outdated",
+            Reason::RegistryBehind => "registry_behind",
+            Reason::LinksBehind => "links_behind",
+            Reason::GraphBehind => "graph_behind",
+            Reason::UnitsBehind => "units_behind",
+            Reason::VectorsBehind => "vectors_behind",
+            Reason::PendingWrites => "pending_writes",
+            Reason::CustodyUnknown => "custody_unknown",
+            Reason::IndexMissing => "index_missing",
+            Reason::IndexBehind => "index_behind",
+            Reason::CatalogueBehind => "catalogue_behind",
+            Reason::EntriesBehind => "entries_behind",
+            Reason::EntryMissing => "entry_missing",
+            Reason::SkillsBehind => "skills_behind",
+            Reason::CollectionPending => "collection_pending",
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
             Reason::CollectionShape => "collection_shape",
