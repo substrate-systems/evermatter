@@ -78,6 +78,7 @@ def test_a_child_of_the_door_starts_without_the_lease_settings(tmp_path):
                             env={**os.environ, **lease, **kept, read_door.CONTROL_ENV: str(tmp_path / "control")})
     with door:
         holds, *children = json.loads(door.stdout.readline())
+        door.wait(timeout=60)  # While its stdin is open: a door whose manager is gone ends with another status.
     assert (door.returncode, holds, len(children)) == (3, True, 3)
     for inherited in children:
         assert not lease.keys() & inherited.keys()

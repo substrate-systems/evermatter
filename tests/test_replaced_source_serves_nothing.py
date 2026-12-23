@@ -685,12 +685,14 @@ def test_a_receipt_changes_no_other_answer_of_the_owner(vault, source_schema, va
 
 def test_a_refused_delete_names_the_replaced_source_that_still_links(vault, source_schema):
     """Catches a refusal that names no reason. The way out, `expected_dead_inbound`, needs the path too."""
-    target = _save(vault, source_schema, title="Odile", content="She sings.\n")
-    link = f"[[{target.path.removesuffix('.md')}]]"
+    target = "Knowledge Base/Notes/Insights/odile-sings.md"  # A note: a Source is refused before anything reads its links.
+    (vault / target).parent.mkdir(parents=True, exist_ok=True)
+    (vault / target).write_text("---\ntitle: Odile sings\ntype: insight\n---\n\n# Odile sings\n\nShe sings.\n", encoding="utf-8")
+    link = f"[[{target.removesuffix('.md')}]]"
     old = _save(vault, source_schema, title="Odile and dinner", content=f"Dinner with {link}.\n")
     _replace(vault, source_schema, old)
     with pytest.raises(delete_file.DeleteFileError) as refused:
-        delete_file.delete_file(vault, path=target.path, confirm=True)
+        delete_file.delete_file(vault, path=target, confirm=True)
     assert refused.value.code == "INBOUND_LINKS"
     assert old.path in refused.value.reason
 
