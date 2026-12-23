@@ -208,6 +208,20 @@ def words_of(pages, turns):
     return [*sorted(known - {*test_vector_search_parity.WORDS}), *(f"{at:05}" for at in range(_ORDINARY_NOTES))]
 
 
+def install_knowing(tmp_path, monkeypatch, pages, turns):
+    """Serve an encoder that knows the words of these texts, so that a page is near a turn that shares its words."""
+    plain = test_vector_search_parity.tokenizer_json
+
+    def fuller():
+        spec = plain()
+        spec["model"]["vocab"] += [(f"\u2581{word}", -2.0) for word in words_of(pages, turns)]
+        return spec
+
+    monkeypatch.setattr(test_vector_search_parity, "WIDTH", WIDTH)
+    monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", fuller)
+    test_vector_search_parity.install_encoder(tmp_path / "model", monkeypatch)
+
+
 @pytest.fixture
 def after_indexing(monkeypatch):
     """Let a test bring the worker into the state of a running service, once the pages are indexed."""
@@ -231,13 +245,7 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     pages, turns, near, named = LAMP | COPIES, (*LAMP_TURNS, COPY_TURN), [], []
     if meaning:
         pages |= STORES
-        plain, resident = test_vector_search_parity.tokenizer_json, working_set._resident_vector_paths
-        signatures = working_set.signature_evidence
-
-        def fuller():
-            spec = plain()
-            spec["model"]["vocab"] += [(f"\u2581{word}", -2.0) for word in words_of(pages, turns)]
-            return spec
+        resident, signatures = working_set._resident_vector_paths, working_set.signature_evidence
 
         def watched(*args, **kwargs):
             paths, state = resident(*args, **kwargs)
@@ -249,11 +257,9 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
             named.append(found[:2])
             return found
 
-        monkeypatch.setattr(test_vector_search_parity, "WIDTH", WIDTH)
-        monkeypatch.setattr(test_vector_search_parity, "tokenizer_json", fuller)
         monkeypatch.setattr(working_set, "_resident_vector_paths", watched)
         monkeypatch.setattr(working_set, "signature_evidence", banded)
-        test_vector_search_parity.install_encoder(tmp_path / "model", monkeypatch)
+        install_knowing(tmp_path, monkeypatch, pages, turns)
     served = same_parts(vault_root, engine, tmp_path, packets, pages, turns, meaning=meaning)
     if meaning:
         # Pages lead by their vectors, and more copies of one text than the engine could try in every order.
@@ -270,6 +276,61 @@ def test_a_turn_leads_to_the_pages_that_the_worker_leads_it_to(
     assert {link["tier"] for lead in leads for link in lead.get("links", ())} >= {0, 1, 3}
     assert "budget" in gaps
     assert {tuple(lead["origins"]) for lead in leads} == {("turn",), ("focus",), ("turn", "focus")}
+
+
+TALKS = "Evidence/Talks/audio"
+
+
+def talk(name, line, kind="audio", status="active"):
+    """The page of a recording, with one timed line of its transcript."""
+    return (
+        f'---\ntype: source\ntitle: "Evidence: {name}"\nstatus: {status}\nsource_type: unclassified\nmedia_type: {kind}\n'
+        f"evidence_file: Knowledge Base/{TALKS}/{name}\nextracted_by: faster-whisper:large-v3+timed+diarized\n---\n\n"
+        f"# Evidence: {name}\n\n## Extracted text\n\n[0:05] [Speaker A]: {line}\n"
+    )
+
+
+#: What was said in recordings that no page cites, that another replaced, and that one page cites each.
+SAID = {
+    "gulls": "Gulls nested under the northern gutter and nobody chased them away.",
+    "ferry": "Ferry tickets went up twice before anyone complained loudly.",
+    "anchor": "Anchor chains rusted because salted puddles stayed on deck.",
+    "divers": "Divers found copper nails beneath the sunken jetty.",
+}
+SPOKEN = {
+    f"Knowledge Base/{TALKS}/gulls.wav.md": talk("gulls.wav", SAID["gulls"]),
+    f"Knowledge Base/{TALKS}/ferry.wav.md": talk("ferry.wav", SAID["ferry"], status="superseded"),
+    f"Knowledge Base/{TALKS}/anchor.wav.md": talk("anchor.wav", SAID["anchor"]),
+    f"Knowledge Base/{TALKS}/divers.mp4.md": talk("divers.mp4", SAID["divers"], kind="video"),
+    f"{NOTES}/tarpaulin-stitching.md": page(
+        "Tarpaulin stitching", "Double seams hold in a gale.\n", sources=f'["[[{TALKS}/anchor.wav]]"]',
+    ),
+    f"{NOTES}/varnish-drying.md": page(
+        "Varnish drying", "Thin coats harden overnight.\n", sources=f'["[[{TALKS}/divers.mp4]]"]',
+    ),
+}
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_recording_is_reported_as_the_worker_reports_it(
+    vault_root, engine, tmp_path, monkeypatch, packets,  # noqa: F811
+):
+    """The engine has no passages. Unless it refuses, a line that only a recording holds is lost and nobody is told."""
+    outcomes = {
+        SAID["gulls"]: "not_cited",
+        SAID["ferry"]: "none_qualified",
+        # The turn names the page that cites the recording, so another block of the reply serves that page.
+        f"Tarpaulin stitching: {SAID['anchor']}": "left_out",
+        "lantern oil mix": "none_qualified",
+        SAID["divers"]: "brought_in",
+    }
+    pages = LAMP | STORES | SPOKEN
+    install_knowing(tmp_path, monkeypatch, pages, outcomes)
+    served = same_parts(
+        vault_root, engine, tmp_path, packets, pages, tuple(outcomes), carried=(SAID["divers"],), meaning=True,
+    )
+    told = [packet["task_context"].get("cited_recording", {}).get("outcome") for packet in served]
+    assert dict(zip(outcomes, told, strict=True)) == outcomes
 
 
 @pytest.mark.parametrize("engine", [1 << 30], indirect=True)
