@@ -1607,6 +1607,11 @@ def _language_hash(language: semantic_language_registry.SemanticLanguageRegistry
     return f"{language.schema_version}:{language.content_hash}"
 
 
+def _relation_hash(relations: relation_registry.RelationRegistry) -> str:
+    """The relation stamp a page state carries for the registry it was parsed with."""
+    return f"{relations.core_version}:{relations.extension_hash}"
+
+
 def _changed_language_scopes(old: tuple, new: tuple) -> set[str | None] | None:
     """The instance scopes whose language snapshot alone differs between two page-definition
     dependencies (`DefinitionsSelection.dependency`), or None for any other difference."""
@@ -1738,15 +1743,27 @@ def _reparse_page_document(
     state: SemanticPageState, language: semantic_language_registry.SemanticLanguageRegistry,
     relations: relation_registry.RelationRegistry,
 ) -> SemanticUnitDocument:
+    """This page's document under the given registries: `state.document` itself whenever the two are equal.
+
+    A corpus keeps a page's structural and enriched states side by side, so an equal second document
+    would only hold the same page twice.
+    """
+    if (
+        language.adds_nothing and relations.adds_nothing
+        and state.language_registry_hash == _language_hash(semantic_language_registry.core_registry())
+        and state.relation_registry_hash == _relation_hash(relation_registry.core_registry())
+    ):
+        return state.document  # Parsed under the core registries, which these equal in all but their hash.
     # A page without an `exomem_id` derives its legacy path ref, as in the detached parse.
     parent = memory_refs.memory_ref(state.identity) if state.identity_kind == "exomem_id" else None
     attached = semantic_language_registry.for_attached_projects(language, state.projects)
-    return semantic_units.parse_semantic_units(
+    document = semantic_units.parse_semantic_units(
         state.body, path=state.path, parent_ref=parent,
         candidates=state.candidates, language_registry=attached,
         relation_registry=relations, include_legacy_relations=True,
         retain_unknown_relations=True, page_type=state.page_type,
     )
+    return state.document if document == state.document else document
 
 
 def enrich_page_state(
@@ -1813,7 +1830,7 @@ def enrich_page_state(
         language = semantic_language_registry.core_registry()
     document = state.document
     language_hash = _language_hash(language)
-    relation_hash = f"{relation_definitions.core_version}:{relation_definitions.extension_hash}"
+    relation_hash = _relation_hash(relation_definitions)
     if unchanged_parse is not None and unchanged_parse[:2] == (language_hash, relation_hash):
         document = unchanged_parse[2]
     elif (state.language_registry_hash, state.relation_registry_hash) != (language_hash, relation_hash):
@@ -5431,6 +5448,16 @@ def corpus_registry_overrides(
     if connector_boundary.read_requirement(Path(vault_root)) is None:
         return None, None
     return registry, language_registry
+
+
+def resident_pages(vault_root: Path) -> Mapping[str, SemanticPageState]:
+    """The page states that the shared structural corpus holds now, or none: no build and no currency proof.
+
+    For a caller that has read the pages itself and only wants to share text that is already in memory.
+    """
+    with _CORPUS_CONTEXT_CACHE_LOCK:
+        entry = _CORPUS_CONTEXT_CACHE.get(_corpus_cache_key(Path(vault_root)))
+    return {} if entry is None else entry[1].pages
 
 
 def warm_corpus_context(vault_root: Path) -> None:

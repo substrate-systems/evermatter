@@ -7,10 +7,12 @@ index; readers validate generations and apply their audience before counting.
 from __future__ import annotations
 
 import itertools
+import json
 import logging
 import re
 import time
-from collections.abc import Callable, Mapping
+import zlib
+from collections.abc import Callable, Iterable, Iterator, Mapping, MutableMapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -477,13 +479,55 @@ def _edges(index: dict[str, Any], path: str) -> None:
     index["dependencies"][path] = sorted(dependencies)
 
 
-def build(root: Path, parsed_pages: list[Any]) -> dict[str, Any]:
+class _PackedPages(MutableMapping[str, dict[str, Any]]):
+    """`{path: page descriptor}` with each page's unit rows packed until that page is read.
+
+    One pass keeps every page's descriptor to its end and has only a few in hand at a time. A unit row holds
+    text, flags and lists of text alone, so it comes back as it went in. The other fields stay as they are,
+    since a page's own frontmatter gives some of them. A descriptor read here is a copy: assign it to change it.
+    """
+
+    def __init__(self) -> None:
+        self._rows: dict[str, tuple[dict[str, Any], bytes]] = {}
+        # The page read last: the resolver asks for one page several times in a row.
+        self._last: tuple[str, dict[str, Any]] | None = None
+
+    def __getitem__(self, path: str) -> dict[str, Any]:
+        last = self._last
+        if last is not None and last[0] == path:
+            return last[1]
+        page, packed = self._rows[path]
+        # `page` holds an empty `units`, so the fields keep their order.
+        page = {**page, "units": json.loads(zlib.decompress(packed))}
+        self._last = (path, page)
+        return page
+
+    def __setitem__(self, path: str, page: dict[str, Any]) -> None:
+        self._last = None
+        packed = zlib.compress(json.dumps(page["units"], separators=(",", ":")).encode(), 1)
+        self._rows[path] = ({**page, "units": ()}, packed)
+
+    def __delitem__(self, path: str) -> None:
+        self._last = None
+        del self._rows[path]
+
+    def __contains__(self, path: object) -> bool:
+        return path in self._rows
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._rows)
+
+    def __len__(self) -> int:
+        return len(self._rows)
+
+
+def build(root: Path, parsed_pages: Iterable[Any]) -> dict[str, Any]:
     from .vault_store import read
 
     read.prime_page_metadata(root, (page.rel_path for page in parsed_pages))
     index: dict[str, Any] = {
         "support_epoch": 0,
-        "pages": {},
+        "pages": _PackedPages(),
         "origins": {},
         "aliases": {},
         "reverse": {},
@@ -735,7 +779,6 @@ def store_path(root: Path) -> Path:
 
 
 def persist(root: Path, index: Mapping[str, Any]) -> dict[str, Any]:
-    import json
     import sqlite3
 
     from . import state_paths
@@ -790,8 +833,6 @@ class _Rows(Mapping):
         self.cache: dict[str, Any] = {}
 
     def __getitem__(self, key: str) -> Any:
-        import json
-
         if key not in self.cache:
             row = self.connection.execute(
                 "SELECT payload FROM rows WHERE section=? AND key=?", (self.section, key)
@@ -802,8 +843,6 @@ class _Rows(Mapping):
         return self.cache[key]
 
     def __setitem__(self, key: str, value: Any) -> None:
-        import json
-
         self.cache[key] = value
         self.connection.execute(
             "INSERT OR REPLACE INTO rows VALUES (?,?,?)",

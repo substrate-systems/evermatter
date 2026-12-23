@@ -744,3 +744,63 @@ def test_rebuild_and_writer_preflight_share_all_attached_project_scopes(
 
     assert [unit.category for unit in preflight.document.units] == ["config"]
     assert rebuilt.document == preflight.document
+
+
+def test_a_statistics_build_holds_one_batch_of_interpreted_parents(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A build over the whole corpus gives the figures of one batch, and holds no more than a batch meanwhile."""
+    import uuid
+
+    parents = set()
+    for index in range(30):
+        path = tmp_path / "Knowledge Base/Notes" / f"parent-{index:02d}.md"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        # Every third parent has more units than one batch holds, so it continues into the next.
+        units = [f"- [fact] harbor tide {index} gauge {unit} ^u{unit}" for unit in range(7 if index % 3 == 0 else 2)]
+        path.write_text(
+            f"---\ntype: insight\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, str(index))}\n---\n# P\n\n"
+            + "\n".join(units) + "\n",
+            encoding="utf-8",
+        )
+        parents.add(path.relative_to(tmp_path).as_posix())
+    find_module.clear_cache()
+    lexstore.ensure_fresh(tmp_path)
+
+    interpret, held = semantic_index.Interpretations.parent, []
+
+    def counted(self, path, metadata):
+        selected = interpret(self, path, metadata)
+        held.append(len(self._parents))
+        return selected
+
+    monkeypatch.setattr(semantic_index.Interpretations, "parent", counted)
+
+    def build(batch: int) -> tuple:
+        monkeypatch.setattr(lexstore, "_OCCURRENCE_TRANSPORT_BATCH", batch)
+        held.clear()
+        connection = lexstore.get_store(tmp_path)._connect()
+        try:
+            connection.execute("BEGIN")
+            view = lexstore._SelectedUnits(tmp_path, connection, admitted=parents)
+            entry = lexstore.LexicalStore(tmp_path)._admitted_unit_statistics(connection, "kb", parents, view)
+            interpretations, most = len(held), max(held)
+            assert not view.interpretations._parents and not view.parents._parents and not view.parents._stored
+            # A released parent still answers, with the same unit and the same instance.
+            for rows in entry.occurrences.values():
+                for _rowid, path, key in rows[:1]:
+                    assert view.instance(path) == "public"
+                    assert view.unit(path, key) is not None
+        finally:
+            connection.close()
+        figures = entry.statistics
+        return (
+            interpretations, most, figures.pages, figures.average_length, dict(figures.document_frequency),
+            figures.idf_floor, dict(entry.representatives), dict(entry.occurrences), entry.fingerprint,
+        )
+
+    whole, batched = build(10_000), build(4)
+    assert whole[0] == batched[0] == len(parents)
+    assert whole[1] == len(parents)
+    assert batched[1] <= 4 + 1
+    assert whole[2:] == batched[2:]

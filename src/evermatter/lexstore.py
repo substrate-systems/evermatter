@@ -2135,8 +2135,7 @@ class _SelectedUnits:
         return parent.structure.unit(key) if parent is not None else None
 
     def instance(self, path: str) -> str | None:
-        parent = self.parents.parent(path)
-        return parent.instance_id if parent is not None else None
+        return self.parents.instance(path)
 
     def require_complete(self) -> None:
         from .vocabulary.registry import RegistryError
@@ -2257,6 +2256,9 @@ class _SelectedUnits:
         An empty `settled` receives each parent, with its units (none, for a parent that emitted none), at the
         end of the batch in which a later parent's row arrives: rows come in parent order. A read that raises, as when the request budget stops it, leaves there
         every parent it finished and never the one it was in the middle of.
+
+        A parent's interpretation is released once its units are counted, so a build over the whole corpus holds
+        one batch of interpretations and never all of them.
         """
         if not parents:
             return {}, set()
@@ -2291,9 +2293,12 @@ class _SelectedUnits:
                 ))
             # Rows come in parent order: only the batch's last parent can continue into the next batch.
             last = str(batch[-1][1])
-            for path in [path for path in reading if path != last]:
+            done = [path for path in reading if path != last]
+            for path in done:
                 settled[path] = tuple(reading.pop(path))
+            self.parents.release(done)
         settled.update((path, tuple(units)) for path, units in reading.items())
+        self.parents.release(reading)
         return {path: units for path, units in settled.items() if units}, interpreted
 
 
