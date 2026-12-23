@@ -594,7 +594,7 @@ The server reads environment variables or a `.env` file. The main ones are:
 | Variable | Purpose |
 | --- | --- |
 | `EVERMATTER_VAULT_PATH` | Vault root containing the governed folder (default `Knowledge Base/`). |
-| `EVERMATTER_KB_DIRNAME` | Name of the governed folder inside the vault (default `Knowledge Base`). |
+| `EVERMATTER_KB_DIRNAME` | Name of the governed folder inside the vault (default `Knowledge Base`). Keep it after `store-mode relayout --apply`. |
 | `EVERMATTER_DISABLE_EMBEDDINGS` | `1` forces keyword/BM25-only search. |
 | `EVERMATTER_RECALL_MODEL` | Names the recall encoder. Default: `BAAI/bge-m3` on a personal server and a cloud cell, `BAAI/bge-base-en-v1.5` on a hosted cell. A vault whose vectors came from another model is re-embedded in the background. |
 | `EVERMATTER_RECALL_REEMBED` | `off` builds no new sidecar. A personal server keeps serving the old sidecar with its model; a cell keeps dense recall off. |

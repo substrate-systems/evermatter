@@ -131,12 +131,17 @@ Every reader of a path selector SHALL read it through a single layout translatio
 - **AND** no page that the scope withholds is released
 
 ### Requirement: The former managed folder proves no scope
-In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title, link target or count from it. A record that cannot be read SHALL count as one. The wrapper's name SHALL be compared without case or Unicode form. In a vault without a record, and in a `nested` vault, a folder with that name SHALL keep its ordinary membership.
+In a `root` vault that holds a relayout record, a file under the former wrapper SHALL be served to the unrestricted owner only. Every other caller SHALL get no read, search hit, title or count from it. Its access tier SHALL be the strictest of its own path and that path without the wrapper. A record that cannot be read SHALL count as one. Case and Unicode form of the wrapper's name SHALL NOT count. Without a record, and in a `nested` vault, such a folder SHALL keep its ordinary membership.
 
 #### Scenario: A device brings a page back at its old place
 - **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a vault that a relayout moved to `root`
 - **THEN** the owner reads the page
 - **AND** a restricted caller does not see it, also when a rule releases the residual scope to that caller
+
+#### Scenario: A tier reaches the old place
+- **WHEN** `_access.yaml` excludes `Personal/Journal` and a device adds `Knowledge Base/Personal/Journal/Day.md` to a vault that a relayout moved to `root`
+- **THEN** the page has the excluded tier, so no index holds it
+- **AND** in a vault without a relayout record the page has the tier of its own path only
 
 #### Scenario: A vault that never moved keeps its own folder
 - **WHEN** a `root` vault has no relayout record and the owner makes a folder `Knowledge Base/`
@@ -149,7 +154,7 @@ In a `root` vault that holds a relayout record, a file under the former wrapper 
 - **AND** after the next `--apply`, a page that comes back under the wrapper is served to the unrestricted owner only
 
 ### Requirement: Status and doctor name the files in the former managed folder
-Status and doctor SHALL count the pages and binaries under the former wrapper and SHALL name the first ones with a repair each. The repair SHALL say to move a file to its new place only when no file is there and nothing shows that the page was deleted or moved again after the relayout. When the former wrapper has the name of a folder that the product uses at the root, status SHALL say that the rule for the former managed folder is off.
+Status and doctor SHALL count the pages and binaries under the former wrapper and SHALL name the first ones with a repair each. The repair SHALL say to move a file to its new place only when no file is there and nothing shows that the page was deleted or moved again after the relayout. Status SHALL say when the rule is off, because the root also uses the wrapper's name or because the managed folder's name changed after the move.
 
 #### Scenario: A page that was not deleted
 - **WHEN** a page comes back under the former wrapper and its new place is free
@@ -159,6 +164,14 @@ Status and doctor SHALL count the pages and binaries under the former wrapper an
 - **WHEN** a page was deleted at its new place after the relayout and comes back under the former wrapper
 - **THEN** the report says that it was deleted and leaves the decision to the owner
 - **AND** the report does not say to move it to the new place
+
+### Requirement: A move back never publishes a deleted page
+`--revert` SHALL refuse before the marker while a file under the former wrapper is a page that has a removal marker at its new place or for its identity. The error SHALL name each such file and SHALL say to move it out of the vault or to delete it. Every other file under the former wrapper SHALL keep its place.
+
+#### Scenario: A deleted page came back to its old place
+- **WHEN** a page under a restricting scope is deleted after the relayout, a device brings it back under the former wrapper, and `--revert` runs
+- **THEN** the command refuses, names the file, and writes no marker
+- **AND** `--revert` succeeds once the file is gone
 
 ### Requirement: A move refuses a managed folder whose name the root needs
 `--apply` SHALL refuse before the marker when the managed folder has the name of a folder that the product or a moved page needs at the vault root. The error SHALL name the folder and what to rename.
