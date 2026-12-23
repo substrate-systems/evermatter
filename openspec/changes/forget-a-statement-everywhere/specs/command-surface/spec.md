@@ -119,7 +119,7 @@ withheld page that still links the vacated path resolves through the lineage,
 and its pointer-write record stays valid. A plain move back to an old path is
 a move and appends an entry.
 
-Only a move, its undo and a reclassification SHALL write `moved_from` or `reclassified_from`. Statement removal, as the `statement-removal` capability defines it, SHALL only take out of them the entries whose path holds a removed wording. The rename that it makes because a title or file name holds the words is not a move, and it SHALL append no entry. Every other writer SHALL refuse a caller-supplied change
+Only a move, its undo and a reclassification SHALL write `moved_from` or `reclassified_from`. Statement removal, as the `statement-removal` capability defines it, SHALL only take out of them the entries in whose path marked words stand. The rename that it makes because a title or file name holds the words is not a move, and it SHALL append no entry. Every other writer SHALL refuse a caller-supplied change
 to either key with `LINEAGE_PROTECTED`, as it refuses one to `updated`. This
 covers creates, frontmatter patches, full rewrites, supersede successors and
 a curation `create-note` step. A forged entry would otherwise claim another
@@ -194,7 +194,7 @@ and SHALL record that pointer write under the move's operation.
 ### Requirement: Source classification events survive later corrections and reversals
 
 Every successful reclassification and reversal SHALL retain its reason, timestamp, and before/after path, kind, and domain in Source frontmatter.
-Later operations SHALL preserve retained events, including unchanged classifications. Statement removal, as the `statement-removal` capability defines it, MAY replace words inside the reason or the path of an event; the event and its place in the order SHALL stay.
+Later operations SHALL preserve retained events, including unchanged classifications. Statement removal, as the `statement-removal` capability defines it, MAY replace marked words inside the reason or the path of an event; the event and its place in the order SHALL stay.
 The undo stack SHALL retain its existing semantics.
 
 #### Scenario: Two corrections and two reversals remain readable

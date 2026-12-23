@@ -156,12 +156,12 @@ Removal SHALL cut the marked sentence from the page and from every earlier versi
 
 ### Requirement: Named things are deleted whole, after they are shown
 
-These SHALL be deleted whole, and only when the call marks them whole in a find list whose reply contained them: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops. A deleted page's history SHALL go with it, and nothing SHALL enter the bin. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
+These SHALL be deleted whole, and only when the call marks them whole in a find list whose reply contained them: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
 
 #### Scenario: A page only about the statement
 
 - **WHEN** the call marks a page whole in a list whose reply contained it
-- **THEN** the page and its earlier versions are deleted and the bin has no new entry
+- **THEN** the page and its earlier versions are deleted and the bin holds nothing of them
 - **AND** a link to it whose text and target hold no wording becomes plain words, and any other link to it reads `removed on request`
 
 #### Scenario: A page that the reply did not contain
@@ -186,6 +186,20 @@ These SHALL be deleted whole, and only when the call marks them whole in a find 
 - **THEN** it is shown before it is deleted
 - **AND** one that does not hold them is left to expire
 
+### Requirement: A page deleted whole leaves only the proof of its deletion
+
+A page that a removal deletes SHALL take the way of every deletion, its proof and its bin entry included. The same removal SHALL delete that bin entry once the deletion is recorded as finished, and before the removal reports done. Because the proof keeps the page's path for good, a page whose path holds a wording SHALL be renamed first.
+
+#### Scenario: The name of a page that goes whole holds the words
+
+- **WHEN** such a page is marked whole
+- **THEN** it is renamed before it is deleted, and the lasting proof of its deletion holds only the new name
+
+#### Scenario: A stop between the deletion and the bin
+
+- **WHEN** the server stops after the page went to the bin and before that entry is gone
+- **THEN** the removal goes on after the start, deletes the entry and only then reports done
+
 ### Requirement: A title or file name with the words is renamed
 
 Where a title or a file name holds the words, removal SHALL give a page that stays a name without them and SHALL repoint links to it. The rename SHALL NOT record the old name in lineage, history, a log or a new record, and SHALL take older old-path entries with the words out of the page. The answer SHALL say that an old link from outside then finds nothing. A path with the words in a log, journal or index line SHALL follow the new name, or read `removed on request` where the page was deleted.
@@ -200,7 +214,7 @@ Where a title or a file name holds the words, removal SHALL give a page that sta
 
 ### Requirement: A saved original is never changed inside
 
-A saved document, picture, recording or export that was brought in whole SHALL NOT be changed inside. The person SHALL choose for each to remove it whole or keep it. Its read text, older readings, part pages and previews SHALL follow it. A kept one SHALL be named as still holding the words. Originals that an imported collection keeps inside the record store are not this case.
+A saved document, picture, recording or export that was brought in whole SHALL NOT be changed inside. The person SHALL choose for each to remove it whole or keep it, except an original that feeds a derived collection. Its read text, older readings, part pages and previews SHALL follow it. A kept one SHALL be named as still holding the words. Originals that an imported collection keeps inside the record store are not this case.
 
 #### Scenario: The original is kept
 
@@ -430,7 +444,7 @@ The check number of a cut event SHALL cover a fixed list with a format number: t
 
 ### Requirement: The record history is cut in a set order
 
-Current rows and the current collection description SHALL change first, by an ordinary new version. Older values SHALL be cut by decoding and encoding again. The new check numbers SHALL come from a trial cut that is undone; then the removal event SHALL be written while the history is whole, then the real cut, all in one transaction. A long list SHALL be split over several receipts, each event pointing to its part. No row SHALL be deleted.
+Current rows and the current collection description SHALL change first, by an ordinary new version. Older values SHALL be cut by decoding and encoding again. The new check numbers SHALL come from a trial cut that is undone; then the removal event SHALL be written while the history is whole, then the real cut, all in one transaction. A long list SHALL be split over several removal events, each receipt naming its own part. No row SHALL be deleted.
 
 #### Scenario: A cut typed value still reads
 
@@ -446,7 +460,7 @@ Current rows and the current collection description SHALL change first, by an or
 #### Scenario: A long list
 
 - **WHEN** more events are cut than one receipt holds
-- **THEN** each event points to its part of the list and all of them verify
+- **THEN** each receipt names its own part of the list, all of them verify, and the list counts only once its last part is stored
 
 ### Requirement: A retracted row is cut in place
 
@@ -497,7 +511,7 @@ A release that checks removal events, marked as a step of the record store's ver
 
 ### Requirement: Old numbers stay true or are named as lost
 
-The check numbers of a cut page's versions SHALL be computed again, in order. For affected pages only, a link proof SHALL read `unverified`, a recap SHALL no longer show the exact earlier text, a skill page SHALL need approval again without showing what changed, and an imported file SHALL read as not proven exact, which stops a clean-up step relying on it. A correction receipt SHALL keep the check number of the old text, which no longer matches. The answer SHALL name the losses that apply.
+The check numbers of a cut page's versions SHALL be computed again, in order. For affected pages only, a link proof SHALL read `unverified`, a recap SHALL no longer show the exact earlier text, a skill page SHALL need approval again without showing what changed, and an imported file SHALL read as not proven exact, which stops a clean-up step relying on it. A correction receipt and a release grant SHALL keep the old number, which no longer matches. The answer SHALL name the losses that apply.
 
 #### Scenario: Page history still reads
 
@@ -552,20 +566,15 @@ Words SHALL be cut from the archive of converted row files and from the original
 - **WHEN** words stand in a file of the row archive
 - **THEN** they are cut and the archive's list verifies with the file's new number
 
-### Requirement: A derived collection follows its originals
+### Requirement: An original that feeds a derived collection stays and is named
 
-Rows that a collection derives from an original in the memory SHALL go with that original when the person removes it whole, and with them their share of the kept totals. The import log SHALL say that the original was removed, so that a later rebuild leaves it out and still checks the others. When the person keeps the original, its rows SHALL stay, and the answer SHALL name the original and the collection as still holding the words.
+An original from which a collection derives its rows SHALL NOT be removed, because the rows are rebuilt and checked from it, and the rows SHALL stay with it. The answer SHALL name the original and the collection as still holding the words.
 
-#### Scenario: One original of a listening history is removed
+#### Scenario: A listening history holds the words
 
-- **GIVEN** a collection derived from three originals, one of which holds the words
-- **WHEN** the person removes that original whole and the collection is rebuilt later
-- **THEN** its rows do not come back and the other two originals still match the log
-
-#### Scenario: The original is kept
-
-- **WHEN** the person keeps an original from which a collection derives rows with the words
-- **THEN** the rows stay and the answer names the original and the collection as still holding the words
+- **GIVEN** a collection whose rows are derived from an export that holds the words
+- **WHEN** the person asks to remove that export whole
+- **THEN** the export and the rows stay, and the answer names both as still holding the words
 
 ### Requirement: Store pages and the page journal are cleaned as pages are
 
@@ -661,7 +670,7 @@ A stored reply for repeats that holds the words SHALL NOT be deleted, because it
 
 ### Requirement: Logs, receipts and reasons lose only their words
 
-In the activity log, its archives and both index files, date and kind SHALL stay, the path SHALL stay unless it holds a wording, and title and reason SHALL read `removed on request`; in an entry about a row only the reason SHALL change. Correction and import receipts SHALL keep their links, with reason and title replaced the same way. A review decision SHALL stay and SHALL still hold, with its reason replaced: the numbers stored over it SHALL be computed again in the same write, and a page that is cut SHALL keep its decision and SHALL NOT ask for a new review.
+In the activity log, its archives and both index files, date and kind SHALL stay, the path SHALL stay unless it holds a wording, and title and reason SHALL read `removed on request`; in an entry about a row only the reason SHALL change. Correction and import receipts SHALL keep their links, with reason and title replaced the same way.
 
 #### Scenario: A log entry with the words
 
@@ -674,10 +683,30 @@ In the activity log, its archives and both index files, date and kind SHALL stay
 - **WHEN** an entry about a row holds the words in its reason
 - **THEN** only the reason changes and the path still matches the row
 
-#### Scenario: A receipt and a review decision
+#### Scenario: A receipt
 
-- **WHEN** a correction or import receipt, and the reason of a review decision, hold the words
-- **THEN** the reason and title read `removed on request`, the receipt's links are unchanged, and the decision still holds when the page is read or edited next
+- **WHEN** a correction or import receipt holds the words
+- **THEN** its reason and title read `removed on request` and its links are unchanged
+
+### Requirement: A review decision outlives the removal
+
+A review decision SHALL stay and SHALL still hold, with a reason that holds the words replaced and the numbers stored over it computed again in the same write. A page whose text, links or file name a removal changes SHALL keep a decision that was in force before, and SHALL NOT ask for a new review. A page that loses its last connection through a removal SHALL stay, and its next edit asks for a review.
+
+#### Scenario: The reason holds the words
+
+- **WHEN** the reason of a review decision holds the words
+- **THEN** the reason reads `removed on request`, and the decision still holds when the page is read or edited next
+
+#### Scenario: A page is cut and renamed
+
+- **GIVEN** a page without connections and with a decision in force
+- **WHEN** a removal cuts a sentence from it and renames it
+- **THEN** the next edit of the page asks for no review
+
+#### Scenario: The only link stood in the sentence
+
+- **WHEN** a removal cuts the sentence that holds a page's only link
+- **THEN** the page stays, an audit reports it as unconnected, and its next edit asks for a review
 
 ### Requirement: Pointer-write records lose the words and their undo
 

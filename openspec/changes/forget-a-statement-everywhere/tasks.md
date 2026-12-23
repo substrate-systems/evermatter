@@ -22,13 +22,13 @@
 
 - [ ] 3.1 Settle what happens to encrypted copies before the code that depends on it.
 - [ ] 3.2 Write failing tests for the refusals without a list and with an overtaken list, and for a removal that its own changes or a grown log do not stop.
-- [ ] 3.3 Cut pages and every version, compute the version numbers again and name what is lost, the origin notes of a cut Source among it.
-- [ ] 3.4 Delete the named whole things with their history and without a bin entry, remove Sources with a custody record through `sources.erase` where it accepts them, rename pages whose title or file name holds the words without recording the old path, and replace links to deleted pages.
+- [ ] 3.3 Carry a standing review decision in the write of every page whose text, links or name change, and let a page lose its last connection or semantic unit. Cut pages and every version, compute the version numbers again and name what is lost, the origin notes of a cut Source among it.
+- [ ] 3.4 Delete the named whole things with their history, through the bin so that the proof of a deletion holds, and empty that bin entry in the same removal; prove a stop between the two. Rename such a page first when its name holds the words. Remove Sources with a custody record through `sources.erase` where it accepts them, rename pages whose title or file name holds the words without recording the old path, and replace links to deleted pages.
 - [ ] 3.5 Cut the record store: current rows and the current description by a new version, older ones and retracted rows in place under a removal event in one transaction that lifts and restores the update triggers and compares the trigger set; compact, empty the journal and write the copy again.
 - [ ] 3.6 Clean imported originals, the row archive, store pages and, after its followers have passed, the page journal, and build derived files again.
 - [ ] 3.7 Handle the bin, corrected texts and unapplied media text; hand over the person's confirmation for failed saves, wait for saves under way, and replace the text of stored replies with their check values.
 - [ ] 3.8 Call each search store's cleaner, wait for all, stop a builder that read before the cut from publishing, and compact the search files.
-- [ ] 3.9 Handle saved originals and their text, copies in separate stores, uploads and downloaded links, and take the derived rows and totals of a removed original out with it, so that a rebuild leaves it out. Let the proof of a deletion accept a removal that leaves nothing in the bin.
+- [ ] 3.9 Handle saved originals and their text, copies in separate stores, uploads and downloaded links, and keep and name an original that feeds a derived collection.
 - [ ] 3.10 Change the sentence that teaches assistants never to rewrite or delete raw material, so that they do not refuse a removal that the person asks for. Name every place that is not cleaned, faces and voices with their commands among them, and everything that is not removed, and keep the answer within its allowed claim.
 - [ ] 3.11 Continue a cut-off removal, and prove the same end state after a stop at every step.
 - [ ] 3.12 Measure the search and the compacting on the large generated memory.
@@ -40,7 +40,7 @@
 ## 4. Piece 3: logs, receipts, journals, past searches and restore
 
 - [ ] 4.1 Write failing tests for the activity log, its archives, the index files, correction and import receipts, pointer-write records with their operation maps, and review decision reasons.
-- [ ] 4.2 Clean those places so that only the words change. For a review decision, carry it to the cut page first, then replace the reason and write its new numbers and those of the prepared slot in one batch; prove a stop between the two steps, and an edit of the page afterwards.
+- [ ] 4.2 Clean those places so that only the words change. For the reason of a review decision, write its new numbers and those of the prepared slot in one batch, and prove an edit of the page afterwards.
 - [ ] 4.3 Cut recap journals, compute their numbers again and refuse the next step of a recap in progress.
 - [ ] 4.4 Delete past-search lines that hold the words.
 - [ ] 4.5 Say after a restore which removals may be back.
