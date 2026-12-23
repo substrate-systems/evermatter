@@ -227,8 +227,10 @@ class Again:
         if address not in derived or address not in stored:
             return  # a file of the review state, for one, has no such row
         at = columns[STORE, "pages"].index("mtime_ns")
-        file = self._conn.execute("SELECT mtime_ns FROM store_manifest JOIN store_pages USING (path, revision, sha256, mtime_ns) "
-                                  "WHERE path = ?", (path,)).fetchone()
+        # A file with a block of relationships has a hash of its own, and may be a later export than the one that gave the time.
+        file = self._conn.execute(
+            "SELECT p.mtime_ns FROM store_manifest AS m JOIN store_pages AS p USING (path, revision) "
+            "WHERE path = ? AND coalesce(m.canonical_sha256, m.sha256) = p.sha256 AND m.mtime_ns >= p.mtime_ns", (path,)).fetchone()
         if file and stored[address][at] < file[0]:
             derived[address] = (*derived[address][:at], stored[address][at], *derived[address][at + 1:])
 
