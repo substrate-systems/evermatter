@@ -19,6 +19,8 @@ from .operation_entries import format_call
 # Protocol prose bound, reserved before activation packet caching.
 MAX_CHARS = 240
 POINTER = "Follow `next_action` when present."
+#: How the move to the catalogue begins. A reply that holds only a part of the catalogue says that instead (`recall_fit`).
+SKILLS_LISTED = "The owner's own skills and collections are listed in this recall."
 # Setting, read like the other media settings (`EVERMATTER_<NAME>`, else the machine's config key, else the default):
 # the seconds each side of a hit's matched moment that its media move reads.
 WINDOW_HALF_SETTING = "media_moment_window_half_seconds"
@@ -32,7 +34,7 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         "ambiguous": f"These candidates need a choice. Call {activate} again with the original turn and `anchor` set to the ref you mean.",
         "method_reset": "Discard the skills, collections and approaches you hold before reuse. Read the current page for its scope and exclusions before applying it within existing authority.",
         "method_selected": f"A saved skill or collection fits this turn: follow its contract in the returned methods where it fits, within existing authority; a skill's result says how to follow it. Use {read} on its read ref first when the contract is cut.",
-        "skill_check": f"The owner's own skills and collections are listed in this recall. If one covers this turn, use {read} on it and follow it within existing authority before answering; a skill's result says how to follow it.",
+        "skill_check": f"{SKILLS_LISTED} If one covers this turn, use {read} on it and follow it within existing authority before answering; a skill's result says how to follow it.",
         "task_read": f"Use {read} to open a read ref from the task context before relying on it. Read its scope and exclusions before applying it within existing authority.",
         "review_due": "Apply the served stance with its review caveat; its check date has passed, so verify it before relying on it.",
         "slice_empty": f"Map and slice cover compiled material only. Use {search} for captured Sources; an empty slice is not proof of absence.",
