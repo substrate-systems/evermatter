@@ -7295,9 +7295,9 @@ def _failed_save_sentences(sentences: list[str]) -> dict[str, list[tuple[int, st
 @pytest.mark.parametrize(("path", "expected"), [
     # (the caller's own failed count, what its list counts, other logins' failed, unmatched, partial)
     ("own", (1, 1, 0, 0, False)),
-    ("refreshed-own-older", (1, 0, 0, 0, True)),
+    ("refreshed-own-older", (1, 1, 0, 0, True)),
     ("other-login", (0, 0, 1, 0, False)),
-    ("unmatched", (0, 0, 0, 1, True)),
+    ("unmatched", (0, 1, 0, 1, True)),
     ("no-principal-record", None),
 ], ids=["own", "refreshed-own-older", "other-login", "unmatched", "no-principal-record"])
 def test_memory_settings_count_each_failed_save_as_the_block_does_and_name_a_list_that_shows_it(

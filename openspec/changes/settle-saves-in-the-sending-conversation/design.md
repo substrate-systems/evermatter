@@ -8,7 +8,7 @@ Sources: Letta's "Evaluating Memory in Production Agents" separates memory use f
 
 ### Time, not session, scopes the names
 
-A failed save is named in full on owner replies for 15 minutes after its failure time, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) names them. The count line carries no title, reference, diagnostics or instruction to tell the person.
+A failed save is named in full on owner replies for 15 minutes after its failure time, and on the reply to any call that resends or settles it. After that, every owner reply carries one count line instead: how many saves did not land, and that the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) names them. The count line carries no title, reference or diagnostics.
 
 The window applies to failed saves. See the next section for when it starts. A save whose outcome is not confirmed keeps today's naming and its settle step, because the person has to settle it. The cached notice count expires at the window's edge, as `retire_at` does.
 
@@ -18,7 +18,25 @@ A queued save usually fails within seconds of its answer, while the conversation
 - Rejected: the login session (`origin_session`). A cloud client keeps one login across conversations, which is today's defect.
 - Rejected: the `episode` key. The agent carries it, and most saves have none.
 
-The count line stays on every owner reply, not once per conversation: nothing identifies a conversation, and the line is short. Because any conversation of the registration reads it, it says that another conversation may have sent the save and that the agent mentions it only when the person asks about their saves. Without that sentence, agents told the person about the failure in answers to unrelated questions. The review it names lists each save with its title, because past the window no reply does.
+The count line stays on every owner reply, not once per conversation: nothing identifies a conversation, and the line is short.
+
+### An old failure stays out of other answers, and the person still hears of it
+
+Any conversation of the registration reads the count line, and without a word about that, agents told the person about an old failure in answers to unrelated questions. So when every counted save is past its window, the line says that it may come from another conversation, that the agent leaves it out of an answer about something else, and that it tells the person at the end of the task or when they ask about their saves. In a mixed state (a named save, a save not confirmed, or a failure inside its window) the line is worded without that sentence, because it would tell the agent to hold back a save that the person has to hear of now. The `unsettled_writes` summary follows the same rule.
+
+- Rejected: telling the agent to mention the failure only when the person asks. The person would then never hear of a save that failed after its conversation went quiet.
+
+A recall or save reply's `user_summary` is repeated as it stands, so the block's sentences about saves past their window (their count, the note on retired saves and a gather offer that only they carry) stay in the block's own `summary` and are not appended.
+
+### The review lists what the count line counts
+
+The count is per client registration, and the review listed only the current sign-in's saves, so a later sign-in was told of a failure that the list did not hold. The list now adds the registration's other failed and kept saves, for exactly the callers and under exactly the guard that a lookup by reference applies (`_registration_reach`): an unrestricted direct sign-in that may read stored details. Nobody else reads more. A caller without stored details can therefore see a count that its list does not add up to. The memory settings said which of a caller's failed saves its list leaves out; for a caller that now reads them, they count them as listed.
+
+Past the window the review is the one route to a name, because no reply carries one.
+
+### A record or plan save is titled by its item
+
+A row or a plan item has no top-level title argument, so it was stored as its collection's manifest file or name. Its custody already declares the collection profile and the argument that holds the values the save sets, so the title is that item's `title`, else its `name`, with no list of commands in code. Without one, the target's file name stands as before, except that a manifest file gives way to its folder's name. A save that names neither stays untitled, and a caller without stored details gets no title. Saves already stored keep their title.
 
 ### The window starts when a failure becomes nameable, never at a reply
 
@@ -68,4 +86,5 @@ Installed release: the same two-conversation check through Claude Code against t
 
 ## Risks
 
+- The queued-write review can refuse a read made right after a failure. That is a known fault, diagnosed separately.
 - A conversation that replies inside another's 15-minute window sees its names. That is narrower than today, where every conversation sees them until dismissal.

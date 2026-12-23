@@ -1612,7 +1612,9 @@ def test_the_unsettled_list_leaves_out_what_the_notice_retired_and_says_older_on
     # The retired failure is the caller's own, never counted as another login's.
     assert listed["diagnostics"] == {"next_step": "evermatter intake list"}
     assert "Young notes" in reply["user_summary"] and "Old notes" not in reply["user_summary"]
-    assert reply["user_summary"].endswith(write_intake_notice.OLDER_IN_REVIEW)
+    # The note on the retired ones stays in the block: `user_summary` is repeated to the person as it stands.
+    assert listed["summary"].endswith(write_intake_notice.OLDER_IN_REVIEW)
+    assert write_intake_notice.OLDER_IN_REVIEW not in reply["user_summary"]
     # Once only old saves are left the list is silent, as the notice is, and nothing was deleted.
     write_intake.dismiss(vault, young)
     assert write_intake._pending_unsettled(vault, write_intake._unsettled_scopes(sender)) is None  # noqa: SLF001
@@ -1862,7 +1864,7 @@ def test_an_idle_senders_failure_reaches_another_conversation_of_the_login_as_a_
     listed = reply["unsettled_writes"]
     assert listed["saves"] == [] and (listed["failed"], listed["kept"]) == (0, 1)
     assert "Stale notes" not in str(reply) and ref not in str(reply)
-    assert write_intake.review_route() in reply["user_summary"]
+    assert write_intake.review_route() in listed["summary"] and reply["user_summary"] == "Saved the note."
 
 
 def test_a_failure_past_its_window_stays_counted_and_listed_while_both_replies_stop_naming_it(
@@ -1889,7 +1891,8 @@ def test_a_failure_past_its_window_stays_counted_and_listed_while_both_replies_s
     listed = reply["unsettled_writes"]
     assert (listed["saves"], listed["failed"], listed["kept"], listed["truncated"]) == ([], 1, 1, True)
     assert notice.startswith("2 saves failed; ") and _named_refs(notice) == []
-    for text in (notice, reply["user_summary"]):
+    assert reply["user_summary"] == "Saved the note."
+    for text in (notice, listed["summary"]):
         assert write_intake.review_route() in text and write_intake_settle.DISMISSAL_GATHER in text
         assert kept_ref not in text and gone not in text and "Stale notes" not in text
     # The review that the count names lists every one of them with its reason.
@@ -1961,7 +1964,86 @@ def test_the_unsettled_list_keeps_a_save_not_confirmed_with_its_step_beside_a_co
     (pending,) = listed["saves"]
     assert pending["ref"] == unknown and pending["next_step"] and stale not in str(reply)
     assert (listed["failed"], listed["kept"]) == (1, 1)
-    summary = reply["user_summary"]
-    # The lead sentence still names the save that is not confirmed, and the failure is counted beside it.
+    summary = listed["summary"]
+    # The lead sentence still names the save that is not confirmed, and the block counts the failure beside it.
     assert "Maybe lost notes" in summary and "Stale notes" not in summary
-    assert write_intake.review_route() in summary and write_intake_settle.DISMISSAL_GATHER in summary
+    assert f"{write_intake.review_route()} lists" in summary and write_intake_settle.DISMISSAL_GATHER in summary
+    # `user_summary` takes the sentence about the unconfirmed save and not the count of the older failure.
+    assert "Maybe lost notes" in reply["user_summary"]
+    assert f"{write_intake.review_route()} lists" not in reply["user_summary"]
+
+
+def test_the_review_lists_every_failure_that_the_count_line_counts_for_a_later_sign_in(
+    vault: Path, managers, drainer, signed_logins, monkeypatch,
+) -> None:
+    """Defect: the notice counted the registration's failures, but the review it names listed only the current
+    sign-in's, so a later sign-in was told of a save that it could not name."""
+    earlier, later = _login("login-a"), _login("login-b")
+    ref = _keep_as(vault, earlier, "Stale notes")
+    _end_every_grace(vault)
+    _window_started(vault, ref, write_intake_notice.naming_window_seconds() + 60)
+    assert _counts(_notice_for(vault, later)).startswith("1 save failed; ")
+
+    page = write_intake.read(vault, principal=later)
+
+    assert [(item["ref"], item["title"]) for item in page["items"]] == [(ref, "Stale notes")]
+    assert page["counts"][kept.KEPT] == 1
+    # The same guard as a lookup by reference: another client, or a login without stored details, reads no more.
+    assert write_intake.read(vault, principal=_login("login-c", client="client-two"))["items"] == []
+    monkeypatch.setattr(write_intake, "_stored_details_admitted", lambda *_args, **_kwargs: False)
+    assert write_intake.read(vault, principal=later)["items"] == []
+
+
+def test_an_old_failure_alone_stays_out_of_what_a_recall_reply_says(
+    vault: Path, managers, drainer, signed_logins,
+) -> None:
+    """Defect: the count of another conversation's old failure was appended to `user_summary`, which an agent repeats
+    as it stands, so it turned up in answers about something else."""
+    sender = _login("login-a")
+    ref = _keep_as(vault, sender, "Stale notes")
+    _end_every_grace(vault)
+    _window_started(vault, ref, write_intake_notice.naming_window_seconds() + 60)
+
+    reply = _reply_with_list(vault, sender)
+
+    assert reply["user_summary"] == "Saved the note."
+    block = reply["unsettled_writes"]
+    assert block["failed"] + block["kept"] == 1
+    assert write_intake.review_route() in block["summary"]
+    assert block["summary"].count(write_intake_notice.PAST_IS_NOT_NEWS) == 1
+    assert set(block) <= {"state", "summary", "saves", "queued", "failed", "kept", "truncated", "diagnostics"}
+
+
+@pytest.mark.parametrize("unknown", [False, True], ids=["inside its window", "not confirmed"])
+def test_a_newer_save_keeps_the_notice_and_the_recall_reply_about_itself(
+    vault: Path, managers, drainer, signed_logins, unknown: bool,
+) -> None:
+    """Defect: the sentence about an old failure also stood beside a save that the person must hear of now, and told
+    the agent to leave it out."""
+    sender = _login("login-a")
+    old = _keep_as(vault, sender, "Stale notes")
+    _keep_as(vault, sender, "Fresh notes", unknown=unknown)
+    _end_every_grace(vault)
+    _window_started(vault, old, write_intake_notice.naming_window_seconds() + 60)
+
+    notice = _notice_for(vault, sender)
+    reply = _reply_with_list(vault, sender)
+
+    assert "Fresh notes" in notice and write_intake_notice.PAST_IS_NOT_NEWS not in notice
+    assert write_intake_notice.PAST_IS_NOT_NEWS not in reply["unsettled_writes"]["summary"]
+    assert "Fresh notes" in reply["user_summary"]
+    assert write_intake.review_route() + " lists" not in reply["user_summary"]
+
+
+@pytest.mark.parametrize(("command", "arguments", "title"), [
+    ("record_memory", {"action": "append", "collection": "Health/Weight", "item": {"name": "Morning weigh-in"}},
+     "Morning weigh-in"),
+    ("plan_memory", {"action": "add", "collection": "Plans/Launch/_collection.md",
+                     "item": {"title": "Ship the beta"}}, "Ship the beta"),
+    ("record_memory", {"action": "append", "collection": "Health/Weight/_collection.md", "item": {"value": 3}},
+     "Weight"),
+], ids=["record", "plan", "item without a title"])
+def test_a_record_or_plan_save_is_titled_by_its_item(command: str, arguments: dict, title: str) -> None:
+    """Defect: a failed row or plan item was named after its collection or its manifest file, so nobody could tell
+    which save had failed."""
+    assert write_intake._stored_title(arguments, write_intake.command_named(command)) == title  # noqa: SLF001

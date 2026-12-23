@@ -1,4 +1,4 @@
 ---
-title: Failed saves no longer interrupt other chats
+title: Old failed saves stay out of other answers
 ---
-Your assistant brings up a save that failed only where it belongs, and when you ask which saves failed, it can tell you them by name.
+A save that failed a while ago no longer turns up in your assistant's answers about something else.

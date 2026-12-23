@@ -10,8 +10,8 @@ The decision is what stands in for "the sending conversation", which remote MCP 
 
 ## What Changes
 
-- **A failure is named while its conversation is active.** A failed save is named in full for 15 minutes after it fails, and on the reply to a call that resends it. After that, every reply carries one count line with the review route and the gather offer, and no instruction to tell the person. The window never changes what clears a failure.
-- **A failure that outlives its conversation is not lost.** The count line stays until the owner reviews the saves or for its seven days, and the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) names each one. A later sign-in of the registration is told through that line.
+- **A failure is named while its conversation is active.** A failed save is named in full for 15 minutes after it fails, and on the reply to a call that resends it. After that, every reply carries one count line with the review route and the gather offer, and no name. When nothing newer is counted, the line has the agent leave the failure out of answers about something else and tell the person at the end of the task or when they ask; a reply's `user_summary` does not carry it. The window never changes what clears a failure.
+- **A failure that outlives its conversation is not lost.** The count line stays until the owner reviews the saves or for its seven days, and the queued-write review (`review_memory` with mode `queued-write`, named in each surface's own call) names each one, a record or plan save by its item's title. A later sign-in of the registration is told through that line, and its review lists the earlier sign-in's failures where it may already look them up by reference.
 - **The queued-then-failed row is diagnosed.** The row that was answered as queued and failed at commit is traced to its branch and fixed under the existing records contract, or reported to its owner.
 - **Every refusal names what to change.** `EPISODE_EMPTY`, each `INVALID_EDIT` and a missing `title` name the argument and the accepted shape.
 
