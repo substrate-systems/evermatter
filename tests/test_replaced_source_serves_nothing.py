@@ -671,8 +671,9 @@ def test_a_refused_delete_names_the_replaced_source_that_still_links(vault, sour
     link = f"[[{target.path.removesuffix('.md')}]]"
     old = _save(vault, source_schema, title="Odile and dinner", content=f"Dinner with {link}.\n")
     _replace(vault, source_schema, old)
-    with pytest.raises(delete_file.DeleteFileError, match="INBOUND_LINKS") as refused:
+    with pytest.raises(delete_file.DeleteFileError) as refused:
         delete_file.delete_file(vault, path=target.path, confirm=True)
+    assert refused.value.code == "INBOUND_LINKS"
     assert old.path in refused.value.reason
 
 
