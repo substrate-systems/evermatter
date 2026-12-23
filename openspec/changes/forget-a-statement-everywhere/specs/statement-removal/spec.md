@@ -123,7 +123,7 @@ No reply of find SHALL be larger than 64 KB. A longer list SHALL come in parts, 
 
 ### Requirement: What cannot be rebuilt is read first
 
-Find SHALL read pages, versions, record stores, saves, stored replies and logs first, then every other file, and last the files and tables that the program can build again. One of those that holds a wording SHALL be listed once, without a text. When the time runs out, the reply SHALL count what was not read by kind and SHALL NOT say that the words were not found, and the next call SHALL go on from the last place read, inside a long file too.
+Find SHALL read pages, versions, record stores, saves, stored replies and logs first, then every other file, and last the files and tables that the program can build again. One of those that holds a wording SHALL be listed once, without a text. When the time runs out, the reply SHALL count what was not read by kind and SHALL NOT say that the words were not found, and the next call SHALL go on from the last place read, inside a long file too, or say to start again where that place is lost.
 
 #### Scenario: A large search file and a small record store
 
@@ -278,9 +278,23 @@ Removal SHALL cut the marked sentence from the page and from every earlier versi
 - **THEN** no version holds it and every version still exists
 - **AND** every other sentence of every version is byte-identical
 
+### Requirement: An unmarked replacement takes whole words only
+
+Where a removal replaces a wording that no mark names as a stretch, as in a link, a title, a file name, a log line or a stored reply, it SHALL act on whole words only. A longer word that holds the letters SHALL stay, and the answer SHALL name its place as holding the letters inside a longer word. That SHALL NOT make a removal unfinished.
+
+#### Scenario: A longer name in a link
+
+- **WHEN** the wording is `John Smith` and links on kept pages read `John Smith` and `John Smithson`
+- **THEN** the first reads `removed on request`, the second is unchanged and the answer names its page
+
+#### Scenario: A form with an ending
+
+- **WHEN** the wording is `Mira` and a log line that no mark names holds `Miral`
+- **THEN** the line is unchanged and the answer names the log as holding the letters inside a longer word
+
 ### Requirement: Named things are deleted whole, after they are shown
 
-These SHALL be deleted whole, and only when the call marks them whole and find showed them in full: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops and that no derived collection needs. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
+Only what the call marks whole after find showed it in full SHALL be deleted whole: a bin entry; a page; an unfinished upload or downloaded link; text read out of media but never applied; and a waiting save or a saved document that no derived collection needs. Of a saved original longer than one reply, its entries with the words, name, kind and size are enough. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where they hold a wording.
 
 #### Scenario: A page only about the statement
 
@@ -438,7 +452,7 @@ A copy of an original in a separate store SHALL follow the original. When the pe
 
 ### Requirement: Places that cannot be cleaned are named
 
-The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Any other place that was listed without its text SHALL be named as holding the letters only. Each SHALL stay unchanged.
+The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Any other uncleaned place that was listed without its text SHALL be named as holding the letters only. Each SHALL stay unchanged.
 
 #### Scenario: A clean-up record and a permission receipt
 

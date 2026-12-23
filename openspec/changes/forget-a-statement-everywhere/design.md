@@ -216,14 +216,14 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Rule or acceptance point | Requirement in `statement-removal` |
 |---|---|
 | No removal locks a memory or opens a gap | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place; History triggers are lifted only inside the removal; The new check number covers a fixed list; The record history is cut in a set order; The checker ships one release before any removal |
-| Only the sentence goes | Only the marked sentence is cut; A marked value that is no text becomes empty; Named things are deleted whole; A Source with a custody record goes whole or stays |
+| Only the sentence goes | Only the marked sentence is cut; An unmarked replacement takes whole words only; A marked value that is no text becomes empty; Named things are deleted whole; A Source with a custody record goes whole or stays |
 | Numbers stay true or are named as lost | Old numbers stay true or are named as lost; Origin notes of a cut Source are named as lost; Pointer-write records lose the words and their undo |
 | No new copy | Removal leaves no new copy |
 | Nobody learns of a page they cannot see | Only the owner with full access finds or removes; A secret is compared and never shown; Another memory's words are not shown |
 | No place left out in silence | Finding is read-only and reads every file; What cannot be rebuilt is read first; A long found list comes in parts; A file that cannot be read is counted; Places that cannot be cleaned are named; A secret is compared and never shown; Another memory's words are not shown; Faces, voices and declared names stay and are named |
 | Done 1: no reply has the words | No reading reply gives the words back; A stored reply keeps its identity; A removal is done only when every cleaner has reported |
 | Done 2: a search finds them only in named places, with the right count | Removal leaves no new copy; Files are rewritten after a cut |
-| Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; Removal acts only on what the caller marked in a list |
+| Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; An unmarked replacement takes whole words only; Removal acts only on what the caller marked in a list |
 | Done 4: a cut-off run ends the same | A cut-off removal continues and ends the same |
 | Done 5: writing, history, copy, tamper, second removal, later update or retraction, retracted row, description, export | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place |
 | Done 6: planted other words | Findings come as found, to be read and not checked; A long found list comes in parts |
