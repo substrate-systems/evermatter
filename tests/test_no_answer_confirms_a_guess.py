@@ -13,6 +13,7 @@ import re
 from collections.abc import Iterator
 from typing import Any
 
+import pytest
 import test_rows_in_every_answer as rows
 import test_subject_records as ledgers
 from test_collection_store_writer import store as store  # noqa: F401
@@ -160,10 +161,11 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
               for operation, words in (("resolve-relation", {"query": "supports"}), ("resolve-entity", {"query": "Mara Quillon"}))
               for argument in ("path", "target") for guess in (PAGE, FILE, INNER)]
     asked += [("review_memory", {"mode": mode, "sources": [guess]}) for mode in ("attention", "upkeep") for guess in (PAGE, INNER)]
-    return asked + _with_a_guess_beside(asked)
+    return asked
 
 
-def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  # noqa: F811
+@pytest.mark.parametrize("beside", [False, True], ids=["the-question", "a-guess-beside"])
+def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world, beside):  # noqa: F811
     for name, properties in PROPERTIES.items():
         rows._page(world.root, f"{NOTES}/guess-{name}.md", f"## {PAGE}\n\n- [decision] zebra words #{STEM}\n\nMore zebra words.\n\n{KEYED}", title=f"Guess {name}", **properties)
     whole = {"whole": PAGE, "source": PAGE, "beside": FILE, "note": PAGE, "files": [PAGE, FILE, *TEXTS], "sources": [PAGE, *TEXTS]}
@@ -188,7 +190,7 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     _built(world.root).close()
     lexstore.ensure_fresh(world.root)
     ledgers.publish(world.root)
-    asked = _questions(world)
+    asked = _with_a_guess_beside(_questions(world)) if beside else _questions(world)
 
     def answers() -> list[dict[str, Any]]:
         return [dict(_flat(_call(world, _external(), name, arguments))) for name, arguments in asked]
