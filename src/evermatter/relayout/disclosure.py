@@ -1128,7 +1128,7 @@ def _count_members(
             else:
                 then = after.scopes(item) if item in after_paths else frozenset()
             if layout.at_former_place(item):
-                before = then  # as `_tiers`
+                before = then  # nothing proved a scope at this place, so the move takes none from it
             if before is None or then is None:
                 unresolved = elsewhere.get(item, "membership_unresolved_" + ("today" if before is None else "after"))
                 not_evaluated[unresolved] += 1

@@ -14,6 +14,7 @@ from ..vault_store import read as store_read
 
 RAW_PROTECTION = "raw_protection"
 LIFECYCLE_TOMBSTONE = "lifecycle_tombstone"
+TOMBSTONE_AT_NEW_PATH = "lifecycle_tombstone_at_new_path"
 EXACT_RELEASE = "exact_release_grant"
 FIELD_RELEASE = "collection_field_release"
 
@@ -30,6 +31,14 @@ class Change:
             return f"Keep RAW protection on {self.path} before relayout."
         if self.rule == LIFECYCLE_TOMBSTONE:
             return f"Resolve the lifecycle protection for {self.path} before relayout."
+        if self.rule == TOMBSTONE_AT_NEW_PATH:
+            # Two pages cannot share an identity, so a recovery refuses while the page that moves stands.
+            return (
+                f"{self.path} cannot go to {self.new_path}: a copy that Evermatter deleted there blocks that place. "
+                "Start the service, recover that copy from the trash and move it out of the vault. If the recovery "
+                f"refuses because {self.path} has the same identity, delete {self.path} first and recover it last. "
+                "Then stop the service, back up the store again and run this command again."
+            )
         if self.rule == FIELD_RELEASE:
             return f"Review the collection field release in {self.approval} before moving {self.path}."
         return f"Review the exact release in {self.approval} for {self.path} before relayout."
@@ -87,10 +96,10 @@ def compare(
     for current, new in paths.items():
         if raw_protection.marked(current) != raw_protection.marked(new):
             changes.append(Change(current, new, RAW_PROTECTION))
-        if tombstones.paths and (
-            lifecycle.is_tombstoned_in(tombstones.paths, current) != lifecycle.is_tombstoned_in(tombstones.paths, new)
-        ):
-            changes.append(Change(current, new, LIFECYCLE_TOMBSTONE))
+        if tombstones.paths:
+            closed = lifecycle.is_tombstoned_in(tombstones.paths, new)
+            if lifecycle.is_tombstoned_in(tombstones.paths, current) != closed:
+                changes.append(Change(current, new, TOMBSTONE_AT_NEW_PATH if closed else LIFECYCLE_TOMBSTONE))
 
     restored = restored or {}
     changed_presence = set(retired) | restored.keys()

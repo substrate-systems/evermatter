@@ -58,6 +58,7 @@ from evermatter import (
     access,
     commands,
     context_refs,
+    delete_file,
     epistemic_graph,
     extraction_parts,
     find,
@@ -66,15 +67,16 @@ from evermatter import (
     layout_report,
     memory_refs,
     records,
+    recover_from_trash,
     relayout_record,
     reserved_paths,
     writer_lease,
 )
 from evermatter import vault as vault_module
 from evermatter.cli_ops import OpError
-from evermatter.collection_store import admission, authority, capability, connection, replica
+from evermatter.collection_store import admission, authority, capability, connection, preview, replica
 from evermatter.collection_store.connection import store_path
-from evermatter.governance import lifecycle
+from evermatter.governance import lifecycle, receipts
 from evermatter.governance.principal import library_scope, request_scope
 from evermatter.relayout import journal, plan, preflight, store_change, verify
 from evermatter.vault_store import (
@@ -1864,6 +1866,30 @@ class _Walk:
     def put_aside(self, path: str) -> None:
         (self.root / path).rename(self.tmp_path / f"aside {next(self.numbers)}")
 
+    def commit(self, origin: write.Origin = write.Origin.GOVERNED, **change) -> None:
+        _as_owner(self.root, lambda owner: write.commit(owner, write.StoreChange(origin, "Save the pages.", **change)))
+
+    def take_in(self, pages: dict[str, bytes]) -> None:
+        """Save `pages` in another program, and let the service take them in."""
+        for path, body in pages.items():
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / path).write_bytes(body)
+        self.commit(write.Origin.OUTSIDE_EDITOR, puts=tuple(write.PagePut(path, body) for path, body in pages.items()))
+
+    def use(self, tool, **arguments):
+        """The result of the product's `tool`, with its removal marker settled as the running service settles it."""
+        results = []
+
+        def work(owner):
+            with preview.offline_owner(self.root, owner, production=False):
+                results.append(tool(self.root, **arguments))
+                assert not projector.drain(self.root, owner)
+                assert not derivation.drain(self.root, owner).failed
+                receipts.reconcile(self.root)
+
+        _as_owner(self.root, work)
+        return results[0]
+
 
 @pytest.fixture
 def walk(stored, tmp_path, monkeypatch, capsys):  # noqa: F811
@@ -2022,17 +2048,8 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
                     assert str(refused).startswith("NOT_FOUND"), refused
         return found
 
-    def commit(origin: write.Origin = write.Origin.GOVERNED, **change) -> None:
-        _as_owner(root, lambda owner: write.commit(owner, write.StoreChange(origin, "Save the pages.", **change)))
-
-    def take_in(pages: dict[str, bytes]) -> None:
-        for path, body in pages.items():
-            (root / path).parent.mkdir(parents=True, exist_ok=True)
-            (root / path).write_bytes(body)
-        commit(write.Origin.OUTSIDE_EDITOR, puts=tuple(write.PagePut(path, body) for path, body in pages.items()))
-
     walk.run(walk.command("--apply"))
-    take_in({late: text})
+    walk.take_in({late: text})
     assert reads(late) == {"owner": late}
     assert reads("Alpha.md") == {"owner": "Alpha.md", "external": "Alpha.md"}
     report = layout_report.report(root)
@@ -2049,7 +2066,7 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     walk.run(walk.command("--apply"))
     assert reads("Late.md") == {"owner": "Late.md", "external": "Late.md"}
     kept = f"{KB}/Notes/Insights/Kept back.md"
-    take_in({late: text, kept: _page_text("Kept back")})
+    walk.take_in({late: text, kept: _page_text("Kept back")})
     assert reads(late) == {"owner": late, "external": "Late.md"}
 
     # Two pages now want one place in `nested`.
@@ -2059,20 +2076,20 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     # Two pages were deleted at their new places. One comes back at its old place, the other under another name.
     draft = b"---\nexomem_id: 00000000-0000-4000-8000-000000000933\n" + _page_text("Draft")[4:]
     deleted = {"Sources/Articles/withdrawn.md": _page_text("Withdrawn"), "Sources/Articles/draft.md": draft}
-    take_in(deleted)
+    walk.take_in(deleted)
     with library_scope():
         for path in deleted:
             assert lifecycle.begin_deletion(root, source_rel=path, trash_rel=f"_trash/{path}").governed
-    commit(deletes=tuple(map(write.PageDelete, deleted)))
+    walk.commit(deletes=tuple(map(write.PageDelete, deleted)))
     renamed, withdrawn = f"{KB}/Sources/Articles/First version.md", f"{KB}/Sources/Articles/withdrawn.md"
-    take_in({renamed: draft, withdrawn: _page_text("Withdrawn")})
+    walk.take_in({renamed: draft, withdrawn: _page_text("Withdrawn")})
     error = walk.refused(walk.command("--revert"), behind_marker=False)
     assert "after their pages were deleted" in error, error
-    assert f"(2): {renamed}; {withdrawn}. Start the service, move each file out of the vault or delete it" in error, error
+    assert f"(2): {renamed}; {withdrawn}. Start the service, move each file out of the vault" in error, error
 
     # Without them, a tier that names the new place only stops the move back, and the plan names the page.
     (root / "_access.yaml").write_text("excluded: [Insights]\n")
-    commit(deletes=tuple(map(write.PageDelete, (late, renamed, withdrawn))))
+    walk.commit(deletes=tuple(map(write.PageDelete, (late, renamed, withdrawn))))
     error = walk.refused(walk.command("--revert"), behind_marker=False)
     assert "Resolve the scope or access changes named by relayout --plan --target nested" in error, error
     [change] = planned_back(walk.capsys, root)["disclosure"]["access_tiers"]["changes"]
@@ -2083,6 +2100,42 @@ def test_a_page_that_comes_back_to_its_old_place_is_for_the_owner_alone_until_th
     assert walk.run(walk.command("--revert"))["layout"] == "nested"
     assert (root / late).is_file() and not (root / renamed).exists() and not (root / withdrawn).exists()
     assert (root / kept).is_file() and access.access_tier(root, kept) == access.TIER_EXCLUDED
+
+
+@pytest.mark.timeout(230)
+def test_a_returned_copy_of_a_page_that_still_stands_never_closes_the_way_back(walk):
+    """An offline device brings back a page that the move took away, with the same identity. Defects: `--revert` named
+    the page at its new place, whose move helps nobody, because the revert finds it by its identity. An owner who then
+    deleted the copy with the product got a refusal without a repair, because the copy's removal marker closes the
+    place that the page returns to."""
+    root = walk.root
+    old, new = f"{KB}/Notes/Insights/Harbour.md", "Insights/Harbour.md"  # the page at the root sorts first
+    page = b"---\nexomem_id: 00000000-0000-4000-8000-000000000934\n" + _page_text("Harbour", "The tide ledger.")[4:]
+    restrict_external(root, f'paths: ["{KB}/Sources/Articles/**"]')
+    _settle_in_store(root)
+    _save(root, {old: page})
+    walk.run(walk.command("--apply"))
+    assert (root / new).is_file()
+    walk.take_in({old: page + b"\nSaved on a device that was offline.\n"})
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert f"{old} and {new} cannot both" in error and f"Start the service, give {old} another place" in error, error
+
+    copy = walk.use(delete_file.delete_file, path=old, confirm=True).trash_path
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert f"{new} cannot go to {old}" in error and "recover that copy from the trash and move it out" in error, error
+    assert f"has the same identity, delete {new} first and recover it last" in error, error
+
+    # The copy has the page's identity, so its recovery needs the last sentence of the repair.
+    recover = recover_from_trash.recover_from_trash
+    with pytest.raises(recover_from_trash.RecoverError) as refused:
+        walk.use(recover, trash_path=copy)
+    assert f"another corpus owner: {new}" in refused.value.reason, refused.value.reason
+    kept = walk.use(delete_file.delete_file, path=new, confirm=True).trash_path
+    returned = walk.use(recover, trash_path=copy).restored_path
+    walk.commit(write.Origin.OUTSIDE_EDITOR, deletes=(write.PageDelete(returned),))
+    assert walk.use(recover, trash_path=kept).restored_path == new
+    assert walk.run(walk.command("--revert"))["layout"] == "nested"
+    assert (root / old).read_bytes() == page
 
 
 @pytest.mark.timeout(230)

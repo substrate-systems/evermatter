@@ -305,13 +305,13 @@ def _repairs(vault_root: Path, files: list[str], record: bytes) -> list[dict[str
     for path in files:
         old, new = layout.new_place(path, recorded, registry)
         if any(lifecycle.is_tombstoned_in(tombstones, place) for place in (path, old, new)):
-            repair = f"{path} {deleted}. Decide whether you want this copy."
+            repair = f"{path} {deleted}. If you do not want this copy, move it out of the vault."
         elif os.path.lexists(vault_root / new):
-            repair = f"{new} already exists. Compare {path} with it, then keep one of the two."
+            repair = f"{new} already exists. Keep there what you need of {path}, then move {path} out of the vault."
         elif old in recorded:
             repair = (
                 f"The relayout moved {old} to {new}, where it is no longer: it was deleted or moved again. "
-                f"Decide whether you want the copy at {path}."
+                f"If you do not want the copy at {path}, move it out of the vault."
             )
         else:
             repair = f"Move {path} to {new}. If you made its folder yourself, leave the file there."
@@ -338,10 +338,11 @@ def _former_outcome(former: dict[str, Any]) -> tuple[str, str]:
         return "", ""
     count = "1 file lies" if files == 1 else f"{files} files lie"
     more = " Then run status again for the others." if files > len(former["sample"]) else ""
+    keep = " Do not delete such a file with Evermatter, because that can block a later relayout --revert."
     return (
         f" {count} in {name}/, the folder that a relayout moved this vault out of. No scope is proven there, so only the "
         "unrestricted owner reads them, also in a folder of that name that you made yourself."
-    ), " ".join(item["repair"] for item in former["sample"]) + more
+    ), " ".join(item["repair"] for item in former["sample"]) + keep + more
 
 
 def _owned_unmanaged(

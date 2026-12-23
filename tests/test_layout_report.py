@@ -157,19 +157,23 @@ def test_each_file_in_the_folder_that_the_vault_was_moved_out_of_is_listed_with_
 
     assert (former["name"], former["withheld"], former["files"]) == (KB, True, 4)
     assert {item["path"]: item["repair"] for item in former["sample"]} == {
-        f"{old}/deleted.md": f"{old}/deleted.md was deleted. Decide whether you want this copy.",
+        f"{old}/deleted.md": f"{old}/deleted.md was deleted. If you do not want this copy, move it out of the vault.",
         f"{old}/free.md": (
             f"Move {old}/free.md to Insights/free.md. If you made its folder yourself, leave the file there."
         ),
         f"{old}/gone.md": (
             f"The relayout moved {old}/gone.md to Insights/Gone page.md, where it is no longer: it was deleted or moved "
-            f"again. Decide whether you want the copy at {old}/gone.md."
+            f"again. If you do not want the copy at {old}/gone.md, move it out of the vault."
         ),
-        f"{old}/taken.md": f"Insights/taken.md already exists. Compare {old}/taken.md with it, then keep one of the two.",
+        f"{old}/taken.md": (
+            f"Insights/taken.md already exists. Keep there what you need of {old}/taken.md, then move {old}/taken.md out "
+            "of the vault."
+        ),
     }
     assert check.status == "warn"
     assert f"4 files lie in {KB}/" in check.message
     assert f"Move {old}/free.md to Insights/free.md." in check.remediation
+    assert "Do not delete such a file with Evermatter" in check.remediation
 
     # The setting names another folder since the move, so nothing withholds the files in the real one.
     monkeypatch.setenv("EVERMATTER_KB_DIRNAME", "Sources")
