@@ -391,10 +391,10 @@ class WriterConnection:
         self._inspection_identity = self.writer_identity = object()
         # A checkout wraps this handle anew on each access, so a cache keyed by the wrapper loses every sample.
         self.derivation_page_seconds: float | None = None
-        # The registry pass's own pace (``rederive``), as its last piece of pages measured it: whether that piece
-        # derived graph rows only, what the piece cost before its first page, and the cost of each page beside that.
-        self.registry_pace: tuple[bool, float, float] | None = None
-        # The schema cookie at which this writer last saw every owner object of this build in place.
+        # The registry pass's own pace (``rederive``), as its last piece of pages measured it: the seconds that no page
+        # of the piece added to, and the seconds of each page beside them. Its pages re-derive whole, not from intents.
+        self.registry_pace: tuple[float, float] | None = None
+        # The schema cookie at which this writer last saw every owner object of this build in place (``rederive``).
         self.owner_objects_cookie: int | None = None
         self._write_scope, self._owns_transaction = None, False
         # Host-local import job facts (``importer``), keyed by job id: this handle's

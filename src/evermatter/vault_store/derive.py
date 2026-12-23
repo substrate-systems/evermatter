@@ -271,8 +271,8 @@ class ResolverDelta:
     )
     pending_dependencies: frozenset[str] = frozenset()
     name_lookup_work: bool = False
-    #: What the derivation spent on work that no page adds to: the registries, the resolver, the claim rules and the
-    #: scope basis. A caller that sizes its next derivation takes it off the cost of a page.
+    #: The seconds of the derivation that no page adds to: the registries, the resolver and the claim rules.
+    #: The registry pass takes them off the cost of a page when it sizes its next piece.
     fixed_seconds: float = field(default=0.0, compare=False)
 
 
@@ -362,20 +362,6 @@ def rederive_pages(
         include_relationships=include_relationships, include_lineage=include_lineage, before=before,
         catalogue=catalogue,
     ).run()
-
-
-def rederive_graph_rows(
-    tx: Connection, root: Path, rels: list[str], *, before: tuple,
-    catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
-) -> ResolverDelta:
-    """Derive only the graph rows of the stored pages at ``rels`` again, as `rederive_pages` would leave them.
-
-    ``before`` and ``catalogue`` are those of `rederive_pages`. No page's name changes, so the returned delta names
-    no page and carries the catalogue as it was.
-    """
-    return _Derivation(
-        tx, Path(root), written=[], removed=[], refreshed=[], existing=frozenset(), before=before, catalogue=catalogue,
-    ).graph_rows(rels)
 
 
 def resume_dependencies(
@@ -494,9 +480,7 @@ class _Derivation:
         """Replace each held page's stored scope set, reading the policy and the epoch once for this derivation."""
         rows, self._scope_rows = self._scope_rows, []
         if any(raw is not None for _, raw, _ in rows) and not self._scope_basis_read:
-            began = time.monotonic()
             self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
-            self.fixed_seconds += time.monotonic() - began
         # The row reads the page's effective classes as this transaction has just derived them.
         with sensitivity_lineage.reading(self.tx):
             for rel, raw, page in rows:
@@ -506,7 +490,7 @@ class _Derivation:
     def _write_lineage(self) -> None:
         """The page step: each page's lineage, after the graph rows whose relations it reads."""
         paths = [*self.written, *self.refreshed, *self.removed]
-        if not paths or not self.lineage or not sensitivity_lineage.owner_tables_present(self.tx):
+        if not paths or not self.lineage:
             return
         began = time.monotonic()
         rules = sensitivity_lineage.claim_rules(self.root)
@@ -670,25 +654,8 @@ class _Derivation:
         return replace(delta, pending_dependencies=frozenset(self.pending_dependencies),
                        name_lookup_work=self.name_lookup_work, fixed_seconds=self.fixed_seconds)
 
-    def graph_rows(self, rels: list[str]) -> ResolverDelta:
-        """Derive the graph rows of ``rels`` alone (`rederive_graph_rows`)."""
-        began = time.monotonic()
-        held = self.carried_catalogue or resident_catalogue.held(self.root, self.before_triple)
-        if held is None:
-            # The caller keeps it for the next batch, which would otherwise build it over every page again.
-            entries = self._resolver_entries()
-            held = entries, vault.WikilinkResolver.from_entries(self.root, entries.items())
-        inputs = self._continuation_inputs(held)
-        self.fixed_seconds += time.monotonic() - began
-        self._write_graph_batch(rels, inputs, require_live=True)
-        if self.stamp_unit_links:
-            epistemic_graph.stamp_unit_links_generation(self.tx)
-        return ResolverDelta((), (), catalogue=held, fixed_seconds=self.fixed_seconds)
-
-    def _continuation_inputs(
-        self, held: tuple[dict[str, str | None], vault.WikilinkResolver] | None = None,
-    ) -> _GraphInputs:
-        held = held or resident_catalogue.held(self.root, self.before_triple)
+    def _continuation_inputs(self) -> _GraphInputs:
+        held = resident_catalogue.held(self.root, self.before_triple)
         # The continuation only binds claims and never edits the shared name maps.
         resolver = (
             copy(held[1]) if held is not None else

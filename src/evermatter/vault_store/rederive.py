@@ -15,11 +15,6 @@ The revisions and the pass cursor are ``store_meta`` keys, so no collection-stor
 them. A batch and its cursor commit together: a kill leaves the rows behind the store and never
 ahead of it, and the next start resumes at the cursor. The store thread's scheduler runs one batch
 per tick (``StoreServer._registry_tick``).
-
-A pass that is owed only because this build's owner version is newer derives every page only when a
-version in between needs that. Each such version may declare the pages that it changes
-(``GRAPH_ROWS_ONLY``), and a pass over declared versions alone derives those pages' graph rows
-(``_selection``).
 """
 
 from __future__ import annotations
@@ -56,8 +51,6 @@ _log = logging.getLogger(__name__)
 OVERLAY_REVISION = "vault_store_overlay_revision"
 REGISTRY_REVISION = "vault_store_registry_revision"
 PASS = "vault_store_registry_pass"
-#: The cursor's key for the last path of a selective pass, in place of ``after`` (``_cursor``).
-SELECTED_AFTER = "selected_after"
 #: The scope-set pass's own cursor (``scope_pass``): its epoch, phase and watermark. Rollback clears it with the rest.
 SCOPE_PASS = "vault_store_scope_pass"
 #: How many batches the scope-set pass has run. A batch writes scope-set rows and moves no revision, so a memo of what
@@ -65,9 +58,8 @@ SCOPE_PASS = "vault_store_scope_pass"
 SCOPE_ROWS = "vault_store_scope_rows"
 #: The version of the owners' objects (tables and indexes outside the collection schema) whose rows
 #: the store holds, and this build's version. A store that an older build set up lacks an object
-#: that this build derives; its pass creates the objects and derives every page, or only the pages that
-#: ``GRAPH_ROWS_ONLY`` declares, and only then records this version.
-#: Version 1 adds inbound links; version 2 adds page admission;
+#: that this build derives; its pass creates the objects and derives every page, and only then
+#: records this version. Version 1 adds inbound links; version 2 adds page admission;
 #: version 3 adds payload hashes for legacy Evidence pages; version 4 adds lineage prior paths;
 #: version 5 adds authored unit row keys and title contact, version 6 adds unit links,
 #: version 7 adds deferred unit anchors and aliases, version 8 indexes block names,
@@ -99,13 +91,6 @@ SENSITIVITY_LINEAGE_OWNER_VERSION = 14
 UNIT_CATEGORIES_OWNER_VERSION = 15
 FRONTMATTER_LINKS_OWNER_VERSION = 16
 OWNER_SCHEMA_VERSION = FRONTMATTER_LINKS_OWNER_VERSION
-#: What an owner version from 16 on changes in a store of the version before: the statement that selects, from stored
-#: rows, every page whose graph rows it changes. An entry also says that the version changes no other row and adds no
-#: owner object. A version without an entry changes any row of any page, so its pass derives every page.
-GRAPH_ROWS_ONLY: Mapping[int, str] = {
-    # A page whose edges already end right is selected too: it still lacks the dependency rows of those edges.
-    FRONTMATTER_LINKS_OWNER_VERSION: "SELECT source_path AS path FROM graph_edges WHERE origin = 'frontmatter'",
-}
 #: The oldest owner schema that answers may read while a pass builds the newer owner objects. Each newer object's
 #: readers must withhold what its unfilled rows cannot prove: sensitivity lineage answers None for an unproven
 #: item, and a filtering read refuses until the lineage settles. Raise it to the new version when an owner bump's
@@ -143,8 +128,7 @@ READY = "ready"
 ADVANCED = "advanced"
 DONE = "done"
 BATCH_PAGES = 32
-#: The fewest pages of one piece of a batch. The work that no page adds to costs as much as several pages, and each
-#: piece repeats it, so a smaller piece would spend most of its time there.
+#: The fewest pages of one piece of a batch (``_derive_pieces``).
 PIECE_PAGES = 4
 
 
@@ -472,37 +456,31 @@ def settle(
     With a ``deadline``, as the store thread runs it, the batch derives its pages in pieces sized to
     the time left (``_derive_pieces``) and ends at the first piece boundary where the deadline has
     passed or ``stop`` is true, such as when a request waits. It commits the pages derived so far and
-    saves the cursor at the last of them, so the next batch starts at the page after it.
-
-    ``pages`` is the most pages that the batch takes, ``BATCH_PAGES`` when it is None.
-
-    The batch asks again whether the pass may derive the declared pages alone (``_resumed``). Such a pass
-    derives no lineage, so it leaves lineage's own mark as it stands: claim rules that moved during it
-    still ask for a pass over every page.
+    saves the cursor at the last of them, so the next batch starts at the page after it. ``pages`` is
+    the most pages that the batch takes, ``BATCH_PAGES`` when it is None.
     """
-    limit = BATCH_PAGES if pages is None else pages
+    limit = pages or BATCH_PAGES
     conn = writer.connection
     due, registry = _due(conn, root)
     target = registry.target
     if due != READY or target is None:
         return due
     with writer.handle.transaction() as tx:
-        cookie, created = (
-            _owner_objects(tx, root, writer) if registry.owner_schema_behind
-            else (writer.handle.owner_objects_cookie, False)
-        )
-        whole = created or _recorded_pass(tx).get("whole") is True
-        cursor, selection = _resumed(tx, registry, whole=whole)
+        cookie = _owner_objects(tx, root, writer) if registry.owner_schema_behind else None
+        cursor = _resumed(tx, registry)
         target, found = (cursor["target"], cursor["after"]) if cursor else (target, "")
-        paths = [row[0] for row in tx.execute(_next_pages(tx, selection), (found, limit))]
+        paths = [
+            row[0]
+            for row in tx.execute(
+                f"{_page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, limit)
+            )
+        ]
         revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
         done, total = _counts(cursor, revision, lexical_revision(tx)) if registry.parser_behind else (None, None)
         # The batch starts from the catalogue resolver that the last batch or commit left (one per pass,
         # not one per batch) while the store still stands at that triple, and builds one when it does not.
         before = resident_catalogue.batch_start(root, tx, revision)
-        derived, delta = _derive_pieces(
-            tx, root, writer, paths, before, graph_only=selection is not None, deadline=deadline, stop=stop,
-        )
+        derived, delta = _derive_pieces(tx, root, writer, paths, before, deadline=deadline, stop=stop)
         # A batch changes derived rows, and the last one the registry state, with no page commit.
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
@@ -524,7 +502,7 @@ def settle(
                 epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
             _set(tx, ADMISSION_VERSION, str(page_admission.FACTS_VERSION))
-            if caught_up and selection is None:
+            if caught_up:
                 # Every page derived its lineage under today's registry, so lineage is settled for its claim rules.
                 # A change that arrived during the pass leaves early pages on older rules, and the next pass settles it.
                 sensitivity_lineage.mark_ready(tx, sensitivity_lineage.claim_rules(root).digest())
@@ -533,10 +511,7 @@ def settle(
         else:
             # A batch that stopped early resumes after the last page it derived and counts only those.
             last = paths[derived - 1]
-            # A release that knows no selective pass reads only ``after``, so it starts such a pass over.
-            following = {"target": target, "after" if selection is None else SELECTED_AFTER: last, **_generation()}
-            if whole:
-                following["whole"] = True
+            following = {"target": target, "after": last, **_generation()}
             if registry.parser_behind:
                 if cursor is None:
                     # Measure once. A concurrent write can invalidate the figures but must not force another scan.
@@ -562,7 +537,9 @@ def settle(
         if delta is not None:
             indexed = len(delta.catalogue[0]) if delta.catalogue is not None else None
         after = vault_triple(tx, revision + 1, indexed_pages=indexed)
-    writer.handle.owner_objects_cookie = cookie
+    if cookie is not None:
+        # Only now: a rolled-back batch leaves the store without the objects that it created.
+        writer.handle.owner_objects_cookie = cookie
     # After the commit, as a drain does: a rolled-back batch leaves the catalogue where it stood. A batch
     # with no page writes no catalogue row, so its resolver only moves to the new triple.
     if delta is None:
@@ -572,63 +549,25 @@ def settle(
     return outcome
 
 
-def _resumed(
-    conn: Connection, registry: Registry, *, whole: bool = False,
-) -> tuple[dict | None, str | None]:
-    """The cursor that the next batch goes on from, or None when the pass starts at the first page, and the statement
-    that selects the pass's pages, or None when it derives every page.
+def _resumed(conn: Connection, registry: Registry) -> dict | None:
+    """The cursor that the next batch goes on from, or None when the pass starts at the first page.
 
     An overlay pass restarts when its target moves. An upgrade pins its initial target: otherwise each page commit
-    would restart the walk before it could finish. A pass over every page may go on over the selected ones alone,
-    because it left every row of the pages before its cursor at this build's. A selective pass left only their graph
-    rows there, so once a selection no longer suffices the pass over every page starts at the first page.
+    would restart the walk before it could finish.
     """
     cursor = _cursor(conn)
-    if cursor and registry.state != mode.UNKNOWN and cursor["target"] != registry.target:
-        cursor = None
-    selection = None if whole else _selection(conn, registry)
-    if cursor and cursor["selective"] and selection is None:
-        cursor = None
-    return cursor, selection
-
-
-def _selection(conn: Connection, registry: Registry) -> str | None:
-    """The statement that selects every page whose rows this build changes, or None when any page's may be behind.
-
-    Only a store that is behind by declared owner versions alone has one: its other rows are this build's, its rows
-    reflect the last overlay change, and its lineage stands from a pass over every page.
-    """
-    recorded = registry.owner_schema_version
-    if recorded is None or registry.revision is None or registry.parser_behind or registry.admission_behind:
-        return None
-    declared = [GRAPH_ROWS_ONLY.get(version) for version in range(recorded + 1, OWNER_SCHEMA_VERSION + 1)]
-    if not declared or None in declared:
-        return None
-    overlay = recorded_revisions(conn)[OVERLAY_REVISION]
-    changed = 0 if overlay is None else _revision(overlay)
-    if changed is None or registry.revision < changed:
-        return None
-    if not (
-        lexstore.catalogue_schema_current(conn) and epistemic_graph.unit_links_generation_current(conn)
-        and sensitivity_lineage.ready(conn)
-    ):
-        return None
-    return " UNION ALL ".join(declared)
+    if cursor and (registry.state == mode.UNKNOWN or cursor["target"] == registry.target):
+        return cursor
+    return None
 
 
 def next_page(conn: Connection, root: Path) -> str | None:
     """The page that the next batch starts with: after a batch of one page failed, the page that does not derive."""
-    whole = _recorded_pass(conn).get("whole") is True
-    cursor, selection = _resumed(conn, _due(conn, root)[1], whole=whole)
-    row = conn.execute(_next_pages(conn, selection), (cursor["after"] if cursor else "", 1)).fetchone()
+    cursor = _resumed(conn, _due(conn, root)[1])
+    row = conn.execute(
+        f"{_page_domain(conn, 'WHERE path > ?1')} ORDER BY path LIMIT 1", (cursor["after"] if cursor else "",)
+    ).fetchone()
     return row[0] if row else None
-
-
-def _next_pages(conn: Connection, selection: str | None) -> str:
-    """The statement for the first ``?2`` pages of the pass after the path ``?1``."""
-    if selection is None:
-        return f"{_page_domain(conn, 'WHERE path > ?1')} ORDER BY path LIMIT ?2"
-    return f"SELECT DISTINCT path FROM ({selection}) WHERE path > ?1 ORDER BY path LIMIT ?2"
 
 
 def _page_domain(conn: Connection, where: str = "") -> str:
@@ -656,7 +595,7 @@ def progress(conn: Connection, revision: int) -> tuple[int | None, int | None]:
 
 
 def _derive_pieces(
-    tx: Connection, root: Path, writer, paths: list[str], before: tuple, *, graph_only: bool,
+    tx: Connection, root: Path, writer, paths: list[str], before: tuple, *,
     deadline: float | None, stop: Callable[[], bool] | None,
 ) -> tuple[int, derive.ResolverDelta | None]:
     """Derive the first pages of ``paths`` in path order from the catalogue at ``before``.
@@ -664,75 +603,57 @@ def _derive_pieces(
     Return how many it derived and the last derivation's delta, whose catalogue covers every page
     derived, or None when there was no page. Without a deadline it derives them all in one derivation.
     With one, each piece takes the pages that fit in the time left at the pace of the last piece on this
-    writer, and at least ``PIECE_PAGES``. The first piece runs whatever the time left, so that a busy store
-    still moves the pass; the pieces stop once no further piece fits or ``stop`` is true.
+    writer, and the pieces stop once ``PIECE_PAGES`` more do not fit or ``stop`` is true.
+
+    The first piece takes ``PIECE_PAGES`` even when they do not fit. Every piece first repeats work that no
+    page adds to, such as loading the registries, and that work costs as much as several pages. A piece of
+    one page would spend nearly all its time there, and beside other work in the process the pass would go on
+    one page per batch. A few pages share that cost and hold up a waiting request only a little longer.
     """
     if not paths:
         return 0, None
     if deadline is None:
-        return len(paths), _derive_piece(tx, root, paths, before, None, graph_only=graph_only)
+        return len(paths), derive.rederive_pages(tx, root, paths, before=before)
     derived, delta = 0, None
     while derived < len(paths):
-        fit = _pages_that_fit(writer, deadline - time.monotonic(), graph_only=graph_only)
-        least = min(PIECE_PAGES, len(paths) - derived)
-        if derived and (fit < least or (stop is not None and stop())):
+        fit = _pages_that_fit(writer, deadline - time.monotonic())
+        if derived and (fit < PIECE_PAGES or (stop is not None and stop())):
             break
         # One derivation per piece, not per page: each derivation loads again the registries and claim
         # rules that it derives under, so pieces of one page would repeat that work for every page.
-        piece = paths[derived:derived + max(fit, least)]
+        piece = paths[derived:derived + max(fit, PIECE_PAGES)]
         began = time.monotonic()
         # The resident catalogue stands at ``before`` until the batch commits, so a later piece starts
         # from the catalogue that the piece before it left, never from the resident one.
-        delta = _derive_piece(
-            tx, root, piece, before, None if delta is None else delta.catalogue, graph_only=graph_only,
+        delta = derive.rederive_pages(
+            tx, root, piece, before=before, catalogue=None if delta is None else delta.catalogue,
         )
         fixed = delta.fixed_seconds
-        writer.handle.registry_pace = graph_only, fixed, (time.monotonic() - began - fixed) / len(piece)
+        writer.handle.registry_pace = fixed, (time.monotonic() - began - fixed) / len(piece)
         derived += len(piece)
     return derived, delta
 
 
-def _derive_piece(
-    tx: Connection, root: Path, piece: list[str], before: tuple, catalogue: tuple | None, *, graph_only: bool,
-) -> derive.ResolverDelta:
-    """Derive the graph rows of ``piece`` when the pass needs no others, and every row otherwise.
-
-    A path that the store holds no page at is gone or is a file outside the store: its whole derivation removes
-    or renews its rows, as in a pass over every page.
-    """
-    if graph_only and tx.execute(
-        "SELECT COUNT(*) FROM store_pages WHERE path IN (SELECT value FROM json_each(?))", (json.dumps(piece),)
-    ).fetchone()[0] == len(piece):
-        return derive.rederive_graph_rows(tx, root, piece, before=before, catalogue=catalogue)
-    return derive.rederive_pages(tx, root, piece, before=before, catalogue=catalogue)
-
-
-def _pages_that_fit(writer, seconds: float, *, graph_only: bool) -> int:
-    """How many pages of one piece fit in ``seconds`` at the pace that this writer's last piece of that kind had."""
+def _pages_that_fit(writer, seconds: float) -> int:
+    """How many pages of one piece fit in ``seconds`` at the pace measured on this writer, 0 while it has none."""
     pace = writer.handle.registry_pace
-    if pace is None or pace[0] != graph_only:
+    if pace is None or seconds <= pace[0]:
         return 0
-    _, fixed, page = pace
-    if seconds <= fixed:
-        return 0
+    fixed, page = pace
     return min(BATCH_PAGES, int((seconds - fixed) / page)) if page > 0 else BATCH_PAGES
 
 
-def _owner_objects(tx: Connection, root: Path, writer) -> tuple[int, bool]:
-    """Create the owner objects that the store lacks. Return the schema cookie that has them all, and whether this
-    call created one.
+def _owner_objects(tx: Connection, root: Path, writer) -> int:
+    """Create the owner objects that the store lacks, and return the schema cookie at which it has them all.
 
-    The cookie moves with any change of the schema, so a writer that saw every object in place at this cookie does
-    not compare them again. The caller keeps the cookie once its transaction has committed.
+    SQLite moves the cookie with every change of the schema, so a writer that saw every object in place at this
+    cookie does not compare them again. The caller keeps the cookie on the writer once its transaction commits.
     """
     from . import canonicity
 
-    before = _schema_cookie(tx)
-    if before == writer.handle.owner_objects_cookie and not canonicity.fill_pending(tx):
-        return before, False
-    _create_owner_objects(tx, root)
-    after = _schema_cookie(tx)
-    return after, after != before
+    if writer.handle.owner_objects_cookie != _schema_cookie(tx) or canonicity.fill_pending(tx):
+        _create_owner_objects(tx, root)
+    return _schema_cookie(tx)
 
 
 def _schema_cookie(conn: Connection) -> int:
@@ -743,7 +664,7 @@ def _create_owner_objects(tx: Connection, root: Path) -> None:
     """Create, in the batch's transaction, each owner object that this build has and the store lacks,
     and record it, so that a rollback drops it with the objects that migration created.
 
-    The owners' DDL creates only what is missing, so any batch of the pass may run it. The pass
+    The owners' DDL creates only what is missing, so every batch of the pass may run it. The pass
     derives the stored pages; the files that the store does not own get their link rows here, once,
     from the disk that holds them, as migration derives them.
     """
@@ -812,35 +733,19 @@ def _due(conn: Connection, root: Path) -> tuple[str, Registry]:
     return (WAITING if waiting_on(conn, root) else READY), registry
 
 
-def _recorded_pass(conn: Connection) -> dict:
-    """The record of the running pass, or an empty one when there is none that reads.
-
-    ``whole`` in it says that the pass created an owner object, whose rows only a pass over every page fills. It holds
-    for a later build too, whose own cursor starts over.
-    """
-    row = conn.execute("SELECT value FROM store_meta WHERE key = ?", (PASS,)).fetchone()
-    try:
-        recorded = None if row is None else json.loads(row[0])
-    except (ValueError, TypeError):
-        recorded = None  # An unreadable cursor starts the pass over.
-    return recorded if isinstance(recorded, dict) else {}
-
-
-def _cursor(conn: Connection) -> dict | None:
-    """Only a cursor from this derivation generation can attest the pages before it.
-
-    ``selective`` says that it attests their graph rows alone. Its ``after`` is the last page in either kind of pass.
-    """
-    recorded = _recorded_pass(conn)
-    selective = "after" not in recorded
-    after = recorded.get(SELECTED_AFTER if selective else "after")
-    if not isinstance(after, str) or any(recorded.get(key) != value for key, value in _generation().items()):
-        return None
-    try:
-        target = int(recorded["target"])
-    except (ValueError, KeyError, TypeError):
-        return None
-    return {**recorded, "target": target, "after": after, "selective": selective}
+def _cursor(tx: Connection) -> dict | None:
+    """Only a cursor from this derivation generation can attest the pages before it."""
+    row = tx.execute("SELECT value FROM store_meta WHERE key = ?", (PASS,)).fetchone()
+    if row is not None:
+        try:
+            recorded = json.loads(row[0])
+            if (isinstance(recorded, dict) and isinstance(recorded.get("after"), str)
+                    and all(recorded.get(key) == value for key, value in _generation().items())):
+                recorded["target"] = int(recorded["target"])
+                return recorded
+        except (ValueError, KeyError, TypeError):
+            pass  # An unreadable cursor starts the pass over.
+    return None
 
 
 def _generation() -> dict[str, int]:

@@ -43,6 +43,7 @@ from evermatter import (
     lexstore,
     note_types,
     semantic_index,
+    sensitivity_classes,
     write_intake,
     writer_lease,
 )
@@ -61,6 +62,7 @@ from evermatter.vault_store import (
     read,
     rederive,
     resident_catalogue,
+    sensitivity_lineage,
     verify,
     write,
 )
@@ -1059,7 +1061,7 @@ def test_each_piece_of_a_batch_derives_from_the_catalogue_that_the_pieces_before
     (stored / gone).unlink()
     monkeypatch.setattr(rederive, "BATCH_PAGES", 1000)
     monkeypatch.setattr(rederive, "PIECE_PAGES", 1)
-    monkeypatch.setattr(rederive, "_pages_that_fit", lambda writer, seconds, *, graph_only: 1)
+    monkeypatch.setattr(rederive, "_pages_that_fit", lambda writer, seconds: 1)
     derived = []
     rederive_pages = derive.rederive_pages
 
@@ -1090,6 +1092,100 @@ def test_a_parser_batch_that_stops_early_counts_only_the_pages_it_derived(stored
 
     progress = read.parser_pass_now(stored)
     assert progress.pages_done == rederive.PIECE_PAGES < progress.pages_total
+
+
+class Clock:
+    """A clock that only the work moves: each derivation costs ``fixed`` once and ``page`` for each page."""
+
+    def __init__(self, monkeypatch, fixed: float, page: float) -> None:
+        self.now, self.pieces = 1000.0, []
+
+        def cost(tx, root, rels, **options):
+            self.now += fixed + page * len(rels)
+            self.pieces.append(len(rels))
+            return derive.ResolverDelta((), (), catalogue=({}, None), fixed_seconds=fixed)
+
+        monkeypatch.setattr(rederive, "time", SimpleNamespace(monotonic=lambda: self.now))
+        monkeypatch.setattr(derive, "rederive_pages", cost)
+
+
+def test_a_piece_has_four_pages_or_more_and_leaves_the_fixed_cost_out_of_a_pages_cost(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a pace that divides the whole derivation by its pages. After a piece of one page it
+    finds that not one more page fits, so the pass goes on one page per batch."""
+    clock = Clock(monkeypatch, fixed=0.25, page=0.0625)
+    paths = [f"page {number:02d}" for number in range(rederive.BATCH_PAGES)]
+
+    def batch(slice_seconds, stop=None) -> list[int]:
+        clock.pieces.clear()
+        with writer.handle.transaction() as tx:
+            derived, _ = rederive._derive_pieces(
+                tx, stored, writer, paths, (0, 0, ""), deadline=clock.now + slice_seconds, stop=stop,
+            )
+        assert derived == sum(clock.pieces)
+        return list(clock.pieces)
+
+    # Nothing is measured yet: four pages, then the four that fit beside the fixed cost in the half second left.
+    writer.handle.registry_pace = None
+    assert batch(1.0) == [4, 4]
+    assert batch(1.0) == [12]
+    assert batch(0.0625) == [4], "a busy store still moves the pass"
+    assert batch(1.0, stop=lambda: True) == [12], "a waiting request ends the batch after its piece"
+    # Three more pages would fit, but a piece of fewer than four does not pay for the fixed cost.
+    writer.handle.registry_pace = None
+    assert batch(0.9375) == [4]
+
+
+def test_a_derivation_reports_the_cost_of_the_registries_and_the_resolver_as_fixed(stored, writer, monkeypatch):  # noqa: F811
+    """Defect that this guards: a cost that no page adds to and that the derivation leaves in its pages' cost."""
+    clock = SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(derive, "time", SimpleNamespace(monotonic=lambda: clock.now))
+
+    def costs(owner, name, seconds):
+        real = getattr(owner, name)
+
+        def slow(*arguments, **options):
+            clock.now += seconds
+            return real(*arguments, **options)
+
+        monkeypatch.setattr(owner, name, slow)
+
+    costs(epistemic_graph, "producer_type_basis", 1.0)
+    costs(epistemic_graph, "graph_registry_stamps", 2.0)
+    costs(sensitivity_lineage, "claim_rules", 4.0)
+    costs(sensitivity_classes, "held_keys", 8.0)
+    costs(derive._Derivation, "_resolver_entries", 16.0)
+    costs(derive, "prepare_lexical_page", 100.0)
+
+    with writer.handle.transaction() as tx:
+        delta = derive.rederive_pages(tx, stored, [ALPHA, BETA])
+
+    assert delta.fixed_seconds == 31.0 and clock.now >= 1200.0
+
+
+def test_the_owner_objects_are_compared_once_per_writer_and_again_when_one_is_missing(
+    stored, writer, monkeypatch  # noqa: F811
+):
+    """Defect that this guards: a comparison in every batch, or one that a writer never makes again, which leaves a
+    store without an object that another process dropped."""
+    filler_pages(writer, stored, 20)
+    with writer.handle.transaction() as tx:
+        rederive._set(tx, rederive.OWNER_SCHEMA, str(rederive.OWNER_SCHEMA_VERSION - 1))
+    calls = []
+    create = rederive._create_owner_objects
+    monkeypatch.setattr(rederive, "_create_owner_objects", lambda tx, root: calls.append(1) or create(tx, root))
+    monkeypatch.setattr(rederive, "BATCH_PAGES", 4)
+    writer.handle.owner_objects_cookie = None  # as a writer that has not compared them yet
+    for _ in range(3):
+        assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert len(calls) == 1
+
+    with writer.handle.transaction() as tx:
+        tx.execute("DROP TABLE prior_paths")
+    assert rederive.settle(stored, writer) == rederive.ADVANCED
+    assert len(calls) == 2
+    assert rows(stored, "SELECT COUNT(*) FROM sqlite_master WHERE name = 'prior_paths'") == [(1,)]
 
 
 def _settle_and_die(environment, root, nth):
