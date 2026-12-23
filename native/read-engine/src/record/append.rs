@@ -5,7 +5,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::row::Before;
-use super::{chain, is_plain, is_reason, keys, object, revise, timeline, transition, values, Named, Profile, Save};
+use super::{
+    chain, governance, is_plain, is_reason, keys, object, revise, timeline, transition, values, Named, Profile, Save,
+};
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
@@ -64,7 +66,8 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
     let held = named.held(store, call.held.as_deref(), "append")?;
     let mut given = named.fields(&sent, held.as_ref(), "item")?;
     named.rules.plans.iter().for_each(|rules| rules.complete(&mut given));
-    let mut values = values::accepted(&target.found.fields, given, None)?;
+    let fields: Vec<String> = given.iter().map(|(name, _)| name.clone()).collect();
+    let mut values = values::accepted(store, target, &mut named.links, given, &fields, None)?;
     let body = call.body.as_deref().or(held.as_ref().and_then(|held| held.text("body"))).unwrap_or_default().to_owned();
     require(is_plain(&body), ArgsUnported)?;
 
@@ -84,15 +87,16 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
     if let Some(rules) = &named.rules.plans {
         rules.check(store, target, &key, None, &mut values)?;
     }
-    let mut fields: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
+    // A row that comes back also loses the fields that the call leaves out.
+    let mut placed: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
     let row = before.as_ref().map(|before| {
-        let gone = before.values.iter().map(|(name, _)| name).filter(|name| !fields.contains(name)).cloned().collect::<Vec<_>>();
-        fields.extend(gone);
+        let gone = before.values.iter().map(|(name, _)| name).filter(|name| !placed.contains(name)).cloned().collect::<Vec<_>>();
+        placed.extend(gone);
         timeline::Before {
             conn: store, stored: &target.found.stored, row: before.row, values: &before.values, is_retracted: true,
         }
     });
-    let time = timeline::place(&mut values, &fields, call.effective_at.as_deref(), request.given.at_ns, row.as_ref())?;
+    let time = timeline::place(&mut values, &placed, call.effective_at.as_deref(), request.given.at_ns, row.as_ref())?;
     let payload = target.payload(&key, &values, &body)?;
 
     let mut arguments = vec![
@@ -104,6 +108,8 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
     let transition = transition(ids.take()?);
     // The last id: once Python took the page away, no row shows it.
     let held = held.map(|held| Ok::<_, Refusal>((held, ids.take()?.to_owned()))).transpose()?;
+    let mut advice = named.links.notes();
+    advice.extend(governance::report(&named.links.rules, target, &values)?);
     Ok(Save {
         operation: "append",
         request_hash: chain::request("append", &named.selector, object(arguments)),
@@ -112,7 +118,7 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
         why: call.why,
         vault: named.rules.vault,
         target: named.target,
-        advice: Vec::new(),
-        key, natural_key, values, body, payload, held, time, revise,
+        links: named.links,
+        key, natural_key, values, body, payload, held, time, advice, revise,
     })
 }

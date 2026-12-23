@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
 use super::fields::{self, Added};
-use super::{chain, object, plan, timeline, transition, views, Asker, Dates, Named, Profile, Save, Target};
+use super::{chain, governance, object, plan, timeline, transition, views, Asker, Dates, Named, Profile, Save, Target};
 use crate::derive::pyjson::{dumps, COMPACT};
 use crate::json::J;
 use crate::note::{back, require};
@@ -211,6 +211,8 @@ fn size(spec: &Spec) -> usize {
 fn is_simple(store: &Connection, target: &Target) -> Result<(), Refusal> {
     let is_plain = |spec: &Spec| !spec.links() && spec.unit.is_none() && spec.references.is_none();
     require(target.found.fields.iter().all(|(_, spec)| is_plain(spec)), CollectionShape)?;
+    // What a row has beside it that marks nothing itself. Python writes a row with marks of its own again.
+    let unmarked = governance::row_metadata(target.unicode, &target.found.fields, &[], &target.governance)?;
     let is_simple: bool = store.query_row(
         "SELECT NOT EXISTS(SELECT 1 FROM held_candidates WHERE collection_id=?1) \
          AND NOT EXISTS(SELECT 1 FROM item_rows WHERE collection_id=?1 AND retracted_txn IS NULL AND governance_json IS NOT ?2) \
@@ -218,7 +220,7 @@ fn is_simple(store: &Connection, target: &Target) -> Result<(), Refusal> {
          WHERE c.collection_id=?1 AND q.state='ready' AND q.plan_hash=c.query_plan_hash) \
          AND EXISTS(SELECT 1 FROM query_cursor_state WHERE collection_id=?1) \
          AND EXISTS(SELECT 1 FROM store_meta WHERE key='sensitivity_links:'||?1 AND value LIKE ?3||':%')",
-        params![target.found.id, target.governance, target.manifest_version],
+        params![target.found.id, unmarked, target.manifest_version],
         |row| row.get(0),
     )?;
     require(is_simple, CollectionShape)

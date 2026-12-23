@@ -147,6 +147,8 @@ class Report:
             count["different"] += bool(line["classes"])
             for cls in sorted(set(line["classes"])):
                 count[f"class:{cls}"] += 1
+            for name in line.get("unjudged", ()):
+                count[f"unjudged:{name}"] += 1
             if line["classes"] and len(self.examples) < KEPT_EXAMPLES:
                 self.examples.append({"command": command, "check": check, "token": line["token"], "page": line["page"],
                                       "classes": sorted(set(line["classes"]))})
@@ -190,7 +192,7 @@ def _figures(count: Counter[str]) -> dict[str, Any]:
         return {name.removeprefix(kind): number for name, number in sorted(count.items()) if name.startswith(kind) and number}
 
     return {"checked": count["checked"], "different": count["different"],
-            "classes": named("class:"), "unchecked": named("unchecked:")}
+            "classes": named("class:"), "unchecked": named("unchecked:"), "unjudged": named("unjudged:")}
 
 
 class _Stopped(Exception):

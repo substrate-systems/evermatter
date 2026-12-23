@@ -12,8 +12,11 @@ mod create;
 mod dates;
 mod edit;
 mod fields;
+mod governance;
 mod held;
 mod keys;
+mod linked;
+mod links;
 mod plan;
 #[cfg(test)]
 mod proof;
@@ -63,6 +66,8 @@ const ADVICE_SKIPPED: [&str; 4] = [
     "recurrence",    // it is read from that count
     "capture_sweep", // the pause between saves is in the memory of the serving process
 ];
+/// The field of an answer that all its warnings are in.
+const WARNINGS: &str = "warnings";
 /// `row_binding.ROW_HEAD_MAX_ROWS`: the most rows of a collection that a save reads.
 const MAX_ROWS: usize = 100_000;
 
@@ -110,7 +115,7 @@ struct Target {
     /// The tables of the worker's Python.
     unicode: Unicode,
     audit_head: String,
-    /// `governance.row_metadata` of a row that has no tag, class or sensitivity of its own.
+    /// What the manifest gives every row (`governance.row_metadata`): its projects and its sensitivity classes.
     governance: String,
     /// The pages that show the rows (`summary.page_paths`).
     pages: Vec<String>,
@@ -156,6 +161,7 @@ fn stated<T: DeserializeOwned>(request: &Request, name: &str) -> Result<T, Refus
 /// What a call names, beside its own arguments.
 struct Named {
     rules: Rules,
+    links: links::Links,
     target: Target,
     /// The collection as the writer hears it.
     selector: String,
@@ -168,8 +174,10 @@ impl Named {
         let mut state = State::released(&request.state, &request.digests)?;
         let mut rules: Rules = stated(request, "record")?;
         request.agrees(rules.trail.leaves(store)?, "a registry or a manifest that the state was read from changed since")?;
+        let links: links::Rules = stated(request, "links")?;
         if matches!(profile, Profile::Planning) {
-            let plans: plan::Rules = stated(request, "plans")?;
+            let mut plans: plan::Rules = stated(request, "plans")?;
+            plans.roles.clone_from(&links.roles);
             state.file_titles.clone_from(&plans.file_titles);
             rules.plans = Some(plans);
         }
@@ -180,7 +188,8 @@ impl Named {
         let is_served: bool = store.query_row(served, [&request.given.request_id], |row| row.get(0))?;
         require(!is_served, ArgsUnported)?;
         let unicode = Unicode::named(&rules.unicode).ok_or_else(|| back(RegistrySkew))?;
-        Ok(Named { rules, target: Target::load(store, found, profile, unicode)?, selector })
+        let links = links::Links::new(links, rules.vault.clone(), &rules.unicode)?;
+        Ok(Named { rules, links, target: Target::load(store, found, profile, unicode)?, selector })
     }
 
     /// The fields that a call gives, laid over the part `name` of the refused row that it goes on from. No field may
@@ -239,16 +248,11 @@ impl Target {
         let Some(Some(Y::Int(schema_version))) = header_value(&manifest, "schema_version") else {
             return Err(back(CollectionShape));
         };
-        let floor = J::from_canonical(&governance).ok_or_else(|| back(CollectionShape))?;
-        let projects = floor.get("projects").cloned().ok_or_else(|| back(CollectionShape))?;
-        require(floor.get("sensitivity").is_none(), CollectionShape)?;
-        let none = || J::Arr(Vec::new());
         Ok(Target {
-            governance: J::obj([("classes", none()), ("projects", projects), ("tags", none())]).canonical(),
             pages: views::pages(store, &found.id, &found.source, &manifest)?,
             dates: Dates::declared(&manifest, &found.fields, profile)?,
             audit_head: audit_head.ok_or_else(|| back(CollectionShape))?,
-            profile, manifest_version, schema_version, unicode, found,
+            governance, profile, manifest_version, schema_version, unicode, found,
         })
     }
 
@@ -303,6 +307,8 @@ struct Save {
     request_hash: String,
     transition: String,
     vault: PathBuf,
+    /// The links of the call, which must still name the same pages when the save is stored.
+    links: links::Links,
     /// What the answer says beside the receipt.
     advice: Vec<(String, J)>,
     /// What gives the collection the fields that the row has and it lacks.
@@ -341,7 +347,7 @@ fn planned(request: &Request, operation: &str, path: &str, is_advised: bool, sta
         finish: Box::new(move |committed| {
             let leaf = &committed.records;
             let list = |name| leaf.get(name).cloned().unwrap_or_else(|| J::Arr(Vec::new()));
-            let warnings = if let J::Arr(warnings) = list("warnings") { warnings.len() } else { 0 };
+            let warnings = if let J::Arr(warnings) = list(WARNINGS) { warnings.len() } else { 0 };
             let marks: &[_] = if is_advised { &[terminal::ADVICE_SKIPPED] } else { &[] };
             terminal::committed(&given, ("paths", list("affected_paths")), warnings, leaf.clone(), marks)
         }),
@@ -361,7 +367,7 @@ impl Save {
             revision.commit(tx, turn.at_ns, asker, &mut self)?;
         }
         let target = &self.target;
-        if !target.stands(tx)? {
+        if !target.stands(tx)? || !self.links.stand(tx) {
             return Err(Refusal::Conflict);
         }
         let id = &target.found.id;
@@ -395,6 +401,7 @@ impl Save {
         let row = version.store(tx, link.id)?;
         let previous = version.replaced().map(|before| before.values.as_slice());
         totals::maintain(tx, target, Moved { row, key: version.key, values: Some(version.values), previous })?;
+        links::maintain(tx, &self, row)?;
         self.time.store(tx, link.id, row, version.number())?;
         target.dates.as_ref().map_or(Ok(()), |dates| dates.maintain(tx, id, &target.found.fields, row, &self.values))?;
         self.held.as_ref().map_or(Ok(()), |(held, token)| held.release(tx, token))?;
@@ -410,8 +417,14 @@ impl Save {
         spans::maintain(tx, target, row)?;
         verify::newest(tx, target)?;
         // The pages that show the row are rendered after the save.
-        result.push(("warnings", J::Arr(vec![J::str("projection_pending")])));
-        result.extend(self.advice.iter().map(|(name, advice)| (name.as_str(), advice.clone())));
+        let mut warnings = vec![J::str("projection_pending")];
+        let is_warning = |(name, _): &&(String, J)| name == WARNINGS;
+        for (_, more) in self.advice.iter().filter(is_warning) {
+            if let J::Arr(more) = more { warnings.extend(more.iter().cloned()) }
+        }
+        result.push((WARNINGS, J::Arr(warnings)));
+        let others = self.advice.iter().filter(|advice| !is_warning(advice));
+        result.extend(others.map(|(name, advice)| (name.as_str(), advice.clone())));
         Ok(object(result))
     }
 }

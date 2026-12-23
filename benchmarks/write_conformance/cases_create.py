@@ -17,6 +17,8 @@ def _rows(title: str) -> Step:
     return Step("query_records", {"collection": title}, READ)
 
 
+#: A vault makes ten collections a day with their first row, and the fixture makes two of them. The cases of one command
+#: share a vault, so all of them together can make eight.
 CASES: tuple[Case, ...] = (
     # The names are in no alphabetical order, since the manifest keeps the order of the row.
     Case("add_record/new_collection_order", (
@@ -31,9 +33,10 @@ CASES: tuple[Case, ...] = (
         }, body="Seen from the pier.\n", effective_at="2026-01-02"),
         _rows("Étude: 港口 log"),
     )),
+    # Python lets a vault get ten collections a day from rows, so `cases_fields` goes on with the second one of these.
     Case("add_record/new_collection_twice", (
-        _first("2026", ["day"], {"tons": 1, "day": "2026-03-06"}), _first("Rope store", ["rope"], {"rope": "a", "coils": 2}),
-        _rows("2026"), _rows("Rope store"),
+        _first("2026", ["day"], {"tons": 1, "day": "2026-03-06"}),
+        _first("Tool loans", ["tool"], {"tool": "maul", "keeper": "Ines"}), _rows("2026"), _rows("Tool loans"),
     )),
     Case("add_record/new_collection_same_folder", (
         _first("Net store", ["net"], {"net": "a"}),

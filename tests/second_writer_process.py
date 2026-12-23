@@ -15,6 +15,7 @@ commits that save.
 from __future__ import annotations
 
 import asyncio
+import fcntl
 import inspect
 import json
 import os
@@ -24,8 +25,9 @@ import sys
 import threading
 import time
 import traceback
-from collections.abc import Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import closing, contextmanager, nullcontext, suppress
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -91,6 +93,27 @@ def swept(vault: Path) -> int:
         return 0
     with closing(sqlite3.connect(path)) as held:
         return held.execute("SELECT count(*) FROM intake WHERE json_extract(outcome, '$.swept')").fetchone()[0]
+
+
+def queue_states(vault: Path) -> list[str]:
+    """What the service says of each save that it queued, and of each that its start ended for a dead process."""
+    from evermatter import write_intake
+
+    if not (path := write_intake.store_path(vault)).exists():
+        return []
+    with closing(sqlite3.connect(path)) as held:
+        return [state for (state,) in held.execute("SELECT state FROM intake ORDER BY seq")]
+
+
+async def queue(vault: Path, call: Callable[[], Awaitable[Any]]) -> Any:
+    """The answer to a call that finds the store busy. The queue makes no turn of its own until the step ``drain``."""
+    from evermatter import write_intake, writer_lease
+
+    with writer_lease.get_manager()._mutation_coordinator_for(vault).lock_path.open("rb+") as boundary:
+        fcntl.flock(boundary, fcntl.LOCK_EX)
+        reply = await call()
+        await asyncio.to_thread(write_intake.stop, vault)
+    return reply
 
 
 #: Cleared from the start of a serving process until its start-up has run the warm turn.
@@ -255,10 +278,21 @@ def leave_witness() -> None:
 
 def end_at(point: str, reached: Any = kill_self) -> None:
     """Call ``reached`` where the save of a token here gets to ``point`` of its transaction: ``before`` its outcome
-    row, ``after`` it, ``whole`` with every statement made, or ``committed``."""
+    row, ``after`` it, ``whole`` with every statement made, or ``committed``. ``settled`` is where a token that a dead
+    core left has its answer from the store."""
     from evermatter import save_settle, writer_lease
     from evermatter.collection_store import connection
 
+    if point == "settled":
+        settle = save_settle.settle
+
+        def settling(*arguments: Any) -> Any:
+            found = settle(*arguments)
+            reached()
+            return found
+
+        save_settle.settle = settling
+        return
     turn, begin = save_settle.turn, connection.WriterConnection.transaction
     turned: list[bool] = []
 
@@ -327,10 +361,11 @@ def core(workdir: Path) -> None:
 
     The door's part comes first: its claim with the token. ``late`` stops before the core takes the boundary and
     ``held`` after its insert, each until its parent says to go on. The other points of `end_at` end the process.
+    The role ``turn`` is the queue's turn, which brings the save that the service queued for ``call``.
     """
     from evermatter import mutation_terminal, save_settle, writer_lease
 
-    point, token, replies, *call = json.loads(sys.stdin.readline())
+    role, point, token, replies, *call = json.loads(sys.stdin.readline())
     manager = writer_lease.get_manager()
     vault = workdir / "vault"
     engine = bool(os.environ.get("EVERMATTER_SAVE_TEST_BINARY"))
@@ -366,7 +401,7 @@ def core(workdir: Path) -> None:
     elif point != "late":
         end_at(point)
     try:
-        commit(workdir, derives=True, steps=[["call", *call]], guarded=False)
+        commit(workdir, derives=True, steps=[["turn"] if role == "turn" else ["call", *call]], guarded=False)
     except Exception:  # noqa: BLE001 - the parent reads how a core that came too late ended, with each cause
         answer({"refused": traceback.format_exc(limit=0)})
 
@@ -374,7 +409,7 @@ def core(workdir: Path) -> None:
 async def serve(root: Path, build: bool) -> None:
     from read_conformance import serve as door_module
 
-    from evermatter import command_surface
+    from evermatter import command_surface, write_intake
     from evermatter.collection_store import capability
 
     capability.RELEASED = capability.RELEASED | {capability.VAULT_STORE_DEFAULT_V1}
@@ -406,8 +441,15 @@ async def serve(root: Path, build: bool) -> None:
                 answer(rows(vault, *step[1:]))
             elif kind == "swept":
                 answer(swept(vault))
-            elif kind == "core":
-                answer(await asyncio.to_thread(beside.save, root, *step[1:]))
+            elif kind == "states":
+                answer(queue_states(vault))
+            elif kind == "queue":
+                meta = {command_surface.MCP_IDEMPOTENCY_META_KEY: step[3]}
+                answer((await queue(vault, partial(door.call, step[1], step[2], meta=meta))).envelope())
+            elif kind == "drain":
+                answer(bool(await asyncio.to_thread(write_intake.start, vault)))
+            elif kind in ("core", "turn"):
+                answer(await asyncio.to_thread(beside.save, root, *step))
             elif kind == "go":
                 answer(await asyncio.to_thread(beside.tell, "go"))
             elif kind == "end at":
@@ -423,7 +465,7 @@ async def serve(root: Path, build: bool) -> None:
 
 
 def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, marks: bool = True) -> None:
-    from evermatter import commands, layout, public_surface, schema, writer_lease
+    from evermatter import commands, layout, public_surface, schema, write_intake, writer_lease
     from evermatter.collection_store import connection, preview
     from evermatter.collection_store.writer import CollectionWriter
     from evermatter.governance.principal import owner_principal, request_scope
@@ -459,6 +501,12 @@ def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, m
                     reply = writer_lease.invoke_command(command, *injected, **retry, **leaf)
                     replies.append(json.loads(json.dumps(reply, default=str)))
                     answer(replies[-1])
+            elif step[0] == "turn":
+                while not isinstance(claim := write_intake._claim_head(vault), write_intake._Claim):
+                    time.sleep(0.1)  # the save waits after the turn that found the store busy
+                with preview.preview_store(vault, handle, production=True):
+                    write_intake._apply_in_context(vault, claim)
+                answer(True)
             elif step[0] == "put":
                 write.commit(CollectionWriter(vault, handle), write.StoreChange(
                     write.Origin.GOVERNED, "second writer", puts=(write.PagePut(step[1], step[2].encode()),)))

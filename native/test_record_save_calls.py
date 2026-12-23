@@ -432,8 +432,7 @@ def test_a_row_keeps_its_key_its_object_and_its_time_as_python_rules(both, binar
 
     run(both, body)
     asked = both.answers(binary)
-    assert ["refused" in each.made for each in asked] == [False, False, False, True, False, True, False, False, False]
-    assert asked[3].made == {"refused": "args_unported"}  # and not at the store's own rule, after the save began
+    assert ["refused" in each.made for each in asked] == [False, False, False, False, False, True, False, False, False]
     assert not told(asked), told(asked)
 
 

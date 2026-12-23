@@ -6,19 +6,15 @@ use serde_json::{Map, Value};
 
 use super::row::{Before, Present};
 use super::{
-    chain, is_plain, is_reason, object, plan, revise, timeline, transition, values, Held, Named, Profile, Save, Target,
+    chain, is_plain, is_reason, links, object, plan, revise, timeline, transition, values, Held, Named, Profile, Save, Target,
     MAX_ROWS,
 };
 use crate::json::J;
-use crate::links;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
 use crate::read;
 use crate::records::from_value;
 use crate::save::{Refusal, Request};
-
-/// The reference of a page as a store keeps it (`memory_refs.memory_ref`, `context_refs.stored`).
-const PAGE: &str = "exomem://memory/";
 
 /// The public arguments of `edit_record`.
 #[derive(Deserialize)]
@@ -124,10 +120,6 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     // A plan drops a field that a change takes away, so a name that the collection lacks would go with it unseen.
     let is_declared = |name: &str| target.found.fields.iter().any(|(field, _)| field == name);
     require(changed.iter().all(|(name, _)| is_declared(name)), ArgsUnported)?;
-    // Python looks up a link each time that a call names it, also one that the row holds already: it may name a page by
-    // now, and the answer warns when it does not.
-    let is_link = |name: &str| target.found.fields.iter().any(|(field, spec)| field == name && spec.links());
-    require(changed.iter().all(|(name, value)| !is_link(name) || is_settled(value)), CollectionShape)?;
     let bound = bound(store, target, &call.row)?;
     let before = Before::read(store, target, &bound.key)?.ok_or_else(|| back(CollectionShape))?;
     // What an older tool refused may be a change of another row, of a body, or of fields that it takes away.
@@ -145,19 +137,20 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
         // A plan keeps no field that a change takes away.
         values.retain(|(name, value)| *value != J::Null || !changed.iter().any(|(changed, _)| changed == name));
     }
-    let mut values = values::accepted(&target.found.fields, values, Some(&before.values))?;
+    let fields: Vec<String> = changed.iter().map(|(name, _)| name.clone()).collect();
+    let mut values = values::accepted(store, target, &mut named.links, values, &fields, Some(&before.values))?;
     let mut advice = Vec::new();
     if let Some(rules) = &named.rules.plans {
         require(call.operation != "triage" || plan::is_active(&before.values), ArgsUnported)?;
         rules.check(store, target, &before.key, Some(&before.values), &mut values)?;
         advice = rules.advice(target, &before.values, &values);
     }
+    advice.extend(named.links.notes());
     let body = call.body.clone().unwrap_or_else(|| before.body.clone());
     require(is_plain(&body), ArgsUnported)?;
     // Python refuses a change of a plan that changes nothing.
     let is_same = || body == before.body && is_equal(&J::Obj(values.clone()), &J::Obj(before.values.clone()));
     require(call.profile == Profile::Records || !is_same(), ArgsUnported)?;
-    let fields: Vec<String> = changed.iter().map(|(name, _)| name.clone()).collect();
     let row = timeline::Before { conn: store, stored: &target.found.stored, row: before.row, values: &before.values, is_retracted: false };
     let (stated, now) = (call.effective_at.as_deref(), request.given.at_ns);
     let time = match &call.corrects {
@@ -198,6 +191,7 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
         why: call.why,
         vault: named.rules.vault,
         target: named.target,
+        links: named.links,
         natural_key, values, body, payload, held, time, advice, revise,
     })
 }
@@ -212,22 +206,13 @@ fn is_equal(one: &J, other: &J) -> bool {
         _ => None,
     };
     match (one, other) {
-        (J::Str(one), J::Str(other)) => links::emitted(one) == links::emitted(other),
+        (J::Str(one), J::Str(other)) => links::stored(one) == links::stored(other),
         (J::Arr(one), J::Arr(other)) => one.len() == other.len() && one.iter().zip(other).all(|(one, other)| is_equal(one, other)),
         (J::Obj(entries), J::Obj(others)) => {
             let is_in_other = |(name, value): &(String, J)| other.get(name).is_some_and(|other| is_equal(value, other));
             entries.len() == others.len() && entries.iter().all(is_in_other)
         }
         _ => whole(one).zip(whole(other)).map_or(one == other, |(one, other)| one == other),
-    }
-}
-
-/// Whether Python keeps each link of the value as it is, whatever pages there are: each is the stored reference of a page.
-fn is_settled(value: &J) -> bool {
-    match value {
-        J::Str(text) => text.strip_prefix(PAGE).is_some_and(read::canonical_uuid),
-        J::Arr(items) => items.iter().all(is_settled),
-        value => *value == J::Null,
     }
 }
 

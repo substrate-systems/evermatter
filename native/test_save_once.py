@@ -36,7 +36,6 @@ from typing import Any
 import pytest
 import test_record_saves as record_saves
 from fastmcp import Client
-from hard_kill import KILLED
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
 from test_save_audit import (
@@ -55,7 +54,6 @@ from test_save_audit import (
 )
 from test_save_audit import CID as SHIPPED_ID
 from test_save_protocol import boot_ns, client, grant  # noqa: F401
-from test_store_save_settling import NOTE, RECORD, copies, outcome, service, template  # noqa: F401
 from test_vault_store_migration import vault  # noqa: F401
 from test_vault_store_read_write import rows, stored, writer  # noqa: F401
 
@@ -88,44 +86,16 @@ pytestmark = pytest.mark.timeout(600)
 
 #: The fixtures of a vault with records and of its store, for the core that is really asked.
 vault_root, store = record_saves.vault_root, record_saves.store
-T, T2 = "0" * 32, "1" * 32
+T = "0" * 32
 PENDING = "MUTATION_ACKNOWLEDGEMENT_PENDING"
-OBSERVE = ("add_observation", {
-    "note": "Harbor tide log", "category": "finding", "text": "Kelp was counted along the breakwater.",
-    "links": [{"relation": "supports", "page": "Lighthouse keeper roster"}],
-}, "kelp-finding")
 
 
 # --- one call that is saved twice ---------------------------------------------------------------
 
 
-@pytest.fixture
-def switched(monkeypatch):
-    """Every command on. No engine runs, so each save passes the core by, as after its process ended."""
-    for command in save_route.commands():
-        monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
-
-
-@pytest.mark.parametrize("call", [NOTE, OBSERVE, RECORD], ids=["page", "unit", "row"])
-def test_a_retry_that_passes_the_core_by_is_saved_once_over_a_crash(switched, service, call):  # noqa: F811
-    """Catches a route that puts a token of its own over the one that the retry's claim names. The commit then says
-    ``saved`` for a token that nothing asks about. When the service ends before it could answer, its next start reads the
-    claim's own token as ``cancelled`` and tells the person to send the call again. They do, and the vault holds the note
-    twice, or the same remark twice on one page. A row is saved once by its key alone, with the same wrong outcome."""
-    running, restarted = service
-    token = uuid.uuid4().hex
-    assert running.ask("core", "before", token, None, *call) == {"died": KILLED}
-    assert running.ask("end at", "committed")
-    with pytest.raises(AssertionError):
-        running.ask("call", *call)
-    running = restarted()
-    running.ask("call", *call)
-    assert (copies(running, call), outcome(running, token)) == (1, ["saved"])
-
-
 def test_a_commit_speaks_for_the_token_that_its_claim_names(monkeypatch, tmp_path):
-    """The same fault at its cause, without a service: nothing can prove a retry that was committed under a token that no
-    claim names."""
+    """Catches a route that puts a token of its own over the one that the retry's claim names: nothing can then prove the
+    save. `native/test_save_chain.py` has what the person sees of it."""
     claims = writer_lease.IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
     monkeypatch.setattr(save_route, "is_on", lambda _command: True)
     monkeypatch.setattr(public_surface, "spelled", lambda _command, arguments: ("add_observation", dict(arguments)))

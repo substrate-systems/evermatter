@@ -21,6 +21,7 @@ from . import (
     record_governance,
     save_state_create,
     save_state_fields,
+    save_state_links,
     save_state_rows,
     vault,
 )
@@ -45,6 +46,7 @@ def state(vault_root: Path, *, plans: bool, call: Mapping[str, Any] | None = Non
         "record": {"vault": str(vault_root), "excluded": sorted(excluded),
                    "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after)},
         "fields": save_state_fields.state(),
+        "links": save_state_links.state(vault_root),
         **({"plans": _plans(vault_root)} if plans else {}),
         **_declaring(vault_root, call or {}),
     }

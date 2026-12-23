@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import pickle
+import re
 import sqlite3
 from collections.abc import Iterator, Mapping
 from contextlib import closing
@@ -20,6 +21,8 @@ from .declared import not_read
 
 FILE = "file"
 LINE = "line"
+#: A pickle by its first two bytes and its last one. A random identity in raw bytes can begin with the first of them too.
+_PICKLED = re.compile(rb"\x80[\x02-\x05].*\.", re.DOTALL)
 _SQLITE = b"SQLite format 3\x00"
 _SQLITE_SIDES = ("-wal", "-shm", "-journal")
 
@@ -171,7 +174,7 @@ def taken_apart(values: dict[str, Any], *, is_file: bool) -> dict[str, Any]:
     found: dict[str, Any] = {}
     for name, value in values.items():
         held = value
-        if isinstance(value, bytes) and value.startswith(b"\x80"):
+        if isinstance(value, bytes) and _PICKLED.fullmatch(value):
             held = pickle.loads(value)
         elif value and name == "install_json" or is_file and isinstance(value, bytes) and value.startswith(b"{"):
             held = json.loads(value)

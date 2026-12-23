@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import pickle
 import sqlite3
 from collections.abc import Callable, Sequence
 from contextlib import closing
@@ -15,14 +16,14 @@ import pytest
 from read_conformance.fixtures import LAYOUTS, NESTED, ROOT
 from write_conformance import cli, compare, report
 from write_conformance import score as scoring
-from write_conformance.cases import SAVED, Case, CaseError, saves
+from write_conformance.cases import CASES, SAVED, Case, CaseError, saves
 from write_conformance.change_capture import Captured, CopySpent, Undo, Watch, kept_copy
-from write_conformance.image import STORE, Address, Camera, Whole
+from write_conformance.image import STORE, Address, Camera, Whole, taken_apart
 from write_conformance.score import READS, Run, idle, misdeclared, score
 from write_conformance.served import advise_as_the_engine
 from write_conformance.served import made as made_so_far
 
-from evermatter import save_audit
+from evermatter import automatic_collection, save_audit
 
 PAGE, LOG, HISTORY = "Insights/Tide log.md", "log.md", "_Compiled/history/ab/1.json"
 COLUMNS = {
@@ -127,6 +128,18 @@ def test_a_case_that_compares_none_of_the_engines_saves_says_why(monkeypatch: py
     assert told("args_unported", "not ported yet") == told(None, "") == []
     # What holds in the other layout alone says nothing of this one.
     assert told("args_unported", "not ported yet", (NESTED,)) == [silent] and told(None, "not ported yet", (NESTED,)) == []
+
+
+def test_a_vault_has_room_for_every_collection_that_the_cases_of_one_command_make() -> None:
+    # Python refuses the collection after the last one of the day. The cases that make it, and all that need it, then
+    # compare nothing, which shows only at the end of a run in the cloud.
+    made: dict[str, set[str]] = {}
+    for case in CASES:
+        for step in case.steps:
+            if isinstance(step.arguments, dict) and "new_collection" in step.arguments and step.expect == SAVED:
+                made.setdefault(case.id.split("/")[0], set()).add(step.arguments["collection"].casefold())
+    by_the_fixture = 2
+    assert made and max(map(len, made.values())) <= automatic_collection.MAX_PER_WINDOW - by_the_fixture, made
 
 
 def test_a_case_with_a_refused_step_says_what_python_said_and_leaves_the_others_standing() -> None:
@@ -255,9 +268,29 @@ def test_the_same_save_has_no_difference_though_the_revision_token_is_random() -
     assert _judged({**SAVE, TOKEN: ("revision_token", "c")}) == {}
 
 
+def test_a_random_identity_is_not_opened_as_a_pickled_reply() -> None:
+    # The run would end without a result, once in many, at an identity that begins as a pickle does.
+    identity = b"\x80:" + bytes(14)
+    values = {"transition_id": identity, "result": pickle.dumps({"outcome": "committed"})}
+    assert taken_apart(values, is_file=False) == {"transition_id": identity, "result.outcome": "committed"}
+
+
 def test_a_revision_token_that_did_not_move_is_a_difference() -> None:
     # A cached reader would keep serving the page as it was before the save.
     assert _judged(_without(TOKEN)).keys() == {"store_meta.value:value"}
+
+
+@pytest.mark.parametrize(("earlier", "found"), [(None, []), ("8:1", ["projection_state.stat_identity:value"])])
+def test_a_file_identity_may_come_a_turn_late_but_not_move_in_one_twin_alone(earlier: str | None, found: list[str]) -> None:
+    # The store thread's turn ends by time, so it can leave the last file without its identity until the next step. A save
+    # that writes a file again where Python leaves it alone moves an identity that was there.
+    view = Address(STORE, "projection_state", ("Records/Tides.md",))
+    columns = {(STORE, "projection_state"): ("path", "stat_identity")}
+    python, candidate = (compare.Twin(columns, {}) for _ in range(2))
+    compare.opened(python, candidate, {view: (*view.key, "8:7")}, {view: (*view.key, earlier)})
+    told = {"reply": {}, "error": False, "claims": False}
+    verdict = compare.judge(python, candidate, {**told, "changed": {}}, {**told, "changed": {view: (*view.key, "8:9")}})
+    assert [diff.cls for diff in verdict.diffs] == found
 
 
 def test_an_earlier_page_that_no_history_entry_keeps_is_lost() -> None:
@@ -498,7 +531,7 @@ def test_a_run_whose_audit_finds_a_page_different_fails(tmp_path: Path, monkeypa
 @pytest.mark.timeout(600)
 @pytest.mark.parametrize("arguments", [
     pytest.param(["--candidate", "doctored"], id="each doctored core fails in the class that names its fault"),
-    pytest.param(["--captured", "--case", "add_observation/plain", "--case", "add_record/new_collection"],
+    pytest.param(["--captured", "--case", "add_observation/plain", "--case", "add_record/new_collection_order"],
                  id="the capture misses no row of a served save"),
 ])
 def test_a_served_run(arguments: list[str], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

@@ -458,8 +458,9 @@ CASES: tuple[Case, ...] = (
             {"replace_all": True, "old_text": "Unicode title", "new_text": "Ein Überblick"},
             {"old_text": "Ünïcödé", "new_text": "港口 und Ölzeug"}]),
         _read(_UNICODE), _read(_UNICODE, "history"),
-        _observe(_ROSTER, "The night rota has two keepers", kind="finding"),  # only a unit of a kind has room for links
-        _edit(_ROSTER, "link_observation", span="The night rota has two keepers", unlinked_reason=None,
+        _observe(_ROSTER, "The night rota has two keepers"),
+        # Only a claim of a kind has room for links.
+        _edit(_ROSTER, "link_observation", span="The night rota has two keepers", kind="finding", unlinked_reason=None,
               links=[{"relation": "supports", "page": _TIDE}, {"page": _UNICODE, "relation": "refines"}]),
         _read(_ROSTER, "units"),
         _edit(_ROSTER, "set_fields", fields={"größe": "klein"}), _read(_ROSTER),
@@ -591,19 +592,20 @@ CASES: tuple[Case, ...] = (
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),
     Case("add_record/unicode", (_deliver("Ölzeug 港口", "2026-03-05", 7), _rows())),
-    Case("add_record/new_collection", (
-        Step("add_record", {
-            "collection": "Buoy checks", "new_collection": {"natural_key": ["buoy", "date"]},
-            "item": {"buoy": "north", "date": "2026-03-06", "lit": True}, "why": "An invented check.",
-        }, SAVED),
-        Step("query_records", {"collection": "Buoy checks"}, READ),
+    Case("add_record/key_order", (
+        _row(_DELIVERIES, {"größe": "klein", "quantity": 2, "date": "2026-03-17", "anmerkung": "nass", "item": "Segeltuch"},
+             options={"new_fields": ["größe", "anmerkung"]}),
+        _rows(),
+        _row(_DELIVERIES, {"item": "Segelgarn", "größe": "mittel", "anmerkung": "trocken", "quantity": 3, "date": "2026-03-18"}),
+        _rows(),
     )),
     Case("add_record/same_key", (_deliver("rope", "2026-01-02", 9, expect="RECORD_ID_CONFLICT"), _rows()), python=_REFUSED),
     Case("add_record/unknown_column", (
         Step("add_record", {"collection": _DELIVERIES, "item": {"item": "sail", "date": "2026-03-07", "colour": "white"},
                             "why": "An invented delivery."}, "SCHEMA_UNKNOWN_FIELD"),
     ), python=_REFUSED),
-    Case("add_record/key_order", (
+    # The board of the edits has room for these collections (`cases_create`).
+    Case("edit_record/references", (
         _row(_BOATS, {"zustand": "gut", "name": "Alte Möwe", "farbe": "blau", "Ölstand": 3, "港": "north pier"},
              new_collection={"natural_key": ["name"]}),
         Step("query_records", {"collection": _BOATS}, READ),
@@ -837,7 +839,9 @@ from .cases_changes import CASES as _CHANGES  # noqa: E402
 from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
+from .cases_links import CASES as _LINKED  # noqa: E402
+from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 
-CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_TOTALS)
+CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE)
 BY_ID = {case.id: case for case in CASES}

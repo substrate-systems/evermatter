@@ -288,7 +288,7 @@ impl Draft {
             Some((name.clone(), serde_json::from_value::<Spec>(spec).ok()?))
         });
         let specs = specs.collect::<Option<Vec<_>>>().ok_or_else(|| back(ArgsUnported))?;
-        values::accepted(&specs, given, None)?;
+        values::checked(&specs, given)?;
 
         let name = facts.names.folder(&title, unicode).ok_or_else(|| back(ArgsUnported))?;
         let manifest = format!("{}{name}{}", facts.path.0, facts.path.1);

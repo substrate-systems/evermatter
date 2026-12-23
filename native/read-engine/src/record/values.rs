@@ -6,6 +6,8 @@
 use rusqlite::types::Value as Cell;
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::links::Links;
+use super::{governance, Target};
 use crate::calendar::{self, iso_date};
 use crate::cells::{Codec, MASK_BITS};
 use crate::json::J;
@@ -17,32 +19,42 @@ use crate::save::Refusal;
 
 /// A row's values as JSON may take this many bytes here, half of what Python lets one value have.
 const MAX_BYTES: usize = 16 * 1024;
-/// The fields that also say who may read the row (`governance.row_metadata`), and the stamp of a file's view.
-const GOVERNING: [&str; 4] = ["tags", "classes", "sensitivity", "exomem_view"];
 /// `native_temporal._INITIAL_FORMAT`.
 const INITIAL_FORMAT: i64 = 1;
 
-/// The values of a row in the order of the caller, once each is one that Python stores as it was sent. An edit goes on
-/// from the values that are `stored`.
+/// The values of a row in the order of the caller, once each is one that Python stores as it was sent, or a link by the
+/// reference of its page. An edit goes on from the values that are `stored`, and `given` names what the call gives.
 pub fn accepted(
-    fields: &[(String, Spec)], sent: Vec<(String, J)>, stored: Option<&[(String, J)]>,
+    store: &Connection, target: &Target, links: &mut Links, mut sent: Vec<(String, J)>, given: &[String],
+    stored: Option<&[(String, J)]>,
 ) -> Result<Vec<(String, J)>, Refusal> {
-    require(sent.iter().all(|(name, _)| fields.iter().any(|(field, _)| field == name)), ArgsUnported)?;
+    let (fields, key) = (&target.found.fields, &target.found.natural_key);
     for (name, spec) in fields {
-        require(!GOVERNING.contains(&name.as_str()), CollectionShape)?;
-        let value = sent.iter().find(|(sent, _)| sent == name).map(|(_, value)| value);
-        require(!spec.required || value.is_some_and(|value| *value != J::Null), ArgsUnported)?;
+        let value = sent.iter_mut().find(|(sent, _)| sent == name).map(|(_, value)| value);
+        let held = stored.and_then(|stored| stored.iter().find(|(held, _)| held == name)).map(|(_, held)| held);
+        governance::require_registered(&links.rules, name, spec, value.as_deref(), held)?;
         if let Some(value) = value {
-            // Python resolves a new link to a page and reads a new number in its unit.
-            let is_kept = stored.is_some_and(|stored| stored.iter().any(|(held, kept)| held == name && kept == value));
-            require((is_kept || !spec.links() && spec.unit.is_none()) && spec.references.is_none(), CollectionShape)?;
-            require(spec.admits(value) && complete(spec, value) && plain(value), ArgsUnported)?;
+            // Python reads a new number in its unit.
+            let is_kept = held == Some(&*value);
+            require(is_kept || spec.unit.is_none(), CollectionShape)?;
+            *value = links.canonical(store, name, spec, value, given.contains(name), key.contains(name))?;
         }
     }
-    let values = J::Obj(sent);
+    checked(fields, sent)
+}
+
+/// The values, once each is of its declared type and one that YAML gives back as it is.
+pub fn checked(fields: &[(String, Spec)], values: Vec<(String, J)>) -> Result<Vec<(String, J)>, Refusal> {
+    require(values.iter().all(|(name, _)| fields.iter().any(|(field, _)| field == name)), ArgsUnported)?;
+    for (name, spec) in fields {
+        let value = values.iter().find(|(sent, _)| sent == name).map(|(_, value)| value);
+        require(!spec.required || value.is_some_and(|value| *value != J::Null), ArgsUnported)?;
+        require(value.is_none_or(|value| spec.admits(value) && complete(spec, value) && plain(value)), ArgsUnported)?;
+    }
+    let values = J::Obj(values);
     require(values.canonical().len() <= MAX_BYTES, ArgsUnported)?;
-    let J::Obj(sent) = values else { unreachable!("it is built above") };
-    Ok(sent)
+    let J::Obj(values) = values else { unreachable!("it is built above") };
+    Ok(values)
 }
 
 /// Whether a written object holds a value for each property that is required (`_validate_field_value` with `non_null`).
