@@ -106,8 +106,6 @@ fn decider(command: Command) -> Option<Decide> {
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
         Command::SupersedeNote
-        | Command::SaveEvidence
-        | Command::SaveSource
         | Command::DecideReviewItem
         | Command::DismissSaves
         | Command::MemorySettings
