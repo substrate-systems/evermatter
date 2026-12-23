@@ -513,7 +513,10 @@ def test_a_kept_file_save_stays_while_the_vault_lacks_its_words(
 
 
 @_BOTH_LANES
-@_WORDS
+@pytest.mark.parametrize("words", [
+    {"text": "Card text."}, {"note": "The card of the spring visit."},
+    {"note": "The card of the spring visit.\r\n\r\n## Back\r\n\r\nRoom 4."},
+], ids=["transcription", "note", "note-with-a-heading"])
 @_EITHER_WAY
 def test_a_kept_file_save_closes_when_the_vault_holds_its_words_too(
     vault: Path, cards: _Cards, words: dict[str, str], again: bool,
@@ -560,13 +563,16 @@ def test_a_kept_save_that_stores_one_file_and_leaves_out_the_text_of_another_sta
 
 
 @pytest.mark.parametrize("cards", ["save_source"], indirect=True)
-@pytest.mark.parametrize("title", ["Tide note", "Another note"], ids=["same-title", "other-title"])
+@pytest.mark.parametrize(("sent", "differs"), [
+    ({}, None), ({"title": "Another note"}, "title"), ({"options": {"custody_only": True}}, "custody_only"),
+], ids=["whole", "other-title", "custody-only"])
 def test_a_text_save_sent_again_that_finds_its_copy_closes_its_row_only_with_all_its_fields(
-    vault: Path, cards: _Cards, title: str,
+    vault: Path, cards: _Cards, sent: dict, differs: str | None,
 ) -> None:
-    text = {**cards.sent, "title": "Tide note", "content": "High water at the pier is at noon.\n"}
+    landed = {**cards.sent, "title": "Tide note", "content": "High water at the pier is at noon.\n"}
+    text = {**landed, **sent}
     with _local_session("session-b"):
-        assert "error" not in _mcp_call(cards.mcp, "save_source", {**text, "title": title})
+        assert "error" not in _mcp_call(cards.mcp, "save_source", landed)
     with _Hold(cards.holder, vault):
         ref = _mcp_call(cards.mcp, "save_source", text)["error"]["kept"]["ref"]
     stored = _vault_files(vault)
@@ -575,10 +581,10 @@ def test_a_text_save_sent_again_that_finds_its_copy_closes_its_row_only_with_all
     reply = _mcp_call(cards.mcp, "save_source", text)
 
     assert reply["capture_outcome"] == "reused" and _vault_files(vault) == stored, reply
-    if title == text["title"]:
+    if differs is None:
         assert _kept_row(vault, ref)["state"] == "applied"
         return
-    assert "title" in reply["next_action"] and _open(vault, ref)
+    assert differs in reply["next_action"] and _open(vault, ref)
     assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "kept"}
     assert _open(vault, ref) and _kept_row(vault, ref)["arguments"] is not None
 
@@ -759,12 +765,13 @@ def test_a_source_file_saved_again_names_each_field_that_its_page_does_not_hold(
         "title": "Another card", "source_kind": "field-notebook", "why": "another reason",
         "url": "https://example.com/pier",
         "tags": ["Pier"], "projects": ["pier"], "document_form": "abstract", "sensitivity": [],
-        "options": {"link": {**post, "url": "https://example.com/pier", "description": "Low water at six."}},
+        "options": {"link": {**post, "url": "https://example.com/pier", "description": "Low water at six."},
+                    "custody_only": True},
     })
     reply = cards.land(1)
     fields = [row["field"] for row in reply["files"][0]["fields_not_applied"]]
     assert fields == ["title", "source_kind", "url", "tags", "why_captured", "projects", "sensitivity",
-                      "document_form", "link"]
+                      "document_form", "custody_only", "link"]
     assert all(field in reply["next_action"] for field in fields)
 
 

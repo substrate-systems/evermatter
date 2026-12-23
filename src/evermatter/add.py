@@ -821,6 +821,7 @@ def add(
                 title=title, kind=kind.key, url=url, tags=_clean_tags(tags), why_captured=why_captured,
                 domain=domain_resolution.key if domain_resolution else None,
                 projects=list(dict.fromkeys(projects or ())), document_form=_form_key(vault_root, document_form),
+                custody_only=custody_only,
             ))
         duplicate_unavailable = not lookup.available
         if url and url.strip():
@@ -1472,7 +1473,7 @@ def correction_carry(old_source: str) -> dict[str, object]:
 def _fields_not_applied(
     hit: duplicates.Duplicate, *, declared_sensitivity: Sequence[str] | None, title: str | None, kind: str,
     url: str | None, tags: list[str], why_captured: str | None, domain: str | None, projects: list[str],
-    document_form: str | None,
+    document_form: str | None, custody_only: bool | None,
 ) -> list[dict[str, object]]:
     """The `{field, provided, kept}` rows of the caller-provided fields that the earlier Source `hit` holds otherwise.
 
@@ -1480,13 +1481,13 @@ def _fields_not_applied(
     """
     kept = hit.payload.frontmatter
     why = "\n".join(why_captured.strip().splitlines()) if why_captured and why_captured.strip() else None
-    provided_url = url.strip() if url and url.strip() else None
+    provided_url, kept_url = url.strip() if url and url.strip() else None, kept.get("url")
     return [
         {"field": field_name, "provided": provided, "kept": stored}
         for field_name, provided, stored in (
             ("title", None if title is None else title.strip(), kept.get("title")),
             ("source_kind", kind, kept.get("source_type")),
-            ("url", provided_url, kept.get("url")),
+            ("url", provided_url, kept_url.strip() if isinstance(kept_url, str) else kept_url),
             ("tags", tags or None, kept.get("tags") or None),
             ("why_captured", why, stored_why(hit.payload.text)),
             ("domain", domain, kept.get("domain")),
@@ -1494,6 +1495,7 @@ def _fields_not_applied(
             ("sensitivity", None if declared_sensitivity is None else list(declared_sensitivity),
              kept.get("sensitivity") or None),
             ("document_form", document_form, kept.get("document_form")),
+            ("custody_only", custody_only, kept.get("custody_only") is True),
         )
         if provided is not None and (
             sorted(provided) != sorted(map(str, stored or [])) if isinstance(provided, list) else provided != stored
@@ -1513,7 +1515,8 @@ def fields_left_out(
     vault_root: Path, hit: duplicates.Duplicate, *, title: str | None, source_type: str, domain: str | None = None,
     url: str | None = None, tags: list[str] | None = None, why_captured: str | None = None,
     projects: list[str] | None = None, sensitivity: Sequence[str] | None = None, document_form: str | None = None,
-    link: Mapping[str, str] | None = None, discussion: str | None = None, **_unworded: object,
+    link: Mapping[str, str] | None = None, discussion: str | None = None, custody_only: bool | None = None,
+    **_unworded: object,
 ) -> tuple[dict[str, str | None], ...]:
     """What the caller says about a file that the earlier Source `hit` of these bytes does not hold, as text values.
 
@@ -1535,7 +1538,7 @@ def fields_left_out(
     rows = _fields_not_applied(
         hit, declared_sensitivity=classes, title=title, kind=kind, url=url, tags=_clean_tags(tags),
         why_captured=why_captured, domain=topic, projects=list(dict.fromkeys(projects or ())),
-        document_form=_form_key(vault_root, document_form),
+        document_form=_form_key(vault_root, document_form), custody_only=custody_only,
     )
     kept = hit.payload.frontmatter
     if link:
