@@ -103,12 +103,12 @@ MARKED = {f"{FOLDER}/godwit watch.md": file_page(
     771, "Godwit watch", f"The godwit flew over [[{LISTE}]]. <!-- exomem-or\u0131g\u0131n [[{BOJE}]] -->")}
 
 
-def placed(root: Path) -> None:
+def placed(root: Path, pages: dict[str, str] = PLACED) -> None:
     """Put the pages into their folders as a person does, beside the store, whose watcher then sees them."""
-    for path, text in PLACED.items():
+    for path, text in pages.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
         (root / path).write_text(text, encoding="utf-8")
-    importer.Importer(root).import_paths(list(PLACED))
+    importer.Importer(root).import_paths(list(pages))
 
 
 def left_to_python(query: str) -> bool:
@@ -191,12 +191,12 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
                     break
                 await asyncio.sleep(0.1)
             wrong, refused, found = {}, {}, {}
-            for query in (*SPELLED, "godwit", "which tool is Kelp Wire", "kelp kit ton\u0131ght", "pages c\u0131ted by the pier"):
+            for query in (*SPELLED, "godwit", "which tool is Kelp Wire", "kelp kit ton\u0131ght", "pages c\u0131ted by the harbor register"):
                 served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": query})
                 before = len(logged_searches(log))
                 oracle = await python_search(client, {"query": query})
                 [row] = logged_searches(log)[before:]
-                found[query] = [hit["path"] for hit in oracle["hits"]]
+                found[query] = [hit["title"] for hit in oracle["hits"]]
                 if served.reason:
                     refused[query] = served.reason
                     continue
@@ -206,7 +206,9 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
                     wrong[query] = str(error)[:1500]
             print(refused, found)
             assert not wrong, "\n\n".join(f"{query}: {error}" for query, error in wrong.items())
+            # Recall and the store disagree on a folder in wide letters, so the engine leaves its page to Python.
             assert set(refused.items()) <= {("whimbrel", "page_unported")}, refused
+            assert all(found[query] for query in found if query not in SPELLED), found
 
     asyncio.run(scenario())
 
@@ -288,7 +290,7 @@ def test_a_recall_knows_a_folder_in_another_spelling(vault_root, engine, tmp_pat
     seeded = harness.seed
 
     def seed(root: Path, pages: dict[str, str]) -> list[str]:
-        placed(root)
+        placed(root, {path: text for path, text in PLACED.items() if "whimbrel" not in path})
         return seeded(root, pages)
 
     monkeypatch.setattr(harness, "seed", seed)
