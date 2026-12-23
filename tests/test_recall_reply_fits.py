@@ -655,6 +655,21 @@ def test_the_next_step_never_points_at_a_block_that_was_cut(vault: Path, reply_t
             assert any(reply[name].get(key) for key in ("items", "turn_items", "candidates")), size
 
 
+def test_the_next_step_names_the_turn_slice_only_while_the_reply_holds_it(vault: Path, reply_text) -> None:
+    packet = _packet()
+    packet["next_action"] = {
+        "state": "task_read", "tool": "read_page", "say": read_next_action.task_read_say(packet),
+    }
+    assert "turn slice first" in packet["next_action"]["say"]
+    named = 0
+    for size in range(SIZES[0], SIZES[-1], 150):
+        reply = json.loads(reply_text(packet, max_chars=size))
+        if "turn slice" in reply["next_action"]["say"]:
+            assert reply["turn_slice"]["items"] and reply["task_context"]["candidates"], size
+            named += 1
+    assert named
+
+
 def test_a_reset_survives_every_size(vault: Path, reply_text) -> None:
     """The order to discard what the agent holds is a restriction, so a short reply must not lose it."""
     packet = _packet(agenda=None, next_action={"state": "method_reset", "tool": "read_page",

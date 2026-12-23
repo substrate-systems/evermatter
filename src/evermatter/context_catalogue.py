@@ -45,6 +45,7 @@ from . import (
     freshness,
     lifecycle_statuses,
     note_types,
+    page_description,
     page_fields,
     recap_folder,
     request_budget,
@@ -439,6 +440,10 @@ class ContextCatalogue:
     def tags_filled(self) -> bool:
         """Whether one full fold has stored every entry's tags since `entry_tags` was added."""
         return self._meta("entry_tags_filled") == "1"
+
+    def descriptions_current(self) -> bool:
+        """Whether one full fold has made every description as the code and the contact categories make it now."""
+        return self._meta("description_basis") == page_description.basis(page_description.contact_labels(self.vault_root))
 
     def freshness_stamp(self) -> str:
         return self._meta("freshness_key") or ""
@@ -908,7 +913,7 @@ class ContextCatalogue:
         `expected` binds a path to the file signature a freshness delta
         observed; a file that differs is left in `pending`. `limit` folds that
         many pages and leaves the rest in `pending`. `fill_tags` runs one full fold when the
-        entries' tags were never stored: only a background pass sets it, since a full fold ignores `limit`.
+        entries' tags were never stored, or their descriptions were made on another basis: only a background pass sets it, since a full fold ignores `limit`.
         `prove` is the graph's cold-proof mode: a request passes `SINGLE_FLIGHT`, so a graph
         proof another reader is running, or one a managed request starts in the background,
         leaves the stored edges as they are and the catalogue reports them `warming`.
@@ -1088,6 +1093,8 @@ class _Fold:
         })
         # The frontmatter keys of the identity role, read once: a fold judges every page by them.
         self.identity_fields = page_fields.identity_fields(vault_root)
+        #: The category spellings that no description serves, read once: a fold judges every page by them.
+        self.contact = page_description.contact_labels(vault_root)
         self.prove = prove
         self.registry = activation_conventions.load_conventions(vault_root)
         self.skip_folders = self.registry.conventions.skip_folders
@@ -1238,6 +1245,9 @@ class _Fold:
             or self.meta.get("conventions_hash") != self.registry.conventions_hash
             # Rows from before `entry_tags` hold no tags: one full fold stores them, with no wipe.
             or (fill_tags and self.meta.get("entry_tags_filled") != "1")
+            # A page's bytes do not say that its description is made in another way now, or that a category joined the
+            # contact role. The rows stay served until that fold lands, as they do for the tags.
+            or (fill_tags and self.meta.get("description_basis") != page_description.basis(self.contact))
         )
 
     def _read_edges(self) -> None:
@@ -1483,6 +1493,7 @@ class _Fold:
             page.body,
             rel,
             limit=vault_skills.DESCRIPTION_MAX_CHARS if skill else working_set_index.LEDE_MAX_CHARS,
+            contact=self.contact,
         )
         thread_key = thread_order = ""
         if entry_kind == KIND_THREAD:
@@ -1613,6 +1624,7 @@ class _Fold:
         }
         if self.full:
             updates["entry_tags_filled"] = "1"
+            updates["description_basis"] = page_description.basis(self.contact)
         if freshness_stamp is not None:
             updates["freshness_key"] = freshness_stamp
         return updates
@@ -1700,13 +1712,19 @@ def _title(*candidates: object) -> str:
     return ""
 
 
-def _describe(summary: object, body: str, rel: str, *, limit: int = working_set_index.LEDE_MAX_CHARS) -> tuple[str, str]:
+def _describe(
+    summary: object, body: str, rel: str, *, limit: int = working_set_index.LEDE_MAX_CHARS,
+    contact: frozenset[str] = frozenset(),
+) -> tuple[str, str]:
     """A one-line description and its origin: the authored `summary`, else the page's lede, else none.
 
     Every wikilink is removed whole before the text is normalised and cut, so no cut
     can fall inside one. A link the egress guard reads would make the description's
     fate depend on whether the linked page exists and is withheld, which tells a
     caller that it exists.
+
+    The lede is read from the page's prose without its headings and its `contact` lines (`page_description.prose`), so
+    a list right under a heading describes its page and a phone number never does.
     """
     from . import provenance
     from .governance import egress
@@ -1717,7 +1735,7 @@ def _describe(summary: object, body: str, rel: str, *, limit: int = working_set_
             return summary[:limit], ORIGIN_AUTHORED
     # Read withheld, as the activation signature does: an origin carrier is never a lede.
     prose = egress.without_wikilinks(provenance.withheld_prose(body, owner_path=rel)) if body else ""
-    lede = " ".join(working_set_index.lede(prose).split())
+    lede = " ".join(working_set_index.lede(page_description.prose(prose, contact)).split())
     return (lede, ORIGIN_LEDE) if lede else ("", ORIGIN_NONE)
 
 
@@ -2027,7 +2045,7 @@ def ensure_unlisted(
     if not _managed():
         if (
             freshness_stamp and catalogue.freshness_stamp() == freshness_stamp
-            and not catalogue.pending() and catalogue.tags_filled()
+            and not catalogue.pending() and catalogue.tags_filled() and catalogue.descriptions_current()
         ):
             return READY, catalogue, index_stale
         with _inline_lock(root.absolute()):
@@ -2049,6 +2067,8 @@ def _advance(
     if not catalogue.tags_filled():
         # The fill is a full fold, so it also brings in the freshness delta.
         return _catch_up(root, freshness_stamp, fold, "tags_not_filled", cold=cold)
+    if not catalogue.descriptions_current():
+        return _catch_up(root, freshness_stamp, fold, "descriptions_not_current", cold=cold)
     return _advance_delta(root, catalogue, index, freshness_stamp, fold, cold=cold)
 
 

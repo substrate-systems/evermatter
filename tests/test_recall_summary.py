@@ -6,7 +6,8 @@ import json
 
 import pytest
 
-from evermatter import recall_summary, vocabulary_delta
+from evermatter import read_next_action, recall_summary, vocabulary_delta
+from evermatter._hooks import evermatter_retrieve_nudge
 
 #: Every recall summary ends by naming the vault that answered (name-the-serving-vault): an unlabelled
 #: personal install calls itself so. These cases check the sentence before that name.
@@ -132,8 +133,32 @@ class TestUserSummary:
         packet = _packet()
         recall_summary.attach(packet)
         assert packet["user_summary"] == (
-            "Memory found 3 leads for this message, including Depot ledger, Rosters and Knowledge Base/Notes/c.md. "
+            "Memory found 3 leads for this message, including Rosters, Depot ledger and Knowledge Base/Notes/c.md. "
             "Open one with read_page before relying on it." + VAULT
+        )
+
+    def test_the_page_the_message_reached_comes_before_many_candidates(self):
+        packet = _packet(
+            task_context={"candidates": [{"ref": f"s{n}", "title": f"Coding session {n}"} for n in range(11)]},
+            turn_slice={"state": "ready", "items": [{"ref": "shed", "title": "Garden shed", "match": "resolved"}]},
+            positions={},
+        )
+        recall_summary.attach(packet)
+        assert packet["user_summary"].startswith(
+            "Memory found 12 leads for this message, including Garden shed, Coding session 0 and Coding session 1."
+        )
+
+    def test_a_full_slice_leaves_a_place_for_the_best_candidate(self):
+        """The packet does not say whether a candidate fits better than the slice, so the first one is always named."""
+        packet = _packet(
+            task_context={"candidates": [{"ref": "shed", "title": "Garden shed"}, {"ref": "s", "title": "Session"}]},
+            turn_slice={"state": "ready", "items": [
+                {"ref": f"p{n}", "title": f"Paint {n}", "match": "related"} for n in range(4)
+            ]},
+        )
+        recall_summary.attach(packet)
+        assert packet["user_summary"].startswith(
+            "Memory found 7 leads for this message, including Paint 0, Paint 1 and Garden shed."
         )
 
     def test_one_lead(self):
@@ -446,7 +471,7 @@ class TestLimits:
             "Recall serves only the newest rows of the Records collections it reaches, and this recall was incomplete: check query_records before saying what the person has, bought or planned.",
         ]
         assert packet["user_summary"] == (
-            "Memory found 2 leads for this message, including A lead and Rosters. "
+            "Memory found 2 leads for this message, including Rosters and A lead. "
             "Open one with read_page before relying on it. "
             "Memory could not search everything; see limits." + VAULT
         )
@@ -782,3 +807,27 @@ def test_a_lead_keeps_its_trimmed_links_and_expand_restores_them_whole():
     full = recall_summary.project(packet, "full")
     assert "The dog lives at the stable." not in json.dumps(full["diagnostics"])
     assert recall_summary.expand(full)["task_context"]["candidates"][0]["links"] == [link]
+
+
+class TestTaskReadStep:
+    """The step that says what to open names the turn slice first, and only while the slice lists something."""
+
+    SLICE = {"state": "ready", "items": [{"ref": "shed", "title": "Garden shed", "match": "resolved"}]}
+    EMPTY = {"state": "empty", "items": []}
+    LEADS = {"candidates": [{"ref": "s", "title": "Session"}], "methods": {"items": []}}
+    METHODS = {"candidates": [], "methods": {"items": [{"ref": "m", "source_ref": "m"}]}}
+
+    @pytest.mark.parametrize("task", [LEADS, METHODS], ids=["candidates", "methods-alone"])
+    @pytest.mark.parametrize("turn_slice, first", [(SLICE, True), (EMPTY, False), (None, False)])
+    def test_the_step_names_what_the_reply_holds(self, task, turn_slice, first):
+        packet = {"map": {}, "task_context": task} | ({"turn_slice": turn_slice} if turn_slice else {})
+        move = read_next_action.move(packet)
+        assert move["state"] == "task_read"
+        assert ("turn slice first" in move["say"]) is first
+        assert "task context" in move["say"]
+
+    def test_the_hook_holds_the_same_sentences(self):
+        spelled = read_next_action.templates("`recall_context`", "`read_page`", "`search_memory`")
+        held = evermatter_retrieve_nudge._COMPAT_NEXT_ACTION
+        assert held == spelled
+        assert any("turn slice first" in text for text in held.values())

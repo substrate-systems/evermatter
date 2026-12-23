@@ -311,6 +311,9 @@ _COMPAT_NEXT_ACTION = {'ambiguous': 'These candidates need a choice. Call `recal
                 'Sources; an empty slice is not proof of absence.',
  'task_read': 'Use `read_page` to open a read ref from the task context before relying on it. Read '
               'its scope and exclusions before applying it within existing authority.',
+ 'task_read_slice': 'Use `read_page` to open a ref from the turn slice first, then from the task '
+                    'context, before relying on it. Read its scope and exclusions before applying '
+                    'it within existing authority.',
  'task_refresh': 'Recall ran out of time before it finished its context. Call `recall_context` '
                  'again with the same turn and `trigger` set to `task_refresh`.',
  'unfinished': 'Recall did not finish searching and found no lead. Use `search_memory` with the '

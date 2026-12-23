@@ -193,6 +193,11 @@ def projection_categories(registry: RoleRegistry, projection: str) -> frozenset[
     return frozenset(category for role in registry.roles.values() if role.projection == projection for category in role.categories)
 
 
+def intent_categories(registry: RoleRegistry, intent: str) -> frozenset[str]:
+    """Categories declared by every effective role that only this intent shape selects."""
+    return frozenset(category for role in registry.roles.values() if role.intent == intent for category in role.categories)
+
+
 def _finding(code: str, field_name: str, message: str) -> dict[str, str]:
     return {"code": code, "field": field_name, "message": message}
 

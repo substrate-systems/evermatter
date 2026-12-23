@@ -1116,6 +1116,22 @@ def parse_categories(raw: str) -> tuple[tuple[str, str], ...]:
     return pairs
 
 
+def category_keys(raw: str) -> tuple[str, ...]:
+    """The canonical keys of an authored category list; none when the text is not one."""
+    try:
+        return tuple(key for _raw, key in parse_categories(raw))
+    except ValueError:
+        return ()
+
+
+def compact_categories(line: str) -> tuple[str, ...]:
+    """The canonical category keys of a compact observation line (`- [category] text`); none for any other line."""
+    match = _COMPACT_RE.match(line)
+    if match is None or match.group("label").strip() in _TASK_LABELS or not match.group("tail")[:1].isspace():
+        return ()
+    return category_keys(match.group("label"))
+
+
 def render_categories(keys: Iterable[str]) -> str:
     """The canonical text of a category list, as a compact bracket or a rich `category` row holds it."""
     return ", ".join(keys)

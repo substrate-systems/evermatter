@@ -14,6 +14,8 @@ MAX_CHARS = 240
 POINTER = "Follow `next_action` when present."
 #: How the move to the catalogue begins. A reply that holds only a part of the catalogue says that instead (`recall_fit`).
 SKILLS_LISTED = "The owner's own skills and collections are listed in this recall."
+#: The text of the `task_read` step when the turn slice has items. A key of `templates`, never a `state` of a move.
+TASK_READ_SLICE = "task_read_slice"
 # Setting, read like the other media settings (`EVERMATTER_<NAME>`, else the machine's config key, else the default):
 # the seconds each side of a hit's matched moment that its media move reads.
 WINDOW_HALF_SETTING = "media_moment_window_half_seconds"
@@ -29,6 +31,8 @@ def templates(activate: str, read: str, search: str) -> dict[str, str]:
         "method_selected": f"A saved skill or collection fits this turn: follow its contract in the returned methods where it fits, within existing authority; a skill's result says how to follow it. Use {read} on its read ref first when the contract is cut.",
         "skill_check": f"{SKILLS_LISTED} If one covers this turn, use {read} on it and follow it within existing authority before answering; a skill's result says how to follow it.",
         "task_read": f"Use {read} to open a read ref from the task context before relying on it. Read its scope and exclusions before applying it within existing authority.",
+        # The same step while the turn slice lists something (`task_read_say`): it names first what the message reached.
+        TASK_READ_SLICE: f"Use {read} to open a ref from the turn slice first, then from the task context, before relying on it. Read its scope and exclusions before applying it within existing authority.",
         "review_due": "Apply the served stance with its review caveat; its check date has passed, so verify it before relying on it.",
         "slice_empty": f"Map and slice cover compiled material only. Use {search} for captured Sources; an empty slice is not proof of absence.",
         # The text a REST or hook caller sees and the hook's fallback: it holds the hook's continuity itself, and the
@@ -329,17 +333,26 @@ def move(
     return _move_for(selected, packet, turn)
 
 
+def _templates() -> dict[str, str]:
+    return templates(
+        capabilities.active_call_text("activate_context", {}),
+        capabilities.active_call_text("read_memory", {}),
+        capabilities.active_call_text("search_memory", {}),
+    )
+
+
+def task_read_say(packet: Mapping[str, Any]) -> str:
+    """The sentence of the `task_read` step for what `packet` holds: the turn slice comes first when it lists something."""
+    return _templates()[TASK_READ_SLICE if (packet.get("turn_slice") or {}).get("items") else "task_read"]
+
+
 def _move_for(selected: str, packet: Mapping[str, Any], turn: str) -> dict[str, Any] | None:
     command = {activation_result.INDEX_WARMING: "search_memory", "ambiguous": "activate_context", "slice_empty": "search_memory", "related": "read_memory", "task_read": "read_memory", "skill_check": "read_memory", "task_refresh": "activate_context", "refresh_cut": "search_memory", "unfinished": "search_memory"}.get(selected)
     if command is not None and not _callable(command):
         return None
     if selected == "media_view":
         return _media_view_move(packet)
-    text = templates(
-        capabilities.active_call_text("activate_context", {}),
-        capabilities.active_call_text("read_memory", {}),
-        capabilities.active_call_text("search_memory", {}),
-    )[selected]
+    text = task_read_say(packet) if selected == "task_read" else _templates()[selected]
     if len(text) > MAX_CHARS:
         raise ValueError("next-action prose exceeds its protocol bound")
     result = {"state": selected, "say": text}

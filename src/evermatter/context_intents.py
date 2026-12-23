@@ -49,7 +49,8 @@ NOT_A_PERSON_NOUN = frozenset({"lens", "lenses"})
 POSSESSIVE_PRONOUNS = frozenset({"their", "her", "his"})
 PRONOUN_OBJECTS = frozenset({"him", "her", "them"})
 #: The intent names a role may declare.
-INTENTS = frozenset({"contact"})
+CONTACT = "contact"
+INTENTS = frozenset({CONTACT})
 _WORD = re.compile(r"[^\W_]+", re.UNICODE)
 
 

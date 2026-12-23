@@ -59,6 +59,8 @@ _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be l
 _LIMIT_RULES_OFF = "Rules in force were not checked: that check is turned off on this server."
 
 _LIMIT_CAP = 4
+#: How many leads the summary names.
+_NAMED_MAX = 3
 
 #: The blocks `limits` names in words, never by key.
 _BLOCK_NAMES = {
@@ -260,11 +262,28 @@ def _items(block: Any, *keys: str) -> list[Mapping[str, Any]]:
 
 
 def _leads(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
-    """The leads a summary counts: task-context candidates, turn-slice items and position items."""
-    leads = _items(packet.get("task_context"), "candidates")
-    leads += _items(packet.get("turn_slice"))
+    """The leads a summary counts: turn-slice items, task-context candidates and position items.
+
+    The slice comes first: it holds what the message itself reached, and a page in it is never a candidate too.
+    """
+    leads = _items(packet.get("turn_slice"))
+    leads += _items(packet.get("task_context"), "candidates")
     leads += _items(packet.get("positions"))
     return leads
+
+
+def _named(packet: Mapping[str, Any]) -> list[str]:
+    """The titles of up to three leads, in the order of `_leads`, always with the first candidate among them.
+
+    A slice item says how the message reached it and a candidate does not, so the packet cannot say which of the two
+    fits better: a full slice leaves the last place to the best candidate.
+    """
+    titles = [title for item in _leads(packet) if (title := _title(item))]
+    ahead = sum(1 for item in _items(packet.get("turn_slice")) if _title(item))
+    best = next(filter(None, map(_title, _items(packet.get("task_context"), "candidates"))), "")
+    if best and ahead >= _NAMED_MAX:
+        return [*titles[:_NAMED_MAX - 1], best]
+    return titles[:_NAMED_MAX]
 
 
 def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
@@ -494,7 +513,7 @@ def _user_summary(
 
     leads = _leads(packet)
     if leads:
-        titles = [_title(item) for item in leads if _title(item)][:3]
+        titles = _named(packet)
         if len(leads) == 1:
             summary = _SUMMARY_LEAD_ONE.replace("<titles>", _join_names(titles or [""]))
         else:

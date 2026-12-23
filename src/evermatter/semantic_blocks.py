@@ -380,6 +380,18 @@ def interpret_semantic_blocks(
     return SemanticBlockDocument(blocks=blocks, errors=errors, warnings=warnings)
 
 
+def heading(line: str) -> tuple[int, str] | None:
+    """The level and title of a heading line, else None."""
+    match = _HEADING_RE.match(line)
+    return None if match is None else (len(match.group(1)), match.group(2).strip())
+
+
+def opened_fence(line: str) -> tuple[str, int] | None:
+    """The character and length of the code fence that a line outside any fence opens, else None."""
+    match = _FENCE_RE.match(line)
+    return None if match is None else (match.group("fence")[0], len(match.group("fence")))
+
+
 def _closes_fence(line: str, fence_char: str, fence_length: int) -> bool:
     match = _FENCE_RE.match(line)
     if match is None:
@@ -421,8 +433,14 @@ def _has_substantive_body(body: str) -> bool:
 
 
 def _is_reserved_metadata_row(line: str) -> bool:
+    return reserved_metadata_row(line) is not None
+
+
+def reserved_metadata_row(line: str) -> tuple[str, str] | None:
+    """The key and value of a `- key: value` row that the unit language owns, else None."""
     match = _METADATA_RE.match(line)
-    return bool(match and normalize_label(match.group(1)) in _RESERVED_METADATA_KEYS)
+    key = normalize_label(match.group(1)) if match else ""
+    return (key, match.group(2).strip()) if match and key in _RESERVED_METADATA_KEYS else None
 
 
 def first_block_body(markdown: str, block_type: str) -> str | None:
