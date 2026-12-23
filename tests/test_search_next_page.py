@@ -142,7 +142,7 @@ def test_a_page_that_holds_every_match_keeps_its_plain_count(tmp_path: Path) -> 
 def test_the_deepest_pool_ends_the_pages_and_says_how_to_find_others(tmp_path: Path) -> None:
     """Catches pages that run past the deepest ranking, or a last page that claims nothing more matches."""
     vault = _lantern_vault(tmp_path, pages=106)
-    pool_end = "more may match, but no further ranked matches can be fetched."
+    pool_end = "more may match, but this search cannot show more of them."
     replies = [_search(vault, limit=40)]
     while "continuation" in replies[-1]:
         replies.append(_search(vault, limit=40, more=replies[-1]["continuation"]))
@@ -195,7 +195,7 @@ def test_a_more_value_from_another_search_or_edited_is_refused_naming_what_to_ch
     assert (other.value.code, other.value.message) == (
         "INVALID_CONTINUATION", "This more value continues a different search.",
     )
-    assert "same query, filters, scope and limit" in other.value.remediation
+    assert "same arguments as the first call" in other.value.remediation
     assert (edited.value.code, edited.value.message) == (
         "INVALID_CONTINUATION", "more is not a value that search_memory returned.",
     )
@@ -222,7 +222,60 @@ def test_the_legacy_find_tool_keeps_its_reply(tmp_path: Path) -> None:
 
     hits = commands.op_find(vault, query="lantern", result_level="page", scope="kb-only", mode="keyword", limit=4)
 
-    assert isinstance(hits, list) and len(hits) == 4
+    # The plain list it always returned: the same four notes, in the order search_memory ranks them.
+    assert isinstance(hits, list)
+    assert [Path(hit["path"]).stem for hit in hits] == _names(_search(vault, limit=4))
+    assert all("continuation" not in hit and "more_may_match" not in hit for hit in hits)
+
+
+@needs_fts5
+def test_a_guest_keeps_its_ordinary_ranked_reply(tmp_path: Path) -> None:
+    """Catches a page boundary or a next page reaching a caller that may be withheld pages."""
+    from evermatter.governance.principal import RequestPrincipal, request_scope
+
+    vault = _lantern_vault(tmp_path, pages=12)
+
+    with request_scope(RequestPrincipal(audience_id="external", surface="mcp", resolved=True)):
+        guest = _search(vault, limit=4)
+
+    assert {"more_may_match", "continuation", "offset", "list_changed"}.isdisjoint(guest)
+    assert "more may match" not in guest["user_summary"]
+    assert guest.get("next_action", {}).get("state") not in ("more_results", "narrow_search")
+
+
+_PHOTO = {"path": "Photos/a.jpg.md", "media_type": "image", "media_file": "Photos/a.jpg"}
+
+
+@pytest.mark.parametrize("paging", [
+    pytest.param({"more_may_match": True, "continuation": "rp1.x"}, id="ranked"),
+    pytest.param({"total": 9, "total_exact": True, "continuation": "ul1.x"}, id="unit-list"),
+])
+def test_a_shown_photo_leads_a_cut_page_and_the_next_page_stays_in_continuation(paging: dict) -> None:
+    """Catches the paging move and the media move overwriting each other by call order: a page
+    that shows a photo always offers it, and the same page without one always offers the next page."""
+    from evermatter import read_next_action
+
+    with_photo = read_next_action.move({"hits": [_PHOTO], **paging}, search=True)
+    without = read_next_action.move({"hits": [{"path": "Notes/lamp.md"}], **paging}, search=True)
+
+    assert with_photo is not None and with_photo["state"] == "media_view"
+    assert without is not None and without["state"] == "more_results"
+
+
+@pytest.mark.parametrize(("packet", "state"), [
+    pytest.param({"hits": [], "total": 0, "total_exact": True}, "search_miss", id="empty-first-list"),
+    pytest.param({"hits": [], "more_may_match": False}, "search_miss", id="empty-first-ranked"),
+    pytest.param({"hits": [], "total": 4, "total_exact": True, "offset": 4}, None, id="list-past-its-end"),
+    pytest.param({"hits": [], "more_may_match": False, "offset": 4}, None, id="ranking-past-its-end"),
+])
+def test_an_empty_page_reports_a_miss_only_on_the_first_page(packet: dict, state: str | None) -> None:
+    """Catches an empty first page that loses its search_miss move, or a page past the last match
+    that reports a miss for a search that found matches."""
+    from evermatter import read_next_action
+
+    move = read_next_action.move(packet, search=True)
+
+    assert (move and move["state"]) == state
 
 
 @needs_fts5
@@ -236,8 +289,32 @@ def test_a_value_that_inflates_past_its_bound_or_nests_deeply_is_refused(tmp_pat
     def spelled(raw: bytes) -> str:
         return "rp1." + base64.b32encode(zlib.compress(raw, 9)).decode("ascii").rstrip("=").lower()
 
-    for hostile in (spelled(b"0" * 2_000_000)[:4000], spelled(b"[" * 4000 + b"]" * 4000),
+    for hostile in (spelled(b"0" * 2_000_000)[:4000], spelled(b"[" * 100_000 + b"]" * 100_000),
                     spelled(b'{"v":1,"s":"' + b"0" * 50_000 + b'"}')):
         with pytest.raises(cli_ops.OpError) as refused:
             _search(vault, limit=2, more=hostile)
         assert refused.value.message == "more is not a value that search_memory returned."
+
+
+@pytest.mark.parametrize(("incomplete", "summary"), [
+    pytest.param(False, "Found 2 more matches, 4 to 5; these are the last.", id="whole-run"),
+    pytest.param(True, "Found 2 more matches, 4 to 5; more may match, but this search cannot show more of them.",
+                 id="degraded-run"),
+])
+def test_a_degraded_deep_run_never_says_these_are_the_last(incomplete: bool, summary: str) -> None:
+    """Catches a deep run that lost a lane or its deadline ending the pages with "these are the last"."""
+    from types import SimpleNamespace
+
+    ranking = [SimpleNamespace(path=f"Notes/lamp-{index}.md") for index in range(5)]
+    first = ranked_paging.RankedPage(request="r", page_size=3)
+    first.first_page(ranking[:3])
+    token = ranked_paging.encode(first.next, "r")
+    second = ranked_paging.for_request("r", limit=3, continuation=token)
+    second.note_pool(len(ranking))
+
+    page = second.page_of(ranking, incomplete=incomplete)
+    reply = ranked_paging.reply_fields(second)
+
+    assert [hit.path for hit in page] == ["Notes/lamp-3.md", "Notes/lamp-4.md"]
+    assert reply["more_may_match"] is incomplete and "continuation" not in reply
+    assert ranked_paging.summary(len(page), reply) == summary

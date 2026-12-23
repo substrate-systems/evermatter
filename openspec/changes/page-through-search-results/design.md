@@ -18,7 +18,7 @@ Rejected: a vault generation number in the value. It flags every save anywhere, 
 
 ## D3. Where the pool ends
 
-The deep ranking holds at most `POOL_DEPTH` hits. When a continued page reaches its end, no `continuation` is minted. If the ranking was full (it held `POOL_DEPTH` hits before other lanes joined), more may match beyond it: `more_may_match` stays true, the first line says that no further ranked matches can be fetched, and `next_action` suggests narrowing the query or adding a filter. If it held fewer, the line says "these are the last." A first page whose size already reaches `POOL_DEPTH` has no deeper pool, so a full one says the same pool-end outcome and carries no `continuation`.
+The deep ranking holds at most `POOL_DEPTH` hits. When a continued page reaches its end, no `continuation` is minted. If the ranking was full (it held `POOL_DEPTH` hits before other lanes joined), more may match beyond it: `more_may_match` stays true, the first line says that this search cannot show more of them, and `next_action` suggests narrowing the query or adding a filter. If it held fewer, the line says "these are the last.", unless the deep run lost part of its ranking (a lane warming or failed, a stopped scan, a deadline): its end then proves nothing, so `more_may_match` stays true and the line says more may match. A first page whose size already reaches `POOL_DEPTH` has no deeper pool, so a full one says the same pool-end outcome and carries no `continuation`.
 
 Rejected: a depth of 300, the rerank scorer's hard maximum. It needs a private depth past the public limit cap, and each continued page would cost up to three times the heaviest search a caller may ask for today. For a ranked search, narrowing is the better tool past that depth.
 
@@ -28,10 +28,11 @@ The first line is a sentence an agent can repeat to the user as is. The call tha
 
 - A page that is not full keeps "Found N matches." and no new key: the list was not cut.
 - A full first page: "Found 15 matches; more may match."
-- A continued page: "Found 15 more matches, 16 to 30; more may match.", then "Found 12 more matches, 31 to 42; these are the last." or, at a full pool's end, "Found 20 more matches, 81 to 100; more may match, but no further ranked matches can be fetched."
+- A continued page: "Found 15 more matches, 16 to 30; more may match.", then "Found 12 more matches, 31 to 42; these are the last." or, at a full pool's end, "Found 20 more matches, 81 to 100; more may match, but this search cannot show more of them."
 - A continued page with nothing left: "Found no more matches after the first 30."
 - `next_action` is `more_results` ("More may match. Call search_memory again with the same arguments and more set to this reply's continuation for the next 15.") while a `continuation` exists, and `narrow_search` at a full pool's end. It carries no `args`: the next page takes the search's own arguments, which the reply does not repeat. After a changed ranking, `more_results` adds "To start over, search again without more."
-- The paging move outranks the media move of a search: the rest of the answer is one call away, and each media hit still carries its `media_file`.
+- The media move outranks the paging move: when a page shows a picture or a recording, showing it is the move, and the next page stays one call away through `continuation`, which the first line says exists. A page with nothing to show gets the paging move. The order is fixed in one place, `read_next_action.state`, for a ranked page and a unit list alike.
+- An empty first page keeps `search_miss`, a unit list's `total: 0` included. Only a continued page past the last match (`offset` above zero) gets no move.
 
 The line never states a total. A full page is the only signal: a page shorter than its limit ran out of ranked candidates, so it holds every match the ranking found.
 
@@ -41,10 +42,15 @@ Rejected: the call in the first line. Agents repeat the first line to the user, 
 
 Each continued page costs one search at the largest public limit, which any caller may already ask for, plus digests of at most 100 hits. The depth is a constant, never read from the value; a position past the end clamps to the end. A caller's rerank bound below the depth is raised to the depth on a continued page, because `find` refuses a bound below its limit.
 
-The value is versioned (`rp1.`), zlib-compressed JSON spelled in lower-case base32, because the egress credential scrubber replaces mixed-case base64 runs and would leave the agent nothing to send back. The decoder refuses a value longer than 4096 characters, inflates at most 8 KiB through a bounded decompressor and refuses one that would inflate further, and treats a `RecursionError` from a nested payload as an edited value. It is not signed: it carries only digests of hits the owner was shown and a position in the owner's own ranking, so a forged one starts that ranking at another point and reaches nothing new. A digest of the request (query, filters, scope, limit, mode, ranking switches, pack and result level) binds it to one search. A value from another search is refused with "This more value continues a different search." and a remediation that names the arguments to keep the same; an edited or truncated one with "more is not a value that search_memory returned."
+The value is versioned (`rp1.`), zlib-compressed JSON spelled in lower-case base32, because the egress credential scrubber replaces mixed-case base64 runs and would leave the agent nothing to send back. The decoder refuses a value longer than 4096 characters, inflates at most 8 KiB through a bounded decompressor and refuses one that would inflate further, and treats a `RecursionError` from a nested payload as an edited value. It is not signed: it carries only digests of hits the owner was shown and a position in the owner's own ranking, so a forged one starts that ranking at another point and reaches nothing new. A digest of the request (query, filters, scope, limit, mode, ranking switches, `explain`, pack and result level) binds it to one search. A value from another search is refused with "This more value continues a different search." and a remediation to send the same arguments as the first call; an edited or truncated one with "more is not a value that search_memory returned."
 
 Rejected: signing the value with a server key. It would add key custody and rotation for a value that grants no access.
 
 ## D6. What keeps its reply
 
 The governed projected path keeps its own continuation contract. Restricted callers, the legacy `find` tool, passage results (`result_level="passage"`, served by passage evidence) and searches whose page a later step cuts (a pack, a person filter, a dimension check or grouping, or an exact scan stopped at its bound) keep "Found N matches." or their own notice.
+
+## Risks
+
+- The release gate runs after the cut on a continued page. `annotate_hits` both decides release and cuts to the page, and its notices take result slots; running it over the whole deep ranking would put notices for hits on other pages into this one. So a hit that release withholds shortens its page without a backfill. The cursor counts it, so no later page repeats or shows it. For an owner's unrestricted call only floors (a tombstone, a content floor) and borrowed-page refusals withhold, so the cost is a short page, not a disclosure. Moving the gate before the cut needs `annotate_hits` to release without cutting and to scope its notices to the page.
+- A degraded deep run says more may match at its end, also when nothing more matches. It errs toward one more search, not toward a false "these are the last".

@@ -70,6 +70,20 @@ While a `continuation` exists, `next_action` SHALL have state `more_results`, na
 - **WHEN** an owner searches "lantern" with limit 5 and 30 notes match
 - **THEN** `next_action` has state `more_results`, names search_memory and says "More may match. Call search_memory again with the same arguments and more set to this reply's continuation for the next 5."
 
+### Requirement: A Search Page's Move Follows One Order
+
+A search page that shows a picture or recording SHALL carry the media move, and a cut page among them SHALL keep its `continuation`. Any other cut page SHALL carry its paging move. An empty first page, a unit list with `total: 0` included, SHALL carry `search_miss`; a continued page past the last match SHALL carry no move. The order SHALL be the same for a ranked page and a unit list page.
+
+#### Scenario: A shown photo leads, and the next page stays reachable
+
+- **WHEN** a cut ranked page or unit list page shows a photo
+- **THEN** `next_action` is the media move and the reply still carries `continuation`
+
+#### Scenario: An empty first page reports a miss
+
+- **WHEN** a first page holds no match, a unit list with `total: 0` included
+- **THEN** `next_action` has state `search_miss`; a continued page past the last match carries no move
+
 ### Requirement: A Ranked Search Continues Through One Fixed-Depth Ranking
 
 Every continued page of a ranked search SHALL run the same request at one fixed depth, the largest limit one search may ask for, and cut its page from that ranking without the first page's hits, so that no first-page hit repeats. A continued page SHALL carry `offset`, `more_may_match` and, while more can be fetched, a `continuation`, and lead with "Found <n> more matches, <first> to <last>". No `more` value SHALL raise the depth.
@@ -82,17 +96,17 @@ Every continued page of a ranked search SHALL run the same request at one fixed 
 
 ### Requirement: A Ranked Search Ends At Its Deepest Pool
 
-When a continued page uses up the deep ranking, it SHALL carry no `continuation`. If that ranking was full, the page SHALL keep `more_may_match: true`, say that more may match but no further ranked matches can be fetched, and carry the `narrow_search` move. If it held fewer, the page SHALL say that these are the last. A full first page whose size reaches the depth SHALL say the same pool-end outcome and carry no `continuation`.
+A continued page that uses up the deep ranking SHALL carry no `continuation`. If that ranking was full, or the deep run lost a lane or its deadline, the page SHALL keep `more_may_match: true`, say that more may match but this search cannot show more of them, and carry the `narrow_search` move. Otherwise it SHALL say that these are the last. A full first page whose size reaches the depth SHALL say the same pool-end outcome and carry no `continuation`.
 
 #### Scenario: The deepest pool ends the pages
 
 - **WHEN** an owner pages a search with limit 40 that more notes match than the deep ranking holds
-- **THEN** the third page reads "Found 20 more matches, 81 to 100; more may match, but no further ranked matches can be fetched.", carries no `continuation` and has the `narrow_search` move
+- **THEN** the third page reads "Found 20 more matches, 81 to 100; more may match, but this search cannot show more of them.", carries no `continuation` and has the `narrow_search` move
 
 #### Scenario: A first page as deep as the pool
 
 - **WHEN** an owner searches with limit 100 and more than 100 notes match
-- **THEN** the first line reads "Found 100 matches; more may match, but no further ranked matches can be fetched." and the reply carries no `continuation`
+- **THEN** the first line reads "Found 100 matches; more may match, but this search cannot show more of them." and the reply carries no `continuation`
 
 ### Requirement: A Changed Ranking Is Marked
 
@@ -114,12 +128,12 @@ Restricted callers, callers under a read view, the governed projected path, the 
 
 ### Requirement: A Ranked Page's More Value Is Bound To Its Search
 
-A ranked page's `more` value SHALL be versioned, spelled in lower-case base32 so that the egress credential scrubber leaves it unchanged, and bound by a digest of the query, filters, scope, limit, mode, ranking switches and result level. One from another search SHALL be refused with `INVALID_CONTINUATION` and "This more value continues a different search."; an edited or unknown one with "more is not a value that search_memory returned."
+A ranked page's `more` value SHALL be versioned, spelled in lower-case base32 so that the egress credential scrubber leaves it unchanged, and bound by a digest of the query, filters, scope, limit, mode, ranking switches, `explain` and result level. One from another search SHALL be refused with `INVALID_CONTINUATION` and "This more value continues a different search."; an edited or unknown one with "more is not a value that search_memory returned."
 
 #### Scenario: A value from another search is refused
 
 - **WHEN** an owner passes the `continuation` of a "lantern" search as `more` to a "harbor" search
-- **THEN** the call fails with `INVALID_CONTINUATION`, "This more value continues a different search." and a remediation naming the same query, filters, scope and limit
+- **THEN** the call fails with `INVALID_CONTINUATION`, "This more value continues a different search." and a remediation to send the same arguments as the first call
 
 #### Scenario: An edited value is refused
 

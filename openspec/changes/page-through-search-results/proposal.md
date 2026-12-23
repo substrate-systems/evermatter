@@ -12,7 +12,7 @@ An agent that searches memory with `search_memory` cannot tell a cut page from a
 The decision: **a ranked search that was cut says so without a fake total, and continues page after page to its deepest pool.**
 
 - An owner's ranked `search_memory` search (a text or meaning search at page, unit, mixed or auto level, including a hybrid or vector unit filter search, which has no true total) leads a full page with "Found 15 matches; more may match.", carries `more_may_match` and a `continuation`, and puts the call that fetches the next page in `next_action`.
-- Later pages cut one fixed-depth ranking without the hits already shown. Once that ranking is used up, the last page says that no further ranked matches can be fetched, and `next_action` suggests narrowing the query or adding a filter.
+- Later pages cut one fixed-depth ranking without the hits already shown. Once that ranking is used up, the last page says that this search cannot show more of them, and `next_action` suggests narrowing the query or adding a filter.
 - A page that holds every match keeps "Found N matches." and its reply keys do not change.
 - A `more` value is bound to the search that returned it, and its decoder bounds the work a hostile value can cause. One from another search, or an edited one, is refused with `INVALID_CONTINUATION` naming what to keep the same.
 - Restricted callers, the governed projected path, the legacy `find` tool and passage results keep their current replies.

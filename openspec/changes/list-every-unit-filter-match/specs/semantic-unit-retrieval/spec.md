@@ -35,7 +35,7 @@ The `user_summary` of a complete list SHALL be a sentence the agent can repeat t
 
 ### Requirement: Ranked And Restricted Unit Searches Get No Count
 
-A hybrid or vector search, a restricted caller, a governed projected search, the `find` tool, and a search with a relation, person or dimension check or a dimension grouping on its hits SHALL get no `total` or `total_exact` and no unit list `continuation`. An owner's ranked `search_memory` search among them SHALL page as a ranked search, as the change `page-through-search-results` specifies; the others keep their reply.
+A hybrid or vector search, a restricted caller, a governed projected search, the `find` tool, and a search with a relation, person or dimension check or a dimension grouping on its hits SHALL get no `total` or `total_exact` and no unit list `continuation`. An owner's hybrid or vector `search_memory` search with none of those checks SHALL page as a ranked search, as the change `page-through-search-results` specifies; the others keep their reply.
 
 #### Scenario: A ranked search gives no count
 
@@ -50,12 +50,12 @@ A hybrid or vector search, a restricted caller, a governed projected search, the
 
 ### Requirement: A Unit List Continues Only Its Own Search
 
-A `more` value SHALL continue only the search that returned it. A value from a search with other query, filters, categories, kinds, scope, mode or limit SHALL be refused with `INVALID_CONTINUATION`, and its remediation SHALL name the arguments to keep the same. A value that `search_memory` did not return, including a malformed, deeply nested or oversized one, SHALL be refused with `INVALID_CONTINUATION` saying so, and SHALL NOT raise any other error.
+A `more` value SHALL continue only the search that returned it. A value from a search with other query, filters, categories, kinds, scope, mode or limit SHALL be refused with `INVALID_CONTINUATION`, and its remediation SHALL say to send the same arguments as the first call. A value that `search_memory` did not return, including a malformed, deeply nested or oversized one, SHALL be refused with `INVALID_CONTINUATION` saying so, and SHALL NOT raise any other error.
 
 #### Scenario: A value from another search is refused
 
 - **WHEN** a `continuation` of a `goal` search is sent with a `rule` filter
-- **THEN** the search is refused with `INVALID_CONTINUATION`, naming query, filters, scope and limit as what to keep the same
+- **THEN** the search is refused with `INVALID_CONTINUATION`, saying to send the same arguments as the first call
 
 #### Scenario: A crafted value is refused cleanly
 

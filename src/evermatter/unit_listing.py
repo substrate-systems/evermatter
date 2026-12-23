@@ -194,7 +194,7 @@ def different_search() -> cli_ops.OpError:
     """The refusal of a `more` value that another search returned."""
     return _refusal(
         "This more value continues a different search.",
-        "Send more with the same query, filters, scope and limit as the search that returned it, "
+        "Send more with the same arguments as the first call of the search that returned it, "
         "or leave out more to start this search from the first page.",
     )
 

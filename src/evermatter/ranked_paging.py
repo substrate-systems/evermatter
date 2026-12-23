@@ -118,8 +118,12 @@ class RankedPage:
         if self.page_size < POOL_DEPTH:
             self.next = Cursor(seen=tuple(_hit_digest(hit) for hit in hits))
 
-    def page_of(self, hits: Sequence[Any]) -> list[Any]:
-        """Cut a continued page from the deep ranking `hits`, recording where the next one starts."""
+    def page_of(self, hits: Sequence[Any], *, incomplete: bool = False) -> list[Any]:
+        """Cut a continued page from the deep ranking `hits`, recording where the next one starts.
+
+        `incomplete` says the deep run lost part of its ranking (a lane warming or failed, a deadline):
+        its end is then no proof that nothing more matches, so the page says more may match.
+        """
         cursor = self.cursor
         if cursor is None:
             raise ValueError("only a continued page is cut from the deep ranking")
@@ -150,7 +154,7 @@ class RankedPage:
         self.next = (
             Cursor(cursor.seen, stop, current, digests[stop - 1], self.changed) if stop < len(rest) else None
         )
-        self.more_may_match = self.next is not None or self.pool_full
+        self.more_may_match = self.next is not None or self.pool_full or incomplete
         return rest[start:stop]
 
 
@@ -247,7 +251,7 @@ def summary(shown: int, envelope: Mapping[str, Any]) -> str:
     else:
         text = f"Found no more matches after the first {offset}"
     if pool_end:
-        text += "; more may match, but no further ranked matches can be fetched."
+        text += "; more may match, but this search cannot show more of them."
     elif more:
         text += "; more may match."
     elif shown:
@@ -284,4 +288,4 @@ def next_say(state: str, packet: Mapping[str, Any], search_call: str) -> str:
         if packet.get("list_changed"):
             text += " To start over, search again without more."
         return text
-    return f"No further ranked matches can be fetched. Narrow the query or add a filter, then call {search_call} again."
+    return f"This search cannot show more matches. Narrow the query or add a filter, then call {search_call} again."

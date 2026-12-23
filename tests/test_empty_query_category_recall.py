@@ -449,6 +449,44 @@ def test_a_ranked_search_gives_no_total_and_pages_by_rank(tmp_path: Path, mode: 
 
 
 @needs_fts5
+def test_a_category_with_no_match_keeps_its_miss_move(tmp_path: Path) -> None:
+    """Catches an empty first page of a list, `total: 0`, losing the move that says nothing matched."""
+    vault = _listing_vault(tmp_path, pages=3, units=1)
+
+    reply = _search_page(vault, limit=5, filters={"unit.category": {"$eq": "goal"}})
+
+    assert (reply["hits"], reply["total"], reply["user_summary"]) == ([], 0, "Found no matches.")
+    assert reply["next_action"]["state"] == "search_miss"
+
+
+@needs_fts5
+def test_a_continued_page_opens_only_the_pages_it_shows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a continued page that reads every parent before its cursor: its work must not grow
+    with how far into the list it is."""
+    vault = _listing_vault(tmp_path, pages=46, units=5)
+    opened: list[str] = []
+    unit_metadata = find_module._unit_metadata_records
+
+    def counted(vault_root: Path, parent_paths: Any, **kwargs: Any) -> Any:
+        # Pass-through: the real read runs; this only notes which parents a page reads.
+        opened.extend(parent_paths)
+        return unit_metadata(vault_root, parent_paths, **kwargs)
+
+    first = _search_page(vault, limit=10)
+    find_module.clear_cache()
+    monkeypatch.setattr(find_module, "_unit_metadata_records", counted)
+    deep = _search_page(vault, limit=10, more=first["continuation"])
+    for _ in range(18):
+        deep = _search_page(vault, limit=10, more=deep["continuation"])
+    opened.clear()
+    last = _search_page(vault, limit=10, more=deep["continuation"])
+
+    assert last["offset"] == 200 and len(last["hits"]) == 10
+    # Ten units live on two or three pages; a page reads those and at most one more, never the 41 before.
+    assert len(set(opened)) <= 4, sorted(set(opened))
+
+
+@needs_fts5
 def test_a_save_between_pages_continues_after_the_last_unit_shown_and_says_so(tmp_path: Path) -> None:
     """Catches a continued page that repeats a unit, or hides that the memory changed under it."""
     vault = _listing_vault(tmp_path, pages=6, units=2)
@@ -492,14 +530,14 @@ def test_a_continuation_from_another_search_is_refused_naming_what_to_change(tmp
 
     assert refused.value.code == "INVALID_CONTINUATION"
     assert refused.value.message == "This more value continues a different search."
-    assert "same query, filters, scope and limit" in refused.value.remediation
+    assert "same arguments as the first call" in refused.value.remediation
 
 
 @needs_fts5
 @pytest.mark.parametrize(
     "payload",
     [
-        pytest.param(b"[" * 5000 + b"]" * 5000, id="nested"),
+        pytest.param(b"[" * 100_000 + b"]" * 100_000, id="nested"),
         pytest.param(b'{"v":1,"pad":"' + b"a" * 200_000 + b'"}', id="oversized"),
         pytest.param(b"not json", id="garbage"),
     ],

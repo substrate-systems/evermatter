@@ -3214,7 +3214,7 @@ def op_find(
             ranked_page = ranked_paging_module.for_request(
                 ranked_paging_module.request_digest(
                     listing_request, pack=pack, graph=graph, rerank=rerank,
-                    rerank_max_candidates=rerank_max_candidates,
+                    rerank_max_candidates=rerank_max_candidates, explain=explain,
                 ),
                 limit=limit,
                 continuation=ranked_continuation,
@@ -3491,7 +3491,11 @@ def op_find(
                 failed.extend(value_lane.failed)
         if ranked_page is not None and ranked_page.cursor is not None:
             # A continued ranked page: the deep ranking without the hits already shown, cut to one page.
-            hits = ranked_page.page_of(hits)
+            # A deep run that lost a lane or its deadline may end early, so its end proves nothing.
+            budget_now = request_budget_module.current()
+            hits = ranked_page.page_of(hits, incomplete=bool(
+                degraded or failed or partial_coverage or (budget_now is not None and budget_now.yielded())
+            ))
         # Recheck the selected snapshots before assembly. RAW-admitted searches
         # bypass both shared caches; ordinary policy retains its final gate.
         with find_module._span(timings, "release_gate"):

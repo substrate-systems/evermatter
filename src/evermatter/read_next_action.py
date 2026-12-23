@@ -279,15 +279,21 @@ def state(packet: Mapping[str, Any], *, search: bool = False, trigger: str | Non
         return activation_result.INDEX_WARMING
     if search:
         hits = packet.get("hits", packet.get("results", packet.get("items")))
-        # A cut page leads with its paging move: the rest of the answer is one call away.
+        # A shown picture or recording leads: showing it is this page's move. A cut page keeps its
+        # next page one call away through `continuation`, which its first line says exists.
+        if hits and any(_viewable(hit) for hit in _shown(hits)):
+            return "media_view"
+        # Otherwise a cut page leads with its paging move: the rest of the answer is one call away.
         paging = ranked_paging.next_state(packet) or unit_listing.next_state(packet)
         if paging is not None:
             return paging
-        if not hits and (isinstance(packet.get("more_may_match"), bool) or isinstance(packet.get("total"), int)):
+        offset = packet.get("offset")
+        continued = isinstance(offset, int) and not isinstance(offset, bool) and offset > 0
+        if not hits and continued and (
+            isinstance(packet.get("more_may_match"), bool) or isinstance(packet.get("total"), int)
+        ):
             return None  # a continued page past the last match: nothing was missed
-        if not hits:
-            return "search_miss"
-        return "media_view" if any(_viewable(hit) for hit in _shown(hits)) else None
+        return "search_miss" if not hits else None
     # Anchor selection has no effect in maps mode; slice leads must not acquire that promise.
     if "map" not in packet:
         reason = (packet.get("abstention") or {}).get("reason")
