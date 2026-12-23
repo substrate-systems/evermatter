@@ -75,7 +75,7 @@
     },
     {
       "id": "catalogue-build-profile",
-      "version": "0.258.1",
+      "version": "0.259.1",
       "scope": "platform",
       "kind": "operator-step",
       "runbook": "docs/runbooks/cloud-platform-deploy.md#build-a-catalogue-before-the-cell-stops",
