@@ -11,6 +11,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 from datetime import UTC, datetime
 from pathlib import Path
@@ -36,6 +37,12 @@ SAVED = {"outcome": "Saved Tides.", "diagnostics": {
 CITED = {"outcome": "Saved Tides.", "diagnostics": {"status": STATUS, "cite": "[[tides.md]]"}}
 REUSED = {"outcome": "Already kept.", "diagnostics": {"status": STATUS, "state": "already_stored"}}
 HELD = {"outcome": "The file is held.", "diagnostics": {"status": STATUS, "receipt": "pending"}}
+
+
+def _stored(path: Path) -> dict:
+    """What the upload block prints for evidence that `upload_files` issued a ticket for: a row that names no ticket."""
+    digest = hashlib.sha256(path.read_bytes()).hexdigest()
+    return {"path": "x", "stored_path": "x", "outcome": "stored", "hash": digest, "hash_algorithm": "sha256"}
 
 
 def _now() -> str:
@@ -67,6 +74,8 @@ class Session:
             "EVERMATTER_EPISODE_ASK_TURNS": "0",
         }.items():
             monkeypatch.setenv(name, value)
+        for name in ("_LOOK_ENDS", "_FILE_CHECK_ENDS"):
+            monkeypatch.setattr(capture, name, 60.0)  # a loaded test machine
         self.say(self.transcript, "user", _text("Please look into the tides."), at=BEGAN)
 
     def file(self, name: str, text: str = "", *, age: float = 0) -> Path:
@@ -111,6 +120,7 @@ class Session:
         payload = {"session_id": "s", "transcript_path": str(self.transcript), "last_assistant_message": reply,
                    "stop_hook_active": False, "background_tasks": tasks, **event}
         self.monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(payload)))
+        self.monkeypatch.setattr(capture, "_STARTED", time.monotonic())  # each Stop is a process of its own
         assert capture.main([]) == 0
         out = self.capsys.readouterr().out
         return json.loads(out)["reason"] if out else ""
@@ -118,9 +128,6 @@ class Session:
     def listed(self) -> dict[str, dict]:
         """The rows of the list file by file name, without the last row, the check's own memory."""
         return {Path(row["path"]).name: row for row in json.loads(self.list.read_text("utf-8"))[:-1]}
-
-    def memory(self) -> dict:
-        return json.loads(self.list.read_text("utf-8"))[-1]
 
 
 @pytest.fixture
@@ -142,8 +149,9 @@ def test_a_file_counts_from_each_kind_of_report(session: Session, envelope: str)
     reminder = session.stop(f"I wrote {path}." if envelope == "main reply" else "Both agree.")
 
     assert reminder.startswith(FILES) and '"tides.md"' in reminder and str(session.list) in reminder
-    assert session.listed()["tides.md"] == {
-        "path": path, "sha256": hashlib.sha256(b"About tides.md.").hexdigest(), "named": 1, "kept": False}
+    row = session.listed()["tides.md"]
+    assert row == {
+        "path": path, "since": row["since"], "changed": os.stat(path).st_mtime, "sha256": hashlib.sha256(b"About tides.md.").hexdigest(), "named": 1, "kept": False}
 
 
 def test_a_report_in_two_rows_counts_whole_and_an_earlier_message_does_not(session: Session) -> None:
@@ -336,18 +344,49 @@ def test_many_files_with_long_names_stay_one_short_reminder(session: Session) ->
     assert len(json.loads(session.list.read_text("utf-8"))) == 4 * 25 + 1
 
 
-def test_a_look_that_ran_out_of_time_goes_on_at_the_next_stop(session: Session) -> None:
-    session.helper("a", _text(str(session.file("a/a.md"))))
-    assert '"a.md"' in session.stop()
-    session.file("a/a.md", "A new version.", age=-5)  # its new digest has to wait as well
-    session.helper("b", _text(str(session.file("b/b.md"))))
-    session.monkeypatch.setattr(capture, "_LOOK_SECONDS", -1.0)
-    assert session.stop() == ""
-    assert "agent-b.jsonl" not in session.memory()["read"]
-    session.monkeypatch.setattr(capture, "_LOOK_SECONDS", 60.0)
+@pytest.mark.parametrize("end", ["time over", "killed"])
+def test_a_look_that_ends_early_goes_on_at_the_next_stop(session: Session, end: str) -> None:
+    """Each Stop gets three steps. Nothing is named before all proofs are read, and in the end nothing is missing."""
+    kept, tides = session.file("kept/kept.md"), session.file("tides/tides.md")
+    session.file("tides/gauges.md")
+    session.helper("a", _text(f"I wrote gauges.md and {tides}, see {session.work}/tides."))
+    session.helper("b", _text(f"{kept}\n{session.file('last.txt')}"))
+    session.ticket(kept)
+    for _ in range(5):
+        session.say(session.transcript, "assistant", _text("Going on."))
+    session.call("Bash", {"command": "send"}, SAVED)
+    steps, real = [0], capture._FileCheck._tick
 
-    reminder = session.stop()
-    assert '"a.md"' in reminder and '"b.md"' in reminder
+    def tick(check: capture._FileCheck) -> None:
+        real(check)
+        steps[0] -= 1
+        if not steps[0]:
+            if end == "killed":
+                check.save = None  # nor can it save anything after this
+            raise capture._OutOfTime
+
+    session.monkeypatch.setattr(capture, "_SAVE_SECONDS", -1.0)
+    session.monkeypatch.setattr(capture._FileCheck, "_tick", tick)
+    reminders = []
+    for turn in range(21):
+        steps[0] = 3 if turn < 20 else 1_000
+        reminders.append(session.stop("Done." if turn else f"I also wrote {session.file('main/main.md')}."))
+
+    named = "".join(reminders)
+    assert not any(reminders[:5]) and "kept.md" not in named
+    assert all(f'"{name}"' in named for name in ("tides.md", "gauges.md", "last.txt", "main.md"))
+    assert {name: row["kept"] for name, row in session.listed().items() if row["kept"]} == {"kept.md": True}
+
+
+def test_a_digested_file_is_not_named_while_its_proof_can_be_unread(session: Session) -> None:
+    path = session.file("tides.md")
+    session.helper("a", _text(str(path)))
+    assert session.stop(running=("b",)) == "" and session.listed()["tides.md"]["sha256"]
+    session.call("Bash", {"command": "send"}, _stored(path))
+
+    session.monkeypatch.setattr(capture, "_LOOK_ENDS", -1.0)
+    session.monkeypatch.setattr(capture._FileCheck, "_read", lambda check, path: check._tick())
+    assert session.stop() == ""
 
 
 def test_a_list_that_cannot_be_written_gives_no_reminder(session: Session) -> None:
@@ -401,3 +440,103 @@ def test_next_turn_delivery_carries_the_file_check(session: Session) -> None:
     assert session.stop() == ""
     assert "tides.md" in retrieve._deferred_capture_reminder({"session_id": "s"})
     assert retrieve._deferred_capture_reminder({"session_id": "s"}) == ""
+
+
+@pytest.mark.parametrize("check", [CAPTURE, EPISODE])
+def test_a_file_check_that_hangs_costs_no_older_reminder(session: Session, check: str) -> None:
+    session.monkeypatch.setattr(capture._FileCheck, "look", lambda *_: threading.Event().wait(20))
+    session.monkeypatch.setattr(capture, "_FILE_CHECK_ENDS", 0.2)
+    if check == EPISODE:
+        session.monkeypatch.setenv("EVERMATTER_EPISODE_ASK_TURNS", "1")
+        session.monkeypatch.setenv("EVERMATTER_RETRIEVE_INJECT", "mcp")
+    session.call("Bash", {"command": "git push"}, "ok")
+    began = time.monotonic()
+
+    assert check in session.stop("Done. " * 100)
+    assert time.monotonic() - began < 15
+
+
+def test_no_look_at_a_network_or_device_path(session: Session) -> None:
+    """On Windows, to look at one signs in to the host that a report named."""
+    seen: list[str] = []
+    for module, name in [(os, "stat"), (os, "lstat"), (os, "scandir"), (os.path, "isfile"), (os.path, "isdir"), (os.path, "exists")]:
+        def spy(path: object, *rest: object, _real: object = getattr(module, name), **more: object) -> object:
+            seen.append(str(path))
+            return _real(path, *rest, **more)
+        session.monkeypatch.setattr(module, name, spy)
+    session.monkeypatch.setenv("HOME", "//host/home")
+    words = [r"\\host\share\a.md", "//host/x/b.md", r"\\?\UNC\host\f.md", r"\\.\pipe\host.md", r"\??\UNC\host\c.md", "~/d.md"]
+    session.helper("a", _text("\n".join([*words, str(session.file("tides.md"))])))
+    far = session.helper("b", _text("e.md"))
+    far.write_text(far.read_text("utf-8").replace(json.dumps(str(session.work)), '"//host/share"'), "utf-8")
+
+    assert "tides.md" in session.stop()
+    assert set(session.listed()) == {"tides.md"}
+    assert not [path for path in seen if any(start in path for start in ("//", r"\\", r"\?"))]
+
+
+def test_evidence_sent_with_upload_files_is_a_save_in_both_checks(session: Session) -> None:
+    path = session.file("tides.md")
+    session.helper("a", _text(str(path)))
+    session.call("Bash", {"command": "git push"}, "ok")
+    session.call("mcp__evermatter__upload_files", {"files": [{"path": str(path)}], "lane": "evidence"},
+                 {"handoff_status": "handoff_prepared", "handoffs": [{"send": {"url": "u", "ticket": "t"}}]})
+    session.call("Bash", {"command": "send"}, _stored(path))
+
+    assert session.stop() == ""
+    assert session.listed()["tides.md"]["kept"] is True
+
+
+def test_the_final_reply_names_a_report_from_before_an_earlier_stop(session: Session) -> None:
+    session.helper("a", _text("Still at work."))
+    path = session.file("tides.md", age=60)
+    assert session.stop("Waiting for the helper.", running=("a",)) == ""
+
+    assert '"tides.md"' in session.stop(f"The report is {path}.")
+
+
+def test_a_long_report_stops_when_the_time_is_over_and_goes_on(session: Session) -> None:
+    ahead, looks = [0.0], []
+    clock = type("Clock", (), {"monotonic": lambda: time.monotonic() + ahead[0], "time": time.time, "strftime": time.strftime})
+    session.monkeypatch.setattr(capture, "time", clock)
+    for name in ("isfile", "isdir"):
+        def slow(path: object, _real: object = getattr(os.path, name)) -> bool:
+            if ".md" in str(path):
+                looks.append(path)
+                ahead[0] += 1.0  # the folder answers slowly
+            return _real(path)
+        session.monkeypatch.setattr(os.path, name, slow)
+    session.helper("a", _text("\n".join([*(f"{session.work}/{each}.md" for each in range(12)), str(session.file("tides.md"))])))
+    session.monkeypatch.setattr(capture, "_LOOK_ENDS", 2.5)
+
+    assert session.stop() == ""
+    assert len(looks) < 10
+    for _ in range(20):
+        ahead[0] = 0.0
+        if reminder := session.stop():
+            break
+    assert '"tides.md"' in reminder
+
+
+def test_the_list_is_written_only_when_it_changed(session: Session) -> None:
+    session.helper("a", _text(str(session.file("tides.md"))))
+    assert [FILES in session.stop() for _ in range(3)] == [True, True, False]
+    before = session.list.stat()
+
+    session.stop()
+    assert (session.list.stat().st_ino, session.list.stat().st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+
+
+def test_a_link_does_not_lead_past_the_folder_rules(session: Session) -> None:
+    (session.work / "repo" / ".git").mkdir(parents=True)
+    names = []
+    for name in ("repo/docs/plan.md", ".hidden/notes/kept.md"):
+        path = session.file(name)
+        link = session.work / f"link-{path.stem}"
+        link.symlink_to(path.parent, target_is_directory=True)
+        names.append(str(link / path.name))
+    session.helper("a", _text("\n".join([*names, str(session.file("out/tides.md"))])))
+
+    session.stop()
+
+    assert set(session.listed()) == {"tides.md"}

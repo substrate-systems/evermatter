@@ -104,7 +104,8 @@ door leaves the turn as it was.
 
 File check (Claude Code, `balanced` and `maximal`; `_FileCheck`). At every Stop the hook also reads what the
 main and the helper transcripts gained. Files that a finished helper or the reply names, and nothing proves
-kept, are named in one reminder, at most twice each, whatever else the turn saved.
+kept, are named in one reminder, at most twice each, whatever else the turn saved. The check runs after the two
+others are decided and only until a fixed time, and the next Stop goes on where it ended.
 
 Native-MCP activation mode (`EVERMATTER_RETRIEVE_INJECT=mcp`, or the explicit
 `--activation-mode mcp`) disables both external inspection paths, including
@@ -139,6 +140,9 @@ from functools import lru_cache
 from itertools import islice
 from pathlib import Path, PureWindowsPath
 from typing import NamedTuple
+
+#: When this process started, as near as every system tells: the processor time that it used so far lies before now.
+_STARTED = time.monotonic() - time.process_time()
 
 # The server-name token that marks an Evermatter tool; a host fixes it, a vault does not. A host
 # builds tool names from the server key or the connector name, and a connector carries the product's
@@ -662,15 +666,16 @@ def _issued_tickets(reply: object) -> set[str]:
     return {str(row.get("status") or "") for row in _nested(issued) if isinstance(row, dict)}
 
 
-def _saved_tickets(result: object) -> set[str]:
-    """The names of the tickets whose send a tool result proves saved: only then does it name the kept page."""
-    return {
-        found["status"] for found in _reply_objects(result)
-        if str(found.get("status")).startswith("upload-") and "send" not in found and any(
+def _proofs(result: object) -> Iterator[str]:
+    """What a tool result proves saved: the digest of a stored file, or the ticket whose answer names the kept page."""
+    for found in _reply_objects(result):
+        if found.get("stored_path") and found.get("hash"):
+            yield str(found["hash"])
+        elif str(found.get("status")).startswith("upload-") and "send" not in found and any(
             part.get("ref") or part.get("page") or part.get("cite") or part.get("state") == "already_stored"
             for part in (found, found.get("receipt")) if isinstance(part, dict)
-        )
-    }
+        ):
+            yield found["status"]
 
 
 def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
@@ -693,10 +698,10 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
     saved_to_vault: set[str] = set()
     shell_failed_ids: set[str] = set()
     tickets: dict[str, set[str]] = {}
-    sent: set[str] = set()
+    proven: set[str] = set()
 
     def observe_result(call_id: str, content: object) -> None:
-        sent.update(_saved_tickets(content))
+        proven.update(_proofs(content))
         tickets[call_id] = _issued_tickets(content)
         for result in _result_payloads(content):
             if _refusal_payload(result):
@@ -736,7 +741,7 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
             )
         elif typ in {"function_call_output", "custom_tool_call_output"}:
             call_id = str(record.get("call_id") or "")
-            sent.update(_saved_tickets(record.get("output")))
+            proven.update(_proofs(record.get("output")))
             if call_id and _exit_code_failed(record.get("output")):
                 shell_failed_ids.add(call_id)
             result = _codex_call_result(record.get("output"))
@@ -797,7 +802,10 @@ def _latest_turn(path: str, max_bytes: int = 262_144) -> tuple[str, list[dict]]:
     for tool in tools:
         tool_id = tool["id"]
         tool["saved_to_vault"] = bool(tool_id and tool_id in saved_to_vault)
-        tool["unsent_ticket"] = bool(tickets.get(tool_id)) and not tickets[tool_id] & sent
+        # A stored file's row names no ticket: it is a save of this turn all the same.
+        tool["unsent_ticket"] = bool(tickets.get(tool_id)) and not any(
+            proof in tickets[tool_id] or not proof.startswith("upload-") for proof in proven
+        )
         if tool.get("requires_confirmed_output") and _tool_commands(tool):
             # Shell output carries exit codes, not the connector `Output:` JSON,
             # and no code means the command was still running: not a failure.
@@ -1651,9 +1659,11 @@ FILE_CHECK = (
     "had. Keep each outside page or paper that a conclusion cites too: save_source with its url. "
     "Tell the user which files could not be kept."
 )
-#: What bounds one look: no transcript starts after the seconds and no digest a second later, and a report or folder
-#: gives this many names.
-_LOOK_SECONDS, _LOOK_NAMES, _FILE_MAX_BYTES = 2.0, 2_000, 32 * 1024 * 1024
+#: Seconds after the process started. A look ends at the first, and at the second the hook answers without it: a client
+#: can stop the hook after five, and the older reminders must be out by then. Progress is saved twice a second.
+_LOOK_ENDS, _FILE_CHECK_ENDS, _SAVE_SECONDS = 1.5, 2.5, 0.5
+#: A report or a folder gives this many names. A larger file does not count, and a report is in a transcript's last MiB.
+_LOOK_NAMES, _FILE_MAX_BYTES, _REPORT_BYTES = 2_000, 32 * 1024 * 1024, 1024 * 1024
 
 
 def _path_words(text: str) -> Iterator[str]:
@@ -1663,6 +1673,12 @@ def _path_words(text: str) -> Iterator[str]:
             word = re.sub(r":\d+(-\d+)?$", "", word.strip().rstrip(".:"))
             if "." in word or "/" in word or os.sep in word:
                 yield word
+
+
+def _local_path(base: str, word: str) -> str:
+    """The path that `word` names under `base`, or `""` for a network or device path: to look at one contacts its host."""
+    path = os.path.normpath(os.path.join(base, os.path.expanduser(word)))
+    return "" if any(re.match(r"[\\/]([\\/]|\?)", each) for each in (word, path)) else path
 
 
 def _rows(lines: Iterable[bytes]) -> Iterator[dict]:
@@ -1679,126 +1695,173 @@ def _shown(text: str, limit: int) -> str:
     return json.dumps(printable[:limit].decode(errors="ignore"), ensure_ascii=False)
 
 
+class _OutOfTime(BaseException):
+    """Ends a look. No `Exception`, because the look goes on after one of those."""
+
+
 class _FileCheck:
     """The files that one session's reports name. The list beside the transcript, where the client reads without a
-    permission question, is also this check's memory: a row per file, then one row with the rest."""
+    permission question, is also this check's memory: a row per file, then one row with the proofs and what waits.
+    Each step leaves the memory whole, so a look that ends or is killed at any point goes on from the last save."""
 
     def __init__(self, transcript: Path) -> None:
         self.transcript, self.session = transcript, transcript.with_suffix("")
         self.place = self.session / "evermatter-files.json"
-        self.began, self.ends = time.time(), time.monotonic() + _LOOK_SECONDS
-        try:
-            *rows, self.memory = json.loads(_state_core().read_nudge_file(self.place, _FILE_MAX_BYTES))
-        except FileNotFoundError:
-            rows, self.memory = [], {"looked": 0, "read": {}, "tickets": {}, "saved": {}, "kept": {}}
-        self.files, self.beside = {row["path"]: row for row in rows}, {}
+        self.saved_at, self.stored, self.apart, rows = 0.0, b"", {}, []
+        self.memory = {"read": {}, "reports": [], "folders": {}, "calls": {}, "tickets": {}, "proofs": {}}
+        with suppress(FileNotFoundError):
+            self.stored = _state_core().read_nudge_file(self.place, _FILE_MAX_BYTES)
+            *rows, self.memory = json.loads(self.stored)
+        self.files = {row["path"]: row for row in rows}
 
     def look(self, data: dict) -> bool:
-        """Take in what each transcript gained since the last look, the main one first. False while a helper runs."""
+        """Take in what is new. False while more can follow: a helper runs, or the time ended before all was listed."""
         tasks = [task for task in data.get("background_tasks") or () if task.get("status") == "running"]
         busy = {f"agent-{task.get('id')}" for task in tasks if task.get("type") == "subagent"}
         workflow = any(task.get("type") == "workflow" for task in tasks)
-        helpers = sorted(self.session.glob("subagents/**/agent-*.jsonl"), key=lambda path: path.stat().st_mtime)
-        for path in (self.transcript, *helpers):
-            if path.stem in busy or (workflow and "workflows" in path.parts):
-                continue  # its last message is no report yet
-            if time.monotonic() > self.ends:
-                break
-            with suppress(Exception):  # one broken transcript never hides the others
-                if path.stat().st_size != self.memory["read"].get(path.name):
-                    self._read(path, data.get("last_assistant_message"))
-        self._add_neighbours()
-        self._settle()
-        self.memory["looked"] = self.began
-        return not busy and not workflow
+        listed = False
+        with suppress(_OutOfTime):
+            for path in (self.transcript, *self.session.glob("subagents/**/agent-*.jsonl")):
+                if path.stem in busy or (workflow and "workflows" in path.parts):
+                    continue  # its last message is no report yet
+                reply = data.get("last_assistant_message") if path == self.transcript else None
+                with suppress(Exception):  # one broken transcript never hides the others
+                    grown = path.stat().st_size != self.memory["read"].get(path.name)
+                    if reply or grown:
+                        self._report(path, reply)
+                    if grown:  # after the report: a position at the end says that both are noted
+                        self._read(path)
+            self._list()
+            listed = True
+            self._digest()
+        proofs = self.memory["proofs"]
+        sent = {path: proofs[name] for name, path in self.memory["tickets"].items() if name in proofs}
+        for path, row in self.files.items():  # a file that changed after its answer is not proven
+            row["kept"] = row["sha256"] in proofs or row["changed"] <= sent.get(path, -1)
+        return listed and not busy and not workflow
 
-    def _read(self, path: Path, reply: object) -> None:
-        """Note the proofs in a transcript's new rows, then list the files that its last message names."""
+    def _tick(self) -> None:
+        """Between two steps: save now and then, and end the look when its time is over."""
+        if time.monotonic() - self.saved_at > _SAVE_SECONDS:
+            try:
+                self.save()
+            finally:
+                self.saved_at = time.monotonic()
+        if time.monotonic() - _STARTED > _LOOK_ENDS:
+            raise _OutOfTime
+
+    def _report(self, path: Path, reply: object) -> None:
+        """Note the words of a transcript's last message, or of `reply`, that can be paths."""
         with open(path, "rb") as stream:
             first = next(row for row in _rows(stream) if "cwd" in row)
-            start = stream.seek(self.memory["read"].get(path.name, 0))
-            new = stream.read()
-        new = new[: new.rfind(b"\n") + 1]  # the client may still be writing the last row
-        self.memory["read"][path.name] = start + len(new)
-        lines, marks = new.splitlines(), [b'"upload"', *map(str.encode, _PROOF_MARKS)]
-        if any(mark in new for mark in marks):
-            self._note_proofs(_rows(line for line in lines if any(mark in line for mark in marks)))
-        last, report = {}, []
+            stream.seek(max(0, path.stat().st_size - _REPORT_BYTES))
+            lines = stream.read().splitlines()
+        last, said = {}, []
         for row in _rows(line for line in reversed(lines) if b'"assistant"' in line):
             if row.get("type") == "assistant":  # a message can take a row per block
                 if last and row["message"].get("id") != last["message"].get("id"):
                     break
-                last, report = row, [*_content_blocks(row["message"]), *report]
-        said, since = [[block.get("text"), block.get("input")] for block in report], _row_time(first)
-        if path == self.transcript:
-            said, since = reply or said, self.memory["looked"] or since
-        self._count([text for text in _nested(said) if isinstance(text, str)], last.get("cwd") or first["cwd"], since)
+                blocks = _content_blocks(row["message"])
+                last, said = row, [*([block.get("text"), block.get("input")] for block in blocks), *said]
+        texts = [text for text in _nested(reply or said) if isinstance(text, str)]
+        words = list(islice(dict.fromkeys(word for text in texts for word in _path_words(text)), _LOOK_NAMES))
+        if words:
+            self.memory["reports"].append({"cwd": last.get("cwd") or first["cwd"], "since": _row_time(first),
+                                           "words": words, "folders": [], "bare": []})
 
-    def _note_proofs(self, rows: Iterator[dict]) -> None:
-        """Keep each ticket with its file, each ticket proven used, and each digest proven stored."""
-        uploads = {}
-        for row, block in ((each, block) for each in rows for block in _content_blocks(each.get("message"))):
-            upload = block["input"].get("upload") if block.get("type") == "tool_use" else None
-            if isinstance(upload, dict) and upload.get("path"):
-                path = os.path.join(row.get("cwd") or "", os.path.expanduser(upload["path"]))
-                uploads[block["id"]] = os.path.normpath(path)
+    def _read(self, path: Path) -> None:
+        """Note the proofs in the rows that a transcript gained."""
+        marks = [b'"upload"', *map(str.encode, _PROOF_MARKS)]
+        with open(path, "rb") as stream:
+            at = stream.seek(self.memory["read"].get(path.name, 0))
+            for line in stream:
+                if not line.endswith(b"\n"):
+                    break  # the client is still writing it
+                if any(mark in line for mark in marks):
+                    with suppress(Exception):
+                        self._note_proofs(json.loads(line))
+                at = self.memory["read"][path.name] = at + len(line)
+                self._tick()
+
+    def _note_proofs(self, row: dict) -> None:
+        """Keep the file of each upload call, then the tickets of its reply, and what each result proves saved."""
+        calls = self.memory["calls"]
+        for block in _content_blocks(row.get("message")):
+            if block.get("type") == "tool_use" and isinstance(upload := block["input"].get("upload"), dict):
+                calls[block["id"]] = _local_path(row.get("cwd") or "", upload["path"])
             elif block.get("type") == "tool_result":
-                result = block.get("content")
-                if block.get("tool_use_id") in uploads:
-                    self.memory["tickets"].update(dict.fromkeys(_issued_tickets(result), uploads[block["tool_use_id"]]))
-                self.memory["saved"].update(dict.fromkeys(_saved_tickets(result), _row_time(row)))
-                stored = [found.get("hash") for found in _reply_objects(result) if found.get("stored_path")]
-                self.memory["kept"].update(dict.fromkeys(filter(None, stored), True))
+                if path := calls.pop(block.get("tool_use_id"), ""):
+                    self.memory["tickets"].update(dict.fromkeys(_issued_tickets(block.get("content")), path))
+                self.memory["proofs"].update(dict.fromkeys(_proofs(block.get("content")), _row_time(row)))
 
-    def _count(self, texts: list[str], cwd: str, since: float) -> None:
-        """List the files that a report names and that changed after `since`."""
-        words = islice(dict.fromkeys(word for text in texts for word in _path_words(text)), _LOOK_NAMES)
-        paths = {word: os.path.normpath(os.path.join(cwd, os.path.expanduser(word))) for word in words}
-        named = [path for path in paths.values() if os.path.isfile(path)]
-        folders = dict.fromkeys([*filter(os.path.isdir, paths.values()), *map(os.path.dirname, named)])
-        bare = [word for word, path in paths.items() if not os.path.exists(path)]
-        named += [os.path.join(folder, word) for folder in islice(folders, 20) for word in bare]
-        for path in filter(lambda path: self._add(path, since), named):
-            types, extension = self.beside.setdefault(os.path.dirname(path), {}), os.path.splitext(path)[1]
-            types[extension] = min(since, types.get(extension, since))
-
-    def _add_neighbours(self) -> None:
-        """List the files beside a named one that have its type, once per folder."""
-        roots = (os.sep, os.path.expanduser("~"), os.environ.get("TMPDIR") or "/tmp", os.environ.get("TEMP") or "/tmp")
-        for folder in self.beside.keys() - {*map(os.path.abspath, roots)}:
-            with suppress(OSError), os.scandir(folder) as entries:
-                for entry in islice(entries, _LOOK_NAMES):
-                    since = self.beside[folder].get(os.path.splitext(entry.name)[1])
-                    if since is not None:
-                        self._add(entry.path, since)
-
-    def _add(self, path: str, since: float) -> bool:
-        """List a file when its size and time make it a result of this work, outside hidden folders and git trees."""
-        if not os.path.isfile(path) or os.path.islink(path):
-            return False
-        where, info = Path(path), os.stat(path)
-        if not 0 < info.st_size <= _FILE_MAX_BYTES or info.st_mtime < since or self.transcript.parent in where.parents:
-            return False
-        if any(part.startswith(".") for part in where.parts) or any(os.path.exists(up / ".git") for up in where.parents):
-            return False
-        row = self.files.setdefault(path, {"path": path, "sha256": "", "named": 0, "kept": False})
-        if info.st_mtime > self.memory["looked"]:
-            row.update(sha256="", kept=False)
-        return True
-
-    def _settle(self) -> None:
-        """Digest each new or changed file, and mark the ones that a proof covers."""
-        saved = self.memory["saved"]
-        sent = {path: saved[name] for name, path in self.memory["tickets"].items() if name in saved}
-        for path, row in self.files.items():
-            if row["kept"] or not os.path.isfile(path) or not os.access(path, os.R_OK):
+    def _list(self) -> None:
+        """List the files that the reports name, then the files of their type beside them."""
+        roots = {os.sep, os.path.expanduser("~"), os.environ.get("TMPDIR") or "/tmp", os.environ.get("TEMP") or "/tmp"}
+        roots, reports, folders = {*map(os.path.abspath, roots)}, self.memory["reports"], self.memory["folders"]
+        while reports:
+            report = reports[0]
+            while report["words"]:
+                self._tick()
+                word, since = report["words"][0], report["since"]
+                path = _local_path(report["cwd"], word)
+                if path and os.path.isdir(path):
+                    report["folders"].append(path)
+                elif path and os.path.isfile(path):
+                    folder, name = os.path.split(path)
+                    report["folders"].append(folder)
+                    if self._changed(path, since):
+                        self._add(path, since)
+                        if folder not in roots:
+                            types, extension = folders.setdefault(folder, {}), os.path.splitext(name)[1]
+                            types[extension] = min(since, types.get(extension, since))
+                elif path and os.path.basename(word) == word:
+                    report["bare"].append(word)
+                del report["words"][0]
+            if not report["bare"]:
+                del reports[0]
                 continue
-            changed = os.path.getmtime(path)
-            if changed > self.memory["looked"]:
-                row["sha256"] = ""
-            if not row["sha256"] and time.monotonic() < self.ends + 1 and os.path.getsize(path) <= _FILE_MAX_BYTES:
-                row["sha256"] = hashlib.sha256(Path(path).read_bytes()).hexdigest()
-            row["kept"] = row["sha256"] in self.memory["kept"] or changed <= sent.get(path, 0)
+            places = [*islice(dict.fromkeys(report["folders"]), 20)]
+            report.update(words=[os.path.join(place, name) for place in places for name in report["bare"]], bare=[])
+        for folder in list(folders):
+            self._tick()
+            with suppress(OSError), os.scandir(folder) as entries:
+                for name in (entry.name for entry in islice(entries, _LOOK_NAMES)):
+                    since = folders[folder].get(os.path.splitext(name)[1])
+                    if since is not None:
+                        self._add(os.path.join(folder, name), since)
+            del folders[folder]
+
+    def _add(self, path: str, since: float) -> None:
+        row = {"path": path, "since": since, "changed": 0.0, "sha256": "", "named": 0, "kept": False}
+        row = self.files.setdefault(path, row)
+        row["since"] = min(since, row["since"])
+
+    def _changed(self, path: str, since: float) -> float:
+        """When a file changed, or 0 when its size, time or place says that it is no result of this work."""
+        with suppress(OSError, ValueError):
+            info, folder = os.lstat(path), os.path.dirname(path)
+            if folder not in self.apart:  # the client's own, hidden or in a git tree, wherever a link leads
+                real = Path(os.path.realpath(folder))
+                self.apart[folder] = self.transcript.parent in (real, *real.parents) or any(
+                    os.path.exists(up / ".git") or up.name.startswith(".") for up in (real, *real.parents))
+            if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= _FILE_MAX_BYTES and info.st_mtime >= since:
+                return 0.0 if self.apart[folder] or os.path.basename(path).startswith(".") else info.st_mtime
+        return 0.0
+
+    def _digest(self) -> None:
+        """Digest each new or changed file, the new ones first. Drop one that is no result of this work."""
+        for path, row in sorted(self.files.items(), key=lambda item: bool(item[1]["sha256"])):
+            if row["named"] > 1:
+                continue  # never named again
+            self._tick()
+            if (changed := self._changed(path, row["since"])) and changed == row["changed"]:
+                continue
+            row["changed"] = 0.0
+            if changed:
+                with suppress(OSError):  # one that cannot be read now is tried again
+                    row.update(sha256=hashlib.sha256(Path(path).read_bytes()).hexdigest(), changed=changed)
+            elif not row["sha256"]:
+                del self.files[path]
 
     def due(self) -> list[str]:
         """The files to name now, each counted as named: at most twice per path and per bytes."""
@@ -1806,15 +1869,16 @@ class _FileCheck:
         for row in self.files.values():
             times[row["sha256"]] = max(times.get(row["sha256"], 0), row["named"])
         for path, row in self.files.items():
-            named = times[row["sha256"]]
-            if row["sha256"] and not row["kept"] and named < 2 and os.path.isfile(path):
-                row["named"] = named + 1
+            if row["changed"] and not row["kept"] and times[row["sha256"]] < 2:
+                row["named"] = times[row["sha256"]] + 1
                 due.append(path)
         return due
 
     def save(self) -> None:
         rows = ",\n".join(map(json.dumps, (*self.files.values(), self.memory)))
-        _state_core().write_nudge_file(self.place, f"[{rows}]\n".encode())
+        if (content := f"[{rows}]\n".encode()) != self.stored:
+            _state_core().write_nudge_file(self.place, content)
+            self.stored = content
 
     def text(self, due: list[str]) -> str:
         """The reminder, with three folders and eight names at most: the list has them all."""
@@ -1842,13 +1906,14 @@ def _file_check(data: dict, level: str, *, continuing: bool) -> str:
     transcript = data.get("transcript_path") or data.get("transcriptPath")
     if _hook_client() != "claude" or not (level == "balanced" or level == "maximal") or not transcript:
         return ""
-    try:
-        check = _FileCheck(Path(transcript).resolve())
-        due = check.due() if check.look(data) and not continuing else []
-        check.save()  # before the text: a file whose naming cannot be counted is never named
-        return check.text(due) if due else ""
-    except Exception:  # noqa: BLE001 - a hook must never break the session
-        return ""
+
+    def check() -> str:
+        files = _FileCheck(Path(transcript).resolve())
+        due = files.due() if files.look(data) and not continuing else []
+        files.save()  # before the text: a file whose naming cannot be counted is never named
+        return files.text(due) if due else ""
+
+    return _bounded(check, _STARTED + _FILE_CHECK_ENDS - time.monotonic()) or ""
 
 
 def _continue_turn(reason: str, transcript: str | None) -> None:
@@ -1982,13 +2047,13 @@ def _stop(argv: list[str] | None) -> int:
         return 0
     if event.continuing:  # already blocked once
         tpath = data.get("transcript_path") or data.get("transcriptPath")
-        _file_check(data, level, continuing=True)
         if (tpath or marked_record) and _EPISODE_ASK_PRESETS.get(level) is not None:
             _note_continuation_record(
                 session_id,
                 _latest_turn(tpath)[1] if tpath else [],
                 marked_record,
             )
+        _file_check(data, level, continuing=True)
         return 0
     tpath = data.get("transcript_path") or data.get("transcriptPath")
     event_assistant_text = data.get("last_assistant_message") or data.get(
@@ -2010,8 +2075,6 @@ def _stop(argv: list[str] | None) -> int:
     assistant_text = event_assistant_text or transcript_text
     if _restart_pending(tools):  # hooks are live but the MCP server is not loaded yet
         return 0
-    # Before every gate below: none of them says anything about these files.
-    files = _file_check(data, level, continuing=False)
     substantive = len(assistant_text.strip()) >= min_chars
     # A reply the client does not expose cannot fail the length gate, so a typed turn without one still counts.
     typed_turn = (event.typed if event.typed is not None else "typed" in marks) and (
@@ -2028,12 +2091,9 @@ def _stop(argv: list[str] | None) -> int:
         marked_record=marked_record,
         typed_turn=typed_turn,
     )
-    if ask is not None:
-        _log(assistant_text)
-        _continue_turn(_capture_reason("\n".join(filter(None, (ask, files)))), tpath)
-        return 0
     attempted = (
-        marked_write
+        ask is not None  # one of the two is enough
+        or marked_write
         or any(_successful_kb_write(tool) for tool in tools)
         or bool(re.search(r"Saved\s*(?:->|→|:)", assistant_text))
     )
@@ -2045,14 +2105,16 @@ def _stop(argv: list[str] | None) -> int:
         due = any(_successful_landing(tool) for tool in tools) or _handed_over_file(tools, assistant_text)
     if due:  # fired recently this session — keep cost bounded
         due, stamp = _cooldown_ok(session_id, cooldown)
-        if due:
-            _touch(stamp)
-    reason = "\n".join(filter(None, (REMINDER_SHORT if due else "", files)))
+    # Last, in the time that is left, because the answers above must not wait for it. None of them speaks of these files.
+    files = _file_check(data, level, continuing=False)
+    if due:  # now that it reaches the agent
+        _touch(stamp)
+    reason = "\n".join(filter(None, (ask, REMINDER_SHORT if due else "", files)))
     if not reason:
         return 0
     # Next-turn delivery: the prompt hook adds the reminder to this session's next prompt. If the
-    # marker cannot be left, the reminder blocks the Stop as usual rather than vanish.
-    if _delivery() == _DELIVERY_NEXT_TURN and _defer_reminder(session_id, reason):
+    # marker cannot be left, the reminder blocks the Stop as usual rather than vanish. The episode ask always does.
+    if ask is None and _delivery() == _DELIVERY_NEXT_TURN and _defer_reminder(session_id, reason):
         _log(assistant_text, "deferred")
         return 0
     _log(assistant_text)
