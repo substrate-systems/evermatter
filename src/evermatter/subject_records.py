@@ -512,7 +512,7 @@ class _Reader:
                  "measure": {"field": subject.measure, **({"description": description} if description else {})},
                  "state": "ready"}
         if subject.state is not None:
-            entry["by_state"] = [{"state": group["state"], "sum": group["sum"], "rows": group["rows"]}
+            entry["by_state"] = [{"state": self._by_view([group["state"]])[0], "sum": group["sum"], "rows": group["rows"]}
                                  for group in sorted(groups, key=_state_order)]
         entry["total"] = {"sum": total, "rows": rows}
         entry["unknown"] = {"measure": sum(group["unknown_measure"] for group in groups),
@@ -530,6 +530,13 @@ class _Reader:
         entry |= members
         entry["summary"] = " ".join(part for part in (_summary(entry, subject), views) if part)
         return entry
+
+    def _by_view(self, values: list[Any]) -> list[Any]:
+        """Stored values as the caller reads them, by the rule of every other answer that prints a row."""
+        from .governance import egress
+
+        by_view = egress.stored_values_by_view(self.root, rows=True)
+        return values if by_view is None else by_view(values)
 
     def _aggregate(self, cells: _Cells, citing: tuple[str, str, dict[str, Any]]) -> list[dict[str, Any]] | None:
         """Each state's rows, measure sum and unknowns, from one grouped statement; None when a measure cannot be summed.
@@ -587,8 +594,8 @@ class _Reader:
             found = cursor.fetchall()
         self.session.charge_visits(len(found))
         rows = []
-        for _, item_key, *cells_of_row in found:
-            values = decode(tuple(cells_of_row))
+        decoded = self._by_view([decode(tuple(cells_of_row)) for _, _, *cells_of_row in found])
+        for (_, item_key, *_), values in zip(found, decoded, strict=True):
             # Only a Records collection declares `subject`, so each row is a record ref.
             rows.append({"ref": structured_collections.record_ref(lookup.collection_id, item_key),
                          "values": {name: values.get(name) for name in names}})

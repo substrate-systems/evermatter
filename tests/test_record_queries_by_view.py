@@ -27,6 +27,7 @@ from evermatter import commands, item_keys
 from evermatter.cli_ops import OpError
 from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.row_labels import RowLabels
+from evermatter.governance import connector_boundary, egress
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.query_engine import reference_resolution, reference_rows, runtime, sql_policy
 from evermatter.writer_lease import invoke_command
@@ -237,6 +238,40 @@ def test_a_guess_in_a_row_reads_the_same_for_a_withheld_and_an_absent_page(store
     for reply in (absent[1], absent[3]):
         assert {row["id"]: next(row[name] for name in names if row.get(name)) for row in reply["rows"]} == {
             name: "[unavailable]" if name.endswith(".md") else "Private/closed/plan" for name in guesses}
+
+
+@pytest.mark.parametrize("command, around", [
+    ("record_memory", lambda row: {"rows": [row]}),
+    ("record_memory", lambda row: {"revisions": [{"prior": {"values": row}}]}),
+    ("query_data", lambda row: {"rows": [row]}),
+    ("read_memory", lambda row: {"path": "Knowledge Base/Records/gone.md", "store_row": row}),
+    ("activate_context", lambda row: {"subject_records": {"entries": [{"newest": [{"values": row}]}]}}),
+])
+@pytest.mark.parametrize("there", [False, True])
+def test_no_later_pass_changes_what_the_reader_of_a_row_decided(store, command, around, there):  # noqa: F811
+    """The answer also prints a visible page that links a hidden one by its bare name, which the row holds too."""
+    for name in ("Withheld/quiet-otter.md", "Withheld/Alpha note.md", *(["../../Private/closed/plan.md"] if there else [])):
+        _page(store.root, name)
+    linking = store.root / "Knowledge Base/Notes/linking.md"
+    linking.write_text("---\ntype: insight\nsources: ['[[Alpha note]]']\n---\n# A page\n\nBeside [[Alpha note]].\n", encoding="utf-8")
+    write_scope(store.root, paths='**/closed/**", "**/Withheld/**')
+    write_rule(store.root, ceiling=0)
+    row = {"path": "Private/closed", "files": ["plan.md", "Notes/Alpha", "and/or"], "source": "Alpha note",
+           "sources": ["Alpha note", "plain"], "whole": "Private/closed/plan.md",
+           "map": {"Knowledge Base/Notes/Withheld/quiet-otter.md": "why", "Notes/linking": "kept"},
+           "linked": {"[[Withheld/quiet-otter]]": "why"}}
+    with request_scope(_external()), preview_store(store.root, store.handle):
+        [read] = egress.stored_values_by_view(store.root, rows=True)([row])
+        beside = {"page": {"path": "Knowledge Base/Notes/linking.md", "sources": ["Alpha note"]}}
+        texts = [egress.reference_text(values, None) for values in (row, {**read, "linked": row["linked"]}, read)]
+        kept = connector_boundary.overwrites_hidden_references(store.root, [
+            (texts[0], texts[0]), (texts[1], texts[2]), (texts[0], texts[2])])
+        answer = egress._postfilter(command, {**around(read), **beside}, store.root,
+                                    request_kwargs={"path": "Knowledge Base/Records/gone.md"})
+    assert kept == [False, True, True], "a write puts the marker over a key that the caller could not read"
+    assert read == {**row, "whole": "[unavailable]", "map": {"[unavailable]": "why", "Notes/linking": "kept"},
+                    "linked": {"[unavailable]": "why"}}
+    assert {name: answer[name] for name in around(read)} == around(read)
 
 
 def _total(reply) -> int:

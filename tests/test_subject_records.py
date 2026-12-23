@@ -564,6 +564,19 @@ def test_a_row_the_caller_may_not_read_leaves_no_trace_in_the_sums(world):
     assert collections.record_ref(LEDGER, key("r2")) not in str(entry)
 
 
+def test_a_newest_row_shows_a_hidden_path_as_a_query_of_it_does(world):
+    """The path starts at a folder that shows the caller nothing, and only a withheld page or none has it."""
+    add(world, "r9", MARA_REF, 5, "settled", "2026-11-30", "Private/closed/plan.md")
+    write_scope(world.root, paths="**/closed/**")
+    write_rule(world.root, ceiling=0)
+    [absent] = blocks(_activate(world.root, _external(), turn=TURN))
+    assert absent["newest"][0]["values"]["note"] == "[unavailable]"
+    page = world.root / "Private/closed/plan.md"
+    page.parent.mkdir(parents=True)
+    page.write_text("---\ntype: insight\n---\n# A page\n\nText.\n", encoding="utf-8")
+    assert blocks(_activate(world.root, _external(), turn=TURN)) == [absent]
+
+
 def test_an_index_still_building_says_warming_instead_of_a_zero_total(store, monkeypatch, corpus_cache_on):
     world = build(store, monkeypatch)
     world.handle.connection.execute("UPDATE item_reference_state SET ready=0 WHERE collection_id=?", (LEDGER,))

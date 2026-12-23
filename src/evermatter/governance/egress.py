@@ -7786,7 +7786,18 @@ def _gate_whole_answer(
     sent = _caller_supplied_references(command_name, request_kwargs)
     if command_name == "transfer_artifact":  # Its download pages are no path role, so no other rule reads them.
         sent |= _reference_keys(frozenset(_strings((request_kwargs or {}).get("artifacts"))))
-    result = _without_unanswered_entries(result, gate, own_rows=command_name in _ROW_COMMANDS)
+
+    def gated_rows(rows: Any) -> Any:
+        # The text rules alone, and no page beside the rows: a row reads the same whatever else the answer holds. A path
+        # that the caller sent stays, as elsewhere in the answer.
+        pages, gate._pages = gate._pages, {}
+        try:
+            shown = gate_artifact_references(vault_root, rows, purpose=purpose, scan_all=True, gate=gate)
+        finally:
+            gate._pages = pages
+        return _with_own_paths(rows, shown, gate, sent)
+
+    result = _without_unanswered_entries(_with_rows_held(result, own_rows=command_name in _ROW_COMMANDS), gate)
     gated = gate_artifact_references(vault_root, result, purpose=purpose, scan_all=True, gate=gate)
     gated = _with_own_paths(result, gated, gate, sent, frozenset(_strings(request_kwargs or {})))
     gated = _without_changed_raw(result, gated, lambda text: any(gate.unavailable_references(page_reference_text(text))))
@@ -7796,7 +7807,7 @@ def _gate_whole_answer(
     for names in _unpaged_mentions(gated):
         # A write answer lists every link of the page that no page answers. The caller knows the ones that it sent.
         names[:] = [name for name in names if any(str(name) in text for text in _strings(request_kwargs or {}))]
-    return _without_unseen_edges(gated, gate)
+    return _with_rows_shown(_without_unseen_edges(gated, gate), gated_rows)
 
 
 def _with_own_paths(original: Any, gated: Any, gate: _ArtifactReferenceGate, sent: frozenset[str],
@@ -7837,19 +7848,51 @@ _ROW_COMMANDS = ("record_memory", "plan_memory", "query_data")
 _ROW_PARTS = ("rows", "aggregate", "groups", "revisions", "spans")
 
 
+#: The parts that hold row values in any answer: the row of a retired item page, and a context's newest rows.
+_ROW_PARTS_ANYWHERE = ("store_row", "newest")
+
+
+def _holds_rows(key: Any, *, own_rows: bool) -> bool:
+    """Whether the part `key` of an answer holds the values of rows; `own_rows` says that it is a part of the whole
+    answer of one of `_ROW_COMMANDS`."""
+    return key in _ROW_PARTS_ANYWHERE or own_rows and key in _ROW_PARTS
+
+
 def _read_by_view(key: Any, *, own_rows: bool) -> bool:
-    """Whether the part `key` of an answer holds the values of a page or, with `own_rows`, of rows. Their reader decides
-    them by the caller's view and puts the marker over an entry, so no later pass may leave one out: a caller that
-    writes back what it read would erase it unseen."""
-    return key == "frontmatter" or own_rows and key in _ROW_PARTS
+    """Whether the part `key` of an answer holds the values of a page or of rows. Their reader decides them by the
+    caller's view and puts the marker over an entry, so no later pass may leave one out: a caller that writes back what
+    it read would erase it unseen."""
+    return key == "frontmatter" or _holds_rows(key, own_rows=own_rows)
 
 
-def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, directory: str | None = None,
-                                *, own_rows: bool = False) -> Any:
+class _HeldRows:
+    """Row values inside an answer while the later passes run. A pass walks containers and texts, so it finds none here
+    and can neither drop nor change what the rows' reader decided."""
+
+    def __init__(self, value: Any) -> None:
+        self.value = value
+
+
+def _with_rows_held(value: Any, *, own_rows: bool = False) -> Any:
+    if type(value) is dict:
+        return {key: _HeldRows(item) if _holds_rows(key, own_rows=own_rows) else _with_rows_held(item)
+                for key, item in value.items()}
+    return [_with_rows_held(item) for item in value] if type(value) is list else value
+
+
+def _with_rows_shown(value: Any, shown: Callable[[Any], Any]) -> Any:
+    if isinstance(value, _HeldRows):
+        return shown(value.value)
+    if type(value) is dict:
+        return {key: _with_rows_shown(item, shown) for key, item in value.items()}
+    return [_with_rows_shown(item, shown) for item in value] if type(value) is list else value
+
+
+def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, directory: str | None = None) -> Any:
     """`value` without each list entry that is itself a vault path that no page the caller may see answers.
 
-    The cross-check before this drops the entry only when a withheld page answers it. Neither judges what
-    `_read_by_view` names.
+    The cross-check before this drops the entry only when a withheld page answers it. Neither judges a page's own
+    `frontmatter`, whose reader put the marker over such an entry.
     """
     def unanswered(entry: Any) -> bool:
         return (isinstance(entry, str) and not ("[[" in entry and gate.gate_text(entry) == entry)
@@ -7857,7 +7900,7 @@ def _without_unanswered_entries(value: Any, gate: _ArtifactReferenceGate, direct
 
     if type(value) is dict:
         here = _listed_directory(value, directory)
-        return {key: item if _read_by_view(key, own_rows=own_rows) else _without_unanswered_entries(item, gate, here)
+        return {key: item if key == "frontmatter" else _without_unanswered_entries(item, gate, here)
                 for key, item in value.items()}
     if type(value) is list:
         return [_without_unanswered_entries(entry, gate, directory) for entry in value if not unanswered(entry)]
@@ -11897,7 +11940,11 @@ class StoredValuesByView:
         # Most rows hold no reference, and a query reads each row of a collection.
         if not self._gate._pages and all(map(self._gate.reads_as_stored, values)):
             return list(values)
-        return self._gate.gate_payload(self._gate.without_whole_paths(values) if self._rows else values, scan_strings=True)
+        if self._rows:
+            values = self._gate.without_whole_paths(values)
+        self._gate.prepare_text(_artifact_texts(values, True))
+        # As in a page's frontmatter, the marker takes the place of a key, so that a row written back loses none unseen.
+        return self._gate._gate_payload(values, scan_strings=True, frontmatter=self._rows)
 
     def frontmatter(self, field: str, value: Any) -> Any:
         """The value at or below the frontmatter `field` as a read of its page shows it."""
