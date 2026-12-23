@@ -59,7 +59,7 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 
 #### Scenario: Collections give the page of their rows one file name
 
-- **GIVEN** two collections that each show all their rows on one page, and the two pages have the same file name
+- **GIVEN** two collections that each show all their rows on one page, neither page is a log, and the two pages have the same file name
 - **WHEN** a row of the first collection holds a class
 - **THEN** the page of the first collection holds it and the page of the second does not, also after an update from a release that gave it to both
 - **AND** when the page of the first carries its collection's identity, a copy of it and the page of a folder renamed outside the store hold it too
