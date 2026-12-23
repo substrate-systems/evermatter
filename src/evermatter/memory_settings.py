@@ -528,7 +528,9 @@ def _save_sentences(saves: dict[str, Any], call: str, *, cloud: bool) -> list[st
         sent = (f"{_count(unmatched, 'save')} sent through this app before its access was renewed failed and "
                 f"{'is' if unmatched == 1 else 'are'} not matched to a login yet")
         found.append(f"{sent}. {OLDER_SAVES}" if cloud else f"{sent}; {host_list(unmatched)}")
-    if others := split.others:
+    if shown := split.others_listed:
+        found.append(f"{_count(shown, 'save')} sent through another sign-in of this app failed; {call} shows {them(shown)}.")
+    if others := split.others - split.others_listed:
         sent = f"{_count(others, 'save')} sent through another app or login connected to this memory failed"
         if saves["lists_all"]:
             found.append(f"{sent}; {call} shows {them(others)}.")
