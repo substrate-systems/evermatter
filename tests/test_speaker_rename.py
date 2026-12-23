@@ -205,16 +205,10 @@ def test_swapping_two_speakers_in_one_call_records_both_names(vault: Path) -> No
     ]
 
 
-def test_a_swap_verifies_a_page_only_when_its_voices_have_names(vault: Path) -> None:
-    relative, page = _attached(vault)
-    before = _fields(page).get("speaker_verification")
+def test_a_name_that_a_voice_profile_gave_the_new_lines_itself_still_counts_as_given_by_a_person() -> None:
+    entries = [{"name": "Host", "label": "Host", "basis": "person"}]
 
-    _rename(vault, relative, {"Speaker A": "Speaker B", "Speaker B": "Speaker A"})
-    assert before != "human-verified" and _fields(page).get("speaker_verification") == before
-
-    _rename(vault, relative, {"Speaker A": "Host", "Speaker B": "Guest"})
-    _rename(vault, relative, {"Host": "Guest", "Guest": "Host"})
-    assert _fields(page)["speaker_verification"] == "human-verified"
+    assert speaker_names.with_names(["Host"], entries, "profile-matched") == "human-verified"
 
 
 def test_a_rename_passes_over_an_entry_that_was_edited_by_hand_and_has_no_name() -> None:
@@ -308,6 +302,22 @@ def test_removing_a_field_of_one_line_takes_the_line(old: str) -> None:
     after = preserve._remove_frontmatter_fields(page, "speakers".__eq__)
 
     assert after == "---\nid: 1\ntitle: talk\n---\n\nbody\n".replace("\n", "\r\n")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("one: &x [A]\ntitle: talk\nspeakers: *x\nlast: 1\n", "one: &x [A]\ntitle: talk\nlast: 1\n"),
+        ("speakers:\n- &x A\n- *x\nlast: 1\n", "last: 1\n"),
+        ("one: &x A\nspeakers:\n- B\n- *x\nlast: 1\n", "one: &x A\nlast: 1\n"),
+        ("one: &x A\nlast: *x\nspeakers: [B]\n", "one: &x A\nlast: *x\n"),
+    ],
+    ids=["an alias", "a list that ends in its own alias", "a list that ends in an alias", "an alias elsewhere"],
+)
+def test_removing_a_field_from_a_header_with_aliases_takes_that_field_alone(before: str, after: str) -> None:
+    page = "---\n{}---\n\nbody\n"
+
+    assert preserve._remove_frontmatter_fields(page.format(before), "speakers".__eq__) == page.format(after)
 
 
 def test_a_rename_on_a_page_that_lists_its_voices_one_a_line_leaves_a_header_that_reads(vault: Path) -> None:

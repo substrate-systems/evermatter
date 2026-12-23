@@ -3066,13 +3066,25 @@ def _set_frontmatter_field(content: str, field: str, value: str) -> str:
 
 
 def _entry_spans(head: str) -> dict[str, tuple[int, int]] | None:
-    """Each field of the frontmatter `head` with its span, or None when the block cannot be read as YAML."""
+    """Each field of the frontmatter `head` with its span, or None when the spans cannot be trusted.
+
+    That is a block that cannot be read as YAML, and one where more than comments and blank lines
+    stands between two fields: an alias reports the end of its target, and a flow mapping holds commas.
+    """
     from .record_formats import FrontmatterSpliceError, frontmatter_entry_spans
 
+    block = head + "\n"
     try:
-        return frontmatter_entry_spans(head + "\n")
+        spans = frontmatter_entry_spans(block)
     except FrontmatterSpliceError:
         return None
+    at = len("---")
+    for start, stop in [*sorted(spans.values()), (len(block), len(block))]:
+        between = block[at:start].split("\n")
+        if start < at or stop < start or any(line.strip() and not line.lstrip().startswith("#") for line in between):
+            return None
+        at = stop
+    return spans
 
 
 def _value_stop(head: str, field: str, start: int) -> int:

@@ -199,13 +199,9 @@ def carry(
 def with_names(
     text_labels: Iterable[str], entries: Iterable[Mapping[str, str]], current: str | None
 ) -> str | None:
-    """The `speaker_verification` after naming: `human-verified` only when a person named every label.
-
-    A name that is itself a replaced label, as after a swap of two unnamed voices, names nobody.
-    """
-    labels, entries = list(text_labels), list(entries)
+    """The `speaker_verification` after naming: `human-verified` only when a person named every label."""
+    labels = list(text_labels)
     given = {entry.get("name") for entry in entries if entry.get("basis") == BASIS_PERSON}
-    given -= {entry.get("label") for entry in entries}
     if labels and all(label in given for label in labels):
         return "human-verified"
     return current
