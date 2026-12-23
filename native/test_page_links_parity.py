@@ -194,9 +194,7 @@ The collection has the title of a page: [[{LOG.removesuffix(".md")}]] [[Tide tab
                 await derived(vault_root, f"{INSIGHTS}/{name}.md")
             for name in pages:
                 args = {"page": f"{INSIGHTS}/{name}.md"}
-                async with asyncio.timeout(60):
-                    while (expected := await python_read(client, args, current=vault_root))["cited_by"]["state"] != "ready":
-                        await asyncio.to_thread(publish, vault_root)
+                expected = await python_read(client, args, current=vault_root)
                 same_reply(expected, await asyncio.to_thread(engine_read, engine_client, vault_root, args), name)
                 if name == "register":
                     assert "[[Pilots]] [[Pilots|the pilots]]" in expected["body"], expected["body"]
