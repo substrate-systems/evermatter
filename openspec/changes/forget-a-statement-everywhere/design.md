@@ -126,7 +126,7 @@ A refusal that differs by whether the words exist would tell a restricted reader
 
 | Place | What is done | Piece |
 |---|---|---|
-| Pages, titles, links on other pages | Sentence cut. A page marked whole goes with its history, not to the bin; links to it become plain words or "removed on request". A title or file name with the words is renamed | 2 |
+| Pages, titles, links on other pages | Sentence cut. A page marked whole goes with its history, through the bin, because the proof of a deletion compares with that entry until it is finished (`governance/lifecycle.py:1394`); the removal then deletes the entry. The proof keeps the path, so a page with the words in its name is renamed first; links to it become plain words or "removed on request". A title or file name with the words is renamed | 2 |
 | Sources with a custody record | Never cut. Removed whole where `sources.erase` accepts them, otherwise named | 2 |
 | Page history, recaps and their earlier versions | Sentence cut from each version, numbers computed again | 2 |
 | Collections that still keep rows as files | Not cleaned. Named; once piece 0 is out, the answer offers to move the collection into the store first | 2 |
@@ -156,8 +156,9 @@ A refusal that differs by whether the words exist would tell a restricted reader
 | Recap journals | Words cut, numbers computed again; a recap being written reads again | 3 |
 | Records of clean-up runs, and recap journals that carry a run's plan | Not cleaned: a run's name and approval come from its exact text. Named | 3 |
 | Permission receipts | Not changed; they are the legal trail. A path with the words is named as staying | 3 |
-| Reasons of review decisions | Become "removed on request"; the decision stays valid. `decision_hash` covers the reason (`relation_review.py:938`) and `prepared.json` holds the number of the file's bytes (`:2727`), so both are written again in one batch, or the next edit of the page is refused. A cut page has a new fingerprint: its decision is carried first, as `plan_anchor_lifecycle` does (`semantic_writes.py:5330`) | 3 |
-| Collections derived from originals | The rows and totals of a removed original go with it and its log entry says so; a cut of the rows alone would come back at the next rebuild. A kept original is named with its collection | 2 |
+| Review decisions of a page whose text, links or name change | Carried in the write of that page, as `plan_anchor_lifecycle` does (`semantic_writes.py:5330`), because the fingerprint covers the page and a later carry cannot bind the uncut page any more. A new name goes into both paths of `prepared.json` | 2 |
+| Reasons of review decisions | Become "removed on request"; the decision stays valid. `decision_hash` covers the reason (`relation_review.py:938`) and `prepared.json` holds the number of the file's bytes (`:2727`), so both are written again in one batch, or the next edit of the page is refused | 3 |
+| Originals that feed a derived collection | Stay, and are named with the collection. Taking one out needs a mark in the import log, new running counts for every later import and a replay of the others (`derived_rows.py:1236`); that is a change of its own | named |
 | List of past searches | Lines with the words deleted | 3 |
 | Call list, program logs, assistant helper files | Hold no saved text by design; searched, and named if the words are there. Helper files on another computer are named as not searched | 2 |
 | Backups, exports, restore leftovers | Not touched; named with their date | 2 |
@@ -216,7 +217,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Done 7: refusals without list, with old list, as restricted reader | A removal without a current list is refused; Only the owner with full access |
 | Done 8: older program | The checker ships one release before any removal |
 | Done 9: waiting save shown first | A waiting save is shown in full before it is dropped |
-| Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; Logs, receipts and reasons lose only their words; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |
+| Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; An original that feeds a derived collection stays and is named; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; A page deleted whole leaves only the proof of its deletion; Logs, receipts and reasons lose only their words; A review decision outlives the removal; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |
 
 ## Risks / Trade-offs
 
@@ -233,7 +234,7 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 
 ## Migration Plan
 
-1. Ship the checker as a step of the record store's version number. No stored data changes its meaning.
+1. Ship the checker as a step of the record store's version number. No stored data changes its meaning. It needs no entry in `upgrade-barriers-v1.json`: the step lives inside the store file, a restore of the backup from before the upgrade undoes it, and no person has to do anything first.
 2. At least one release later, ship find and remove.
 3. Rollback from the checker release: every older program refuses the migrated store, also when nothing was removed. The ways out are a newer release or the backup from before the upgrade, which lacks later writes.
 4. Rollback from the release that removes to the checker release: safe for the record store only. Everything a removal writes there is readable by the checker release; a removal in progress is finished before going back. A removal itself is not rolled back.

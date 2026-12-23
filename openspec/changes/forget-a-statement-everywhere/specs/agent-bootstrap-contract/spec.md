@@ -2,7 +2,7 @@
 
 ### Requirement: Only the episode recorder revises a Source in place
 
-Apart from statement removal, as the `statement-removal` capability defines it, the episode recorder SHALL be the only writer that rewrites the text of a Source. It SHALL rewrite only a page that is a recap Source in the episode folder, whose `episode` key and filename group equal the caller's recap, and SHALL refuse any other target. `edit_note`, `replace`, `supersede_note` and every other writer SHALL keep refusing Sources. The append-only guard for Sources SHALL stay unchanged for every other path.
+Apart from statement removal, the episode recorder SHALL be the only writer that rewrites the text of a Source. It SHALL rewrite only a page that is a recap Source in the episode folder, whose `episode` key and filename group equal the caller's recap, and SHALL refuse any other target. `edit_note`, `replace`, `supersede_note` and every other writer SHALL keep refusing Sources. The append-only guard for Sources SHALL stay unchanged for every other path.
 
 #### Scenario: A hand edit of a recap page
 
@@ -16,7 +16,8 @@ Apart from statement removal, as the `statement-removal` capability defines it, 
 
 #### Scenario: A confirmed removal cuts a sentence from a Source
 
-- **WHEN** the owner confirms a removal in which a sentence of a Source is marked
+- **GIVEN** a Source without a custody record
+- **WHEN** the owner confirms a removal in which a sentence of it is marked
 - **THEN** that sentence is cut from the page and every other sentence stays letter for letter
 - **AND** every other writer still refuses the page
 
@@ -61,7 +62,7 @@ The portable bootstrap contract SHALL include a dedicated section stating the
 commitments that govern how durable knowledge may change over time, expressed as
 imperative instructions rather than description.
 
-The section SHALL state that raw captured material is append-only and MUST NOT be rewritten or deleted, except when the person asks to have a statement removed for good, that a changed conclusion SHALL be superseded rather than
+The section SHALL state that raw captured material is append-only and MUST NOT be rewritten or deleted, except through statement removal when the person asks for it, that a changed conclusion SHALL be superseded rather than
 overwritten so the earlier view stays readable, that a durable expectation about a
 future observation SHALL be written down before its answer is known, that a verdict
 SHALL be categorical, that a degree of belief SHALL be recorded as a belief unit that
