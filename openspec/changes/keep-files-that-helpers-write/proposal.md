@@ -11,7 +11,7 @@ Four rules cause this together:
 
 ## What Changes
 
-- **A file check at the end of a turn.** On Claude Code, the Stop hook reads the last message of each helper that finished since its last look, and the reply itself. It decides after the older checks and in a fixed time, so it never holds them back. Files that they name, and files of the same type beside them, count when they changed during that work.
+- **A file check at the end of a turn.** On Claude Code, the Stop hook reads the last message of each helper that finished since its last look, and the reply itself. It decides after the older checks and in a fixed time, so it never holds them back. Files that they name count when they are new in this session and changed during that work. So do files of the same type beside those that a helper names.
 - **One short reminder.** It gives folders, counts, a few names, and the path of a private file that lists them all. It says how to keep them, and it covers an outside page or paper that a conclusion cites.
 - **Only proof silences a file.** A file whose storage no reply proves is named once more at a later Stop, then never again. An upload ticket is no longer a save, also for the existing capture reminder.
 - **The person's setting decides.** At `off` and `light` the check is silent. At `balanced` and `maximal` the reminder points at `saving_without_asking`.
@@ -36,6 +36,6 @@ Not in this change: a new hook registration, a new server operation and a new up
 
 ## Impact
 
-- Specs: `agent-bootstrap-contract` (six added requirements) and `generated-artifact-adoption` (one modified, one added).
+- Specs: `agent-bootstrap-contract` (seven added requirements) and `generated-artifact-adoption` (one modified, one added).
 - Code: `src/evermatter/_hooks/evermatter_capture_nudge.py`, a few lines in `evermatter_tool_result.py` and `evermatter_retrieve_nudge.py` beside it, and the generated plugin copies.
 - Size: about 360 added lines of hook code, comments and blank lines included, and about 730 lines of tests and cases.

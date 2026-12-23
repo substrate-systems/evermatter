@@ -54,11 +54,20 @@ A path in a report is resolved against the helper's `cwd`. A bare file name is a
 
 - it is a regular file, not empty and at most 32 MiB;
 - no part of its path starts with a dot, it is not in the client's own folder, and no parent folder holds `.git`. The folder's real place decides, wherever a link leads;
-- it changed after the helper started. A neighbour is compared with the earliest helper that named a file in its folder. For the main reply: after the session started, because a report can be older than the last look. D4 limits the repeats.
+- it changed after the helper started. A neighbour is compared with the earliest helper that named a file in its folder. For the main reply: after the session started, because a report can be older than the last look. D4 limits the repeats;
+- it was not created before the session started, as rule 3 below says.
+
+Three rules keep the check exact:
+
+1. **In the main reply, a path inside a fenced code block does not count.** The assistant shows commands, code and examples there, and the files in them are often not its results. A fence is a line that starts, after up to three spaces, with three or more backticks or tildes. It ends at a matching fence or at the end of the text. A path in inline backticks still counts, because an assistant often names its result that way. A helper's report is read whole, because helpers often list their files in a fence.
+2. **In the main reply, only the named files count, not the files beside them.** The assistant that wrote a file for the person names it. What lies beside it is often the person's own. A bare name still resolves in a folder that the same reply names.
+3. **In every report, a file that was created before the session started does not count.** An assistant that adds a line to an old log, ledger or settings file changed it but did not produce it. The start is the first time in the main transcript, also for a helper's report, because a helper can finish a file that the main conversation began. Python gives the creation time on macOS and Windows. On Linux the hook asks the system call `statx` through `ctypes`, so it needs no new package. When the creation time is unknown or the call fails, the file counts, because a needless name costs less than a lost report.
+
+A stored report from a hook before these rules does not say whose it is. It is read as a helper's report.
 
 A path that starts with two slashes or backslashes, or with a device prefix, is dropped before the hook looks at it. To look at a network path contacts its host, on Windows with the person's sign-in. A local link or a mapped drive that leads to a network share is followed like a local folder.
 
-**Neighbours** count too: files in the same folder with the same file name extension that pass the same tests. A report often names its main file or its folder and leaves out the rest. The root, home and temporary root folders have no neighbours. The hook finds a report in the last MiB of its transcript. It tries at most 2,000 words of a report, lists at most 2,000 entries of a folder, and tries a bare name in at most 20 folders.
+**Neighbours** of a file that a helper names count too: files in the same folder with the same file name extension that pass the same tests. A report often names its main file or its folder and leaves out the rest. The root, home and temporary root folders have no neighbours. The hook finds a report in the last MiB of its transcript. It tries at most 2,000 words of a report, lists at most 2,000 entries of a folder, and tries a bare name in at most 20 folders.
 
 There is no list of file types and no list of words.
 
@@ -67,6 +76,9 @@ There is no list of file types and no list of words.
 | Program code, data or the user's own files outside git that a helper changed and names, with their neighbours. | Names in at most two reminders. The text says to skip them. |
 | A log or a settings file that a helper names and that a running program keeps changing. Its bytes are new at each Stop, and changed files of its type beside it come along. | Without a limit it would return at every Stop. D4 ends it after two. |
 | A draft that a later report replaced. | The agent decides. At worst one extra Source. |
+| An old file that an editing tool saved as a new file under the old name. Claude Code's own `Edit` tool did this in a test on Linux. The file system then gives a new creation time. | Names in at most two reminders. A line that a shell command appends leaves the creation time alone. |
+| An old file that was changed or recreated on a file system without creation times. The hook cannot tell the two apart. | Names in at most two reminders. |
+| A path in a code block of the main reply that is indented by more than three spaces, as in a nested list, or quoted. | Names in at most two reminders. |
 
 | Wrongly left out | Cost |
 | --- | --- |
@@ -74,6 +86,9 @@ There is no list of file types and no list of words.
 | A report that nothing names, with no named neighbour of its type. | Not kept and not mentioned, as today. |
 | A path with spaces that stands in a sentence without quotes or backticks. | Not mentioned, unless a neighbour of its type is named. |
 | A file on a network path. | Not mentioned. |
+| A file that the main reply names only in a code block, or that lies beside a file it names. | Not mentioned, unless a helper's report covers it. |
+| An old file that the session rewrote in place, so that it is a new report under an old name. Windows can also give a file that is recreated within seconds its old creation time. | Not mentioned. |
+| New reports beside an old file, such as an index, when a helper names only the old file. | Not mentioned. |
 | A file deleted before the Stop, or written by a helper that still ran when the session closed. | Lost, as today. |
 
 This rule was tried on a private list of report files. Names alone missed many of them, and neighbours of the same type found most of those. The rule was chosen with that list in view, so only the runs in D7 are proof.
