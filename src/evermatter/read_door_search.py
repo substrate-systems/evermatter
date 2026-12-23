@@ -5,6 +5,7 @@ that cites one or that replaced it. The engine sends a record of each, and ``wit
 them. A hit without a record would leave undecided, so ``hits`` passes such a reply.
 
 ``known_refusal`` names the searches that the engine never answers. They go to the worker before anything waits for them.
+The engine does not know ``deep``: it finds the same hits without it, and ``packed`` adds their pack as the worker does.
 """
 
 from __future__ import annotations
@@ -23,8 +24,8 @@ def known_refusal(arguments: dict[str, Any]) -> str | None:
     each answer against the engine's own."""
     from . import read_engine_search_state
 
-    if arguments.get("deep"):
-        return "deep_unported"
+    if arguments.get("deep") and arguments.get("graph_enrich"):
+        return "graph_enrich_unported"
     if arguments.get("projects") and (arguments.get("query") or "").strip():
         # Python also says how many matches belong to no project (`commands._unfiled_matches_notice`).
         return "projects_unported"
@@ -56,6 +57,19 @@ def hits(answer: read_engine_client.EngineReply) -> list[str]:
     if len(logged) != len(answer.reply["hits"]) or not {record["path"] for record in answer.records}.issuperset(logged):
         raise Pass("unrecorded")
     return logged
+
+
+def packed(root: Path, answer: read_engine_client.EngineReply, shown: list[str], arguments: dict[str, Any]) -> dict[str, Any]:
+    """The reply, with the pack of its released hits when the search is ``deep``. The pack reads the pages again, so it
+    is made only over the revision that the engine read."""
+    if not arguments.get("deep"):
+        return answer.reply
+    from . import commands
+    from .vault_store import read
+
+    if (view := read.pinned_view(root)) is not None and view.revision != answer.revision:
+        raise Pass("store_moved")
+    return commands.deep_engine_reply(root, answer.reply, shown, purpose=arguments.get("purpose"))
 
 
 def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:

@@ -201,19 +201,20 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
                     attempt.kept_back = {read_door.mark({"kind": read_door.WITHHELD, "path": path}): "withheld $.records[]"
                                          for path in withheld or replaced if path in shown}
                     raise Pass("withheld" if withheld else "links_to_replaced")
-                with egress.decided_slots(_decided(answer.reply, paths)) if records else nullcontext():
-                    result = egress.postfilter(command.name, answer.reply, root, request_kwargs=arguments)
+                reply = read_door_search.packed(root, answer, shown, arguments) if search else answer.reply
+                with egress.decided_slots(_decided(reply, paths)) if records else nullcontext():
+                    result = egress.postfilter(command.name, reply, root, request_kwargs=arguments)
             owners.finish()
             if attempt.shadow:
-                attempt.kept_back = read_door.filtered(answer.reply, result)
+                attempt.kept_back = read_door.filtered(reply, result)
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
                 raise Pass("refused")
             if not answer.records and not records and asks is None:
                 # Nothing names what the reply holds, so nothing here could decide its release.
                 raise Pass("unrecorded")
-            if result != answer.reply and (
-                    answer.reply.get("truncated") is True or arguments.get("action") == "find_title"):
+            if result != reply and (
+                    reply.get("truncated") is True or arguments.get("action") == "find_title"):
                 # What follows a cut is counted from the rows as they were read, so the worker cuts its own. It also
                 # releases the rows of a title by another rule than this filter's.
                 raise Pass("scrubbed")
@@ -351,6 +352,8 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
     if held.governance is not None:
         digests["governance"] = held.governance
     if command.name != "record_memory":
+        if command.name == read_door_search.COMMAND:
+            given.pop("deep", None)  # the engine finds the hits, and `packed` adds their pack
         args, state = _page_frame(command, root, given)
         if _asks(command.name) is not None:
             # A recall searches too.

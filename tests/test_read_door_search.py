@@ -10,6 +10,7 @@ import asyncio
 import copy
 import json
 import os
+from types import SimpleNamespace
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
@@ -32,6 +33,7 @@ from evermatter.collection_store import connection
 from evermatter.governance import egress, principal, receipts
 from evermatter.read_door_process import DOOR
 from evermatter.read_door_shadow import Read
+from evermatter.vault_store import read
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="no read door runs on Windows")
 
@@ -179,7 +181,7 @@ def test_a_search_that_the_engine_never_answers_does_not_wait(ask, search, monke
     assert served[0] == "served" and len(ask.frames) == 1
     monkeypatch.setattr(read_door_serve, "_slot", lambda *_: pytest.fail("it took a slot"))
     answered = lambda **more: ask("ask_memory", {**QUERY, **more}, served[1])[0]  # noqa: E731
-    assert answered(deep=True) == "deep_unported" and answered(rerank=True) == "reranker"
+    assert answered(deep=True, graph_enrich=True) == "graph_enrich_unported" and answered(rerank=True) == "reranker"
     assert answered(projects=["harbor"]) == "projects_unported"
     monkeypatch.setattr(find, "auto_rerank_allowed_by_policy", lambda: True)
     monkeypatch.delenv("EVERMATTER_DISABLE_RANKING", raising=False)
@@ -189,6 +191,27 @@ def test_a_search_that_the_engine_never_answers_does_not_wait(ask, search, monke
     monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS")
     assert answered() == "reranker", "vectors make the reranker's own rule look at every search"
     assert len(ask.frames) == 1
+
+
+def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, vault, monkeypatch):  # noqa: F811
+    """Catches a pack that is lost on the way, one of a hit that may not leave, and one read from pages that changed after
+    the engine found the hits."""
+    deep = {**QUERY, "deep": True}
+    own, _ = workers(vault, **deep)
+    assert own["pack"], "control: the worker packs these hits"
+    plain, _ = workers(vault, **QUERY)
+    paths = [hit["path"] for hit in plain["hits"]]
+
+    def asked(**steps):
+        return ask("ask_memory", deep, plain, [{"path": path, "whole": False} for path in paths], intents=[logged(paths)], **steps)
+
+    way, reply, receipts = asked()
+    assert (way, reply, len(receipts)) == ("served", own, 1)
+    assert "deep" not in str(ask.frames[-1]["state"]), "the engine is asked for the hits alone"
+    with monkeypatch.context() as patch:
+        patch.setattr(read, "pinned_view", lambda _root: SimpleNamespace(revision=2))
+        assert asked()[::2] == ("store_moved", [])
+    assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])
 
 
 def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: F811
@@ -218,7 +241,7 @@ def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # n
     """Catches a budget that is chosen by the engine's times alone: a late engine costs its wait and the worker's time."""
     shadow.keep([
         Read("ask_memory", compared=read_door_shadow.Compared("same"), input="a", worker_ms=1000, door_ms=1500),
-        Read("ask_memory", reason="deep_unported", input="b", worker_ms=1000, door_ms=10)], [])
+        Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=10)], [])
     found = shadow.summary()["ask_memory"]["if_on_ms"]
     assert found["worker"] == {"p50": 1000, "p95": 1000}
     late = 500 + read_door.SILENCE_MS + 1000

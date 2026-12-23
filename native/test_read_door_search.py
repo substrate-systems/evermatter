@@ -62,8 +62,13 @@ def search(service, query: str, *, options: dict | None = None, **more):
 
 
 def names_read(service):
-    """Whether the worker has read the vault's names since its start. Before that, it shows a link as it is stored."""
-    return lambda: "[[Retry policy]]" in search(service, "policy wait")().text
+    """Whether the worker has read the vault's names since its start. A read by title waits for them. A search does not:
+    without them it shows a link as it is stored, and it keeps that answer."""
+    def ready() -> bool:
+        page = service.post_mcp("read_page", {"page": "Retry policy"}, service.owner)
+        return "Keep retries bounded" in page.text and "[[Retry policy]]" in search(service, "policy wait")().text
+
+    return ready
 
 
 def searches(service) -> dict:
@@ -77,7 +82,11 @@ def searches(service) -> dict:
         "a value in a table of text": ("dataset_values", search(service, "plover marker")),
         "every detail": ("served", search(service, "policy", detail="full")),
         "a filter": ("served", search(service, "policy", types=["insight"])),
-        "deep": ("deep_unported", search(service, "policy", deep=True)),
+        "deep": ("served", search(service, "policy", deep=True)),
+        "deep, with every detail": ("served", search(service, "policy", detail="full", deep=True)),
+        "deep, without a hit": ("served", search(service, "gannet", deep=True)),
+        "deep, with its neighbourhood": (
+            "graph_enrich_unported", search(service, "policy", deep=True, options={"graph_enrich": True})),
         "a rerank": ("reranker", search(service, "policy", options={"rerank": True})),
         "a project": ("projects_unported", search(service, "policy", projects=["harbor"])),
         "a stranger": ("not_owner", search(service, "policy", stranger=True)),
@@ -179,7 +188,7 @@ def test_the_title_of_a_closed_page_does_not_leave_in_a_link(service):
 
 
 @pytest.mark.parametrize(("args", "state"), [
-    ({"query": "kelp", "deep": True}, {}),
+    ({"query": "kelp", "deep": True, "graph_enrich": True}, {}),
     ({"query": "kelp", "rerank": True}, {}),
     ({"query": "kelp", "projects": ["harbor"]}, {}),
     ({"query": "kelp", "projects": []}, {}),
@@ -196,7 +205,7 @@ def test_the_door_asks_the_engine_everything_but_what_it_refuses(vault_root, eng
         monkeypatch.delenv("EVERMATTER_DISABLE_EMBEDDINGS", raising=False)
     else:
         monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
-    options = {name: args[name] for name in ("deep", "rerank") if name in args}
+    options = {name: args[name] for name in ("deep", "graph_enrich", "rerank") if name in args}
     public = {name: args[name] for name in ("query", "projects") if name in args} | ({"options": options} if options else {})
     asker = read_engine_client.ReadEngineClient(engine[1])
     asker.reopen_store(1)

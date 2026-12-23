@@ -34,7 +34,7 @@ _DEADLINE_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
 #: does not even ask an engine again right after it ran out of time.
 _UNASKED_REASONS = (  # nosemgrep: ep-word-set -- the door's own reasons
     "engine_unavailable", "slots", "surface", "not_owner", "not_dispatched", "not_a_read", "saves_pending",
-    "deep_unported", "projects_unported", "reranker", "recall_state_behind")
+    "graph_enrich_unported", "projects_unported", "reranker", "recall_state_behind")
 
 
 async def held_body(
