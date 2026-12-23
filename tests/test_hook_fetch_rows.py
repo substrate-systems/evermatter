@@ -7,15 +7,21 @@ from the row to the judge.
 
 from __future__ import annotations
 
+import asyncio
+import gc
 import io
 import json
 import re
+import threading
 import time
 import uuid
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 
+import httpx
 import pytest
+from fastmcp import Client
 from starlette.testclient import TestClient
 from test_hook_saved_level import _env, _Service
 
@@ -30,6 +36,7 @@ from evermatter import (
 from evermatter._hooks import evermatter_continuation_checkpoint as checkpoint
 from evermatter._hooks import evermatter_retrieve_nudge as hook
 from evermatter.governance import authorization_transport
+from evermatter.governance import principal as principal_module
 
 KEY = "fetch-" + "rows-key"
 TURN = "Compare the depot ledger with the carrier's statement"
@@ -161,7 +168,9 @@ def test_the_hooks_file_stays_small_private_and_without_a_word_of_the_chat(run) 
     assert path.stat().st_mode & 0o077 == 0
 
 
-@pytest.mark.parametrize("content", [b"\xff\x00\n", b"start.zz\n", b"x" * 9000], ids=["bytes", "form", "size"])
+@pytest.mark.parametrize("content", [
+    b"\xff\x00\n", b"start.zz\n", b"x" * 9000, b"start.00000000000000aa.arrived.1." + b"9" * 5000 + b"\n",
+], ids=["bytes", "form", "size", "a number without an end"])
 def test_a_damaged_file_costs_one_telling_at_most(run, content) -> None:
     """Failure: one bad write ends the telling for ever, or its bytes break the request of the prompt."""
     with _Service([{}, {}, {}]) as service:
@@ -179,15 +188,20 @@ def test_a_damaged_file_costs_one_telling_at_most(run, content) -> None:
 
 
 @pytest.fixture
-def service(vault, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+def built(vault, tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "logs"))
     for name in ("EVERMATTER_DISABLE_CALL_LEDGER", "EVERMATTER_HOSTED_CELL", "EVERMATTER_CLOUD_CELL"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(server, "load_dotenv", lambda *args, **kwargs: None)
     monkeypatch.setenv("EVERMATTER_REST_API_KEY", KEY)
     call_ledger.reset_chain_cache()
-    yield TestClient(server.build_server(require_auth=False).http_app())
+    yield server.build_server(require_auth=False)
     call_ledger.reset_chain_cache()
+
+
+@pytest.fixture
+def service(built) -> TestClient:
+    return TestClient(built.http_app())
 
 
 def _rows() -> list[dict]:
@@ -220,6 +234,10 @@ def test_a_recall_over_rest_leaves_the_row_that_a_tool_call_leaves(service) -> N
     assert hooked["hook_fetch"] == {"for": "start", "id": f"{10:016x}", "told": [
         {"for": "prompt", "id": f"{9:016x}", "outcome": "gave_up", "ms": 800, "ago_s": 30}]}
     assert "hook_fetch" not in agent
+    # REST does not give these, and nothing may stand there as if it did.
+    unknown = ("session_id", "client_version", "app_id", "caller_principal_hash", "protocol_version",
+               "client_capabilities", "client_extensions", "budget", "activation_result", "refusal_holder")
+    assert [name for row in (hooked, agent) for name in unknown if row.get(name) is not None] == []
     assert TURN not in json.dumps([hooked, agent]) and "depot" not in json.dumps(agent)
     assert call_ledger.verify(call_ledger.ledger_path()) == []
 
@@ -233,6 +251,30 @@ def test_a_refused_recall_leaves_a_row_and_a_wrong_key_none(service) -> None:
     assert row["error_code"]
 
 
+def test_the_text_of_a_refused_argument_stays_out_of_the_row(service) -> None:
+    """Failure: a request that the command has no such argument for writes its text into the ledger."""
+    refused = {"turn": "", "path": "Notes/Depot ledger.md", "Depot ledger": True}
+    assert _recall(service, refused, **{SESSION_HEADER: "1"}).status_code == 400
+    [row] = _rows()
+    assert row["outcome"] == "refused"
+    assert "depot" not in json.dumps(row).lower()
+
+
+def test_only_the_owners_hook_says_how_its_fetches_ended(service, monkeypatch) -> None:
+    """Failure: another caller, or a program with that caller's sign-in, decides whether the owner's mark holds."""
+    fetch = {SESSION_HEADER: "1", HEADER: f"start.{10:016x},start.{9:016x}.gave_up.7000.30"}
+    with monkeypatch.context() as other:
+        other.setattr(principal_module, "resolve_rest_principal", lambda scope: principal_module.RequestPrincipal(
+            audience_id="another-reader", surface="rest", resolved=True, issuer_family="rest-cf-access"))
+        with_header, without = _recall(service, {"turn": ""}, **fetch), _recall(service, {"turn": ""})
+    assert with_header.status_code == without.status_code
+    assert _recall(service, {"turn": ""}, **fetch).status_code == 200
+
+    rows = _rows()
+    assert [row.get("hook_fetch", {}).get("for") for row in rows] == [None, None, "start"]
+    assert len({row["outcome"] for row in rows[:2]}) == 1
+
+
 def test_other_commands_over_rest_leave_no_row(service) -> None:
     assert _recall(service, {"query": "metabolism", "mode": "keyword"}, route="ask_memory").status_code == 200
     assert _rows() == []
@@ -244,7 +286,7 @@ def test_a_recall_that_the_engine_handed_back_says_so(service, reason, implement
     passed = {"name": f"door.pass.{reason}", "ms": 12.0}
     reset = read_door.PASSED.set(passed)
     try:
-        row = server_rest._RecallRow(SimpleNamespace(headers={}), "recall_context")
+        row = server_rest._RecallRow(SimpleNamespace(headers={}), "recall_context", ("turn",))
     finally:
         read_door.PASSED.reset(reset)
     with row.collecting():
@@ -254,12 +296,124 @@ def test_a_recall_that_the_engine_handed_back_says_so(service, reason, implement
     assert (written["implementation"], [span["name"] for span in written["spans"]]) == (implementation, [passed["name"]])
 
 
-def test_a_row_that_finds_no_room_leaves_the_mark_of_a_gap(service, monkeypatch) -> None:
-    """Failure: rows are lost under load, and the counts look complete."""
-    monkeypatch.setattr(authorization_transport, "submit_exact_observation", lambda observation: False)
-    row = server_rest._RecallRow(SimpleNamespace(headers={}), "recall_context")
-    row.submit(outcome="ok", duration_ms=40.0, request_id="r1")
-    assert call_ledger.last_append_failure() is not None
+@pytest.fixture
+def held_append(monkeypatch: pytest.MonkeyPatch):
+    """A disk that stops: the append waits, with the ledger's lock taken, until the test sets this event."""
+    let_go, append = threading.Event(), call_ledger.append_row
+
+    def held(row, **more):
+        assert let_go.wait(20)
+        append(row, **more)
+
+    monkeypatch.setattr(call_ledger, "append_row", held)
+    yield let_go
+    let_go.set()
+    authorization_transport._EXACT_OBSERVATIONS.join()
+
+
+async def _longest_stop_ms(work: Callable[[], Awaitable[None]]) -> float:
+    """The longest time for which the event loop served nobody during the work, while another thread could run.
+
+    A busy machine stops the whole process now and then, and that says nothing of a lock. So a second thread counts
+    the time, in steps of 10 ms at most: it stands still with the process, and not with the loop."""
+    ran = last = longest = 0.0
+    done = False
+
+    def count() -> None:
+        nonlocal ran
+        before = time.perf_counter()
+        while not done:
+            time.sleep(0.001)
+            now = time.perf_counter()
+            ran, before = ran + min(now - before, 0.01), now
+
+    async def beat() -> None:
+        nonlocal last, longest
+        while not done:
+            await asyncio.sleep(0.001)
+            longest, last = max(longest, ran - last), ran
+
+    counting = threading.Thread(target=count)
+    gc.collect()
+    gc.disable()  # a collection stops the loop too, and says nothing of the ledger
+    counting.start()
+    beating = asyncio.create_task(beat())
+    try:
+        await work()
+        await asyncio.sleep(0.01)
+    finally:
+        done = True
+        gc.enable()
+    await beating
+    counting.join()
+    return longest * 1000
+
+
+def _stop_of_a_hundred_recalls(service: TestClient, body: dict) -> float:
+    """The longest stop of the loop while 100 recalls over REST come one after the other. Each has to be answered."""
+    async def scenario() -> float:
+        transport = httpx.ASGITransport(app=service.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://localhost") as client:
+            async def recall() -> int:
+                reply = await client.post(
+                    "/api/recall_context", json=body, headers={"Authorization": f"Bearer {KEY}"})
+                return reply.status_code
+
+            expected = await recall()  # the first one loads what every later one uses
+
+            async def hundred() -> None:
+                assert [await recall() for _ in range(100)] == [expected] * 100
+
+            return await _longest_stop_ms(hundred)
+
+    return asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("body", [{"turn": ""}, {"no_such_field": 1}], ids=["answered", "refused"])
+def test_a_stopped_disk_holds_no_request_and_the_lost_rows_leave_a_mark(service, held_append, body) -> None:
+    """Failure: the queue of rows is full, and the event loop waits for the disk with every caller of the service."""
+    room = authorization_transport._EXACT_OBSERVATIONS.maxsize
+    assert room < 100
+    assert _stop_of_a_hundred_recalls(service, body) < 100
+    assert not held_append.is_set() and call_ledger.last_append_failure() is not None
+
+    held_append.set()
+    # The one that was being written, and those that found room. The next row marks the rest beside the ledger.
+    assert len(_rows()) == 1 + room
+    assert call_ledger.gap_marker_path().exists()
+    assert call_ledger.verify(call_ledger.ledger_path()) == []
+
+
+def test_the_measurement_sees_a_loop_that_waits_for_the_ledgers_lock(service, held_append, monkeypatch) -> None:
+    """The control: with the lock of the append where the loss is noted, the test above has to fail."""
+    monkeypatch.setattr(call_ledger, "_failure_lock", call_ledger._lock)
+
+    def let_go_later() -> None:
+        while not authorization_transport._EXACT_OBSERVATIONS.full():
+            time.sleep(0.01)
+        time.sleep(1)
+        held_append.set()
+
+    helper = threading.Thread(target=let_go_later, daemon=True)
+    helper.start()
+    assert _stop_of_a_hundred_recalls(service, {"no_such_field": 1}) > 100
+    helper.join()
+
+
+def test_a_stopped_disk_does_not_stop_the_loop_for_tool_calls(built, held_append) -> None:
+    """Failure: one tool call that waits for its row stops the event loop, and with it every other caller."""
+    async def scenario() -> float:
+        async with Client(built) as client:
+            async def calls() -> None:
+                asked = [asyncio.create_task(client.call_tool("recall_context", {"turn": ""}, raise_on_error=False))
+                         for _ in range(8)]
+                await asyncio.sleep(3)
+                held_append.set()
+                await asyncio.gather(*asked)
+
+            return await _longest_stop_ms(calls)
+
+    assert asyncio.run(scenario()) < 100
 
 
 def test_the_judge_hears_from_the_hook_that_a_chat_started_without_its_context(run, service, monkeypatch) -> None:
@@ -275,5 +429,5 @@ def test_the_judge_hears_from_the_hook_that_a_chat_started_without_its_context(r
 
     judge = latency_watch.Judge()
     judge.catch_up()
-    [row] = [row for row in judge.verdicts() if row["public"] == latency_watch.ARRIVAL_NAME]
+    [row] = [row for row in judge.verdicts() if row["public"] == "chat start arrival"]
     assert (row["recent_slow"], row["recent_calls"], row["not_told_yet"]) == (1, 1, 0)

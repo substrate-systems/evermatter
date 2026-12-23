@@ -11,7 +11,7 @@ import os
 import secrets
 import time
 import typing
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterable, Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from pathlib import Path
@@ -42,6 +42,7 @@ from . import commands as commands_module
 from .access_log import ACCESS_REQUEST_ID_SCOPE_KEY
 from .command_surface import canonical_request_id, compact_input_schema, mcp_request_correlation
 from .governance import authorization_request, authorization_transport, projection_timing
+from .governance import principal as principal_module
 from .governance.egress import ReceiptUnavailableError
 from .server_transfer import TransferConfig
 from .speech_tracks import MAX_TRACKS
@@ -56,16 +57,29 @@ class _RecallRow:
     """One REST recall as the call ledger records it: the row that an MCP call gets, and which of the hook's
     fetches it was. It is written once the reply no longer waits for it, so no caller waits longer for a row."""
 
-    def __init__(self, request: Request, rendering: str) -> None:
+    def __init__(self, request: Request, rendering: str, params: Iterable[str]) -> None:
         from . import read_door
 
         self.token = secrets.token_hex(16)
         self.rendering = rendering
-        self.hook_fetch = hook_cadence_carrier.fetch_note(request.headers)
+        self.params = frozenset(params)
+        self.headers = request.headers
+        self.hook_fetch: dict | None = None
         self.passed = read_door.PASSED.get()
         self.arguments: dict[str, Any] = {}
         self.principal_kind: str | None = None
         self.error_code: str | None = None
+
+    def called_by(self, principal: principal_module.RequestPrincipal) -> None:
+        """Note the kind of caller. Only the owner's hook decides about the mark, so no other caller's header is kept."""
+        from .governance.raw_protection import is_owner
+
+        self.principal_kind = principal.principal_kind
+        self.hook_fetch = hook_cadence_carrier.fetch_note(self.headers) if is_owner(principal) else None
+
+    def sent(self, body: dict[str, Any]) -> None:
+        """Keep the arguments that the command has. A refused one carries text that no field of a row may hold."""
+        self.arguments = {name: value for name, value in body.items() if name in self.params}
 
     @contextmanager
     def collecting(self) -> Iterator[None]:
@@ -80,11 +94,9 @@ class _RecallRow:
             call_spans.MCP_CALL_TOKEN.reset(reset)
 
     def submit(self, **end: Any) -> None:
-        if not authorization_transport.submit_exact_observation(partial(self.write, **end)):
-            from . import call_ledger
+        from . import call_ledger
 
-            if call_ledger.enabled():
-                call_ledger._note_append_failure()
+        call_ledger.write_later(partial(self.write, **end))
 
     def write(self, *, outcome: str, duration_ms: float, request_id: str) -> None:
         from . import call_ledger, call_spans, query_log, read_door
@@ -470,7 +482,7 @@ def register_rest_facade(
         @mcp_app.custom_route(f"/api/{exposed_name}", methods=["POST"])
         async def _served(request: Request, _cmd: commands_module.Command = cmd) -> Response:
             entered = time.monotonic()
-            row = _RecallRow(request, exposed_name) if _cmd.name == _RECALL else None
+            row = _RecallRow(request, exposed_name, (param.name for param in _cmd.params)) if _cmd.name == _RECALL else None
             # Everything the handler does with a restricted refusal happens inside its floor.
             with ExitStack() as receipt_scope, row.collecting() if row else nullcontext():
                 async with projection_timing.surface_refusal_floor():
@@ -558,7 +570,12 @@ def register_rest_facade(
                     _observe_rest(_cmd.name, outcome=outcome, duration_ms=duration_ms, request_id=request_id)
 
                 async def submit() -> None:
-                    authorization_transport.submit_exact_observation(record)
+                    if row is None:
+                        authorization_transport.submit_exact_observation(record)
+                        return
+                    from . import call_ledger
+
+                    call_ledger.write_later(record)
 
                 # Send the authorized result or content-free refusal before telemetry can block.
                 response.background = BackgroundTask(submit)
@@ -603,7 +620,6 @@ def register_rest_facade(
             try:
                 try:
                     from . import auth_sessions, read_door, write_intake, write_intake_access
-                    from .governance import principal as principal_module
 
                     invoke_command = read_door.command_dispatcher()
 
@@ -613,7 +629,7 @@ def register_rest_facade(
                         else principal_module.resolve_rest_principal(principal_scope)
                     )
                     if row is not None:
-                        row.principal_kind = principal.principal_kind
+                        row.called_by(principal)
                     forbidden_identity_fields = {
                         "authorization_session_credential",
                         "principal",
@@ -744,7 +760,7 @@ def register_rest_facade(
                     if body is None:
                         raise cli_ops.OpError("INVALID_BODY", "request body must be a JSON object")
                     if row is not None:
-                        row.arguments = body
+                        row.sent(body)
                     if forbidden_identity_fields.intersection(body):
                         raise authorization_request.AuthorizationContextUnavailable
                     rule = authorization_request.credential_rule(_cmd.name, body)
