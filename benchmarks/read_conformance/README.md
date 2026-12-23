@@ -121,7 +121,8 @@ where a fact comes from, whether it is still current, how sure it is, or what th
 `--write-baseline` writes nothing for a run that differs or in which the engine answered nothing. `baseline.json` lists
 the ids of the cases that must match (`must_match`) and, with the reason, each case that the engine refuses or that
 cannot be compared (`not_compared`). It holds no count: each run counts its own cases. When a case of `not_compared`
-matches, the run passes and names it: write the baseline again to take it off the list. The baseline improves only by
+matches, the run passes and names it: write the baseline again to take it off the list. A longer `not_compared` list
+needs its reason in the pull request. The baseline improves only by
 `--write-baseline`; commit it with the engine change that earned it.
 
 ## What the engine must return

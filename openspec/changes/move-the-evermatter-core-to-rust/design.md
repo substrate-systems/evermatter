@@ -158,7 +158,7 @@ The one sentence for each command also says how many answers were not compared, 
 - *Unknown marks.* Two equal replies are not compared when the worker no longer holds the read's receipt and log marks (`marks_unknown`). Two different replies still count as a difference.
 - *A worker that could not read then* gives nothing to compare with (`worker_unavailable`). When its store has an unfinished change, such as the create of a collection, the read counts apart (`worker_busy`), because an engine that answers in the middle of that change may be wrong.
 
-Before a switch, somebody reads the classes of the reads under `not_compared`.
+Before a switch, somebody reads the classes of the reads under `not_compared` and explains each `worker_busy` read.
 
 A `governance` difference counts at once and is never excused. The worker's second read is a real one, so its release writes a second receipt. It leaves no other record of use: no query-log row and no heat, and the call ledger names it as the service's own probe.
 

@@ -30,7 +30,7 @@ Each task closes when its piece's own change archives. That change holds the pie
 - [x] 3.4 Cost nothing while the switches are off.
   - Proof: `test_with_the_defaults_a_service_runs_and_writes_nothing_for_a_door` in `native/test_read_door_service.py` finds each process and each file in a service with a shadow, and none of them with the defaults.
 - [ ] 3.5 Replay recorded requests on a copy of the service's store, and judge both replies with the shadow's judge.
-- [ ] 3.6 Run the shadow on the installed service over one night and one restart, until `this_release.blocks_a_switch` holds nothing that result 3 of design D10 does not allow, and count every hand-back by its reason.
+- [ ] 3.6 Run the shadow on the installed service over one night and one restart, until `this_release.blocks_a_switch` holds nothing that result 3 of design D10 does not allow, count every hand-back by its reason, and explain each `worker_busy` read before the switch.
 - [ ] 3.7 Before the first switch: compare a sample of the replies that the door has served with the worker's, and count them as the shadow does, so that every later release is judged live too.
 - [ ] 3.8 Before the first switch: let a door that is `on` rest as the shadow does after repeated deadlines, so that a slow engine cannot make every read wait.
 - [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has the three results of design D10.

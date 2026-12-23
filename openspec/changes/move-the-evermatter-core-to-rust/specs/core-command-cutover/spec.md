@@ -43,9 +43,9 @@ A command SHALL switch to the core only after its results match Python's. The co
 ### Requirement: A read command needs three results to switch
 
 A read command SHALL have three results with the core that will serve:
-- Every case of the conformance corpus that the core answers is equal. The baseline names every other case, and that list may only shrink.
-- At least 1,000 comparisons, from the shadow and a replay on a copy of the service's store, are 99.9% equal and hold no blocking difference.
-- The shadow ran on the service over one night and one restart and names nothing against the switch but too few comparisons. The latency row is met.
+- Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
+- At least 1,000 comparisons of at least 100 different requests, from the shadow and a replay on a copy of the store, are 99.9% equal with no blocking difference.
+- The shadow ran on the service over one night and one restart and names no reason but too few comparisons or different requests. The latency row is met.
 
 #### Scenario: The corpus alone is equal
 
@@ -64,7 +64,7 @@ A switch SHALL belong to one service and rest on that service's own evidence. Ev
 ### Requirement: The status names every reason that forbids a switch
 
 The shadow's status SHALL name every reason that forbids a command's switch, and SHALL do so for the running release apart, which decides:
-- a difference in what a caller may see or in what a reply says, a failed save that only one reply tells of, and any other class of difference that the repository does not explain;
+- a difference in what a caller may see or in what a reply says, a failed save that the two replies tell of differently, and any other class of difference that the repository does not explain;
 - fewer than 1,000 comparisons or 100 different requests, or less than 99.9% equal;
 - more than one in ten of the reads that the core answered without a comparison.
 
@@ -91,7 +91,7 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when only one of them tells of a failed save. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
+When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
 
 #### Scenario: The store changes between the two reads
 
