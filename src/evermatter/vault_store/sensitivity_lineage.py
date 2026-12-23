@@ -359,7 +359,8 @@ def _claim(claims: Claims, target: str, *, reverse: bool = False, both: bool = F
 #: The version of the rule that matches a claim to an item: the item's names (`page_names`) and the claim's keys
 #: (`claim_keys`). The store records it in `NAME_PROOF`, so a release that changes the rule gives every item its names.
 #: 2: an item answers to every trailing path of its path, and a claim by a full path names that path alone.
-#: 3: a page without graph rows states the relations and the links of its text (`_derive_page`).
+#: 3: a page without graph rows states the relations and the links of its text (`_derive_page`), and a row's claim on
+#: the page that shows its collection names that page alone (`_derive_row`).
 NAME_RULE = 3
 
 
@@ -844,17 +845,23 @@ def _set_claims(batch: _Batch, item: int, claims: Claims) -> None:
         "SELECT lookup_key, reverse FROM sensitivity_claims WHERE stater = ?", (item,),
     )}
     _owe_linked_files(tx, (key for key, _ in held ^ claims.keys()))
-    for key, reverse in held - claims.keys():
+    _drop_claims(batch, item, held - claims.keys())
+    _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in held})
+
+
+def _drop_claims(batch: _Batch, item: int, dropped: Collection[tuple[str, int]]) -> None:
+    """Take claims off the item, each with its edges, and check later the classes that they brought."""
+    tx = batch.tx
+    for key, reverse in dropped:
         tx.execute("DELETE FROM sensitivity_claims WHERE stater = ? AND lookup_key = ? AND reverse = ?",
                    (item, key, reverse))
         if reverse:
             _drop_edges(batch, "stater = ?1 AND lookup_key = ?2 AND target = ?1", (item, key))
         else:
             _drop_edges(batch, "stater = ?1 AND lookup_key = ?2 AND citer = ?1", (item, key))
-    lost_retired = {key for key, reverse in held - claims.keys() if not reverse}
+    lost_retired = {key for key, reverse in dropped if not reverse}
     if lost_retired:
         _recheck_later(tx, [(item, cls) for cls in _retired_classes(tx, lost_retired)])
-    _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in held})
 
 
 def _owe_linked_files(tx: sqlite3.Connection, keys: Iterable[str]) -> None:
@@ -2208,8 +2215,6 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
                 version: int, values_json: str | None, body: str | None, encoding: str,
                 view_path: str | None, governance_json: str | None, sources_complete: int | None,
                 created_manifest: int | None, manifest: int) -> None:
-    from .. import epistemic_graph
-
     tx = batch.tx
     fields, shared = known.of(cid)
     item = _item(tx, row_key(row_id))
@@ -2252,9 +2257,9 @@ def _derive_row(batch: _Batch, known: _Collections, held: frozenset[str], row_id
     title = tx.execute("SELECT title FROM pages WHERE path = ?", (view_path,)).fetchone() if view_path != shared else None
     names = _row_names(cid, item_key, view_path, title[0] if title else None, shared)
     if shared:
-        # The page that shows every row discloses each row, so it holds each row's classes. The path is exact, so the
-        # claim needs no trailing path of it: each one would add a stored claim to every row of the collection.
-        claims.update({(key, 1): shared for key in epistemic_graph.dependency_keys_for_page(shared, None)})
+        # The page that shows every row discloses each row, so it holds each row's classes. The claim names that page
+        # alone: collections give this page one file name, and by that name each of them would take these classes.
+        claims[PATH_KEY + shared, 1] = shared
     _set_names(batch, item, names)
     _set_claims(batch, item, claims)
     _set_own(batch, item, own)
@@ -2580,7 +2585,9 @@ def _name_items(batch: _Batch, after: int | None, over: Callable[[], bool]) -> i
     A name brings its waiting citers the item's classes. A binary's owners are read again, because an owner that embeds
     it by a trailing path states no claim on it. A claim key that `NAME_RULE` no longer gives stays until its item is
     derived, which can only withhold too much: two targets of an item can share a key, and only its source tells
-    whether one of them still gives it.
+    whether one of them still gives it. A row's claim on the page that shows its collection is the exception, because
+    it is the one claim that a row states in reverse alone: its earlier keys go at once. By the file name among them
+    each page of that name would take the classes of every row of every collection.
 
     The relations of a page without graph rows are in its text, which this pass does not read. Such a page gets a debt
     row, so the ticks after the pass derive it, and filtering reads refuse until they have. So does the item that an
@@ -2607,13 +2614,21 @@ def _name_items(batch: _Batch, after: int | None, over: Callable[[], bool]) -> i
         stated: Claims = {(row[0], row[1]): row[2] for row in tx.execute(
             "SELECT lookup_key, reverse, target FROM sensitivity_claims WHERE stater = ?", (item,))}
         claims: Claims = {}
+        shown: Claims = {}
+        wide: list[tuple[str, int]] = []
         if key.startswith(BINARY_KEY):
             path = key.removeprefix(BINARY_KEY)
             names = _path_names(path)
             claims = {(PATH_KEY + owner, 0): owner for owner in _binary_owners(tx, path, names)}
         else:
             names = set().union(*map(_names_of_path, held))
-            for target, reverse in dict.fromkeys((target, reverse) for (_, reverse), target in stated.items()):
+            if key.startswith(ROW_KEY):
+                shown = {claim: target for claim, target in stated.items() if claim[1] and (claim[0], 0) not in stated}
+                claims = {(PATH_KEY + target, 1): target for target in shown.values()}
+                wide = [claim for claim in shown if claim not in claims]
+            for target, reverse in dict.fromkeys(
+                (target, claim[1]) for claim, target in stated.items() if claim not in shown
+            ):
                 _claim(claims, target, reverse=bool(reverse))
             if not retired and not key.startswith("/") and (TEXT_KEY, 0) not in stated:
                 tx.execute(
@@ -2626,6 +2641,7 @@ def _name_items(batch: _Batch, after: int | None, over: Callable[[], bool]) -> i
                 return after
         _add_names(batch, item, names - held)
         _add_claims(batch, item, {claim: target for claim, target in claims.items() if claim not in stated})
+        _drop_claims(batch, item, wide)
         after = item
         if over():
             return after
@@ -2721,9 +2737,10 @@ def _name_again(tx: sqlite3.Connection, over: Callable[[], bool] = _never) -> No
     """Run the next part of the pass that gives stored lineage the names of `NAME_RULE`. It ends when it is `over`,
     asked after each item and after each group of the claims on one item (`NAME_CLAIMS`).
 
-    The pass only adds, and it derives no item: it reads no page and leaves each item's `content`, so an item that was
-    not proven stays so. The triggers make every later lineage write delete the position, also a write of a release that
-    knows neither the position nor the rule. The pass then starts again and adds only what is missing.
+    The pass only adds, but for the claims that `_name_items` names. It derives no item: it reads no page and leaves
+    each item's `content`, so an item that was not proven stays so. The triggers make every later lineage write delete
+    the position, also a write of a release that knows neither the position nor the rule. The pass then starts again
+    and adds only what is missing.
     """
     position = _name_position(tx)
     if position is None:

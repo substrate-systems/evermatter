@@ -57,6 +57,12 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 - **WHEN** a note cites a title shared by itself and a classified source
 - **THEN** the note inherits the source's classes
 
+#### Scenario: Collections give the page of their rows one file name
+
+- **GIVEN** two collections that each show all their rows on one page, and the two pages have the same file name
+- **WHEN** a row of the first collection holds a class
+- **THEN** the page of the first collection holds it and the page of the second does not, also after an update from a release that gave it to both
+
 ### Requirement: A claim names an item by a trailing path
 
 Each trailing path of an item's path or prior path that starts at a folder boundary SHALL be a lookup key of the item. In a vault whose managed root is a folder, a claim that starts with that folder SHALL name only the items that answer to that whole text, and no item whose path ends only in the part below the folder. A page's embed of a file is the one exception: it can add classes to a file whose path ends in that part.
