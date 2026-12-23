@@ -510,6 +510,19 @@ pub fn candidates<'a>(
     }
     out.sort_by(|a, b| a.order().cmp(&b.order()));
     corroborate(&mut out, language);
+    if std::env::var_os("EVERMATTER_TOLD").is_some() {
+        let sorted = |set: &HashSet<String>| set.iter().cloned().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join("|");
+        eprintln!("TOLD CALL rows {} words {}", anchors.rows.len(), turn.tokens.join(" "));
+        eprintln!("TOLD FOUND {}", sorted(&lanes.found));
+        eprintln!("TOLD USED {}", sorted(&lanes.used));
+        for item in &out {
+            let counts: Vec<String> = item.contact.iter().map(|word| format!("{word}={:?}", anchors.term_counts.get(word))).collect();
+            eprintln!(
+                "TOLD ANCHOR {} {} [{}] <{}>", item.row.path, item.row.title,
+                item.evidence.names().collect::<BTreeSet<_>>().into_iter().collect::<Vec<_>>().join(","), counts.join(",")
+            );
+        }
+    }
     Ok(out)
 }
 

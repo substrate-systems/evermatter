@@ -27,7 +27,7 @@ from test_recall_hunt import (  # noqa: F401
 )
 from test_recall_parity import at_one_time, difference, engine_recall
 
-from evermatter import init, kbdir, lexstore, read_engine_client, readiness
+from evermatter import init, kbdir, lexstore, read_engine_client, readiness, working_set_resolve
 from evermatter.collection_store import capability, connection
 
 counted: dict = {}
@@ -75,8 +75,7 @@ def test_what_stands_behind_a_difference(engine, tmp_path, monkeypatch, packets,
 
     def ranked(self, conn, tokens, k, scope, *args, **options):
         found = real_ranked(self, conn, tokens, k, scope, *args, **options)
-        kept = {name: value for name, value in options.items() if name in ("min_matched_terms", "corroboration_groups", "exclude_navigation")}
-        asked.append(f"{' '.join(tokens)[:120]} {kept} {len(found)}: " + ", ".join(f"{path} {score:.4f}" for path, score in found)[:700])
+        asked.append(f"HITS {' '.join(tokens)}: " + ", ".join(f"{path} {score:.4f}" for path, score in found))
         return found
 
     def carried(self, stems, **options):
@@ -102,20 +101,41 @@ def test_what_stands_behind_a_difference(engine, tmp_path, monkeypatch, packets,
                     print("QUEUE", conn.execute("SELECT * FROM store_derivation_queue").fetchall(), flush=True)
             return packet, served, took
         found = difference(packet, at_one_time(packet, served.reply))
-        if found:
-            fresh = await asyncio.to_thread(asked_again, engine, root, args)
+        if found and str(args["turn"]) not in told["seen"]:
+            told["seen"].add(str(args["turn"]))
+            theirs = list(asked)
+            again, _, _ = await real_compared(client, engine_client, root, packets, args)
+            changed = difference(packet, at_one_time(packet, again)) if again else "no packet"
+            fresh, ours = await asyncio.to_thread(asked_again, engine, root, args)
             print("DIFFERENCE", {name: str(value)[:80] for name, value in args.items()}, flush=True)
+            print("  Python again:", "the same" if not changed else "like the engine" if not difference(
+                again, at_one_time(again, served.reply)) else "another answer", flush=True)
             print("  a new engine:", fresh.status, fresh.reason, "like Python" if fresh.status == "served" and not difference(
-                packet, at_one_time(packet, fresh.reply)) else "like the old engine" if fresh.status == "served" and not difference(
-                served.reply, at_one_time(served.reply, fresh.reply)) else "like none", flush=True)
-            for line in [*told_words(), *dict.fromkeys(asked)]:
-                print("  " + line[:900], flush=True)
-            lines = [line for line in found.splitlines() if line[:1] in "+-" and any(
-                name in line for name in ("source_ref", "overflow", "rare", "retrieval", '"title"', "links_omitted", '"reason"'))]
-            print("  " + "\n  ".join(lines[:24]), flush=True)
+                packet, at_one_time(packet, fresh.reply)) else "another", flush=True)
+            for line in told_words():
+                print("  " + line[:300], flush=True)
+            for side, lines, others in (("python", theirs, ours), ("engine", ours, theirs)):
+                for line in dict.fromkeys(line for line in lines if line not in others):
+                    print(f"  only {side}: {line[:1500]}", flush=True)
+            for line in found.splitlines()[:140]:
+                print("  | " + line[:160], flush=True)
         return packet, served, took
 
-    told = {"behind": 0, "store": None}
+    real_reached = working_set_resolve.candidates_for
+
+    def reached(analysis, rows, **options):
+        out = real_reached(analysis, rows, **options)
+        counts = options.get("term_anchor_counts") or {}
+        asked.append(f"CALL rows {len(rows)} words {' '.join(analysis.tokens)}")
+        asked.append("FOUND " + "|".join(sorted(options.get("retrieval_paths") or ())))
+        asked.append("USED " + "|".join(sorted(options.get("used_paths") or ())))
+        for item in out:
+            shared = ",".join(f"{word}=Some({counts[word]})" if word in counts else f"{word}=None" for word in sorted(item.name_contact))
+            asked.append(f"ANCHOR {item.path} {item.title} [{','.join(sorted(item.evidence))}] <{shared}>")
+        return out
+
+    told = {"behind": 0, "store": None, "seen": set()}
+    monkeypatch.setattr(working_set_resolve, "candidates_for", reached)
     monkeypatch.setattr(lexstore.LexicalStore, "_admitted_corpus_statistics", statistics)
     monkeypatch.setattr(lexstore.LexicalStore, "_bm25_query", ranked)
     monkeypatch.setattr(lexstore.LexicalStore, "carry_term_statistics", carried)
@@ -140,22 +160,26 @@ def test_what_stands_behind_a_difference(engine, tmp_path, monkeypatch, packets,
 
 
 def asked_again(engine, root, args):  # noqa: F811
+    """The reply of a new engine, and what it says about its candidates and hits."""
     process, path = engine
-    second = path.with_name("second.sock")
+    second, told = path.with_name("second.sock"), path.with_name("told.txt")
     second.unlink(missing_ok=True)
     command = [str(second) if str(part) == str(path) else part for part in process.args]
-    other = subprocess.Popen(command, stdin=subprocess.PIPE)
-    try:
-        while not second.exists():
-            time.sleep(0.01)
-        client = read_engine_client.ReadEngineClient(second)
-        client.reopen_store(1)
-        for _ in range(40):
-            reply = engine_recall(client, root, args)
-            if reply.reason != "warming":
-                break
-            time.sleep(0.1)
-        return reply
-    finally:
-        other.stdin.close()
-        other.wait(timeout=60)
+    with told.open("wb") as out:
+        other = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=out, env={**os.environ, "EVERMATTER_TOLD": "1"})
+        try:
+            while not second.exists():
+                time.sleep(0.01)
+            client = read_engine_client.ReadEngineClient(second)
+            client.reopen_store(1)
+            for _ in range(40):
+                told.write_bytes(b"")
+                reply = engine_recall(client, root, args)
+                if reply.reason != "warming":
+                    break
+                time.sleep(0.1)
+        finally:
+            other.stdin.close()
+            other.wait(timeout=60)
+    lines = told.read_bytes().replace(b"\0", b"").decode().splitlines()
+    return reply, [line.removeprefix("TOLD ") for line in lines if line.startswith("TOLD ")]

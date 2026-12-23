@@ -506,6 +506,10 @@ impl<'a> Reach<'a> {
                 && test.passes(|stem| holders.get(stem).is_some_and(|holders| holders.contains(&**path)))
         };
         let best = corpus.best(stems, ask.limit, found, Ord::cmp);
+        if std::env::var_os("EVERMATTER_TOLD").is_some() {
+            let hits: Vec<String> = best.iter().map(|(path, score)| format!("{path} {score:.4}")).collect();
+            eprintln!("TOLD HITS {}: {}", stems.join(" "), hits.join(", "));
+        }
         best.into_iter().map(|(path, score)| (path.to_string(), score)).collect()
     }
 
