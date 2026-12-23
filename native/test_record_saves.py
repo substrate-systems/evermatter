@@ -306,8 +306,8 @@ CASES = [
     replan("another_body", "Étude of the piles", body="Ask the divers again.\n"),
     replan("values_and_body", "Count the piles", changes={"due": "2026-02-03T00:00:00Z"}, body="Twelve so far."),
     replan("done_with_no_result", "Count the piles", status="completed"),
-    # No page has that title. Only Python says so, also when the call repeats what the plan holds already.
-    replan("the_same_result", "Chart the piles", "collection_shape", changes={"results": ["[[Tide log]]"], "health": "at-risk"}),
+    # The plan holds this text already. No page has that title, and the reply says so again.
+    replan("the_same_result", "Chart the piles", changes={"results": ["[[Tide log]]"], "health": "at-risk"}),
     replan("done_with_a_result", "Chart the piles", status="completed"),
     replan("done_as_the_vault_says", "Phase two", status="handed-over"),
     replan("laid_away", "Count the piles", changes={"lifecycle": "archived"}),
@@ -496,7 +496,7 @@ async def plans(server: Client) -> None:
 def _given(after: Path, terminal: dict[str, Any] | None, held: str | None) -> dict[str, Any]:
     """The clock and the ids of the save, read from its rows, so that the engine draws the same."""
     given = {"release": __version__, "audience": "owner", "surface": "mcp", "receipt_id": None,
-             "request_id": "00000000-0000-4000-8000-0000000000aa", "ids": [f"{number:032x}" for number in range(1, 9)],
+             "request_id": "00000000-0000-4000-8000-0000000000aa", "ids": [f"{number:08x}" * 4 for number in range(1, 9)],
              "at_ns": 1_800_000_000 * 10**9, "day": "2027-01-15"}
     if terminal is None or not after.exists():
         return given

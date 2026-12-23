@@ -168,11 +168,10 @@ CASES = [
     add("an_index", "collection_shape", collection="Indexed works", item={"vessel": "Heron", "keel": "oak"}, options=new("keel")),
     add("a_link_field", "collection_shape", collection="Pilots", item={"pilot": "Ines", "keel": "oak"}, options=new("keel")),
     add("too_many_fields", "args_unported", collection="Wide works", item={"vessel": "Heron", "keel": "oak"}, options=new("keel")),
-    # The names of a page's own header.
+    # The names of a page's own header. In a text, a tag or a sensitivity class marks nothing.
     *(add(f"named_{name}", collection="Titled works", item={"vessel": name, name: "x"}, options=new(name))
-      for name in ("title", "updated", "evermatter_id")),
-    *(add(f"named_{name}", "collection_shape", collection=title, item={"vessel": name, name: "x"}, options=new(name))
-      for name, title in (("sensitivity", "Titled works"), ("tags", BOOK))),
+      for name in ("title", "updated", "evermatter_id", "sensitivity")),
+    add("named_tags", collection=BOOK, item={"vessel": "tags", "tags": "x"}, options=new("tags")),
     add("named_projects", collection="Noted works", item={"vessel": "Merlin", "projects": "x"}, options=new("projects")),
     add("a_name_that_says_who_reads", "collection_shape", collection="Last works", item={"vessel": "Merlin", "classes": "x"}, options=new("classes")),
     # No earlier save gave a field that this one adds, so it has none to correct.
@@ -401,7 +400,7 @@ def test_a_save_that_adds_fields_stores_what_python_stores(served, binary):  # n
         "a_random_key": {"draught": "string"}, "a_key_of_three_parts": {"keel": "string"}, "back_with_a_field": {"keel": "boolean"},
         "both_window_fields": ["window_start", "window_end"], "an_end_alone": ["window_start"],
         "a_start_beside_other_dates": ["window_start"],
-        **{f"named_{name}": {name: "string"} for name in ("title", "updated", "evermatter_id", "projects")},
+        **{f"named_{name}": {name: "string"} for name in ("title", "updated", "evermatter_id", "sensitivity", "tags", "projects")},
         "a_start_alone": ["window_start", "window_end"],
     })
     with closing(sqlite3.connect(served / "a_second_save.sqlite")) as conn:

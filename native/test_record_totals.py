@@ -212,8 +212,7 @@ TOTALS = Group([
     ledger("tons_missing", seen="2026-03-03T10:00:00Z", crew=1, afloat=True),
     ledger("a_long_number", seen="2026-03-03T10:00:00Z", tons=123456789012345.6, crew=9007199254740993),
     change("a_number_as_long", "tons_missing", crew=9007199254740992),
-    # The link and the totals over it are read, though this engine stores no new link.
-    ledger("linked", "collection_shape", day=MONDAY, home=LAMP),
+    ledger("linked", day=MONDAY, home=LAMP),
     change("a_link_stays", "linked", tons=2),
     change("a_link_moves", "linked", day=SUNDAY),
 ], indexed=[])
@@ -235,8 +234,8 @@ SPANS = Group([
     edit("a_correction", "dated", collection="Quay ledger", changes={"crew": 6}, corrects="later"),
     edit("a_corrected_time", "dated", collection="Quay ledger", corrects="a_correction", effective_at="2026-02-04"),
     change("after_a_correction", "dated", crew=9),
-    ledger("linked", "collection_shape", home=LAMP, crew=1),
-    change("another_link", "linked", "collection_shape", home=OTHER_LAMP),
+    ledger("linked", home=LAMP, crew=1),
+    change("another_link", "linked", home=OTHER_LAMP),
     # It moves the link to a time before the row was written, so the first link comes back after it.
     change("a_link_in_the_past", "linked", effective_at="2026-01-05", home=OTHER_LAMP),
     change("a_link_once_more", "linked", effective_at="2026-01-06", home=OTHER_LAMP),
@@ -253,8 +252,8 @@ TAKEN = Group([
     ledger("gannet", day=MONDAY, tons=0.15, crew=4, note="b", berth="south"),
     ledger("no_time", tons=4, crew=1),
     ledger("dated", effective_at="2026-02-01", crew=1, day=SUNDAY),
-    ledger("linked", "collection_shape", day=MONDAY, home=LAMP),
-    change("another_link", "linked", "collection_shape", home=OTHER_LAMP),
+    ledger("linked", day=MONDAY, home=LAMP),
+    change("another_link", "linked", home=OTHER_LAMP),
     change("a_second_value", "brent", crew=7, note=None),
     taken("the_greatest", "brent"),
     taken("the_least", "heron"),
