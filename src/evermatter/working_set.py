@@ -1823,7 +1823,8 @@ def task_candidates(
         scores = None if dense is None or not dense[1] else recall_recording.Reading(dense[0], **dense[1])
 
         def admitted(paths: Sequence[str]) -> set[str]:
-            seen = [path for path in paths if legs.sees is None or legs.sees(path)]
+            speaking = source_corrections.silence(vault_root).without(paths)
+            seen = [path for path in paths if path in speaking and (legs.sees is None or legs.sees(path))]
             return _released(legs, seen, stage=recall_recording.STAGE)
 
         with find_types.timing_span(timings, recall_recording.STAGE):

@@ -742,9 +742,17 @@ def _wikilink_target(raw: str) -> str:
 
 
 def _supersession_edges(
-    packed_pages: list[ParsedPage], deadline_reached: Callable[[], bool],
+    vault_root: Path, packed_pages: list[ParsedPage], deadline_reached: Callable[[], bool],
+    *, purpose: str | None = None,
 ) -> list[dict]:
     """Recorded supersession edges among the set, read straight from frontmatter."""
+    from . import epistemic_graph
+    from .governance import egress
+
+    if not any(page.superseded_by for page in packed_pages):
+        return []
+    visible = egress.reader_view(vault_root, purpose=purpose)
+    resolver = find_module.borrow_query_resolver(vault_root, visible, schedule_rebuild=False)
     by_canon = {corpus_aware._canon(p.rel_path): p.rel_path for p in packed_pages}
     edges: list[dict] = []
     for page in packed_pages:
@@ -752,9 +760,14 @@ def _supersession_edges(
         for raw in page.superseded_by:
             if deadline_reached():
                 return edges
-            canon = corpus_aware._canon(_wikilink_target(raw))
-            if canon in by_canon and by_canon[canon] != page.rel_path:
-                edges.append({"from": page.rel_path, "to": by_canon[canon], "kind": "supersession"})
+            for path in epistemic_graph.frontmatter_link_paths(
+                raw, vault_root, resolver=resolver, visible=visible
+            ):
+                canon = corpus_aware._canon(path)
+                if canon in by_canon and by_canon[canon] != page.rel_path:
+                    edges.append(
+                        {"from": page.rel_path, "to": by_canon[canon], "kind": "supersession"}
+                    )
     return edges
 
 
@@ -1327,7 +1340,9 @@ def assemble_pack(
     measured = _Tension([], 0, False, 0, False)
     if not deadline_reached():
         with find_module._span(timings, "pack.tension"):
-            superseded = _supersession_edges(packed_pages, deadline_reached)
+            superseded = _supersession_edges(
+                vault_root, packed_pages, deadline_reached, purpose=purpose
+            )
             measured = _tension_pairs(vault_root, packed_pages, max_tension, deadline_reached)
     tension, t_dropped = measured.pairs, measured.dropped
     embeddings_available, uncovered = measured.embeddings_available, measured.uncovered
