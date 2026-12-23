@@ -30,7 +30,7 @@ A candidate SHALL be near by close spelling, with `why` "spelled like" and the a
 - **THEN** `near_categories` holds `shop_goal`, count 3, why "spelled like goal", then `aim`, count 12, why "often used"
 
 #### Scenario: The same request gives the same entries
-- **WHEN** the same short search runs twice with no write between, on a warm and on a cold process
+- **WHEN** the same short search runs twice with no write between, on a warm and on a cold process, and both finish within the request's time budget
 - **THEN** both replies carry the same `near_categories`, byte for byte
 
 ### Requirement: Near Categories Stay Within The Request's Time

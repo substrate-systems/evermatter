@@ -11,7 +11,7 @@
 
 **Goals**
 - An agent whose category word finds little learns which words the vault uses, with counts it can trust for this request.
-- The reply is the same in both engines and on warm and cold processes.
+- The reply is the same in both engines and on warm and cold processes, whenever both finish within the request's time budget; a request that runs out of budget leaves the field out and says so in diagnostics.
 - The save tools tell the agent the shipped categories and when to list two.
 
 **Non-goals**
@@ -47,7 +47,7 @@ Rejected:
    - The first line names the entries with their counts, such as "Categories in use near goal: shop_goal (3), aim (12)."
 5. **Time and cache.**
    - Both reads run within the request's remaining time budget. When the budget runs out first, the reply carries no `near_categories`, and the diagnostics part says that they were skipped for time.
-   - The list of categories in use is cached per process, keyed on the store revision (store mode) or the catalogue revision, so repeated short searches without a write read it once.
+   - The list of categories in use is cached per process, keyed on the store revision (store mode) or, outside the store, the generation of the graph rows that `usage.categories` reads (they are filled by a background drain and can lag the catalogue revision), so repeated short searches without a write read it once.
    - The scoped count is never cached, because it depends on the request.
    - The cache changes no entry. A parity case runs within the budget.
 

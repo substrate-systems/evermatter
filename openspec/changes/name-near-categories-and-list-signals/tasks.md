@@ -10,7 +10,7 @@ Merge after 1 January, in the programme's one pull request. Every task proves it
 ## 2. Near categories
 
 - [ ] 2.1 Red first: a vault with 12 `aim` statements, 3 `shop_goal` statements and no `goal` statement. An exact `goal` search replies with `near_categories` `shop_goal` (3, "spelled like goal") then `aim` (12, "often used"), and the first line names both. An exact search with three or more matches is byte for byte unchanged.
-- [ ] 2.2 Give `usage.categories()` a mode that keeps unregistered keys, and cache its result per process on the store or catalogue revision. Check: the registered-only callers are unchanged, and a second short search with no write reads the graph rows once.
+- [ ] 2.2 Give `usage.categories()` a mode that keeps unregistered keys, and cache its result per process on the store revision, or outside the store on the graph rows' own generation. Check: the registered-only callers are unchanged, and a second short search with no write reads the graph rows once.
 - [ ] 2.3 Build the candidate pool and the scoped count of D2 through the complete-list reader with the request's filters, scope and caller. Check: a search scoped to one project counts only that project's units and drops zero counts. The pool never exceeds 64.
 - [ ] 2.4 Implement close spelling and the order of D2. Check: `goal` and `shop_goal` share a part, a one-letter change of a five-letter key is close and a two-letter change is not, and the same request on a warm and a cold process gives the same bytes.
 - [ ] 2.5 Bound the step by the request's time budget. Check: with the budget exhausted, the reply has no `near_categories` and the diagnostics say they were skipped for time.
