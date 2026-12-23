@@ -100,8 +100,6 @@ def _failure(error: Exception) -> dict:
     """What a result says of a failure: a stable code and message, and never a transport's own message."""
     if isinstance(error, CloudDownloadError):
         return {"error": error.code, "message": error.message}
-    if isinstance(error, _SIGN_IN_FAILURES):
-        return {"error": "SIGN_IN_FAILED", "message": _SIGN_IN_UNFINISHED}
     return {"error": type(error).__name__}
 
 
@@ -236,6 +234,9 @@ async def download_original(
             # Another run may have put the same bytes there since the check above.
             if not (by_digest and _holds(final, sha256)):
                 raise
+    except _SIGN_IN_FAILURES:
+        # Every caller, speaker enrolment included, reports this error and no other.
+        raise CloudDownloadError("SIGN_IN_FAILED", _SIGN_IN_UNFINISHED) from None
     except httpx2.RequestError as error:
         # The client signs in around the download request, so one that failed to another address was the sign-in's.
         if error.request.url != httpx2.URL(url):

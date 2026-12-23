@@ -12841,7 +12841,7 @@ def op_read_media(
             # The refusal names no command: the paths ride as data, and the person opens the original themselves.
             raise OpError(
                 "IMAGE_VIEW_UNAVAILABLE",
-                "images are not shown here yet. The person can open the original in their own client, "
+                "images are not shown here yet. The person can take the original from the export of their memory, "
                 "or the operator can turn images on.",
                 details={"path": asked[0]} if len(asked) == 1 else {"paths": asked},
             )
