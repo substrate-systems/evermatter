@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from sqlite3 import Connection, DatabaseError
 
+from .. import held_fs, kbdir, layout
 from ..cli_ops import OpError
 from ..collection_store import chain, connection, custody, edit_back, schema
 from ..vault_store import derivation, mode, read, rollback
@@ -156,6 +157,18 @@ def require_plan(plan: RelayoutPlan) -> None:
     """Require a complete placement and a full comparison of disclosure membership."""
     if plan.collisions:
         occupied = dict.fromkeys(collision.outside_entry for collision in plan.collisions)
+        if plan.target is layout.Layout.ROOT and (wrapper := kbdir.kb_dirname()) in occupied:
+            own = held_fs.vault_name_key(wrapper) in layout.product_names(None) or plan.registry.has_area(wrapper)
+            repair = (
+                f"Return the vault to files with evermatter store-mode rollback, rename the folder {wrapper}, set "
+                "EVERMATTER_KB_DIRNAME to its new name, run evermatter store-mode migrate, then run this command again."
+                if own else f"Rename the folder {wrapper} inside {wrapper}, then run this command again."
+            )
+            raise OpError(
+                "RELAYOUT_PATH_COLLISION",
+                f"The managed folder {wrapper} has the name of a folder that the vault root needs after the move, so nothing "
+                f"could tell a file that comes back to its old place from one at its new place. {repair}",
+            )
         shown = ", ".join(list(occupied)[:5]) + (f" and {len(occupied) - 5} more" if len(occupied) > 5 else "")
         raise OpError("RELAYOUT_PATH_COLLISION", f"Move the existing {shown} before relayout.")
     if plan.unmappable:

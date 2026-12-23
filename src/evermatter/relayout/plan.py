@@ -342,9 +342,11 @@ def _collisions(
         entry = inventory.outside[wrapper]
         if not entry.is_directory:
             return (TopLevelCollision(wrapper, wrapper, len(moved)),)
+        # A file that keeps its place is the page or binary that goes there. `layout.allocate` refuses a second one.
         files = {
             vault_name_key(path): path for path in (*entry.markdown, *entry.attachments)
-            if reserved_paths.classify_logical(path).descriptor_id != reserved_paths.REPLICA_DESCRIPTOR_ID
+            if moved.get(path) != path
+            and reserved_paths.classify_logical(path).descriptor_id != reserved_paths.REPLICA_DESCRIPTOR_ID
         }
         occupied: Counter[str] = Counter()
         for path in moved.values():
@@ -354,6 +356,9 @@ def _collisions(
                     break
                 path = path.rpartition("/")[0]
         return tuple(TopLevelCollision(wrapper, path, count) for path, count in sorted(occupied.items()))
+    # The managed folder stays where it is. With its name in use at the new root too, no path says which layout it
+    # belongs to, and `layout.at_former_place` could withhold nothing that comes back.
+    outside[vault_name_key(kbdir.kb_dirname())] = kbdir.kb_dirname()
     files: Counter[str] = Counter(new.split("/", 1)[0] for new in moved.values())
     product_names = layout.product_names(inventory.root)
     claimed = {vault_name_key(name) for name in files}
