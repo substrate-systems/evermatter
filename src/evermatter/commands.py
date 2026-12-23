@@ -11997,11 +11997,12 @@ def op_transfer_artifact(
         }
         app_origin = command_surface.gateway_app_origin()
         # A cell registers its gateway-proved /download only with uploads on; without it the link would be dead.
+        link = None
         if app_origin is not None and cloud_origin.upload_enabled():
-            reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
-                             f"?path={quote(found['path'], safe='')}")
+            link = f"{app_origin}/api/evermatter/cloud/download?path={quote(found['path'], safe='')}"
+            reply["link"] = link
         # A link that the output scrubber blanks reaches nobody, so it counts as none.
-        if "link" in reply and _passes_egress(reply["link"]):
+        if link is not None and _passes_egress(link):
             reply["outcome"] = (f"The original {found['path']} is kept. The person downloads it through `link` "
                                 "while signed in.")
         else:

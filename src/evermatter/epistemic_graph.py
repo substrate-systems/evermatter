@@ -16893,7 +16893,8 @@ _FRONTMATTER_WIKILINK = re.compile(r"\[\[([^\]|\n]+)(?:\|[^\]\n]+)?\]\]")
 
 
 def _links_from_string(value: str) -> list[FrontmatterLink]:
-    matches = [found.group(1) for found in vault_module.iter_wikilinks(_FRONTMATTER_WIKILINK, value)]
+    found_links = vault_module.iter_wikilinks(_FRONTMATTER_WIKILINK, value)
+    matches = [found.group(1) for found in found_links]
     if matches:
         return [
             FrontmatterLink(m.split("#", 1)[0].strip(), True) for m in matches if m.strip()
