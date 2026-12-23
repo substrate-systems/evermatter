@@ -11,6 +11,7 @@ import asyncio
 import dataclasses
 import datetime as dt
 import functools
+import inspect
 import json
 import logging
 import os
@@ -54,6 +55,7 @@ from evermatter import (  # noqa: E402
     capabilities,
     commands,
     context_catalogue,
+    context_task,
     deferred_index,
     due_state,
     embeddings,
@@ -299,8 +301,23 @@ def packets(monkeypatch) -> list[dict]:
     return recorded(monkeypatch.setattr)
 
 
+def python_successor_unwritten(patch) -> None:
+    """A known fault of Python, which the engine does not copy: a replaced lead names no successor while the store has yet
+    to write that page out as a file.
+
+    The spec knows no such exception ("A replaced lead names its successor only to a caller who may see it"), so Python is
+    compared as it reads once it is repaired. Once its own code asks the store, this changes nothing and can go.
+    """
+    asked, step = "(root / written).is_file()", inspect.getsource(context_task._current_successor)
+    if asked in step:
+        repaired: dict[str, Any] = {}
+        exec(step.replace(asked, "_source(root, written, caller) is not None"), vars(context_task), repaired)
+        patch(context_task, "_current_successor", repaired["_current_successor"])
+
+
 def recorded(patch) -> list[dict]:
     """Python's packets as the recalls end: ``packet`` of each, with the ``surface`` and the ``principal`` it was served to."""
+    python_successor_unwritten(patch)
     kept: list[dict] = []
     finish = commands._in_emitted_scheme
 
