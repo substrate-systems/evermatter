@@ -190,7 +190,10 @@ def report(vault_root: Path) -> dict[str, Any]:
         outcome += sentence
         if unread is not None:
             diagnostics = diagnostics or _diagnostics(unread)
-            former_remedy = _unread_remedy(vault_root, unread)
+            former_remedy = (
+                f"Make {unread.filename} readable for this user. Then run status again."
+                if isinstance(unread, OSError) and unread.filename else _unread_remedy(vault_root, unread)
+            )
         if former_remedy:
             remedy = former_remedy if remedy is None else f"{remedy} {former_remedy}"
     return {
@@ -275,12 +278,14 @@ def _repairs(vault_root: Path, files: list[str]) -> list[dict[str, str]]:
     recorded = relayout_record.new_places((vault_root / record).read_bytes() if text is None else text)
     registry = layout.load_registry(vault_root)
     tombstones = lifecycle.tombstoned_paths(vault_root)
+    # Damaged markers answer yes for every path, which proves no deletion.
+    deleted = "can have been deleted" if lifecycle.FAIL_CLOSED_TOMBSTONE in tombstones else "was deleted"
     found = []
     for path in files:
         old = kbdir.managed_join(path.partition("/")[2], layout=layout.Layout.NESTED)
         new = recorded.get(old) or layout.translate_path(old, layout.Layout.ROOT, registry)
         if any(lifecycle.is_tombstoned_in(tombstones, place) for place in (path, old, new)):
-            repair = f"{path} was deleted. Decide whether you want this copy."
+            repair = f"{path} {deleted}. Decide whether you want this copy."
         elif os.path.lexists(vault_root / new):
             repair = f"{new} already exists. Compare {path} with it, then keep one of the two."
         elif old in recorded:
