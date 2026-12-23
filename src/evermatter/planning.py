@@ -305,43 +305,50 @@ def _item_refusal(
 
     `refused` holds the reason of each refused value. Beside those it names the fields that the item's status needs
     and the parent rule that the item meets once it is committed, so one corrected call can land. A reason that
-    would take the text past the length of a Planning refusal is left out whole: the corrected call meets it. `normalize_item`
+    would take the text past the length of a Planning refusal is left out whole: the corrected call meets it. The way
+    to finish an item without a parent completes the parent rule, so it stands only after that. `normalize_item`
     and `supplied_value_refusal` both build it here: a busy store refuses at call time only when this text equals
     the commit's, so a second copy that drifted would queue a save that later fails.
     """
     needs = [] if _is_area(values) else _status_needs(planning_values, values, refused, stored)
     if not refused and not needs:
         return None
+    parent_rule: tuple[str, ...] = ()
     if not _is_area(values) and (stored is None or needs or _committed(values) or "commitment" in refused):
-        needs.append(_next_parent_rule(planning_values, values))
+        parent_rule = _next_parent_rule(planning_values, values)
     text = ""
-    for reason in filter(None, (*refused.values(), *needs)):
-        longer = f"{text}; {reason}" if text else reason
-        if len(longer.encode("utf-8")) <= collections.REFUSAL_MESSAGE_MAX_BYTES:
+    for group in (*((reason,) for reason in (*refused.values(), *needs)), parent_rule):
+        for reason in group:
+            longer = f"{text}; {reason}" if text else reason
+            if len(longer.encode("utf-8")) > collections.REFUSAL_MESSAGE_MAX_BYTES:
+                break
             text = longer
     return CollectionError("INVALID_PLAN", text)
 
 
-def _next_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any]) -> str:
-    """The parent rule that an active item without a parent meets once its values pass, or "" when none.
+def _next_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any]) -> tuple[str, ...]:
+    """The parent rule that an active item without a parent meets once its values pass (`_missing_parent_rule`), if any.
 
     A value refusal stops before the hierarchy check, so without this the agent would learn
     the parent rule only from a second refusal.
     """
     if values.get("parent") is not None or values.get("lifecycle") != "active":  # nosemgrep: ep-word-literal -- lifecycle is Planning's fixed set (`_LIFECYCLES`), not a vocabulary
-        return ""
+        return ()
     try:
         definition = planning_values.find("kind", values.get("kind"))
     except Unavailable:
-        return ""
+        return ()
     parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
     if not parents:
-        return ""
-    return "once committed, " + _missing_parent_rule(planning_values, values, parents)
+        return ()
+    rule, *way = _missing_parent_rule(planning_values, values, parents)
+    return (f"once committed, {rule}", *way)
 
 
-def _missing_parent_rule(planning_values: PlanningValues, values: Mapping[str, Any], parents: Sequence[str]) -> str:
-    """The parent rule of an active item that names no parent, with the way to finish it without one.
+def _missing_parent_rule(
+    planning_values: PlanningValues, values: Mapping[str, Any], parents: Sequence[str],
+) -> tuple[str, ...]:
+    """The parent rule of an active item that names no parent, then the way to finish it without one, if there is one.
 
     An archived item needs no parent, and only a status that the registry does not class as open may be archived. The
     way is named for such a status, and for one that is not a status, which the caller has still to choose.
@@ -350,12 +357,12 @@ def _missing_parent_rule(planning_values: PlanningValues, values: Mapping[str, A
     try:
         status = planning_values.find("status", values.get("status"))
     except Unavailable:
-        return rule
+        return (rule,)
     if status is not None and status.attributes["class"] == "open":
-        return rule
+        return (rule,)
     finished = collections.listed_within(
         name for name in planning_values.values("status") if planning_values.planning_class(name) != "open")
-    return f"{rule}; with lifecycle archived and a finished status ({finished}) it needs none"
+    return rule, f"with lifecycle archived and a finished status ({finished}) it needs none"
 
 
 def _governed(
@@ -524,7 +531,7 @@ def new_item_parent_refusal(
     except Unavailable:
         return None
     parents = () if definition is None else tuple(definition.attributes.get("parents") or ())
-    return _rule_refusal(True, _missing_parent_rule(planning_values, values, parents)) if parents else None
+    return _rule_refusal(True, "; ".join(_missing_parent_rule(planning_values, values, parents))) if parents else None
 
 
 def _governed_refusal(
@@ -2443,7 +2450,8 @@ def validate_hierarchy(
                 _rule_error(own, _item_parent_rule(write, key, values, allowed, own))
         elif parent is None:
             if required_parent:
-                _rule_error(own, _missing_parent_rule(_kind_values(write, key, values), values, allowed) if own else "")
+                _rule_error(
+                    own, "; ".join(_missing_parent_rule(_kind_values(write, key, values), values, allowed)) if own else "")
         else:
             target = plans.get(parent)
             if (
