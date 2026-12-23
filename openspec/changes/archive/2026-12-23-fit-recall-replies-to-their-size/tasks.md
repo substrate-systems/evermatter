@@ -33,4 +33,4 @@
 ## 5. Release
 
 - [x] 5.1 Check on real models that a short reply leads to no wrong save, no "you have none" after cut rows, and a repeated call after a refusal.
-- [ ] 5.2 Run the pull-request tier and merge after the reply-format freeze ends.
+- [x] 5.2 Run the pull-request tier and merge after the reply-format freeze ends.
