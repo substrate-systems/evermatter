@@ -19,6 +19,7 @@ from test_vault_store_readers import EXTERNAL
 from evermatter import (
     adoption_run,
     commands,
+    curation,
     find,
     lexstore,
     memory_refs,
@@ -310,6 +311,7 @@ def test_a_page_in_an_unmanaged_folder_holds_no_name_in_file_mode(root_vault: Pa
 
 MAINTAIN = next(command for command in commands.PRODUCT_COMMANDS if command.name == "maintain_memory")
 EDIT = next(command for command in commands.PRODUCT_COMMANDS if command.name == "edit_memory")
+NAME_DRIFT = next(command for command in commands.COMMANDS if command.name == "inspect_name_drift")
 RESTRICTED_WRITER = replace(EXTERNAL, administrative_ingress=True)
 
 
@@ -330,11 +332,14 @@ def _identity(vault: Path, path: str) -> str:
     return identity
 
 
-def _planned_moves(vault: Path, *pages: str) -> dict[str, str]:
-    """The `from` and `to` of each move that a relocation of `pages` plans, by the call a person's agent makes."""
-    plan = writer_lease.invoke_command(
-        MAINTAIN, vault, mode="curation", curation_action="relocate", pages=list(pages)
-    )
+def _relocation(vault: Path, *pages: str) -> dict:
+    return writer_lease.invoke_command(MAINTAIN, vault, mode="curation", curation_action="relocate", pages=list(pages))
+
+
+def _planned_moves(vault: Path, *pages: str, run_id: str | None = None) -> dict[str, str]:
+    """The `from` and `to` of each move that a relocation of `pages`, or the stored plan `run_id`, holds."""
+    plan = _relocation(vault, *pages) if run_id is None else writer_lease.invoke_command(
+        MAINTAIN, vault, mode="curation", curation_action="preview", run_id=run_id)
     return {move["from"]: move["to"] for move in plan["summary"]["moves"]["shown"]}
 
 
@@ -351,30 +356,66 @@ def test_a_restricted_relocation_names_the_page_the_same_whether_a_withheld_page
     _withhold_from_external(root_vault, "Insights/Retry budget.md")
 
     with request_scope(RESTRICTED_WRITER):
-        moves = _planned_moves(root_vault, page)
+        plan = _relocation(root_vault, page)
 
+    # The caller reads the marker in both cases. The owner sees the name that the plan holds.
+    assert [move["to"] for move in plan["summary"]["moves"]["shown"]] == ["[unavailable]"]
+    with library_scope():
+        moves = _planned_moves(root_vault, run_id=plan["run_id"])
     assert moves == {page: f"Procedures/Retry budget ({identity.replace('-', '')[-16:]}).md"}
 
 
+LINKED_TITLE = "Review of [[Insights/Harbour budget]]"
+PATH_TITLE = "Private/closed/plan.md"
+
+
+@pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
 @pytest.mark.parametrize("held", ["withheld", "absent"])
-def test_a_restricted_relocation_shows_no_name_made_from_a_link_the_caller_reads_as_the_marker(
-    root_vault: Path, held: str
+def test_a_restricted_caller_reads_no_planned_name_made_from_what_the_title_hides(
+    root_vault: Path, held: str, title: str
 ) -> None:
-    """The page's title holds a link. Its new file name spelled the hidden page's name that the title itself hides."""
+    """The title names a hidden page. The new file name spelled that name in the plan of a rename and in the list of
+    pages whose file name follows no title."""
     with library_scope():
         if held == "withheld":
             assert _write(root_vault, "Harbour budget", note_type="insight") == "Insights/Harbour budget.md"
+            (root_vault / "Private/closed").mkdir(parents=True)
+            (root_vault / "Private/closed/plan.md").write_text("# Plan\n", encoding="utf-8")
         page = _write(root_vault, "Old plan", note_type="procedure")
         text = (root_vault / page).read_text(encoding="utf-8")
         assert "title: Old plan" in text
         (root_vault / page).write_text(
-            text.replace("title: Old plan", "title: Review of [[Insights/Harbour budget]]"), encoding="utf-8",
+            text.replace("title: Old plan", f'title: "{title}"'), encoding="utf-8",
         )
         find.clear_cache()
-    _withhold_from_external(root_vault, "Insights/Harbour budget.md")
+    _withhold_from_external(root_vault, "Insights/Harbour budget.md", "Private/**")
 
     with request_scope(RESTRICTED_WRITER):
         assert _planned_moves(root_vault, page) == {page: "[unavailable]"}
+        listing = writer_lease.invoke_command(NAME_DRIFT, root_vault)
+    row = next(row for row in listing["pages"] if row["current_name"] == "Old plan.md")
+    assert row["planned_name"] == "[unavailable]"
+    assert "Harbour" not in str(listing) and "closed" not in str(listing)
+
+
+def test_a_plan_of_the_owner_names_no_folder_that_a_restricted_caller_cannot_see(root_vault: Path, monkeypatch) -> None:
+    """A stored plan can move a visible page to a folder that holds nothing the caller sees. The preview by its id
+    printed that place."""
+    with library_scope():
+        page = _retitled(root_vault, "Old plan", "Retry budget")
+        run_id = _relocation(root_vault, page)["run_id"]
+    _withhold_from_external(root_vault, "Research/**")
+    derived = curation.derived_summary
+
+    def to_a_hidden_folder(plan):
+        summary = derived(plan)
+        for move in summary["moves"]["shown"]:
+            move["to"] = "Research/Secret project/Retry budget.md"
+        return summary
+
+    monkeypatch.setattr(curation, "derived_summary", to_a_hidden_folder)
+    with request_scope(RESTRICTED_WRITER):
+        assert _planned_moves(root_vault, run_id=run_id) == {page: "[unavailable]"}
 
 
 def test_a_restricted_relocation_in_a_nested_vault_shows_no_number(tmp_path: Path) -> None:
@@ -473,7 +514,8 @@ def test_a_restricted_retitling_write_suggests_the_same_name_whether_a_withheld_
             response_detail="full",
         )["structure_suggestion"]
 
-    assert suggestion["planned_name"] == f"Retry budget ({identity.replace('-', '')[-16:]}).md"
+    assert suggestion["planned_name"] == "[unavailable]"
+    assert "Rename it with this call" in suggestion["outcome"] and identity[-12:] not in suggestion["outcome"]
 
 
 ADOPTION_DAY = dt.date(2026, 7, 14)
