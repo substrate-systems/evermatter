@@ -257,7 +257,10 @@ def test_a_restricted_timeline_decides_its_linked_pages_together(linked_lamps, m
         calls.clear()
         statements.clear()
         reply = timeline_read(writer, who=_external(), timeline={"field": "manual"})
-        facts = list(statements)
+        # The caller's view finds the pages that no scope set decides with one statement, however many pages are linked.
+        views = [sql for sql in statements if "failed_code IS NOT NULL" in sql]
+        assert len(views) <= 1, (route, views)
+        facts = [sql for sql in statements if sql not in views]
 
         assert manuals(reply) == sorted(["", *open_values]), route
         assert calls == [], route

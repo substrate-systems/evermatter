@@ -10482,6 +10482,10 @@ class _ArtifactReferenceGate:
         #: The pages of each memory id that the view asked for, and the ids of the prepared texts still to be read.
         self._identities: dict[str, tuple[str, ...] | None] = {}
         self._unread_identities: set[str] = set()
+        #: Whether each link names a row that the caller may read by the path of the file it had before its collection
+        #: moved to the store, and the links of the prepared texts still to be asked.
+        self._rows_named: dict[str, bool] = {}
+        self._unread_rows: set[str] = set()
         self._asking: dict[str, None] | None = None
         self._checked_retired: set[str] = set()
         # The pages that the answer under the gate was taken from; None for one that hides nothing.
@@ -10592,6 +10596,9 @@ class _ArtifactReferenceGate:
                 memory_id for text in texts if f"/{memory_refs.NAMESPACE}" in text
                 for match in context_refs.ARTIFACT_REFERENCE_TOKEN.finditer(text)
                 if (memory_id := memory_refs.parse_memory_ref(self._unwrap(match.group())[0])) is not None)
+            self._unread_rows.update(
+                self._unwrap(match.group())[0] for text in texts if "[[" in text
+                for match in _WIKILINK_ANYWHERE.finditer(text))
         if read.request_memo(self.vault_root) is None:
             return  # Only the release request's own snapshot can establish store absence.
         tokens: set[str] = set()
@@ -11059,7 +11066,23 @@ class _ArtifactReferenceGate:
             return False
         link = f"[[{page}]]"
         return (self._seen(self.resolve(link)) or self._seen(self.resolve(link, legacy_wikilink=True))
-                or self._visible_name(name) or self._visible_title(name))
+                or self._visible_name(name) or self._visible_title(name) or self._names_readable_row(page))
+
+    def _names_readable_row(self, page: str) -> bool:
+        """Whether a link writes the file path that a row had before its collection moved to the store, and the caller
+        may read that row. A withheld row and a path that no row had both answer no.
+
+        The rows of all links in the prepared texts are decided together, one release decision for each collection.
+        """
+        from ..collection_store import aliases
+
+        if page not in self._rows_named:
+            asked = {page, *self._unread_rows} - self._rows_named.keys()
+            keys = {text: vault.wikilink_page_key(_context_path(text)) for text in asked}
+            named = aliases.stored_link_targets(self.vault_root, {key for key in keys.values() if key})
+            self._rows_named.update((text, key in named) for text, key in keys.items())
+            self._unread_rows.clear()
+        return self._rows_named[page]
 
     def name_owners(self, value: Any) -> None:
         """Keep each path that an entry of the answer prints beside a memory reference, for `_holds_identity`."""
