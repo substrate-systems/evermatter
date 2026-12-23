@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -34,7 +35,7 @@ KIND_PACK = "category-tie-kinds.yaml"
 NAME = "category-ties"
 PACK = "category-ties.yaml"
 
-#: The most categories one widened search covers, asked ones included: the bound of a shortcut list.
+#: The most categories a widened search grows to by adding tied ones; every asked category is kept.
 MAX_CATEGORIES = 64
 #: The units of a proposed tie that its preview and reply show.
 WOULD_ADD_SHOWN = 10
@@ -144,10 +145,10 @@ class _Tie:
     active: bool
 
 
-def _tie(entry: registry.Entry) -> _Tie:
+def _tie(entry: registry.Entry, kinds: Mapping[str, registry.Entry] | None = None) -> _Tie:
     """The tie an entry declares, checked for shape; RegistryError naming the field to change."""
     attributes = entry.attributes
-    kinds = _kinds()
+    kinds = _kinds() if kinds is None else kinds
     kind = attributes.get("tie_kind")
     if not isinstance(kind, str) or kind not in kinds:
         raise registry.RegistryError(
@@ -173,14 +174,17 @@ def _tie(entry: registry.Entry) -> _Tie:
     return _Tie(entry.key, kind, attributes["from"], attributes["to"], review, entry.status == "active")
 
 
-def _symmetric(kind: str) -> bool:
-    entry = _kinds().get(kind)
+def _symmetric(kind: str, kinds: Mapping[str, registry.Entry] | None = None) -> bool:
+    entry = (_kinds() if kinds is None else kinds).get(kind)
     return entry is not None and entry.attributes.get("direction") == SYMMETRIC
 
 
-def _identity(tie: _Tie, resolve: Callable[[str], str] = lambda value: value) -> tuple[str, Any]:
+def _identity(
+    tie: _Tie, resolve: Callable[[str], str] = lambda value: value,
+    kinds: Mapping[str, registry.Entry] | None = None,
+) -> tuple[str, Any]:
     ends = (resolve(tie.source), resolve(tie.target))
-    return (tie.kind, frozenset(ends) if _symmetric(tie.kind) else ends)
+    return (tie.kind, frozenset(ends) if _symmetric(tie.kind, kinds) else ends)
 
 
 def _check(entry: registry.Entry, entries: Mapping[str, registry.Entry]) -> None:
@@ -210,8 +214,9 @@ def _resolver(vault_root: Path | None) -> Callable[[str], str]:
 def _cycles(ties: Iterable[_Tie], resolve: Callable[[str], str]) -> set[str]:
     """The keys of active directed ties that lie on a cycle of ties of their own kind."""
     by_kind: dict[str, list[_Tie]] = {}
+    kinds = _kinds()
     for tie in ties:
-        entry = _kinds().get(tie.kind)
+        entry = kinds.get(tie.kind)
         if tie.active and entry is not None and entry.attributes.get("direction") == DIRECTED:
             by_kind.setdefault(tie.kind, []).append(tie)
     found: set[str] = set()
@@ -234,14 +239,21 @@ def _cycles(ties: Iterable[_Tie], resolve: Callable[[str], str]) -> set[str]:
 class _Adapter(registry.FixedPackAdapter):
     """The fixed-pack grammar plus tie identity, the review rules and the units a proposed tie adds."""
 
+    #: What a caller refused a tie save or preview does instead.
+    refusal_remediation = (
+        "Only the owner's own connection proposes or accepts category ties; ask the owner to save "
+        "this tie from it."
+    )
+
     def parse_document(self, document: Mapping[str, Any]) -> Any:
         typed = super().parse_document(document)
         seen: dict[tuple[str, Any], str] = {}
+        kinds = _kinds()
         for entry in typed.entries.values():
-            tie = _tie(entry)
+            tie = _tie(entry, kinds)
             if not tie.active:
                 continue
-            identity = _identity(tie)
+            identity = _identity(tie, kinds=kinds)
             if identity in seen:
                 raise registry.RegistryError(
                     f"TIE_DUPLICATE: {entry.key} ties what {seen[identity]} already ties; change or "
@@ -265,7 +277,13 @@ class _Adapter(registry.FixedPackAdapter):
             return []
         before = registry.load(spec, root).entries
         resolve = _resolver(root)
-        ties = {key: _tie(entry) for key, entry in entries.items()}
+        kinds = _kinds()
+        ties = {key: _tie(entry, kinds) for key, entry in entries.items()}
+        # Each identity once, so a save over many ties stays linear in them.
+        holders: dict[tuple[str, Any], list[str]] = {}
+        for other in ties.values():
+            if other.active:
+                holders.setdefault(_identity(other, resolve, kinds), []).append(other.key)
         findings: list[dict[str, str]] = []
         for entry in live:
             tie = ties[entry.key]
@@ -285,16 +303,16 @@ class _Adapter(registry.FixedPackAdapter):
                     severity="error",
                 ))
             if tie.active:
-                identity = _identity(tie, resolve)
-                for other in ties.values():
-                    if other.key != tie.key and other.active and _identity(other, resolve) == identity:
-                        findings.append(_finding(
-                            "TIE_DUPLICATE", entry.key,
-                            f"{entry.key} ties what {other.key} already ties once aliases resolve; change or "
-                            f"deprecate {other.key} instead",
-                            severity="error",
-                        ))
-                        break
+                other = next(
+                    (key for key in holders[_identity(tie, resolve, kinds)] if key != tie.key), None,
+                )
+                if other is not None:
+                    findings.append(_finding(
+                        "TIE_DUPLICATE", entry.key,
+                        f"{entry.key} ties what {other} already ties once aliases resolve; change or "
+                        f"deprecate {other} instead",
+                        severity="error",
+                    ))
         on_cycle = _cycles(ties.values(), resolve)
         for entry in live:
             if entry.key in on_cycle:
@@ -339,37 +357,52 @@ class _Adapter(registry.FixedPackAdapter):
         root = Path(vault_root)
         entries = list(snapshot.entries.values())
         resolve = _resolver(root)
-        ties = [_tie(entry) for entry in entries]
+        kinds = _kinds()
+        ties = [_tie(entry, kinds) for entry in entries]
         marks: dict[str, dict[str, Any]] = {}
         for tie in ties:
             if tie.active and tie.review == PROPOSED:
                 found = would_add(root, tie.key, snapshot=snapshot, shown=0)
                 marks[tie.key] = {"would_add": {"count": found["count"]} if "count" in found else found}
-        return entries, marks, _alias_duplicates(ties, resolve)
+        return entries, marks, _alias_duplicates(ties, resolve, kinds)
 
     def reply_extra(
         self, vault_root: Path, spec: registry.RegistrySpec, candidate: Any,
         touched: Mapping[str, registry.Entry],
     ) -> dict[str, Any]:
-        """`would_add` for each proposed tie a preview or a save touches."""
-        entries = self.entries(candidate)
+        """`would_add` for each proposed tie a preview or a save touches.
+
+        It never raises: a save calls it after its commit, so a count that cannot run says why
+        beside the committed save instead of turning it into an error.
+        """
+        try:
+            entries = self.entries(candidate)
+            keys = [
+                key for key in touched
+                if key in entries and entries[key].status == "active"
+                and entries[key].attributes.get("review") == PROPOSED
+            ]
+        except Exception as error:  # noqa: BLE001 — every touched tie's count is then unknown
+            return {"would_add": {key: _unavailable(error) for key in touched}} if touched else {}
         snapshot_entries = MappingProxyType(dict(entries))
-        found = {
-            key: would_add(Path(vault_root), key, entries=snapshot_entries)
-            for key in touched
-            if key in entries and entries[key].status == "active"
-            and entries[key].attributes.get("review") == PROPOSED
-        }
+        found: dict[str, dict[str, Any]] = {}
+        for key in keys:
+            try:
+                found[key] = would_add(Path(vault_root), key, entries=snapshot_entries)
+            except Exception as error:  # noqa: BLE001 — the count is unknown, never zero
+                found[key] = _unavailable(error)
         return {"would_add": found} if found else {}
 
 
-def _alias_duplicates(ties: Sequence[_Tie], resolve: Callable[[str], str]) -> list[dict[str, str]]:
+def _alias_duplicates(
+    ties: Sequence[_Tie], resolve: Callable[[str], str], kinds: Mapping[str, registry.Entry],
+) -> list[dict[str, str]]:
     seen: dict[tuple[str, Any], str] = {}
     findings = []
     for tie in ties:
         if not tie.active:
             continue
-        identity = _identity(tie, resolve)
+        identity = _identity(tie, resolve, kinds)
         if identity in seen:
             findings.append(_finding(
                 "TIE_ALIAS_DUPLICATE", tie.key,
@@ -445,9 +478,10 @@ class Expansion:
 
 def _active_ties(entries: Mapping[str, registry.Entry], *, include_proposed: bool) -> list[_Tie]:
     out = []
+    kinds = _kinds()
     for entry in entries.values():
         try:
-            tie = _tie(entry)
+            tie = _tie(entry, kinds)
         except registry.RegistryError:
             continue
         if tie.active and (tie.review == ACCEPTED or (include_proposed and tie.review == PROPOSED)):
@@ -558,6 +592,13 @@ def _unit_count(vault_root: Path, categories: Sequence[str]) -> int | None:
         return None
 
 
+def _unavailable(error: Exception) -> dict[str, Any]:
+    """A count that could not run, with the code of what stopped it."""
+    code = str(error).partition(":")[0]
+    # Only a code travels: an exception's message may name what the caller cannot see.
+    return {"available": False, "reason": code if re.fullmatch(r"[A-Z][A-Z0-9_]+", code) else type(error).__name__}
+
+
 def would_add(
     vault_root: Path, key: str, *, entries: Mapping[str, registry.Entry] | None = None,
     snapshot: registry.Snapshot | None = None, shown: int = WOULD_ADD_SHOWN,
@@ -585,8 +626,7 @@ def would_add(
     try:
         count, hits = _listed(root, categories, filters, shown=shown)
     except Exception as error:  # noqa: BLE001 — the preview says the count is unknown, never zero
-        code = str(error).partition(":")[0] or type(error).__name__
-        return {"available": False, "reason": code}
+        return _unavailable(error)
     return {
         "count": count,
         **({"units": [

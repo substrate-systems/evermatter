@@ -117,6 +117,8 @@ The refusal keeps every widened request inside the set that the Rust search hand
 - **Order.** The exact tier comes first, then the related tier, each in today's order for the request. A related hit can never take a page slot while an exact hit remains.
 - **The complete list.** A widened search keeps it: `total` counts both tiers, pages continue past 100, and a changed list is said as today.
 - **Keys and `more` values.** Widened order keys carry the tier in front. A widened `more` value carries the tier of the last unit shown. An exact `more` value keeps today's bytes.
+- **The expansion digest.** The listing revision mixes in `Expansion.digest()`, so a tie saved between pages changes the list. It is the first 16 hex characters of the SHA-256 of `json.dumps([asked, added, sorted(reasons.items())], ensure_ascii=False)` with Python's default separators, `", "` and `": "`. The Rust side must reproduce those exact bytes, or its `more` values will not continue Python's.
+- **The 64 bound.** Every asked category is kept, however many are asked; tied categories are added only while the set holds fewer than 64, so only added ones are cut.
 
 ### D8. A widened reply counts each tier
 
@@ -129,6 +131,8 @@ Each related hit carries `related_reason`: the tie kind's label and the asked ca
 ### D10. Where a widened search cannot run
 
 Where the complete list does not run, the search runs exactly. Its first line says, in one plain clause, that related categories were not added and why. A restricted caller is never served a tie.
+
+The search decides this from its arguments before it runs: a query in any mode but keyword, the next page of such a ranked search, a page search, or a relation, person or dimension check. The exact search then runs once, and its timings and explanation describe it alone. Should the complete list still not run for some other reason, the search runs again exactly, and the reply carries the timings and explanation of that second run only.
 
 ### D11. A tie is the first source of near categories
 
@@ -156,6 +160,10 @@ Once `name-near-categories-and-list-signals` has shipped, a category that an acc
 
 Only accepted, active ties are followed by a widened search or offered as near categories. A proposed tie changes no reply except its own save and `schema.inspect`.
 
+A tie written by hand into the overlay file with `review: accepted` takes effect at the next search, with no proposal on record. Only the owner can write that file, so this is the owner's own door, and the review rules above bind the save tool alone.
+
+A caller that the save tool refuses gets `audience_restricted` with a `remediation` that names the step: only the owner's own connection proposes or accepts a tie. A save whose `would_add` count cannot run after the commit returns the committed save with that count marked unavailable, never an error.
+
 Rejected:
 - **Accepting on save.** A wide tie can add more wrong lines than right ones, and an untested tie would widen every search that asks.
 - **A status value `proposed`.** Entry `status` is shared by every registry, and readers treat every non-deprecated entry as live. A closed attribute of this registry keeps the meaning local (C4).
@@ -172,7 +180,8 @@ The change merges after 1 January, in the programme's one pull request. Every re
 
 ## Risks / Trade-offs
 
-- A widened search reads the whole eligible list of more categories, bounded by 64 categories.
+- A widened search reads the whole eligible list of more categories, bounded by 64 categories. Every widened page reads that whole union and loses the keyset seek, the bounded read that starts after the cursor, because the tier is computed from each unit's categories and is not an index key. This is acceptable because widening is opt-in and asks for a few categories at a time, and a page still serves at most 100 hits. If union lists grow large, a tier column in the index would restore the seek.
+- Ties help a few vocabularies where one label is truly a kind of another. They do not replace meaning-based search, which remains how an agent finds lines filed under labels that no tie joins.
 - Test 1 on one vault judges that vault's ties only. That is all it needs to judge, because ties come only from that vault's overlay.
 - `would_add` reads a complete list on each tie preview. Previews are rare and owner-driven.
 

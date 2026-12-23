@@ -60,8 +60,8 @@ def search(
     find_module.clear_cache()
     widening = {} if widen is None else {"widen_categories": widen}
     return commands.op_ask_memory(
-        vault, query=query, categories=categories, scope="kb-only", mode="keyword", limit=limit,
-        continuation=more, graph=False, **widening, **options,
+        vault, query=query, categories=categories, scope="kb-only", limit=limit,
+        continuation=more, graph=False, **{"mode": "keyword", **options}, **widening,
     )
 
 
@@ -156,6 +156,16 @@ def test_an_expansion_past_sixty_four_categories_is_cut_and_said(tmp_path: Path)
         "Found 2 matches: 1 exact, 1 related. 17 tied categories were left out, because a widened "
         "search covers at most 64 categories."
     )
+
+
+def test_asked_categories_are_never_cut_and_only_added_ones_are(tmp_path: Path) -> None:
+    vault = new_vault(tmp_path, {"g": [("step_00", "the first step")]})
+    asked = [f"step_{n:02d}" for n in range(70)]
+    write_ties_file(vault, {"aim-step": tie("kind_of", "aim", "step_00", category_ties.ACCEPTED)})
+
+    widened = category_ties.expand_categories(vault, asked)
+
+    assert (widened.asked, widened.added, widened.left_out) == (tuple(asked), (), 1)
 
 
 def test_a_widened_search_reads_its_candidates_once(kitchen: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -297,23 +307,69 @@ def test_widening_without_categories_is_refused_before_any_search(kitchen: Path,
     assert "leave out widen_categories" in refused.value.remediation
 
 
+def test_a_category_list_is_never_widened(kitchen: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a count of named categories that silently counts their tied ones too."""
+    monkeypatch.setattr(find_module, "find", lambda *args, **kwargs: pytest.fail("a search ran"))
+
+    with pytest.raises(OpError) as refused:
+        search(kitchen, ["goal"], widen=True, list_categories=True)
+
+    assert refused.value.code == "INVALID_ARGUMENT"
+    assert "Leave out widen_categories, or leave out list_categories" in refused.value.remediation
+
+
+def test_a_short_widened_search_names_no_near_categories(tmp_path: Path) -> None:
+    """Catches near categories offered for a search that already holds its tied categories."""
+    from evermatter import epistemic_graph
+
+    vault = new_vault(tmp_path, {
+        "g": [("goal", "ship the oven")], "v": [("vision", "a calm kitchen")],
+        "s": [("shop_goal", "sell more bread")],
+    })
+    propose_and_accept(vault, {"vision-goal": ("related", "vision", "goal")})
+    # The categories in use are read from the relation graph, which the store builds in the background.
+    epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
+
+    exact = search(vault, ["goal"])
+    widened = search(vault, ["goal"], widen=True)
+
+    assert "near_categories" in exact
+    assert lines(widened) == ["ship the oven", "a calm kitchen"]
+    assert "near_categories" not in widened
+
+
 @pytest.mark.parametrize(
     ("options", "clause"),
     [
         pytest.param({"relations": ["supports"]}, "because of the relation check.", id="relation check"),
         pytest.param({"result_level": "page"}, "because this is a page search.", id="page search"),
+        pytest.param(
+            {"query": "oven", "mode": "hybrid"},
+            "because a search ranked by its text has no complete list; set mode to keyword to add them.",
+            id="ranked search",
+        ),
     ],
 )
 def test_a_search_without_a_complete_list_runs_exactly_and_says_why(
-    kitchen: Path, options: dict[str, Any], clause: str,
+    kitchen: Path, options: dict[str, Any], clause: str, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from evermatter import epistemic_graph
 
     # A relation check reads the relation graph, which the store builds in the background.
     epistemic_graph.EpistemicGraphIndex(kitchen).rebuild_all()
+    asked: list[Any] = []
+    real = find_module.find
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        asked.append(kwargs.get("categories"))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(find_module, "find", counted)
 
     reply = search(kitchen, ["goal"], widen=True, **options)
 
+    # Decided before the search runs: one exact search, never a widened one served again exactly.
+    assert asked == [["goal"]]
     assert reply["user_summary"].endswith(f"Related categories were not added {clause}")
     assert "tiers" not in reply
     assert all("related_reason" not in hit for hit in reply["hits"])

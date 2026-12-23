@@ -243,7 +243,7 @@ def test_a_duplicate_tie_is_refused_naming_the_existing_key(tmp_path: Path, seco
     text = refused_save(vault, {"goal-vision": second})
 
     assert "vision-goal" in text
-    assert [entry["key"] for entry in inspect_ties(vault)["entries"]] == ["vision-goal"]
+    assert [entry["attributes"]["review"] for entry in inspect_ties(vault)["entries"]] == [category_ties.PROPOSED]
 
 
 @needs_fts5
@@ -347,8 +347,67 @@ def test_acceptance_is_refused_to_a_guest_and_without_a_reason(tmp_path: Path) -
         )
 
     assert "why" in refusal_text(unreasoned.value).lower()
-    assert guest == {"subject": category_ties.NAME, "available": False, "reason": "audience_restricted"}
+    assert guest == {
+        "subject": category_ties.NAME, "available": False, "reason": "audience_restricted",
+        "remediation": (
+            "Only the owner's own connection proposes or accepts category ties; ask the owner to save "
+            "this tie from it."
+        ),
+    }
     assert inspect_ties(vault)["entries"][0]["attributes"]["review"] == category_ties.PROPOSED
+
+
+@needs_fts5
+def test_a_guest_past_the_raw_gate_still_cannot_accept_a_tie(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from evermatter.vocabulary import contract
+
+    vault = new_vault(tmp_path, {"a": [("goal", "ship it")]})
+    save_ties(vault, {"vision-goal": tie("related", "vision", "goal")})
+    current = inspect_ties(vault)["content_hash"]
+    # The review rule is the second line of defence: it holds even when the gate before it lets a guest in.
+    monkeypatch.setattr(contract, "raw_registry_refusal", lambda *args, **kwargs: None)
+    monkeypatch.setattr(contract, "admission_refusal", lambda *args, **kwargs: None)
+
+    with request_scope(GUEST):
+        try:
+            reply = commands.op_schema_memory(
+                vault, "save", subject=category_ties.NAME,
+                proposal={"upsert": {"vision-goal": {"attributes": {"review": category_ties.ACCEPTED}}}},
+                expected_hash=current, why="test 1 passed",
+            )
+        except (OpError, ValueError) as error:
+            refused = refusal_text(error)
+        else:
+            assert reply.get("valid") is False, reply
+            refused = " ".join(f"{finding['code']} {finding['detail']}" for finding in reply["findings"])
+
+    assert "TIE_ACCEPT_OWNER_ONLY" in refused
+    assert "only the owner's connection accepts a tie" in refused
+    monkeypatch.undo()
+    assert inspect_ties(vault)["entries"][0]["attributes"]["review"] == category_ties.PROPOSED
+
+
+@needs_fts5
+def test_a_save_whose_count_cannot_run_is_still_saved_and_says_the_count_is_unknown(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    vault = new_vault(tmp_path, {"a": [("goal", "ship it")], "b": [("vision", "a calm kitchen")]})
+
+    def count_down(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("CATEGORY_REGISTRY_UNAVAILABLE: the category registry did not load")
+
+    # The count runs after the commit: its failure must not turn a save that went through into an error.
+    monkeypatch.setattr(category_ties, "would_add", count_down)
+    saved = save_ties(vault, {"vision-goal": tie("related", "vision", "goal")})
+    monkeypatch.undo()
+
+    assert saved["valid"] is True
+    assert saved["would_add"] == {
+        "vision-goal": {"available": False, "reason": "CATEGORY_REGISTRY_UNAVAILABLE"},
+    }
+    assert [entry["attributes"]["review"] for entry in inspect_ties(vault)["entries"]] == [category_ties.PROPOSED]
 
 
 @needs_fts5

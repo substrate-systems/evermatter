@@ -38,7 +38,7 @@ A `directed` and `transitive` tie SHALL add every category that reaches an asked
 - **THEN** a widened search for `goal` adds `vision` and neither `mission` nor `bakery_vision`
 
 ### Requirement: The Widened Set Is Bounded And Safe Against Cycles
-Tie endpoints SHALL resolve through the category aliases. The walk over ties SHALL end on a cycle. The expanded set SHALL hold at most 64 categories, asked ones first and then added ones by depth and key, and a cut SHALL be said in the reply.
+Tie endpoints SHALL resolve through the category aliases. The walk over ties SHALL end on a cycle. The expanded set SHALL keep every asked category, however many are asked, and SHALL add tied categories by depth and key only while it holds fewer than 64 categories. Only added categories SHALL be cut, and a cut SHALL be said in the reply.
 
 #### Scenario: A cycle ends the walk
 - **WHEN** `a` is a kind of `b` and `b` is a kind of `a`
@@ -48,6 +48,10 @@ Tie endpoints SHALL resolve through the category aliases. The walk over ties SHA
 - **WHEN** 80 categories are kinds of `goal` and a widened search asks for `goal`
 - **THEN** the search runs over 64 categories and its first line says that some tied categories were left out
 
+#### Scenario: Asked categories are never cut
+- **WHEN** a widened search asks for 70 categories that have ties
+- **THEN** it runs over the 70 asked categories, adds none, and its first line says that the tied categories were left out
+
 ### Requirement: Widened Results Rank Exact Hits Before Related Hits
 In a widened search, a unit SHALL be in the exact tier when any of its categories is an asked category, and in the related tier otherwise. The final order SHALL be the exact tier, then the related tier, each in the order the request would have without widening. A related hit SHALL NOT take a page slot while an exact hit remains.
 
@@ -55,9 +59,9 @@ In a widened search, a unit SHALL be in the exact tier when any of its categorie
 - **WHEN** a widened search for `goal` has 3 exact and 200 related matches and `limit` is 2
 - **THEN** the first page holds two exact hits, and the second page holds the third exact hit before any related hit
 
-#### Scenario: Each tier keeps the ranked order
-- **WHEN** a widened search has the text `oven` and matches in both tiers
-- **THEN** exact hits appear in their ranked order, then related hits in their ranked order
+#### Scenario: Each tier keeps the order of its own exact search
+- **WHEN** a widened search in keyword mode has the text `oven` and matches in both tiers
+- **THEN** exact hits appear in the order of the exact search for the asked categories, then related hits in the order of the exact search for the added categories
 
 ### Requirement: A Related Hit Says Why It Was Added
 Each related hit SHALL carry `related_reason`: the label of the tie kind that added its category, followed by the asked category it was added for. An exact hit SHALL carry no `related_reason`.
@@ -79,7 +83,7 @@ Where the complete list of a unit filter search runs, a widened search SHALL kee
 
 #### Scenario: A tie saved between pages is said
 - **WHEN** a tie is saved between the first and second page of a widened search and adds matches
-- **THEN** the second page carries `list_changed` and says that a match may repeat or be missing
+- **THEN** the second page carries `list_changed` and says that a match saved or edited since the first page may be missing
 
 ### Requirement: A Widened Reply Counts Each Tier
 A widened reply SHALL add `tiers` with the `exact` and `related` counts, whose sum is `total`, and its first line SHALL state both counts.
@@ -100,11 +104,15 @@ A widened `more` value SHALL carry the tier of the last unit shown, and an exact
 - **THEN** the continuation is byte for byte the one the same search returned before this change
 
 ### Requirement: A Widened Request Is Served Exactly Where Widening Cannot Run
-Where the complete list does not run, for a restricted caller, the governed projected path, a page search, a relation, person or dimension check on the hits, or a grouping, a widened request SHALL run as an exact search. Its first line SHALL say in one plain clause that related categories were not added and why. A restricted caller SHALL NOT be served a tie.
+For a restricted caller, the projected path, a query in any mode but keyword or its next page, a page search, a relation, person or dimension check, or a grouping, a widened request SHALL run once as an exact search, decided before it runs. Its first line SHALL say in one clause that related categories were not added and why. A restricted caller SHALL NOT be served a tie.
 
 #### Scenario: A relation check keeps the search exact
 - **WHEN** a widened search for `goal` also checks the relation `supports`
 - **THEN** it returns exact `goal` hits with no `related_reason`, and its first line says related categories were not added because of the relation check
+
+#### Scenario: A search ranked by its text stays exact
+- **WHEN** a widened search for `goal` has the text `oven` in hybrid mode
+- **THEN** it runs one exact search, returns exact `goal` hits with no `related_reason`, and its first line says related categories were not added because a search ranked by its text has no complete list, and to set mode to keyword to add them
 
 ### Requirement: A Tie Comes First Among Near Categories
 Where near categories are served, a category that a tie would add to an asked category SHALL be a near category before any spelling or use entry, with `why` the tie kind's label and the asked category, and the first line SHALL then say to search again with `widen_categories`.
