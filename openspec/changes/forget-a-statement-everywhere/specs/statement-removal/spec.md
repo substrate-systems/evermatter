@@ -146,7 +146,7 @@ Find SHALL read pages, versions, record stores, saves, stored replies and logs f
 
 ### Requirement: A secret is compared and never shown
 
-Where the program keeps a sign-in, a key or a token, find SHALL compare the text like any other and SHALL name the place by location and kind only, also when the call names it. A removal SHALL leave it. The owning part of the program SHALL declare the field, or the file when it holds nothing else; text beside such a field is shown and cleaned as usual. The same SHALL hold for a file that no requirement here cleans and that reading a page refuses or whose path has a part that starts with a dot.
+Find SHALL compare a kept sign-in, key or token like any other text, name the place by location and kind only, also when the call names it, and a removal SHALL leave it. The owning part of the program SHALL declare the field, or the file when it holds nothing else; text beside such a field is shown and cleaned as usual. The same SHALL hold for a file in the memory folder, no page and cleaned by no requirement here, that reading refuses or whose path from there has a part that starts with a dot.
 
 #### Scenario: A wording that occurs in a sign-in
 
@@ -169,6 +169,7 @@ Where the program keeps a sign-in, a key or a token, find SHALL compare the text
 
 - **WHEN** the settings of a version control tool, a `.env` file and the settings of an editor's plugin each hold a wording and a token
 - **THEN** find names each file and shows none of its text
+- **AND** a program log in a state folder under a folder that starts with a dot is shown as usual, and so is a page in such a folder of the memory
 
 ### Requirement: Another memory's words are not shown
 
@@ -224,7 +225,7 @@ A removal SHALL act only on the places and sentences that the call marks in a fi
 
 ### Requirement: A marked value that is no text becomes empty
 
-When the call marks a number, a date, a choice or another value that is no text, removal SHALL make it empty in the current row by a new version and in every earlier version that holds it. Where the collection does not allow the field to be empty, the row SHALL stay as it is and the answer SHALL name it as still holding the value.
+When the call marks a number, a date, a choice or another value that is no text, removal SHALL make it empty in the current row by a new version, and in place in every earlier version and in a retracted row. Where the collection does not allow the field to be empty, that value SHALL stay and the answer SHALL name the row as still holding it; a sentence marked in the same row is cut all the same.
 
 #### Scenario: A choice that may be empty
 
@@ -234,7 +235,8 @@ When the call marks a number, a date, a choice or another value that is no text,
 #### Scenario: A field that must have a value
 
 - **WHEN** the marked value stands in a field that must have one
-- **THEN** the row is unchanged and the answer names it as still holding the value
+- **THEN** that value is unchanged and the answer names the row as still holding it
+- **AND** a sentence marked in the same row is cut
 
 ### Requirement: A removal without a current list is refused
 
@@ -300,6 +302,11 @@ These SHALL be deleted whole, and only when the call marks them whole and find s
 
 - **WHEN** the call marks a recording whole whose read-out text was shown in full, and a picture with no such text that was named with its kind
 - **THEN** both count as shown and the removal is not refused for that
+
+#### Scenario: A saved export too long to show
+
+- **WHEN** the call marks a saved text export of 100 MB whole after find showed the entries with the words, its name, its kind and its size
+- **THEN** it counts as shown
 
 #### Scenario: A bin entry
 
@@ -431,7 +438,7 @@ A copy of an original in a separate store SHALL follow the original. When the pe
 
 ### Requirement: Places that cannot be cleaned are named
 
-The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. A place that was listed without its text SHALL be named as holding the letters only. Each SHALL stay unchanged.
+The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Any other place that was listed without its text SHALL be named as holding the letters only. Each SHALL stay unchanged.
 
 #### Scenario: A clean-up record and a permission receipt
 
@@ -482,7 +489,7 @@ Faces and voice profiles SHALL stay unchanged. The answer SHALL name each whose 
 
 ### Requirement: The answer claims only what was done
 
-A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched.
+A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page, and the rest of a long file shown by entry, were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched.
 
 #### Scenario: The answer after a removal
 

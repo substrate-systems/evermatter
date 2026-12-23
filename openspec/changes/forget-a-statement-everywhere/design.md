@@ -42,7 +42,7 @@ Remove cleans first what a chat could be handed, then the copies. It can be cut 
 The server refuses a removal without a list or with a list that a change has overtaken.
 This change names no command; the builder names it in piece 1.
 
-The answer may be no stronger than this: the words are gone wherever they were found, and a text with no link to those pages, which says the same in other words, could still be there and was not read.
+The answer may be no stronger than this: the words are gone wherever they were found, and a text with no link to those pages, which says the same in other words, could still be there and was not read. The same is said of the rest of a long file that was shown by entry.
 
 ### D2. The search reads files, not a list of places
 
@@ -51,7 +51,7 @@ A saved title becomes a file name with dashes (`vault.py:911`), so each wording 
 The list of texts to read holds every text that a link ties to a found page, because the server cannot judge other words and the assistant can. It comes in parts of fifty.
 
 The order is by what can be lost. Pages, versions, record stores, saves, replies and logs are read first, then every other file, and last what the program can build again, which includes the search and graph tables that a store keeps beside its rows. One large search file would otherwise use up the time of a call, and the answer would be that the words were not found.
-A call to an assistant has a time limit, and a hosted owner has no command line, so the next call goes on from the last place read, also inside a long file. A text can be read before the page that it links to is found, so the last call ties the texts to all pages found in the run; what it carries from call to call are places and ids, never words.
+A call to an assistant has a time limit, and a hosted owner has no command line, so the next call goes on from the last place read, also inside a long file. A text can be read before the page that it links to is found, so the last call ties the texts to all pages found in the run; what it carries from call to call are ids and hashes, because a path can be made of the words. Where that is lost, as at a restart, the reply says to start again.
 What can be built again is one place, left at its first hit. A removal builds it again or cleans it where the cut places fed it, not by the wordings, so a page about another name stays findable.
 The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. The page is shown in full, because it may say the same in other words. An earlier version, a row or a recap shows the passage around the words, and what else it says beyond the shown pages goes to the list of texts to read. A log or an export shows the whole entry, and the reply says that the rest was not read for other words, because nobody can read it all. Whatever is marked to go whole is fetched in full first, because D12 rests on the person having seen it.
 
@@ -216,18 +216,18 @@ A line passes when every scenario of the requirements in it passes. Acceptance n
 | Rule or acceptance point | Requirement in `statement-removal` |
 |---|---|
 | No removal locks a memory or opens a gap | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place; History triggers are lifted only inside the removal; The new check number covers a fixed list; The record history is cut in a set order; The checker ships one release before any removal |
-| Only the sentence goes | Only the marked sentence is cut; Named things are deleted whole; A Source with a custody record goes whole or stays |
+| Only the sentence goes | Only the marked sentence is cut; A marked value that is no text becomes empty; Named things are deleted whole; A Source with a custody record goes whole or stays |
 | Numbers stay true or are named as lost | Old numbers stay true or are named as lost; Origin notes of a cut Source are named as lost; Pointer-write records lose the words and their undo |
 | No new copy | Removal leaves no new copy |
-| Nobody learns of a page they cannot see | Only the owner with full access finds or removes |
-| No place left out in silence | Finding is read-only and reads every file; A file that cannot be read is counted; Places that cannot be cleaned are named; Faces, voices and declared names stay and are named |
+| Nobody learns of a page they cannot see | Only the owner with full access finds or removes; A secret is compared and never shown; Another memory's words are not shown |
+| No place left out in silence | Finding is read-only and reads every file; What cannot be rebuilt is read first; A long found list comes in parts; A file that cannot be read is counted; Places that cannot be cleaned are named; A secret is compared and never shown; Another memory's words are not shown; Faces, voices and declared names stay and are named |
 | Done 1: no reply has the words | No reading reply gives the words back; A stored reply keeps its identity; A removal is done only when every cleaner has reported |
 | Done 2: a search finds them only in named places, with the right count | Removal leaves no new copy; Files are rewritten after a cut |
 | Done 3: all else letter for letter, lookalike stays | Only the marked sentence is cut; Removal acts only on what the caller marked in a list |
 | Done 4: a cut-off run ends the same | A cut-off removal continues and ends the same |
 | Done 5: writing, history, copy, tamper, second removal, later update or retraction, retracted row, description, export | A removal is its own event; Stored numbers stay so that neighbour events verify; A retracted row is cut in place |
-| Done 6: planted other words | Findings come as found, to be read and not checked |
-| Done 7: refusals without list, with old list, as restricted reader | A removal without a current list is refused; Only the owner with full access |
+| Done 6: planted other words | Findings come as found, to be read and not checked; A long found list comes in parts |
+| Done 7: refusals without list, with old list, of a thing not shown in full, as restricted reader | A removal without a current list is refused; Named things are deleted whole, after they are shown; Only the owner with full access |
 | Done 8: older program | The checker ships one release before any removal |
 | Done 9: waiting save shown first | A waiting save is shown in full before it is dropped |
 | Done 10: every other place ends as its requirement says | Letters are compared one way; A title or file name with the words is renamed; A new path is never more open than the old one; Some paths with the words stay and are named; A saved original is never changed inside; Copies in a separate store follow their original; The answer claims only what was done; Archived row files and imported originals lose the words; An original that feeds a derived collection stays and is named; Store pages and the page journal are cleaned as pages are; Stored data built from the words is cleaned; A page deleted whole leaves only the proof of its deletion; Logs, receipts and reasons lose only their words; A review decision outlives the removal; A recap journal is cut and its numbers computed again; Forgetting does not write the words back; A restore says which removals may be back |
