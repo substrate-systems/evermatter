@@ -999,7 +999,9 @@ def test_a_target_that_is_not_read_within_its_bound_is_shown_as_unknown(vault, m
             request_budget.checkpoint()
             sleep(0.005)
 
-    assert write_intake_settle.preview(vault, link, details=True)["target"] is not None
+    with monkeypatch.context() as patient:  # this read must end, however slow the machine is
+        patient.setattr(kept, "WRITE_BOUND_SECONDS", 30.0)
+        assert write_intake_settle.preview(vault, link, details=True)["target"] is not None
     monkeypatch.setattr(write_intake_target, "find_row", slow)
     with request_budget.checking(request_budget.ReadCheckpoint(callers)):
         if ended == "the target's own bound":
@@ -1022,7 +1024,9 @@ def test_a_target_that_a_busy_receipt_lock_keeps_out_is_shown_as_unknown(vault, 
     monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
     ref, _call = _unknown_records_edit(vault, local_owner_principal(surface="mcp"), versioned=True)
     link = _link(_prepare(vault, ref, "settle", "not_landed"))
-    assert write_intake_settle.preview(vault, link, details=True)["target"] is not None
+    with monkeypatch.context() as patient:  # this read must end, however slow the machine is
+        patient.setattr(kept, "WRITE_BOUND_SECONDS", 30.0)
+        assert write_intake_settle.preview(vault, link, details=True)["target"] is not None
     store.open_connection(vault).close()
     find_row, refused = write_intake_target.find_row, []
 

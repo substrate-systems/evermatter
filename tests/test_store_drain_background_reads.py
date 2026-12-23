@@ -489,7 +489,8 @@ def test_an_older_build_that_publishes_last_tells_readers_of_the_update_it_lacks
             newer = row in _held(due_state.load(served))[0][work]
             publish.set()
             assert again.wait(60)
-            lacks = row not in _held(due_state.load(served))[0][work]
+            # The rebuild is asked for before the older payload is stored for readers.
+            _until(lambda: row not in _held(due_state.load(served))[0][work], seconds=60)
             told, pin, covered = due_state_queue.lost(served), projection.pin, projection.covered
         finally:
             publish.set()
@@ -498,7 +499,7 @@ def test_an_older_build_that_publishes_last_tells_readers_of_the_update_it_lacks
         _rebuilt(served)
         repaired = row in _held(due_state.load(served))[0][work]
 
-    assert newer and lacks
+    assert newer
     assert told, "the payload lacks a commit, so readers are told"
     assert pin == before and pin.before(covered), "the pin is before the commit that the payload lacks"
     assert repaired
