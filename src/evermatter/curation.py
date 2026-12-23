@@ -3480,28 +3480,56 @@ def _bound_hash(vault_root: Path, path: str, keep: Callable[[str], bool] | None)
     return actual
 
 
-def _shown_steps(root: Path, plan: Mapping[str, Any]) -> tuple[list[Any], list[Any]]:
+def _shown_steps(root: Path, plan: Mapping[str, Any], committed: set[str]) -> tuple[list[Any], list[Any]]:
     """A plan's steps and bindings as this caller may read them.
 
-    A step holds text of the page that it changes: the words to replace, the text before it, the lines to restore. For
-    a page that a restricted caller cannot see, withheld or gone, only the step's id and kind show.
+    A step holds text of the page or the row that it changes: the words to replace, the text before it, the lines to
+    restore. A restricted caller gets a step whole only when it may read every page, collection and row that the step
+    binds. Of any other step, only the id and the kind show, alike for a page that is withheld and one that is gone.
     """
     from .governance import egress
 
     steps, bindings = list(plan["steps"]), list(plan["binding_manifest"])
-    unseen = egress.unseen_page_test(root)
-    if unseen is None:
+    readable = egress.whole_page_test(root)
+    if readable is None:
         return steps, bindings
     marker = egress.UNAVAILABLE_REFERENCE
+    kinds = {step["step_id"]: index for index, step in enumerate(steps)}
     for index, item in enumerate(bindings):
-        changed = [row["path"] for row in item.get("effect_before") or () if row.get("path") and row.get("absent") is not True]
-        if item.get("before_hash") is not None:
-            changed.append(item["path"])
-        if any(unseen(str(path)) for path in changed):
-            named = {"step_id": item["step_id"], "kind": item["kind"]}
-            steps[index] = {**named, "args": marker}
-            bindings[index] = {**named, "ordinal": item["ordinal"], "path": marker}
+        if _reads_binding(root, item, readable, item["step_id"] in committed):
+            continue
+        named = {"step_id": item["step_id"], "kind": item["kind"]}
+        steps[kinds[item["step_id"]]] = {**named, "args": marker}
+        bindings[index] = {**named, "ordinal": item["ordinal"], "path": marker}
     return steps, bindings
+
+
+def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str], bool], committed: bool) -> bool:
+    """Whether the caller may read every page, collection and row that a binding names. A place that the step has yet
+    to fill can be empty."""
+    from . import structured_collections as collections
+    from .collection_store import connection
+    from .collection_store.preview import selected_writer
+
+    prepared = held if isinstance(held := item.get("prepared"), Mapping) else {}
+    collection = prepared.get("collection_id")
+    if isinstance(collection, str) and (writer := selected_writer(root, collection)) is not None:
+        try:
+            adds = item["kind"] in {RECORDS_STEP_KIND, "add-plan"} and not committed
+            return writer.released_manifest(collection) is not None and (adds or bool(writer.released_item_keys(
+                collection, [prepared["item_key"]],
+                facade_profile="planning" if item["kind"] in PLANNING_STEP_KINDS else "records")))
+        except (collections.CollectionError, connection.CollectionStoreError, connection.CollectionStoreUnavailable):  # A store that cannot decide shows nothing.
+            return False
+    before, after = item.get("effect_before") or (), item.get("effect_after") or ()
+    empty = {row["path"] for row in before if row.get("absent") is True}
+    if item.get("expected_absent"):
+        empty.add(item["path"])
+    if committed:
+        empty = {row["path"] for row in after if row.get("absent") is True}
+    places = {item["path"], *(row["path"] for row in (*before, *after)), *(
+        prepared[name] for name in ("destination", "manifest_path") if isinstance(prepared.get(name), str))}
+    return all(readable(str(place)) and (place in empty or (root / str(place)).is_file()) for place in places)
 
 
 def preview(
@@ -3538,7 +3566,7 @@ def preview(
             "blockers": blockers[:SUMMARY_SAMPLE],
             "blocker_count": len(blockers),
         }
-    steps, bindings = _shown_steps(root, plan)
+    steps, bindings = _shown_steps(root, plan, _committed_step_ids(store.reconstruct(run_id)))
     return {
         "action": "preview",
         "mutated": False,
@@ -7517,7 +7545,8 @@ def _propose_compensation(root: Path, *, run_id: str) -> dict[str, Any]:
     if derived_by is not None:
         # The undo of a derived run is as large as the run: the person approves its summary.
         return {**run, "summary": derived_summary(sealed)}
-    return {**run, "plan": sealed}
+    steps, bindings = _shown_steps(root, sealed, set())
+    return {**run, "plan": {**sealed, "steps": steps, "binding_manifest": bindings}}
 
 
 def apply_compensation(
