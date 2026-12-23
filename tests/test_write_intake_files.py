@@ -654,6 +654,59 @@ def test_a_redeem_that_drops_a_file_that_was_never_fetched_keeps_the_row(
     assert "file list" in write_intake.read(vault, ref)["queued_write"]["error"]["remediation"]
 
 
+def _a_text_instead(cards: _Cards) -> dict:
+    """The overrides that put a text in place of the kept files."""
+    words = "High water at the pier is at noon.\n"
+    return {"files": None, **({"content": words} if cards.lane == "source" else {"name": "tide.txt", "text": words})}
+
+
+@_BOTH_LANES
+@pytest.mark.parametrize("way", ["reply-lost", "process-died"])
+def test_a_redeem_that_puts_a_text_in_place_of_a_kept_file_and_loses_its_reply_keeps_the_row(
+    vault: Path, cards: _Cards, monkeypatch, way: str,
+) -> None:
+    """Defect: the redeem sent no file, so its lost reply closed the row, and the only copy of the kept file went."""
+    ref = cards.keep(1)
+    before, pinned, text = _kept_row(vault, ref)["arguments"], _pinned_files(vault), _a_text_instead(cards)
+
+    def pages_of_the_text() -> set[Path]:
+        return {path for path, data in _vault_files(vault).items() if b"High water at the pier" in data}
+
+    if way == "process-died":
+        _redeem_and_die(vault, "commit_receipt_written", ref, text)
+        write_intake_sweep.sweep(vault)
+        assert pages_of_the_text()
+    else:
+        _lose_the_next_reply(monkeypatch)
+        lost = cards.redeem(ref, **text)
+        assert lost["committed"] is True and lost["redeemed"] == {"ref": ref, "state": "failed"}, lost
+        assert "reply was lost" in lost["user_summary"] and "still holds a file" in lost["next_action"], lost
+        written = pages_of_the_text()
+        assert cards.redeem(ref, **text)["redeemed"] == {"ref": ref, "state": "failed"}
+        assert written and pages_of_the_text() == written
+
+    row = _kept_row(vault, ref)
+    assert (row["state"], row["arguments"]) == ("failed", before)
+    assert _pinned_files(vault) == pinned and len(pinned) == 1 and cards.copies() == []
+    assert cards.redeem(ref)["redeemed"] == {"ref": ref, "state": "applied"}
+    assert _pinned_files(vault) == [] and len(cards.copies()) == 1
+
+
+@_BOTH_LANES
+def test_a_redeem_that_puts_a_text_in_place_of_a_file_that_was_never_fetched_keeps_the_row(
+    vault: Path, cards: _Cards, monkeypatch, tmp_path: Path,
+) -> None:
+    """Defect: a text of evidence is another command, which declares no files, so the kept file did not count."""
+    cards.send_links(monkeypatch, tmp_path)
+    ref = cards.keep_unfetched(monkeypatch, 1)
+    before = _kept_row(vault, ref)["arguments"]
+
+    reply = cards.redeem(ref, **_a_text_instead(cards))
+
+    assert reply["redeemed"] == {"ref": ref, "state": "failed"} and "still holds a file" in reply["next_action"], reply
+    assert (_kept_row(vault, ref)["state"], _kept_row(vault, ref)["arguments"]) == ("failed", before)
+
+
 @_BOTH_LANES
 @pytest.mark.parametrize("then", ["sweep", "redeem"])
 def test_a_file_save_sent_again_that_lost_its_reply_keeps_its_row(

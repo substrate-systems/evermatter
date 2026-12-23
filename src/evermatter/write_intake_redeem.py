@@ -266,9 +266,12 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             # The save committed and only its reply was lost: it is applied, and a resend of this redeem reads it.
             reply = {**write_intake.saved_without_reply(), "redeemed": {"ref": ref, "state": write_intake.APPLIED},
                      **({"saved_before": taken.saved} if taken.saved else {})}
-            if _can_leave_out(custody, leaf, declared):
-                unsent = not _sent_every_file(running, taken, leaf, original_leaf, declared)
-                return _unanswered(vault_root, intake_id, claim, reply, unsent=unsent)
+            lost = _lost_reply() if _can_leave_out(custody, leaf, declared) else None
+            if not _sent_every_file(running, taken, leaf, original_leaf, declared):
+                # A redeem that sent no file at all left out no text or field either, so its key stays: it never runs twice.
+                lost = _without_a_file(lost)
+            if lost is not None:
+                return _unanswered(vault_root, intake_id, claim, reply, lost)
             _finish(vault_root, intake_id, claim, (write_intake.APPLIED, None, None, reply), committed=True,
                     origin=_resend_origin(command, injected, resend_leaf))
             return reply
@@ -317,7 +320,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
             return result
     if whole and not running.answered and _can_leave_out(custody, leaf, declared):
         # A repeat of a redeem that landed: its answer comes from the commit alone, without the rows of its files.
-        return _unanswered(vault_root, intake_id, claim, write_intake.saved_without_reply(), unsent=running.unsent)
+        return _unanswered(vault_root, intake_id, claim, write_intake.saved_without_reply(), _lost_reply())
     if not whole:
         unknown = write_intake._unproved_replay_effect("redeemed save")  # noqa: SLF001 - the same receipt refusal
         _finish(vault_root, intake_id, claim, _unknown(unknown))
@@ -336,24 +339,25 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     return result
 
 
-def _unanswered(vault_root: Path, intake_id: str, claim: str | None, reply: Mapping[str, Any], *,
-                unsent: bool) -> dict[str, Any]:
-    """End the row of a save of files that landed without its answer (`_lost_reply`), and say so."""
+def _unanswered(vault_root: Path, intake_id: str, claim: str | None, reply: Mapping[str, Any],
+                lost: Mapping[str, Any]) -> dict[str, Any]:
+    """End the row of a save that landed without its answer and may still lack a part (`lost`), and say so."""
     from . import write_intake
 
-    incomplete = _without_a_file(_lost_reply()) if unsent else _lost_reply()
-    _finish(vault_root, intake_id, claim, (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, incomplete, None),
+    _finish(vault_root, intake_id, claim, (write_intake.FAILED, write_intake.INCOMPLETE_SAVE, dict(lost), None),
             committed=True)
-    return {**reply, "next_action": incomplete["remediation"],
-            "user_summary": "Saved, but its reply was lost, so this answer cannot say whether every text and field of it "
-            "went in.", "redeemed": {"ref": write_intake.ref_for(intake_id), "state": write_intake.FAILED}}
+    unsure = ("so this answer cannot say whether every text and field of it went in"
+              if lost.get("reply_recorded") is False else "and the kept save still holds a file that this redeem did not store")
+    return {**reply, "next_action": lost["remediation"], "user_summary": f"Saved, but its reply was lost, {unsure}.",
+            "redeemed": {"ref": write_intake.ref_for(intake_id), "state": write_intake.FAILED}}
 
 
 def _sent_every_file(running: Running, taken: _Taken, leaf: Mapping[str, Any], original: Mapping[str, Any] | None,
                      declared: write_intake_pins.FileParameters) -> bool:
     """Whether the redeem sent every file that the row keeps: an override can replace the list, or select one of it."""
-    sent, kept = (len(write_intake_pins.files_sent(call, declared)) for call in (leaf, original or {}))
-    return sent >= kept and write_intake_pins.sends_every_pin(
+    # An override can also select another command, which declares other file parameters.
+    kept = write_intake_pins.files_sent(original or {}, write_intake_pins.parameters(taken.command, "leaf", None))
+    return len(write_intake_pins.files_sent(leaf, declared)) >= len(kept) and write_intake_pins.sends_every_pin(
         leaf, running.vault_root, taken.file_states, running.stored, declared)
 
 
