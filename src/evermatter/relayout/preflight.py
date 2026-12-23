@@ -156,6 +156,7 @@ def require_collection_projection_empty(tx: Connection) -> None:
 
 def require_plan(plan: RelayoutPlan) -> None:
     """Require a complete placement and a full comparison of disclosure membership."""
+    listing = f"relayout --plan --target {plan.target.value}"  # without a target, the plan is the one for `root`
     if plan.collisions:
         occupied = {collision.outside_entry: collision.name for collision in plan.collisions}
         wrapper = kbdir.managed_root_key(layout=layout.Layout.NESTED)
@@ -188,10 +189,10 @@ def require_plan(plan: RelayoutPlan) -> None:
                 f"{first.current_path} and {first.also[0]} cannot both get their places in the managed folder. Start the "
                 f"service, give {first.current_path} another place, {again}",
             )
-        raise OpError("RELAYOUT_UNMAPPABLE", f"Resolve the placement of {first.current_path} in relayout --plan.")
+        raise OpError("RELAYOUT_UNMAPPABLE", f"Resolve the placement of {first.current_path} in {listing}.")
     if (plan.registry_findings or plan.diagnostics.get("unreadable_files")
             or plan.links.counts.unreadable_pages or plan.collection_links.counts.unreadable_pages):
-        raise OpError("RELAYOUT_UNMAPPABLE", "Fix the unmappable files or unreadable inputs named by relayout --plan.")
+        raise OpError("RELAYOUT_UNMAPPABLE", f"Fix the unmappable files or unreadable inputs named by {listing}.")
     disclosure = plan.disclosure
     if disclosure is not None:
         if disclosure.authority.unresolved:
@@ -207,15 +208,15 @@ def require_plan(plan: RelayoutPlan) -> None:
             "class-restricted pages lose their restriction.",
         )
     if disclosure is None or disclosure.differences is None or disclosure.unevaluated_governed():
-        raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", "Resolve the disclosure gaps named by relayout --plan.")
+        raise OpError("RELAYOUT_DISCLOSURE_UNVERIFIED", f"Resolve the disclosure gaps named by {listing}.")
     if disclosure.untranslatable:
         raise OpError("RELAYOUT_PATH_REFERENCE", "Replace the untranslatable path selectors with identity references.")
     if disclosure.differences:
-        raise OpError("RELAYOUT_DISCLOSURE_CHANGED", "Resolve the scope or access changes named by relayout --plan.")
+        raise OpError("RELAYOUT_DISCLOSURE_CHANGED", f"Resolve the scope or access changes named by {listing}.")
     if plan.links.unrestored or plan.collection_links.unrestored:
         raise OpError("RELAYOUT_LINK_UNVERIFIED", "Resolve the audited spans listed under unrestored_link_offsets.")
     if plan.links.failures or plan.collection_links.failures or plan.pointers.failures:
-        raise OpError("RELAYOUT_POINTER_UNVERIFIED", "Resolve the link and pointer failures named by relayout --plan.")
+        raise OpError("RELAYOUT_POINTER_UNVERIFIED", f"Resolve the link and pointer failures named by {listing}.")
 
 
 def _store_stamp(tx: Connection) -> tuple | None:
