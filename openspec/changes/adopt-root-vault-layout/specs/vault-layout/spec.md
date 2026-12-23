@@ -154,7 +154,7 @@ In a `root` vault that holds a relayout record, a file under the former wrapper 
 - **AND** after the next `--apply`, a page that comes back under the wrapper is served to the unrestricted owner only
 
 ### Requirement: Status and doctor name the files in the former managed folder
-Status and doctor SHALL count the pages and binaries under the former wrapper and SHALL name the first ones with a repair each. The repair SHALL say to move a file to its new place only when no file is there and nothing shows that the page was deleted or moved again after the relayout. It SHALL say to move an unwanted copy out of the vault. Status SHALL say when the rule is off, because the root also uses the wrapper's name or because the managed folder's name changed after the move.
+Status and doctor SHALL count the pages and binaries under the former wrapper and name the first ones with a repair each. The repair SHALL say to move a file to its new place only when no file is there and nothing shows that the page was deleted or moved again after the relayout. It SHALL say to move an unwanted copy out and how to remove its page. Status SHALL say when the rule is off, because the root also uses the wrapper's name or the managed folder's name changed after the move.
 
 #### Scenario: A page that was not deleted
 - **WHEN** a page comes back under the former wrapper and its new place is free
@@ -166,17 +166,29 @@ Status and doctor SHALL count the pages and binaries under the former wrapper an
 - **AND** the report does not say to move it to the new place
 
 ### Requirement: A move back refuses a page that a removal marker names
-`--revert` SHALL refuse before the marker while a file under the former wrapper is a page that has a removal marker at its new place or for its identity. The error SHALL name each such file and SHALL say to move it out of the vault. `--revert` SHALL also refuse when a removal marker names the place that a page returns to, and SHALL name that place and the repair. Every other file under the former wrapper SHALL keep its place.
+`--revert` SHALL refuse before the marker while a file under the former wrapper is a page that has a removal marker at its new place or for its identity. The error SHALL name each such file and SHALL say to move it out of the vault and to answer its held deletion with `keep-mine`. `--revert` SHALL also refuse when a removal marker names the place that a page returns to, and SHALL name that place and the repair. Every other file under the former wrapper SHALL keep its place.
 
 #### Scenario: A deleted page came back to its old place
 - **WHEN** a page under a restricting scope is deleted after the relayout, a device brings it back under the former wrapper, and `--revert` runs
 - **THEN** the command refuses, names the file, and writes no marker
-- **AND** `--revert` succeeds once the file is gone
+- **AND** `--revert` succeeds once that file and the page's copy in the trash are out of the vault and the owner answered both held deletions with `keep-mine`
 
 #### Scenario: A returned copy was deleted while the page stands
 - **WHEN** a device brings a page back under the former wrapper, the owner deletes that copy with the product, and `--revert` runs
-- **THEN** the command refuses, names the old place, and says to recover the copy and to move it out of the vault
+- **THEN** the command refuses, names the old place, and says to recover the copy, to end the recovery and to move the copy out of the vault
 - **AND** `--revert` succeeds after that repair
+
+### Requirement: A move never parts a deleted page from its removal marker
+`--apply` and `--revert` SHALL refuse before the marker while a removal marker names a file at its place now and not at its place after the move. Such a file is most often the copy in the trash of a page that some caller may not read. The error SHALL name up to 20 such files and their number, and SHALL say to recover the page or to move the file out of the vault and to answer its held deletion with `keep-mine`.
+
+#### Scenario: A deleted page lies in the trash
+- **WHEN** the product deleted a page under a restricting scope, its copy lies in the trash, and `--apply` or `--revert` runs
+- **THEN** the command refuses, names the copy, and writes no marker
+- **AND** the command succeeds once the copy is out of the vault and the owner answered its held deletion with `keep-mine`
+
+#### Scenario: A deletion was interrupted
+- **WHEN** a deletion stopped before the page left its place, and `--apply` or `--revert` runs
+- **THEN** the command refuses, names the page, and says which operation ends the interrupted deletion
 
 ### Requirement: A move refuses a managed folder whose name the root needs
 `--apply` SHALL refuse before the marker when the managed folder has the name of a folder that the product or a moved page needs at the vault root. The error SHALL name the folder and what to rename.
@@ -581,7 +593,8 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 
 #### Scenario: A held item refuses the relayout
 - **WHEN** a held correction or held deletion exists and `--apply` runs
-- **THEN** the relayout refuses and names the held items
+- **THEN** the relayout refuses, names the first held item, and says how to answer it
+- **AND** for a page whose file is gone, the error says which answer removes the page
 - **AND** no page moves
 
 #### Scenario: A busy projection queue refuses the relayout
