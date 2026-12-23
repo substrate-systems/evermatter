@@ -6263,13 +6263,12 @@ def caller_saves(vault_root: Path, principal: RequestPrincipal) -> dict[str, Any
                 split = replace(split, listed=split.listed + _open_kept(conn, own))
             if reach is not None:
                 # The list shows this caller its registration's failed saves: its own under an older access
-                # identifier, and the ones that its other sign-ins sent, matched to a login or not.
-                shown = sum(states.get(FAILED, 0) for states in held.values()) - split.older
+                # identifier, and the ones that its other sign-ins sent. One that no login is matched to yet may be
+                # either, so it keeps its own count.
+                shown = sum(states.get(FAILED, 0) for states in held.values()) - split.older - split.unmatched
                 if any(KEPT in states for states in held.values()):
                     shown += _open_kept(conn, tuple(held), told_before)
-                others = split.others + split.unmatched
-                split = replace(split, listed=split.own, older=0, unmatched=0, others=others,
-                                others_listed=min(others, max(0, shown)))
+                split = replace(split, listed=split.own, older=0, others_listed=min(split.others, max(0, shown)))
     except FileNotFoundError:
         counts, split = {}, FailedSaves(0, 0, 0, 0, True, ())
     except (_ScopedRetryUnavailable, _ReceiptUnavailable):

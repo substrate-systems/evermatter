@@ -2009,7 +2009,7 @@ def test_the_summary_and_the_settings_count_each_open_refusal_and_no_answered_on
     """Defects: the settings left out the caller's own refused saves, and a save that a later one answered still
     counted as failed in the review's summary and in another sign-in's settings."""
     earlier, later = _login("login-a"), _login("login-b")
-    ref = _keep_as(vault, earlier, "Stale notes")
+    _keep_as(vault, earlier, "Stale notes")
     _end_every_grace(vault)
 
     def told(who) -> tuple[str, str]:
