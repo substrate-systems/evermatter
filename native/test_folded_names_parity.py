@@ -95,6 +95,9 @@ SPELLED = {
 }
 PLACED = {f"Knowledge Base/{path}": KIT.format(bird) if path.endswith("SKILL.md") else file_page(
     at, f"{bird} sight".capitalize(), f"A {bird} sat on the pier.") for at, (bird, path) in enumerate(SPELLED.items(), 750)}
+#: The store takes the first three folders for a collection's and holds none of their pages.
+ROWS = {path: text for path, text in PLACED.items() if any(bird in path for bird in ("petrel", "merlin", "whimbrel"))}
+HELD = {path: text for path, text in PLACED.items() if path not in ROWS}
 #: A page of a type that names the folder of its kind, with the long s that only a case fold takes for an s.
 TOOL = {"Knowledge Base/Entities/Libraries/Kelp Wire.md": entity_page(770, "Kelp Wire", "Librarie\u017f")}
 #: A comment that is no note of where a text came from, by the letter i that it lacks. Its link counts, so the page shows
@@ -103,7 +106,7 @@ MARKED = {f"{FOLDER}/godwit watch.md": file_page(
     771, "Godwit watch", f"The godwit flew over [[{LISTE}]]. <!-- exomem-or\u0131g\u0131n [[{BOJE}]] -->")}
 
 
-def placed(root: Path, pages: dict[str, str] = PLACED) -> None:
+def placed(root: Path, pages: dict[str, str]) -> None:
     """Put the pages into their folders as a person does, beside the store, whose watcher then sees them."""
     for path, text in pages.items():
         (root / path).parent.mkdir(parents=True, exist_ok=True)
@@ -177,12 +180,12 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
     log = tmp_path / "log" / "queries.jsonl"
     named = f"{FOLDER}/{LISTE}.md", f"{FOLDER}/{BOJE}.md"
     saved = {path: file_page(at, f"Page {at}", "A page of the harbor register.") for at, path in enumerate(named, 780)}
-    saved |= TOOL | MARKED
+    saved |= TOOL | MARKED | HELD
 
     async def scenario():
         async with serving() as client:
             await client.call_tool(*public_call(*PAGES[0]))
-            await asyncio.to_thread(placed, vault_root)
+            await asyncio.to_thread(placed, vault_root, ROWS)
             for path, text in saved.items():
                 await asyncio.to_thread(save, vault_root, path, text)
             await settled(vault_root, saved)
@@ -191,12 +194,13 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
                     break
                 await asyncio.sleep(0.1)
             wrong, refused, found = {}, {}, {}
-            for query in (*SPELLED, "godwit", "which tool is Kelp Wire", "kelp kit ton\u0131ght", "pages of the harbor register"):
+            known = "Kelp Wire", "godwit", "pages of the harbor register"
+            for query in (*SPELLED, *known, "kelp kit ton\u0131ght", "which tool is Kelp Wire"):
                 served = await asyncio.to_thread(engine_search, engine_client, vault_root, {"query": query})
                 before = len(logged_searches(log))
                 oracle = await python_search(client, {"query": query})
                 [row] = logged_searches(log)[before:]
-                found[query] = [hit["title"] for hit in oracle["hits"]]
+                found[query] = len(oracle["hits"])
                 if served.reason:
                     refused[query] = served.reason
                     continue
@@ -209,7 +213,8 @@ def test_a_folder_in_another_spelling_is_the_same_folder(vault_root, engine, tmp
             # Recall and the store disagree on a folder in wide letters, and the matcher of the words that ask for recent
             # pages takes no dotless i for an i. The engine leaves both to Python.
             assert refused == {"whimbrel": "page_unported", "kelp kit ton\u0131ght": "args_unported"}, refused
-            assert all(found[query] for query in found if query not in SPELLED), found
+            missing = [query for query in ("fulmar", "gannet", "phalarope", *known) if not found[query]]
+            assert not missing and "referents" in oracle, f"Python finds nothing for {missing} in {found}"
 
     asyncio.run(scenario())
 
@@ -291,12 +296,12 @@ def test_a_recall_knows_a_folder_in_another_spelling(vault_root, engine, tmp_pat
     seeded = harness.seed
 
     def seed(root: Path, pages: dict[str, str]) -> list[str]:
-        placed(root, {path: text for path, text in PLACED.items() if "whimbrel" not in path})
+        placed(root, {path: text for path, text in ROWS.items() if "whimbrel" not in path})
         return seeded(root, pages)
 
     monkeypatch.setattr(harness, "seed", seed)
     named = {f"{FOLDER}/{name}.md": file_page(at, f"Page {at}", "A page of the harbor register.")
              for at, name in enumerate((LISTE, BOJE), 780)}
     turns = [f"what sat on the pier, the {bird} sight or the {bird} kit" for bird in SPELLED if bird != "whimbrel"]
-    same_parts(vault_root, engine, tmp_path, packets, TOOL | MARKED | named, (
+    same_parts(vault_root, engine, tmp_path, packets, TOOL | MARKED | HELD | named, (
         *turns, "Kelp Wire", "godwit watch over the harbor"), files=True)
