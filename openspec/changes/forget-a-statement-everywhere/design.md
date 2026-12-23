@@ -50,10 +50,21 @@ A list of places goes out of date, so find walks every file in the memory, progr
 A saved title becomes a file name with dashes (`vault.py:911`), so each wording is also compared in that form.
 The list of texts to read holds every text that a link ties to a found page, because the server cannot judge other words and the assistant can. It comes in parts of fifty.
 
+The order is by what can be lost. Pages, versions, record stores, saves, replies and logs are read first, and what the program can build again from them last. One large search file would otherwise use up the time of a call, and the answer would be that the words were not found.
+A file that can be built again is one place, left at its first hit: the removal builds it again or cleans it by the wordings, so nobody has to judge its rows.
+The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. A version and a row show the passage around the words; the page itself is shown in full, because it may say the same in other words.
+
+### D2a. Compared, but not shown
+
+The state folder also holds sign-ins, private keys and tokens, and a reply goes to a hosted assistant. Leaving those files out would make "reads every file" untrue, and a list of secret words in the search would go out of date. So the module that owns a store declares that its text is not for a reply, find compares it all the same, and the answer gives the place and its kind.
+The same holds for a file in the memory folder that reading a page refuses, and for the entries of another memory in a log or a store of replies that several memories share. The caller owns the computer account, but the assistant of one memory was never given the words of another.
+
 ### D3. A removal is its own event in the record chain
 
 For each older event that held the words, the removal event records two check numbers: the old one, and one of what the event holds after the cut.
 The checker accepts a named event only if the old number is the named one and the new one fits what is stored. Everything else is proven as before.
+The new number is made for the form that the event has now, so a form that reads less would free what the event wrote. A check with a removal therefore also proves, from the side of the rows, that some event's number reads each version, description and source. An event of a control kind may still be named, because its reason is the person's own text.
+A wrong new number would be stored and would then refuse every later read, so the whole history is checked again before the commit, also where the open store has checked it before.
 A second removal from the same old event records another new number, and only the newest is compared.
 Current rows need no exception: they are changed first by an ordinary new version with a correct number.
 

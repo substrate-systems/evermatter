@@ -4,7 +4,7 @@
 - [x] 1.2 Add the missing proofs: a large collection, a cut-off at every step, planning collections and imported collections that brought their own history.
 - [x] 1.3 Define the fixed list behind the new check number and its format number, and prove that an added column or another value form keeps an old removal valid.
 - [x] 1.4 Add the schema step: store version number and compatibility ids. No history trigger changes for good.
-- [x] 1.5 Teach every history check (cold, from a watermark, inspect, published copy) to accept a named event or description under its newest removal, and to check every neighbour event against the stored numbers.
+- [x] 1.5 Teach every history check (cold, from a watermark, inspect, published copy) to accept a named event or description under its newest removal, and to check every neighbour event against the stored numbers. With a removal, prove also that an event's number reads each stored version, description and source.
 - [x] 1.6 Decide and record whether the schema step needs an entry in `infra/contracts/upgrade-barriers-v1.json`, as `CONTRIBUTING.md` requires: it needs none (Migration Plan, step 1).
 - [ ] 1.7 Get two independent reviews and release with no visible change.
 
@@ -16,7 +16,11 @@
 - [x] 2.4 Serve it to the owner with full access only, with one refusal for everyone else.
 - [x] 2.5 Keep the wordings out of the past-search list, the save queue, the logs and the stored replies and claims.
 - [x] 2.6 Put the choosing steps and the strongest allowed answer in the reply and in the generic skill scaffold.
-- [ ] 2.7 Get two independent reviews.
+- [ ] 2.7 Read what cannot be rebuilt first and rows one at a time, list a file that can be built again once, and say in the reply when the search is not complete. Prove it with a large search file under the time of one call.
+- [ ] 2.8 Give the found list in parts of 64 KB with the passage that holds the words, without searching again for the next part.
+- [ ] 2.9 Let the owner module declare a place whose text is not for a reply, and prove one invented secret for each such store, a file in the memory folder that reading refuses, a shared store and a moved memory folder.
+- [ ] 2.10 Compare numbers in every row form, and count a store's own keys as read.
+- [ ] 2.11 Get two independent reviews.
 
 ## 3. Piece 2: remove
 

@@ -61,9 +61,14 @@ Finding SHALL treat upper and lower case as equal, SHALL keep accents distinct, 
 - **WHEN** a base64 original inside a record store and a gzip part of an export each hold a wording
 - **THEN** find reports both
 
+#### Scenario: A number in a record
+
+- **WHEN** a row holds the number 734219 in a number field and the wording is `734219`
+- **THEN** find reports the row, in every form in which the record store keeps rows
+
 ### Requirement: Findings come as found, to be read and not checked
 
-Find SHALL reply with three lists. Found: every place that holds a wording, with a found page shown in full. To be read: every other text that a link ties to a found page, such as a version, recap, draft or receipt, at most 50 in one reply, with the number not read and a way to fetch the next ones. Not checked: every file it could not read, counted by kind. The reply SHALL say that texts with no link to a found page are in neither of the first two lists.
+Find SHALL reply with three lists. Found: every place that holds a wording, a page shown in full and any other place by the passage that holds it. To be read: every other text that a link ties to a found page, such as a version, recap, draft or receipt, at most 50 in one reply, with the number not read and a way to fetch the next ones. Not checked: every file it could not read, counted by kind. The reply SHALL say that texts with no link to a found page are in neither of the first two lists.
 
 #### Scenario: A second sentence on a found page
 
@@ -89,6 +94,67 @@ Find SHALL reply with three lists. Found: every place that holds a wording, with
 - **THEN** 50 are listed and the reply says that 10 were not read
 - **AND** the next call for that list gives those 10
 
+### Requirement: A long found list comes in parts
+
+The found list SHALL come in parts of at most 64 KB, each with the number of places not shown yet and a way to fetch the next ones. A page that is longer than one part SHALL be shown around the words, and the reply SHALL say so. Each shown text SHALL hold a wording. A next part SHALL NOT search again when nothing changed.
+
+#### Scenario: A long page with many earlier versions
+
+- **GIVEN** a page of forty paragraphs and forty earlier versions of it hold a wording
+- **WHEN** find runs and each next part is fetched
+- **THEN** no reply is larger than 64 KB and the parts together name each of the forty-one places once
+
+#### Scenario: The words in one of many texts of a place
+
+- **WHEN** a stored reply keeps 180 texts and one of them holds a wording
+- **THEN** find shows that text
+
+### Requirement: What cannot be rebuilt is read first
+
+Find SHALL read pages, versions, record stores, saves, stored replies and logs before the files that the program can build again from them. A file that can be built again and holds a wording SHALL be listed once, as one place without a text. When the time runs out, the reply SHALL count what was not read by kind and SHALL NOT say that the words were not found.
+
+#### Scenario: A large search file and a small record store
+
+- **GIVEN** a search file takes longer to read than the call may last and a record store holds a wording
+- **WHEN** find runs
+- **THEN** the reply lists the record store and counts the search file as not checked
+
+#### Scenario: The time runs out before a place with the words
+
+- **WHEN** the time runs out and no place read so far holds a wording
+- **THEN** the reply says that the search is not complete and how to go on
+
+### Requirement: A secret is compared and never shown
+
+Where the program keeps a sign-in, a key or a token, find SHALL compare the text like any other and SHALL name the place by location and kind only, in every list and also when the call itself names that place. A removal SHALL leave it as it is. The part of the program that owns such a place SHALL declare it. The same SHALL hold for a file in the memory folder that the memory does not serve to its owner.
+
+#### Scenario: A wording that occurs in a sign-in
+
+- **GIVEN** the program's folder holds a sign-in with a refresh token
+- **WHEN** find runs with a word that stands in it, and again with that file as a known page
+- **THEN** both replies name the place and its kind, and neither holds any text of it
+
+#### Scenario: A token in the memory folder
+
+- **WHEN** a file that the memory does not serve, such as the settings of a version control tool, holds a wording and a token
+- **THEN** find names the file and shows none of its text
+
+### Requirement: Another memory's words are not shown
+
+Several memories on one computer can share a log or a store of replies. Find SHALL show the text of an entry there only when the entry names this memory, and SHALL list every other hit by place and kind, marked as shared. Removal SHALL leave an entry that names another memory as it is and SHALL name it. A state folder of another memory, or of this memory at an earlier location, SHALL be named as not searched.
+
+#### Scenario: Two memories on one computer
+
+- **GIVEN** an entry of a shared store holds a page title of memory B
+- **WHEN** the owner of memory A finds with a word of that title
+- **THEN** the reply names the shared store and does not hold the title
+
+#### Scenario: A memory folder that was moved
+
+- **GIVEN** the memory folder was moved and its earlier state folder is still there
+- **WHEN** find runs
+- **THEN** the reply names that folder as not searched
+
 ### Requirement: A file that cannot be read is counted as not checked
 
 A picture, recording, PDF or other saved document SHALL be judged by the text read out of it. One with no such text, an original whose only copy is in a separate store, and any file that cannot be read SHALL be counted as not checked and SHALL NOT be counted as free of the words.
@@ -98,6 +164,11 @@ A picture, recording, PDF or other saved document SHALL be judged by the text re
 - **GIVEN** a recording with no text read out of it, an original whose only copy is in a separate store and a file that cannot be opened
 - **WHEN** find runs
 - **THEN** the not-checked list counts three files, each under its kind
+
+#### Scenario: Keys inside a record store
+
+- **WHEN** a record store holds the program's own short keys beside its rows and every row was read
+- **THEN** the store is not counted as not checked
 
 ### Requirement: Removal acts only on what the caller marked in a list
 
@@ -438,6 +509,11 @@ In the record store a removal SHALL be an event in the collection's chain. For e
 - **WHEN** history is changed with no removal event that names the change, even with a mark outside the chain; or a named event is changed again; or the newest removal event is taken out
 - **THEN** the checker refuses the history
 
+#### Scenario: A named event in another form
+
+- **WHEN** a removal names an event that was given another operation, lost one of its effects or was put under an earlier description, with the number of that form
+- **THEN** the checker refuses the history, because no event's number reads what the event had written
+
 #### Scenario: A second removal from the same row
 
 - **WHEN** a second statement is forgotten from the same row
@@ -483,7 +559,7 @@ The check number of a cut event SHALL cover a fixed list with a format number: t
 
 ### Requirement: The record history is cut in a set order
 
-Current rows and the current collection description SHALL change first, by an ordinary new version. Older values SHALL be cut by decoding and encoding again. The new check numbers SHALL come from a trial cut that is undone; then the removal event SHALL be written while the history is whole, then the real cut, all in one transaction. A long list SHALL be split over several removal events, each receipt naming its own part. No row SHALL be deleted.
+Current rows and the current collection description SHALL change first, by an ordinary new version. Older values SHALL be cut by decoding and encoding again. The new check numbers SHALL come from a trial cut that is undone; then the removal event SHALL be written while the history is whole, then the real cut, then a check of the whole history from its first event, all in one transaction. A long list SHALL be split over several events, each naming its own part. No row SHALL be deleted.
 
 #### Scenario: A cut typed value still reads
 
@@ -500,6 +576,11 @@ Current rows and the current collection description SHALL change first, by an or
 
 - **WHEN** more events are cut than one receipt holds
 - **THEN** each receipt names its own part of the list, all of them verify, and the list counts only once its last part is stored
+
+#### Scenario: A wrong number or a damaged neighbour
+
+- **WHEN** the removal event names a wrong new number, or the cut changes an event that the removal does not name
+- **THEN** the check before the commit fails and the store holds the whole history from before the removal
 
 ### Requirement: A retracted row is cut in place
 
