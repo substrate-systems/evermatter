@@ -90,8 +90,8 @@ def part(txn: Mapping) -> Part:
     counts, ids = receipt["counts"], receipt["ids"]
     if counts.get("format") != FORMAT:
         raise ValueError("a removal has a format that this release cannot check")
-    if set(ids) - {EVENTS, DESCRIPTIONS}:
-        raise ValueError("a removal names something other than events and descriptions")
+    if set(counts) - {"format", "part", "parts"} or set(ids) - {EVENTS, DESCRIPTIONS}:
+        raise ValueError("a removal says something that this release cannot check")
     position, parts = counts.get("part", 1), counts.get("parts", 1)
     if not 1 <= position <= parts:
         raise ValueError("a removal's part is outside its list")

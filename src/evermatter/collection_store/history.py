@@ -321,9 +321,13 @@ def _verify_description(conn, txn, version):
 def _verify_removed(conn, cid, removed, *, check=None):
     """Prove every event and description that a complete removal names against its newest number."""
     if removed.events:
-        found = {txn["event_hash"]: txn for txn in _rows(conn.execute(
-            "SELECT * FROM txns WHERE collection_id=? AND event_hash IN (SELECT value FROM json_each(?))",
-            (cid, json.dumps(sorted(removed.events)))))}
+        found = {}
+        for txn in _rows(conn.execute(
+                "SELECT * FROM txns WHERE collection_id=? AND event_hash IN (SELECT value FROM json_each(?))",
+                (cid, json.dumps(sorted(removed.events))))):
+            # Every event with a named number is proven here and nowhere else, and the store does not keep numbers unique.
+            if found.setdefault(txn["event_hash"], txn) is not txn:
+                _fail(txn, "two events hold one stored number")
         for old, named in removed.events.items():
             if check is not None:
                 check()

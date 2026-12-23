@@ -35,6 +35,7 @@ from evermatter.collection_store import (
     ownership,
     removals,
     schema,
+    tokens,
     typed_storage,
     views,
 )
@@ -141,9 +142,9 @@ def forget(writer, cid=CID, old=WORDS, new=LEFT, *, step=lambda: None):
     return events, descriptions
 
 
-def name(writer, events=(), descriptions=(), *, cid=CID, form=removals.FORMAT):
+def name(writer, events=(), descriptions=(), *, cid=CID, form=removals.FORMAT, **counts):
     return writer.record_control_transition(removals.OPERATION, {cid: {
-        "counts": {"format": form}, "ids": {removals.EVENTS: list(events), removals.DESCRIPTIONS: list(descriptions)},
+        "counts": {"format": form, **counts}, "ids": {removals.EVENTS: list(events), removals.DESCRIPTIONS: list(descriptions)},
     }}, why="removed on request")
 
 
@@ -626,6 +627,7 @@ def test_a_removal_may_name_only_an_earlier_event_or_description_of_its_own_coll
             (dict(events=[f"{removal}:{zero}"]), "names a removal"),
             (dict(events=[fitting, fitting]), "names one entry twice"),
             (dict(events=[fitting], form=2), "format that this release cannot check"),
+            (dict(events=[fitting], only_words=5), "says something that this release cannot check"),
             (dict(descriptions=[f"9:{zero}:{zero}"]), "names no earlier description"),
             (dict(descriptions=[f"2:{zero}:{zero}"]), "differs from what its removal left"),
             (dict(descriptions=[f"{current}:{zero}"]), "differs from what its removal left")):
@@ -635,6 +637,38 @@ def test_a_removal_may_name_only_an_earlier_event_or_description_of_its_own_coll
         cold(conn)
     name(forgotten, [fitting])
     cold(conn)
+
+
+def forged(conn, operation, effects, event_hash=None):
+    """Append a control event past the writer, with every head in order, as a person who holds the file can."""
+    sequence, head = chain.recorded_head(conn)
+    txn = dict(next(iter(history.transactions(conn, CID))))
+    txn.update(txn_id=txn["txn_id"] + 1, transition_id=f"{sequence:024x}", operation=operation, profile_operation=None,
+               generation_before=txn["generation_after"], prev_event_hash=conn.execute("SELECT audit_head FROM collections").fetchone()[0],
+               request_id=None, request_hash=None, event_version=1, timeline_version=None, commit_seq=sequence + 1,
+               receipt_json=json.dumps({"operation": operation, **effects}))
+    txn["event_hash"] = event_hash or tokens.event_hash(history._event_material(conn, txn), version=1)
+    txn["store_head_hash"] = tokens.store_head_hash(head, sequence + 1, txn["event_hash"])
+    conn.execute(f"INSERT INTO txns({','.join(txn)}) VALUES({','.join('?' * len(txn))})", tuple(txn.values()))
+    for key, value in ((schema.META_COMMIT_SEQ, str(sequence + 1)), (schema.META_STORE_HEAD_HASH, txn["store_head_hash"])):
+        conn.execute("UPDATE store_meta SET value=? WHERE key=?", (value, key))
+    return txn
+
+
+def test_a_removal_that_names_a_second_event_of_the_same_number_does_not_hide_the_first(store):
+    """The database keeps stored numbers in no unique index, so a removal could name the copy and free the original."""
+    create(store)
+    add(store, "Paid 100")
+    change(store, "Paid")
+    conn = store.connection
+    old = conn.execute("SELECT event_hash FROM txns WHERE operation='append'").fetchone()[0]
+    copy = forged(conn, "store_reconcile", {"counts": {}, "ids": {}}, event_hash=old)
+    forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {
+        removals.EVENTS: [f"{old}:{history.removed_event_number(conn, copy)}"]}})
+    chain.verify_store_chain(conn)
+    lifted(conn, "item_versions", "UPDATE item_versions SET values_json=replace(values_json,'100','999') WHERE row_version=1")
+    with pytest.raises(chain.StoreChainError, match="two events hold one stored number"):
+        cold(conn)
 
 
 def test_a_removal_cannot_name_an_event_that_follows_it(store):
