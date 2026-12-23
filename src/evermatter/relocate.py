@@ -29,7 +29,7 @@ import functools
 import hashlib
 import threading
 import time
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -63,6 +63,11 @@ MAX_HALVINGS: Final[int] = 4
 _CARRIES = page_fields.CARRIES_PROJECT_KEY
 #: The refusal code of a page whose planned path cannot be derived, which name drift reports too.
 NO_DESTINATION: Final[str] = "RELOCATE_NO_DESTINATION"
+#: Why a page keeps its file name when its title marks something for the caller. It repeats no word of the title.
+TITLE_NOT_READABLE: Final[str] = (
+    "you may not read every part of the page's title, and the new file name would show it; "
+    "the page keeps its name until a caller who reads the whole title renames it"
+)
 #: How long a paused preparation waits for the same call to go on from it. The calls of one
 #: proposal follow each other at once (`next_action`), so an older one was abandoned.
 PREPARATION_TTL_SECONDS: Final[float] = 900.0
@@ -1110,6 +1115,22 @@ class Names:
         self._claimed_names: collections.Counter[str] = collections.Counter()
         self.folders: dict[Path, Callable[[str], bool]] = {}
 
+    @functools.cached_property
+    def _by_view(self) -> Any:
+        from .governance import egress
+
+        return egress.stored_values_by_view(self.root)
+
+    def hides_part_of(self, title: str | None) -> bool:
+        """Whether the caller reads the marker in this page title, as a frontmatter value or as a heading.
+
+        A file name is plain text that every answer about the page repeats, so a name made from
+        such a title would show what the marker hides, also after the rename.
+        """
+        if not title or self._by_view is None:
+            return False
+        return self._by_view.frontmatter("title", title) != title or self._by_view([title]) != [title]
+
     def claim(self, path: str) -> None:
         """Record that this derivation gave a page this vault path."""
         key = vault.vault_name_key(path)
@@ -1136,6 +1157,29 @@ class Names:
     def vault_wide(self) -> bool:
         """Whether a rename by title takes a name that no owned page holds anywhere in the vault."""
         return self.titles is not None and self.titles.vault_wide
+
+
+def names_a_hidden_title(root: Path, steps: Iterable[Mapping[str, Any]]) -> bool:
+    """Whether one of these steps renames a page whose title the caller does not read in full.
+
+    Another caller's stored plan can hold such a name. Its preview shows the marker, and applying
+    it would give the name back as the page's own. A name that the caller wrote counts too: an
+    exception for it would tell a guess from a miss.
+    """
+    names = Names(root)
+    for step in steps:
+        args = step.get("args") or {}
+        old, new = args.get("old_path"), args.get("new_path")
+        if step.get("kind") != "move" or PurePosixPath(old).name == PurePosixPath(new).name:
+            continue
+        try:
+            _path, text = curation._read_page(root, old)  # noqa: SLF001
+        except curation.CurationError:  # The step's own checks answer for a page that is gone.
+            continue
+        frontmatter, body, _raw = vault.parse_frontmatter(text)
+        if names.hides_part_of(vault.authored_title(frontmatter, body)):
+            return True
+    return False
 
 
 def renamed_by_title(path: str, note_type: note_types.NoteType | None) -> bool:
@@ -1213,6 +1257,9 @@ def planned_path(
     suffix of the page's own `identity` instead of a number (`restricted_name_suffix`), so a page
     that the caller cannot see never changes the name. A restricted caller's page with no
     identity keeps its name: any suffix would be made up. In a `nested` vault nothing changes.
+
+    A page whose title the caller does not read in full is refused, unless its name follows that
+    title already: the new name would show the hidden part (`Names.hides_part_of`).
     """
     from . import note, title_occupancy
     from .governance import egress
@@ -1220,6 +1267,13 @@ def planned_path(
     if note_type is None or not renamed_by_title(path, note_type):
         return None
     current = PurePosixPath(path)
+    if names.hides_part_of(title):
+        try:
+            follows = title_stem(root, path, note_type, title) in (None, current.stem)
+        except (OpError, ValueError):  # The error can repeat the title.
+            follows = False
+        if not follows:
+            raise ValueError(TITLE_NOT_READABLE)
     stem = title_stem(root, path, note_type, title) or current.stem
     parent = current.parent.as_posix()
     # `project` is the closed partition value of a type whose folder its project splits.

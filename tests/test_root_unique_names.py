@@ -23,10 +23,12 @@ from evermatter import (
     find,
     lexstore,
     memory_refs,
+    relocate,
     title_occupancy,
     vault,
     writer_lease,
 )
+from evermatter.cli_ops import OpError
 from evermatter.governance.principal import library_scope, request_scope
 from tests.conftest import FIXTURE_VAULT, bind_root_vault, initialize_vault_state_offline
 
@@ -336,6 +338,13 @@ def _relocation(vault: Path, *pages: str) -> dict:
     return writer_lease.invoke_command(MAINTAIN, vault, mode="curation", curation_action="relocate", pages=list(pages))
 
 
+def _apply(vault: Path, plan: dict) -> dict:
+    return writer_lease.invoke_command(
+        MAINTAIN, vault, mode="curation", curation_action="apply", run_id=plan["run_id"], plan_id=plan["plan_id"],
+        expected_plan_fingerprint=plan["plan_fingerprint"], why="the file name follows the title",
+    )
+
+
 def _planned_moves(vault: Path, *pages: str, run_id: str | None = None) -> dict[str, str]:
     """The `from` and `to` of each move that a relocation of `pages`, or the stored plan `run_id`, holds."""
     plan = _relocation(vault, *pages) if run_id is None else writer_lease.invoke_command(
@@ -371,11 +380,11 @@ PATH_TITLE = "Private/closed/plan.md"
 
 @pytest.mark.parametrize("title", [LINKED_TITLE, PATH_TITLE], ids=["link", "path"])
 @pytest.mark.parametrize("held", ["withheld", "absent"])
-def test_a_restricted_caller_reads_no_planned_name_made_from_what_the_title_hides(
+def test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_them(
     root_vault: Path, held: str, title: str
 ) -> None:
-    """The title names a hidden page. The new file name spelled that name in the plan of a rename and in the list of
-    pages whose file name follows no title."""
+    """The title names a hidden page. The new file name spelled that name in the plan of a rename, in the list of
+    pages whose file name follows no title, and as the page's own name once the caller applied the plan."""
     with library_scope():
         if held == "withheld":
             assert _write(root_vault, "Harbour budget", note_type="insight") == "Insights/Harbour budget.md"
@@ -388,14 +397,34 @@ def test_a_restricted_caller_reads_no_planned_name_made_from_what_the_title_hide
             text.replace("title: Old plan", f'title: "{title}"'), encoding="utf-8",
         )
         find.clear_cache()
+        owners = _relocation(root_vault, page)
     _withhold_from_external(root_vault, "Insights/Harbour budget.md", "Private/**")
 
     with request_scope(RESTRICTED_WRITER):
-        assert _planned_moves(root_vault, page) == {page: "[unavailable]"}
+        with pytest.raises(OpError) as planned:
+            _relocation(root_vault, page)
         listing = writer_lease.invoke_command(NAME_DRIFT, root_vault)
+        with pytest.raises(OpError) as applied:
+            _apply(root_vault, owners)
     row = next(row for row in listing["pages"] if row["current_name"] == "Old plan.md")
-    assert row["planned_name"] == "[unavailable]"
-    assert "Harbour" not in str(listing) and "closed" not in str(listing)
+    assert row["code"] == relocate.NO_DESTINATION and "planned_name" not in row
+    for shown in (listing, planned.value, applied.value):
+        assert "Harbour" not in str(shown) and "closed" not in str(shown)
+    assert relocate.TITLE_NOT_READABLE in str(applied.value)
+    assert (root_vault / page).is_file()
+    with library_scope():
+        assert _apply(root_vault, owners)["phase"] == "completed"
+    assert not (root_vault / page).is_file()
+
+
+def test_a_restricted_caller_still_applies_a_rename_whose_title_they_read_whole(root_vault: Path) -> None:
+    with library_scope():
+        page = _retitled(root_vault, "Old plan", "Retry budget")
+    _withhold_from_external(root_vault, "Insights/**")
+
+    with request_scope(RESTRICTED_WRITER):
+        assert _apply(root_vault, _relocation(root_vault, page))["phase"] == "completed"
+    assert not (root_vault / page).is_file()
 
 
 def test_a_plan_of_the_owner_names_no_folder_that_a_restricted_caller_cannot_see(root_vault: Path, monkeypatch) -> None:

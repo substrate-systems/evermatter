@@ -6132,6 +6132,8 @@ def apply(
     expected_plan_fingerprint: str,
     why: str,
 ) -> dict[str, Any]:
+    from . import relocate
+
     root = Path(vault_root)
     with _run_claim(root, run_id):
         store = CurationStore(root)
@@ -6143,6 +6145,8 @@ def apply(
                 raise _error("CURATION_PLAN_IDENTITY_MISMATCH", "apply identity does not match stored plan")
             _require_string(why, "approval.why", max_chars=MAX_WHY_CHARS)
             _require_plan_relocation_history(root, plan)
+            if relocate.names_a_hidden_title(root, plan["steps"]):
+                raise _error(relocate.NO_DESTINATION, relocate.TITLE_NOT_READABLE)
             blockers = _blockers_for_uncommitted(root, plan, set())
             if blockers:
                 raise _error(blockers[0]["code"], blockers[0]["reason"])
