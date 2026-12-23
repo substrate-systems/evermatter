@@ -253,20 +253,21 @@ def configure_onnx_session_options(options: Any, *, default_threads: int | None 
         threads = max(1, min(default_threads, effective_online_cpus()))
     options.intra_op_num_threads = threads
     options.inter_op_num_threads = 1
+    # Waiting threads spin by default, which takes processor time from the person's other programs.
+    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
+    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
 
 
 def configure_onnx_media_session_options(options: Any, *, default_threads: int) -> None:
     """Size a media model session for a small, quiet footprint.
 
-    The arena and thread spinning stay off. Prepacking stays on unless weights
-    are shared, as for the embedder: prepacked copies are private to a process.
+    The arena stays off. Prepacking stays on unless weights are shared, as for
+    the embedder: prepacked copies are private to a process.
     """
     configure_onnx_session_options(options, default_threads=default_threads)
     options.enable_cpu_mem_arena = False
     if onnx_share_weights_enabled():
         options.add_session_config_entry("session.disable_prepacking", "1")
-    options.add_session_config_entry("session.intra_op.allow_spinning", "0")
-    options.add_session_config_entry("session.inter_op.allow_spinning", "0")
 
 
 def onnx_share_weights_enabled(env: Mapping[str, str] | None = None) -> bool:
