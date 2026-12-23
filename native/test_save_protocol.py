@@ -176,6 +176,23 @@ def test_the_core_holds_a_grant_only_while_the_worker_can_stand_behind_it(client
     assert not lease(client), "the grant outlived the acknowledged close"
 
 
+def test_an_engine_of_another_release_gets_no_grant_and_no_save(client, store, grant, monkeypatch):  # noqa: F811
+    """Catches an engine that an upgrade left running. It would save by the rules of its own release."""
+    monkeypatch.setattr(client, "release", "an earlier one")
+    refused = ask(client, store)
+    assert (refused.status, refused.reason) == ("refused", "engine_version")
+    assert grant() == "engine_version"
+    assert not lease(client)
+
+
+def test_a_save_with_half_a_character_never_leaves_this_process(client, store, grant):  # noqa: F811
+    """Catches an error of the encoder in place of an answer. The route takes only an answer to Python's save."""
+    assert grant() is None
+    refused = ask(client, store, principal={**CALLER, "name": "kelp \ud83d"})
+    assert (refused.status, refused.reason) == ("refused", "unencodable")
+    assert not read_engine_client.probe(client.socket_path)["saves"]["refused"]
+
+
 def test_a_save_that_was_sent_and_not_answered_is_unsettled(client, engine, store):  # noqa: F811
     """Catches silence that is called refused: Python would save again beside a core that may still commit."""
     process, _socket = engine

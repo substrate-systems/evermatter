@@ -34,6 +34,8 @@ from evermatter import save_protocol, save_route
 pytestmark = pytest.mark.timeout(600)
 
 TEXT = "Kelp was counted along the breakwater."
+#: The first recap of a vault makes its folder and the lines of its index. The stand-in for the engine makes no such plan.
+EARLIER = ("save_episode", {"subject": "Mussel survey", "summary": "Mussels were counted.", "worked_on": ["Counted them"]}, "mussels")
 PLANS = cases.plans("root")
 CALLS = {
     "note": NOTE,
@@ -73,7 +75,8 @@ def once(template) -> dict[str, int]:  # noqa: F811
     with arranged(template) as (root, url):
         running = serve(root, url)
         try:
-            assert refusal(running.ask("call", *PLANS)) is None
+            for call in (PLANS, EARLIER):
+                assert refusal(reply := running.ask("call", *call)) is None, reply
             found = {}
             for kind, call in CALLS.items():
                 before = times(running, kind)
@@ -90,6 +93,7 @@ def once(template) -> dict[str, int]:  # noqa: F811
 def core_dies(request, monkeypatch, once, kind) -> None:
     """The process that dies is the engine for a page. The commands are on, so that the service asks for the core at
     each call. None runs, as after its process ended, and each save of the service passes it by."""
+    monkeypatch.delenv(planned.BINARY, raising=False)
     if CALLS[kind][0] not in READS:
         monkeypatch.setenv(planned.BINARY, request.getfixturevalue("save_binary"))
     for command in save_route.commands():
@@ -99,8 +103,8 @@ def core_dies(request, monkeypatch, once, kind) -> None:
 def arrange(running: Process, kind: str, step: str) -> tuple[str, str]:
     """The token of the save, and where the service ends that has to answer it: after its own commit, or after it
     heard from the store that the core had made the save."""
-    if kind == "plan item":
-        assert refusal(running.ask("call", *PLANS)) is None
+    for call in {"plan item": (PLANS,), "recap": (EARLIER,)}.get(kind, ()):
+        assert refusal(reply := running.ask("call", *call)) is None, reply
     assert running.ask("settle") and times(running, kind) == 0
     return save_protocol.new_token(), "settled" if step in MADE else "committed"
 
@@ -125,7 +129,8 @@ def test_a_call_that_comes_three_times_over_two_crashes_is_saved_once(core_dies,
     running = restarted()
     # The start ends the claim of the process that died, and keeps for the person what it found.
     assert set(running.ask("states")) <= {"applied"}
-    assert refusal(running.ask("call", *call)) == LOST_REPLY
+    assert refusal(reply := running.ask("call", *call)) in (None, LOST_REPLY), reply
+    assert refusal(reply) == LOST_REPLY or reply["reply"]["replayed"], "the third call made the save"
     assert held(running, kind, token) == (once[kind], ["saved"])
 
 
@@ -141,6 +146,7 @@ def test_a_queued_save_over_two_crashes_is_made_once(core_dies, service, once, k
     with suppress(AssertionError):  # the service may end before it can say that the queue goes on
         running.ask("drain")
     running = restarted()
+    assert running.ask("drain")
     ends = time.monotonic() + 120
     while {"queued", "applying"} & set(running.ask("states")) and time.monotonic() < ends:
         time.sleep(0.5)

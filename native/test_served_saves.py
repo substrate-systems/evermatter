@@ -33,7 +33,7 @@ pytestmark = [
     ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
                      "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner"}),
-    ("save_episode", {"args_unported", "derivation_behind", "registry_skew",
+    ("save_episode", {"args_unported", "class_scope", "derivation_behind", "registry_skew",
                       "Python: add_observation args_unported", "Python: add_observation page_unported"}),
     ("add_record", {"args_unported"}),
     ("edit_record", {"args_unported"}),

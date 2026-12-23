@@ -106,11 +106,14 @@ def queue_states(vault: Path) -> list[str]:
 
 
 async def queue(vault: Path, call: Callable[[], Awaitable[Any]]) -> Any:
-    """The answer to a call that finds the store busy. The queue makes no turn of its own until the step ``drain``."""
+    """The answer to a call that finds the store busy. The queue makes no turn of its own until the step ``drain``.
+
+    Only a process whose queue runs takes a busy save in, so it runs for this call."""
     from evermatter import write_intake, writer_lease
 
     with writer_lease.get_manager()._mutation_coordinator_for(vault).lock_path.open("rb+") as boundary:
         fcntl.flock(boundary, fcntl.LOCK_EX)
+        await asyncio.to_thread(write_intake.start, vault)
         reply = await call()
         await asyncio.to_thread(write_intake.stop, vault)
     return reply
@@ -496,7 +499,8 @@ def commit(root: Path, derives: bool, steps: Any = None, guarded: bool = True, m
                     retry = {"idempotency_key": step[3], "idempotency_principal_scope": owner.audience_id}
                     # A claim's digest covers every argument that the tool publishes, as FastMCP fills them in.
                     published = list(inspect.signature(command.leaf).parameters.values())[len(injected):]
-                    leaf = {**{argument.name: argument.default for argument in published}, **leaf}
+                    leaf = {**{argument.name: argument.default for argument in published
+                               if argument.kind is not argument.VAR_KEYWORD}, **leaf}
                 with preview.preview_store(vault, handle, production=True), request_scope(owner):
                     reply = writer_lease.invoke_command(command, *injected, **retry, **leaf)
                     replies.append(json.loads(json.dumps(reply, default=str)))

@@ -59,6 +59,11 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     require(request.principal.unrestricted, Governance)?;
     let inputs = request.inputs()?;
     request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
+    // Python answers there with a recap that is not in the caller's ledger yet: it waits until the classes of the page are
+    // known. This commit settles both at once.
+    if inputs.policy.selects_a_class() {
+        return Err(Refusal::ClassScope);
+    }
     let rules: Rules = request.stated("source")?;
     request.agrees(rules.is_sound, "the vault's kind of recaps is not the shipped one")?;
     require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
