@@ -16,10 +16,10 @@
 - [x] 2.4 Serve it to the owner with full access only, with one refusal for everyone else.
 - [x] 2.5 Keep the wordings out of the past-search list, the save queue, the logs and the stored replies and claims.
 - [x] 2.6 Put the choosing steps and the strongest allowed answer in the reply and in the generic skill scaffold.
-- [ ] 2.7 Read what cannot be rebuilt first and rows one at a time, list a file that can be built again once, and say in the reply when the search is not complete. Prove it with a large search file under the time of one call.
-- [ ] 2.8 Give the found list in parts of 64 KB with the passage that holds the words, without searching again for the next part.
-- [ ] 2.9 Let the owner module declare a place whose text is not for a reply, and prove one invented secret for each such store, a file in the memory folder that reading refuses, a shared store and a moved memory folder.
-- [ ] 2.10 Compare numbers in every row form, and count a store's own keys as read.
+- [ ] 2.7 Read what cannot be rebuilt first and rows one at a time, list what can be built again once, say in the reply when the search is not complete, and let the next call read on from the first unread file. Prove it with a large search file under the time of one call, and with calls that follow to the last file.
+- [ ] 2.8 Give the found list in parts of 64 KB with the passage that holds the words, put what else such a place says into the list to read, and let a call fetch one place in full.
+- [ ] 2.9 Let the owner module declare a field or file whose text is not for a reply, and prove one invented secret for each such store beside words that are shown, the settings of a version control tool, a page version that is shown, a shared store with one memory and with two, and a moved memory folder.
+- [ ] 2.10 Compare each row by its decoded values, for every field type and row form, and count a store's own keys as read.
 - [ ] 2.11 Get two independent reviews.
 
 ## 3. Piece 2: remove

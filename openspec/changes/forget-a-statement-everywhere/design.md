@@ -50,14 +50,16 @@ A list of places goes out of date, so find walks every file in the memory, progr
 A saved title becomes a file name with dashes (`vault.py:911`), so each wording is also compared in that form.
 The list of texts to read holds every text that a link ties to a found page, because the server cannot judge other words and the assistant can. It comes in parts of fifty.
 
-The order is by what can be lost. Pages, versions, record stores, saves, replies and logs are read first, and what the program can build again from them last. One large search file would otherwise use up the time of a call, and the answer would be that the words were not found.
-A file that can be built again is one place, left at its first hit: the removal builds it again or cleans it by the wordings, so nobody has to judge its rows.
-The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. A version and a row show the passage around the words; the page itself is shown in full, because it may say the same in other words.
+The order is by what can be lost. Pages, versions, record stores, saves, replies and logs are read first, then every other file, and last what the program can build again, which includes the search and graph tables that a store keeps beside its rows. One large search file would otherwise use up the time of a call, and the answer would be that the words were not found.
+A call to an assistant has a time limit, and a hosted owner has no command line, so the next call goes on from the first file that was not read.
+What can be built again is one place, left at its first hit. A removal builds it again or cleans it where the cut places fed it, not by the wordings, so a page about another name stays findable.
+The found list has a limit in bytes as well, because one page with many versions makes a reply that no assistant can take. The page is shown in full, because it may say the same in other words. An earlier version, a row or a recap shows the passage around the words, and what else it says beyond the shown pages goes to the list of texts to read. Whatever is marked to go whole is fetched in full first, because D12 rests on the person having seen it.
 
 ### D2a. Compared, but not shown
 
-The state folder also holds sign-ins, private keys and tokens, and a reply goes to a hosted assistant. Leaving those files out would make "reads every file" untrue, and a list of secret words in the search would go out of date. So the module that owns a store declares that its text is not for a reply, find compares it all the same, and the answer gives the place and its kind.
-The same holds for a file in the memory folder that reading a page refuses, and for the entries of another memory in a log or a store of replies that several memories share. The caller owns the computer account, but the assistant of one memory was never given the words of another.
+The state folder also holds sign-ins, private keys and tokens, and a reply goes to a hosted assistant. Leaving those files out would make "reads every file" untrue, and a list of secret words in the search would go out of date. So the module that owns a store declares which field, or which file, is not for a reply; find compares it all the same, and the answer gives the place and its kind.
+Page reading refuses more than secrets: it refuses page versions, receipts and the store's copy by their own paths. Those have rules of their own here and are shown and cleaned. The rule is for what is left, such as the settings of a version control tool and folders that the owner has closed.
+The entries of another memory in a log or a store of replies are not shown either. The caller owns the computer account, but the assistant of one memory was never given the words of another. Most of those entries name no memory today. With one memory on the computer they can only be its own. With several, the person learns that a shared place holds these letters and decides whether to clean it.
 
 ### D3. A removal is its own event in the record chain
 
@@ -204,7 +206,7 @@ If the move to the single store is complete by then, only the store paths are bu
 
 ### D12. Deleted at once after the yes
 
-A confirmed removal deletes at once. The person has just seen every sentence that goes, and a safety copy would be one more place that holds the words.
+A confirmed removal deletes at once. The person has just seen every sentence that goes, and a thing that goes whole was shown whole, and a safety copy would be one more place that holds the words.
 The guard against a mistaken yes is the list that the person sees before it.
 
 ## Traceability

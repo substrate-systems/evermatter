@@ -61,19 +61,25 @@ Finding SHALL treat upper and lower case as equal, SHALL keep accents distinct, 
 - **WHEN** a base64 original inside a record store and a gzip part of an export each hold a wording
 - **THEN** find reports both
 
-#### Scenario: A number in a record
+#### Scenario: A number, a date and a choice in a record
 
-- **WHEN** a row holds the number 734219 in a number field and the wording is `734219`
-- **THEN** find reports the row, in every form in which the record store keeps rows
+- **WHEN** rows hold the number 734219, the date 2026-03-14 and the choice `Diabetes`, and each is a wording
+- **THEN** find reports each row by its values as a reader sees them, in every form in which the record store keeps rows
 
 ### Requirement: Findings come as found, to be read and not checked
 
-Find SHALL reply with three lists. Found: every place that holds a wording, a page shown in full and any other place by the passage that holds it. To be read: every other text that a link ties to a found page, such as a version, recap, draft or receipt, at most 50 in one reply, with the number not read and a way to fetch the next ones. Not checked: every file it could not read, counted by kind. The reply SHALL say that texts with no link to a found page are in neither of the first two lists.
+Find SHALL reply with three lists. Found: a page in full, any other place by the passage that holds a wording. To be read: every other text that a link ties to a found page, and what a place shown by passage says beyond the shown pages; at most 50 in one reply, with the number not read and a way to fetch the next ones. Not checked: every file it could not read, counted by kind. The reply SHALL say that texts with no link to a found page are in neither of the first two lists.
 
 #### Scenario: A second sentence on a found page
 
 - **WHEN** a page holds a wording in one sentence and says the same in other words in another
 - **THEN** the found list shows the whole page
+
+#### Scenario: A second sentence only in an earlier version
+
+- **GIVEN** an earlier version holds a wording in one paragraph and says the same in other words in another that the page no longer has
+- **WHEN** find runs
+- **THEN** the found list shows the first and the to-be-read list holds the second
 
 #### Scenario: Other words on linked pages
 
@@ -96,7 +102,7 @@ Find SHALL reply with three lists. Found: every place that holds a wording, a pa
 
 ### Requirement: A long found list comes in parts
 
-The found list SHALL come in parts of at most 64 KB, each with the number of places not shown yet and a way to fetch the next ones. A page that is longer than one part SHALL be shown around the words, and the reply SHALL say so. Each shown text SHALL hold a wording. A next part SHALL NOT search again when nothing changed.
+The found list SHALL come in parts of at most 64 KB, each with the number of places not shown yet and a way to fetch the next ones. A text shown for its words SHALL hold a wording. A page longer than one part SHALL go on in the next. A call SHALL be able to fetch one listed place in full, in parts where it is long, except a place whose text is never shown.
 
 #### Scenario: A long page with many earlier versions
 
@@ -111,7 +117,7 @@ The found list SHALL come in parts of at most 64 KB, each with the number of pla
 
 ### Requirement: What cannot be rebuilt is read first
 
-Find SHALL read pages, versions, record stores, saves, stored replies and logs before the files that the program can build again from them. A file that can be built again and holds a wording SHALL be listed once, as one place without a text. When the time runs out, the reply SHALL count what was not read by kind and SHALL NOT say that the words were not found.
+Find SHALL read pages, versions, record stores, saves, stored replies and logs first, then every other file, and last the files and tables that the program can build again. One of those that holds a wording SHALL be listed once, without a text. When the time runs out, the reply SHALL count what was not read by kind, SHALL NOT say that the words were not found, and SHALL let the next call go on from the first unread file.
 
 #### Scenario: A large search file and a small record store
 
@@ -122,11 +128,12 @@ Find SHALL read pages, versions, record stores, saves, stored replies and logs b
 #### Scenario: The time runs out before a place with the words
 
 - **WHEN** the time runs out and no place read so far holds a wording
-- **THEN** the reply says that the search is not complete and how to go on
+- **THEN** the reply says that the search is not complete
+- **AND** the next call reads on from there, and calls that follow reach the last file, for an owner with no command line too
 
 ### Requirement: A secret is compared and never shown
 
-Where the program keeps a sign-in, a key or a token, find SHALL compare the text like any other and SHALL name the place by location and kind only, in every list and also when the call itself names that place. A removal SHALL leave it as it is. The part of the program that owns such a place SHALL declare it. The same SHALL hold for a file in the memory folder that the memory does not serve to its owner.
+Where the program keeps a sign-in, a key or a token, find SHALL compare the text like any other and SHALL name the place by location and kind only, also when the call names that place. A removal SHALL leave it. The part of the program that owns it SHALL declare the field, or the file when it holds nothing else; other text beside such a field is shown and cleaned as usual. The same SHALL hold for a file in the memory folder that no requirement here cleans and that reading a page refuses.
 
 #### Scenario: A wording that occurs in a sign-in
 
@@ -134,26 +141,42 @@ Where the program keeps a sign-in, a key or a token, find SHALL compare the text
 - **WHEN** find runs with a word that stands in it, and again with that file as a known page
 - **THEN** both replies name the place and its kind, and neither holds any text of it
 
+#### Scenario: A secret beside the words
+
+- **WHEN** a stored reply holds a wording in its result and a commit token in another field
+- **THEN** find shows the passage of the result and not the token, and a removal replaces the text of the reply
+
+#### Scenario: A page version
+
+- **WHEN** a kept version of a page, which reading by its own path refuses, holds a wording
+- **THEN** find shows its passage and a removal cleans it
+
 #### Scenario: A token in the memory folder
 
-- **WHEN** a file that the memory does not serve, such as the settings of a version control tool, holds a wording and a token
+- **WHEN** the settings file of a version control tool holds a wording and a token
 - **THEN** find names the file and shows none of its text
 
 ### Requirement: Another memory's words are not shown
 
-Several memories on one computer can share a log or a store of replies. Find SHALL show the text of an entry there only when the entry names this memory, and SHALL list every other hit by place and kind, marked as shared. Removal SHALL leave an entry that names another memory as it is and SHALL name it. A state folder of another memory, or of this memory at an earlier location, SHALL be named as not searched.
+Several memories on one computer can share a log or a store of replies. An entry there that names another memory SHALL be listed by place and kind only, and a removal SHALL leave it. An entry that names none SHALL count as this memory's own when no other memory has a state folder there; otherwise it SHALL be listed by place and kind, marked as shared, and cleaned only when the call marks it. Other state folders SHALL be counted as not searched, without their names.
+
+#### Scenario: One memory on the computer
+
+- **GIVEN** the computer holds the state folder of one memory and a stored reply names no memory
+- **WHEN** that reply holds a wording
+- **THEN** find shows its passage
 
 #### Scenario: Two memories on one computer
 
-- **GIVEN** an entry of a shared store holds a page title of memory B
+- **GIVEN** the computer holds the state folders of two memories and a stored reply that names neither holds a page title of memory B
 - **WHEN** the owner of memory A finds with a word of that title
-- **THEN** the reply names the shared store and does not hold the title
+- **THEN** the reply lists the place as shared and does not hold the title
 
 #### Scenario: A memory folder that was moved
 
 - **GIVEN** the memory folder was moved and its earlier state folder is still there
 - **WHEN** find runs
-- **THEN** the reply names that folder as not searched
+- **THEN** the reply counts one state folder as not searched and does not give its name
 
 ### Requirement: A file that cannot be read is counted as not checked
 
@@ -227,7 +250,7 @@ Removal SHALL cut the marked sentence from the page and from every earlier versi
 
 ### Requirement: Named things are deleted whole, after they are shown
 
-These SHALL be deleted whole, and only when the call marks them whole in a find list whose reply contained them: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops and that no derived collection needs. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
+These SHALL be deleted whole, and only when the call marks them whole and find showed them in full: a bin entry that holds the words; a page; an unfinished upload or downloaded link that holds them; text read out of media but never applied; and a waiting save or saved document that the person drops and that no derived collection needs. A deleted page's history SHALL go with it. Links to it SHALL become plain words, or `removed on request` where their text or target holds a wording.
 
 #### Scenario: A page only about the statement
 
@@ -239,6 +262,11 @@ These SHALL be deleted whole, and only when the call marks them whole in a find 
 
 - **WHEN** the call marks a page whole and the list's reply did not contain it
 - **THEN** the removal is refused and nothing changes
+
+#### Scenario: A long text that was shown by passage only
+
+- **WHEN** the call marks a bin entry of 200 KB whole and only the passage with the words was shown
+- **THEN** the removal is refused and says to fetch the whole text first
 
 #### Scenario: A bin entry
 
@@ -370,7 +398,7 @@ A copy of an original in a separate store SHALL follow the original. When the pe
 
 ### Requirement: Places that cannot be cleaned are named
 
-The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Each SHALL stay unchanged.
+The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; sign-ins and files whose text is never shown; entries of another memory; and any other place the running release cannot clean. Each SHALL stay unchanged.
 
 #### Scenario: A clean-up record and a permission receipt
 
@@ -421,7 +449,7 @@ Faces and voice profiles SHALL stay unchanged. The answer SHALL name each whose 
 
 ### Requirement: The answer claims only what was done
 
-A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app and other devices' copies.
+A removal answer SHALL say at most that the words are gone wherever they were found, and that texts with no link to a found page were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched. Of a place whose text was not shown it SHALL say only that it holds the letters.
 
 #### Scenario: The answer after a removal
 
@@ -511,7 +539,7 @@ In the record store a removal SHALL be an event in the collection's chain. For e
 
 #### Scenario: A named event in another form
 
-- **WHEN** a removal names an event that was given another operation, lost one of its effects or was put under an earlier description, with the number of that form
+- **WHEN** a removal names an event that was given another operation, lost one of its effects, or wrote a description and was put under an earlier one, with the number of that form
 - **THEN** the checker refuses the history, because no event's number reads what the event had written
 
 #### Scenario: A second removal from the same row
