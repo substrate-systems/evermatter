@@ -26,7 +26,7 @@ import sqlite3
 import time
 import uuid
 from bisect import bisect_left
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -37,6 +37,7 @@ from .. import relation_registry, sensitivity_classes
 from ..collection_store import schema
 
 if TYPE_CHECKING:
+    from ..kbdir import Managed
     from ..structured_collections import LinkDeclaration
 
 log = logging.getLogger(__name__)
@@ -798,24 +799,36 @@ def _add_names(batch: _Batch, item: int, names: set[str]) -> None:
     if not new:
         return
     tx.executemany("INSERT INTO sensitivity_names(lookup_key, item_id) VALUES (?, ?)", [(key, item) for key in new])
+    _answer(batch, [(key, item) for key in new])
+
+
+def _answer(batch: _Batch, names: list[tuple[str, int]]) -> None:
+    """Resolve what already waits for each name that an item just took, as `(lookup key, item)` pairs."""
+    tx, wanted = batch.tx, json.dumps(names)
     # A removed item's reverse claim on the name names this item too, so it takes the classes retired with that claim.
-    _take(batch, (item,), _retired_classes(tx, new, claims=True))
+    _give(batch, tx.execute(
+        f"SELECT DISTINCT j.value->>1, r.class FROM json_each(?) j CROSS JOIN {RETIRED} r "
+        "ON r.lookup_key = j.value->>0 AND r.reverse = 1 WHERE NOT EXISTS "
+        "(SELECT 1 FROM sensitivity_support h WHERE h.item_id = j.value->>1 AND h.class = r.class)",
+        (wanted,),
+    ))
     # Claims that other items stated before this item took the name now resolve to it as well.
-    _cite_waiting(batch, item, new)
+    _cite_waiting(batch, names)
 
 
-def _cite_waiting(batch: _Batch, item: int, names: Iterable[str], limit: int = -1) -> bool:
-    """Give at most `limit` of the claims on `names` that have no edge with the item yet that edge and its classes;
-    whether there was one."""
+def _cite_waiting(batch: _Batch, names: Iterable[tuple[str, int]], limit: int = -1) -> bool:
+    """Give at most `limit` of the claims on `names`, each a `(lookup key, item)` pair, that have no edge with the item
+    yet that edge and its classes; whether there was one."""
     waiting = batch.tx.execute(
-        "SELECT c.stater, c.lookup_key, c.reverse FROM json_each(?1) n CROSS JOIN sensitivity_claims c "
-        "ON c.lookup_key = n.value WHERE c.stater <> ?2 AND NOT EXISTS (SELECT 1 FROM sensitivity_edges e "
-        "WHERE e.citer = iif(c.reverse, ?2, c.stater) AND e.target = iif(c.reverse, c.stater, ?2) "
-        "AND e.stater = c.stater AND e.lookup_key = c.lookup_key) LIMIT ?3",
-        (json.dumps(sorted(names)), item, limit),
+        "WITH named(key, item) AS MATERIALIZED (SELECT value->>0, value->>1 FROM json_each(?1)) "
+        "SELECT c.stater, c.lookup_key, c.reverse, n.item FROM named n CROSS JOIN sensitivity_claims c "
+        "ON c.lookup_key = n.key WHERE c.stater <> n.item AND NOT EXISTS (SELECT 1 FROM sensitivity_edges e "
+        "WHERE e.citer = iif(c.reverse, n.item, c.stater) AND e.target = iif(c.reverse, c.stater, n.item) "
+        "AND e.stater = c.stater AND e.lookup_key = c.lookup_key) LIMIT ?2",
+        (json.dumps(sorted(names)), limit),
     ).fetchall()
     _cite(batch, [
-        (item, stater, stater, key) if reverse else (stater, item, stater, key) for stater, key, reverse in waiting
+        (item, stater, stater, key) if reverse else (stater, item, stater, key) for stater, key, reverse, item in waiting
     ])
     return bool(waiting)
 
@@ -882,7 +895,7 @@ def _retire(
         tx.execute(
             f"INSERT INTO {REMOVALS}(removal_id, item, label, inherited, unresolved) "
             f"SELECT ?1, ?2, ?3, ?4, COUNT(*) FROM {RETIRED_UNKNOWN} WHERE removal_id=?1 HAVING COUNT(*) > 0",
-            (removal, _item_label(tx, key), label, inherited),
+            (removal, item_label(tx, key), label, inherited),
         )
         tx.execute(
             f"INSERT INTO {RETIRED}(lookup_key, reverse, class, name_id, pending) "
@@ -1131,7 +1144,7 @@ def _plan_removals(conn: sqlite3.Connection, root: Path, limit: int) -> _Plan:
             (json.dumps(sorted(unproven)),),
         ))
         for rid, items in claimed.items():
-            waits[rid].update(_item_label(conn, keys[item]) for item in items & unproven)
+            waits[rid].update(item_label(conn, keys[item]) for item in items & unproven)
     named = json.dumps([[removal.removal_id, key, reverse] for removal in removals for key, reverse in removal.names])
     # What cites the removed names, transitively: the items that resolving the removals may give a class. The bound
     # counts distinct items, so many removals that share one small cone still resolve one by one.
@@ -1381,6 +1394,240 @@ def _hand_over(batch: _Batch, old: str, new: str) -> bool:
     )})
     _forget(batch, row[0])
     return True
+
+
+def move_items(
+    tx: sqlite3.Connection, moves: Mapping[str, str], links: Iterable[tuple[str, str]], *,
+    source: Managed, destination: Managed,
+) -> None:
+    """Keep the lineage of the pages and binaries that a relayout moves, inside its commit, and owe every moved page.
+
+    `links` holds each link text that the move writes over another one. Whatever answered to an old spelling, a path
+    or such a text, answers to the new one too and keeps the old one: an item, a retired name and a pending removal.
+    So a citer loses no class when its link changes, also one that it holds from an item other than the page that the
+    link opens, such as a removed page of that name or a page that left the path.
+    """
+    if not owner_tables_present(tx):
+        return
+    batch = _Batch(tx)
+    moved = {old: new for old, new in moves.items() if old != new}
+    # The key of a page is its path, and the key of a binary is its path behind a prefix.
+    keys = [(prefix + new, prefix + old) for old, new in moved.items() for prefix in ("", BINARY_KEY)]
+    for (key,) in tx.execute(
+        "SELECT i.key FROM json_each(?1) j CROSS JOIN sensitivity_items i ON i.key = j.value->>0 "
+        "WHERE EXISTS (SELECT 1 FROM sensitivity_items o WHERE o.key = j.value->>1)",
+        (json.dumps(keys),),
+    ).fetchall():
+        # An item that already holds the new path is left from an earlier move; its classes stay retired.
+        _remove(batch, key)
+    tx.executemany("UPDATE sensitivity_items SET key = ? WHERE key = ? AND retired = 0", keys)
+    spellings: dict[str, set[str]] = {}
+
+    def respell(old: Iterable[str], new: set[str]) -> None:
+        for key in old:
+            spellings.setdefault(key, set()).update(new)
+
+    for old, new in moved.items():
+        respell(_exact_keys(old, source), _exact_keys(new, destination))
+        # A file keeps the class of a companion that was deleted before the move, through that companion's path.
+        respell(_companion_keys(old), _companion_keys(new))
+    for old, new in links:
+        respell(_text_keys(old, source), _text_keys(new, destination))
+    pairs = json.dumps([[key, sorted(names)] for key, names in spellings.items()])
+    _answer(batch, tx.execute(
+        "INSERT OR IGNORE INTO sensitivity_names(lookup_key, item_id, prior) SELECT DISTINCT n.value, s.item_id, 1 "
+        "FROM json_each(?) j CROSS JOIN sensitivity_names s ON s.lookup_key = j.value->>0 "
+        "CROSS JOIN json_each(j.value, '$[1]') n RETURNING lookup_key, item_id",
+        (pairs,),
+    ).fetchall())
+    tx.execute(
+        f"INSERT OR IGNORE INTO {RETIRED}(lookup_key, reverse, class, pending) "
+        f"SELECT DISTINCT n.value, r.reverse, r.class, 1 FROM json_each(?) j CROSS JOIN {RETIRED} r "
+        "ON r.lookup_key = j.value->>0 AND r.name_id = '' CROSS JOIN json_each(j.value, '$[1]') n",
+        (pairs,),
+    )
+    _respell_unreadable(tx, spellings)
+    _respell_removals(tx, spellings, moved)
+    tx.execute(
+        f"INSERT INTO {OWED}(key) SELECT p.path FROM json_each(?) j CROSS JOIN store_pages p ON p.path = j.value "
+        "WHERE 1 ON CONFLICT(key) DO NOTHING",
+        (json.dumps(list(moved.values())),),
+    )
+    _finish(batch)
+
+
+def _exact_keys(path: str, managed: Managed) -> set[str]:
+    """The lookup keys that name exactly this path under one layout."""
+    return _text_keys(path, managed) | {PATH_KEY + path}
+
+
+def _text_keys(text: str, managed: Managed) -> set[str]:
+    from .. import epistemic_graph
+
+    return epistemic_graph._dependency_lookup_keys(text, managed=managed)
+
+
+def _companion_paths(path: str) -> tuple[str, ...]:
+    """Every path that a companion of this file may have under any layout, the legacy forms included."""
+    from ..governance.raw_protection import marked
+    from ..preserve import _sidecar_paths
+
+    return tuple(found.as_posix() for found in _sidecar_paths(Path(path), protected=marked(path), source=True))
+
+
+def _companion_keys(path: str) -> set[str]:
+    return {PATH_KEY + companion for companion in _companion_paths(path)}
+
+
+def _respell_unreadable(tx: sqlite3.Connection, spellings: Mapping[str, set[str]]) -> None:
+    """Give an unreadable removal a retired name of its own for each new spelling, so the owner can assess it like the
+    others."""
+    for key, reverse, removal, name_id in tx.execute(
+        f"SELECT lookup_key, reverse, removal_id, name_id FROM {RETIRED_UNKNOWN}",
+    ).fetchall():
+        for new in sorted(spellings.get(key, ())):
+            if tx.execute(
+                f"SELECT 1 FROM {RETIRED_UNKNOWN} WHERE lookup_key = ? AND reverse = ? AND removal_id = ?",
+                (new, reverse, removal),
+            ).fetchone():
+                continue  # A move back finds the spelling that it retired before.
+            copy = uuid.uuid4().hex
+            tx.execute(
+                f"INSERT INTO {RETIRED_UNKNOWN}(lookup_key, reverse, removal_id, name_id) VALUES (?, ?, ?, ?)",
+                (new, reverse, removal, copy),
+            )
+            classes = {cls for (cls,) in tx.execute(
+                f"INSERT INTO {RETIRED}(lookup_key, reverse, name_id, class, pending) SELECT ?1, reverse, ?2, class, 1 "
+                f"FROM {RETIRED} WHERE lookup_key = ?3 AND reverse = ?4 AND name_id = ?5 RETURNING class",
+                (new, copy, key, reverse, name_id),
+            )}
+            if sensitivity_classes.UNKNOWN in classes:
+                tx.execute(f"UPDATE {REMOVALS} SET unresolved = unresolved + 1 WHERE removal_id = ?", (removal,))
+
+
+def _respell_removals(tx: sqlite3.Connection, spellings: Mapping[str, set[str]], moved: Mapping[str, str]) -> None:
+    """Give each pending removal the new spellings of its names, so the classes that it finds reach what cites them now.
+
+    A removed file is not in `moved`; its owners are read beside it, so it follows a companion that moved.
+    """
+    changes = []
+    for removal, inputs in tx.execute(f"SELECT removal_id, inputs FROM {REMOVALS} WHERE inputs IS NOT NULL"):
+        value = json.loads(inputs)
+        names = {(key, int(reverse)) for key, reverse in value["names"]}
+        value["names"] = sorted(names | {(new, reverse) for key, reverse in names for new in spellings.get(key, ())})
+        if binary := value.get("binary"):
+            value["binary"] = next(
+                (Path(moved[page]).with_name(Path(binary).name).as_posix()
+                 for page in _companion_paths(binary) if page in moved), binary,
+            )
+        changes.append((json.dumps(value), removal))
+    tx.executemany(f"UPDATE {REMOVALS} SET inputs = ? WHERE removal_id = ?", changes)
+
+
+def held_classes(conn: sqlite3.Connection) -> dict[str, list[str]]:
+    """The items that hold each class, by class, the unknown marker included."""
+    if not owner_tables_present(conn):
+        return {}
+    return {cls: json.loads(keys) for cls, keys in conn.execute(
+        "SELECT s.class, json_group_array(DISTINCT i.key) FROM sensitivity_support s "
+        "JOIN sensitivity_items i ON i.item_id = s.item_id AND i.retired = 0 GROUP BY s.class ORDER BY s.class",
+    )}
+
+
+def moved_classes(
+    held: Mapping[str, list[str]], moves: Mapping[str, str], *, gone: Collection[str] = (),
+) -> dict[str, list[str]]:
+    """`held_classes` with each item under the key that `moves` gives it, without the pages in `gone`."""
+    def key_after(key: str) -> str:
+        path = key.removeprefix(BINARY_KEY)
+        return key.removesuffix(path) + moves.get(path, path)
+
+    return {cls: sorted(key_after(key) for key in keys if key not in gone) for cls, keys in held.items()}
+
+
+def lost_classes(conn: sqlite3.Connection, before: Mapping[str, list[str]]) -> list[tuple[str, str]]:
+    """Each `(item key, class)` of `before` that the store no longer holds."""
+    if not before:
+        return []
+    return conn.execute(
+        "SELECT k.value, c.key FROM json_each(?) c CROSS JOIN json_each(c.value) k WHERE NOT EXISTS "
+        "(SELECT 1 FROM sensitivity_items i JOIN sensitivity_support s ON s.item_id = i.item_id "
+        "WHERE i.key = k.value AND s.class = c.key) ORDER BY k.value, c.key",
+        (json.dumps(before),),
+    ).fetchall()
+
+
+def added_classes(conn: sqlite3.Connection, before: Mapping[str, list[str]]) -> list[tuple[str, str]]:
+    """Each `(item key, class)` that the store holds and `before` lacks."""
+    return sorted(
+        (key, cls) for cls, keys in held_classes(conn).items() for key in set(keys).difference(before.get(cls, ()))
+    )
+
+
+def keep_classes(tx: sqlite3.Connection, lost: Iterable[tuple[str, str]]) -> None:
+    """Give each item key a class that a move lost, for good: nothing that the store derives brings it back.
+
+    The item takes it as it would from the claim of a removed item, through the names that only this item has, so a
+    later derivation and a later move keep it. A title or a file name can also name another page. An item without such
+    a name takes the class as its own. An item that the store does not hold takes nothing, and the caller's check
+    refuses.
+    """
+    from .. import epistemic_graph
+
+    classes: dict[str, set[str]] = {}
+    for key, cls in lost:
+        classes.setdefault(key, set()).add(cls)
+    if not classes:
+        return
+    batch = _Batch(tx)
+    for key, held in sorted(classes.items()):
+        row = tx.execute("SELECT item_id FROM sensitivity_items WHERE key = ? AND retired = 0", (key,)).fetchone()
+        if row is None:
+            continue
+        item = row[0]
+        names = {name for (name,) in tx.execute(
+            "SELECT lookup_key FROM sensitivity_names WHERE item_id = ? AND prior = 0", (item,),
+        )}
+        # A file has only spellings of its path, and none of the exact keys that a page or a record has.
+        exact = {name for name in names if name.startswith((PATH_KEY, REF_KEY))} or (
+            names & epistemic_graph.dependency_lookup_keys(key.removeprefix(BINARY_KEY))
+        )
+        if not exact:
+            own = {cls for (cls,) in tx.execute(
+                f"SELECT class FROM sensitivity_support WHERE item_id = ? AND basis = '{OWN}'", (item,),
+            )}
+            _set_own(batch, item, own | held)
+            continue
+        claims = [(name, 1) for name in sorted(exact)]
+        _retire(tx, key, held, _NAMED, json.dumps(claims), inherited=True)
+        takers = {taker for (taker,) in _retired_targets(tx, claims)}
+        for cls in sorted(held):
+            _spread(batch, cls, takers)
+    _finish(batch)
+
+
+def last_assessment(conn: sqlite3.Connection) -> int:
+    """The number of the owner's last assessment of a removed item, 0 when there is none."""
+    if not _has_assessments(conn):
+        return 0
+    return conn.execute(f"SELECT COALESCE(MAX(seq), 0) FROM {ASSESSMENTS}").fetchone()[0]
+
+
+def released_since(conn: sqlite3.Connection, assessment: int) -> set[str]:
+    """The classes, the unknown marker included, that an owner's assessment after `assessment` took from a name."""
+    if not _has_assessments(conn):
+        return set()
+    return {cls for (cls,) in conn.execute(
+        f"SELECT DISTINCT p.value FROM {ASSESSMENTS} a, json_each(a.prior) p "
+        "WHERE a.seq > ? AND p.value NOT IN (SELECT value FROM json_each(a.assessed))",
+        (assessment,),
+    )}
+
+
+def _has_assessments(conn: sqlite3.Connection) -> bool:
+    return conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?", (ASSESSMENTS,),
+    ).fetchone() is not None
 
 
 def _finish(batch: _Batch, *, row_collections: Iterable[str] = ()) -> None:
@@ -2235,7 +2482,7 @@ def _name_items(batch: _Batch, after: int | None, over: Callable[[], bool]) -> i
                 _claim(claims, target, reverse=bool(reverse))
             if not retired and not key.startswith("/") and _lacks_graph_rows(tx, key):
                 tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) VALUES (?)", (key,))
-        while _cite_waiting(batch, item, names - held, NAME_CLAIMS):
+        while _cite_waiting(batch, [(name, item) for name in names - held], NAME_CLAIMS):
             if over():
                 return after
         _add_names(batch, item, names - held)
@@ -2780,7 +3027,7 @@ def claims_naming_nothing(conn: sqlite3.Connection, limit: int) -> list[dict[str
         "ORDER BY i.key, n.target LIMIT ?",
         (limit,),
     ).fetchall()
-    return [{"item": _item_label(conn, key), "names": target} for key, target in rows]
+    return [{"item": item_label(conn, key), "names": target} for key, target in rows]
 
 
 #: The lead of the lookup keys that a ref or an exact path answers to (`REF_KEY`, `PATH_KEY`). Nobody can type it,
@@ -2952,10 +3199,11 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
 
     The derivation runs on a read-only connection to the store, in private temp copies of the tables it writes,
     so it never writes the store. Items whose stored lineage was derived from other bytes or another row version
-    than the store holds now wait for the store thread and are counted, not compared. `missing` lists items that
-    lack a fresh class, which no state but `names_waiting` allows: the naming pass still runs, and filtering reads
-    refuse until it ends. `extra` lists items with a class the fresh derivation lacks, which a pending recheck allows.
-    Its cost grows with the vault, so only the doctor runs it.
+    than the store holds now wait for the store thread: `behind` counts them, `unproven` names them, and they are
+    not compared. `missing` lists items that lack a fresh class, which no state but `names_waiting` allows: the
+    naming pass still runs, and filtering reads refuse until it ends. `extra` lists items with a class the fresh
+    derivation lacks, which a pending recheck allows. Its cost grows with the vault, so only the doctor and the
+    relayout's proof run it.
     """
     from contextlib import closing
 
@@ -3007,22 +3255,24 @@ def compare_with_fresh(root: Path, limit: int = 20) -> dict[str, Any]:
                 if cls is not None:
                     entry[1].add(cls)
         owed = {row[0] for row in conn.execute(f"SELECT key FROM main.{OWED}")}
-        missing, extra, behind = [], [], 0
+        missing, extra, unproven = [], [], []
         for key, (content, fresh) in sorted(held["temp"].items()):
             stored = held["main"].get(key)
             if stored is None or stored[0] != content or key in owed:
-                behind += 1
+                unproven.append(key)
                 continue
             if fresh - stored[1]:
-                missing.append({"item": _item_label(conn, key), "classes": sorted(fresh - stored[1])})
+                missing.append({"item": item_label(conn, key), "classes": sorted(fresh - stored[1])})
             if stored[1] - fresh:
-                extra.append({"item": _item_label(conn, key), "classes": sorted(stored[1] - fresh)})
+                extra.append({"item": item_label(conn, key), "classes": sorted(stored[1] - fresh)})
+        named = [item_label(conn, key) for key in unproven[:limit]]
         conn.execute("ROLLBACK")
     return {
         "state": found["state"],
         "reason": found["reason"],
-        "compared": len(held["temp"]) - behind,
-        "behind": behind,
+        "compared": len(held["temp"]) - len(unproven),
+        "behind": len(unproven),
+        "unproven": named,
         "changes_waiting": waiting,
         "names_waiting": names_waiting,
         "missing_count": len(missing),
@@ -3063,7 +3313,7 @@ def _witness(conn: sqlite3.Connection, item: int, cls: str) -> dict[str, str]:
         (cls, item),
     ).fetchone()
     if cited is not None:
-        return {"because": "cites", "detail": _item_label(conn, cited[0])}
+        return {"because": "cites", "detail": item_label(conn, cited[0])}
     retired = conn.execute(
         f"SELECT c.target FROM sensitivity_claims c JOIN {RETIRED} r ON r.lookup_key = c.lookup_key AND r.class = ? "
         "WHERE c.stater = ? AND c.reverse = 0 AND r.reverse = 0 ORDER BY c.target LIMIT 1",
@@ -3106,7 +3356,7 @@ def removal_note(root: Path, path: str, removed: Iterable[str], limit: int = 20)
             "ORDER BY i.key LIMIT ?3",
             (path, json.dumps(removed), limit + 1),
         )]
-        items = [_item_label(conn, key) for key in keys[:limit]]
+        items = [item_label(conn, key) for key in keys[:limit]]
     return {
         "classes": removed,
         "when": "at the store's next recheck, which runs in the background shortly after this write",
@@ -3132,7 +3382,7 @@ def owner_view(root: Path, limit: int = 20, *, more: str | None = None) -> dict[
         if found["state"] == "absent":
             return found
         pending = overlay(conn, root)
-        unreadable = [_item_label(conn, row[0]) for row in conn.execute(
+        unreadable = [item_label(conn, row[0]) for row in conn.execute(
             f"SELECT i.key FROM sensitivity_support s JOIN sensitivity_items i ON i.item_id = s.item_id "
             f"WHERE s.class = ? AND s.basis = '{OWN}' ORDER BY i.key LIMIT ?",
             (sensitivity_classes.UNKNOWN, limit),
@@ -3196,7 +3446,7 @@ def owner_sentence(view: Mapping[str, Any]) -> str | None:
             f"{' and '.join(causes)}; memory_settings lists {listed} under sensitivity_lineage.{repair}")
 
 
-def _item_label(conn: sqlite3.Connection, key: str) -> str:
+def item_label(conn: sqlite3.Connection, key: str) -> str:
     """An item key as the owner reads it: a page path, or a Records row by its collection and key."""
     for prefix, label in ((ROW_KEY, "record"), (HISTORY_KEY, "earlier versions of record")):
         if key.startswith(prefix):

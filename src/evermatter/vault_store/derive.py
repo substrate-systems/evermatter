@@ -262,7 +262,8 @@ class ResolverDelta:
     entries: tuple[tuple[str, str | None], ...]
     deleted: tuple[str, ...]
     #: The catalogue's ``(path, title)`` rows and the resolver over them as the commit leaves them, for
-    #: ``resident_catalogue.remember``. Set when the derivation was given the vault triple that it started from.
+    #: ``resident_catalogue.remember`` or the next batch. Set when the derivation was given the vault triple that it
+    #: started from, or a catalogue.
     catalogue: tuple[dict[str, str | None], vault.WikilinkResolver] | None = field(
         default=None, compare=False, repr=False
     )
@@ -586,8 +587,9 @@ class _Derivation:
         )
         if before_resolver is None:
             before_resolver = vault.WikilinkResolver.from_entries(self.root, before.items())
+        carries = self.before_triple is not None or self.carried_catalogue is not None
         if (
-            self.before_triple is not None and not self.written and not self.removed
+            carries and not self.written and not self.removed
             and all(rel in before and before[rel] == title for rel, title in delta.entries)
             and not any(rel in before for rel in delta.deleted)
         ):
@@ -597,7 +599,7 @@ class _Derivation:
         else:
             resolver = before_resolver.fork()
             resolver.on_entries_changed(delta.entries, delta.deleted)
-            if self.before_triple is not None:
+            if carries:
                 after_rows = {**before, **dict(delta.entries)}
                 for rel in delta.deleted:
                     after_rows.pop(rel, None)
