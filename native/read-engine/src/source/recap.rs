@@ -45,7 +45,7 @@ struct Wire {
     said: Option<Vec<String>>,
     about: Option<Vec<String>>,
     client: Option<String>,
-    sensitivity: Option<Value>,
+    sensitivity: Option<Vec<String>>,
     /// How long the reply is. The door makes the reply from the stored terminal.
     #[serde(rename = "detail")]
     _detail: Option<Value>,
@@ -61,12 +61,13 @@ pub struct Recap {
     /// What names each page that the recap is about, as written.
     pub about: Vec<String>,
     pub client: Option<String>,
+    /// The sensitivity classes that the caller declares, as written. An empty list says that there are none.
+    pub classes: Option<Vec<String>>,
 }
 
 pub fn read(args: &Value, secrets: &Secrets) -> Result<Recap, Refusal> {
     let wire = Wire::deserialize(args).map_err(|_| back(ArgsUnported))?;
-    // A declared class goes through the vault's registry.
-    require(wire.sensitivity.is_none() && wire.episode.as_deref().is_none_or(is_key), ArgsUnported)?;
+    require(wire.episode.as_deref().is_none_or(is_key), ArgsUnported)?;
     let one = |text: &String| line(text).ok_or_else(|| back(ArgsUnported));
     let many = |list: Option<Vec<String>>| list.unwrap_or_default().iter().map(one).collect::<Result<Vec<_>, _>>();
     let recap = Recap {
@@ -77,6 +78,7 @@ pub fn read(args: &Value, secrets: &Secrets) -> Result<Recap, Refusal> {
         about: many(wire.about)?,
         // Python drops a label that is none, after it has looked for a secret in it.
         client: wire.client,
+        classes: wire.sensitivity,
     };
     let written = [&recap.title, &recap.summary].into_iter().chain(recap.lists.iter().flatten()).chain(&recap.client);
     for text in written {
@@ -228,7 +230,8 @@ mod tests {
             serde_json::json!({"summary": "a".repeat(MAX_BYTES)}),
             serde_json::json!({"episode": format!("ep-{}", digits.to_uppercase())}),
             serde_json::json!({"client": "Two words"}),
-            serde_json::json!({"sensitivity": ["health"]}),
+            serde_json::json!({"sensitivity": "health"}),
+            serde_json::json!({"sensitivity": ["health", null]}),
         ] {
             assert!(asked(refused.clone()).is_err(), "{refused}");
         }

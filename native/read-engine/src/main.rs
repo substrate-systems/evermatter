@@ -7,6 +7,7 @@ compile_error!("the read engine serves over a Unix domain socket; Windows has no
 mod calendar;
 mod cells;
 mod citations;
+mod classes;
 mod derive;
 mod edge;
 mod engine;

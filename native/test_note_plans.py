@@ -66,9 +66,9 @@ STEPS[EDIT] = {
     "replace_body": {1: "args_unported"},  # it says that it may drop lines that other pages link to
     "stale_id": {2: "name_unresolved"},  # the page moved on
     "set_tags": {0: None},
-    "set_fields": {0: "args_unported"},
+    "set_fields": {0: None},
     "edit_observation": {1: None},
-    "remove_observation": {2: "args_unported"},
+    "remove_observation": {2: None},
     "supersede_observation": {0: None},
     "revert": {1: "args_unported"},
     "text_not_found": {0: "args_unported"},

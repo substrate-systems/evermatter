@@ -75,10 +75,10 @@ enum Action {
 /// One text for another.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Pair {
-    old_text: String,
-    new_text: String,
-    replace_all: Option<bool>,
+pub(super) struct Pair {
+    pub(super) old_text: String,
+    pub(super) new_text: String,
+    pub(super) replace_all: Option<bool>,
 }
 
 struct Call {
@@ -144,16 +144,16 @@ fn read(args: &Value, rules: &Rules) -> Result<Call, Refusal> {
 }
 
 /// What the caller's words become on the page, and what the caller sees of the page.
-struct Writer<'a, 's> {
-    store: &'a Connection,
-    rules: &'a Rules,
-    layout: &'a Layout,
-    names: &'a Names<'s>,
+pub(super) struct Writer<'a, 's> {
+    pub(super) store: &'a Connection,
+    pub(super) rules: &'a Rules,
+    pub(super) layout: &'a Layout,
+    pub(super) names: &'a Names<'s>,
 }
 
 impl Writer<'_, '_> {
     /// The body with one text for another, and what the caller learns of the links in the new one.
-    fn replaced(&self, body: &str, pair: &Pair) -> Result<(String, Vec<String>), Refusal> {
+    pub(super) fn replaced(&self, body: &str, pair: &Pair) -> Result<(String, Vec<String>), Refusal> {
         require(pair.old_text != pair.new_text, ArgsUnported)?;
         let view = View::of(body, |target| self.title(target))?;
         // Python words what it learns of a text once, however often the text goes in.
@@ -267,6 +267,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         kind: "edit",
         path: &held.path,
         before: Some(&held.base.sha256),
+        predecessor: None,
         after: &after.source_hash,
         at: &at,
         placement: None,

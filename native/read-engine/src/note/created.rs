@@ -15,7 +15,7 @@ const MAX_READ: usize = 5;
 const MAX_PATH_CHARS: usize = 2_048;
 
 const COUNT_BASIS: &str = "registered relation syntax, including generic associations; not semantic specificity";
-const UNREVIEWED: &str = "No link review applies to this page, so the unlinked reason was not recorded.";
+pub(super) const UNREVIEWED: &str = "No link review applies to this page, so the unlinked reason was not recorded.";
 const RESOLVE: &str = "resolve or intentionally leave unresolved wikilinks";
 const CONNECT: &str = "connect this page now: cite the `Sources/` page it draws from in `sources:`, or link the \
     prior conclusions it builds on — it currently has no outbound connection of any kind";
@@ -60,17 +60,21 @@ pub struct Saved<'a> {
     pub sensitivity: &'a J,
 }
 
+/// What Python tells the caller of a note without a source, of a type that asks for one.
+pub(super) fn unsourced(note_type: &str) -> String {
+    format!(
+        "no `sources:` cited — frontmatter marks provenance required for {note_type}. If this came from live work with \
+         nothing captured, that is an honest empty list; otherwise cite the `Sources/` page it draws from (each entry \
+         also appends this note to that source's `ingested_into:`)."
+    )
+}
+
 impl Saved<'_> {
     pub fn terminal(&self, route: &Route) -> Result<J, Refusal> {
         let side = self.note.side;
         let mut warnings: Vec<String> = self.warnings.iter().chain(self.unresolved).cloned().collect();
         if self.made.needs_sources && self.cited.is_empty() {
-            warnings.push(format!(
-                "no `sources:` cited — frontmatter marks provenance required for {}. If this came from live work with \
-                 nothing captured, that is an honest empty list; otherwise cite the `Sources/` page it draws from \
-                 (each entry also appends this note to that source's `ingested_into:`).",
-                side.note_type
-            ));
+            warnings.push(unsourced(&side.note_type));
         }
         if self.has_reason && matches!(self.ground, Ground::Linked(_)) {
             warnings.push(UNREVIEWED.to_owned());

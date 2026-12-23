@@ -684,7 +684,7 @@ def follow_recorded(vault_root: Path, terminal: dict[str, Any], recorded: Mappin
 
     The core stores the page. The caller's ledger, the heat, the write log and the advice are this process's.
     `recorded` is the core's `episode_recorded` intent: what `record` knows of the call here. The core gives a call
-    back when it cannot settle every page that the recap is about, and when the recap or its page has classes.
+    back when it cannot settle every page that the recap is about.
     """
     vault_root, leaf = Path(vault_root), terminal["leaf_result"]
     written, about = leaf["source"]["path"], tuple(recorded["about"])
@@ -693,10 +693,13 @@ def follow_recorded(vault_root: Path, terminal: dict[str, Any], recorded: Mappin
     paths = egress.visible_memory_ref_paths(vault_root, about, principal=effective_principal()) if about else {}
     about_paths = [paths[ref] for ref in about if ref in paths]
     _keep_house(vault_root, written, about_paths, client=recorded["client"], session=leaf["episode"])
+    # The core names the classes of the page that it stored. What they restrict is said as of now, as `record` says it.
+    classes = leaf.get("sensitivity", {}).get("classes", [])
     result = _told(
         vault_root,
         {**leaf, "revision": bound.revision, "recovery": bound.recovery, "ledger": bound.ledger},
-        sensitivity=sensitivity_classes.stored_report(vault_root, written, {}),
+        sensitivity=sensitivity_classes.stored_report(
+            vault_root, written, {sensitivity_classes.FIELD: classes}),
         revisions=recorded["revisions"],
         decided=recorded["decided"],
         warnings=bound.warnings,
