@@ -7,7 +7,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
-from .. import extraction_parts, kbdir, layout, memory_refs, note, note_types, project_keys
+from .. import extraction_parts, kbdir, layout, memory_refs, note, note_types, project_keys, trash_metadata
 from ..cli_ops import OpError
 from ..governance import lifecycle
 from ..held_fs import vault_name_key
@@ -49,7 +49,15 @@ def deleted_pages(
 def restored_paths(
     rows: Sequence[OperationRow], files: Sequence[ManagedFile], facts: Mapping[str, PageFact],
 ) -> dict[str, str]:
-    """Match prior paths by identity, or by the recorded destination for a legacy file."""
+    """Match prior paths by identity, or by the recorded destination for a legacy file.
+
+    A page that went into the trash or came out of it since the move has no prior path. With one, a move back would
+    undo the deletion, or put the recovered page into the trash again.
+    """
+
+    def trashed(path: str) -> bool:
+        return trash_metadata.is_inside_trash(path, layout=layout.Layout.ROOT)
+
     present = {item.path for item in files}
     by_id = defaultdict(list)
     for path, fact in facts.items():
@@ -63,10 +71,10 @@ def restored_paths(
                 restored[row.new_path] = row.old_path
         elif row.new_path in by_id.get(row.exomem_id, ()):
             restored[row.new_path] = row.old_path
-        else:
+        elif not trashed(row.new_path):
             remaining[row.exomem_id].append(row)
     for identity, prior in remaining.items():
-        current = [path for path in by_id.get(identity, ()) if path not in restored]
+        current = [path for path in by_id.get(identity, ()) if path not in restored and not trashed(path)]
         if not current:
             continue
         if len(current) != 1 or len(prior) != 1:
