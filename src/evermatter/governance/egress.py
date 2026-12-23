@@ -14241,7 +14241,7 @@ def _entry_candidate_paths(
             # page it names, not only the literal (which names no file).
             if not full.lower().endswith(".md"):
                 target = full.split("#", 1)[0].split("|", 1)[0].rstrip()
-                if target:
+                if target and context_refs.parse_ref(target) is None:  # An address names no file.
                     found.append(f"{target}.md")
             return
         bare = _bare_name(value)
@@ -14852,6 +14852,17 @@ def filter_withheld_entries(
         kept = _decided_paths(entry, directory, location)
         return [] if kept is None and _links_visible_pages(entry) else kept
 
+    addressed: dict[str, bool] = {}
+
+    def _permits_address(value: str) -> bool:
+        """Whether `value` is the memory address of a page, or of a statement on it, that this caller may see."""
+        page = value.split("#", 1)[0]
+        if page not in addressed:
+            memory_id = memory_refs.parse_memory_ref(page)
+            pages = memory_refs.paths_for_ids_read_only(vault_root, [memory_id]).get(memory_id, ()) if memory_id else ()
+            addressed[page] = any(_independent_content_permits(vault_root, path, who) and _permitted(path) for path in pages)
+        return addressed[page]
+
     def _decided_paths(entry: Any, directory: str | None, location) -> list[str] | None:
         raw_diff = primary_paths and len(location) == 2 and location[0] == "pages"
         candidates = _candidate_paths(entry, directory, location)
@@ -14861,7 +14872,11 @@ def filter_withheld_entries(
         found_path = False
         for rel_path in candidates:
             if not _independent_content_permits(vault_root, rel_path, who):
-                return None
+                # A view or a connector ceiling holds files, so it holds no memory address: the page with it decides.
+                if fail_closed or not _permits_address(rel_path):
+                    return None
+                found_path = True
+                continue
             if fail_closed:
                 _record_blocked_outcome(who.audience_id)
                 return None

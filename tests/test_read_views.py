@@ -846,5 +846,9 @@ def test_a_search_under_the_view_returns_the_statements_of_inside_pages_only(vau
         return [(await call("search_memory", words, view=view))[0] for view in (None, VIEW)]
 
     full, viewed = _serve(scenario)
-    print(json.dumps(full)[:2500]); print("VIEWED", json.dumps(viewed)[:2500])
-    assert False
+    inside, outside = pages
+    assert [hit["parent_path"] for hit in full["hits"]] == [inside, outside]
+    # The same hit, and a first line that counts what it returns.
+    assert viewed["hits"] == full["hits"][:1]
+    assert viewed["user_summary"] == "Found 1 match."
+    assert "outside" not in json.dumps(viewed) and "22222222" not in json.dumps(viewed)
