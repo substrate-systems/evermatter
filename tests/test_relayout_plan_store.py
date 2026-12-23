@@ -2184,11 +2184,12 @@ def test_restricted_reads_and_recoveries_work_directly_after_a_move(walk):
     delete, recover = delete_file.delete_file, recover_from_trash.recover_from_trash
     restrict_external(root, f'paths: ["{folder}/**"]')
     _settle_in_store(root)
+    fourth = _page_text("Fourth", "Amberglass.", identity="00000000-0000-4000-8000-000000000936")
     walk.take_in({
         f"{notes}/First.md": _page_text("First", "Amberglass.", identity="00000000-0000-4000-8000-000000000935"),
         f"{notes}/Second.md": _page_text("Second"),
         f"{folder}/Third.md": _page_text("Third"),
-        f"{notes}/Fourth.md": _page_text("Fourth", "Amberglass.", identity="00000000-0000-4000-8000-000000000936"),
+        f"{notes}/Fourth.md": fourth,
     })
     # Everybody may read these two, so their copies in the trash stop no move.
     first, second = [walk.use(delete, path=f"{notes}/{name}.md", confirm=True).trash_path for name in ("First", "Second")]
@@ -2206,9 +2207,15 @@ def test_restricted_reads_and_recoveries_work_directly_after_a_move(walk):
 
     recover_directly_after("--apply", "Alpha.md", first.removeprefix(f"{KB}/"), f"{moved}/First.md")
     withdrawn = walk.use(delete, path="Fourth.md", confirm=True).trash_path
+    # An offline device brings back its copies of that page, one of them in the trash of the former managed folder.
+    returned, copies = f"{KB}/_trash/Fourth.md", (f"{moved}/Copy A.md", f"{moved}/Copy B.md")
+    walk.take_in(dict.fromkeys((returned, *copies), fourth))
+    error = walk.refused(walk.command("--revert"), behind_marker=False)
+    assert f"returns to the old place: {'; '.join(copies)}. Start the service and move each file" in error, error
+    walk.move_out(*copies)
     recover_directly_after("--revert", ALPHA, second, f"{folder}/Second.md")
-    places = (f"{folder}/First.md", first, f"{notes}/Fourth.md", f"{KB}/{withdrawn}")
-    assert [(root / path).is_file() for path in places] == [True, False, False, True]
+    places = (f"{folder}/First.md", first, f"{notes}/Fourth.md", f"{KB}/{withdrawn}", returned)
+    assert [(root / path).is_file() for path in places] == [True, False, False, True, True]
     with library_scope():
         found = commands.op_find(root, query="amberglass", mode="keyword", graph=False, rerank=False)
     assert {hit["path"] for hit in found["hits"]} == {f"{folder}/First.md"}

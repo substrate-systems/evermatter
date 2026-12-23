@@ -7,17 +7,32 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from pathlib import Path, PurePosixPath
 
-from .. import extraction_parts, kbdir, layout, memory_refs, note, note_types, project_keys, trash_metadata
+from .. import (
+    extraction_parts,
+    held_operation,
+    kbdir,
+    layout,
+    memory_refs,
+    note,
+    note_types,
+    project_keys,
+    trash_metadata,
+)
 from ..cli_ops import OpError
 from ..governance import lifecycle
 from ..held_fs import vault_name_key
 from ..relayout_record import OperationRow
 from .facts import PageFact
 from .inventory import ManagedFile
+from .sampled import SAMPLE_LIMIT
 
 
 #: The reason of a file that came back to its old place after its page was deleted at the new one.
 PAGE_WAS_DELETED = "page_deleted_after_the_move"
+#: How the owner goes on after a file left the vault because `--revert` refused it.
+REVERT_AGAIN = (
+    f"{held_operation.REMOVE_THE_PAGE_TOO} Then stop the service, back up the store again and run --revert again."
+)
 
 
 def deleted_pages(
@@ -56,7 +71,8 @@ def restored_paths(
     """
 
     def trashed(path: str) -> bool:
-        return trash_metadata.is_inside_trash(path, layout=layout.Layout.ROOT)
+        # An offline device can bring a copy back into the trash of the former managed folder.
+        return any(trash_metadata.is_inside_trash(path, layout=spelling) for spelling in layout.Layout)
 
     present = {item.path for item in files}
     by_id = defaultdict(list)
@@ -78,7 +94,12 @@ def restored_paths(
         if not current:
             continue
         if len(current) != 1 or len(prior) != 1:
-            raise OpError("RELAYOUT_ID_AMBIGUOUS", f"Resolve the shared Evermatter identity at {current[0]} before reverting.")
+            raise OpError(
+                "RELAYOUT_ID_AMBIGUOUS",
+                "More than one page has or had the identity of these files, so nothing tells which one returns to the old "
+                f"place: {'; '.join(sorted(current)[:SAMPLE_LIMIT])}. Start the service and move each file that you do not "
+                f"want out of the vault. {REVERT_AGAIN}",
+            )
         restored[current[0]] = prior[0].old_path
     return restored
 

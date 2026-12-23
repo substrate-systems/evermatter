@@ -165,7 +165,8 @@ def require_plan(plan: RelayoutPlan) -> None:
             own = held_fs.vault_name_key(wrapper) in layout.product_names(None) or plan.registry.has_area(wrapper)
             repair = (
                 f"Return the vault to files with evermatter store-mode rollback, rename the folder {wrapper}, set "
-                "EVERMATTER_KB_DIRNAME to its new name, run evermatter store-mode migrate, back up the store, then run "
+                f"EVERMATTER_KB_DIRNAME to its new name, start the service, {path_authority.SETTLE_MARKERS}, which gives "
+                "the receipts the new name, stop the service, run evermatter store-mode migrate, back up the store, then run "
                 "this command again."
                 if own else
                 f"Start the service, rename the folder {occupied[wrapper]} inside {wrapper}, stop the service, back up "
@@ -178,9 +179,7 @@ def require_plan(plan: RelayoutPlan) -> None:
             )
         shown = ", ".join(list(occupied)[:5]) + (f" and {len(occupied) - 5} more" if len(occupied) > 5 else "")
         raise OpError("RELAYOUT_PATH_COLLISION", f"Move the existing {shown} before relayout.")
-    again = (
-        f"{held_operation.REMOVE_THE_PAGE_TOO} Then stop the service, back up the store again and run --revert again."
-    )
+    again = reverse.REVERT_AGAIN
     require_none(
         [item.current_path for item in plan.unmappable if item.reason == reverse.PAGE_WAS_DELETED],
         "These files came back to their old places after their pages were deleted, and the move back would show them to "
