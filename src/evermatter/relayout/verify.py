@@ -162,7 +162,7 @@ def _require_kept_rows(
     return checked
 
 
-def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str, int]:
+def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict:
     """Compare stored pages, projected binaries and graph relationships with the source backup."""
     try:
         saved, _ = connection._open_read_only(backup, connection.BUSY_TIMEOUT_MS)
@@ -276,9 +276,15 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
             for row in rows
         }
         new_ids = {row.new_path: old_ids[row.old_path] for row in rows}
-        before_edges = _graph_edges(saved, old_ids, retired)
-        if before_edges != _graph_edges(view.connection, new_ids, restored):
-            raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
+        graph = {"graph_edges_checked": None, "graph_edges_unchecked": (
+            "The move that this one took back held pages that did not derive, so the backup has no complete graph to "
+            "compare with. The fresh derivation proves the graph."
+        )}
+        if not audit.get(store_change.UNDERIVED):
+            before_edges = _graph_edges(saved, old_ids, retired)
+            if before_edges != _graph_edges(view.connection, new_ids, restored):
+                raise OpError("RELAYOUT_GRAPH_CHANGED", "Resolve the changed graph endpoints before serving the relayout.")
+            graph = {"graph_edges_checked": before_edges.total()}
         kept_rows = _require_kept_rows(saved, view.connection, moved, retired.keys() | previous_records, links)
         # The fresh derivation reads the links as the move wrote them, so only the audit can show a class that a
         # rewritten link lost.
@@ -291,7 +297,7 @@ def verify_bytes(root: Path, backup: Path, pending: journal.Pending) -> dict[str
         "file_manifests_checked": file_manifests,
         "collection_revisions_checked": collection_revisions,
         "part_pages_checked": parts,
-        "graph_edges_checked": before_edges.total(),
+        **graph,
         "kept_rows_checked": kept_rows,
     }
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 from collections.abc import Mapping
 from contextlib import closing
@@ -9,10 +10,21 @@ from pathlib import Path
 from sqlite3 import Connection, DatabaseError
 
 from ..cli_ops import OpError
-from ..collection_store import chain, connection, custody, schema
-from ..vault_store import derivation, mode
+from ..collection_store import chain, connection, custody, edit_back, schema
+from ..vault_store import derivation, mode, read, rollback
 from . import disclosure as disclosure_module
 from .plan import RelayoutPlan
+from .sampled import SAMPLE_LIMIT
+
+#: How the owner goes on from a file that another program changed. Before the marker the service takes the change in.
+TAKE_IT_IN = (
+    "Start the service, which takes the change in, stop it, back up the store again, then run the relayout again."
+)
+#: Behind the marker the service must not start, and the run writes the store's version of a page that has no file.
+PUT_IT_ASIDE = (
+    "Move that file out of the vault if it is still there, then run the same command again: it writes the stored "
+    "version. Bring your change back when the service runs."
+)
 
 
 def require_projection_empty(tx: Connection, unsettled: Mapping[str, str] | None = None) -> None:
@@ -21,6 +33,93 @@ def require_projection_empty(tx: Connection, unsettled: Mapping[str, str] | None
         reason = None if unsettled is None else unsettled.get(path, unsettled.get("*"))
         detail = f" The projector reported: {reason}" if reason else ""
         raise OpError("RELAYOUT_PROJECTION_QUEUED", f"Finish projecting {path} to continue the relayout.{detail}")
+
+
+def require_nothing_held(tx: Connection) -> None:
+    """Refuse behind the marker while a file waits for a person (`projector.answer_holds`)."""
+    if held := tx.execute("SELECT path, kind, detected_at FROM store_held ORDER BY path LIMIT 1").fetchone():
+        raise OpError(
+            "RELAYOUT_HELD_ITEM",
+            f"Another program changed or removed {held[0]}, so the relayout holds it (an outside {held[1]}, found "
+            f"{held[2]}). {PUT_IT_ASIDE}",
+        )
+
+
+def require_files(root: Path, view: read.StoreSnapshot, *, behind_marker: bool) -> None:
+    """Refuse a file that another program changed or removed since the service last looked, before the move holds it.
+
+    Nobody can resolve a hold behind the marker. The rollback's inspection judges each page as the projector does. A
+    relations file without a page or a projection is no part of the move. Behind the marker of a move that this one
+    takes back, a changed binary or collection view stops nothing: `--verify` names the first, and the service takes
+    the second in.
+    """
+    conn = view.connection
+    found = rollback.inspect(root, conn)
+    relations = [
+        rel for rel in found.edited_relations if rel in found.portable_relations
+        or conn.execute("SELECT 1 FROM store_manifest WHERE path = ?", (rel,)).fetchone() is not None
+    ]
+    changed = sorted({*found.edited, *found.deleted, *found.vacated, *relations, *found.deleted_relations})
+    if not behind_marker:
+        changed += _changed_binaries(root, conn) + _changed_views(root, conn)
+    if changed:
+        others = f" and {len(changed) - 1} more" if len(changed) > 1 else ""
+        raise OpError(
+            "RELAYOUT_DISK_PAGE_CHANGED",
+            f"Another program changed or removed {changed[0]}{others} while the service was stopped. "
+            f"{PUT_IT_ASIDE if behind_marker else TAKE_IT_IN}",
+            details={"changed": changed[:SAMPLE_LIMIT], "changed_count": len(changed)},
+        )
+
+
+def _changed_binaries(root: Path, conn: Connection) -> list[str]:
+    """Each stored binary whose file is gone or has another size. `--verify` compares every digest."""
+    changed = []
+    for path, size in conn.execute("SELECT path, size FROM store_binaries ORDER BY path"):
+        try:
+            same = (root / path).lstat().st_size == size
+        except OSError:
+            same = False
+        if not same:
+            changed.append(path)
+    return changed
+
+
+def _changed_views(root: Path, conn: Connection) -> list[str]:
+    """Each published collection view whose file has other bytes. One that is gone is written again by the move."""
+    found: list[str] = []
+    after: str | None = ""
+    while after is not None:
+        views, after = edit_back.changed_views(conn, root, after=after)
+        found.extend(
+            path for path, (stat, _identity, published) in views.items()
+            if stat is not None and _digest(root / path) != published
+        )
+    return found
+
+
+def require_views_unchanged(root: Path, conn: Connection) -> None:
+    """Refuse behind the marker a pending collection view whose file another program changed.
+
+    The publication would keep that file as a candidate, which only the running service can resolve.
+    """
+    for path, *known in conn.execute(
+        "SELECT path, published_sha256, pending_sha256 FROM projection_state "
+        "WHERE state = 'pending' AND kind <> 'history' ORDER BY path"
+    ):
+        found = _digest(root / path)
+        if found is not None and found not in known:
+            raise OpError(
+                "RELAYOUT_DISK_PAGE_CHANGED", f"Another program changed the collection view {path}. {PUT_IT_ASIDE}",
+            )
+
+
+def _digest(path: Path) -> str | None:
+    try:
+        with path.open("rb") as stream:
+            return hashlib.file_digest(stream, "sha256").hexdigest()
+    except FileNotFoundError:
+        return None
 
 
 def require_collection_projection_empty(tx: Connection) -> None:
@@ -95,8 +194,11 @@ def _derivation_refusal(path: str, attempts: int, failed_code: str | None) -> st
     )
 
 
-def require_store(root: Path, tx: Connection, backup: Path) -> int:
-    """Require a quiescent store and a backup of this activation at its current revision."""
+def require_store(root: Path, tx: Connection, backup: Path, *, derived: bool = True) -> int:
+    """Require a quiescent store and a backup of this activation at its current revision.
+
+    `derived` is False for a move that takes back an unfinished one, which may hold pages that do not derive.
+    """
     current = _store_stamp(tx)
     if current is None or current[0] != mode.STORE_MODE:
         raise OpError("VAULT_STORE_NOT_ACTIVE", "Activate store mode before relayout.")
@@ -109,10 +211,10 @@ def require_store(root: Path, tx: Connection, backup: Path) -> int:
     require_collection_projection_empty(tx)
     # Verification compares the backup's derived graph with the moved store's, so the backup must be derived too.
     # A failed row is listed first: waiting never finishes it.
-    if queued := tx.execute(
+    if derived and (queued := tx.execute(
         "SELECT path, attempts, failed_code FROM store_derivation_queue ORDER BY attempts >= ? DESC, path LIMIT 1",
         (derivation.ATTEMPTS,),
-    ).fetchone():
+    ).fetchone()):
         raise OpError("RELAYOUT_DERIVATION_PENDING", _derivation_refusal(*queued))
     store = connection.store_path(root)
     if not custody.verify_backup_destination(root, backup).verified or not backup.is_file() or backup.samefile(store):

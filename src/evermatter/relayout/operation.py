@@ -109,7 +109,7 @@ def apply_route(
                         "outcome": f"The vault keeps its {pending.source.value} layout.", "status": "relayout_cancelled",
                     }
             # No marker stands here, so a stop leaves a readable vault, whatever revision the owed work moves it to.
-            store_change.settle(writer)
+            store_change.require_settled(writer)
             return move(session, token, writer)
 
         if committed:
