@@ -248,7 +248,7 @@ def _hash(text):
 
 
 STUB = {
-    # A new process reads a vault as `nested` until it binds the vault's own layout, and a new cell's vault is `root`.
+    # A new process reads a vault as `nested` until it binds the vault's own layout, and a cell's vault may be `root`.
     "layout": """
 BOUND = []
 def bind(root): BOUND.append(root)

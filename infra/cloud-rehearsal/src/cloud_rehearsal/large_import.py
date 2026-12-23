@@ -199,7 +199,7 @@ except FileNotFoundError:
 print(json.dumps({'head': head, 'rows': rows}))
 """
 # The Source page of each original that the named adoption runs list as filed. This script and the next one bind the
-# vault's layout first: a new process reads every vault as `nested`, and a new cell's vault has the `root` layout.
+# vault's layout first: a new process reads every vault as `nested`, and a cell's vault may have the `root` layout.
 FILED_SCRIPT = """import json, sys
 from pathlib import Path
 from evermatter import adoption_run, layout
