@@ -426,7 +426,8 @@ def test_a_restricted_caller_applies_no_plan_that_creates_a_page_with_a_title_th
 ) -> None:
     """The preview of the owner's plan shows the marker in the title. The new page's file name spelled what it hides."""
     step = {"step_id": "s1", "kind": "create-note", "args": {
-        "title": title, "note_type": "insight", "content": UNIT, "relation_disposition": "reviewed_none"}}
+        "title": title, "note_type": "insight", "content": UNIT, "relation_disposition": "reviewed_none",
+        "relation_review_reason": "The fixture has no page to relate it to."}}
     with library_scope():
         plan = writer_lease.invoke_command(
             MAINTAIN, root_vault, mode="curation", curation_action="propose",
