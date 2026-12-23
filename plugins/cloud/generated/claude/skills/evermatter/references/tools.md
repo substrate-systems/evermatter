@@ -179,13 +179,11 @@ what it finds. Never retype what a link holds, and never fetch it yourself.
 ## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
-2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
-   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in, and
-   only if the download does not start do they open the link again.
-3. When the reply carries no link, name the page and tell the person that they can open the original in
-   their own client. Give no download command.
-4. On a personal server, compare the file's size and SHA-256 with the reply before you say it is back. On
-   Evermatter Cloud the person downloads through the link, so compare nothing.
+2. Give the person the reply's link. It opens while they are signed in: if it asks for sign-in, they sign in, and only
+   if the download does not start do they open the link again. This plugin has no download step, also when a reply
+   names one.
+3. When the reply carries no link, name the page and tell the person that they can open the original in their own
+   client.
 
 To look at an image, use `media.image` instead; it needs no download.
 

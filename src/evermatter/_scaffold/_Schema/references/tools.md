@@ -231,13 +231,24 @@ downloads only what the provider rows allow, and you download nothing here.
 ## Recover a stored original
 
 1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
-2. Give the person the reply's link. A personal server's link opens in any browser. On Evermatter
-   Cloud the link opens while the person is signed in: if it asks for sign-in, they sign in, and
+2. A personal server: give the person the reply's link, which opens in any browser. Compare the file's size and
+   SHA-256 with the reply before you say it is back.
+3. Evermatter Cloud, when you need the file yourself and your shell has network, `uvx` and a browser that the
+   person can sign in to: tell the person that a sign-in page may open, then run this for each file.
+
+   ```sh
+   uvx evermatter@<exomem-release> cloud download --out "$HOME/.evermatter/downloads" -- 'LINK'
+   ```
+
+   `LINK` is the reply's `link`, exactly as it gives it, in single quotes. Never put the file's name or path in the
+   command, and run nothing when the link holds a quote or a space. Each run may ask the person to sign in and waits
+   up to five minutes for that, so give the shell call that long. It keeps the file only when its size and SHA-256
+   match, and prints where it is. If it says the file exists, use that file only when its SHA-256 matches the reply.
+   On any other error, give the person the link.
+4. Otherwise give the person the link. It opens while they are signed in: if it asks for sign-in, they sign in, and
    only if the download does not start do they open the link again.
-3. When the reply carries no link, name the page and tell the person that they can open the original in
-   their own client. Give no download command.
-4. On a personal server, compare the file's size and SHA-256 with the reply before you say it is back. On
-   Evermatter Cloud the person downloads through the link, so compare nothing.
+5. When the reply carries no link, name the page and tell the person that they can open the original in their own
+   client.
 
 To look at an image, use `media.image` instead; it needs no download.
 

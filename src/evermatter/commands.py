@@ -11731,7 +11731,7 @@ def _download_outcome(handoffs: list[dict]) -> str:
     for h in ready:
         found = h.get("artifact") or {}
         if h.get("link"):
-            # The link is the one way to the bytes on Cloud: it carries no command for the agent to run.
+            # The link carries no command: the skill's own text writes the one that fetches it.
             lines.append(
                 f"Open this link while signed in to Evermatter to download "
                 f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
@@ -11745,6 +11745,8 @@ def _download_outcome(handoffs: list[dict]) -> str:
             how = "can be opened in the person's own client; this server offers no link for it"
         lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
                      f"SHA-256 {found.get('sha256')}).")
+    if any(h.get("link") for h in ready):
+        lines.append("An assistant with a shell can also fetch a linked file with the skill's download step.")
     return " ".join(lines)
 
 
@@ -11957,9 +11959,9 @@ def op_transfer_artifact(
 
         from . import artifact_recovery, cloud_origin, command_surface
 
-        # A person gets the signed-in route's link, which grants nothing without their own session. The reply
-        # names no command: the agent has no route to the bytes on Cloud, and no bearer link or native
-        # resource ever leaves the cell.
+        # The signed-in route's link grants nothing without the person's own session. The reply names no
+        # command: the skill's own text writes the one that fetches the link under that sign-in, and no bearer
+        # link or native resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",
@@ -11972,7 +11974,7 @@ def op_transfer_artifact(
             reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
                              f"?path={quote(found['path'], safe='')}")
             reply["outcome"] = (f"The original {found['path']} is kept. The person downloads it through `link` "
-                                "while signed in.")
+                                "while signed in, or the skill's download step fetches it.")
         else:
             reply["outcome"] = (f"The original {found['path']} is kept. The person can open it in their own client; "
                                 "this server offers no download link for it.")

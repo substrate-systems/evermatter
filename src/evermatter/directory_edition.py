@@ -68,6 +68,18 @@ signed-in Home page, where they choose "Add files" and pick the files, a ZIP or 
 Run no command for an import, install nothing, and never upload a folder's files yourself.
 
 """
+#: The shared step fetches a file with a launcher, which this edition may not name, so it keeps the link alone.
+_RECOVER = """## Recover a stored original
+
+1. Call `download_files(pages=["<title of the stored file or its page>"])`, up to eight pages.
+2. Give the person the reply's link. It opens while they are signed in: if it asks for sign-in, they sign in, and only
+   if the download does not start do they open the link again. This plugin has no download step, also when a reply
+   names one.
+3. When the reply carries no link, name the page and tell the person that they can open the original in their own
+   client.
+
+To look at an image, use `media.image` instead; it needs no download.
+"""
 #: Rules on when to save and how to judge that a reply also carries, copied from the code that serves them.
 _GOAL_TIMING = f"For a goal you offer as a profile line: {domain_profiles.GOAL_WAIT}{domain_profiles.GOAL_MOVE_ON}".rstrip()
 _KEEP_TABLES = "\n".join(f"- {rule}" for rule in table_calls.KEEP_RULE.values())
@@ -158,6 +170,7 @@ _REWRITES: dict[str, tuple[tuple[str, str], ...]] = {
         (r"Save it with the person's own browser\n   \(the next section\), or save the text",
          "Ask the person for the text or the file,\n   or save the text"),
         (_section("Save the media behind a link"), ""),
+        (_section("Recover a stored original"), _RECOVER + "\n"),
     ),
     "references/importing.md": (
         (_section("Cloud prerequisites"), _CLOUD_IMPORT),

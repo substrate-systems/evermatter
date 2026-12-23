@@ -78,7 +78,9 @@ repeat that sentence.
 
 ## Imports and downloads
 
-A download needs no command. The reply carries a `link`. Give that link to the person, who opens it signed in.
+A download reply carries a `link`. To fetch the file yourself from Evermatter Cloud, when your shell has network,
+`uvx` and a browser to sign in with, run the command of "Recover a stored original" in [tools](tools.md). Otherwise
+give the link to the person, who opens it signed in.
 
 An import from a personal server stages a folder with `upload_files` and the lane `import`. Send its archive with
 this block, the lane `import` that you asked for and the archive's name.

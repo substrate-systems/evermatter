@@ -85,4 +85,6 @@ def test_a_cloud_link_leads_for_every_client_and_carries_no_command(vault, monke
     # The person is told to sign in and when to reopen the link; the sentence's order is free.
     assert "sign in" in outcome
     assert "open the link again" in outcome
-    assert "uvx" not in outcome
+    # An assistant with a shell learns that the skill can fetch the file, and gets no command.
+    assert "the skill's download step" in outcome
+    assert "uvx" not in outcome and "cloud download" not in outcome

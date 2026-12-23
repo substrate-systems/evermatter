@@ -9,7 +9,7 @@ import os
 import string
 import tempfile
 from pathlib import Path
-from urllib.parse import quote, unquote, urlsplit
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 import httpx2
 
@@ -26,6 +26,8 @@ CHUNK_BYTES = 1 << 20
 # A refusal is a short JSON object; anything longer is not read.
 REFUSAL_BYTES = 64 * 1024
 _DISPOSITION_PREFIX = "attachment; filename*=utf-8''"
+# The route of the signed-in download link that a Cloud reply carries.
+_LINK_ROUTE = "/api/evermatter/cloud/download"
 
 
 class CloudDownloadError(Exception):
@@ -35,6 +37,27 @@ class CloudDownloadError(Exception):
         super().__init__(code)
         self.code = code
         self.message = message
+
+
+def _vault_path(value: str) -> str:
+    """The vault path that `value` names: itself, or the `path` of a reply's download link.
+
+    Only `path` is read from a link. Its host is never used: the request, and with it the OAuth bearer, goes to
+    the configured gateway.
+    """
+    refused = CloudDownloadError(
+        "LINK_NOT_ACCEPTED", "pass the download link exactly as the reply gives it, or a vault path")
+    try:
+        link = urlsplit(value)
+        if not link.netloc and link.scheme not in ("http", "https"):
+            return value
+        query = parse_qsl(link.query, keep_blank_values=True, errors="strict")
+    except ValueError:
+        raise refused from None
+    if (link.scheme != "https" or not link.netloc or link.path != _LINK_ROUTE or link.fragment
+            or len(query) != 1 or query[0][0] != "path" or not query[0][1]):
+        raise refused
+    return query[0][1]
 
 
 def _refusal(response: httpx2.Response, body: bytes) -> CloudDownloadError:
@@ -155,14 +178,15 @@ def main(argv=None, *, api=None) -> int:
     parser = argparse.ArgumentParser(
         prog="evermatter cloud download",
         description="Download one preserved original from your Cloud, verified against its recorded size and digest.")
-    parser.add_argument("path", help="Vault-relative path of the preserved original.")
+    parser.add_argument("path", help="The download link of a reply, or the vault-relative path of the preserved original.")
     parser.add_argument("--out", type=Path, default=Path("."), help="Folder that receives the file (default: current folder).")
     parser.add_argument("--overwrite", action="store_true", help="Replace the file if it already exists.")
     add_endpoint_arguments(parser)
     args = parser.parse_args(argv)
     try:
         config = CloudImportClientConfig(args.mcp_url, args.api_base_url, args.oauth_client_id)
-        result = asyncio.run(download_original(config, args.path, args.out, api=api, overwrite=args.overwrite))
+        path = _vault_path(args.path)
+        result = asyncio.run(download_original(config, path, args.out, api=api, overwrite=args.overwrite))
     except CloudDownloadError as error:
         print(json.dumps({"ok": False, "error": error.code, "message": error.message}))
         return 1

@@ -400,17 +400,56 @@ The Cloud gateway SHALL answer each upload refusal that it makes itself with a J
 
 ### Requirement: A download reply carries no command
 
-A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. The skill text SHALL give the person that link and no command. Where a Cloud cell sets no link, the reply SHALL name the artifact and say that the person can open it in their own client. A personal server SHALL keep its native MCP blob and HTTPS delivery unchanged. No server reply and no plugin text in this change SHALL carry a download command.
+A Cloud download reply SHALL drop `next_step` and keep `link`, which a Cloud cell with uploads on already sets. No server reply, error, `outcome` or tool description SHALL carry a download command; an `outcome` MAY say that the skill's download step fetches the file. Where a Cloud cell sets no link, the reply SHALL name the artifact and say that the person can open it in their own client. A personal server SHALL keep its native MCP blob and HTTPS delivery unchanged.
 
 #### Scenario: A Cloud cell with uploads on
 
 - **WHEN** an agent asks a Cloud cell with uploads on for an original
-- **THEN** the reply carries `link` and no `next_step`, and the skill gives the person the link
+- **THEN** the reply carries `link` and no `next_step`, and no text in it names a command
 
 #### Scenario: No link exists
 
 - **WHEN** an agent asks a Cloud cell with uploads off for an original
 - **THEN** the reply names the artifact and says that the person can open it in their own client, and it carries no command
+
+### Requirement: The skill writes the pinned download command
+
+In every edition except the listed Claude edition, the skill text SHALL write the full pinned `cloud download` command, with its output folder and `--` before the reply's `link` as one single-quoted word. No file name or vault path SHALL enter it. The text SHALL say when to use it and that the person may be asked to sign in, and SHALL give the person the link in every other case. The listed Claude edition SHALL give the link and name no command.
+
+#### Scenario: An agent with a shell recovers an original
+
+- **WHEN** an agent whose shell has network, `uvx` and a browser to sign in with runs the skill's `uvx evermatter@<exomem-release> cloud download` line with the reply's link
+- **THEN** the file lands in the output folder only when its size and SHA-256 match
+- **AND** the built skill names the package's own release in place of `<exomem-release>`
+
+#### Scenario: The command cannot run or fails
+
+- **WHEN** the agent has no such shell, or the command prints an error other than an existing file
+- **THEN** it gives the person the link
+
+#### Scenario: A saved name with shell characters
+
+- **WHEN** the saved name holds a quote, `$(...)`, a leading dash or non-ASCII characters
+- **THEN** the reply's link is plain text inside single quotes, and nothing in the name runs
+
+#### Scenario: The listed Claude edition
+
+- **WHEN** packaging builds the listed Claude edition
+- **THEN** its skill gives the person the link and holds no download command
+
+### Requirement: The download command takes the reply's link
+
+`evermatter cloud download` SHALL accept a reply's `link` where it accepts a vault path. It SHALL take only the `path` query value from the link, and SHALL send the request and the OAuth bearer to its configured gateway, whatever host the link names. It SHALL refuse, before it signs in, a link that is not `https`, names another route, or does not hold exactly one non-empty `path`. It SHALL write only inside its output folder.
+
+#### Scenario: A link that names another host
+
+- **WHEN** the command gets a link whose host is not the person's Evermatter Cloud
+- **THEN** it requests that path from the configured gateway only
+
+#### Scenario: A link of another shape
+
+- **WHEN** the command gets a link with two `path` values
+- **THEN** it refuses with `LINK_NOT_ACCEPTED` and signs in to nothing
 
 ### Requirement: Cloud imports name a pinned command in skill text
 
