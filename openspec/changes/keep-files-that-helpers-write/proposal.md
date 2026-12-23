@@ -11,7 +11,7 @@ Four rules cause this together:
 
 ## What Changes
 
-- **A file check at the end of a turn.** On Claude Code, the Stop hook reads the last message of each helper that finished since its last look, and the reply itself. Files that they name, and files of the same type beside them, count when they changed during that work.
+- **A file check at the end of a turn.** On Claude Code, the Stop hook reads the last message of each helper that finished since its last look, and the reply itself. It decides after the older checks and in a fixed time, so it never holds them back. Files that they name, and files of the same type beside them, count when they changed during that work.
 - **One short reminder.** It gives folders, counts, a few names, and the path of a private file that lists them all. It says how to keep them, and it covers an outside page or paper that a conclusion cites.
 - **Only proof silences a file.** A file whose storage no reply proves is named once more at a later Stop, then never again. An upload ticket is no longer a save, also for the existing capture reminder.
 - **The person's setting decides.** At `off` and `light` the check is silent. At `balanced` and `maximal` the reminder points at `saving_without_asking`.
@@ -21,7 +21,8 @@ Four rules cause this together:
 
 - **A file inside a git working tree is never named**, tracked or not, because every coding helper creates files there. Research reports that helpers write into a repository are still lost to memory.
 - A folder whose git directory lives elsewhere, such as a home folder with a dotfiles repository, does not look like a working tree. To detect it, the hook would have to run git. Hidden files and folders are left out, which covers most of such a tree.
-- Only Claude Code has the check. Other clients get the sentence in the skill, which ships with `name-cited-addresses-without-a-source`, because served skill and reply texts do not change before the end of 2026-12-31.
+- Only Claude Code has the check. This change alters no served skill or reply text. Other clients get the sentence in the skill with `name-cited-addresses-without-a-source`, after 2026-12-31.
+- A path with spaces that stands in a report without quotes or backticks is not recognised. A file on a network path is never looked at.
 
 Not in this change: a new hook registration, a new server operation and a new upload route.
 
@@ -37,4 +38,4 @@ Not in this change: a new hook registration, a new server operation and a new up
 
 - Specs: `agent-bootstrap-contract` (six added requirements) and `generated-artifact-adoption` (one modified, one added).
 - Code: `src/evermatter/_hooks/evermatter_capture_nudge.py`, a few lines in `evermatter_tool_result.py` and `evermatter_retrieve_nudge.py` beside it, and the generated plugin copies.
-- Size: about 280 added lines of hook code, comments and blank lines included, and about 500 lines of tests and cases.
+- Size: about 360 added lines of hook code, comments and blank lines included, and about 730 lines of tests and cases.

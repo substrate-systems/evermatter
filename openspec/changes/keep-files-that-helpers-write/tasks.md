@@ -22,10 +22,11 @@
 - [x] 3.6 The check fires in a turn that saved a conclusion and inside the cooldown. It waits while a helper runs, and it still records proofs then.
 - [x] 3.7 At `off` and `light`, and on other clients, there is no file check. The capture reminder otherwise fires as before.
 - [x] 3.8 With a hundred files and long paths, the reminder stays within its ceilings and the list file holds every file. A name with quotes and a line break stays quoted data on one line.
-- [x] 3.9 The limits stop a look and the next Stop continues. A list that cannot be written gives no reminder.
+- [x] 3.9 The limits stop a look and the next Stop continues, also after a kill. A check that hangs costs no older reminder. A list that cannot be written gives no reminder, and an unchanged one is not written again.
+- [x] 3.10 A network or device path meets no file system call. A link does not lead past the folder rules. A later reply can name an earlier report. Evidence sent with `upload_files` counts as a save in both checks.
 
 ## 4. Real client
 
 - [x] 4.1 Add the cases `helper-reports-are-kept`, `helper-report-after-a-refused-save` and `helpers-in-a-git-project` to `benchmarks/membench/outcome/incidents/cases/`. Let a case allow the helper tool in the runner.
-- [x] 4.2 Run the first case twice with and twice without the repair, and the other two once with it. Finish only if they pass as D7 says.
+- [ ] 4.2 Run the first case twice with and twice without the repair, and the other two once with it. Finish only if they pass as D7 says.
 - [ ] 4.3 After the release, on an installed client, read back one file check and the pages that it led to.

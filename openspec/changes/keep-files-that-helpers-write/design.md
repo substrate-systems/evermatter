@@ -7,7 +7,7 @@ The Stop hook `evermatter_capture_nudge.py` runs at the end of each turn. It rea
 - `_handed_over_file` accepts only a successful `Write` of the main conversation whose file name stands in the reply.
 - `_stop` returns before any reminder when the turn has a successful save, and at once on a continued Stop.
 - `_successful_kb_write` accepts every `save_source` and `save_evidence` that did not fail. With `upload`, the reply only issues a ticket: `committed` is false and `handoff_status` is `handoff_prepared`. The tool-result hook calls the same function and leaves a `write` mark for such a reply.
-- The reply of a save from file handles carries a row per file with `stored_path` and `hash`, the file's SHA-256.
+- The reply of a save from file handles carries a row per file with `stored_path` and `hash`, the file's SHA-256. The shell prints the same row for evidence that was sent with `upload_files`, and no ticket `status`.
 - The answer to a send for `save_source` or `save_evidence` with `upload` has no hash and no receipt row. `_saved_answer` in `server_transfer.py` leaves `diagnostics` with `status` and those of `page`, `ref` and `cite` that exist, plus the state `already_stored` for a reused copy. `status` is the name that the ticket reply gave. A file that is held or still pending has only `status`.
 - No read-only call answers "is this digest stored". The lookup runs inside a save, which then says `already_stored` and writes nothing.
 
@@ -40,22 +40,25 @@ A **report** is the last assistant message of a helper: its text and every strin
 
 At a Stop on Claude Code, at `balanced` or `maximal`, the hook does this:
 
-1. It reads the rows that the main transcript gained since the last look, and then those of each finished helper, oldest first. It keeps the position in each file. From these rows come the proofs of D4 and each helper's report.
-2. It starts no further transcript after two seconds and no further digest after three. The next Stop continues there, and the reminder names what is digested so far. One very large transcript can take longer at the first look, because a started one is read to its end.
-3. It sends nothing while `background_tasks` shows a running `subagent` or `workflow`. A finished helper wakes the conversation, so a later Stop follows, and one reminder covers all helpers.
+1. The older checks decide first, so none of them waits for this one. The look of the file check ends 1.5 seconds after the process started, and at 2.5 seconds the hook answers without it. A client can stop the hook after five seconds.
+2. It reads the rows that the main transcript and each finished helper's transcript gained since the last look. From these rows come the proofs of D4 and each helper's report. Then it lists the files that the reports name and digests them.
+3. It keeps its position in every transcript, report and folder, and saves twice a second. The next Stop goes on from there, also when the client ended the process in between.
+4. It names nothing before all finished transcripts are read and all reports are listed, because the proof can stand in any of them. Then it names the files that are digested so far.
+5. It sends nothing while `background_tasks` shows a running `subagent` or `workflow`. A finished helper wakes the conversation, so a later Stop follows, and one reminder covers all helpers.
 
-Steps 1 and 2 run at every Stop, also while helpers run and at a continued Stop, so no proof is lost. The transcript of a running helper waits until it finished, because its last message is not a report yet.
+The look runs at every Stop, also while helpers run and at a continued Stop, so no proof is lost. The transcript of a running helper waits until it finished, because its last message is not a report yet.
 
 ### D2. Which files count
 
 A path in a report is resolved against the helper's `cwd`. A bare file name is also tried in each folder that the same report names. A **named file** counts when all of these hold:
 
 - it is a regular file, not empty and at most 32 MiB;
-- no part of its path starts with a dot, which also leaves out the client's own folder;
-- it changed after the helper started. A neighbour is compared with the earliest helper that named a file in its folder. For the main reply: after the last look, or after the session started;
-- no parent folder holds `.git`.
+- no part of its path starts with a dot, it is not in the client's own folder, and no parent folder holds `.git`. The folder's real place decides, wherever a link leads;
+- it changed after the helper started. A neighbour is compared with the earliest helper that named a file in its folder. For the main reply: after the session started, because a report can be older than the last look. D4 limits the repeats.
 
-**Neighbours** count too: files in the same folder with the same file name extension that pass the same tests. A report often names its main file or its folder and leaves out the rest. The root, home and temporary root folders have no neighbours. A look tries at most 2,000 words of a report, lists at most 2,000 entries of a folder, and tries a bare name in at most 20 folders.
+A path that starts with two slashes or backslashes, or with a device prefix, is dropped before the hook looks at it. To look at a network path contacts its host, on Windows with the person's sign-in. A local link or a mapped drive that leads to a network share is followed like a local folder.
+
+**Neighbours** count too: files in the same folder with the same file name extension that pass the same tests. A report often names its main file or its folder and leaves out the rest. The root, home and temporary root folders have no neighbours. The hook finds a report in the last MiB of its transcript. It tries at most 2,000 words of a report, lists at most 2,000 entries of a folder, and tries a bare name in at most 20 folders.
 
 There is no list of file types and no list of words.
 
@@ -69,6 +72,8 @@ There is no list of file types and no list of words.
 | --- | --- |
 | A report inside a git working tree. | Not mentioned. The file stays in the project. |
 | A report that nothing names, with no named neighbour of its type. | Not kept and not mentioned, as today. |
+| A path with spaces that stands in a sentence without quotes or backticks. | Not mentioned, unless a neighbour of its type is named. |
+| A file on a network path. | Not mentioned. |
 | A file deleted before the Stop, or written by a helper that still ran when the session closed. | Lost, as today. |
 
 This rule was tried on a private list of report files. Names alone missed many of them, and neighbours of the same type found most of those. The rule was chosen with that list in view, so only the runs in D7 are proof.
@@ -79,7 +84,7 @@ This rule was tried on a private list of report files. Names alone missed many o
 
 LIST has at most three folders, each with its path, its count and the first names, eight names in all: `"/work/tides": 12 ("harbour.md", "gauges.md", …)`. Further folders become one count. A folder is cut to 160 bytes and a name to 60. Both stand in quotes as JSON strings, without characters that do not print, because a file name is outside text that enters the agent's context. The fixed text has a ceiling of 480 bytes and the rest one of 1,400, before a quote or backslash in a name is escaped.
 
-PATH is one private file of the session, `<session>/evermatter-files.json` beside the transcript, where the client reads it without a permission question. The hooks' existing private write helper writes it. It holds one JSON row per file: path, SHA-256, how often the file was named, and whether it is proven kept. A last row holds the positions, the open tickets and the proofs. So the list is also the hook's own memory, and what counts as named is exactly what it holds. The hook reads it up to 32 MiB. If it cannot be read or written, the hook sends nothing.
+PATH is one private file of the session, `<session>/evermatter-files.json` beside the transcript, where the client reads it without a permission question. The hooks' existing private write helper writes it. It holds one JSON row per file: path, SHA-256, how often the file was named, and whether it is proven kept. A last row holds the positions, the reports and folders that wait, the open tickets and the proofs. The hook writes the file only when its content changed. So the list is also the hook's own memory, and what counts as named is exactly what it holds. The hook reads it up to 32 MiB. If it cannot be read or written, the hook sends nothing.
 
 The reminder uses the channel of the capture reminder. A due capture reminder or episode ask joins it, so the turn continues at most once. With next-turn delivery the marker carries the text.
 
@@ -87,14 +92,14 @@ The reminder uses the channel of the capture reminder. A due capture reminder or
 
 A file is **proven kept** in one of two ways:
 
-- A tool result has a row with `stored_path` and the file's SHA-256 as `hash`.
+- A tool result has a row with `stored_path` and the file's SHA-256 as `hash`. When the bytes change later, the file is not proven any more.
 - A ticket reply answered a call with this file as `upload.path`, and a later tool result has the ticket's `status` together with a `page`, `ref` or `cite`, or the state `already_stored`. The file must not have changed after that answer.
 
 The answer can stand in the shell result of the upload block, in another transcript than the ticket, or at a later Stop.
 
 A file that is not proven kept is named once more at a later Stop. This covers a refused save, a busy service, a ticket that was never sent and a compaction that dropped the first reminder. After that it is never named again. The limit of two holds for a path, also when its bytes change, and for the same bytes under another path. The cost is one more line about each file that the agent skipped on purpose.
 
-The capture reminder's own save gate uses the same facts. A reply with `handoff_prepared` is no save and leaves no mark. A turn with a ticket counts as a save only when the answer to one of its tickets proves one.
+The capture reminder's own save gate uses the same facts. A reply with `handoff_prepared` is no save and leaves no mark. A turn with a ticket counts as a save only when the answer to one of its tickets proves one, or when a stored file's row stands in it.
 
 The file check ignores the cooldown and the save gate, because D4 bounds it.
 
@@ -138,6 +143,7 @@ The engagement reference says the same as the old rule. It is part of the served
 ## Risks / Trade-offs
 
 - [The client changes its transcript layout] → The check finds no helpers and is silent. A transcript fixture and the real-client case show the layout that it needs.
+- [A very large session meets the check for the first time] → Several Stops pass before the first file check. The older reminders arrive at each of them.
 - [An older client sends no `background_tasks`] → The check runs at each Stop, so several helpers can cause several reminders.
 - [A client hides shell output from the transcript] → A sent ticket looks unproven, and the capture reminder can fire once without need.
 - [A report quotes outside text that names a local file] → Only a file that changed during the helper's work counts, and only its name is shown. The rule against keeping a file with a secret still applies.

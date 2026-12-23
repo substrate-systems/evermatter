@@ -14,6 +14,11 @@ A client hook SHALL count a file as kept only when a reply proves it: a stored f
 - **WHEN** the turn also ran the upload block, and its output holds the ticket's `status` with the `ref` of the saved page
 - **THEN** the turn counts as a write and that file counts as kept
 
+#### Scenario: Evidence was sent with upload_files
+
+- **WHEN** the turn ran the upload block of an `upload_files` call for evidence, and its output holds a row with `stored_path` and `hash` and no ticket `status`
+- **THEN** the turn counts as a write and the file with that SHA-256 counts as kept
+
 #### Scenario: The file is only held
 
 - **WHEN** the output of the upload block holds the ticket's `status` and names no saved page
@@ -45,7 +50,7 @@ On Claude Code, at the levels `balanced` and `maximal`, the Stop hook SHALL look
 
 ### Requirement: The file check counts files by structure
 
-A file that a report names SHALL count when it is regular, not empty and within the size limit, has no hidden part in its path, changed after that helper started or, for the main reply, since the last look, and lies outside every git working tree. A file in the same folder with the same file name extension SHALL count under the same tests. The hook SHALL NOT use a list of topic words or file types.
+A file that a report names SHALL count when it is regular, not empty and within the size limit, changed after that helper or, for the main reply, the session started, and really lies outside hidden folders and git working trees. A file beside it with the same extension SHALL count under the same tests. The hook SHALL NOT look at a network or device path, and SHALL NOT use a list of topic words or file types.
 
 #### Scenario: A report names one file of several
 
@@ -56,6 +61,21 @@ A file that a report names SHALL count when it is regular, not empty and within 
 
 - **WHEN** a helper adds a file inside a git working tree and names it in its report
 - **THEN** the hook does not name it
+
+#### Scenario: A link leads into a project
+
+- **WHEN** a report names a file through a linked folder whose real place is inside a git working tree
+- **THEN** the hook does not name it
+
+#### Scenario: A report names a network path
+
+- **WHEN** a report names a path that starts with two slashes or two backslashes
+- **THEN** the hook makes no file system call for that path
+
+#### Scenario: The reply names an earlier report
+
+- **WHEN** the main conversation wrote a report, a Stop passed, and a later reply names that report for the first time
+- **THEN** the hook names it
 
 #### Scenario: An input is not a result
 
@@ -102,12 +122,22 @@ The check SHALL name a file that is not proven kept once more at a later Stop, a
 
 ### Requirement: The file check stays local and bounded
 
-The hook SHALL call no service for the file check. It SHALL look for proofs at every Stop, in all rows that the transcripts gained since its last look. It SHALL bound the time that it spends and SHALL continue an unfinished look at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
+The hook SHALL call no service for the file check. It SHALL look for proofs at every Stop, in all rows that the transcripts gained since its last look. It SHALL bound its time, and no older reminder SHALL wait beyond that bound. An unfinished look, also one that was killed, SHALL continue at the next Stop. A missing or unreadable transcript, or a list that cannot be written, SHALL give no file check and no error.
 
 #### Scenario: The time limit ends a look
 
 - **WHEN** the time limit ends a look before all helper transcripts were read
-- **THEN** the next Stop reads the remaining ones
+- **THEN** the hook names no file yet, and the next Stop reads the remaining ones
+
+#### Scenario: A capture reminder is due in a very large session
+
+- **WHEN** the capture reminder is due and the file check cannot finish in its time
+- **THEN** the capture reminder arrives at that Stop
+
+#### Scenario: The client ends the hook during a look
+
+- **WHEN** the client ends the process while it reads a large transcript
+- **THEN** the next Stop goes on from the progress that was saved
 
 #### Scenario: A file is saved while another helper runs
 
