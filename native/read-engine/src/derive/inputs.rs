@@ -206,7 +206,7 @@ pub struct Versions {
     pub dependencies: i64,
 }
 
-const PARSER: i64 = 17;
+pub(crate) const PARSER: i64 = 17;
 const ADMISSION_FACTS: i64 = 5;
 const GRAPH: i64 = 20;
 const DEPENDENCIES: i64 = 2;

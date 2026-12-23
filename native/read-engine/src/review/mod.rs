@@ -7,6 +7,7 @@
 #![allow(dead_code)]
 
 pub mod state;
+pub(crate) mod approvals;
 
 use std::collections::BTreeMap;
 
