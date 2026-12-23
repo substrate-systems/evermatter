@@ -52,7 +52,7 @@ The preview and reply of a proposed tie SHALL carry `would_add`: the exact count
 
 ### Requirement: A tie counts only after review and test 1
 
-A tie SHALL become `accepted` only through a save by a caller with owner write authority whose reason states the tie's test-1 result, and the promotion record SHALL keep that reason.
+A save SHALL accept a tie only when the tie was proposed first, the caller is on an owner connection, and the reason, meant to state the tie's test-1 result, is not empty; the promotion record SHALL keep that reason.
 Only active ties whose `review` is `accepted` SHALL be followed by a search or offered as near categories.
 A tie that fails test 1 SHALL be deprecated with its reason, not deleted.
 
@@ -61,10 +61,15 @@ A tie that fails test 1 SHALL be deprecated with its reason, not deleted.
 - **WHEN** `aim` is proposed as related to `goal` and a widened search asks for `goal`
 - **THEN** no `aim` unit is added
 
-#### Scenario: Acceptance needs the owner and a result
+#### Scenario: A restricted caller cannot accept
 
-- **WHEN** a caller without owner write authority changes a proposed tie to accepted
+- **WHEN** a restricted caller changes a proposed tie to accepted
 - **THEN** the save is refused and the tie stays proposed
+
+#### Scenario: Acceptance needs a recorded reason
+
+- **WHEN** an owner-connection caller changes a proposed tie to accepted with an empty reason
+- **THEN** the save is refused naming the reason, and the tie stays proposed
 
 ### Requirement: A tie save checks the tie's shape only
 

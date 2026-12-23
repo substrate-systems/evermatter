@@ -87,8 +87,9 @@ Both runs are small and failure-first. They stay within the metered-spend rule a
 ### D7. A list of the categories in use
 
 `search_memory` gains `list_categories: true` in `options`. The reply carries `categories_in_use` instead of hits: each category that the units matching the request carry, with its count.
+- **Plan.** The complete list needs an exact category, kind or unit filter, and a request such as "categories in project `shop`" has none. So `list_categories` runs as a unit search with an implicit "has a category" unit filter, which every unit meets because every unit has a primary category. That makes the plan an exact unit plan, and the complete list applies to a request with only a scope.
 - **Counts.** Counts fall within the request's own filters, scope and caller, through the same complete-list read as the near counts of D2: ids and categories only, a unit counted once under each category it carries.
-- **Order and size.** Entries sort by count descending, then key. At most 200 entries are returned. When more exist, the reply says how many were left out, and the agent narrows the scope.
+- **Order and size.** Entries sort by count descending, then key. At most 200 entries are returned. When more exist, the reply says how many were left out, and the agent narrows the scope. The list does not page, so a `more` value with `list_categories` is refused with `INVALID_ARGUMENT`, naming the narrower scope as the fix.
 - **Where it runs.**
   - The list runs only where the complete list runs, like near categories. A restricted caller gets no counts and a first line that says the list is not available to it.
   - A request with query text is refused with `INVALID_ARGUMENT`, because a search by meaning has no true count. The fix is to leave out the text.

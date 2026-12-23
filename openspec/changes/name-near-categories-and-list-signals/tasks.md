@@ -17,7 +17,7 @@ Merge after 1 January, in the programme's one pull request. Every task proves it
 - [ ] 2.5 Bound the step by the request's time budget. Check: with the budget exhausted, the reply has no `near_categories` and the diagnostics say they were skipped for time.
 - [ ] 2.6 Serve near categories only where the complete list runs. Check: a restricted caller's short search, a page search and a relation check carry no `near_categories`.
 
-- [ ] 2.7 Add `list_categories` (D7). Check: a project-scoped list counts only that project's units, sorted by count then key. A list over 200 says how many were left out. Query text is refused naming it. A restricted caller gets no counts and the clause. The same request with no write between gives the same bytes.
+- [ ] 2.7 Add `list_categories` (D7), run as a unit search with the implicit "has a category" unit filter. Check: a request with only a project scope runs through the complete list. A `more` value with `list_categories` is refused. A project-scoped list counts only that project's units, sorted by count then key. A list over 200 says how many were left out. Query text is refused naming it. A restricted caller gets no counts and the clause. The same request with no write between gives the same bytes.
 
 ## 3. Real-model proof
 

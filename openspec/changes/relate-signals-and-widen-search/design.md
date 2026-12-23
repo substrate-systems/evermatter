@@ -39,13 +39,14 @@ Widened search is built whatever test 1 finds. Test 1 runs in the day before the
   - the complete list plus ties: today's union search over the asked categories plus the expansion that the harness computes from the accepted and proposed ties by D4. The harness puts each hit in a tier from the categories the hit carries;
   - file search: an agent searches the copy's files, with five searches allowed.
 - **Pass rules.**
-  - The complete list, with or without ties, finds at least 90% of the right lines.
-  - At least 80% of the lines it returns are right.
-  - Exact search misses no line that carries the asked category and returns no line that does not.
-  - Every `total` equals the true count.
-  - The complete list finds at least 15 percentage points more of the right lines than file search.
-  - A tie is accepted only if it adds more right lines than wrong ones over the complete list without it. If the ties that pass together add more wrong lines than right ones, none is accepted.
-  - A failed pass rule other than a tie's is a defect in the complete list or in exact search, and it is fixed before the merge.
+  - **Recall.** The complete list with the accepted ties finds at least 90% of the right lines. For the complete list without ties, right lines filed only under another word are left out of the denominator, because that arm misses them by design.
+  - **Precision.** At least 80% of the lines returned are right, split the same way: the arm with ties is judged on all its lines, and the arm without ties only on lines that carry an asked category.
+  - **Exact search.** It misses no line that carries the asked category and returns no line that does not.
+  - **Totals.** Every `total` equals the true count.
+  - **Against file search.** The complete list with the accepted ties finds at least 15 percentage points more of the right lines than file search.
+  - **Ties.** A tie is accepted only if it adds more right lines than wrong ones over the complete list without it. If the ties that pass together add more wrong lines than right ones, none is accepted.
+  - **Marks and data.** A miss or extra caused by a mark or by the data is recorded and reported, not counted as a defect. An example is a line filed under the asked category but marked wrong.
+  - **Defects.** A miss or extra of exact search or the complete list that the search itself causes is a defect, fixed before the merge. With no accepted tie, the recall and file-search rules apply to the arm without ties under its own denominator, so they cannot fail by construction.
 - **No new code for the test.** The harness is a private script over the existing tool surface. It reads proposed ties through `schema.inspect` and writes nothing to the vault.
 - **Models and cost.** The file-search arm and the real tasks use a model, and so does the marking. Before any metered run, the test plan names its cost and who pays it.
   - Agent runs and agent marking on the subscription are not metered.
@@ -141,7 +142,16 @@ Once `name-near-categories-and-list-signals` has shipped, a category that an acc
    - The count comes from the complete-list reader, so it is exact.
    - A save with `review: accepted` is refused when no proposed entry with the same identity exists, so every tie starts proposed.
 2. **Inspect.** `schema.inspect` of `category-ties` lists proposed ties with their `would_add` count, so a reviewer sees what each would bring.
-3. **Accept.** A proposed tie becomes `accepted` through a save by a caller with owner write authority. The save carries a `reason` that states the tie's test-1 result: right and wrong lines added. The promotion record keeps the reason.
+3. **Accept.** A proposed tie becomes `accepted` through a save that carries a `reason` stating the tie's test-1 result: right and wrong lines added. The promotion record keeps the reason. The code checks exactly three things:
+   - the tie was saved as proposed first;
+   - the caller is on an owner connection, with owner write authority;
+   - the reason is not empty.
+
+   That stops restricted callers, and acceptance without a recorded proposal and reason. It does not stop an agent on the owner's connection, which holds owner write authority, from proposing and accepting a tie in two calls. The review and test 1 are a process rule, made visible by the recorded proposal and reason, and not enforced by code.
+
+   Cost when the check fires wrongly: an owner-connection caller that sends an empty reason, or accepts before proposing, gets a refusal naming the missing step and retries once. The caller pays.
+
+   Open item: an operator-only door, a way to accept that only the owner in person can use, does not exist. Until it does, the record is the only guard against an agent accepting its own proposal.
 4. **Retire.** A tie that fails test 1, or a later rerun, is deprecated with its reason. It is never deleted, so history shows why it went.
 
 Only accepted, active ties are followed by a widened search or offered as near categories. A proposed tie changes no reply except its own save and `schema.inspect`.
