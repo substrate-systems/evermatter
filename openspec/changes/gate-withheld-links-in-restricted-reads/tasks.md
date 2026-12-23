@@ -46,6 +46,8 @@
       Verify: `test_a_path_in_prose_goes_whole_up_to_its_file_ending`, `test_an_excerpt_takes_its_pages_decision_and_a_cut_alone_ends_a_path`, `test_every_form_reads_as_the_marker_through_every_read` and `test_an_encoded_path_of_a_visible_page_stays` pass.
 - [x] 1.23 Count a graph's links to a withheld page as links to an absent one.
       Verify: `test_a_graph_answer_counts_a_withheld_target_as_an_absent_one` passes.
+- [x] 1.24 Make no file name from a title that the caller does not read in full, when a rename, an import or a created page is planned and when it is applied.
+      Verify: `test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_them`, `test_a_restricted_caller_imports_no_file_whose_title_hides_something_from_them`, `test_a_restricted_caller_applies_no_plan_that_creates_a_page_with_a_title_they_do_not_read_whole` and `test_a_restricted_caller_still_applies_a_rename_whose_title_they_read_whole` pass.
 
 ## 2. Verify the released package
 

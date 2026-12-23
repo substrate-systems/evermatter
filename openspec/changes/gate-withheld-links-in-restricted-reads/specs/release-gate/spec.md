@@ -44,6 +44,11 @@ For a caller that the policy may withhold a page from, the dispatcher SHALL pass
 
 No answer that the system writes to a restricted caller as text or data, and no text file that it hands over, SHALL contain a reference to a page that the caller may not open, whole or in part, in plain form, in one layer of percent, HTML or backslash encoding or as an `item_key`. A file of another kind that the caller may open SHALL be handed over as it is, and can hold such a name. A bare file name in a page's prose, and a path not written as a vault path, SHALL keep their text.
 
+#### Scenario: A vault without rules
+
+- **WHEN** a vault has neither a policy nor a collection in the store
+- **THEN** every caller reads each reference as the owner does
+
 #### Scenario: A path whose names hold spaces or punctuation
 
 - **WHEN** a text holds a path from the managed root or from a top folder that the caller can see, and no visible file answers it
@@ -333,6 +338,27 @@ A restricted caller's answer SHALL carry `[unavailable]` in place of an unclosed
 
 - **WHEN** an answer cuts a text by its own fixed length, names no page for it, and the piece is a text below 60 characters without an ellipsis, a bracket or a link mark, or is the end of a literal path or a bare word whose start was cut off, or is cut at both ends
 - **THEN** the piece keeps its text, which can be a part of a hidden name
+
+### Requirement: No file name is made from a title that hides something
+
+An operation SHALL make no file name for a restricted caller from a title in which that caller reads `[unavailable]`, neither when it plans the name nor when it applies a plan that another caller made. Its refusal SHALL repeat no word of the title. A planned file name in an answer to a restricted caller SHALL read as `[unavailable]`.
+
+#### Scenario: A rename after a title that links a hidden page
+
+- **WHEN** a restricted caller relocates a page whose title links a withheld page, and the file name does not follow the title yet
+- **THEN** the page keeps its name and is listed as refused with a fixed reason
+- **AND** the answer is the same when no page answers the link
+
+#### Scenario: A plan that the owner made
+
+- **WHEN** a restricted caller applies a stored plan of the owner that renames, creates or imports a page after such a title
+- **THEN** the plan is refused with the fixed reason, and nothing changes
+- **AND** the owner can still apply it
+
+#### Scenario: A rename after a title that the caller reads in full
+
+- **WHEN** a restricted caller relocates a page whose title holds no hidden reference
+- **THEN** the plan shows `[unavailable]` in place of the new file name, and applying it renames the page
 
 ### Requirement: A guessed path tells nothing
 
