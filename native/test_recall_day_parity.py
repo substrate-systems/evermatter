@@ -26,6 +26,7 @@ from test_agenda import (
     visits,
 )
 from test_collection_store_writer import manifest_path
+from test_read_page_parity import call
 from test_recall_parity import (
     built_engine,  # noqa: F401
     coordinator_url,  # noqa: F401
@@ -829,45 +830,42 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
     assert asks["waited_ms"]["longest"] >= 140
 
 
-def test_a_save_brings_what_is_due_with_it(vault_root):  # noqa: F811
+def test_a_save_brings_what_is_due_with_it(vault_root, monkeypatch):  # noqa: F811
     """Catches a kind of save that the due state never covers: each recall of a page after it would go to Python."""
-    behind = {}
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1})
 
-    def saved(kind: str, command: str, **args: Any) -> dict[str, Any]:
-        reply = _call(vault_root, command, **args)
-        for _ in range(100):
-            held = due_state_queue.published(vault_root)
-            with read.snapshot(vault_root, join_request=False, holder="test") as view:
-                now = due_state_queue._read_points(view.connection)  # noqa: SLF001
-                changed = view.pages_changed_since(held[1].audit) if held else None
-            if held and held[1].txn >= now.txn and changed and not changed[1]:
-                return reply
-            time.sleep(0.05)
-        behind[kind] = (held and held[1], now, changed)
-        return reply
+    def uncovered() -> Any:
+        held = due_state_queue.published(vault_root)
+        with read.snapshot(vault_root, join_request=False, holder="test") as view:
+            now = due_state_queue._read_points(view.connection)  # noqa: SLF001
+            changed = view.pages_changed_since(held[1].audit) if held else None
+        return None if changed and not changed[1] and held[1].txn >= now.txn else (held and held[1], now, changed)
 
-    def saves() -> None:
-        due_state.reconcile(vault_root)
-        saved("a collection", "record_memory", action="create", manifest_path=VISITS_PATH, manifest_text=visits(),
-              why="Invented")
-        row = {"title": "Lamp check", "begins": "2030-02-10T00:30:00Z", "phase": "booked"}
-        saved("a row", "record_memory", action="append", collection=VISITS, item=row, why="Invented")
-        [held] = _call(vault_root, "record_memory", action="query", collection=VISITS)["rows"]
-        saved("a changed row", "record_memory", action="update", collection=VISITS, item_id=held["id"],
-              changes={"phase": "done"}, why="Invented")
-        parts = "\n\n## Claim\n\nThe quay is long.\n\n## Evidence\n\nNone yet.\n"
-        saved("a note", "create_note", title="An invented quay", content=f"# An invented quay{parts}",
-              note_type="insight")
-        saved("a Source", "capture_source", title="An invented letter", content="The quay is long.",
-              source_kind="article")
-        seen = _call(vault_root, "schema_memory", subject="relations", operation="inspect")
-        saved("a vocabulary entry", "schema_memory", subject="relations", operation="save", why="Invented",
-              expected_hash=seen["content_hash"],
-              proposal={"upsert": {"vault.moors": {"parent": "relates_to", "description": "Ties up."}}})
+    async def scenario() -> dict[str, Any]:
+        behind = {}
+        async with serving() as client:
+            async def saved(tool: str, **args: Any) -> None:
+                await call(client, tool, args)
+                for _ in range(100):
+                    if (gap := await asyncio.to_thread(uncovered)) is None:
+                        return
+                    await asyncio.sleep(0.05)
+                behind[tool, args.get("operation")] = gap
 
-    async def scenario() -> None:
-        async with serving():
-            await asyncio.to_thread(saves)
+            await asyncio.to_thread(due_state.reconcile, vault_root)
+            await saved("manage_memory", operation="records.create", arguments={
+                "manifest_path": VISITS_PATH, "manifest_text": visits(), "why": "Invented"})
+            await saved("add_record", collection=VISITS_PATH, why="Invented", item={
+                "title": "Lamp check", "begins": "2030-02-10T00:30:00Z", "phase": "booked"})
+            [row] = (await call(client, "query_records", {"collection": VISITS_PATH}))["rows"]
+            await saved("edit_record", collection=VISITS_PATH, record=row["id"], changes={"phase": "done"}, why="Invented")
+            await saved("create_note", title="An invented quay", type="insight", unlinked_reason="standalone",
+                        content="The quay is long.\n\n## Observations\n- [finding] The quay is long #quay")
+            await saved("save_source", title="An invented letter", content="The quay is long.", source_kind="article")
+            held = await asyncio.to_thread(_call, vault_root, "schema_memory", subject="relations", operation="inspect")
+            await saved("manage_memory", operation="schema.save", arguments={
+                "subject": "relations", "why": "Invented", "expected_hash": held["content_hash"],
+                "proposal": {"upsert": {"vault.moors": {"parent": "relates_to", "description": "Ties up."}}}})
+        return behind
 
-    asyncio.run(scenario())
-    assert not behind
+    assert asyncio.run(scenario()) == {}
