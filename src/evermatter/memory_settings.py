@@ -679,7 +679,9 @@ def _state(vault_root: Path, lineage: dict[str, Any] | None | Exception) -> tupl
     return sentences, len(uncounted), [unknown, *sentences[counted:]]
 
 
-def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) -> dict[str, Any]:
+def _show(vault_root: Path, session_id: str | None, *, more: str | None = None,
+          outcome: str | None = None) -> dict[str, Any]:
+    """The settings as they stand now, led by `outcome`, the sentence of the write that asks for them, if there is one."""
     from . import prominence
 
     applied = prominence._applied_context(None)
@@ -690,6 +692,8 @@ def _show(vault_root: Path, session_id: str | None, *, more: str | None = None) 
     level = prominence.levels()[applied]["level"]
 
     def summary(state: list[str], uncounted: int) -> str:
+        if outcome is not None:
+            return outcome
         attention = len(state) - uncounted
         parts = []
         if attention:
@@ -1108,19 +1112,22 @@ def op_memory_settings(
         _apply_change(vault_root, dict(change), context, why)
     else:
         _apply_reset(vault_root, list(reset), context, why, domain)
-    reply = _show(vault_root, session_id)
+    outcome = None
+    if scoped:
+        from . import capture_scopes
+
+        outcome = _domain_outcome(
+            scoped[DOMAIN_SETTING], change, capture_scopes.applied(vault_root, scoped[DOMAIN_SETTING]["domain"])
+        )
+    reply = _show(vault_root, session_id, outcome=outcome)
     touched = set(change or reset or ())
     replaced = {name: prior[name] for name in touched if name in prior and name not in scoped}
     replaced.update(scoped)
     if scoped:
         # A domain write is a vault write, so the save projection leads with the leaf's stated `outcome` (named by its
-        # `operation`) and spreads the rest of the leaf; the show's own `user_summary` would otherwise replace the sentence.
+        # `operation`) and spreads the rest of the leaf.
         reply["operation"] = DOMAIN_SETTING
-        from . import capture_scopes
-
-        reply["outcome"] = reply["user_summary"] = _domain_outcome(
-            scoped[DOMAIN_SETTING], change, capture_scopes.applied(vault_root, scoped[DOMAIN_SETTING]["domain"])
-        )
+        reply["outcome"] = outcome
     if change and context is None and "involvement" in change:
         # The identity-wide write landed, but the detected context's own saved
         # override is still in force there — the reply says so.
