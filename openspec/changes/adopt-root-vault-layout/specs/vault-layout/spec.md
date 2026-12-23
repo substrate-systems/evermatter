@@ -130,6 +130,23 @@ Every reader of a path selector SHALL read it through a single layout translatio
 - **THEN** the request is refused with an error that names the unreadable registry
 - **AND** no page that the scope withholds is released
 
+### Requirement: A file at its place in the other layout keeps its scopes
+A file under the former wrapper of a `root` vault SHALL take the path scopes and the access tier of the place where the relayout would put it, as well as its own. In a vault that moved back to `nested`, a file outside the wrapper SHALL take those of its place inside the wrapper, as well as its own. The stricter access tier SHALL apply. In a `nested` vault that never moved, a file SHALL take only those of its own place.
+
+#### Scenario: A device brings a page back at its old place
+- **WHEN** a device that was offline adds `Knowledge Base/Notes/Insights/Harbour.md` to a `root` vault, and the service takes the page in
+- **AND** a scope selects `Knowledge Base/Notes/Insights/**` and a caller lacks that scope
+- **THEN** the page is in that scope, and the caller does not see it
+
+#### Scenario: A device brings a page back after a move back
+- **WHEN** a device that was offline adds `Insights/Harbour.md` to a vault that moved back to `nested`
+- **AND** a scope selects `Knowledge Base/Notes/Insights/**` and a caller lacks that scope
+- **THEN** the page is in that scope, and the caller does not see it
+
+#### Scenario: An excluded tier reaches the old place
+- **WHEN** `_access.yaml` excludes `Notes/Insights`, and a page stands at `Knowledge Base/Notes/Insights/Harbour.md` in a `root` vault
+- **THEN** the page is excluded too
+
 ### Requirement: Pages sit flat inside areas
 In `root` layout, a page path SHALL hold an area, the group folders that the page's role or collection profile declares, and the name. A page of role `source` SHALL group by kind, of role `entity` by entity type, and of role `evidence` by scope and then category. A collection's pages SHALL sit in its profile's area, grouped by collection. A page of any other role SHALL have no group folder. These group folders SHALL be the only levels below an area. A writer SHALL NOT add a project, domain or medium folder or any other taxonomy level, and the relayout SHALL flatten the partition folders that an existing vault holds below an area.
 
@@ -318,7 +335,7 @@ The relayout SHALL write a durable record in the vault with a row for each moved
 
 Before the marker clears, apply and revert SHALL compare the sensitivity classes of every page, file and record with those from before the move. The store change SHALL record those classes, so a resumed run makes the same comparison. A revert of a move that admitted no reader SHALL compare with the classes from before that forward move. A move to `root` SHALL refuse when an item lost a class. The error SHALL name an item, count the losses and name `--revert`. A revert SHALL give an item each class that it lost, SHALL report those classes, and SHALL refuse only for an item that the store no longer holds. That refusal SHALL name the vault tree and the store from before the move. An added class SHALL NOT refuse, and the result SHALL give the number of added classes with a sample. A class that the owner released after the move SHALL NOT count as lost.
 
-From every state of the marker, `--apply` or `--revert` SHALL lead to a readable vault, unless only the full restore helps. The full restore is the vault tree and the store from before the move, together. Every refusal behind a marker SHALL name a repair that needs no running service, or SHALL name the full restore. A marker whose store change never committed SHALL give way at any store revision: a run toward the marker's old layout SHALL remove it and leave that layout, and a run toward its new layout SHALL start a new move. When such a marker belongs to a revert of an unfinished move, that move's marker SHALL stand again. Before it removes a marker, the command SHALL refuse if a disk entry that the marker names is no longer at its old place, or if a layout record stands at the new place. The command SHALL settle owed derivation only when no marker stands. Either command SHALL finish a committed revert.
+From every state of the marker, `--apply` or `--revert` SHALL lead to a readable vault, unless only the full restore helps. The full restore is the vault tree and the store from before the move, together. Every refusal behind a marker SHALL name a repair that needs no running service. It SHALL name the full restore only when it can name no file to repair. A marker whose store change never committed SHALL give way at any store revision: a run toward the marker's old layout SHALL remove it and leave that layout, and a run toward its new layout SHALL start a new move. When such a marker belongs to a revert of an unfinished move, that move's marker SHALL stand again. Before it removes a marker, the command SHALL refuse if a disk entry that the marker names is no longer at its old place, or if a layout record stands at the new place. The command SHALL settle owed derivation only when no marker stands. Either command SHALL finish a committed revert.
 
 Behind the marker, a command SHALL drop a hold on a page file once that file is gone or the projector would no longer hold it. It SHALL then write the stored version. While a hold stays, the error SHALL name the file and SHALL say to move it out of the vault. A command SHALL recognise a disk entry by its kind and, for a file, by its size and digest, and not by its inode. `--revert` SHALL pass over a page that does not derive when it takes back an unfinished move to `root` that recorded the classes from before it. Without such a record, and in a move back, the error SHALL name the full restore.
 
@@ -461,6 +478,15 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 - **THEN** the command refuses before it writes a marker, and the error names the file
 - **AND** the service can start and take the edit in
 
+#### Scenario: A policy file that changed behind the marker is named
+- **WHEN** another program changes a policy file in `_Governance/` behind the marker
+- **THEN** the error names that file and says to put it back from the copy of the vault tree
+
+#### Scenario: A file that the projector cannot write is named
+- **WHEN** the file system refuses the write of a moved page behind the marker
+- **THEN** the error names that file and a repair that needs no running service
+- **AND** the same command completes the move once the write succeeds
+
 #### Scenario: An edit behind the marker locks no vault
 - **WHEN** another program changes a page file that a committed move did not write yet
 - **THEN** the next run refuses, and the error names the file and says to move it out of the vault
@@ -543,6 +569,36 @@ Apply and revert SHALL preserve RAW and lifecycle protection. They SHALL refuse 
 - **WHEN** free disk space is smaller than the size of the store and `--apply` runs
 - **THEN** the relayout refuses
 - **AND** no page moves
+
+### Requirement: A relayout names each file that the store does not hold
+Before the marker, `--apply` and `--revert` SHALL refuse while the managed folder holds a page or binary that the store does not hold. The error SHALL name up to 20 such files, their number and the repair. Behind the marker, a file that the plan did not read SHALL NOT stop the move, and the move SHALL report it and leave it as it is. A file that stands again where the move took it from SHALL stop the command, which SHALL say to move that file out of the vault.
+
+#### Scenario: A note that came after the service stopped is named
+- **WHEN** another program adds a page or a binary to the managed folder after the service stopped, and `--apply` or `--revert` runs with no marker
+- **THEN** the command refuses before it writes a marker, and the error names the file
+- **AND** the error says to start the service so that it takes the file in, or to move the file out of the vault
+
+#### Scenario: A file that comes behind the marker locks nothing
+- **WHEN** another program adds a file to the managed folder, to the former wrapper or to a folder outside both behind the marker
+- **THEN** the command completes the move, and the result names the file
+- **AND** the file keeps its place and its bytes
+
+#### Scenario: A file outside the managed folder goes behind the marker
+- **WHEN** another program removes a file outside the managed folder behind the marker
+- **THEN** the command completes the move, and the result names the file
+
+#### Scenario: A file stands again at its place from before the move
+- **WHEN** a file appears behind the marker at a path that the move took a file from
+- **THEN** the error names that file and says to move it out of the vault
+- **AND** the same command completes the move once the file is out
+
+#### Scenario: A page that nobody has read yet is named by the verification
+- **WHEN** another program added a page outside the managed folder behind the marker, and `--verify` runs before the service starts
+- **THEN** the error names that page and says to move it out of the vault
+
+#### Scenario: A folder that blocks the next move is named
+- **WHEN** a completed revert leaves a file in an area folder at the vault root
+- **THEN** the result names that folder and says that the next `--apply` refuses until the owner moves it
 
 ### Requirement: Relayout places every page by rule
 The relayout SHALL keep a page in an exempt or unregistered folder at its path relative to the managed root, so that only the wrapper segment drops. A `Notes/<X>` folder whose `<X>` names no registered area SHALL count as unregistered, so it keeps its `Notes/` level, and `--plan` SHALL list each such folder. A page directly in `Notes/` SHALL move to the managed root. The plan SHALL list the nested Notes hub under `retired_pages` when the vault has no sensitivity class scopes and the hub holds no class. Otherwise the hub SHALL keep `Notes/index.md` with its identity and inbound links. Every other generated navigation page directly in `Notes/` SHALL keep its folder too, and the plan SHALL list them under `kept_in_notes`. The relayout SHALL flatten each partition folder below the group level into the group folder, or into the area when the area has no group folder. It SHALL keep every fixed name, and SHALL give every existing derived name the form of the vault's resolved filename style, which is `title` by default in `root`, with the date prefix taken from the page's recorded date, unique across the vault. A page named after the file it describes SHALL keep its name: the page `<file name>.md` of any file, and the page `<stem>-notes.md` of an unprotected Markdown original. A Markdown original that carries its own type and title SHALL keep its name together with its `<file name>.md` page. `--plan` SHALL report two fixed names that would take a single path. `--apply` SHALL refuse and name any page that the plan cannot map to exactly a single new path, including those pages.
