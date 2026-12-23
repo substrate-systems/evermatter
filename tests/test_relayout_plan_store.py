@@ -1640,6 +1640,7 @@ HEALTH_SCAN = f"{KB}/Evidence/Clinic/a/Scan.md"
 READING = f"{KB}/Notes/Insights/Reading.md"
 VISIT = f"{KB}/Evidence/Clinic/Visit.md"
 FOLLOW_UP = f"{KB}/Notes/Insights/Follow-up.md"
+AFTERCARE = f"{KB}/Notes/Insights/Aftercare.md"
 CLINIC_CHART = f"{KB}/Evidence/Clinic/a/chart.png"
 GALLERY = f"{KB}/Notes/Insights/Gallery.md"
 CLIP_FILE = CLIP.removesuffix(".md")
@@ -1666,8 +1667,9 @@ def _reach_classes_through_names(root: Path) -> dict[str, str]:
     class. Return each page's and file's path after the move.
 
     Reading cites a labelled page whose file name a page outside the managed folder shares. Follow-up cites a labelled
-    page that was removed, and an unlabelled one took its path, whose file the move names after its title. Gallery shows an image whose file
-    name another image shares. A labelled video has a frame.
+    page that was removed, and an unlabelled one took its path, whose file the move names after its title. Aftercare
+    cites the removed page too, by part of its path. Gallery shows an image whose file name another image shares. A
+    labelled video has a frame.
     """
     pages = {
         "Scan.md": b"# Scan\n",
@@ -1675,6 +1677,7 @@ def _reach_classes_through_names(root: Path) -> dict[str, str]:
         READING: _page_text("Reading", f"## Relations\n\n- cites [[{HEALTH_SCAN.removesuffix('.md')}]]"),
         VISIT: _page_text("Visit", label="health"),
         FOLLOW_UP: _page_text("Follow-up", f"## Relations\n\n- cites [[{VISIT.removesuffix('.md')}]]"),
+        AFTERCARE: _page_text("Aftercare", "## Relations\n\n- cites [[Clinic/Visit]]"),
         CLINIC_CHART: b"one chart",
         CLINIC_CHART.replace("/a/", "/b/"): b"another chart",
         GALLERY: _page_text("Gallery", f"![[{CLINIC_CHART}]]"),
@@ -1692,7 +1695,7 @@ def _reach_classes_through_names(root: Path) -> dict[str, str]:
         write.Origin.GOVERNED, "Remove the visit.", deletes=(write.PageDelete(VISIT),),
     )))
     _save(root, {VISIT: _page_text("Walk").replace(b"type: note", b"type: source")})
-    held = _classes(root, (HEALTH_SCAN, READING, VISIT, FOLLOW_UP, CLINIC_CHART, CLIP, CLIP_FILE, CLIP_FRAME))
+    held = _classes(root, (HEALTH_SCAN, READING, VISIT, FOLLOW_UP, AFTERCARE, CLINIC_CHART, CLIP, CLIP_FILE, CLIP_FRAME))
     assert held == {**dict.fromkeys(held, ("health",)), VISIT: (), CLINIC_CHART: ()}
     moved = plan(root).moved
     assert Path(moved[VISIT]).name == "Walk.md"
@@ -1717,7 +1720,8 @@ def test_a_relayout_keeps_every_spelling_along_which_a_class_travels(vault, tmp_
             (CLIP, b"sensitivity: [health]\n", b""),
         )
     })
-    pages = {GALLERY: ("health",), READING: ("health",), FOLLOW_UP: ("health",), CLIP: (), CLIP_FRAME: ()}
+    withheld = dict.fromkeys((GALLERY, READING, FOLLOW_UP, AFTERCARE), ("health",))
+    pages = {**withheld, CLIP: (), CLIP_FRAME: ()}
     expected = {**pages, CLINIC_CHART: ("health",), CLIP_FILE: ()}
     assert _classes(vault, (moved[path] for path in expected)) == {
         moved[path]: classes for path, classes in expected.items()
@@ -1750,7 +1754,7 @@ def test_a_relayout_a_revert_and_a_relayout_leave_the_vault_as_one_that_never_mo
 ):
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     moved = _reach_classes_through_names(vault)
-    paths = [ALPHA, BETA, HEALTH_SCAN, READING, VISIT, FOLLOW_UP, CLINIC_CHART, GALLERY, CLIP, CLIP_FILE, CLIP_FRAME]
+    paths = [ALPHA, BETA, HEALTH_SCAN, READING, VISIT, FOLLOW_UP, AFTERCARE, CLINIC_CHART, GALLERY, CLIP, CLIP_FILE, CLIP_FRAME]
     never_moved = _facts(vault, paths)
     _relayout_flags(vault, tmp_path, capsys)
     moved_once = _facts(vault, [moved[path] for path in paths])
