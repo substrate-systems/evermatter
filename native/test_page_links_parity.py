@@ -15,6 +15,8 @@ import pytest
 from fastmcp import Client
 from test_frontmatter_link_targets import _derive_as_before
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_page_citations import publish
+from test_query_records_parity import LINKS, PILOTS, collection
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
@@ -165,15 +167,19 @@ def test_a_page_with_links_reads_as_python_shows_it(vault_root, engine, monkeypa
     asyncio.run(scenario())
 
 
-def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(vault_root, engine, monkeypatch):  # noqa: F811
+def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(  # noqa: F811
+        vault_root, engine, monkeypatch, corpus_cache_on):  # noqa: F811
     """Catches a page read that changes with the version of the graph's rows. Version 16 of the owners' rows ends the
-    edge of a short frontmatter link at the page that it names, and a release starts on the rows of the build before."""
+    edge of a short frontmatter link at the page that it names, and a release starts on the rows of the build before.
+    A record cites both pages: a renewal of the graph neither loses nor doubles a citation."""
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
+    spit, short = (f"00000000-0000-4000-8000-0000000000c{digit}" for digit in "23")
     pages = {
-        "Harbour/spit": page("Plain.", title="Spit of land", exomem_id="00000000-0000-4000-8000-0000000000c2"),
-        "short": page("See [[spit]].", title="Short links", sources="['[[spit]]']"),
+        "Harbour/spit": page("Plain.", title="Spit of land", exomem_id=spit),
+        "short": page("See [[spit]].", title="Short links", exomem_id=short,
+                      sources="['[[spit]]']"),
     }
 
     def of_the_store(sql: str, *values: str) -> list:
@@ -197,7 +203,10 @@ def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(vau
                 replies = []
                 for name in pages:
                     args = {"page": f"{INSIGHTS}/{name}.md"}
-                    replies.append(await python_read(client, args, current=vault_root))
+                    async with asyncio.timeout(60):
+                        while (reply := await python_read(client, args, current=vault_root))["cited_by"]["state"] != "ready":
+                            await asyncio.to_thread(publish, vault_root)
+                    replies.append(reply)
                     same_reply(replies[-1], await asyncio.to_thread(engine_read, engine_client, vault_root, args), name)
                 return replies
 
@@ -208,11 +217,14 @@ def test_a_store_of_the_build_before_gives_the_same_replies_as_a_renewed_one(vau
                     for name, text in pages.items():
                         await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/{name}.md", text)
                         await derived(vault_root, f"{INSIGHTS}/{name}.md")
+                await collection(client, PILOTS, LINKS, [
+                    {"pilot": "Wren", "home": f"evermatter://memory/{spit}", "relay": f"evermatter://memory/{short}"}])
                 run = projector.store_thread_runner(vault_root, operation="test_older_store")
                 await asyncio.to_thread(run, of_the_build_before)
                 assert ends() == ["file:spit.md"]
                 older = await both()
                 assert "[[Spit of land]]" in older[1]["body"]
+                assert [reply["cited_by"]["count"] for reply in older] == [1, 1]
             async with asyncio.timeout(120):
                 while of_the_store("SELECT value FROM store_meta WHERE key = ?", rederive.OWNER_SCHEMA) != [
                         str(rederive.OWNER_SCHEMA_VERSION)]:
