@@ -299,7 +299,7 @@ A `kept` row SHALL record the claim that the same call takes when it is sent aga
 
 ### Requirement: A landed save of files closes its kept row later only by its reply
 
-A row whose save sends files SHALL close by the claim of a later landing only where the claim still holds the save's reply. Without that reply, nothing says whether an earlier copy answered for a file and lacks its text or a field. A correction SHALL need no reply, because it never answers from an earlier copy.
+A row whose save sends files SHALL close by the claim of a later landing only where the claim still holds the save's reply. Without that reply, nothing says whether an earlier copy answered for a file and lacks its text or a field. A correction and an owner-only Source without an adoption key or import ID SHALL need no reply, because they never answer from an earlier copy.
 
 #### Scenario: A file save sent again loses its reply
 
@@ -314,10 +314,10 @@ A row whose save sends files SHALL close by the claim of a later landing only wh
 
 ### Requirement: A redeem writes nothing when its save landed or may have landed
 
-A redeem of a `kept` row without files, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again.
+A redeem of a `kept` row that holds no file, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. A save of files whose claim holds no reply for them is sent, as "A landed save of files closes its kept row later only by its reply" says.
 
 #### Scenario: A superseded row counts from the save that superseded it
-- **WHEN** a kept row without files is superseded, and a redeem reads its claim
+- **WHEN** a kept row that holds no file is superseded, and a redeem reads its claim
 - **THEN** only a landing after the superseding save counts, because the row keeps no time of its refusal
 - **AND** the sweep leaves the row alone
 
@@ -343,9 +343,18 @@ A redeem of a `kept` row without files, also a superseded one, SHALL read the cl
 - **WHEN** a later save superseded a kept row, and the row's own call was then sent again and landed
 - **THEN** a redeem of the row writes nothing and says that the save was applied earlier
 
+### Requirement: A redeem waits while the row's own call runs
+
+A redeem that reads the claim of its row SHALL answer a retryable busy refusal while that call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again.
+
+#### Scenario: The call was sent again and still runs
+
+- **WHEN** a kept save is sent again, and the agent redeems its row while that call runs
+- **THEN** the redeem gets a retryable busy refusal, writes nothing, and the row stays kept
+
 ### Requirement: A redeem of a kept file sends it without a landing check
 
-A redeem of a row with files SHALL send them without the check of the claim, because the claim does not name their bytes. If its outcome is unknown, the row SHALL keep its files and wait for the owner's settlement.
+A redeem of a row that holds files SHALL send them without the check of the claim, because the claim does not name their bytes. If its outcome is unknown, the row SHALL keep its files and wait for the owner's settlement.
 
 #### Scenario: Another file holds the name
 
@@ -711,7 +720,7 @@ A redeem that succeeds SHALL close its row, unless "A kept save closes only with
 
 ### Requirement: A kept row is redeemed at most once
 
-Only one redeem of a row SHALL run at a time, identified by reference and overrides. The same redeem again SHALL return the first outcome, unless it sent files and lost its reply. Another redeem while one runs SHALL get a retryable busy refusal. A redeem of an `applied` row, other than its own, SHALL write nothing and report `mutated: false`. A dismissed, unknown or foreign reference SHALL get one not-found answer. A superseded row SHALL stay redeemable, under the redeemed-edit version rule.
+Only one redeem of a row SHALL run at a time, named by reference and overrides. The same redeem again SHALL return the first outcome, unless a lost reply gave it a new key. Another redeem of that row while one runs SHALL get a retryable busy refusal. A redeem of an `applied` row, other than its own, SHALL write nothing and report `mutated: false`. A dismissed, unknown or foreign reference SHALL get one not-found answer. A superseded row SHALL stay redeemable under the redeemed-edit version rule.
 
 #### Scenario: The same redeem sent twice writes once
 
@@ -905,6 +914,7 @@ A `redeeming` row SHALL record the redeem key, its owner attempt and its phase: 
 
 - **WHEN** a redeem's process dies while its claim is `executing`
 - **THEN** the sweep settles the row by the commit evidence, then by the target, else as outcome unknown
+- **AND** commit evidence without a reply leaves a row of files open where "A reply that cannot say what was left out keeps the row" or "A redeem sends every kept file before its row closes" keeps it
 
 #### Scenario: A redeem whose claim was pruned waits for the owner
 
@@ -1118,6 +1128,18 @@ A redeem SHALL have sent every file that the row keeps before the row closes, wh
 - **THEN** that file is saved and the row stays with both files
 - **AND** the reply says to redeem the save again with its whole file list, or to leave the row where the file is not wanted
 
+#### Scenario: A redeem that left out a file loses its reply
+
+- **WHEN** a redeem puts a text in place of a kept file, commits and loses its reply
+- **THEN** the row stays with its file, and the reply says to redeem the save again with its whole file list
+- **AND** the same redeem again does not save the text a second time
+
+#### Scenario: A redeem of an owner-only Source dies without a reply
+
+- **WHEN** the process of a redeem of an owner-only Source file dies after its commit, and the claim holds no reply
+- **THEN** the sweep closes the row where the redeem had no overrides
+- **AND** with overrides the row stays, because nothing shows that the redeem sent every file
+
 #### Scenario: A file that was never fetched is left out
 
 - **WHEN** the agent redeems a kept save of two files that were never fetched with only one of them, also where the redeem's process dies after its commit
@@ -1125,19 +1147,28 @@ A redeem SHALL have sent every file that the row keeps before the row closes, wh
 
 ### Requirement: A reply that cannot say what was left out keeps the row
 
-A reply that cannot say whether something was left out, because it was lost, was shortened or rests on a page that was not compared, does not count as reporting none, so the row SHALL stay. A note never answers from an earlier copy, so its shortened answer closes its row. A save without files that wrote its text left nothing out. After a redeem of files that lost its reply, the next redeem of the row SHALL run under a key of its own, also with the same overrides.
+For a save that can answer from an earlier copy, a reply that cannot say whether something was left out, because it was lost, was shortened or rests on a page that was not compared, does not count as reporting none, so the row SHALL stay. A correction and an owner-only Source without an adoption key or import ID never do, so their proven commit closes the row. A note never does either, so its shortened answer closes its row. A save without files that wrote its text left nothing out.
 
-#### Scenario: The reply of a file redeem was lost
+#### Scenario: The reply of an owner-only Source file was lost
 
-- **WHEN** a redeem that sent files commits and its reply is lost
-- **THEN** the row stays with its input and its files, and the reply says to redeem it again
-- **AND** that redeem runs under a key of its own, finds the files stored, and names what the vault lacks or closes the row
+- **WHEN** a kept owner-only Source of a file, without an adoption key or import ID, is redeemed or sent again, commits and loses its reply
+- **THEN** the row closes as applied, and no second page or copy is written
 
 #### Scenario: A queued save answers with less than its whole reply
 
-- **WHEN** a save was kept, the same save then landed through the queue, and it is sent again
+- **WHEN** a save that can answer from an earlier copy was kept, the same save then landed through the queue, and it is sent again
 - **AND** the answer is a shortened outcome, or names only the receipt
 - **THEN** the kept row stays with its input, unless the answer shows that every file was new
+
+### Requirement: A redeem after a lost reply runs under a key of its own
+
+After a redeem that sent files lost its reply, and its save can answer from an earlier copy, the next redeem of the row SHALL run under a key of its own, also with the same overrides. Under the first key it would read a claim that holds no reply either.
+
+#### Scenario: The reply of a file redeem was lost
+
+- **WHEN** a redeem that sent files, of a save that can answer from an earlier copy, commits and its reply is lost
+- **THEN** the row stays with its input and its files, and the reply says to redeem it again
+- **AND** that redeem runs under a key of its own, finds the files stored, and names what the vault lacks or closes the row
 
 ### Requirement: The whole input of a kept save is its files, texts and fields
 
