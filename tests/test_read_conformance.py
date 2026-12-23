@@ -144,6 +144,16 @@ def test_a_page_in_the_engines_records_that_python_does_not_carry_is_a_governanc
     assert "Dockside mooring checklist" in scored.examples["governance"]
 
 
+def test_a_record_may_name_a_page_that_the_connector_cut_out_of_the_reply() -> None:
+    """Catches a right recall that counts as a leak, since its records name the packet as it was before the cut."""
+    path = "Patterns/Dockside mooring checklist.md"
+    row = _result(_engine_reply(_doctored(), records=[{"path": path, "unit": None}]))
+    row["python"]["released"] = {**row["python"]["reply"], "related": [{"path": path}]}
+    assert score.score(row).outcome == "matched"
+    row["engine"]["records"] = [{"path": "Patterns/Harbor watch rota.md", "unit": None}]
+    assert score.score(row).outcome == "diff:governance"
+
+
 def test_a_record_may_name_the_page_that_a_reply_names_by_its_reference_and_no_other_page() -> None:
     """A lookup's reply leaves the path out; an engine that recorded another page's path would have its release misjudged."""
     path, ref = "Records/Harbor charts/_collection.md", "evermatter://memory/00000000-0000-4000-8000-0000000000c1"

@@ -224,6 +224,11 @@ A `governance` difference counts at once and is never excused. The worker's seco
 - *A second frame*, with a limit of 150 ms, is only for a part that cannot be sent. None is known.
 - *In shadow* the judge leaves out the upkeep item, the episode advice and the vocabulary block, and counts each by name under `not_compared`.
 - *Proof before `on`.* One test plays a session through Python alone and through the door: its start, a second recall, a due advice, a save in between, a restart of the door, a restart of the worker, and two recalls at the same moment. The parts that are told once come out the same, and once.
+- *A reply cut to its caller's size.* The engine gives the whole packet. The connector's own step, which is Python in the door too, then cuts the short reply to the caller's size. A row about the packet is there by then, so the door leaves the worker the values of the smaller packet as well, and the worker amends the row. The vocabulary block is claimed only after the cut, by a reply that still holds it.
+- *A recall that needs more room than its caller allows* goes back to the worker (`refused`), which words the refusal, logs it and counts it. The receipt of the engine's packet is written by then and stands beside the worker's own, as it does for a late reply.
+- *A cut beside a part that is told once* (`told_apart`). The part takes room, so the two cuts leave out different blocks. Such a pair is no comparison. It is asked again, and the copies that ask again are told nothing. A difference in what a caller may see counts all the same.
+- *A worker that just started* words a link without the line that it quotes, until its list of titles is ready. A recall that differs then is no comparison (`worker_warming`), and an equal one counts.
+- *A corpus that nothing published.* A change of the access rules makes the published page corpus useless for a recall, and the next save may be hours away. The worker's feed looks for that and asks for a new one, at most every 30 seconds.
 
 Alternatives rejected: a new file that both processes write, and a question to the worker during a recall, which waits for its interpreter lock.
 

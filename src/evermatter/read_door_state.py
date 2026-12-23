@@ -26,6 +26,8 @@ log = logging.getLogger(__name__)
 
 #: How often the worker looks for what changed. A recall in the door reads state that is at most this old, or passes.
 PASS_SECONDS = 1.0
+#: How long the worker waits before it asks again for a corpus that nothing published. A build reads the whole vault.
+CORPUS_SECONDS = 30.0
 #: The most entries' text that the worker makes before it sends it, so that a large list does not hold its interpreter.
 _PIECE_BYTES = 1 << 18
 #: The due list's families, each a table of its own, beside the tables of its other members.
@@ -156,6 +158,8 @@ class Feed:
         self._points: Any = None
         #: When the last whole pass began.
         self._looked = float("-inf")
+        #: When this feed last asked for the corpus.
+        self._asked = float("-inf")
 
     def newest(self) -> int | None:
         """The number that the door has to hold now. None when the last look was too long ago to say."""
@@ -163,11 +167,16 @@ class Feed:
 
     def _state(self) -> tuple[dict[str, Mapping[str, Any]], Any, float]:
         from . import due_state_queue
+        from .collection_store import runtime
 
         with _REPORTS_LOCK:
             tables: dict[str, Mapping[str, Any]] = dict(_told())
             held = _held
-        tables["facts"] = {name: find(self.root) for name, find in _FACTS.items()}
+        tables["facts"] = facts = {name: find(self.root) for name, find in _FACTS.items()}
+        if not facts["corpus"] and time.monotonic() - self._asked > CORPUS_SECONDS:
+            # A recall only borrows the corpus. After a change of the access rules no save may come that publishes one.
+            self._asked = time.monotonic()
+            runtime.request_corpus_warm(self.root)
         found = due_state_queue.published(self.root)
         if found is None:
             # The list may miss a commit. The door keeps what it has, and serves nothing from it.

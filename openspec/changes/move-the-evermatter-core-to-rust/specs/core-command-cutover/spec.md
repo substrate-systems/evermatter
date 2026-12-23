@@ -59,6 +59,13 @@ An upkeep item, the advice to save an episode and a new vocabulary entry SHALL r
 - **WHEN** the read door or the worker starts again, and the caller recalls once more
 - **THEN** the reply carries neither of them again
 
+#### Scenario: The reply has no room for a new vocabulary entry
+
+- **GIVEN** a recall of the core that holds a new vocabulary entry
+- **WHEN** the connector cuts the entry out of the reply to keep to its caller's size
+- **THEN** the entry does not count as told, and a later reply with room for it carries it
+- **AND** the record of what the caller holds names only what the reply kept
+
 ### Requirement: Conformance with Python precedes the switch
 
 A command SHALL switch to the core only after its results match Python's. The comparison SHALL cover the reply and every effect of the command, including receipts. A difference in what a caller may see SHALL block the switch, whatever the overall match rate is. An uncompared or unported case SHALL count as neither matched nor passed.
@@ -174,6 +181,21 @@ When the two replies differ and the store changed between the two reads, both SH
 - **THEN** both read once more, and the read counts once, by the second result
 - **AND** a read whose store changed again counts as not compared
 - **AND** a difference in what a caller may see counts in either case
+
+### Requirement: A recall that Python answered under other conditions is no measure of the core
+
+The shadow SHALL count a pair of recalls that differ as not compared, by a reason of its own, in two cases: Python's process just started and cannot yet quote from linked pages, or a reply was cut to its caller's size while only one of the two had to tell that caller something once. In the second case the shadow SHALL ask both again. A difference in what a caller may see SHALL count in both cases.
+
+#### Scenario: Only one reply had to make room
+
+- **GIVEN** a recall whose reply is cut to its caller's size
+- **WHEN** Python's reply carries a new vocabulary entry and lost a block to it, and the core's reply kept that block
+- **THEN** the pair counts as not compared, and both are asked again without anything to tell
+
+#### Scenario: A short reply differs with nothing to tell
+
+- **WHEN** neither reply had to tell its caller anything once, and the two cuts differ
+- **THEN** the pair counts as different
 
 ### Requirement: What the release step keeps back is compared too
 

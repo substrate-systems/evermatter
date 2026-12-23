@@ -9,6 +9,7 @@ receipt, the served context, a log row, and the short form that the caller asked
 
 from __future__ import annotations
 
+import asyncio
 import shutil
 import sqlite3
 import subprocess
@@ -175,9 +176,10 @@ async def _called(
     attempt.take_back()
     if failed:
         raise failed[0]
-    if not answers:
-        # The server refused the arguments before it asked anybody, as it does in each process.
-        raise read_door_serve.Pass("not_dispatched")
+    if not attempt.served:
+        # The server refused the arguments before it asked anybody, as it does in each process, or it had no room for
+        # what a recall must say.
+        raise read_door_serve.Pass(attempt.reason)
     return replace(answers[0], intents=attempt.intents), outcome.reply
 
 
@@ -236,6 +238,14 @@ class Engine:
         self._client = read_engine_client.ReadEngineClient(socket_path)
         self._client.reopen_store(GRANT_EPOCH)
         return self
+
+    async def settle_recall(self, call: Callable[[], Awaitable[Any]]) -> None:
+        """Ask one recall until the engine holds what every recall reads, as a door does before it serves one."""
+        until = time.monotonic() + START_BOUND_SECONDS
+        while (await self.ask("recall", {}, call)).reason == "engine_warming":
+            if time.monotonic() > until:
+                raise SystemExit("the engine read no recall's index in time")
+            await asyncio.sleep(0.2)
 
     async def ask(self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Answer:
         """The engine's answer to the owner, the only caller whose reads the door gives to an engine.

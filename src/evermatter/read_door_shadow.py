@@ -88,8 +88,12 @@ STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
 #: Why a search was not compared: the worker's own was cut (``read_door.CUT_SEARCH``).
 WORKER_CUT = "worker_cut"
+#: The verdict on two recalls of which the connector cut one to its caller's size, when only one of them had to tell its
+#: caller something once. That part takes room, so what the cut left out says nothing of the engine. The copy that asks
+#: again is told nothing, and neither is the worker.
+TOLD_APART = "told_apart"
 #: Those of them after which both read once more.
-_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN)
+_ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, TOLD_APART)
 #: The verdict on a read whose worker could not count yet what cites the page: a start of the worker, no fault of the
 #: engine, and no comparison either.
 WORKER_WARMING = "worker_warming"
@@ -145,6 +149,9 @@ class Answer:
         structured = result.get("structuredContent")
         if (result.get("_meta") or {}).get("fastmcp", {}).get("wrap_result"):
             structured = structured["result"]
+        if isinstance(structured, dict) and isinstance(error := structured.get("error"), dict):
+            # The tool words its refusal in a reply of its own (`command_surface.agent_refusal_result`).
+            return cls(None, None, str(error.get("code") or "UNNAMED"))
         content = [
             {**part, "text": _same_or_text(part["text"], structured)} if isinstance(part, dict) and "text" in part
             else part for part in result.get("content") or ()]
@@ -236,7 +243,7 @@ def _once(mine: dict[str, Any], its: dict[str, Any]) -> tuple[dict[str, Any], di
         for reply in (mine, its):
             if isinstance((held := reply.get("diagnostics") or {}).get("budget"), dict):
                 held["budget"] = {name: value for name, value in held["budget"].items()
-                                  if name not in ("used_chars", "serialized_chars")}
+                                  if name not in read_door.SIZES}
     return mine, its, [f"{_NOT_COMPARED}{name}" for name in TOLD_ONCE if name in told or name in tells]
 
 
@@ -312,7 +319,13 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         diffs = reply_judge.classify(
             {"reply": ours.around, "intents": {}}, {"reply": theirs.around, "intents": {}}, reply_judge.name)
     classes = [diff.cls for diff in diffs]
-    classes += _alone(kept_back or {}, None if marks is None else marks[0])
+    alone = _alone(kept_back or {}, None if marks is None else marks[0])
+    if recall and classes and not alone and ours.refused == theirs.refused:
+        if marks is not None and cold in marks[0]:
+            return Compared(WORKER_WARMING, tuple(dict.fromkeys(classes)), notice)
+        if _cut_apart(ours.result, theirs.result, told=bool(apart) or notice is not None):
+            return Compared(TOLD_APART, tuple(dict.fromkeys([*classes, *apart])), notice)
+    classes += alone
     if uncounted and not classes:
         return Compared(WORKER_WARMING, ("$.reply.cited_by", *excused), notice)
     if uncounted:
@@ -322,6 +335,15 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     if excused:
         classes.append(read_door.COLD_TITLES)
     return Compared("differs" if classes else "same", tuple(dict.fromkeys([*classes, *apart])), notice)
+
+
+def _cut_apart(mine: Any, its: Any, *, told: bool) -> bool:
+    """Whether the connector cut either recall to its size, and what a caller is ``told`` once differs between the two
+    or was cut itself."""
+    from .recall_fit import OMITTED
+
+    cuts = [reply.get(OMITTED) or () for reply in (mine, its) if isinstance(reply, dict)]
+    return any(cuts) and (told or any(name in cut for cut in cuts for name in TOLD_ONCE))
 
 
 def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Compared:
