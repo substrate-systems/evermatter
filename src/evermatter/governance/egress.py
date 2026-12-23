@@ -7908,7 +7908,7 @@ def _with_unseen_paths_marked(
             same = len(shown) == len(value) and all(key in shown and shown[key] is item for key, item in value.items())
             return value if same else shown
         if isinstance(value, (list, tuple)):
-            shown_items = [walked(item, place) for item in value]
+            shown_items = [walked(item, (*place, index)) for index, item in enumerate(value)]
             if all(new is old for new, old in zip(shown_items, value, strict=True)):
                 return value
             return shown_items if isinstance(value, list) else getattr(type(value), "_make", tuple)(shown_items)
@@ -13928,16 +13928,25 @@ def _directory_of(node: Mapping[str, Any]) -> str | None:
 #: cross-check decides every path in them.
 # nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
 _OWN_ITEM_FIELDS = ("path", "paths")
-#: The mappings of an answer whose keys a writer chose: the metadata of a unit, a block or a graph node, and the tags of
-#: a provenance comment. A `path` in one of them is the writer's text and no item of the answer.
+#: The mappings of an answer whose keys a writer chose: the metadata of a unit, a block or a graph node, the tags of a
+#: provenance comment, the fields of a collection, the filters of a saved query and the key of a reference to a row. A
+#: `path` directly in one of them is the writer's text and no item of the answer.
 # nosemgrep: ep-word-set -- the closed field names of our own answers, a protocol and no vocabulary.
-_WRITER_KEYED_FIELDS = ("metadata", "tags")
+_WRITER_KEYED_FIELDS = ("metadata", "tags", "fields", "filters", "key")
 
 
 def _names_own_item(location: tuple[Any, ...]) -> bool:
     """Whether the value at `location` is a path by which the answer names an item of its own."""
-    names = [name for name in location if isinstance(name, str)][-2:]
-    return bool(names) and names[-1] in _OWN_ITEM_FIELDS and names[0] not in _WRITER_KEYED_FIELDS
+    while location and isinstance(location[-1], int):
+        location = location[:-1]  # An entry of a list under the field.
+    return bool(location) and location[-1] in _OWN_ITEM_FIELDS and not (
+        len(location) > 1 and location[-2] in _WRITER_KEYED_FIELDS)
+
+
+def _as_key(key: str) -> dict[str, str]:
+    """A key of a mapping as an entry that the cross-check can decide. A writer can choose a key, such as the name of a
+    collection's field, so it is judged as a writer's text and never as an item of the answer."""
+    return {"key_path": key}
 
 
 def _entry_candidate_paths(
@@ -13963,6 +13972,8 @@ def _entry_candidate_paths(
         if isinstance(value, str):
             if reference_markup is not None:
                 found.extend(reference_markup(value, directory))
+            # A reference to an identity names no path that a writer could guess, so it needs its proof everywhere.
+            own_text = own_text and not memory_refs.has_ref_prefix(value.strip().casefold())
             value = _strip_identifier_prefix(value)
             if _current_parent_binding is not None:
                 parent_ref, path = _current_parent_binding
@@ -14676,7 +14687,7 @@ def filter_withheld_entries(
         request_budget.checkpoint()
         if isinstance(node, Mapping) and any(
             not _independent_content_permits(vault_root, path, who)
-            for path in _named_paths(node, directory)
+            for path in _named_paths(node, directory, location)
         ):
             return None
         if (location == ("source_versions",) and inspection_evidence is not None
@@ -14717,7 +14728,7 @@ def filter_withheld_entries(
                     continue
                 # A map keyed BY vault path (`outcomes[source] = {...}`) leaks
                 # through its KEYS, which no amount of value filtering reaches.
-                if _path_like(key) is not None and _kept_paths({"path": key}, here) is None:
+                if _path_like(key) is not None and _kept_paths(_as_key(key), here) is None:
                     continue
                 # …and a map VALUE that is itself an entry gets the same
                 # predicate a list entry gets. Without this, the whole check
@@ -14785,7 +14796,7 @@ def filter_withheld_entries(
                 if _read_by_view(child_location, own_rows=_own_rows) and _view_judged():
                     continue
                 if _path_like(key) is not None:
-                    yield from _candidate_paths({"path": key}, here, ())
+                    yield from _candidate_paths(_as_key(key), here, ())
                 if _is_identifier_key(key) or isinstance(value, Mapping):
                     yield from _candidate_paths(value, here, child_location)
                 yield from _pages_named(value, here, child_location)

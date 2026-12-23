@@ -47,6 +47,9 @@ KEYED = "\n".join([
     *(f"## Decision\n\n- path: {guess}\n- paths: {guess}\n- plan: {guess}\n\nA zebra block.\n" for guess in (PAGE, TABLE, SPACED)),
     *(f"- A tagged line. <!-- {key}:{guess} -->" for guess in (PAGE, TABLE) for key in ("path", "plan")),
 ])
+#: A manifest that is only validated, with a field for each guess: a writer chooses the names of fields.
+MANIFEST = ledgers.ledger_text(subject="", fields="    label: {type: string, required: true}\n" + "".join(
+    f'    "{guess}": {{type: string}}\n' for guess in (PAGE, FILE, *TEXTS))).replace(ledgers.LEDGER, "9a9a9a9a-0000-4000-8000-000000009a9a")
 _VOLATILE = re.compile(r"mtime|_id$|surfaced|_at$|response|continuity|generation|as_of|elapsed|_ms$|used_chars|remaining")
 
 
@@ -109,7 +112,8 @@ def _questions(world) -> list[tuple[str, dict[str, Any]]]:
     for command, collection in (("record_memory", ledgers.LEDGER), ("plan_memory", rows.PLANS)):
         asked += [(command, {"action": action, "collection": collection}) for action in
                   ("describe", "inspect", "query", "history", "timeline", "aggregate", "coverage", "validate", "views", "relations")]
-    asked += [("record_memory", {"action": "query", "collection": ledgers.LEDGER, "query": {"version": 1}}),
+    asked += [("record_memory", {"action": "validate", "manifest_path": "Knowledge Base/Records/Guess/_collection.md", "manifest_text": MANIFEST}),
+              ("record_memory", {"action": "query", "collection": ledgers.LEDGER, "query": {"version": 1}}),
               ("record_memory", {"action": "query", "sql": 'SELECT label, whole, files, note FROM "Tab"'}),
               ("record_memory", {"action": "find_title", "title": "r1"}), ("record_memory", {"action": "find_title", "title": "guess"})]
     return asked
@@ -137,7 +141,9 @@ def test_no_answer_tells_a_withheld_page_from_none_or_prints_its_path(world):  #
     def answers() -> list[dict[str, Any]]:
         return [dict(_flat(_call(world, _external(), name, arguments))) for name, arguments in asked]
 
-    answers()  # The first round builds the caches that a later answer reports on.
+    named = answers()[next(index for index, (_, arguments) in enumerate(asked) if "manifest_text" in arguments)]
+    assert any(TABLE in place for place in named), "the manifest was refused, so no answer printed the names of its fields"
+    # The first round built the caches that a later answer reports on.
     absent = answers()
     for path in (PAGE, SPACED):
         rows._page(world.root, path, "- A line of the owner. <!-- conv:2026-01-01 -->")
