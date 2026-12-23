@@ -295,6 +295,10 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
             # A file outside the store whose header the engine cannot read: it stops no link that it cannot answer.
             unread = "---\nkinds: [a,\n  b]\n---\n\nWrite \\x41 for A.\n"
             (vault_root / "Tide table.md").write_text(unread, encoding="utf-8")
+            # A skill takes its title from its name, so one kept in a hidden folder is not the page that a link does not find.
+            skill = vault_root / "Knowledge Base" / "Guides" / ".kept" / "tides" / "SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("---\nname: tide-logs\ndescription: Read the tides.\n---\n\n# No such page\n", encoding="utf-8")
             odd = f"{INSIGHTS}/Odd scalars.md"
             await asyncio.to_thread(save, vault_root, odd, ODD + LINKS)
             await asyncio.to_thread(save, vault_root, path, await asyncio.to_thread(stored, vault_root, path) + LINKS)

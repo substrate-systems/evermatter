@@ -728,6 +728,7 @@ def read_frame_state(vault_root: str | os.PathLike[str], *, surface_kind: str = 
                 for name in (authorization_custody.KEYRING_FILE_ENV, authorization_custody.CONTROL_FILE_ENV)
             ),
             "held_fs": held_fs_available(root),
+            "append_only": list(vault.APPEND_ONLY_KB_SUBPATHS),
             "layer_roots": list(ownership.layer_folders()),
         },
         "store": {

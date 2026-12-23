@@ -104,6 +104,8 @@ struct Vault {
     /// Whether the worker's own `held_fs.acquire` succeeds for this vault. When it fails, the approval
     /// ledger reads as unavailable and Python reports an `approval` field the engine does not render.
     held_fs: bool,
+    /// `vault.APPEND_ONLY_KB_SUBPATHS`, the folders of captured text.
+    append_only: Vec<String>,
     /// `collection_store.ownership.layer_folders()`: vault-relative roots of the collection layers.
     layer_roots: Vec<String>,
 }
@@ -247,6 +249,7 @@ impl State {
             managed: self.vault.managed_prefix.trim_end_matches('/'),
             layers: &self.vault.layer_roots,
             skipped: &self.scan_skip.names,
+            append_only: &self.vault.append_only,
         }
     }
 }
@@ -1544,6 +1547,7 @@ mod tests {
                 "conflict_markers": [".sync-conflict-"],
                 "access": {"file": "/v/Knowledge Base/_access.yaml", "harmless": null},
                 "approvals": "/v/Knowledge Base/_Approvals", "custody": false, "held_fs": true,
+                "append_only": ["Sources"],
                 "layer_roots": ["Knowledge Base/Records"],
             },
             "store": {
