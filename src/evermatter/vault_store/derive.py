@@ -484,9 +484,12 @@ class _Derivation:
         paths = [*self.written, *self.refreshed, *self.removed]
         if not paths or not self.lineage:
             return
+        removed = frozenset(self.removed)
 
         def source(rel: str) -> bytes | None:
-            found = self.source(rel)
+            # A removed page's file stays on disk until the projector deletes it. Read as the page, it would keep a
+            # moved page from taking its item along.
+            found = None if rel in removed else self.source(rel)
             return None if found is None else found[0]
 
         sensitivity_lineage.derive_pages(self.tx, self.root, paths, source, give_way=self.give_way)

@@ -1,4 +1,4 @@
 ---
-title: Just-saved links keep private pages private
+title: Links to private pages stay private
 ---
-When you link a page to a private page and save it, that page and the pages that cite it are now private at once, not only after a moment.
+A page that links to a private page, and each page that cites it, is now private as soon as you save it, and it stays private when you move it or put it in the trash.
