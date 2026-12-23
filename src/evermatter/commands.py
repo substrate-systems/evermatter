@@ -7786,11 +7786,12 @@ def _search_notice(envelope: Mapping[str, Any]) -> str | None:
             or find_module._RECALL_PROJECTION_STALE_COMPONENT in components
         ):
             return _SEARCH_NOTICE_RECENT
-        return _SEARCH_NOTICE_WARMING
-    # The time limit comes before a failed method: a cut search can fall back to keyword and report it
-    # failed, though time ran out, and retrying is the remedy.
+    # The time limit comes before a component that still warms and before a failed method: a cut search can
+    # report either, though time ran out, and retrying is the remedy.
     if envelope.get("budget"):
         return _SEARCH_NOTICE_BUDGET
+    if components:
+        return _SEARCH_NOTICE_WARMING
     # A parser pass is no failed lane: its own registry notice says it (`envelope["notice"]`).
     if any(lane != PARSER_PASS_LANE for lane in envelope.get("degraded") or ()):
         return _SEARCH_NOTICE_DEGRADED
