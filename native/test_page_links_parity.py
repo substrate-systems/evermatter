@@ -13,6 +13,7 @@ from contextlib import closing
 
 import pytest
 from fastmcp import Client
+from test_cited_by_parity import index
 from test_frontmatter_link_targets import _derive_as_before
 from test_managed_collections_migration import coordinator_url  # noqa: F401
 from test_page_citations import publish
@@ -192,6 +193,13 @@ The collection has the title of a page: [[{LOG.removesuffix(".md")}]] [[Tide tab
             for name, text in pages.items():
                 await asyncio.to_thread(save, vault_root, f"{INSIGHTS}/{name}.md", text)
                 await derived(vault_root, f"{INSIGHTS}/{name}.md")
+            # Python says that it could not check the linked files for pictures until the watcher has indexed them.
+            early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": f"{INSIGHTS}/one.md"})
+            assert (early.status, early.reason) == ("not_served", "derivation_behind")
+            await asyncio.to_thread(index, vault_root, PILOTS, LOG)
+            async with asyncio.timeout(60):
+                while any([await asyncio.to_thread(underived, vault_root, manifest) for manifest in (PILOTS, LOG)]):
+                    await asyncio.sleep(0.05)
             for name in pages:
                 args = {"page": f"{INSIGHTS}/{name}.md"}
                 expected = await python_read(client, args, current=vault_root)

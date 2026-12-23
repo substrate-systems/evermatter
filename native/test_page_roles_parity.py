@@ -210,9 +210,11 @@ def surveyed(text: str, header: str = "") -> str:
     return f"---\ntype: insight\n{header}---\n\n# Quay survey\n\n{text}\n"
 
 
-#: Made-up secrets: one of a known form, one that only its characters give away, and that one with a coded character.
+#: Made-up secrets, in parts so that no scanner of the repository takes one for real: one of a known form, one that only
+#: its characters give away, that one with a coded character, and the lines around a private key.
 KNOWN, BARE = "AKIA" + "Q" * 16, (string.ascii_letters + string.digits)[-40:]
 CODED = f"{BARE[:20]}%{ord(BARE[20]):02X}{BARE[21:]}"
+FRAME = "-----{} PRIVATE" + " KEY-----"
 #: Files with a secret or with what looks like one, and what Python does with the whole file.
 HOLDING = {
     **{f"{spec.name} in the text": (surveyed(f"See {spec.samples[0]} there."), "refused")
@@ -222,10 +224,10 @@ HOLDING = {
     "in a value of the header": (surveyed("Dry.", f"kept: {KNOWN}\n"), "refused"),
     # Only the whole file shows these: no field of the reply holds the secret and what makes it one.
     "in a comment of the header": (surveyed("Dry.", f"kept: a # {KNOWN}\n"), "refused"),
-    "behind its label in the header": (surveyed("Dry.", "api_key: Zm9vYmFyYmF6cXV4MTIz\n"), "refused"),
+    "behind its label in the header": (surveyed("Dry.", f"api_key: {BARE[:20]}\n"), "refused"),
     "in the name of a linked page": (surveyed(f"See [[{INSIGHTS}/{BARE}]] there."), "refused"),
     "from the header into the text": (
-        surveyed("-----END PRIVATE KEY-----", "kept: '-----BEGIN PRIVATE KEY-----'\n"), "refused"),
+        surveyed(FRAME.format("END"), f"kept: '{FRAME.format('BEGIN')}'\n"), "refused"),
     # And only a field shows these: Python masks the field, and the file goes out beside it.
     "over two lines of the header": (surveyed("Dry.", f'kept: "{KNOWN[:9]}\\\n  {KNOWN[9:]}"\n'), "scrubbed"),
     "with an escape in the header": (surveyed("Dry.", f'kept: "\\u0041{KNOWN[1:]}"\n'), "scrubbed"),
