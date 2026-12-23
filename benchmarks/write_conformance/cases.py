@@ -38,12 +38,16 @@ class CaseError(ValueError):
     """A line of a private case file that cannot be run as it stands."""
 
 
+BACK = "as it was"
+
+
 class Edit(NamedTuple):
     """What another writer does to the page of this name: ``old`` becomes ``new``, and the page gets the file name ``to``.
 
     Without ``old``, ``new`` is a page that it adds, and without ``new`` it removes the page. A name is a file name, as
     `LIKE` reads it, or a path below the managed folder. It has no ending, but for a file that is no Markdown page. A new
-    page without a path comes beside the tide log.
+    page without a path comes beside the tide log. With ``BACK`` for ``new``, the page that an earlier edit of this name
+    removed comes back as it was.
     """
 
     page: str
@@ -82,6 +86,20 @@ class Case(NamedTuple):
     @property
     def command(self) -> str:
         return self.id.partition("/")[0]
+
+
+def _shown(step: int) -> Step:
+    """A read of the page that this earlier step saved."""
+    return Step("read_page", lambda replies: {"page": replies[step]["path"]}, READ)
+
+
+def _corrected(step: int, title: str) -> Step:
+    """Another source takes the place of the page that this earlier step read."""
+    def arguments(replies: Replies) -> dict[str, Any]:
+        named = {"supersedes": replies[step]["ref"], "expected_hash": replies[step]["content_hash"], "reason": "A wrong day."}
+        return {"title": title, "content": "Not that day, but Friday.\n", "source_kind": "letter", "options": {"correction": named}}
+
+    return Step("save_source", arguments, SAVED)
 
 
 def _read(page: str, part: str | None = None, *, expect: str = READ, external: bool = False) -> Step:
@@ -489,6 +507,36 @@ CASES: tuple[Case, ...] = (
         _read(_MOORING), _read(_MOORING, "history"), _read(_TIDE), _search("winter mooring"),
         _recall("How many ropes does each pier take in winter?"),
     )),
+    # Another source takes the place of a recap, and then someone removes that source. The recap that it replaced stays
+    # out of every answer, so the next one is a new page.
+    Case("save_episode/corrected", (
+        _episode("Sail loft", "Sewed two sails", decided=["Sew on Monday"]), _shown(0), _corrected(1, "Sail loft corrected"),
+        _episode("Sail loft", "Sewed three sails", decided=["Sew on Tuesday"], episode=_reply(0, "episode")), _shown(3),
+        _episode("Sail loft", "Sewed four sails", decided=["Sew on Sunday"], episode=_reply(0, "episode"),
+                 meanwhile=(Edit("%-sail-loft-corrected-%"),)),
+        _shown(5), _search("Sewed four sails"),
+    )),
+    Case("save_episode/corrected_twice", (  # and the last source goes and comes back, with and without a recap in between
+        _episode("Net loft", "Mended two nets", decided=["Mend on Monday"]), _shown(0), _corrected(1, "Net loft corrected"),
+        _shown(2), _corrected(3, "Net loft settled"),
+        _episode("Net loft", "Mended three nets", decided=["Mend on Tuesday"], episode=_reply(0, "episode")), _shown(5),
+        _observe(_ROSTER, "The net loft was swept", meanwhile=(Edit("%-net-loft-settled-%"),)),
+        _observe(_ROSTER, "The net loft was aired", meanwhile=(Edit("%-net-loft-settled-%", new=BACK),)),
+        _episode("Net loft", "Mended four nets", decided=["Mend on Sunday"], episode=_reply(0, "episode")), _shown(9),
+        _observe(_ROSTER, "The net loft was locked", meanwhile=(Edit("%-net-loft-settled-%"),)),
+        _episode("Net loft", "Mended five nets", decided=["Mend at noon"], episode=_reply(0, "episode")), _shown(12),
+        _observe(_ROSTER, "The net loft was opened", meanwhile=(Edit("%-net-loft-settled-%", new=BACK),)),
+        _episode("Net loft", "Mended six nets", decided=["Mend at dusk"], episode=_reply(0, "episode")), _shown(15),
+        _search("Mended six nets"),
+    )),
+    Case("save_episode/corrected_namesake", (  # the recap of another conversation has the same title
+        _episode("Oil shed", "Filled six lamps", decided=["Fill on Monday"]),
+        _episode("Oil shed", "Filled nine lamps", decided=["Fill on Friday"]), _shown(0), _corrected(2, "Oil shed corrected"),
+        _episode("Oil shed", "Filled ten lamps", decided=["Fill on Sunday"], episode=_reply(1, "episode")), _shown(4),
+        _episode("Oil shed", "Filled seven lamps", decided=["Fill on Tuesday"], episode=_reply(0, "episode")), _shown(6),
+        _episode("Oil shed", "Filled no lamps", decided=["Fill at noon"], episode=_reply(1, "episode"),
+                 meanwhile=(Edit("%-oil-shed-corrected-%"),)), _shown(8), _search("Filled no lamps"),
+    )),
     Case("save_episode/same_subject", (
         _episode("Lamp oil", "Bought oil for the lamp", worked_on=["Asked for prices"]),
         _episode("Lamp oil", "Bought more oil", worked_on=["Compared two sellers"]),
@@ -710,6 +758,18 @@ CASES: tuple[Case, ...] = (
         _observe(_ROSTER, "The rota was read before the registry moved", meanwhile=(
             Edit("_Schema/semantic-language-registry.yaml", "kinds: {}\n", "kinds: {}\n# Another hand wrote here.\n"),)),
         _observe(_ROSTER, "The rota was read again"),
+    )),
+    # The id of this page is uncertain, so no note can be saved until someone repairs or removes it.
+    Case("add_observation/meanwhile_page_with_a_key_twice", (
+        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY",
+                 meanwhile=(_page("Ice hook ledger", 0xE7, front="severity: low\nseverity: high\n"),)),
+        _observe(_ROSTER, "The rota has a gap", expect="DUPLICATE_FRONTMATTER_KEY"),
+        _edit(_TIDE, "replace_text", expect="DUPLICATE_FRONTMATTER_KEY", old_text="Tides were logged", new_text="Tides were read"),
+        _create("Ice hook care", "Dry the hooks.\n\n## Observations\n- [finding] A wet hook rusts #harbor",
+                expect="DUPLICATE_FRONTMATTER_KEY"),
+        _episode("Ice hooks", "Sharpened the hooks", worked_on=["Oiled the grips"]),
+        _observe(_ROSTER, "The rota has no gap", meanwhile=(Edit("Ice hook ledger", "severity: low\n", ""),)),
+        _observe(_ROSTER, "The rota is full"),
     )),
     Case("save_episode/meanwhile_same_title", (
         _episode("Ice breaking plan", "Planned to break the ice", worked_on=["Sharpened the saws"],

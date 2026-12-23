@@ -81,8 +81,13 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let now = DateTime::at(given.at_ns);
     let second = DateTime { micros: 0, ..now }.iso('T').replace("+00:00", "Z");
     let revisions = revisions(store, &inputs, &rules.folder, &key, group)?;
-    let is_live = |held: &&Revision| !matches!(&held.fields.get("status"), Some(V::Str(status)) if casefold(status) == "superseded");
-    let head = revisions.iter().filter(is_live).last();
+    let mut speaking = Vec::new();
+    for held in &revisions {
+        let is_corrected = identity(&held.fields)?.id.is_some_and(|id| rules.corrected.contains(&id));
+        speaking.extend((!is_corrected).then_some(held));
+    }
+    let is_live = |held: &&&Revision| !matches!(&held.fields.get("status"), Some(V::Str(status)) if casefold(status) == "superseded");
+    let head = speaking.iter().filter(is_live).last().copied();
     let shown =
         Shown { title: &recap.title, summary: &recap.summary, digest: &digest, client: recap.client.as_deref(), body: &recap.body() };
 
@@ -122,7 +127,7 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     ]);
     let answer = committed(given, ("path", J::str(&path)), 0, leaf, &[]);
     let texts = |items: Vec<&String>| J::Arr(items.into_iter().map(J::str).collect());
-    let pages = revisions.iter().map(|held| &held.path).chain(is_new.then_some(&path));
+    let pages = speaking.iter().map(|held| &held.path).chain(is_new.then_some(&path));
     let bound = J::obj([
         ("client", recap.client.as_ref().map_or(J::Null, J::str)),
         ("about", texts(about.iter().collect())),

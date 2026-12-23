@@ -248,10 +248,12 @@ class Core:
 
 def register_core(vault: Path, core: Core) -> None:
     try:
-        from evermatter import save_door
+        from evermatter import save_door, save_route
     except ImportError:
         return  # a release from before the save core, which the proof also runs against
     from evermatter.collection_store import connection
+
+    save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 
     # The proof is about caches. Its two processes write in turn, so the damage that the check prevents cannot occur.
     connection.wal_reset_fixed = lambda *_version: True

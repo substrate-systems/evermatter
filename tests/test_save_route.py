@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,6 +31,12 @@ def sound_sqlite(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(connection, "wal_reset_fixed", lambda *_: True)
 
 
+@pytest.fixture
+def all_open(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A release that lets every ported command be switched on."""
+    monkeypatch.setattr(save_route, "_OPEN", PORTED)
+
+
 def _states() -> list[str]:
     return [save_route.state(command) for command in ("add_observation", "save_episode")]
 
@@ -40,7 +47,41 @@ def test_every_command_is_off_until_someone_switches_it_on(sound_sqlite: None) -
     assert [save_route.state(command) for command in PORTED] == ["off"] * len(PORTED)
 
 
-def test_a_command_is_switched_without_a_restart(sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+def test_no_setting_sends_another_command_than_add_observation_to_the_core(
+    tmp_path: Path, state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
+    """Catches a save that the core makes for a command which this release does not trust it with: through the
+    environment, a config file that another release left, or the grouped command that also carries the open one."""
+    for command in PORTED:
+        monkeypatch.setenv(f"{save_route.SETTING_PREFIX}{command.upper()}", "on")
+    mode.config_path().write_text(json.dumps({save_route.CONFIG_KEY: dict.fromkeys(PORTED, "on")}), "utf-8")
+    sent = []
+
+    def asked(_manager, _root, public, *_wire, **_keys):
+        sent.append(public)
+        raise save_route._Passed("asked")
+
+    monkeypatch.setattr(save_route, "_save", asked)
+    for name, carried in save_route._CARRIED.items():
+        for public in carried:
+            monkeypatch.setattr(save_route.public_surface, "spelled", lambda *_, public=public: (public, {}))
+            leaf = SimpleNamespace(name=name, leaf=lambda _root, public=public: f"{public} is made here")
+            made = save_route.run(SimpleNamespace(), leaf, (tmp_path,), {}, key=None, public_key=None)
+            assert made == (f"{public} is made here", None)
+    assert sent == ["add_observation"]
+
+    assert save_route.status()["commands"] == {
+        **dict.fromkeys(PORTED, {"state": "off", "reason": "not_open"}), "add_observation": {"state": "on"}}
+    with pytest.raises(SystemExit) as refused:
+        cli.main(["save-core", "on", "add_observation", "create_note"])
+    assert refused.value.code == 2 and "keeps create_note in the service" in capsys.readouterr().err
+    assert cli.main(["save-core", "off"]) == 0
+    assert not any(map(save_route.is_on, PORTED))
+
+
+def test_a_command_is_switched_without_a_restart(
+    sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch, capsys,
+) -> None:
     """Catches a switch that only a new process follows, one that a restart with the old environment takes back, and
     a config file whose ``off`` cannot be read and that so leaves the core on."""
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
@@ -62,7 +103,7 @@ def test_a_command_is_switched_without_a_restart(sound_sqlite: None, monkeypatch
 
 
 def test_no_command_is_on_with_a_sqlite_that_two_writers_can_damage(
-    state_dir: Path, monkeypatch: pytest.MonkeyPatch, capsys,
+    state_dir: Path, all_open: None, monkeypatch: pytest.MonkeyPatch, capsys,
 ) -> None:
     """Catches a core that commits beside a service whose SQLite has the WAL-reset bug, and a status that hides it."""
     monkeypatch.setenv("EVERMATTER_SAVE_CORE_SAVE_EPISODE", "on")
@@ -96,7 +137,7 @@ def test_the_core_is_told_the_policy_and_the_lease_that_stand_now(tmp_path: Path
 
 
 def test_the_status_says_what_the_serving_process_counted(
-    state_dir: Path, sound_sqlite: None, monkeypatch: pytest.MonkeyPatch,
+    state_dir: Path, sound_sqlite: None, all_open: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Catches a status that shows its own process's zeros for the service's saves, and one that fails on the count of
     a command that only a later release sends."""

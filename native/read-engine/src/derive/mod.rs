@@ -30,7 +30,7 @@ pub(crate) mod resolve;
 pub(crate) mod rows;
 mod rows_lexical;
 mod rows_page;
-mod scopes;
+pub(crate) mod scopes;
 pub mod standing;
 mod stem;
 mod stored;

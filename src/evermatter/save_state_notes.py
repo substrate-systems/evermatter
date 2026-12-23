@@ -347,7 +347,7 @@ def _new_types(vault_root: Path, owners: tuple[indexes._NotesOwner, ...]) -> dic
 
 def corrected(vault_root: Path) -> list[str]:
     """The ids of the Sources that another one corrected. A citation of such a one goes to its successor."""
-    return sorted(receipt.stem for receipt in source_corrections.receipt_root(vault_root).glob("*.json"))
+    return sorted(source_corrections.replaced_identities(vault_root))
 
 
 def new(vault_root: Path) -> dict[str, object] | None:

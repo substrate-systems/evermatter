@@ -41,9 +41,10 @@ ON = {**{f"{save_route.SETTING_PREFIX}{command.upper()}": "on" for command in sa
 FAULTS = """
 import os, signal, threading
 from pathlib import Path
-from evermatter import read_engine_client, save_protocol
+from evermatter import read_engine_client, save_protocol, save_route
 from evermatter.governance import policy
 
+save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 sent = save_protocol.SaveClient.save
 
 def ask(self, *arguments, **options):
