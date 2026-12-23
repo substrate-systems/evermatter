@@ -7694,13 +7694,7 @@ class EpistemicGraphIndex:
             with conn:
                 # A full rebuild starts a new proof; it must not retain invalid old rows.
                 graph_publication.withdraw(conn)
-                conn.execute("DELETE FROM graph_edges")
-                conn.execute("DELETE FROM graph_unit_links")
-                conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
-                conn.execute("DELETE FROM graph_nodes")
-                conn.execute("DELETE FROM graph_parent_refs")
-                conn.execute("DELETE FROM graph_dependencies")
-                conn.execute("DELETE FROM graph_dependency_coverage")
+                _delete_derived_rows(conn)
                 conn.execute("DELETE FROM graph_meta WHERE key = 'schema_version'")
                 conn.execute(
                     "DELETE FROM graph_meta WHERE key = ?",
@@ -14774,6 +14768,30 @@ def _bump_generation(conn: sqlite3.Connection) -> None:
         "INSERT INTO graph_meta(key, value) VALUES ('generation', '1') "
         "ON CONFLICT(key) DO UPDATE SET value = CAST(value AS INTEGER) + 1"
     )
+
+
+def _delete_derived_rows(conn: sqlite3.Connection) -> None:
+    """Remove every row that the graph derives from pages; `graph_meta` keeps its own history."""
+    conn.execute("DELETE FROM graph_edges")
+    conn.execute("DELETE FROM graph_unit_links")
+    conn.execute(f"DELETE FROM {UNIT_CATEGORIES}")
+    conn.execute("DELETE FROM graph_nodes")
+    conn.execute("DELETE FROM graph_parent_refs")
+    conn.execute("DELETE FROM graph_dependencies")
+    conn.execute("DELETE FROM graph_dependency_coverage")
+
+
+def clear_derived_rows(conn: sqlite3.Connection) -> None:
+    """Empty the graph in the caller's transaction, for an owner that derives every page again.
+
+    That owner admits no reader before then. A unit link projection that was current stays current:
+    it is as empty as the graph that it projects.
+    """
+    current = unit_links_generation_current(conn)
+    _delete_derived_rows(conn)
+    _bump_generation(conn)
+    if current:
+        stamp_unit_links_generation(conn)
 
 
 def unit_links_generation_current(conn: sqlite3.Connection) -> bool:

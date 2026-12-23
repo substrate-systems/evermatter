@@ -1489,6 +1489,36 @@ def test_corrupt_head_locator_is_reported_refused_and_reconciled(
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
 
 
+def test_a_head_locator_may_spell_its_folder_as_the_other_layout_and_no_other_way(vault: Path) -> None:
+    """A relayout leaves the head at the old place. Defect that a wider rule would bring: a head that somebody changed
+    would vouch for a receipt file in another folder."""
+    event = receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []}, critical=True)
+    instance = event["instance_id"]
+    [month] = (vault / "Knowledge Base" / "_Governance" / "events" / instance).glob("*.jsonl")
+    copies = [f"Archive/_Governance/events/{instance}/{month.name}", f"_Governance/events/{'0' * 32}/{month.name}"]
+    for copy in copies:
+        (vault / copy).parent.mkdir(parents=True)
+        shutil.copy2(month, vault / copy)
+
+    def append_from(locator: str, offset: int = 0) -> None:
+        with closing(store.open_connection(vault)) as sidecar:
+            sidecar.execute("UPDATE receipts_head SET path=?, byte_offset=?", (locator, offset))
+            sidecar.commit()
+        receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
+
+    other = f"_Governance/events/{instance}"
+    for locator in (
+        *copies, f"/{other}/{month.name}", f"{other}/../{instance}/{month.name}", f"{other}/notes.jsonl",
+        f"{other}/{instance}/{month.name}",
+    ):
+        with pytest.raises(receipts.ReceiptError, match="locator"):
+            append_from(locator)
+    with pytest.raises(receipts.ReceiptError, match="locator"):
+        append_from(f"{other}/{month.name}", offset=1)  # the record at the offset still decides
+    append_from(f"{other}/{month.name}")
+    assert receipts.verify_chain(vault)["valid"] is True
+
+
 def test_verify_reports_a_non_newline_terminated_final_record_as_truncated(vault: Path) -> None:
     receipts.append_event(vault, event_type="disclosure", payload={"outcomes": []})
     path = next((vault / "Knowledge Base" / "_Governance" / "events").rglob("*.jsonl"))

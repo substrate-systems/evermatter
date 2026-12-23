@@ -346,7 +346,7 @@ A command that takes a path from a restricted caller SHALL answer a path that a 
 #### Scenario: A guess sent beside the page that holds it
 
 - **WHEN** a restricted caller asks a command about a page or a collection that holds a guessed path, and sends the guess in another path argument of the same call
-- **THEN** the answer shows the guess only in the field that repeats the argument, in `path` or `paths` where it names an item of the answer, and in `outcome`, and the stored value reads as it does without that argument
+- **THEN** the answer shows the guess only in the field that repeats the argument, in `path` or `paths` where it names an item of the answer, in `outcome`, and in a warning about the argument by the rules for prose, and the stored value reads as it does without that argument
 - **AND** the answer is the same whether a withheld file has the path or none does
 
 #### Scenario: A path that a command only repeats

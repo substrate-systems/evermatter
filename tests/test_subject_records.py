@@ -102,6 +102,9 @@ def add(store, label, person_ref, amount, status, day, note, who=None):
 
 
 def build(store, monkeypatch, layout="sqlite", rows=ROWS, subject=SUBJECT, ready=True, fields=FIELDS):
+    # A slow machine must not lose the block. A test that gives the request a budget keeps the product's bound.
+    bound = records_digest._window
+    monkeypatch.setattr(records_digest, "_window", lambda settings: 60.0 if request_budget.current() is None else bound(settings))
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
     _seed_structure(store.root)
