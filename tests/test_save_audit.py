@@ -40,6 +40,9 @@ pytestmark = pytest.mark.timeout(600)
 
 GAMMA, DELTA, OMEGA, SIGMA = (f"Knowledge Base/Notes/{name} log.md" for name in ("Gamma", "Delta", "Omega", "Sigma"))
 
+#: A file of the review state, which no page row is derived from.
+TIDES = "Knowledge Base/_Schema/invented-tides.json"
+
 
 def body(title: str, text: str) -> bytes:
     return f"---\ntitle: {title}\ntype: note\n---\n# {title}\n\n{text}\n".encode()
@@ -124,11 +127,12 @@ def audited(root: Path) -> dict:
 def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, writer):  # noqa: F811
     """Catches a core that derives wrong rows, one that stores other bytes than it committed, and an audit that counts
     a page it could not judge as an equal one. Catches one, too, that finds each page different whose file was written
-    after its rows."""
+    after its rows, and one that ends at a file without a page row."""
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the tide in [[Beta]]."))
     # The bytes of the save before this one stand in this one's journal, so the audit can still prove them.
     core_save(stored, writer, "add_observation", ALPHA, body("Alpha", "The keeper logs the wind in [[Beta]]."))
     core_save(stored, writer, "create_note", GAMMA, body("Gamma log", "The tide table by [[Alpha]]."))
+    core_save(stored, writer, "create_note", TIDES, b'{"tide": "high"}\n')
     core_save(stored, writer, "edit_note", DELTA, body("Delta log", "The keeper logs rain."))
     core_save(stored, writer, "save_episode", BETA, body("Beta", "The tide table."), journal=False)
     core_save(stored, writer, "save_source", OMEGA, body("Omega log", "The keeper logs snow."))
@@ -141,7 +145,7 @@ def test_an_audit_names_the_command_of_each_fault_and_changes_nothing(stored, wr
     later = {"changed_since": 1}
     assert sound["commands"] == {
         "add_observation": {"text": figures(2), "rows": figures(1, unchecked=later)},
-        "create_note": {"text": figures(1), "rows": figures(1)}, "edit_note": {"text": figures(1), "rows": figures(1)},
+        "create_note": {"text": figures(2), "rows": figures(2)}, "edit_note": {"text": figures(1), "rows": figures(1)},
         "save_source": {"text": figures(0, unchecked=later), "rows": figures(0, unchecked=later)},
     }
     assert sound["python"]["rows"]["checked"] and not sound["python"]["rows"]["different"]

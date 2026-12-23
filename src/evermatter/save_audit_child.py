@@ -223,10 +223,13 @@ class Again:
         own time into the stored page, and nothing says the first one any more. So the row is only asked to be no later
         than the file; `benchmarks/write_conformance` compares the time itself, on a clock that both writers share.
         """
-        address, at = Address(STORE, "pages", (path,)), columns[STORE, "pages"].index("mtime_ns")
+        address = Address(STORE, "pages", (path,))
+        if address not in derived or address not in stored:
+            return  # a file of the review state, for one, has no such row
+        at = columns[STORE, "pages"].index("mtime_ns")
         file = self._conn.execute("SELECT mtime_ns FROM store_manifest JOIN store_pages USING (path, revision, sha256, mtime_ns) "
                                   "WHERE path = ?", (path,)).fetchone()
-        if file and address in derived and address in stored and stored[address][at] < file[0]:
+        if file and stored[address][at] < file[0]:
             derived[address] = (*derived[address][:at], stored[address][at], *derived[address][at + 1:])
 
 
