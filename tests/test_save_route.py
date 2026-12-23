@@ -10,7 +10,15 @@ from types import SimpleNamespace
 import pytest
 
 from evermatter import __main__ as cli
-from evermatter import metrics, mode, read_engine_client, resource_status, save_protocol, save_route
+from evermatter import (
+    corpus_aware,
+    metrics,
+    mode,
+    read_engine_client,
+    resource_status,
+    save_protocol,
+    save_route,
+)
 from evermatter.collection_store import connection
 from evermatter.governance import policy
 
@@ -200,11 +208,28 @@ def test_the_files_of_a_save_are_held_once_around_both_writers(
                      "only python": ["held", "python", "let go"]}[by]
 
 
-def test_a_save_without_files_holds_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_text_holds_no_file_and_is_compared_after_its_commit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Catches a text that the core stored beside one that the person has already, with no word of it."""
+    steps: list[object] = []
+
+    def save(*_arguments: object, file: object, **_named: object) -> dict:
+        steps.append(("core", file))
+        return {"warnings_count": 1, "leaf_result": {"source": {"path": "Sources/boats.md", "warnings": ["a name was cut"]}}}
+
+    def compared(_root: Path, **draft: str) -> list[str]:
+        steps.append(draft)
+        return ["near to another"]
+
     monkeypatch.setattr(save_route, "is_on", lambda command: command == "save_source")
     monkeypatch.setattr(save_route.public_surface, "spelled", lambda _command, arguments: ("save_source", arguments))
-    monkeypatch.setattr(save_route, "_save", lambda *_arguments, file, **_named: {"leaf_result": file})
+    monkeypatch.setattr(save_route, "_save", save)
+    monkeypatch.setattr(corpus_aware, "capture_warnings", compared)
     monkeypatch.setitem(save_route._FILED, "save_source", lambda *_arguments: pytest.fail("nothing is to be held"))
     command = SimpleNamespace(name="capture_source", leaf=None)
 
-    assert save_route.run(None, command, (tmp_path,), {"text": "a text"}, key=None, public_key=None)[0] is None
+    answer, terminal = save_route.run(
+        None, command, (tmp_path,), {"title": "Boats", "content": "Nine boats."}, key=None, public_key=None)
+
+    assert steps == [("core", None), {"self_path": "Sources/boats.md", "title": "Boats", "body": "Nine boats."}]
+    assert answer["source"]["warnings"] == ["a name was cut", "near to another"]
+    assert terminal is not None and terminal["warnings_count"] == 2

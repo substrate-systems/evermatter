@@ -310,7 +310,7 @@ def test_a_file_whose_title_is_near_to_a_source_says_so(root: Path, monkeypatch:
     said = [f"near-duplicate: {near}"] if is_on else []
     assert row["warnings"] == ["a name was cut", *said, "the job waits"], "Python words them in this order"
     assert terminal["warnings_count"] == len(row["warnings"])
-    assert asked == ([{"title": "Winch list", "body": ""}] if is_on else [])
+    assert asked == ([{"title": "Winch list", "body": "", "strict": True}] if is_on else [])
 
 
 def test_the_hook_is_the_one_of_the_route() -> None:

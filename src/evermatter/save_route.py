@@ -354,6 +354,8 @@ def run(
                              file=None if filed is None else filed.state)
             if filed is not None:
                 filed.follow(terminal)
+            elif public == "save_source":
+                _advise_text(root, wire, terminal)
             return terminal["leaf_result"], terminal
         except _Passed as passed:
             metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
@@ -363,6 +365,17 @@ def run(
         held = key is not None and manager.idempotency.holds(key, token)
         with save_settle.serving(token if held else None):
             return command.leaf(*injected, **arguments), None
+
+
+def _advise_text(root: Path, wire: Mapping[str, Any], terminal: dict[str, Any]) -> None:
+    """Say of a kept text what it is near to. The core has no vectors, and says nothing of it. The hook of a file does this
+    for a file."""
+    from . import corpus_aware
+
+    source = terminal["leaf_result"]["source"]
+    source["warnings"] = [*source["warnings"], *corpus_aware.capture_warnings(
+        root, self_path=source["path"], title=wire["title"], body=wire["content"])]
+    terminal["warnings_count"] = len(source["warnings"])
 
 
 def _save(

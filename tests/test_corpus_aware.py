@@ -293,6 +293,22 @@ def test_a_capture_that_another_writer_committed_gets_the_warnings_of_add(
     assert corpus_aware.capture_warnings(vault, self_path=result.path, title="Harbor capture", body="Boats.") == result.warnings
 
 
+@pytest.mark.parametrize("fault", ["cold", "broken", "late"])
+def test_a_capture_that_could_not_be_compared_says_so(vault, _no_embed_writes, monkeypatch, fault) -> None:
+    """A person who hears nothing takes the text for new."""
+    def scores(*_arguments, **options):
+        if fault == "broken":
+            raise ValueError("an invented fault")
+        return corpus_aware._skip_overlap("embeddings_warming", strict=options["strict"])
+
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", scores)
+    if fault == "late":
+        monkeypatch.setattr("evermatter.request_budget.skipped_at_deadline", lambda _stage: True)
+        monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_arguments, **_options: pytest.fail("too late"))
+    said = corpus_aware.capture_warnings(vault, self_path="Sources/Other/boats.md", title="Boats", body="Boats.")
+    assert said == [corpus_aware.CAPTURE_UNCOMPARED]
+
+
 def test_add_path_composes_declared_rival_filter(
     vault, source_schema, _no_embed_writes, monkeypatch
 ) -> None:
