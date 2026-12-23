@@ -395,6 +395,27 @@ def emit_write_advisory_groups(
     ]
 
 
+def capture_warnings(vault_root: Path, *, self_path: str, title: str, body: str) -> list[str]:
+    """What ``add.add`` warns of a new Source beside what is stored, for a Source that another writer committed.
+
+    ``add`` looks before its commit. After one the new page itself is left out, and the answer is the same.
+    """
+    if os.environ.get("EVERMATTER_DISABLE_EMBEDDINGS"):
+        return []
+    try:
+        cosines = _best_cosine_per_file(vault_root, title=title, body=body)
+        duplicates = detect_duplicates(
+            vault_root, title=title, body=body, self_path=self_path, types_filter=["source"], precomputed=cosines)
+        overlaps = detect_contradictions(vault_root, title=title, body=body, self_path=self_path, precomputed=cosines)
+        return emit_write_advisory_groups(
+            vault_root, self_path=self_path,
+            groups=[("near-duplicate", duplicates), *detected_overlap_advisory_groups(overlaps)],
+            apply_declared_pair_filter=True)
+    except Exception as error:  # noqa: BLE001 - advisories never break a capture
+        log.debug("the advisories of a committed capture failed (non-fatal): %s", error)
+        return []
+
+
 def emitted_write_advisory_groups(
     vault_root: Path,
     *,

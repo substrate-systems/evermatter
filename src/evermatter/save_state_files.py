@@ -8,6 +8,7 @@ the hold, is settled once, by what became of the file.
 from __future__ import annotations
 
 import logging
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import TYPE_CHECKING, Any
 from . import (
     add,
     client_artifacts,
+    corpus_aware,
     document_containers,
     held_uploads,
     media_previews,
@@ -35,6 +37,9 @@ logger = logging.getLogger(__name__)
 
 #: The largest file that the core copies, which it does inside the time that a save has. `filed.rs` names the same.
 MAX_BYTES = 8 << 20
+#: How many calls hold a file here at once. The intake's own bound is for its short checks of fetched files, which a save
+#: that waits for the store must not refuse.
+_SLOTS = threading.BoundedSemaphore(2)
 
 
 @contextmanager
@@ -42,7 +47,7 @@ def hold(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> Iterator
     """Hold the file that this call names. A call that names anything but one upload stays with this process whole."""
     attempt = write_intake_inputs.current_source_attempt(root)
     if isinstance(attempt, write_intake_inputs.BorrowedSource):  # the intake holds it, and settles it
-        yield _filed(manager, root, attempt)
+        yield _filed(manager, root, wire, attempt)
         return
     if attempt is not None or not _is_one_upload(wire):
         yield Filed(None, _nothing)
@@ -50,7 +55,7 @@ def hold(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> Iterator
     with ExitStack() as held:
         borrowed = None
         try:
-            borrowed = held.enter_context(write_intake_inputs.borrow_source(root, wire["files"]))
+            borrowed = held.enter_context(write_intake_inputs.borrow_source(root, wire["files"], slots=_SLOTS))
         except OpError:  # too many are held at once. This process's own save has no such bound
             logger.debug("an upload could not be held for the save core", exc_info=True)
         if borrowed is None:
@@ -59,7 +64,7 @@ def hold(manager: LeaseManager, root: Path, wire: Mapping[str, Any]) -> Iterator
         held.enter_context(write_intake_inputs.source_attempt(root, borrowed))
         artifacts = [*borrowed.files.values()]
         try:
-            yield _filed(manager, root, borrowed)
+            yield _filed(manager, root, wire, borrowed)
         finally:
             if any(map(_is_settled, artifacts)):  # by this process's own save, which settles what it was given
                 borrowed.files.clear()
@@ -69,12 +74,13 @@ def _is_one_upload(wire: Mapping[str, Any]) -> bool:
     """Whether the call names one held upload and nothing that decides about files in another way.
 
     Only such a call is held before its command looks at it: any other handle would be fetched here, and a correction or
-    an adoption claims its file itself.
+    an adoption claims its file itself. A call without a title or a kind is refused before any file is claimed.
     """
     files, options = wire["files"], wire.get("options") or {}
     return (
         isinstance(files, list) and len(files) == 1 and isinstance(files[0], Mapping)
         and held_uploads.is_held_reference(files[0].get("download_url"))
+        and all(isinstance(wire.get(name), str) and wire[name].strip() for name in ("title", "source_kind"))
         and all(value is None or name == "expected_sha256" for name, value in options.items())
     )
 
@@ -84,7 +90,9 @@ def _is_settled(artifact: client_artifacts.StagedArtifact) -> bool:
     return not artifact.path.exists() or any(file.path == artifact.path for file in write_intake_pins.waiting())
 
 
-def _filed(manager: LeaseManager, root: Path, borrowed: write_intake_inputs.BorrowedSource) -> Filed:
+def _filed(
+    manager: LeaseManager, root: Path, wire: Mapping[str, Any], borrowed: write_intake_inputs.BorrowedSource,
+) -> Filed:
     if len(borrowed.refusals) != 1 or len(borrowed.files) != 1 or borrowed.refusals[0] is not None:
         return Filed(None, _nothing)
     [artifact] = borrowed.files.values()
@@ -94,7 +102,7 @@ def _filed(manager: LeaseManager, root: Path, borrowed: write_intake_inputs.Borr
         logger.warning("an upload could not be stated to the save core (%s)", type(error).__name__,
                        exc_info=logger.isEnabledFor(logging.DEBUG))
         stated = None
-    return Filed(None, _nothing) if stated is None else Filed(stated, _follower(manager, root, borrowed, artifact))
+    return Filed(None, _nothing) if stated is None else Filed(stated, _follower(manager, root, wire, borrowed, artifact))
 
 
 def state(root: Path, artifact: client_artifacts.StagedArtifact) -> dict[str, Any] | None:
@@ -103,7 +111,9 @@ def state(root: Path, artifact: client_artifacts.StagedArtifact) -> dict[str, An
 
     record = (artifact.held.record or {}) if artifact.held is not None else None
     if (record is None or record.get("import_key") is not None or artifact.pinned is not None
-            or artifact.diarize is not None or artifact.tracks is not None or artifact.size > MAX_BYTES):
+            or artifact.diarize is not None or artifact.tracks is not None or artifact.size > MAX_BYTES
+            or len(artifact.file_id) > client_artifacts._MAX_FILE_ID_CHARS
+            or len(artifact.content_type or "") > client_artifacts._MAX_CONTENT_TYPE_CHARS):
         return None
     name = artifact.filename
     try:
@@ -129,7 +139,7 @@ def state(root: Path, artifact: client_artifacts.StagedArtifact) -> dict[str, An
 
 
 def _follower(
-    manager: LeaseManager, root: Path, borrowed: write_intake_inputs.BorrowedSource,
+    manager: LeaseManager, root: Path, wire: Mapping[str, Any], borrowed: write_intake_inputs.BorrowedSource,
     artifact: client_artifacts.StagedArtifact,
 ) -> Callable[[dict[str, Any]], None]:
     def follow(terminal: dict[str, Any]) -> None:
@@ -139,6 +149,8 @@ def _follower(
         leaf = terminal["leaf_result"]
         [row] = leaf["files"]
         borrowed.refusals[0] = row  # the file is stored from here on, whatever fails below
+        # The core has no vectors, so what the title is near to is found here. The page describes a file and is no text.
+        row["warnings"] += corpus_aware.capture_warnings(root, self_path=row["page"], title=wire["title"], body="")
         client_artifacts._schedule_media(
             manager, root, row["stored_path"], row["warnings"], kept="the original", operation="capture_source_media")
         terminal["warnings_count"] = mutation_terminal._warning_count(leaf)

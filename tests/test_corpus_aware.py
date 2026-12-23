@@ -274,6 +274,25 @@ def test_add_surfaces_overlap_warning(
     assert any("overlaps active note" in w for w in res.warnings), res.warnings
 
 
+@pytest.mark.parametrize("cosine", [0.86, 0.97], ids=["overlap", "near-duplicate"])
+def test_a_capture_that_another_writer_committed_gets_the_warnings_of_add(
+    vault, source_schema, _no_embed_writes, monkeypatch, cosine
+) -> None:
+    """``capture_warnings`` looks after the commit, when the page itself may be found too."""
+    folder, type_ = ("Sources/Other", "source") if cosine > 0.9 else ("Notes/Insights", "insight")
+    near = _seed_md(vault, f"{folder}/old-harbor.md", type_=type_)
+    scores = {near: cosine}
+    monkeypatch.setattr(corpus_aware, "_best_cosine_per_file", lambda *_arguments, **_options: scores)
+    monkeypatch.setattr(corpus_aware, "_dup_threshold", lambda: 0.92)
+    monkeypatch.setattr(corpus_aware, "_contradiction_floor", lambda: 0.8)
+    draft = {"title": "Harbor capture", "content": "Boats."}
+    result = add_module.add(vault, source_schema, source_type="correspondence", **draft)
+    assert len(result.warnings) == 1, result.warnings
+
+    scores[result.path] = 1.0
+    assert corpus_aware.capture_warnings(vault, self_path=result.path, title="Harbor capture", body="Boats.") == result.warnings
+
+
 def test_add_path_composes_declared_rival_filter(
     vault, source_schema, _no_embed_writes, monkeypatch
 ) -> None:
