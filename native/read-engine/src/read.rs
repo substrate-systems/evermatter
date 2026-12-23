@@ -12,8 +12,8 @@
 
 use std::collections::BTreeSet;
 use std::fs;
-use std::io;
-use std::os::unix::fs::MetadataExt;
+use std::io::{self, Read};
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::Instant;
@@ -54,6 +54,12 @@ const INERT_ENTRY_KEYS: [&str; 4] = ["label", "description", "attributes", "guid
 /// `page_ids._ID_PATTERN` and `HEAD_CHARS`: a short id is 7 base32 characters, a dot and 4 more.
 const HEAD_CHARS: usize = 7;
 const VERSION_CHARS: usize = 4;
+
+/// The file and the type of a collection's manifest (`structured_collections.MANIFEST_FILENAME`).
+const MANIFEST_FILE: &str = "_collection.md";
+const MANIFEST_TYPE: &str = "collection";
+
+const NANOS: i64 = 1_000_000_000;
 
 /// The `read` part of a request's `state`, as `read_engine_client.read_frame_state` builds it.
 #[derive(Debug, Deserialize)]
@@ -468,7 +474,8 @@ fn name_of(page: &str, state: &State) -> Result<Name, Reason> {
     }
     if page.contains('/') {
         let stored = |path: &String| path.starts_with(&state.vault.managed_prefix) && path.ends_with(".md");
-        let named = spellings(page, state).into_iter().find(stored).filter(|path| served_path(path, state));
+        let served = |path: &String| served_path(path, state) || manifest_path(path, state);
+        let named = spellings(page, state).into_iter().find(stored).filter(served);
         return named.map(Name::Path).ok_or(Reason::NameUnresolved);
     }
     // A link's own marks (`vault.split_wikilink_target`) make Python look up a part of the name first, and a
@@ -517,6 +524,23 @@ fn spellings(raw: &str, state: &State) -> Vec<String> {
 /// no reserved name, scan skip, collection layer or skill rule touches. Python answers such a path
 /// from the store row as written (page_names.py:153 `resolve_reference`, reserved_paths.classify_logical).
 fn served_path(path: &str, state: &State) -> bool {
+    !path.ends_with(MANIFEST_FILE) && plain_path(path, state) && !layered(path, state)
+}
+
+/// The manifest of a collection: the one page of a collection layer that this port reads.
+fn manifest_path(path: &str, state: &State) -> bool {
+    path.rsplit('/').next() == Some(MANIFEST_FILE) && plain_path(path, state) && layered(path, state)
+}
+
+/// Whether a path is at or below the root of a collection layer.
+fn layered(path: &str, state: &State) -> bool {
+    let path = path.to_lowercase();
+    state.vault.layer_roots.iter().any(|layer| {
+        path.strip_prefix(&layer.to_lowercase()).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+    })
+}
+
+fn plain_path(path: &str, state: &State) -> bool {
     let Some(below) = path.strip_prefix(&state.vault.managed_prefix) else {
         return false;
     };
@@ -525,7 +549,7 @@ fn served_path(path: &str, state: &State) -> bool {
     let Some(stem) = leaf.strip_suffix(".md") else {
         return false;
     };
-    if !folders.iter().chain([&stem]).all(|segment| plain_segment(segment)) {
+    if !folders.iter().all(|folder| plain_segment(folder)) || !(plain_segment(stem) || *leaf == MANIFEST_FILE) {
         return false;
     }
     let skipped = |segment: &&str| {
@@ -552,12 +576,7 @@ fn served_path(path: &str, state: &State) -> bool {
     let reserved = state.reserved.exact.iter().chain(&state.reserved.trees).any(|entry| {
         under(entry.as_str(), &folded_below) || under(entry.as_str(), &folded_path)
     });
-    let layered = state
-        .vault
-        .layer_roots
-        .iter()
-        .any(|layer| under(layer.to_ascii_lowercase().as_str(), &folded_path));
-    !reserved && !layered
+    !reserved
 }
 
 /// No folder on the way to the page is a symlink (the resolver refuses one as an unsafe path).
@@ -646,7 +665,7 @@ fn identity(frontmatter: &Y, keys: &[String]) -> Result<Identity, Reason> {
 struct Page {
     path: String,
     sha256: String,
-    mtime_ns: i64,
+    mtime: f64,
     revision: i64,
     /// Whether the page has a header. One without it reads as an empty mapping.
     headed: bool,
@@ -692,7 +711,7 @@ impl Page {
         path: String,
         bytes: Vec<u8>,
         sha256: String,
-        mtime_ns: i64,
+        mtime: f64,
         revision: i64,
         control: &Control,
     ) -> Result<Page, Reason> {
@@ -715,19 +734,12 @@ impl Page {
         Ok(Page {
             path,
             sha256,
-            mtime_ns,
+            mtime,
             revision,
             headed,
             frontmatter,
             body,
         })
-    }
-
-    /// `StoredPage.mtime` (vault_store/read.py:68): whole seconds plus the nanoseconds over 1e9.
-    fn mtime(&self) -> f64 {
-        let seconds = self.mtime_ns.div_euclid(1_000_000_000);
-        let nanos = self.mtime_ns.rem_euclid(1_000_000_000);
-        seconds as f64 + nanos as f64 / 1e9
     }
 }
 
@@ -938,9 +950,39 @@ impl Reader<'_> {
             .optional()
             .map_err(self.fail(Reason::StoreError))?;
         row.map(|(body, sha256, mtime_ns, revision)| {
-            Page::parse(path.to_owned(), body, sha256, mtime_ns, revision, self.control)
+            // `StoredPage.mtime` (vault_store/read.py:68): whole seconds plus the nanoseconds over 1e9.
+            let (seconds, nanos) = (mtime_ns.div_euclid(NANOS), mtime_ns.rem_euclid(NANOS));
+            Page::parse(path.to_owned(), body, sha256, seconds as f64 + nanos as f64 / 1e9, revision, self.control)
         })
         .transpose()
+    }
+
+    /// The page at a path that a name led to.
+    fn found(&self, path: &str) -> Result<Page, Reason> {
+        match manifest_path(path, self.state) {
+            true => self.manifest(path),
+            false => self.page(path)?.ok_or(Reason::NameUnresolved),
+        }
+    }
+
+    /// The manifest of a collection, which Python reads from its file: the store keeps its text only as parsed.
+    fn manifest(&self, path: &str) -> Result<Page, Reason> {
+        let generation: Option<i64> = self
+            .conn
+            .query_row("SELECT generation FROM collections WHERE manifest_path = ?", [path], |row| row.get(0))
+            .optional()
+            .map_err(self.fail(Reason::StoreError))?;
+        let generation = generation.ok_or(Reason::NameUnresolved)?;
+        if self.stored(path)? {
+            return Err(Reason::PageUnported);
+        }
+        let (bytes, mtime) = steady_file(&Path::new(&self.state.vault.root).join(path)).ok_or(Reason::NameUnresolved)?;
+        let sha256 = sha256::hex_digest(&bytes);
+        let page = Page::parse(path.to_owned(), bytes, sha256, mtime, generation, self.control)?;
+        match page.frontmatter.get("type") {
+            Some(Y::Str(kind)) if kind == MANIFEST_TYPE => Ok(page),
+            _ => Err(Reason::PageUnported),
+        }
     }
 
     /// The id that a waiting page's stored bytes hold, as the drain will derive it; a page the
@@ -1206,13 +1248,13 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     reader.parser_current()?;
     reader.backlog_readable()?;
     let resolved = match &admitted.name {
-        Name::Path(path) => Resolved::Page(reader.page(path)?.ok_or(Reason::NameUnresolved)?),
+        Name::Path(path) => Resolved::Page(reader.found(path)?),
         Name::Ref(id) => {
             let (owners, named) = reader.owners(id)?;
             match (owners.len(), named) {
                 (1, _) => {
                     let path = owners.into_iter().next().expect("one owner");
-                    Resolved::Page(reader.page(&path)?.ok_or(Reason::NameUnresolved)?)
+                    Resolved::Page(reader.found(&path)?)
                 }
                 (0, false) => Resolved::MissingRef(id.clone()),
                 _ => return Err(Reason::NameUnresolved),
@@ -1225,7 +1267,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             if !served_path(&path, state) {
                 return Err(Reason::PageUnported);
             }
-            Resolved::Page(reader.page(&path)?.ok_or(Reason::NameUnresolved)?)
+            Resolved::Page(reader.found(&path)?)
         }
         Name::Head(head) => {
             reader.unspelled(&admitted.page)?;
@@ -1246,14 +1288,15 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
                 return Err(Reason::NameUnresolved);
             }
             let path = paths.into_iter().next().expect("one path");
-            Resolved::Page(reader.page(&path)?.ok_or(Reason::NameUnresolved)?)
+            Resolved::Page(reader.found(&path)?)
         }
     };
     let page = match resolved {
         Resolved::MissingRef(id) => return Ok(missing_ref(request, &id, revision)),
         Resolved::Page(page) => page,
     };
-    if !served_path(&page.path, state) {
+    let manifest = manifest_path(&page.path, state);
+    if !manifest && !served_path(&page.path, state) {
         return Err(Reason::PageUnported);
     }
     no_symlinks(state, &page.path)?;
@@ -1262,7 +1305,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         state.current(id)?;
     }
     let header_only = admitted.header_only;
-    let raw = raw_type(&page.frontmatter)?;
+    let raw = raw_page(&page, state)?;
     if raw && !header_only && !state.sources.whole(&page.body) {
         return Err(Reason::PageUnported);
     }
@@ -1321,6 +1364,23 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     let shown = shown_body(&reader, admitted, &page, state.surface.links_by_title && !raw)?;
     control.stop_reason().map_or(Ok(()), Err)?;
     render(request, &page, reference.as_deref(), shown, cited, state, revision)
+}
+
+/// A file's bytes and `st_mtime`, when nothing changed it while it was read.
+fn steady_file(path: &Path) -> Option<(Vec<u8>, f64)> {
+    let mut file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(path).ok()?;
+    let before = file.metadata().ok().filter(fs::Metadata::is_file)?;
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes).ok()?;
+    let after = file.metadata().ok()?;
+    let state = |meta: &fs::Metadata| (meta.size(), meta.mtime(), meta.mtime_nsec(), meta.ctime(), meta.ctime_nsec());
+    // CPython's `st_mtime` multiplies by 1e-9 where the stored page's time divides by 1e9.
+    (state(&before) == state(&after)).then(|| (bytes, after.mtime() as f64 + 1e-9 * after.mtime_nsec() as f64))
+}
+
+/// Whether the page is a captured Source, which a manifest never is.
+fn raw_page(page: &Page, state: &State) -> Result<bool, Reason> {
+    Ok(!manifest_path(&page.path, state) && raw_type(&page.frontmatter)?)
 }
 
 /// Whether Python may add `ocr_text_available`, which it does for a picture whose text was taken out of it.
@@ -1384,9 +1444,9 @@ fn render(
         ("frontmatter".to_owned(), page.frontmatter.to_json()),
         ("body".to_owned(), J::Str(shown.body)),
         ("content_hash".to_owned(), J::str(&page.sha256)),
-        ("mtime".to_owned(), J::Float(page.mtime())),
+        ("mtime".to_owned(), J::Float(page.mtime)),
     ]);
-    if raw_type(&page.frontmatter)? {
+    if raw_page(page, state)? {
         let version = evidence::version(&page.frontmatter, &page.body);
         fields.extend(version.map(|version| ("evidence_version".to_owned(), J::Str(version))));
     }
@@ -1711,7 +1771,7 @@ mod tests {
         Page {
             path: path.into(),
             sha256: String::new(),
-            mtime_ns: 1_797_874_478_403_852_000,
+            mtime: 0.0,
             revision: 1,
             headed: true,
             frontmatter: yaml::parse(frontmatter, Mode::Frontmatter).unwrap(),
