@@ -289,7 +289,7 @@ fn text_of(values: &[(String, J)], name: &str) -> Option<String> {
 }
 
 /// One stored version of a row, and what later writes said of its time.
-struct Version {
+pub(super) struct Version {
     txn: i64,
     transition: String,
     seq: i64,
@@ -310,17 +310,17 @@ struct Fact {
 }
 
 /// The value that a field had from a time on.
-struct Point {
-    value: Option<String>,
+pub(super) struct Point {
+    pub(super) value: Option<String>,
     effective: Effective,
     is_stated: bool,
     /// The instant that it orders at, and the place of its write in the store.
-    order: (i64, i64),
+    pub(super) order: (i64, i64),
     txn: i64,
 }
 
 /// `timeline.histories` of one row, whose every version must have the layout that its collection has now.
-fn versions(before: &Before) -> Result<Vec<Version>, Refusal> {
+pub(super) fn versions(before: &Before) -> Result<Vec<Version>, Refusal> {
     let Stored::Native(layout) = before.stored else { return Err(back(CollectionShape)) };
     let time = |text: String| Effective::parse(&text).ok_or_else(|| back(CollectionShape));
     let mut said = before.conn.prepare(
@@ -370,7 +370,7 @@ fn facts(
 }
 
 /// The points of one field that no correction replaced, oldest first (`timeline.fold`).
-fn live(versions: &[Version], field: &str) -> Result<Vec<Point>, Refusal> {
+pub(super) fn live(versions: &[Version], field: &str) -> Result<Vec<Point>, Refusal> {
     let mut points: Vec<Point> = Vec::new();
     let mut previous: Option<Option<String>> = None;
     for version in versions {

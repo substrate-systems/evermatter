@@ -13,6 +13,9 @@ use crate::read;
 use crate::records::from_value;
 use crate::save::{Refusal, Request};
 
+/// The reference of a page as a store keeps it (`memory_refs.memory_ref`, `context_refs.stored`).
+const PAGE: &str = "exomem://memory/";
+
 /// The public arguments of `edit_record`.
 #[derive(Deserialize)]
 struct Call {
@@ -112,7 +115,7 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     // Python looks up a link each time that a call names it, also one that the row holds already: it may name a page by
     // now, and the answer warns when it does not.
     let is_link = |name: &str| target.found.fields.iter().any(|(field, spec)| field == name && spec.links());
-    require(!changed.iter().any(|(name, value)| *value != J::Null && is_link(name)), CollectionShape)?;
+    require(changed.iter().all(|(name, value)| !is_link(name) || is_settled(value)), CollectionShape)?;
     let bound = bound(store, target, &call.row)?;
     let before = Before::read(store, target, &bound.key)?.ok_or_else(|| back(CollectionShape))?;
     // What an older tool refused may be a change of another row, of a body, or of fields that it takes away.
@@ -184,6 +187,15 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
         target: named.target,
         natural_key, values, body, payload, held, time, advice,
     })
+}
+
+/// Whether Python keeps each link of the value as it is, whatever pages there are: each is the stored reference of a page.
+fn is_settled(value: &J) -> bool {
+    match value {
+        J::Str(text) => text.strip_prefix(PAGE).is_some_and(read::canonical_uuid),
+        J::Arr(items) => items.iter().all(is_settled),
+        value => *value == J::Null,
+    }
 }
 
 /// The row that an id names, at the version that it names (`collection_refs.bound_row`). Python words the answer to an

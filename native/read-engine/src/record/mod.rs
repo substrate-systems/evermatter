@@ -4,6 +4,7 @@
 //! keep, a value that Python would convert, and a call that a rule refuses go back to Python before anything is
 //! written. Python also keeps the refused candidate and words the refusal.
 
+mod accumulator;
 mod append;
 mod chain;
 mod change;
@@ -15,7 +16,9 @@ mod plan;
 #[cfg(test)]
 mod proof;
 mod row;
+mod spans;
 mod timeline;
+mod totals;
 mod values;
 mod verify;
 mod views;
@@ -43,6 +46,7 @@ use crate::yaml::Y;
 use dates::Dates;
 use held::Held;
 use row::Before;
+use totals::Moved;
 
 /// `records._MAX_WHY_BYTES` and `_MAX_VALUE_BYTES`.
 const MAX_WHY_BYTES: usize = 512;
@@ -201,12 +205,12 @@ fn is_plain(body: &str) -> bool {
     body.len() <= MAX_BODY_BYTES && !body.contains("<!--")
 }
 
-/// Whether the collection has indexes or totals over its rows, or a change of their layout under way, which Python
-/// carries on with each row.
+/// Whether the collection has totals of a form that this engine does not know, or a change of the layout of its rows under
+/// way, which Python carries on with each row.
 fn is_kept_by_python(conn: &Connection, id: &str) -> rusqlite::Result<bool> {
     conn.query_row(
-        "SELECT EXISTS(SELECT 1 FROM rollup_definitions WHERE collection_id=?1) \
-         OR EXISTS(SELECT 1 FROM field_span_state WHERE collection_id=?1) \
+        "SELECT EXISTS(SELECT 1 FROM rollup_definitions WHERE collection_id=?1 \
+                       AND json_extract(definition_json,'$.version') IS NOT 1) \
          OR EXISTS(SELECT 1 FROM typed_encoding_mappings WHERE collection_id=?1 AND state='building') \
          OR EXISTS(SELECT 1 FROM query_projection_mappings WHERE collection_id=?1 AND state='building')",
         [id],
@@ -378,6 +382,8 @@ impl Save {
         };
         let link = entry.link(tx)?;
         let row = version.store(tx, link.id)?;
+        let previous = version.replaced().map(|before| before.values.as_slice());
+        totals::maintain(tx, target, Moved { row, key: version.key, values: Some(version.values), previous })?;
         self.time.store(tx, link.id, row, version.number())?;
         target.dates.as_ref().map_or(Ok(()), |dates| dates.maintain(tx, id, &target.found.fields, row, &self.values))?;
         self.held.as_ref().map_or(Ok(()), |(held, token)| held.release(tx, token))?;
@@ -390,6 +396,7 @@ impl Save {
             result.push(("timeline", self.time.receipt(&self.transition, &at)));
         }
         entry.insert(tx, &link, &object(result.clone()))?;
+        spans::maintain(tx, target, row)?;
         verify::newest(tx, target)?;
         // The pages that show the row are rendered after the save.
         result.push(("warnings", J::Arr(vec![J::str("projection_pending")])));

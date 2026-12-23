@@ -235,7 +235,9 @@ def test_a_row_taken_back_and_a_refused_row_thrown_away_are_judged(stored, write
     for title in ("The dredger", "The tug"):
         with pytest.raises(collections.CollectionError):
             writer.append_record(MOORINGS_ID, item={"title": title, "count": "many"}, why="an invented row")
-    (refused,), (kept,) = rows(stored, "SELECT held_id FROM held_candidates ORDER BY held_id")
+    # The migrated vault may hold corrections of its own.
+    (refused,), (kept,) = rows(stored, "SELECT held_id FROM held_candidates WHERE collection_id=? AND kind='write-refusal' "
+                               "ORDER BY held_id", MOORINGS_ID)
     thrown = writer.discard_held(MOORINGS_ID, held=refused, why="it was no boat")
     leave(stored, writer, "change_records", thrown)
     assert judged() == figures(2)

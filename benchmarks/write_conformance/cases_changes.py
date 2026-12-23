@@ -60,9 +60,9 @@ CASES: tuple[Case, ...] = (
     )),
     # The row keeps its history, so a value from before its last one is no new row's.
     Case("change_records/bring_back_dated", (
-        _deliver("cleat", "2026-03-20", 1, effective_at="2026-03-21"), _retract(0),
-        _deliver("cleat", "2026-03-20", 3, effective_at="2026-03-20", expect="EFFECTIVE_BEFORE_CURRENT"),
-        _deliver("cleat", "2026-03-20", 3, effective_at="2026-03-22"), _rows(),
+        _deliver("cleat", "2026-03-20", 1, effective_at="2026-03-01"), _retract(0),
+        _deliver("cleat", "2026-03-20", 3, effective_at="2026-02-28", expect="EFFECTIVE_BEFORE_CURRENT"),
+        _deliver("cleat", "2026-03-20", 3, effective_at="2026-03-02"), _rows(),
     )),
     Case("change_records/discard", (
         _deliver("windlass", "2026-03-21", "many", expect="SCHEMA_FIELD_TYPE"), _discard(0), _discard(0, expect="HELD_NOT_FOUND"),
@@ -78,17 +78,17 @@ CASES: tuple[Case, ...] = (
     )),
     # A correction of the latest value, by its value and then by its time. The first save has no value left to correct.
     Case("edit_record/corrects", (
-        _deliver("grapnel", "2026-03-24", 3, effective_at="2026-03-25"), _correct(0, 0, {"quantity": 4}), _rows(),
-        _correct(1, 1, {}, effective_at="2026-03-26"), _rows(),
+        _deliver("grapnel", "2026-03-24", 3, effective_at="2026-03-05"), _correct(0, 0, {"quantity": 4}), _rows(),
+        _correct(1, 1, {}, effective_at="2026-03-06"), _rows(),
         _correct(3, 0, {"quantity": 5}, expect="TIMELINE_POINT_NOT_FOUND"),
     )),
     # A correction of a value of the past leaves the present one. It may not go behind the value that follows.
     Case("edit_record/corrects_the_past", (
-        _deliver("swivel", "2026-03-25", 1, effective_at="2026-03-25"),
+        _deliver("swivel", "2026-03-25", 1, effective_at="2026-03-05"),
         Step("edit_record", lambda replies: {
             "collection": _DELIVERIES, "record": replies[0]["id"], "changes": {"quantity": 2}, "why": "An invented return.",
-            "effective_at": "2026-03-28"}, SAVED),
-        _correct(1, 0, {"quantity": 6}, effective_at="2026-03-26"), _rows(),
-        _correct(2, 2, {"quantity": 6}, effective_at="2026-03-29", expect="TIMELINE_ORDER_CONFLICT"),
+            "effective_at": "2026-03-08"}, SAVED),
+        _correct(1, 0, {"quantity": 6}, effective_at="2026-03-06"), _rows(),
+        _correct(2, 2, {"quantity": 6}, effective_at="2026-03-09", expect="TIMELINE_ORDER_CONFLICT"),
     )),
 )

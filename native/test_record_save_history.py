@@ -126,6 +126,11 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
     given_back: Counter[str] = Counter()
     spared: list[str] = []  # what the engine gave back and Python made all the same
 
+    def missed() -> set[str]:
+        """What the engine has not saved yet. Chance alone leaves a rare one out of a short history."""
+        return {"add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "throw away", "correct"} - {
+            what for by, what in made if by == "engine"}
+
     def asked(command: str, args: dict[str, Any]) -> save_protocol.SaveReply:
         assert grant() is None
         given = dataclasses.replace(
@@ -210,7 +215,9 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                     return what, "add_record", {**args, "item": {"vessel": _text(draw), **values}}
                 return what, "edit_record", {**args, "record": (await row("query_records", "Harbor works"))["id"], "changes": values}
 
-            for number in range(SAVES):
+            for number in range(3 * SAVES):
+                if number >= SAVES and not missed():
+                    break
                 clock.goes_on()
                 what, command, args = await drawn()
                 before = rows("SELECT coalesce(max(txn_id), 0) FROM txns"), {held for (held,) in rows("SELECT held_id FROM held_candidates")}
@@ -240,8 +247,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
 
     asyncio.run(run())
     print(f"seed {seed}: {dict(made)}, given back {dict(given_back)}, and Python made", *spared, sep="\n  ")
-    assert {what for by, what in made if by == "engine"} >= {
-        "add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "throw away", "correct"}
+    assert not missed()
     assert sum(count for (by, _what), count in made.items() if by == "engine") >= SAVES / 4
     # Python saves what the engine gives back for its own wrong rows, so only the reason shows that fault.
     assert "store_error" not in given_back

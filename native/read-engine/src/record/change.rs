@@ -12,7 +12,10 @@ use serde_json::{Map, Value};
 
 use super::held::Held;
 use super::row::Present;
-use super::{chain, edit, is_reason, object, planned, timeline, transition, verify, views, Asker, Named, Profile, Target};
+use super::{
+    chain, edit, is_reason, object, planned, spans, timeline, totals, transition, verify, views, Asker, Named, Profile,
+    Target,
+};
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::ArgsUnported;
@@ -135,10 +138,12 @@ impl Retraction {
         };
         let link = entry.link(tx)?;
         row.retract(tx, target, link.id)?;
+        totals::forget(tx, target, row)?;
         views::queue(tx, &self.vault, target)?;
         entry.advance(tx, &link)?;
         let mut result = entry.receipt(&link, &row.key, Some((row.version, &row.payload)), None);
         entry.insert(tx, &link, &object(result.clone()))?;
+        spans::forget(tx, target, row.row)?;
         verify::newest(tx, target)?;
         // The pages that show the row are rendered after the save.
         result.push(("warnings", J::Arr(vec![J::str("projection_pending")])));
