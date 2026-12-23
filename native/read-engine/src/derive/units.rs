@@ -17,7 +17,6 @@ use crate::sha256::hex_digest;
 
 const STRUCTURAL_FORMAT: i64 = 1;
 const IDENTITY_SCHEMA: &str = "exomem.semantic-unit.identity.v1";
-const MAX_CATEGORIES: usize = 8;
 
 /// The metadata keys that a unit's row reports, in the order Python lists them.
 pub const GOVERNED_KEYS: [&str; 16] = [
@@ -152,16 +151,16 @@ pub struct Units {
     pub canonical_bullet_count: usize,
 }
 
-/// Raises as Python does when a block name in a unit's body has no place.
-pub fn scan(text: &str, compact_kind: &str) -> Result<Units, Halt> {
+/// Raises as Python does when a block name in a unit's body has no place. `most` is how many categories a unit may have.
+pub fn scan(text: &str, compact_kind: &str, most: usize) -> Result<Units, Halt> {
     let lines = lines(text);
     let headings = headings(text, &lines)?;
     let mut units: Vec<Unit> = headings
         .iter()
         .filter(|heading| heading.level > 1 && heading.substantive_body)
-        .map(rich_unit)
+        .map(|heading| rich_unit(heading, most))
         .collect();
-    units.extend(compact_units(&lines, compact_kind));
+    units.extend(compact_units(&lines, compact_kind, most));
     units.sort_by_key(|unit| (unit.span.start, unit.form));
     identify(&mut units)?;
     let mut found = Units { headings, units, ..Units::default() };
@@ -220,13 +219,13 @@ pub fn category_key(raw: &str) -> Option<String> {
     valid.then(|| joined(&casefold(&nfkc(category)), |c| is_space(c) || c == '-' || c == '_'))
 }
 
-/// `parse_categories`; None where Python raises.
-pub fn categories(raw: &str) -> Option<Vec<(String, String)>> {
+/// `parse_categories`; None where Python raises. `most` is how many categories a unit may have.
+pub fn categories(raw: &str, most: usize) -> Option<Vec<(String, String)>> {
     let mut pairs: Vec<(String, String)> = Vec::new();
     for element in raw.split(',') {
         let element = strip(element);
         let key = category_key(element)?;
-        if pairs.len() == MAX_CATEGORIES || pairs.iter().any(|(_, known)| *known == key) {
+        if pairs.len() == most || pairs.iter().any(|(_, known)| *known == key) {
             return None;
         }
         pairs.push((element.to_owned(), key));
@@ -425,8 +424,8 @@ fn has_substance(body: &str) -> bool {
     false
 }
 
-fn rich_unit(heading: &Heading) -> Unit {
-    let written = heading.metadata.get("category").and_then(categories);
+fn rich_unit(heading: &Heading, most: usize) -> Unit {
+    let written = heading.metadata.get("category").and_then(|raw| categories(raw, most));
     let named = || vec![(heading.title.clone(), registry_label(&heading.title))];
     Unit {
         form: Form::Rich,
@@ -493,7 +492,7 @@ pub fn is_task_mark(label: &str) -> bool {
     matches!(label, "" | "x" | "X" | "-")
 }
 
-fn compact_units(lines: &[Line], compact_kind: &str) -> Vec<Unit> {
+fn compact_units(lines: &[Line], compact_kind: &str, most: usize) -> Vec<Unit> {
     let mut out = Vec::new();
     let mut fence = Fence::default();
     for (at, line) in lines.iter().enumerate() {
@@ -505,7 +504,7 @@ fn compact_units(lines: &[Line], compact_kind: &str) -> Vec<Unit> {
         if is_task_mark(label) || tail.chars().next().is_some_and(|c| !is_space(c)) {
             continue;
         }
-        let Some(categories) = categories(label) else { continue };
+        let Some(categories) = categories(label, most) else { continue };
         let (content, tags, context, anchor) = suffixes(strip(tail));
         if content.is_empty() {
             continue;

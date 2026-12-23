@@ -15,7 +15,7 @@ use super::media;
 use super::names::unquoted;
 use super::page::{memory_id, Page};
 use super::pyjson::{dumps, DEFAULT};
-use super::resolve::title_key;
+use super::resolve::{name_key, title_key, without_suffix};
 use super::rows::Row;
 use super::scopes::UNKNOWN_CLASS;
 use super::unicode::{casefold, is_space, strip};
@@ -72,7 +72,7 @@ pub fn rows(page: &Page, derived: &[Row], catalogue: &Catalogue) -> Derived<Vec<
         names.insert(format!("{REF_KEY}memory:{id}"));
     }
     for row in derived.iter().filter(|row| row.table == "prior_paths") {
-        names.extend(row.text("prior_path").map(|prior| lookup_keys(prior, page.inputs)).unwrap_or_default());
+        names.extend(row.text("prior_path").map(|prior| link_names(prior, page.inputs)).unwrap_or_default());
     }
     let fields = page.reading.is_strict.then_some(&page.reading.fields);
     let mut claims = Claims::new();
@@ -139,13 +139,31 @@ fn item(
     rows
 }
 
-/// `dependency_keys_for_page` without a title, and the exact path.
+/// The names of the page's own path, and the exact path.
 fn path_names(path: &str, inputs: &Inputs) -> BTreeSet<String> {
+    let mut names = link_names(path, inputs);
+    names.insert(format!("{PATH_KEY}{path}"));
+    names
+}
+
+/// `_path_names`: the keys of every link that can name the file at a path, by the whole path or by an end of it.
+///
+/// Files that share an end share its key, so a citation in doubt takes the classes of each.
+fn link_names(path: &str, inputs: &Inputs) -> BTreeSet<String> {
     let mut names = lookup_keys(path, inputs);
     let bare = path.strip_suffix(".md").unwrap_or(path);
     names.insert(casefold(bare.rsplit('/').next().unwrap_or(bare)));
-    names.insert(format!("{PATH_KEY}{path}"));
+    // The key is made of the whole path and cut afterwards: a folder that begins with a space keeps the space.
+    for spelled in [link_key(path), title_key(without_suffix(path))] {
+        names.extend(spelled.match_indices('/').map(|(at, _)| spelled[at + 1..].to_owned()));
+        names.insert(spelled);
+    }
     names
+}
+
+/// `_link_key`: what the page part of a link and a stored path are compared by.
+fn link_key(text: &str) -> String {
+    name_key(without_suffix(strip(text).trim_matches('/')))
 }
 
 /// `stored_relation_claims`, over the edges that the page's own derivation gives and the relationships that the store
@@ -209,7 +227,18 @@ fn claim_keys(target: &str, inputs: &Inputs) -> Derived<BTreeSet<String>> {
     for spelled in [page.trim_end_matches(is_space), text] {
         keys.extend(ref_key(spelled)?);
     }
-    Ok(if keys.is_empty() { lookup_keys(text, inputs) } else { keys })
+    if !keys.is_empty() {
+        return Ok(keys);
+    }
+    keys = lookup_keys(text, inputs);
+    let page = page.trim_end_matches(is_space);
+    let whole = link_key(page);
+    // The part of a full path below the managed folder is an end that other pages may answer to.
+    let is_full = inputs.layout.is_full_path(&whole);
+    // A reader takes a second `.md` off as well.
+    keys.extend([link_key(without_suffix(page)), whole].into_iter().filter(|key| !key.is_empty()));
+    keys.retain(|key| !is_full || inputs.layout.is_full_path(key));
+    Ok(keys)
 }
 
 /// `ref_key`: what a canonical reference to a page or a row is looked up by.

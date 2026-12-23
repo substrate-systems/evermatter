@@ -48,7 +48,7 @@ STEPS[ADD] = {
     "absent_page": {0: "name_unresolved"},
     "no_reason": {0: None},
     "withheld": {1: "governance"},  # another caller sees only a part of the vault
-    "on_source": {1: "page_unported", 4: "page_unported"},  # a typed relation that is no connection of its own
+    "on_source": {1: None, 4: None},
     "after_a_link_to_a_source": {2: None, 3: None},
 }
 STEPS[CREATE] = {
@@ -297,6 +297,42 @@ claims:
         add("Cited pier", "Beside [[dockside memo]]"),
         add("Cited pier", "And after", relation=("supports", TIDE)),
     ],
+    # A relation that says only where a claim comes from, or that ends at what somebody else wrote, connects a note as a
+    # link does, and the answer says why no more. One that comes in connects nothing.
+    "loose_relations": [
+        letter("First letter"),
+        note("Quoted pier", "Stands alone."),
+        add("Quoted pier", "The lamp is lit", relation=("derived_from", "First letter")),
+        add("Quoted pier", "And after"),
+        add("Quoted pier", "The letter bears it out", relation=("supports", "First letter")),
+        add("Quoted pier", "Seen in the fog", relation=("observed_in", FOG)),
+        add(FOG, "The other end"),
+        add("Quoted pier", "With a relation of its own", relation=("supports", TIDE)),
+        reworded("Quoted pier", "Stands alone.", "Stands beside [[Dockside memo]]."),
+        add("Quoted pier", "Both kinds now"),
+        add("Quoted pier", "Instead of the letter", "page_unported", relation=("supersedes", "First letter")),
+    ],
+    # The answer tells sixteen relations of a kind and counts the others.
+    "many_loose_relations": [
+        letter("First letter"),
+        note("Crowded pier", "Stands alone."),
+        (ADD, {"note": "Crowded pier", "category": "finding", "text": "In every way", "links": [
+            {"relation": label, "page": "First letter"} for label in (
+                "answers", "assesses", "blocks", "caused_by", "causes", "cites", "contains", "contradicts", "depends_on",
+                "derived_from", "duplicates", "evidenced_by", "extends", "follows", "implements", "mitigates", "observed_in")
+        ]}, None),
+        add("Crowded pier", "And after"),
+    ],
+    # A page that is no longer current connects nothing, and it stays at the other end.
+    "old_ends": [
+        add(TIDE, "As the roster says", relation=("supports", "Lighthouse keeper roster")),
+        edit("Lighthouse keeper roster", "set_fields", fields={"status": "archived"}),
+        add(TIDE, "The roster is old"),
+        add("Dockside memo", "As the watch says", relation=("supports", FOG)),
+        edit("Dockside memo", "set_fields", fields={"status": "archived"}),
+        add(FOG, "The memo is old"),
+        add(TIDE, "As the old memo says", relation=("supports", "Dockside memo")),
+    ],
     # What Python saves in other words than the caller's, and a target that is no page of the store.
     "reworded": [
         add(TIDE, "api_key: abcdef0123456789abcdef", "args_unported"),
@@ -309,7 +345,8 @@ claims:
         add(TIDE, "Two\nlines", "args_unported"),
         add(TIDE, "A tag of two words", "args_unported", tags=["two words"]),
         add(TIDE, "Ends before it starts", "args_unported", kind="hypothesis", as_of="2026-02-01", until="2026-01-01"),
-        add(TIDE, "Says nothing", "page_unported", relation=("relates_to", FOG)),
+        add(TIDE, "Says nothing", "args_unported", relation=("relates_to", FOG)),
+        add(TIDE, "Says the least", "args_unported", relation=("mentions", FOG)),
         add(TIDE, "## A heading inside", "page_unported", kind="hypothesis"),
     ],
     # The owner's rules change only as a preview showed them.
@@ -706,6 +743,7 @@ def test_a_call_is_planned_as_python_plans_it_or_given_back(captures, layout, to
         return
     assert "refused" not in made, made
     assert not call["options"], "the commit has an option that a plan does not carry"
+    made["plan"]["reads"].sort()  # as `planned.plan` gives them
     writes = made["plan"]["writes"]
     for write in writes:
         if write["base"] is None and write["kind"] in ("create", "shared", "history"):

@@ -32,7 +32,7 @@ use crate::model::{HistoryId, PageRef};
 use crate::note::names::{referred, short};
 use crate::note::page::{stored, Stored};
 use crate::note::{back, require};
-use crate::protocol::Reason::{ArgsUnported, DerivationBehind, Governance, PageUnported, RegistrySkew, VaultLayout};
+use crate::protocol::Reason::{ArgsUnported, DerivationBehind, Governance, PageUnported, VaultLayout};
 use crate::read::is_short_id;
 use crate::save::plan::{Plan, Write};
 use crate::save::terminal::{committed, dashed};
@@ -58,9 +58,9 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     // Another caller has a folder of its own.
     require(request.principal.unrestricted, Governance)?;
     let inputs = request.inputs()?;
-    require(inputs.hold(store)?, RegistrySkew)?;
+    request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
     let rules: Rules = request.stated("source")?;
-    require(rules.is_sound, RegistrySkew)?;
+    request.agrees(rules.is_sound, "the vault's kind of recaps is not the shipped one")?;
     require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
     let given = &request.given;
     let recap = recap::read(&request.args, &rules.secrets)?;

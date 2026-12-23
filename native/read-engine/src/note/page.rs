@@ -81,6 +81,10 @@ pub struct Side {
     pub note_type: String,
     pub role: String,
     pub projects: BTreeSet<String>,
+    /// Whether a typed relation can connect the page and another one (`eligible_governed`).
+    pub is_eligible: bool,
+    /// Whether a plain link to the page connects the page that links.
+    pub is_connectable: bool,
     units: Vec<Named>,
 }
 
@@ -92,10 +96,17 @@ pub struct Named {
 }
 
 impl Side {
-    /// Refuses a page that no typed relation connects (`eligible_governed`).
+    /// Refuses a page that no typed relation connects.
     pub fn of(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
+        let side = Side::other(page, rules)?;
+        require(side.is_eligible, PageUnported)?;
+        Ok(side)
+    }
+
+    /// The page at the other end of a relation: also one that the note replaced, or that somebody else wrote.
+    pub fn other(page: &Page, rules: &Rules) -> Result<Side, Refusal> {
         let (note_type, meaning) = note_type(page, rules)?;
-        require(page.place.placed && meaning.qualifies && is_current(page, rules)?, PageUnported)?;
+        require(meaning.qualifies || meaning.is_raw, PageUnported)?;
         let id = page.identity.id.clone().filter(|_| page.identity.status == VALID);
         let semantics = page.reading.semantics.as_ref().ok_or_else(|| back(PageUnported))?;
         let mut units = Vec::new();
@@ -111,6 +122,8 @@ impl Side {
             note_type,
             role: meaning.role.clone().ok_or_else(|| back(PageUnported))?,
             projects: page.projects()?,
+            is_eligible: page.place.placed && meaning.qualifies && is_current(page, rules)?,
+            is_connectable: is_connectable(page, rules)?,
             units,
         })
     }
@@ -206,7 +219,7 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
     };
     require(!found.headings.iter().any(is_empty), PageUnported)?;
     let mut fence = Fence::default();
-    let is_sound = lines(&reading.body).iter().all(|line| fence.covers(line.body) || reads_whole(line.text()));
+    let is_sound = lines(&reading.body).iter().all(|line| fence.covers(line.body) || reads_whole(line.text(), page.inputs));
     require(is_sound, PageUnported)?;
     let mut anchors = BTreeSet::new();
     for unit in recognised(found, &page.inputs.headings) {
@@ -219,13 +232,13 @@ pub fn check(page: &Page, rules: &Rules) -> Result<(), Refusal> {
 }
 
 /// Whether Python takes the line for an observation or for no observation, and reports neither.
-fn reads_whole(line: &str) -> bool {
+fn reads_whole(line: &str, inputs: &Inputs) -> bool {
     let Some((label, tail)) = units::compact_line(line) else { return true };
     let label = strip(label);
     if units::is_task_mark(label) || tail.chars().next().is_some_and(|c| !crate::derive::unicode::is_space(c)) {
         return true;
     }
-    match units::categories(label) {
+    match units::categories(label, inputs.max_categories) {
         Some(_) => !units::suffixes(strip(tail)).0.is_empty(),
         None => !label.contains(',') && !label.starts_with(crate::derive::unicode::is_letter),
     }
@@ -236,7 +249,7 @@ fn has_plain_rows(unit: &Unit, inputs: &Inputs) -> bool {
     let day = |key| unit.metadata.get(key).map(|raw| units::calendar_date(Some(raw)));
     let is_ordered = !matches!((day("as_of"), day("until")), (Some(Some(from)), Some(Some(until))) if from > until);
     let is_plain = |(key, value): &(String, String)| match key.as_str() {
-        "category" => units::categories(value).is_some(),
+        "category" => units::categories(value, inputs.max_categories).is_some(),
         "id" => units::is_anchor(value),
         "tags" => !unit.tags.is_empty(),
         "context" => unit.context.is_some(),

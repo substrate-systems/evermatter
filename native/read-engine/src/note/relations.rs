@@ -6,6 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use rusqlite::{params, Connection, OptionalExtension, Row};
 
 use super::page::{self, reference, stored, with, Named, Side, SOURCES};
+use super::review::{CONNECTIVITY, TYPED};
 use super::rules::Rules;
 use super::{back, require};
 use crate::derive::edges::{FRONTMATTER, NAME_MENTION, SEMANTIC_RELATION, WIKILINK};
@@ -99,7 +100,7 @@ impl<'a> Others<'a> {
     pub fn read(&mut self, path: &str) -> Result<&(Side, Base), Refusal> {
         if !self.read.contains_key(path) {
             let page = stored(self.store, path)?.ok_or_else(|| back(NameUnresolved))?;
-            let side = with(self.store, path, page.text, self.inputs, |page| Side::of(page, self.rules))?;
+            let side = with(self.store, path, page.text, self.inputs, |page| Side::other(page, self.rules))?;
             self.read.insert(path.to_owned(), (side, page.base));
         }
         Ok(&self.read[path])
@@ -140,7 +141,8 @@ pub fn added(
     for Link { label, path, unit } in links {
         let meaning = relations.meaning(label, SEMANTIC_RELATION).ok_or_else(|| back(ArgsUnported))?;
         let is_core = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-        require(is_core && unit.is_some() == (*path == note.path), ArgsUnported)?;
+        let is_addable = others.rules.relations.get(&meaning.canonical).is_some_and(|relation| relation.is_addable);
+        require(is_core && is_addable && unit.is_some() == (*path == note.path), ArgsUnported)?;
         // Python orders relations by the text of `repr`, which spells some characters in another way.
         let is_shown = |c: char| c.is_alphanumeric() || c == ' ' || c.is_ascii_graphic() && !matches!(c, '\'' | '\\');
         require(links.len() == 1 || path.chars().all(is_shown), ArgsUnported)?;
@@ -261,34 +263,86 @@ fn directions(edge: &Edge, path: &str) -> impl Iterator<Item = Direction> {
     enters.into_iter().chain((edge.source.0 == path).then_some(Direction::Outbound))
 }
 
-/// Everything that an answer says of the relations that connect the note, in its order.
-pub fn facts<'e>(
-    edges: impl Iterator<Item = &'e Edge>,
-    note: &Side,
-    others: &mut Others,
-) -> Result<Vec<(Direction, J)>, Refusal> {
-    let mut found = Vec::new();
-    for edge in edges {
-        for direction in directions(edge, &note.path) {
-            found.push((direction, &edge.id, fact(edge, note, others)?));
-        }
-    }
-    found.sort_by(|one, other| (one.0, one.1).cmp(&(other.0, other.1)));
-    Ok(found.into_iter().map(|(direction, _, fact)| (direction, fact)).collect())
+/// One relation of a note, and what it is worth to the note.
+#[derive(Clone)]
+pub struct Said {
+    direction: Direction,
+    identity: String,
+    /// What an answer says of the relation itself (`RelationFact`).
+    fact: J,
+    /// Why it does not connect the note (`qualify_relation`). Empty where it does.
+    reasons: Vec<String>,
+    /// Whether the note states it, and it connects the note at least as a link does (`qualify_connectivity`).
+    is_link: bool,
+    is_generic: bool,
 }
 
-/// What an answer says of a relation that connects the note (`RelationFact`). A relation that does not connect it
-/// gives the call back: the answer would say why.
-fn fact(edge: &Edge, note: &Side, others: &mut Others) -> Result<J, Refusal> {
+impl Said {
+    /// `RejectedRelationFact.as_dict`.
+    pub fn rejection(&self) -> Option<J> {
+        let reasons = J::Arr(self.reasons.iter().map(J::str).collect());
+        (!self.reasons.is_empty()).then(|| J::obj([("fact", self.fact.clone()), ("reasons", reasons)]))
+    }
+}
+
+/// Everything that an answer says of the relations of a note, by direction and identity.
+pub struct Relations(Vec<Said>);
+
+impl Relations {
+    /// `cited` is what `citations` makes of the note's header.
+    pub fn of<'e>(
+        edges: impl Iterator<Item = &'e Edge>,
+        cited: Vec<Said>,
+        note: &Side,
+        others: &mut Others,
+    ) -> Result<Relations, Refusal> {
+        let mut found = cited;
+        for edge in edges {
+            let said = said(edge, note, others)?;
+            for direction in directions(edge, &note.path) {
+                let is_link = said.is_link && direction == Direction::Outbound;
+                found.push(Said { direction, is_link, ..said.clone() });
+            }
+        }
+        found.sort_by(|one, other| (one.direction, &one.identity).cmp(&(other.direction, &other.identity)));
+        Ok(Relations(found))
+    }
+
+    /// The typed relations that connect the note. Without any, those that connect it as a link does.
+    pub fn connecting(&self) -> (&'static str, Vec<(Direction, J)>) {
+        let those = |counts: fn(&Said) -> bool| -> Vec<(Direction, J)> {
+            self.0.iter().filter(|said| counts(said)).map(|said| (said.direction, said.fact.clone())).collect()
+        };
+        let typed = those(|said| said.reasons.is_empty());
+        if typed.is_empty() { (CONNECTIVITY, those(|said| said.is_link)) } else { (TYPED, typed) }
+    }
+
+    pub fn rejected(&self) -> Vec<J> {
+        self.0.iter().filter_map(Said::rejection).collect()
+    }
+
+    /// Whether every relation that the note states says no more than that two pages are related
+    /// (`_authored_generic_finding`).
+    pub fn is_generic(&self) -> bool {
+        let mut stated = self.0.iter().filter(|said| said.is_link).peekable();
+        stated.peek().is_some() && stated.all(|said| said.is_generic)
+    }
+}
+
+/// What a relation of the note says, for a relation that enters the note as for one that leaves it.
+fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> {
     let rules = others.rules;
     let meaning = others.inputs.relations.meaning(&edge.label, SEMANTIC_RELATION).ok_or_else(|| back(PageUnported))?;
     let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(PageUnported))?;
     let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-    require(is_active && relation.connects, PageUnported)?;
+    require(is_active, PageUnported)?;
     let is_outbound = edge.source.0 == note.path;
     let other = if is_outbound { &edge.target.0 } else { &edge.source.0 };
     let other = if *other == note.path { note } else { &others.read(other)?.0 };
     let (source, target) = if is_outbound { (note, other) } else { (other, note) };
+    // Where the note replaced the page at the other end, Python looks whether that page names the note.
+    let is_replacement = rules.replacement.relations.contains(&meaning.canonical);
+    require(target.is_eligible || !is_replacement, PageUnported)?;
     if let Some(ends) = &relation.endpoints {
         let fits = |from: &Side, to: &Side| ends.subject.contains(&from.role) && ends.object.contains(&to.role);
         require(fits(source, target) || relation.symmetric && fits(target, source), PageUnported)?;
@@ -298,7 +352,9 @@ fn fact(edge: &Edge, note: &Side, others: &mut Others) -> Result<J, Refusal> {
         Some(unit) => format!("{}#{}", target.path, unit.anchor),
         None => target.path.clone(),
     };
-    Ok(told(&Fact {
+    // A unit cannot relate to itself.
+    require(edge.source.0 != edge.target.0 || edge.target.1.as_ref() != Some(&edge.source.1), PageUnported)?;
+    let fact = told(&Fact {
         identity: &edge.id,
         source,
         anchor: &edge.source.1,
@@ -312,7 +368,17 @@ fn fact(edge: &Edge, note: &Side, others: &mut Others) -> Result<J, Refusal> {
         target_type: &target.note_type,
         target_id: &target.id,
         target_unit,
-    }))
+    });
+    let is_ineligible = !(source.is_eligible && target.is_eligible);
+    let reasons = is_ineligible.then(|| INELIGIBLE.to_owned()).into_iter().chain(relation.unfit.iter().cloned());
+    Ok(Said {
+        direction: Direction::Outbound,
+        identity: edge.id.clone(),
+        fact,
+        reasons: reasons.collect(),
+        is_link: is_outbound && target.is_connectable,
+        is_generic: relation.is_generic,
+    })
 }
 
 /// One relation, as an answer tells it.
@@ -371,7 +437,7 @@ fn told(fact: &Fact) -> J {
     ])
 }
 
-/// Why a relation to a page that somebody else wrote connects no note (`semantic_contract.qualify_relation`).
+/// Why a relation to or from a page that is not of the vault's current knowledge connects no note.
 const INELIGIBLE: &str = "ineligible_target";
 
 /// A page that a note cites, as the note's header names it.
@@ -407,7 +473,7 @@ pub fn cites(store: &Connection, page: &Page, names: &Names, rules: &Rules) -> R
 }
 
 /// What an answer says of the pages that a note cites: no citation connects a note to the vault's knowledge.
-pub fn rejected(cited: &[Cited], note: &Side, inputs: &Inputs, rules: &Rules) -> Result<Vec<J>, Refusal> {
+pub fn citations(cited: &[Cited], note: &Side, inputs: &Inputs, rules: &Rules) -> Result<Vec<Said>, Refusal> {
     if cited.is_empty() {
         return Ok(Vec::new());
     }
@@ -418,7 +484,7 @@ pub fn rejected(cited: &[Cited], note: &Side, inputs: &Inputs, rules: &Rules) ->
     let meaning = inputs.relations.meaning(label, FRONTMATTER).ok_or_else(|| back(RegistrySkew))?;
     let relation = rules.relations.get(&meaning.canonical).ok_or_else(|| back(RegistrySkew))?;
     let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-    require(is_active && !relation.unfit.is_empty(), RegistrySkew)?;
+    require(is_active && !relation.unfit_in_header.is_empty(), RegistrySkew)?;
     let mut found = BTreeMap::new();
     for cited in cited {
         let bound = J::obj([
@@ -449,9 +515,16 @@ pub fn rejected(cited: &[Cited], note: &Side, inputs: &Inputs, rules: &Rules) ->
             target_id: &cited.id,
             target_unit: None,
         });
-        let reasons = [INELIGIBLE].into_iter().chain(relation.unfit.iter().map(String::as_str)).map(J::str);
-        let is_new = found.insert(identity, J::obj([("fact", fact), ("reasons", J::Arr(reasons.collect()))]));
-        require(is_new.is_none(), PageUnported)?;
+        let reasons = [INELIGIBLE.to_owned()].into_iter().chain(relation.unfit_in_header.iter().cloned());
+        let said = Said {
+            direction: Direction::Outbound,
+            identity: identity.clone(),
+            fact,
+            reasons: reasons.collect(),
+            is_link: false,
+            is_generic: false,
+        };
+        require(found.insert(identity, said).is_none(), PageUnported)?;
     }
     Ok(found.into_values().collect())
 }

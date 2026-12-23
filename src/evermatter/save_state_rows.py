@@ -188,6 +188,7 @@ def rules(vault_root: Path) -> dict[str, object]:
         "layout": _layout(vault_root),
         "breadth_tags": sorted(structure_promotion.BREADTH_TAGS),
         "compact_kind": semantic_kinds.compact_kind(),
+        "max_categories": semantic_units.MAX_CATEGORIES,
         "headings": _headings(language),
         "verdicts": language._labels(semantic_labels.VERDICTS)[1],
         "structural_fields": sorted({*FRONTMATTER_INPUTS, "registry_scope", "status", "entity_type"}),

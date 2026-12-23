@@ -141,7 +141,7 @@ pub fn read(act: Act, args: &Value, inputs: &Inputs, rules: &Rules) -> Result<(C
     let has_tags = wire.tags.is_some();
     let observation = Observation {
         kind,
-        categories: wire.category.map(args::categories).transpose()?.unwrap_or_default(),
+        categories: wire.category.map(|labels| args::categories(labels, inputs)).transpose()?.unwrap_or_default(),
         content,
         tags: args::tags(wire.tags.unwrap_or_default())?,
         context,

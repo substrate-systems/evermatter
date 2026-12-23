@@ -11,7 +11,7 @@ use super::logged::Record;
 use super::names::{referred, settled, Resolver};
 use super::naming::named;
 use super::page::{self, check, stored, Side};
-use super::relations::{rejected, Cited};
+use super::relations::{citations, Cited, Said};
 use super::review::{base64url, fingerprint};
 use super::rules::{New, Projects};
 use super::tags;
@@ -150,7 +150,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         warnings: call.warning.iter().chain(&named.warning).cloned().collect(),
         targets: targets(&linked),
         cited: &cited,
-        rejected: rejected(&cited, &side, inputs, rules)?,
+        rejected: citations(&cited, &side, inputs, rules)?.iter().filter_map(Said::rejection).collect(),
         ground,
         has_reason: call.reason.is_some(),
         fingerprint: &fingerprint,

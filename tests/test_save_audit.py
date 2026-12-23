@@ -141,7 +141,7 @@ def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_ro
     default_migration.migrate_by_default(vault_root, why="drill")
     with connection.open_writer(connection.store_path(vault_root), lease_check=lambda: True) as handle:
         writer = CollectionWriter(vault_root, handle)
-        commit(writer, "a save of Python", "Insights/Sigma.md", body("Sigma", "The harbour master reads the tide table."))
+        commit(writer, "a save of Python", "Insights/Sigma tide table.md", body("Sigma tide table", "The harbour master reads the tide table."))
         derivation.drain(vault_root, writer)
     judged = audited(vault_root)["python"]["rows"]
     assert judged["checked"] and not judged["different"], judged
