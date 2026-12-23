@@ -49,7 +49,7 @@ from . import (
     resident_catalogue,
     sensitivity_lineage,
 )
-from .read import lexical_revision, vault_triple
+from .read import lexical_revision, page_source, vault_triple
 
 _log = logging.getLogger(__name__)
 
@@ -527,8 +527,9 @@ def settle(
                 epistemic_graph.stamp_unit_links_generation(tx)
             _set(tx, PARSER_VERSION, str(semantic_index.PARSER_VERSION))
             _set(tx, ADMISSION_VERSION, str(page_admission.FACTS_VERSION))
-            # Every page derived again under this build's category limit, so no limit batch is owed.
-            _record_category_limit(tx)
+            # The pass derived every page under the limit it carries: this build's, unless it resumed an
+            # older build's cursor, whose pages before it a limit batch still has to scan.
+            _record_category_limit(tx, _pass_category_limit(cursor))
             if caught_up:
                 # Every page derived its lineage under today's registry, so lineage is settled for its claim rules.
                 # A change that arrived during the pass leaves early pages on older rules, and the next pass settles it.
@@ -538,7 +539,9 @@ def settle(
         else:
             # A batch that stopped early resumes after the last page it derived and counts only those.
             last = paths[derived - 1]
-            following = {"target": target, "after": last, **_generation()}
+            following = {
+                "target": target, "after": last, **_generation(), "category_limit": _pass_category_limit(cursor),
+            }
             if registry.parser_behind:
                 if cursor is None:
                     # Measure once. A concurrent write can invalidate the figures but must not force another scan.
@@ -743,13 +746,15 @@ def _generation() -> dict[str, int]:
 def _settle_category_limit(
     root: Path, writer, registry: Registry, *, deadline: float | None, stop: Callable[[], bool] | None,
 ) -> str:
-    """Scan one batch of stored pages after the limit cursor and derive those whose text holds a longer list.
+    """Scan one batch of pages after the limit cursor and derive those whose text holds a longer list.
 
     A store derived under a lower category limit read a longer list as plain Markdown, and the limit enters
-    no generation, so only those pages change. The batch reads the stored bytes of up to ``BATCH_PAGES``
-    pages in path order, keeps each that ``semantic_units.holds_longer_category_list`` finds, derives them
-    in the batch's transaction and saves the cursor with them. It moves the store revision only when it
-    derived a page. The batch that reaches the end records this build's limit and drops the cursor.
+    no generation, so only those pages change. The batch walks the full pass's page domain (``_page_domain``:
+    stored pages and the files the store does not own), reads up to ``BATCH_PAGES`` of them in path order from
+    the derivation's own source (``read.page_source``), keeps each that
+    ``semantic_units.holds_longer_category_list`` finds, derives them in the batch's transaction and saves
+    the cursor with them. It moves the store revision only when it derived a page. The batch that reaches
+    the end records this build's limit and drops the cursor.
     """
     recorded = semantic_units.EARLIER_MAX_CATEGORIES if registry.category_limit is None else registry.category_limit
     # A lowered limit changes the pages over the new one, and a raised one those over the old one.
@@ -757,10 +762,13 @@ def _settle_category_limit(
     with writer.handle.transaction() as tx:
         row = tx.execute("SELECT value FROM store_meta WHERE key = ?", (CATEGORY_LIMIT_PASS,)).fetchone()
         found = "" if row is None else str(row[0])
-        scanned = tx.execute(
-            "SELECT path, body FROM store_pages WHERE path > ? ORDER BY path LIMIT ?", (found, BATCH_PAGES)
-        ).fetchall()
-        kept = [path for path, body in scanned if _holds_longer_list(body, floor)]
+        scanned = [
+            row[0]
+            for row in tx.execute(
+                f"{_page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, BATCH_PAGES)
+            )
+        ]
+        kept = [path for path in scanned if _holds_longer_list(page_source(tx, root, path), floor)]
         revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
         before = resident_catalogue.batch_start(root, tx, revision) if kept else None
         derived, delta = _derive_pieces(tx, root, writer, kept, before, deadline=deadline, stop=stop)
@@ -768,9 +776,7 @@ def _settle_category_limit(
             # Derived rows changed with no page commit: moving the revision makes every cache keyed on it see that.
             tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
             # The bytes did not change, so their vector stamps still prove rows without the new units.
-            from . import vectors
-
-            vectors.owe(root, kept[:derived])
+            _owe_vectors(root, kept[:derived])
         if derived < len(kept):
             # A batch that stopped early resumes after the last page it derived.
             _set(tx, CATEGORY_LIMIT_PASS, kept[derived - 1])
@@ -779,7 +785,7 @@ def _settle_category_limit(
             _record_category_limit(tx)
             outcome = DONE
         else:
-            _set(tx, CATEGORY_LIMIT_PASS, scanned[-1][0])
+            _set(tx, CATEGORY_LIMIT_PASS, scanned[-1])
             outcome = ADVANCED
         if delta is not None:
             indexed = len(delta.catalogue[0]) if delta.catalogue is not None else None
@@ -790,18 +796,50 @@ def _settle_category_limit(
     return outcome
 
 
-def _holds_longer_list(body: bytes | str, limit: int) -> bool:
+def _owe_vectors(root: Path, paths: list[str]) -> None:
+    """Owe vectors for the derived pages; a failure is logged and leaves the batch to commit.
+
+    Rolling the batch back would fail again on every tick. Without the debt the derived units only wait
+    for the page's next vector change, as any unit does whose vectors the drain has not caught up with.
+    """
+    from . import vectors
+
     try:
-        text = body if isinstance(body, str) else bytes(body).decode("utf-8")
+        vectors.owe(root, paths)
+    except (OSError, sqlite3.Error) as error:
+        _log.warning("vectors not owed for %d page(s) after a category limit batch (%s)", len(paths), error)
+
+
+def _holds_longer_list(source: tuple[bytes, int] | None, limit: int) -> bool:
+    if source is None:
+        return False  # No page at the path: the derivation would read nothing either.
+    try:
+        text = bytes(source[0]).decode("utf-8")
     except UnicodeDecodeError:
         return False  # The parser reads no unit from bytes that are not text.
     return semantic_units.holds_longer_category_list(text, limit)
 
 
-def _record_category_limit(tx: Connection) -> None:
-    """Every page's rows now reflect this build's category limit: record it and drop the limit cursor."""
-    _set(tx, CATEGORY_LIMIT, str(semantic_units.MAX_CATEGORIES))
+def _record_category_limit(tx: Connection, limit: int | None = None) -> None:
+    """Record the category limit that every page's rows now reflect, by default this build's, and drop
+    the limit cursor, so a lower record than this build's limit scans every page again."""
+    _set(tx, CATEGORY_LIMIT, str(semantic_units.MAX_CATEGORIES if limit is None else limit))
     tx.execute("DELETE FROM store_meta WHERE key = ?", (CATEGORY_LIMIT_PASS,))
+
+
+def _pass_category_limit(cursor: dict | None) -> int:
+    """The lowest category limit a full pass derived its pages under.
+
+    The limit enters no generation (``_generation``), so an older build's cursor stays valid in this build.
+    A pass that starts here derives under this build's limit; a resumed one keeps its cursor's limit, and a
+    cursor that records none comes from a build before the limit rose.
+    """
+    if cursor is None:
+        return semantic_units.MAX_CATEGORIES
+    recorded = cursor.get("category_limit")
+    if type(recorded) is not int:
+        return semantic_units.EARLIER_MAX_CATEGORIES
+    return min(recorded, semantic_units.MAX_CATEGORIES)
 
 
 def _category_limit(value: str | None) -> int | None:

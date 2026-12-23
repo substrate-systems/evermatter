@@ -12,11 +12,19 @@ A unit SHALL carry at most 32 categories. The parser and the save SHALL use the 
 - **THEN** the save is refused with `too_many_categories`, naming element 33 and the limit 32
 
 ### Requirement: Raising The Limit Derives Only Pages With A Longer List
-A store whose rows were derived under a lower limit SHALL derive again the stored pages whose text holds a category list longer than that limit, found by a text pre-scan, and SHALL NOT derive any other page for this reason. The store SHALL record the limit its rows reflect in the `store_meta` key `vault_store_category_limit`, and SHALL keep serving reads while the pages derive.
+A store whose rows were derived under a lower limit SHALL derive again the pages it derives, stored or not owned by the store, whose text holds a category list longer than that limit, found by a text pre-scan, and SHALL NOT derive any other page for this reason. The store SHALL record the limit its rows reflect in the `store_meta` key `vault_store_category_limit`, and SHALL keep serving reads while the pages derive.
 
 #### Scenario: A stored 9-category line becomes a unit
 - **WHEN** a store derived under 8 holds a hand-written page with a 9-category line and starts under 32
 - **THEN** that page derives again and the line is a unit with all 9 categories, and pages with no longer list do not derive again
+
+#### Scenario: A file the store does not own is derived again
+- **WHEN** a store derived under 8 derives a hand-written file outside the managed root with a 9-category line and starts under 32
+- **THEN** that file derives again and the line is a unit with all 9 categories
+
+#### Scenario: A full pass resumed from an older build's cursor
+- **WHEN** this build resumes a full pass whose cursor an older build under 8 wrote
+- **THEN** the pass records the limit 8 when it ends, and the limit batches then derive the pages with a longer list that the older build passed
 
 ### Requirement: The Category Limit Enters No Identity
 The category limit SHALL NOT enter a page's generation, the registry identity, the catalogue reconcile's generation check or the embedding publication's identity. A page whose bytes do not change SHALL keep its generation and its vectors across a change of the limit.

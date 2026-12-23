@@ -10,6 +10,7 @@ them, through the real derivation.
 
 from __future__ import annotations
 
+import json
 from contextlib import closing
 
 import pytest
@@ -26,6 +27,8 @@ NOTES = "Knowledge Base/Notes"
 LONG_COMPACT = f"{NOTES}/Long compact.md"
 LONG_RICH = f"{NOTES}/Long rich.md"
 SHORT = f"{NOTES}/Short list.md"
+#: A hand-written file outside the managed root: the store does not own it, but derives it.
+OUTSIDE = "Outside.md"
 NINE = [f"c{index}" for index in range(1, 10)]
 
 
@@ -88,6 +91,12 @@ def unit_rows(root, rel):
             f"SELECT * FROM {lexstore.lexical_source(reader, 'semantic_units')} WHERE parent_path = ? "
             "ORDER BY unit_ref", (rel,),
         ).fetchall()
+
+
+def domain_paths(root):
+    """Every path that a pass walks, in its order: the stored pages and the files the store does not own."""
+    with closing(connection.open_reader(connection.store_path(root), governed=False)) as reader:
+        return [path for (path,) in reader.execute(f"{rederive._page_domain(reader)} ORDER BY path")]
 
 
 def derive_under_8(root, bound, monkeypatch, *, then=None):
@@ -199,7 +208,7 @@ def test_a_store_interrupted_mid_scan_resumes_at_the_cursor_and_derives_each_pag
     derived_under_8, writer, derivations, monkeypatch,  # noqa: F811
 ):
     root = derived_under_8
-    paths = [path for (path,) in rows(root, "SELECT path FROM store_pages ORDER BY path")]
+    paths = domain_paths(root)
     # The first batch ends on the long compact page, so the restarted writer must skip it.
     monkeypatch.setattr(rederive, "BATCH_PAGES", paths.index(LONG_COMPACT) + 1)
     assert rederive.settle(root, writer) == rederive.ADVANCED
@@ -235,6 +244,58 @@ def test_a_full_pass_that_ends_records_the_limit_and_owes_no_limit_batch(
     assert meta(root, rederive.CATEGORY_LIMIT_PASS) is None
     assert rederive.read(writer.connection).category_limit_behind is False
     assert unit_categories(root, LONG_COMPACT) == [NINE]
+
+
+def test_a_file_the_store_does_not_own_with_a_longer_list_is_derived_again(
+    stored, writer, derivations, monkeypatch,  # noqa: F811
+):
+    def publish_outside():
+        (stored / OUTSIDE).write_bytes(page("Outside", f"- [{', '.join(NINE)}] The ferry leaves at dawn\n"))
+        write.commit(writer, write.StoreChange(write.Origin.OUTSIDE_EDITOR, "publish", refresh=(OUTSIDE,)))
+
+    root = derive_under_8(stored, writer, monkeypatch, then=publish_outside)
+    assert OUTSIDE not in {path for (path,) in rows(root, "SELECT path FROM store_pages")}
+    assert OUTSIDE in domain_paths(root)
+    assert unit_categories(root, OUTSIDE) == [], "under 8 the long line outside the managed root is plain Markdown"
+
+    settle_to_the_end(root, writer)
+
+    assert OUTSIDE in derivations
+    assert unit_categories(root, OUTSIDE) == [NINE]
+    assert meta(root, rederive.CATEGORY_LIMIT) == "32"
+
+
+def test_a_full_pass_resumed_from_an_older_build_s_cursor_leaves_the_limit_batches_owed(
+    derived_under_8, writer, derivations, monkeypatch,  # noqa: F811
+):
+    root = derived_under_8
+    with writer.handle.transaction() as tx:
+        tx.execute("DELETE FROM store_meta WHERE key = ?", (rederive.REGISTRY_REVISION,))
+    # The older build's first batch of its full pass ends on the long compact page, derived under 8.
+    with monkeypatch.context() as earlier:
+        earlier.setattr(semantic_units, "MAX_CATEGORIES", 8)
+        earlier.setattr(rederive, "BATCH_PAGES", domain_paths(root).index(LONG_COMPACT) + 1)
+        assert rederive.settle(root, writer) == rederive.ADVANCED
+    older_cursor = json.loads(meta(root, rederive.PASS))
+    assert older_cursor["after"] == LONG_COMPACT
+    # A build before the limit rose wrote no limit into its cursor.
+    del older_cursor["category_limit"]
+    with writer.handle.transaction() as tx:
+        tx.execute("UPDATE store_meta SET value = ? WHERE key = ?", (json.dumps(older_cursor), rederive.PASS))
+    assert unit_categories(root, LONG_COMPACT) == []
+    derivations.clear()
+
+    assert settle_to_the_end(root, writer)[-1] == rederive.DONE
+    assert meta(root, rederive.CATEGORY_LIMIT) == "8", "the pass records the limit its earliest pages had"
+    assert rederive.pending(writer.connection, root) == rederive.READY
+    derivations.clear()
+    settle_to_the_end(root, writer)
+
+    assert LONG_COMPACT in derivations, "a limit batch derived the page that the older build's pass passed"
+    assert unit_categories(root, LONG_COMPACT) == [NINE]
+    assert meta(root, rederive.CATEGORY_LIMIT) == "32"
+    assert meta(root, rederive.PASS) is None
+    assert rederive.pending(writer.connection, root) == rederive.IDLE
 
 
 def test_migration_records_the_limit_and_clear_drops_both_keys(stored, writer):  # noqa: F811
