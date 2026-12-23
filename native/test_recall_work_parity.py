@@ -291,7 +291,7 @@ def talk(name, line, kind="audio", status="active"):
     )
 
 
-#: What was said in recordings that no page cites, that another replaced, and that one page cites each.
+#: What was said in recordings that no page cites, of which one is out of date, and in two that one page cites each.
 SAID = {
     "gulls": "Gulls nested under the northern gutter and nobody chased them away.",
     "ferry": "Ferry tickets went up twice before anyone complained loudly.",
@@ -319,7 +319,8 @@ def test_a_recording_is_reported_as_the_worker_reports_it(
     """The engine has no passages. Unless it refuses, a line that only a recording holds is lost and nobody is told."""
     outcomes = {
         SAID["gulls"]: "not_cited",
-        SAID["ferry"]: "none_qualified",
+        # A page's status hides no recording.
+        SAID["ferry"]: "not_cited",
         # The turn names the page that cites the recording, so another block of the reply serves that page.
         SAID["anchor"]: "left_out",
         "lantern oil mix": "none_qualified",
