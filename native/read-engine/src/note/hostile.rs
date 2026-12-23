@@ -30,7 +30,7 @@ fn edit(body: &str, old: &str, new: &str) -> String {
 
 fn keeps(before: &str, after: &str, related: usize) {
     let names: Vec<String> = (0..related).map(|at| format!("other{at}")).collect();
-    let read = |text: &str| units::scan(text, "fact").expect("units").units;
+    let read = |text: &str| units::scan(text, "fact", 8).expect("units").units;
     let (before, after) = (read(before), read(after));
     let [before, after]: [Vec<&Unit>; 2] = [&before, &after].map(|units| units.iter().collect());
     assert!(!before.is_empty() && before.iter().all(|unit| unit.anchor.is_some()));

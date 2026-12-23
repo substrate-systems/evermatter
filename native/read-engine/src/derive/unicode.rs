@@ -6,7 +6,8 @@
 //! refuses text with a character that the worker's version does not assign or that has other facts there, so these
 //! functions answer for each version that a `Version` names.
 
-use serde::Deserialize;
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
 use unicode_normalization::UnicodeNormalization;
 
 use super::unicode_tables::{CHANGED, CLASSES, FOLDS, VERSIONS};
@@ -14,8 +15,7 @@ use super::{Derived, Refusal};
 use crate::fold::Unicode;
 
 /// The version of the worker's tables (`unicodedata.unidata_version`), one of those that `unicode_tables` knows.
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(try_from = "String")]
+#[derive(Clone, Copy, Debug)]
 pub struct Version {
     pub name: &'static str,
     unicode: Unicode,
@@ -28,6 +28,13 @@ impl TryFrom<String> for Version {
         let known = VERSIONS.iter().find(|(name, _)| *name == stated);
         let version = known.and_then(|&(name, _)| Some(Version { name, unicode: Unicode::named(name)? }));
         version.ok_or_else(|| format!("this engine has no tables of Unicode {stated}"))
+    }
+}
+
+/// By hand, because the derived one reads a `&'static str` only from input that lives as long.
+impl<'de> Deserialize<'de> for Version {
+    fn deserialize<D: Deserializer<'de>>(stated: D) -> Result<Version, D::Error> {
+        Version::try_from(String::deserialize(stated)?).map_err(D::Error::custom)
     }
 }
 

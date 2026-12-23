@@ -138,7 +138,7 @@ fn page((head, part, tail): Shape, length: usize) -> String {
 fn work_grows_with_the_page_and_not_with_its_square() {
     let read_by_model = BTreeSet::new();
     let unicode = Version::newest();
-    let grammar = Grammar { attributes: true, compact_kind: "fact", read_by_model: &read_by_model, unicode };
+    let grammar = Grammar { attributes: true, compact_kind: "fact", max_categories: 8, read_by_model: &read_by_model, unicode };
     let whole = |page: &str| drop(parse::read(page.to_owned(), grammar));
     let letters = |page: &str| page.chars().collect::<Vec<_>>();
     // `read` stops early on some shapes, so each reader also sees every page alone.
@@ -152,7 +152,7 @@ fn work_grows_with_the_page_and_not_with_its_square() {
         ("markup", &|page| drop(regions::markup(&letters(page), &[]))),
         ("comments", &|page| drop(carriers::removed(&letters(page), &carriers::reserved(&letters(page))))),
         ("addresses", &|page| drop(linkify::links(&letters(page)))),
-        ("units", &|page| drop(units::scan(page, "fact"))),
+        ("units", &|page| drop(units::scan(page, "fact", 8))),
     ];
     let mut slow = Vec::new();
     for shape in SHAPES {

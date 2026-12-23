@@ -15,6 +15,26 @@ use crate::protocol::Reason;
 /// `citer`, `target`, `stater` and the lookup key of a claim that holds between two items.
 type Edge = (i64, i64, i64, String);
 
+/// `_name_progress`: how far the names of the store's items follow the rule that `derive::lineage` follows
+/// (`NAME_RULE`), or None when the store does not say. Without its three triggers the store proves nothing, because an
+/// older release could have written rows and left the value.
+pub fn naming(tx: &Connection) -> Result<Option<String>, Refusal> {
+    let proof = "SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule' AND json_extract(value, '$[0]') = 2 \
+                 AND (SELECT count(*) FROM sqlite_master WHERE type = 'trigger' AND name IN ('sensitivity_name_rule_item', \
+                 'sensitivity_name_rule_retired', 'sensitivity_name_rule_removal')) = 3";
+    Ok(tx.query_row(proof, [], |row| row.get(0)).optional()?)
+}
+
+/// Write back what the rows of this save deleted by a trigger. A value that the store did not have before is never made
+/// here: it would vouch for the names of every other item, and open a page that cites a private one.
+pub fn keep_naming(tx: &Connection, naming: Option<String>) -> Result<(), Refusal> {
+    if let Some(naming) = naming {
+        let keep = "INSERT OR REPLACE INTO store_meta(key, value) VALUES ('sensitivity_name_rule', ?1)";
+        tx.execute(keep, [naming])?;
+    }
+    Ok(())
+}
+
 /// `rows` are the page's own (`derive::lineage`).
 pub fn write(tx: &Connection, path: &str, rows: &[Row]) -> Result<(), Refusal> {
     let of = |table: &'static str| rows.iter().filter(move |row| row.table == table);

@@ -23,7 +23,7 @@ from recall_parity import private
 
 from . import change_capture, report
 from .cases import BY_ID, CASES, CaseError, saves
-from .score import Run, score
+from .score import Run, idle, score
 from .sources import START
 
 PACKAGE = Path(__file__).resolve().parent
@@ -168,6 +168,8 @@ def _fixtures(args: argparse.Namespace, out: Path) -> list[Run]:
                 runs.append(Run(fixture, layout, broken=[f"{layout} {fixture}: {error}"]))
         if args.candidate in (PLANNED, SERVED) and not any(run.commits["core"] for run in runs):
             runs[-1].broken.append(f"{layout}: the core made no commit, so the run proves nothing about this layout")
+        if args.candidate == SERVED:
+            runs[-1].broken += [f"{layout} {line}" for line in idle(runs)]
         return runs
 
     # The doctored cores and the capture judge this package, not a core, and one layout is enough for that.

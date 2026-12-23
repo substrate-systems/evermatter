@@ -195,7 +195,7 @@ fn last(path: &str) -> &str {
 }
 
 /// `obsidian_links.without_suffix`.
-fn without_suffix(path: &str) -> &str {
+pub fn without_suffix(path: &str) -> &str {
     if is_markdown(path) {
         &path[..path.len() - 3]
     } else {

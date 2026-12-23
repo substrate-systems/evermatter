@@ -194,8 +194,8 @@ _SEASON_PAGE = "\n\n".join((
 
 #: The pages of the larger vault around a nested knowledge folder. A link reaches them, and the store holds no row of them.
 OUTSIDE = {
-    "Household/Harbor budget.md": f"# Harbor budget\n\nThe lamp in [[{_TIDE}]] costs four coins a week.\n",
-    "Household/Boat shed inventory.md": "---\ntitle: Boat shed inventory\n---\nNine oars.\n",
+    "Boatyard papers/Harbor budget.md": f"# Harbor budget\n\nThe lamp in [[{_TIDE}]] costs four coins a week.\n",
+    "Boatyard papers/Boat shed inventory.md": "---\ntitle: Boat shed inventory\n---\nNine oars.\n",
 }
 
 _OBSERVATIONS = "\n## Observations\n"
@@ -466,6 +466,15 @@ CASES: tuple[Case, ...] = (
         _create("Pump spare parts", "Two valves are left.\n\n## Observations\n- [finding] Two valves are left #harbor"),
         _create("Bilge pump method", "Prime it first.\n\n## Observations\n- [finding] A primed pump draws #harbor"),
         _read("Bilge pump method"), _read("Pump repair log"), _read("Pump valve order"), _read("Pump crew briefing"),
+    )),
+    # Another writer left a page of a class, and a save cites it by the end of its path. A core that does not know that name
+    # would write the page without the class, and another reader would see it.
+    Case("create_note/cites_a_class", (
+        _observe(_ROSTER, "The bell rota was agreed", meanwhile=(_page("Fog bell log", 0xE5, front="sensitivity: health\n"),)),
+        _create("Bell rope stock", "One rope is left.\n\n## Observations\n- [finding] One rope is left #harbor"),
+        _create("Fog bell summary", "The bell rang twice.\n\n## Observations\n- [finding] The bell rang twice #harbor",
+                sources=["[[Insights/Fog bell log]]"]),
+        _read("Fog bell summary"), _read("Fog bell log"),
     )),
     # add_record and edit_record
     Case("add_record/plain", (_deliver("tar", "2026-03-04", 1), _rows(), _search("tar delivery"))),

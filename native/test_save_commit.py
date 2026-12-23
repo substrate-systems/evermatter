@@ -14,8 +14,10 @@ from __future__ import annotations
 import json
 import os
 import re
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -36,9 +38,11 @@ from test_store_save_settling import (  # noqa: E402, F401
     service,
     template,
 )
+from test_store_second_writer import _note, arranged  # noqa: E402
 from write_conformance import planned  # noqa: E402
 
-from evermatter import save_protocol  # noqa: E402
+from evermatter import save_protocol, semantic_units, state_paths  # noqa: E402
+from evermatter.collection_store import connection  # noqa: E402
 
 pytestmark = pytest.mark.timeout(600)
 
@@ -152,6 +156,58 @@ def test_a_core_that_keeps_the_boundary_and_the_turn_is_killed_and_the_save_land
     reply = running.ask("call", *NOTE)
     assert running.ask("go") == {"died": KILLED}
     landed_once(running, token, NOTE, reply)
+
+
+def in_store(root: Path, sql: str, *arguments: Any) -> list[tuple]:
+    """What the statement gives or changes in the file of the store, past every writer."""
+    file = root / "state" / state_paths.vault_state_key(root / "vault") / connection.STORE_FILENAME
+    with closing(sqlite3.connect(file)) as store, store:
+        return store.execute(sql, arguments).fetchall()
+
+
+def test_a_save_leaves_what_the_store_says_about_its_names_as_pythons_save_does(template):  # noqa: F811
+    """Catches a store that names every item again after each save, and one that vouches for names which nobody gave,
+    where a page that cites a private one by part of its path opens. A trigger deletes the statement with each save."""
+    stated = {"the pass ended": "[2, 3, null]", "the pass is at work": "[2, 0, 17]", "an earlier rule": "[1, 3, null]",
+              "nothing": None, "a trigger is gone": "[2, 3, null]"}
+    left: dict[str, dict[str, str | None]] = {"core": {}, "derive": {}}
+    for writer, said in left.items():
+        with arranged(template) as (root, url):
+            read = "SELECT value FROM store_meta WHERE key = 'sensitivity_name_rule'"
+            assert in_store(root, read) == [("[2, 3, null]",)], "the vault of these tests does not say that its names are whole"
+            for number, (case, value) in enumerate(stated.items()):
+                in_store(root, "DELETE FROM store_meta WHERE key = 'sensitivity_name_rule'")
+                if value is not None:
+                    in_store(root, "INSERT INTO store_meta(key, value) VALUES ('sensitivity_name_rule', ?)", value)
+                if case == "a trigger is gone":
+                    in_store(root, "DROP TRIGGER sensitivity_name_rule_retired")
+                call = (*_note(f"Kelp survey {number}", f"Kelp was counted on day {number}.")[1:], f"kelp-{number}")
+                asked = ("call", *call) if writer == "derive" else ("none", save_protocol.new_token(), None, *call)
+                with Process(writer, root, url) as process:
+                    answer = process.ask(*asked)
+                saved = in_store(root, "SELECT count(*) FROM store_pages WHERE path = ?", f"Insights/Kelp survey {number}.md")
+                assert saved == [(1,)], (writer, case, answer)
+                said[case] = next((held for (held,) in in_store(root, read)), None)
+    assert left["core"] == left["derive"] == {
+        **stated, "an earlier rule": None, "a trigger is gone": None,
+    }
+
+
+def test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save(template):  # noqa: F811
+    """Catches a save that leaves a page without the row of a line that is a unit by today's limit on the categories, and
+    was none for the pass that derived the page. No later pass looks at the page again."""
+    limit, cursor = "vault_store_category_limit", "vault_store_category_limit_pass"
+    today = str(semantic_units.MAX_CATEGORIES)
+    stated = [({}, True), ({limit: today}, True), ({limit: "7"}, False), ({limit: today, cursor: "Insights/Kelp.md"}, False)]
+    with arranged(template) as (root, url):
+        for number, (marks, is_saved) in enumerate(stated):
+            in_store(root, "DELETE FROM store_meta WHERE key IN (?, ?)", limit, cursor)
+            for mark in marks.items():
+                in_store(root, "INSERT INTO store_meta(key, value) VALUES (?, ?)", *mark)
+            call = (*_note(f"Kelp survey {number}", f"Kelp was counted on day {number}.")[1:], f"kelp-{number}")
+            with Process("core", root, url) as process:
+                said = process.ask("none", save_protocol.new_token(), None, *call)
+            assert "revision" in said if is_saved else said == {"refused": "store_schema"}, (marks, said)
 
 
 def test_the_engine_writes_the_schema_that_python_writes():
