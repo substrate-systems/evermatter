@@ -5,8 +5,8 @@ handle, or when a server reply or a tool description names the upload block.
 
 ## Keep a file
 
-Never keep a password, a PIN, a card security code or a live key, by any route. Ask for a copy with it covered, and say
-why.
+Never keep a payment card number, a card security code, a PIN, a password or a live key, by any route. Ask for a copy with
+it covered, and say why.
 
 Take the first route that fits the file.
 
