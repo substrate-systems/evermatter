@@ -79,8 +79,6 @@ PAGES = {
 TURNS = (
     "slipway winter rules",
     {"turn": "What are the slipway winter rules?", "conversation": {"focus": "crate number 3"}},
-    # No block names a next step, and the slice had no room to say that nothing matches: the step to search comes last.
-    {"turn": "Thanks!", "max_chars": 500},
     # The map leaves the turn's pages no room for a line, so nobody looks for their rules.
     {"turn": "What are the slipway winter rules?", "max_chars": 500},
     "Thanks!",
@@ -99,7 +97,6 @@ def test_the_stance_and_the_rules_in_force_are_python_s(vault_root, engine, tmp_
     assert any(block["overflow_refs"] for block in rules), rules
     assert rules[-1]["state"] == "empty", rules[-1]
     assert rules[-2]["reason"] == "slice_unavailable", (served[-2]["turn_slice"], rules[-2])
-    assert [*served[-3]].index("next_action") > [*served[-3]].index("agenda"), [*served[-3]]
 
 
 PROFILES = "Knowledge Base/Notes/Profiles"
@@ -210,6 +207,8 @@ FIRINGS = (
     {"turn": "Which glaze firing schedule suits the kiln this week?", "initiator": "Claude  Code"},
     {"turn": "Which glaze firing schedule suits the kiln?", "conversation": {"focus": "celadon cones"}, "initiator": " "},
     {"turn": "Thanks!", "initiator": "studio-agent"},
+    # No block names a next step, and the rules in force were not read: the step to search comes behind every block.
+    *({"turn": "Which glaze firing schedule suits the kiln this week?", "max_chars": size} for size in (500, 600, 800)),
 )
 
 
@@ -220,10 +219,12 @@ def test_the_positions_and_the_next_move_are_python_s(vault_root, engine, tmp_pa
     served = same_parts(vault_root, engine, tmp_path, packets, VIEWS, FIRINGS)
     views = [packet["positions"] for packet in served]
     assert any(any("review_due" in item for item in block["items"]) for block in views), views
-    assert any(block["overflow_refs"] for block in views) and views[-1]["state"] == "empty", views
+    assert any(block["overflow_refs"] for block in views) and views[2]["state"] == "empty", views
     assert len({packet.get("next_action", {}).get("state") for packet in served}) > 1, [
         packet.get("next_action") for packet in served]
-    assert [packet.get("initiator") for packet in served][1:] == [None, "studio-agent"], served[0].get("initiator")
+    assert [packet.get("initiator") for packet in served][1:3] == [None, "studio-agent"], served[0].get("initiator")
+    late = [[*packet].index("next_action") > [*packet].index("agenda") for packet in served if "next_action" in packet]
+    assert {*late} == {False, True}, [(packet.get("next_action"), packet["user_summary"]) for packet in served]
 
 
 #: What a conversation holds once it was served, beside the profiles and the registers.
@@ -257,6 +258,8 @@ class _Conversation(list):
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         yield {"turn": "", "workspace": "northern-corridor"}
+        # The first recall leaves its map less room, for the words on later turns, so its map is not the next one's.
+        yield self._next()
         yield self._next(" ")
         yield self._next(TOPICS[1])
         ties = VOCABULARY[f"{SCHEMA}/vocabulary-topics.yaml"].splitlines(keepends=True)
@@ -279,7 +282,7 @@ class _Conversation(list):
 def test_a_conversation_is_not_told_again_what_it_holds(vault_root, engine, tmp_path, packets):  # noqa: F811
     """Catches a block that is sent again at each turn, one that is called unchanged after a page behind it changed, and
     a token that forgets what an earlier recall served."""
-    start, held, turned, changed, again, small, foreign = same_parts(
+    start, _, held, turned, changed, again, small, foreign = same_parts(
         vault_root, engine, tmp_path, packets, VOCABULARY | DOMAINS | STANDING, _Conversation(vault_root, packets))
     blocks = ("stance", "skills")
     assert {start[name]["state"] for name in blocks} == {"ready"}, start

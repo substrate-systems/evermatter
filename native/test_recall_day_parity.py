@@ -44,6 +44,7 @@ from evermatter import (
     capture_carrier,
     commands,
     due_state,
+    due_state_queue,
     measurement_units,
     page_fields,
     prominence,
@@ -64,7 +65,7 @@ from evermatter.governance.principal import (
     owner_principal,
     request_scope,
 )
-from evermatter.vault_store import importer
+from evermatter.vault_store import importer, read
 
 pytestmark = pytest.mark.timeout(550)
 
@@ -813,11 +814,12 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
              "Compare Ulla Marsh with Tessa Wren.", "What do I know about Bram Holt?")
     with request_scope(owner_principal(surface="mcp")):
         served = same_parts(vault_root, engine, tmp_path, packets, pages, turns)
-    due = [[(item["ref"], item["anchor"]) for item in packet.get("relevant_due_refs", [])] for packet in served]
+    due = [[(item["due_since"], item["anchor"]) for item in packet.get("relevant_due_refs", [])] for packet in served]
     assert [len(items) for items in due] == [1, 1, 1, 1, 0], due
-    assert key(301) in due[0][0][0] and key(301) in due[0][0][1], "the lead's own item goes first"
-    assert key(303) in due[1][0][0] and "Tessa Wren" in due[1][0][1]
-    assert "mast-rope" in due[2][0][0] and key(302) in due[2][0][1]
+    # An item's reference says nothing of its page, so its day tells which page it is of.
+    assert due[0][0][0] == "2025-06-01" and key(301) in due[0][0][1], "the lead's own item goes first"
+    assert due[1][0][0] == "2024-03-01" and "Tessa Wren" in due[1][0][1]
+    assert due[2][0][0] == "2024-05-01" and key(302) in due[2][0][1]
     # The door decides the release of a reply by the pages that its records name.
     assert f"{PEOPLE}/Orrin Vale.md" in seen[turns[0]] and f"{notes}/pier-rope.md" in seen[turns[1]]
     assert refused == {"late": "due_rows_late", "no answer": "due_rows_late"} | dict.fromkeys(
@@ -825,3 +827,47 @@ def test_what_is_due_on_a_reached_page_is_pythons(vault_root, engine, tmp_path, 
     asks = read_engine_client.probe(engine[1])["asks"]
     assert (asks["late"], asks["failed"]) == (1, 1) and asks["answered"] <= asks["asked"] - 2
     assert asks["waited_ms"]["longest"] >= 140
+
+
+def test_a_save_brings_what_is_due_with_it(vault_root):  # noqa: F811
+    """Catches a kind of save that the due state never covers: each recall of a page after it would go to Python."""
+    behind = {}
+
+    def saved(kind: str, command: str, **args: Any) -> dict[str, Any]:
+        reply = _call(vault_root, command, **args)
+        for _ in range(100):
+            held = due_state_queue.published(vault_root)
+            with read.snapshot(vault_root, join_request=False, holder="test") as view:
+                now = due_state_queue._read_points(view.connection)  # noqa: SLF001
+                changed = view.pages_changed_since(held[1].audit) if held else None
+            if held and held[1].txn >= now.txn and changed and not changed[1]:
+                return reply
+            time.sleep(0.05)
+        behind[kind] = (held and held[1], now, changed)
+        return reply
+
+    def saves() -> None:
+        due_state.reconcile(vault_root)
+        saved("a collection", "record_memory", action="create", manifest_path=VISITS_PATH, manifest_text=visits(),
+              why="Invented")
+        row = {"title": "Lamp check", "begins": "2030-02-10T00:30:00Z", "phase": "booked"}
+        saved("a row", "record_memory", action="append", collection=VISITS, item=row, why="Invented")
+        [held] = _call(vault_root, "record_memory", action="query", collection=VISITS)["rows"]
+        saved("a changed row", "record_memory", action="update", collection=VISITS, item_id=held["id"],
+              changes={"phase": "done"}, why="Invented")
+        parts = "\n\n## Claim\n\nThe quay is long.\n\n## Evidence\n\nNone yet.\n"
+        saved("a note", "create_note", title="An invented quay", content=f"# An invented quay{parts}",
+              note_type="insight")
+        saved("a Source", "capture_source", title="An invented letter", content="The quay is long.",
+              source_kind="article")
+        seen = _call(vault_root, "schema_memory", subject="relations", operation="inspect")
+        saved("a vocabulary entry", "schema_memory", subject="relations", operation="save", why="Invented",
+              expected_hash=seen["content_hash"],
+              proposal={"upsert": {"vault.moors": {"parent": "relates_to", "description": "Ties up."}}})
+
+    async def scenario() -> None:
+        async with serving():
+            await asyncio.to_thread(saves)
+
+    asyncio.run(scenario())
+    assert not behind
