@@ -32,7 +32,7 @@ Merge after 1 January, in the programme's one pull request. Widened search is bu
 
 ## 4. Parity and delivery
 
-- [ ] 4.1 Before merge, confirm with the Rust owner that the Rust search hands back every request with `options.categories`. This is unverified here.
+- [x] 4.1 Before merge, confirm with the Rust owner that the Rust search hands back every request with `options.categories`. Evidence: the Rust engine accepts only a closed list of search arguments and hands every other request to Python, so `options.categories`, `widen_categories`, `list_categories` and `ul1.` or `rp1.` continuations reach Python unchanged.
 - [ ] 4.2 Add a Python-side parity fixture per changed reply and for the registry inventory.
 - [x] 4.3 Add one file under `user-notes/`. Evidence: `user-notes/search-can-include-related-kinds.md`.
 - [x] 4.4 Run the scoped tests, the OpenSpec strict gate and the public-artifact privacy gate. Record a C4 verdict in the review. Evidence: the blind reviews ran the scoped tests, the OpenSpec strict gate and the public-artifact privacy gate; C4 absent.

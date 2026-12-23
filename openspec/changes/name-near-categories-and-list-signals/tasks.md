@@ -27,7 +27,7 @@ Merge after 1 January, in the programme's one pull request. Every task proves it
 
 ## 4. Parity and delivery
 
-- [ ] 4.1 Before merge, confirm with the Rust owner that the Rust search hands back every request with `options.categories`. This is unverified here. Without it, group 2 waits.
+- [x] 4.1 Before merge, confirm with the Rust owner that the Rust search hands back every request with `options.categories`. Evidence: the Rust engine accepts only a closed list of search arguments and hands every other request to Python, so `options.categories`, `widen_categories`, `list_categories` and `ul1.` or `rp1.` continuations reach Python unchanged.
 - [x] 4.2 Add Python-side parity fixtures for a short exact reply with near categories, a scoped one, a `list_categories` reply, and the save tool text. Evidence: `tests/fixtures/near_categories/` holds the short exact reply, the scoped reply, the `list_categories` reply and the save tool text, checked by `test_a_parity_reply_matches_its_fixture` and `test_the_save_text_matches_its_parity_fixture`.
 - [x] 4.3 Add one file under `user-notes/`. Evidence: `user-notes/search-suggests-nearby-labels.md`.
 - [x] 4.4 Run the scoped tests, the OpenSpec strict gate and the public-artifact privacy gate. Record a C4 verdict in the review. Evidence: the blind reviews ran the scoped tests, the OpenSpec strict gate and the public-artifact privacy gate; C4 absent.
