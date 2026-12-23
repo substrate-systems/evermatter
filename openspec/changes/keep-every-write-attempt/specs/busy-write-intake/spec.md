@@ -299,7 +299,12 @@ A `kept` row SHALL record the claim that the same call takes when it is sent aga
 
 ### Requirement: A redeem writes nothing when its save landed or may have landed
 
-A redeem of a `kept` row without files, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again. For a superseded row, the time of the save that superseded it stands in for the refusal's, and the sweep leaves the row alone.
+A redeem of a `kept` row without files, also a superseded one, SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim. With no recorded claim, or one that is gone, it SHALL send, and a save that landed unseen may be written again.
+
+#### Scenario: A superseded row counts from the save that superseded it
+- **WHEN** a kept row without files is superseded, and a redeem reads its claim
+- **THEN** only a landing after the superseding save counts, because the row keeps no time of its refusal
+- **AND** the sweep leaves the row alone
 
 #### Scenario: A redeem before the sweep writes nothing
 
