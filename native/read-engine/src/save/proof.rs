@@ -59,6 +59,7 @@ enum Written {
     Prepared { page: String, base: Option<(i64, String)>, fields: Map<String, Value>, covers: Vec<String> },
     Shared { page: String, edits: Vec<Edit> },
     Anchors { page: String, base: (i64, String), gains: Vec<(usize, String)> },
+    Superseded { page: String, base: (i64, String), by: String, link: String, second: String },
     History(Kept),
 }
 
@@ -192,6 +193,9 @@ fn write(written: Written) -> Write {
         Written::Anchors { page: path, base: read, gains } => {
             let gains = gains.into_iter().map(|(at, text)| Gain { at, text }).collect();
             Write::Anchors { page: page(path), base: base(read), gains }
+        }
+        Written::Superseded { page: path, base: read, by, link, second } => {
+            Write::Superseded { page: page(path), base: base(read), by: page(by), link, second }
         }
         Written::History(kept) => {
             let units = kept.units.into_iter().map(|(unit_ref, before, after)| Affected { unit_ref, before, after });

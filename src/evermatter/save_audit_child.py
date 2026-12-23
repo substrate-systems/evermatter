@@ -41,7 +41,7 @@ from .collection_store import chain, connection, date_index, history, tokens, ty
 from .governance.principal import library_scope
 from .planning_values import PlanningValues
 from .save_audit import MEMORY_BYTES, PYTHON, Order
-from .stored_rows import DECLARED, STORE, Address, Columns, Declared, Field, Twin, Verdict
+from .stored_rows import DECLARED, STORE, Address, Declared, Field, Twin, Verdict
 from .vault_store import derivation, derive, read
 
 
@@ -167,17 +167,27 @@ def _text(
         elif (later := bodies.get((path, revision))) is not None:
             # The next save of the core on this page kept the bytes that this one had written.
             yield {"page": path, "classes": classes if later == sha256 else [stored_rows.UNPROVED], "stands": False}
-        else:
+        elif conn.execute("SELECT 1 FROM store_audit WHERE path = ? AND revision > ?", (path, revision)).fetchone():
             yield {"page": path, "unchecked": "changed_since", "stands": False}
+        else:
+            # The page is gone or shows another text, and no commit says that it did that.
+            yield {"page": path, "classes": [*classes, stored_rows.UNPROVED]}
 
 
 # --- the rows ---------------------------------------------------------------------------------
+
+#: The time of a page. After a save the projector puts the time of the page's file on the stored page, which is later than
+#: the save when it wrote the file, and earlier when the save repeated the file's bytes. The row that was derived in the save
+#: keeps the time of the save, and nothing in the store says that one any more. Python's own pages differ in it too, so the
+#: audit counts it and judges it for no writer. `benchmarks/write_conformance` compares it, on a clock that both writers share.
+TIME = Field(STORE, "pages", "*", "mtime_ns")
 
 #: What deriving an unchanged page again moves by itself, beside the values that two saves of one request may differ in.
 AGAIN: dict[Field, Declared] = {
     **DECLARED,
     Field(STORE, "graph_meta", "generation", "value"): Declared("counts how often graph rows were written", True),
     Field(STORE, "graph_meta", "unit_links_generation", "value"): Declared("a copy of graph_meta.generation", True),
+    TIME: Declared("the projector puts the time of the file on the stored page after the save", False),
 }
 
 
@@ -209,30 +219,11 @@ class Again:
         self._touched.clear()
         _names, (derived, columns) = self._derive([path])
         stored, _columns = stored_rows.read(self._conn, STORE, self._touched)
-        self._keep_time_of_save(path, derived, stored, columns)
         ours, theirs = (Twin(columns, rows, dict.fromkeys(rows), AGAIN) for rows in (derived, stored))
         verdict = Verdict()
         for address in dict.fromkeys((*derived, *stored)):
             stored_rows.row_diffs(ours, theirs, address, verdict)
         return verdict
-
-    def _keep_time_of_save(self, path: str, derived: stored_rows.Rows, stored: stored_rows.Rows, columns: Columns) -> None:
-        """Give the derived page the stored one's time, where the projector has overwritten the time of the save.
-
-        The page's row keeps the time that its commit gave it. Once the projector has written the file, it puts the file's
-        own time into the stored page, and nothing says the first one any more. So the row is only asked to be no later
-        than the file; `benchmarks/write_conformance` compares the time itself, on a clock that both writers share.
-        """
-        address = Address(STORE, "pages", (path,))
-        if address not in derived or address not in stored:
-            return  # a file of the review state, for one, has no such row
-        at = columns[STORE, "pages"].index("mtime_ns")
-        # A file with a block of relationships has a hash of its own, and may be a later export than the one that gave the time.
-        file = self._conn.execute(
-            "SELECT p.mtime_ns FROM store_manifest AS m JOIN store_pages AS p USING (path, revision) "
-            "WHERE path = ? AND coalesce(m.canonical_sha256, m.sha256) = p.sha256 AND m.mtime_ns >= p.mtime_ns", (path,)).fetchone()
-        if file and stored[address][at] < file[0]:
-            derived[address] = (*derived[address][:at], stored[address][at], *derived[address][at + 1:])
 
 
 class Rows:
@@ -273,12 +264,17 @@ class Rows:
             "JOIN collections AS c USING (collection_id) JOIN collection_manifests AS m USING (collection_id, manifest_version) "
             "WHERE i.row_id = ?", (row,)).fetchone()
         if newest is None:
-            return []
+            return ["items"]
         retracted, collection_id, version, path, text = newest
         if retracted is not None:
-            present = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
-            return [name for name, table in present.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
-                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()]
+            tables = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
+            present = {name for name, table in tables.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
+                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()}
+            # A row that was taken back has its own entry in the history. One that only reads so is lost to its owner.
+            if self._conn.execute("SELECT 1 FROM audit_effects WHERE row_id = ? AND txn_id = ? AND effect = 'retract'",
+                                  (row, retracted)).fetchone() is None:
+                present.add("items")
+            return [name for name in tables if name in present]
         manifest = collections.parse_manifest_bytes(
             self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
         values = typed_storage.version_values(self._conn, row, version)[0]
@@ -354,7 +350,9 @@ def audit(order: Order, *, clock: Any = time.monotonic) -> Iterator[dict[str, An
                 yield {**line, "unchecked": "not_derived_yet"}
                 continue
             again = again or Again(conn, Path(order.vault))
-            yield {**line, "classes": [diff.cls for diff in again.page(page).diffs]}
+            verdict = again.page(page)
+            yield {**line, "classes": [diff.cls for diff in verdict.diffs],
+                   "unjudged": [f"{TIME.table}.{TIME.column}"] if verdict.declared[TIME] else []}
     yield {"end": True}
 
 

@@ -105,6 +105,7 @@ pub fn draft<'a>(
         sources: &links,
         projects: if made.projects == Some(Projects::List) { &call.projects } else { &[] },
         tags: &call.tags,
+        supersedes: None,
         content: &text.text,
     };
     let body = page.page().ok_or_else(|| back(PageUnported))?;

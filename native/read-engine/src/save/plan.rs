@@ -26,7 +26,8 @@ pub struct Base {
 /// One stored page that the save writes.
 ///
 /// No variant replaces a page's text without its old text: `Replace` names the history entry that keeps it, and
-/// `Shared` and `Anchors` only add to it. `State` holds machine state, which has no text to keep.
+/// `Shared` and `Anchors` only add to it. `Superseded` names what a page's header says of the page that takes its place.
+/// `State` holds machine state, which has no text to keep.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Write {
     /// A page that the store does not hold.
@@ -42,6 +43,11 @@ pub enum Write {
     /// history entry for them, because no text goes.
     #[allow(dead_code)] // the ported command gives back a call that links to a unit
     Anchors { page: PageRef, base: Base, gains: Vec<Gain> },
+    /// The header of a page whose place the page `by` takes, which the same plan creates: the text of the link to it, and
+    /// the second of the change. The transaction makes the text itself, so nothing goes but the old values of `status` and
+    /// `updated`, for which Python keeps no history entry either.
+    #[allow(dead_code)] // no ported command replaces a page by another one yet
+    Superseded { page: PageRef, base: Base, by: PageRef, link: String, second: String },
     /// A JSON file of the review state whose bytes the command knows, such as a relation decision. `base` is None for
     /// a file that the store does not hold.
     State { page: PageRef, base: Option<Base>, body: Body },
@@ -58,6 +64,7 @@ impl Write {
             | Write::Replace { page, .. }
             | Write::Shared { page, .. }
             | Write::Anchors { page, .. }
+            | Write::Superseded { page, .. }
             | Write::State { page, .. }
             | Write::Prepared { page, .. } => page,
         }
@@ -66,7 +73,7 @@ impl Write {
     /// What the command read at the page, or None where it found nothing.
     pub fn base(&self) -> Option<&Base> {
         match self {
-            Write::Replace { base, .. } | Write::Anchors { base, .. } => Some(base),
+            Write::Replace { base, .. } | Write::Anchors { base, .. } | Write::Superseded { base, .. } => Some(base),
             Write::State { base, .. } | Write::Prepared { base, .. } => base.as_ref(),
             Write::Create { .. } | Write::History(_) | Write::Shared { .. } => None,
         }

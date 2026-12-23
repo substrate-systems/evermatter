@@ -80,6 +80,9 @@ fn write(write: &Write, store: &Connection, trim: &mut Option<String>) -> Result
             let made = anchored(gains, held.as_bytes()).expect("the gains stand in the page");
             ("anchors", vec![("text", text(made.bytes()))])
         }
+        Write::Superseded { by, link, second, .. } => {
+            ("superseded", vec![("by", J::str(by.as_str())), ("link", J::str(link)), ("second", J::str(second))])
+        }
         // The digest covers files that only the transaction completes, so each one stands here for itself.
         Write::Prepared { record, .. } => {
             let body = record.render(|page| Some(page.as_str().to_owned())).expect("a record of its files");

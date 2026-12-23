@@ -328,10 +328,11 @@ def run(
         terminal = _save(manager, Path(injected[0]).resolve(), public, wire, token, key=key, public_key=public_key)
         return terminal["leaf_result"], terminal
     except _Passed as passed:
-        reason = str(passed)
-        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": reason})
-    # The claim may hold the token, so the commit here has to say `saved` for it. An earlier token has its own binding.
-    with save_settle.serving(None if reason == "claimed_before" else token):
+        metrics.inc_counter(SAVES_METRIC, {"command": public, "by": "python", "reason": str(passed)})
+    # A claim that holds the token needs a commit that says `saved` for it. Any other claim keeps what is bound for it:
+    # over that, a commit would speak for a token that nothing names, and its caller would hear that nothing was saved.
+    held = key is not None and manager.idempotency.holds(key, token)
+    with save_settle.serving(token if held else None):
         return command.leaf(*injected, **arguments), None
 
 

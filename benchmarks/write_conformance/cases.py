@@ -746,7 +746,8 @@ from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
+from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 
-CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS)
+CASES = (_FIRST, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_SUPERSEDE, *_TOTALS)
 BY_ID = {case.id: case for case in CASES}

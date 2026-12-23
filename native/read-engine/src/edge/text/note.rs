@@ -34,6 +34,8 @@ pub struct New<'a> {
     /// The projects of a type that has a list of them.
     pub projects: &'a [String],
     pub tags: &'a [String],
+    /// The text of the link to the page whose place the note takes.
+    pub supersedes: Option<&'a str>,
     /// With line feeds only.
     pub content: &'a str,
 }
@@ -55,7 +57,9 @@ impl New<'_> {
         if !self.projects.is_empty() {
             lines.push(list("projects", self.projects)?);
         }
-        lines.extend([list("tags", self.tags)?, "---".to_owned(), String::new(), self.body(), String::new()]);
+        lines.push(list("tags", self.tags)?);
+        lines.extend(self.supersedes.map(|page| format!("supersedes: \"[[{page}]]\"")));
+        lines.extend(["---".to_owned(), String::new(), self.body(), String::new()]);
         Some(Body(lines.join("\n").into_bytes()))
     }
 
