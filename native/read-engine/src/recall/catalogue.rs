@@ -1,0 +1,589 @@
+//! The context catalogue (`context_catalogue.py`): what exists in the vault, and the topics each entry joins.
+//!
+//! The rows change only when a fold commits, so the engine keeps the world it built from them until the
+//! sidecar's token or the vocabulary that placed them changes.
+
+use std::cmp::Ordering;
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{Connection, OptionalExtension};
+use serde::Deserialize;
+
+use crate::protocol::Reason;
+use crate::search::query::space;
+use crate::silence::Silence;
+
+use super::moment::Moment;
+
+pub const ANCHOR: &str = "anchor";
+pub const COLLECTION: &str = "collection";
+/// `collection_profiles.RECORDS_PROFILE`.
+const RECORDS: &str = "records";
+const THREAD: &str = "thread";
+pub const TOPIC: &str = "topic";
+
+/// The vocabulary that places an entry: `read_engine_recall_state._map`.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Placement {
+    /// Each spelling of a registered domain, and the domain that it resolves to.
+    pub topics: HashMap<String, String>,
+    /// The title, description and description origin of a domain's row.
+    pub topic_rows: HashMap<String, (String, String, String)>,
+    projects: HashMap<String, Vec<String>>,
+    carried_projects: HashMap<String, Vec<String>>,
+    carried_folders: Vec<(Vec<String>, Vec<String>)>,
+    carried_tags: HashMap<String, Vec<String>>,
+    homes: Vec<(Vec<String>, Vec<String>)>,
+    home_parent: Vec<String>,
+    /// The lifecycle classes that a map carries.
+    pub carryable: Vec<String>,
+    /// The managed root's prefix, which an entry's folder is read below.
+    root_prefix: String,
+    pub schema: i64,
+    pub built: String,
+}
+
+impl Placement {
+    /// The registered domain that a declared topic names (`vocabulary_resolution.resolve_topics`).
+    pub fn domain(&self, topic: &str) -> Result<Option<&String>, Reason> {
+        Ok(domain_key(topic)?.and_then(|key| self.topics.get(&key)))
+    }
+}
+
+/// `context_views.Row`: one line's facts, before its state is read.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Row {
+    pub id: String,
+    pub kind: String,
+    pub anchor_kind: String,
+    pub title: String,
+    pub description: String,
+    pub origin: String,
+    pub reference: String,
+    pub path: String,
+    pub topics: Vec<String>,
+    pub class: Option<String>,
+    pub activity: String,
+    pub collection_profile: String,
+    recency: Option<Moment>,
+}
+
+/// What the owner may see: every entry with its topics, and the newest activity below each topic.
+pub struct World {
+    /// The rows of the map, in the order that it serves them: topics, then the carryable entries.
+    pub map: Vec<Arc<Row>>,
+    /// Every entry by its id and by its reference. Of two rows with one name, the first has it.
+    pub named: HashMap<String, Arc<Row>>,
+    /// Whether the catalogue holds no entry at all.
+    pub empty: bool,
+    /// What the catalogue says of each page, by its path. Of two entries with one page, the last speaks for it.
+    pub carriers: HashMap<String, Carrier>,
+    /// The manifests of the Records collections, by their paths.
+    pub records: Vec<String>,
+    /// The newest revision of the thread that each older revision belongs to, by their paths.
+    pub newest: HashMap<String, String>,
+    /// The skills and the collections, as a listing of them reads their entries.
+    pub offers: Vec<Offer>,
+}
+
+/// A skill or a collection that the owner may be offered (`context_catalogue.Entry`).
+pub struct Offer {
+    pub id: String,
+    pub path: String,
+    pub reference: String,
+    pub title: String,
+    pub description: String,
+    /// The name of a skill, or nothing, when to use it, and how the owner lets it be offered.
+    pub skill: String,
+    pub when: String,
+    pub mode: String,
+    pub class: Option<String>,
+    /// The domains that the page itself declares.
+    pub domains: BTreeSet<String>,
+}
+
+/// A page as the catalogue's entry for it names it (`context_catalogue.CatalogueRow`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Carrier {
+    pub reference: String,
+    pub title: String,
+    pub status: String,
+    pub collection: bool,
+    /// The name of a skill, or nothing, and how the owner lets it be offered.
+    pub skill: String,
+    pub skill_mode: String,
+    pub class: Option<String>,
+}
+
+/// The state that a catalogue has once it followed every commit.
+pub struct Current<'a> {
+    pub freshness_key: &'a str,
+    /// `json.dumps(list(index.token()))` of the activation index that the anchors mirror.
+    pub activation_token: &'a str,
+}
+
+/// What the catalogue has not followed yet. Its rows are whole, and older than the store. It belongs to a request and
+/// not to the `World`, which many requests share.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Lag {
+    /// The pages of the store have moved since the last fold.
+    pub pages: bool,
+    /// The activation index has moved since.
+    pub index: bool,
+    /// Entries wait for a fold of their own.
+    pub entries: bool,
+}
+
+impl Lag {
+    pub fn any(self) -> bool {
+        self.pages || self.index || self.entries
+    }
+}
+
+struct Entry {
+    row: Row,
+    status: String,
+    skill: String,
+    skill_mode: String,
+    skill_when: String,
+    thread_key: String,
+    thread_order: String,
+    projects: Vec<String>,
+    tags: Vec<String>,
+}
+
+impl Entry {
+    fn offer(&self, domains: BTreeSet<String>) -> Offer {
+        let Row { id, path, reference, title, description, class, .. } = &self.row;
+        Offer {
+            id: id.clone(),
+            path: path.clone(),
+            reference: reference.clone(),
+            title: title.clone(),
+            description: description.clone(),
+            skill: self.skill.clone(),
+            when: self.skill_when.clone(),
+            mode: self.skill_mode.clone(),
+            class: class.clone(),
+            domains,
+        }
+    }
+
+    fn carrier(&self) -> Carrier {
+        let Row { reference, title, kind, class, .. } = &self.row;
+        Carrier {
+            reference: reference.clone(),
+            title: title.clone(),
+            status: self.status.clone(),
+            collection: kind == COLLECTION,
+            skill: self.skill.clone(),
+            skill_mode: self.skill_mode.clone(),
+            class: class.clone(),
+        }
+    }
+}
+
+/// The world that the catalogue's rows describe, whatever `lag` says of them. A replaced Source is left out.
+pub fn world(conn: &Connection, placement: &Placement, silence: &Silence) -> Result<Arc<World>, Reason> {
+    type Known = Option<((i64, i64, i64), Placement, Silence, Arc<World>)>;
+    static KNOWN: Mutex<Known> = Mutex::new(None);
+    let lost = |_: rusqlite::Error| Reason::StoreError;
+    let token = token(conn).map_err(lost)?;
+    let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((at, by, without, world)) = known().as_ref() {
+        if *at == token && by == placement && without == silence {
+            return Ok(world.clone());
+        }
+    }
+    let edges = pairs(conn, "SELECT entry_id, target_path FROM membership_edges").map_err(lost)?;
+    let mut entries = entries(conn)?;
+    entries.retain(|(entry, _)| !silence.covers(&entry.row.path));
+    let world = Arc::new(build(entries, &edges, placement)?);
+    *known() = Some((token, placement.clone(), silence.clone(), world.clone()));
+    Ok(world)
+}
+
+/// `sidecar_store.read_meta_token`.
+pub fn token(conn: &Connection) -> rusqlite::Result<(i64, i64, i64)> {
+    let of = |key: &str| {
+        conn.prepare_cached("SELECT CAST(value AS INTEGER) FROM meta WHERE key = ?")?
+            .query_row([key], |row| row.get::<_, Option<i64>>(0))
+            .optional()
+            .map(|value| value.flatten().unwrap_or(0))
+    };
+    Ok((of("epoch")?, of("generation")?, of("instance")?))
+}
+
+pub fn meta(conn: &Connection, key: &str) -> rusqlite::Result<Option<String>> {
+    conn.prepare_cached("SELECT value FROM catalogue_meta WHERE key = ?")?
+        .query_row([key], |row| row.get(0))
+        .optional()
+}
+
+/// How far the catalogue is behind. One of another schema, or one that no fold has finished, has no rows to be behind
+/// with, so it refuses.
+pub fn lag(conn: &Connection, placement: &Placement, current: &Current) -> Result<Lag, Reason> {
+    let lost = |_: rusqlite::Error| Reason::StoreError;
+    let schema: Option<i64> = conn
+        .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
+        .optional()
+        .map_err(lost)?;
+    if schema != Some(placement.schema) {
+        return Err(Reason::VersionMismatch);
+    }
+    let is = |key: &str, expected: &str| Ok(meta(conn, key).map_err(lost)?.as_deref() == Some(expected));
+    if !is("built", &placement.built)? || !is("entry_tags_filled", "1")? {
+        return Err(Reason::DerivationBehind);
+    }
+    Ok(Lag {
+        pages: !is("freshness_key", current.freshness_key)?,
+        index: !is("activation_token", current.activation_token)?,
+        entries: conn.query_row("SELECT EXISTS (SELECT 1 FROM pending)", [], |row| row.get(0)).map_err(lost)?,
+    })
+}
+
+fn pairs(conn: &Connection, sql: &str) -> rusqlite::Result<HashMap<String, Vec<String>>> {
+    let mut found: HashMap<String, Vec<String>> = HashMap::new();
+    let mut statement = conn.prepare(sql)?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        found.entry(row.get(0)?).or_default().push(row.get(1)?);
+    }
+    Ok(found)
+}
+
+fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
+    let lost = |_: rusqlite::Error| Reason::StoreError;
+    let mut topics = pairs(conn, "SELECT entry_id, raw FROM declared_topics_raw").map_err(lost)?;
+    let mut projects = pairs(conn, "SELECT entry_id, project_key FROM entry_projects").map_err(lost)?;
+    let mut tags = pairs(conn, "SELECT entry_id, tag FROM entry_tags").map_err(lost)?;
+    let mut statement = conn
+        .prepare(
+            "SELECT entry_id, kind, anchor_kind, path, ref, title, description, description_origin, \
+             lifecycle_class, activity, thread_key, thread_order, collection_profile, status, skill, skill_mode, skill_when FROM entries ORDER BY entry_id",
+        )
+        .map_err(lost)?;
+    let mut rows = statement.query([]).map_err(lost)?;
+    let mut found = Vec::new();
+    while let Some(row) = rows.next().map_err(lost)? {
+        let text = |at: usize| row.get::<_, String>(at).map_err(lost);
+        let id = text(0)?;
+        let path = text(3)?;
+        let named: Option<String> = row.get(4).map_err(lost)?;
+        let activity = text(9)?;
+        let reference = [named.unwrap_or_default(), path.clone(), id.clone()]
+            .into_iter()
+            .find(|name| !name.is_empty())
+            .unwrap_or_default();
+        let entry = Entry {
+            thread_key: text(10)?,
+            thread_order: text(11)?,
+            projects: projects.remove(&id).unwrap_or_default(),
+            tags: tags.remove(&id).unwrap_or_default(),
+            status: text(13)?,
+            skill: text(14)?,
+            skill_mode: text(15)?,
+            skill_when: text(16)?,
+            row: Row {
+                kind: text(1)?,
+                anchor_kind: text(2)?,
+                path,
+                reference,
+                title: text(5)?,
+                description: text(6)?,
+                origin: text(7)?,
+                topics: Vec::new(),
+                class: row.get(8).map_err(lost)?,
+                recency: Moment::parse(&activity)?,
+                activity,
+                collection_profile: text(12)?,
+                id: id.clone(),
+            },
+        };
+        found.push((entry, topics.remove(&id).unwrap_or_default()));
+    }
+    Ok(found)
+}
+
+/// `_world_rows` over `ContextCatalogue.memberships`, then `_view_rows` of the map.
+fn build(
+    entries: Vec<(Entry, Vec<String>)>,
+    edges: &HashMap<String, Vec<String>>,
+    placement: &Placement,
+) -> Result<World, Reason> {
+    let carriers = entries
+        .iter()
+        .filter(|(entry, _)| !entry.row.path.is_empty())
+        .map(|(entry, _)| (entry.row.path.clone(), entry.carrier()))
+        .collect();
+    let records = entries
+        .iter()
+        .filter(|(entry, _)| entry.row.collection_profile == RECORDS)
+        .map(|(entry, _)| entry.row.path.clone())
+        .collect();
+    let newest_revisions = revisions(entries.iter().map(|(entry, _)| entry));
+    let mut offers = Vec::new();
+    for (entry, declared) in &entries {
+        if !entry.row.path.is_empty() && (!entry.skill.is_empty() || entry.row.kind == COLLECTION) {
+            offers.push(entry.offer(placement.declared(declared)?));
+        }
+    }
+    let mut own: HashMap<String, BTreeSet<String>> = HashMap::new();
+    for (entry, declared) in &entries {
+        own.insert(entry.row.id.clone(), placement.own(entry, declared)?);
+    }
+    let reached: Vec<(&String, BTreeSet<String>)> = edges
+        .iter()
+        .map(|(id, targets)| (id, targets.iter().filter_map(|target| own.get(target)).flatten().cloned().collect()))
+        .collect();
+    for (id, topics) in reached {
+        if let Some(own) = own.get_mut(id) {
+            own.extend(topics);
+        }
+    }
+    let mut newest: HashMap<String, (Option<Moment>, String)> = HashMap::new();
+    for (entry, _) in &entries {
+        for key in &entry.projects {
+            later(newest.entry(key.clone()).or_default(), entry.row.recency, &entry.row.activity);
+        }
+    }
+    let mut heads: HashMap<String, usize> = HashMap::new();
+    let mut threads: Vec<Entry> = Vec::new();
+    let mut served: Vec<Entry> = Vec::new();
+    for (entry, _) in entries {
+        if entry.row.kind != THREAD {
+            served.push(entry);
+            continue;
+        }
+        match heads.get(&entry.thread_key) {
+            None => {
+                heads.insert(entry.thread_key.clone(), threads.len());
+                threads.push(entry);
+            }
+            Some(&at) => {
+                let head = &threads[at];
+                if (&entry.thread_order, &entry.row.id) > (&head.thread_order, &head.row.id) {
+                    threads[at] = entry;
+                }
+            }
+        }
+    }
+    served.extend(threads);
+    let empty = served.is_empty();
+    let mut below: HashMap<String, (Option<Moment>, String)> = HashMap::new();
+    let mut rows = Vec::new();
+    for Entry { mut row, projects, .. } in served {
+        if row.activity.is_empty() {
+            let mut best = (None, String::new());
+            for (recency, activity) in projects.iter().filter_map(|key| newest.get(key)) {
+                later(&mut best, *recency, activity);
+            }
+            (row.recency, row.activity) = best;
+        }
+        row.topics = own.remove(&row.id).unwrap_or_default().into_iter().collect();
+        for key in &row.topics {
+            later(below.entry(key.clone()).or_default(), row.recency, &row.activity);
+        }
+        rows.push(Arc::new(row));
+    }
+    let mut named: HashMap<String, Arc<Row>> = HashMap::with_capacity(2 * rows.len());
+    for row in &rows {
+        for name in [&row.id, &row.reference] {
+            named.entry(name.clone()).or_insert_with(|| row.clone());
+        }
+    }
+    rows.retain(|row| {
+        [ANCHOR, COLLECTION, THREAD].contains(&row.kind.as_str())
+            && row.class.as_ref().is_some_and(|class| placement.carryable.contains(class))
+    });
+    let mut map = Vec::with_capacity(below.len() + rows.len());
+    for (key, (recency, activity)) in below {
+        map.push(Arc::new(placement.topic_row(&key, recency, activity)?));
+    }
+    order(&mut map);
+    order(&mut rows);
+    map.append(&mut rows);
+    Ok(World { map, named, empty, carriers, records, newest: newest_revisions, offers })
+}
+
+/// `working_set.task_candidates`: a thread leads as its newest revision.
+fn revisions<'e>(entries: impl Iterator<Item = &'e Entry>) -> HashMap<String, String> {
+    let mut heads: HashMap<&str, &Entry> = HashMap::new();
+    let mut threads: HashMap<&str, &str> = HashMap::new();
+    for entry in entries.filter(|entry| !entry.row.path.is_empty()) {
+        // Of two entries with one page, the last speaks for it.
+        threads.insert(&entry.row.path, &entry.thread_key);
+        if entry.row.kind != THREAD || entry.thread_key.is_empty() {
+            continue;
+        }
+        let head = heads.entry(&entry.thread_key).or_insert(entry);
+        if (&entry.thread_order, &entry.row.id) > (&head.thread_order, &head.row.id) {
+            *head = entry;
+        }
+    }
+    let head = |thread: &str| heads.get(thread).map(|head| head.row.path.as_str());
+    let older = threads.into_iter().filter_map(|(path, thread)| Some((path, head(thread).filter(|head| *head != path)?)));
+    older.map(|(path, head)| (path.to_owned(), head.to_owned())).collect()
+}
+
+/// `_newest`: the later of the two, and the one already held when neither is.
+fn later(held: &mut (Option<Moment>, String), recency: Option<Moment>, activity: &str) {
+    if recency > held.0 {
+        *held = (recency, activity.to_owned());
+    }
+}
+
+/// `_ordered`: the newest activity first, then by reference and entry.
+fn order(rows: &mut [Arc<Row>]) {
+    rows.sort_by(|left, right| {
+        let names = || (&left.reference, &left.id).cmp(&(&right.reference, &right.id));
+        match right.recency.cmp(&left.recency) {
+            Ordering::Equal => names(),
+            other => other,
+        }
+    });
+}
+
+impl Placement {
+    /// The domains that an entry's own topics name (`vocabulary_resolution.resolve_topics`).
+    fn declared(&self, declared: &[String]) -> Result<BTreeSet<String>, Reason> {
+        let mut found = BTreeSet::new();
+        for raw in declared {
+            found.extend(self.domain(raw)?.cloned());
+        }
+        Ok(found)
+    }
+
+    /// The topics that an entry joins itself: declared, by project, by carrier, and by the home that holds it.
+    fn own(&self, entry: &Entry, declared: &[String]) -> Result<BTreeSet<String>, Reason> {
+        let mut found = self.declared(declared)?;
+        let mut join = |topics: Option<&Vec<String>>| found.extend(topics.into_iter().flatten().cloned());
+        for key in &entry.projects {
+            join(self.projects.get(key));
+            join(self.carried_projects.get(key));
+        }
+        let folder = self.folder(&entry.row.path)?;
+        for (parts, topics) in &self.carried_folders {
+            if !parts.is_empty() && folder.starts_with(parts.as_slice()) {
+                join(Some(topics));
+            }
+        }
+        for tag in &entry.tags {
+            join(self.carried_tags.get(tag));
+        }
+        if let Some(below) = folder.strip_prefix(self.home_parent.as_slice()) {
+            let mut best: Option<&(Vec<String>, Vec<String>)> = None;
+            for home in &self.homes {
+                if below.starts_with(home.0.as_slice()) && best.is_none_or(|best| home.0.len() > best.0.len()) {
+                    best = Some(home);
+                }
+            }
+            join(best.map(|home| &home.1));
+        }
+        Ok(found)
+    }
+
+    /// `folder_of`: the folded segments of the folder below the managed root.
+    fn folder(&self, path: &str) -> Result<Vec<String>, Reason> {
+        let Some(below) = path.strip_prefix(&self.root_prefix) else {
+            return Ok(Vec::new());
+        };
+        let Some((folder, _)) = below.rsplit_once('/') else {
+            return Ok(Vec::new());
+        };
+        // Python folds by its own Unicode tables, so only text that both fold alike is read here.
+        if !folder.is_ascii() {
+            return Err(Reason::PageUnported);
+        }
+        Ok(folder.split('/').map(str::to_ascii_lowercase).collect())
+    }
+
+    fn topic_row(&self, key: &str, recency: Option<Moment>, activity: String) -> Result<Row, Reason> {
+        let (title, description, origin) = self.topic_rows.get(key).ok_or(Reason::BadFrame)?;
+        Ok(Row {
+            id: format!("{TOPIC}:{key}"),
+            kind: TOPIC.to_owned(),
+            anchor_kind: String::new(),
+            title: title.clone(),
+            description: description.clone(),
+            origin: origin.clone(),
+            reference: key.to_owned(),
+            path: String::new(),
+            topics: Vec::new(),
+            class: None,
+            activity,
+            collection_profile: String::new(),
+            recency,
+        })
+    }
+}
+
+/// `source_taxonomy.normalize`: the registry key that a declared value spells, None for one that has no key.
+fn domain_key(raw: &str) -> Result<Option<String>, Reason> {
+    // Python transliterates other letters and decodes entities.
+    if !raw.is_ascii() || raw.contains('&') {
+        return Err(Reason::PageUnported);
+    }
+    let mut key = String::new();
+    let text = raw.trim_matches(space).to_ascii_lowercase();
+    let mut pending = false;
+    for (at, c) in text.char_indices() {
+        let bytes = text.as_bytes();
+        if c == ',' && at > 0 && bytes[at - 1].is_ascii_digit() && bytes.get(at + 1).is_some_and(u8::is_ascii_digit) {
+            continue;
+        }
+        if c.is_ascii_alphanumeric() {
+            if pending && !key.is_empty() {
+                key.push('-');
+            }
+            pending = false;
+            key.push(c);
+        } else {
+            pending = true;
+        }
+    }
+    Ok((!key.is_empty()).then_some(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A recall that misses one of these serves the rows of before a save as the ones of now.
+    #[test]
+    fn each_thing_that_a_catalogue_has_not_followed_is_a_lag() {
+        let placement: Placement = serde_json::from_str(
+            r#"{"topics": {}, "topic_rows": {}, "projects": {}, "carried_projects": {}, "carried_folders": [],
+                "carried_tags": {}, "homes": [], "home_parent": [], "carryable": [], "root_prefix": "",
+                "schema": 7, "built": "whole"}"#,
+        )
+        .unwrap();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+             CREATE TABLE catalogue_meta (key TEXT PRIMARY KEY, value TEXT);
+             CREATE TABLE pending (path TEXT);
+             INSERT INTO meta VALUES ('schema_version', 7);
+             INSERT INTO catalogue_meta VALUES
+                 ('entry_tags_filled', '1'), ('freshness_key', 'pages 1'), ('activation_token', 'index 1');",
+        )
+        .unwrap();
+        let of = |pages: &str, index: &str| {
+            lag(&conn, &placement, &Current { freshness_key: pages, activation_token: index })
+        };
+        assert_eq!(of("pages 1", "index 1").unwrap_err(), Reason::DerivationBehind, "no fold has finished");
+        conn.execute("INSERT INTO catalogue_meta VALUES ('built', 'whole')", []).unwrap();
+        let none = Lag { pages: false, index: false, entries: false };
+        let followed = of("pages 1", "index 1").unwrap();
+        assert_eq!((followed, followed.any()), (none, false));
+        let (pages, index) = (of("pages 2", "index 1").unwrap(), of("pages 1", "index 2").unwrap());
+        conn.execute("INSERT INTO pending VALUES ('a page')", []).unwrap();
+        let entries = of("pages 1", "index 1").unwrap();
+        assert_eq!(pages, Lag { pages: true, ..none });
+        assert_eq!(index, Lag { index: true, ..none });
+        assert_eq!(entries, Lag { entries: true, ..none });
+        assert!(pages.any() && index.any() && entries.any());
+    }
+}

@@ -2052,6 +2052,13 @@ def on_store_thread(vault_root) -> bool:
     return server is not None and server.thread is threading.current_thread()
 
 
+def between_turns(vault_root) -> bool:
+    """Whether the store thread of ``vault_root`` runs no request and no tick now, so that each commit that a reader
+    could see before this call has ended its turn, with what the turn does after its commit. A plain dict read."""
+    server = _SERVERS.get(Path(vault_root).resolve())
+    return server is not None and (server._occupant is None or server._occupant is _IDLE)
+
+
 #: The process's arm of the S1 switch, pinned by its first read (``worker_writes_enabled``).
 _WORKER_WRITES: bool | None = None
 

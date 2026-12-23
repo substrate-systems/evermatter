@@ -49,7 +49,8 @@ SPARE_SECONDS = 5.0
 GRANT_EPOCH = 1
 START_BOUND_SECONDS = 10.0
 STOP_BOUND_SECONDS = 5.0
-MEMORY_GRANT_BYTES = 64 << 20
+# As much as the service tests give one. The engine keeps 128 MiB of it for its connections, and the rest for a search.
+MEMORY_GRANT_BYTES = 256 << 20
 
 
 def revision(store: Path) -> int | None:

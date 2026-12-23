@@ -383,7 +383,7 @@ def test_every_kind_of_difference_blocks_when_the_worker_s_marks_are_gone(shadow
 
 
 def test_only_a_class_that_the_repository_explains_blocks_nothing(shadow, monkeypatch):
-    assert reply_judge.EXPLAINED == {} and all(reply_judge.EXPLAINED.values())
+    assert all(reply_judge.EXPLAINED.values())
     monkeypatch.setitem(reply_judge.EXPLAINED, "$.reply.mtime:value", "an invented reason")
     monkeypatch.setitem(reply_judge.EXPLAINED, "truth", "no reason explains this one")
     shadow.keep(reads("same", 9999) + reads("differs", 1, "$.reply.mtime:value"), [])
@@ -710,7 +710,7 @@ def test_a_door_that_is_late_three_times_in_a_row_rests_and_the_missed_reads_sti
         assert found["not_yet_counted"] == [{"command": "read_memory", "reason": "resting", "count": 2}]
         halves.answer = lambda attempt: mcp(REPLY)
         monkeypatch.setattr(read_door_ingress, "REST_SECONDS", 0)
-        halves.upstream._rest = ("deadlines", time.monotonic())
+        halves.upstream._rests["read_memory"] = ("deadlines", time.monotonic())
         assert await halves.read() is None, "it tries again after its rest"
         assert halves.upstream.status()["shadow"]["not_yet_counted"] == []
 

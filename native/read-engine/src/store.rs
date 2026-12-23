@@ -38,15 +38,25 @@ pub struct Control {
     cancelled: AtomicBool,
     /// The request's connection: a peer that hung up reads no reply.
     door: Option<RawFd>,
+    /// The gate's state, for a window that no request waits for. Such a window can last for minutes, so it makes
+    /// way as soon as the worker announces a transition.
+    gate: Option<PathBuf>,
 }
 
 impl Control {
-    pub fn new(deadline: Instant, door: Option<RawFd>) -> Control {
+    fn new(deadline: Instant, door: Option<RawFd>, gate: Option<PathBuf>) -> Control {
         Control {
             deadline,
             cancelled: AtomicBool::new(false),
             door,
+            gate,
         }
+    }
+
+    /// A control with a deadline alone.
+    #[cfg(test)]
+    pub fn until(deadline: Instant) -> Control {
+        Control::new(deadline, None, None)
     }
 
     /// Whether the deadline is over: the check between rows, whose short statements end before SQLite calls the
@@ -63,6 +73,8 @@ impl Control {
             Some(Reason::Deadline)
         } else if self.door.is_some_and(hung_up) {
             Some(Reason::DoorGone)
+        } else if self.gate.as_deref().is_some_and(|state| gate_state(state).is_none_or(|state| !state.open)) {
+            Some(Reason::StoreClosed)
         } else {
             None
         }
@@ -92,6 +104,10 @@ struct GateState {
     instance_id: Option<String>,
 }
 
+fn gate_state(path: &Path) -> Option<GateState> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
 /// The engine's own shared hold on the worker's gate for one window (design D12, D2a point 3). It never waits:
 /// a transition that holds the gate, or has announced itself, leaves the window to Python.
 fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
@@ -104,8 +120,7 @@ fn hold_gate(store: &StoreRef) -> Result<File, Reason> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } != 0 {
         return Err(Reason::StoreClosed);
     }
-    let raw = std::fs::read(&store.gate.state).map_err(|_| Reason::StoreClosed)?;
-    let state: GateState = serde_json::from_slice(&raw).map_err(|_| Reason::StoreClosed)?;
+    let state = gate_state(&store.gate.state).ok_or(Reason::StoreClosed)?;
     if !state.open {
         return Err(Reason::StoreClosed);
     }
@@ -243,7 +258,7 @@ impl Store {
         deadline: Instant,
         door: Option<RawFd>,
     ) -> Result<Window, Reason> {
-        let control = Arc::new(Control::new(deadline, door));
+        let control = Arc::new(Control::new(deadline, door, door.is_none().then(|| store.gate.state.clone())));
         let (key, generation) = {
             let mut state = self.lock();
             if state.open.is_none() {
@@ -424,6 +439,12 @@ impl Window {
             .map_err(fail)
     }
 
+    /// A connection that `read` opened before, for work that needs two of them at once.
+    pub fn opened(&self, name: &Path) -> Result<&Connection, Reason> {
+        let held = self.held.iter().find(|(held, _)| held == name);
+        held.map(|(_, pooled)| &pooled.connection).ok_or(Reason::StoreError)
+    }
+
     /// The connection for one of the request's files, inside this window's read transaction.
     /// A file the request did not name, or whose identity changed, is refused.
     pub fn read(&mut self, name: &Path) -> Result<&Connection, Reason> {
@@ -512,12 +533,12 @@ mod tests {
         store.reopen(1);
         let fixture = Fixture { dir, store };
         std::fs::write(fixture.dir.join("read-gate.lock"), b"").unwrap();
-        gate_state(&fixture, true);
+        write_gate(&fixture, true);
         fixture
     }
 
     /// The gate state the worker would write for the fixture's store.
-    fn gate_state(fixture: &Fixture, open: bool) {
+    fn write_gate(fixture: &Fixture, open: bool) {
         std::fs::write(
             fixture.dir.join("read-gate.json"),
             format!(r#"{{"epoch":1,"store_id":"s-1","instance_id":"i-1","fencing_token":1,"open":{open}}}"#),
@@ -639,13 +660,13 @@ mod tests {
                 .begin(&store_ref(&fixture, "i-1"), soon(), None)
                 .err()
         };
-        gate_state(&fixture, false);
+        write_gate(&fixture, false);
         assert_eq!(
             begin(),
             Some(Reason::StoreClosed),
             "a transition announced itself"
         );
-        gate_state(&fixture, true);
+        write_gate(&fixture, true);
         // A separate open of the lock file, as the worker holds it: flock locks belong to open file descriptions.
         let worker = File::open(fixture.dir.join("read-gate.lock")).unwrap();
         assert_eq!(unsafe { libc::flock(worker.as_raw_fd(), libc::LOCK_EX) }, 0);

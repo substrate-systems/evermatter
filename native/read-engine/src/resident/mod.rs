@@ -1,0 +1,429 @@
+//! What the engine keeps in memory between requests: the query encoders and the rows of the vector sidecars.
+//!
+//! Both take seconds to load, so a request that finds one missing starts the load on a thread of its own and
+//! refuses; Python answers until it is there. A small vault's load ends while the request can wait for it. Everything
+//! here together stays within the memory grant.
+
+pub mod matrix;
+pub mod pictures;
+pub mod proof;
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+use rusqlite::Connection;
+use serde_json::{json, Value};
+
+use crate::encoder::{Encoder, Settings};
+use crate::protocol::{Reason, StoreRef};
+use crate::recall::{Corpora, Stand, WordLoad, WordRules, World};
+use crate::store::{Control, Store, STORE_FILE};
+use matrix::{Matrix, Partial, Token};
+use pictures::Pictures;
+
+/// Kept out of what the grant can hold: the connections' page caches and the requests themselves.
+const RESERVE: u64 = 128 << 20;
+/// The longest that one store window of a load may last, and the longest that a load waits for the store to open again.
+const LOAD: Duration = Duration::from_secs(180);
+/// A request waits for loads of so many bytes together, and for so long. More does not load in that time, and then
+/// waiting would only delay Python's answer.
+const QUICK: u64 = 32 << 20;
+const PATIENCE: Duration = Duration::from_millis(250);
+/// After a load that what the store holds made fail, requests are refused with that reason for so long, and then it is
+/// tried again. Without this pause every request would start the same load, and be told that it is under way.
+const PAUSE: Duration = Duration::from_secs(30);
+/// How often a load looks whether the store is open again.
+const CLOSED: Duration = Duration::from_millis(250);
+
+/// One resident thing: what it was asked for with, and where it stands.
+struct Slot<K, V> {
+    key: Option<K>,
+    state: State<V>,
+    bytes: u64,
+    loaded_ms: u64,
+}
+
+enum State<V> {
+    Absent,
+    Loading,
+    Ready(Arc<V>),
+    /// It cannot be loaded for this key: asking again would only fail again.
+    Failed(Reason),
+    /// It could not be loaded from the store as that was then.
+    Paused(Reason, Instant),
+}
+
+impl<K, V> Default for Slot<K, V> {
+    fn default() -> Slot<K, V> {
+        Slot { key: None, state: State::Absent, bytes: 0, loaded_ms: 0 }
+    }
+}
+
+impl<K: PartialEq, V> Slot<K, V> {
+    fn end(&mut self, key: &K, found: Result<(V, u64), Reason>, started: Instant) {
+        if self.key.as_ref() != Some(key) || !matches!(self.state, State::Loading) {
+            return;
+        }
+        self.loaded_ms = started.elapsed().as_millis() as u64;
+        self.bytes = 0;
+        self.state = match found {
+            Ok((value, bytes)) => {
+                self.bytes = bytes;
+                State::Ready(Arc::new(value))
+            }
+            Err(reason @ (Reason::MemoryGrant | Reason::VectorLane)) => State::Failed(reason),
+            // The store closed or changed under the load, or outgrew its room: the next request tries again.
+            Err(Reason::StoreClosed | Reason::IdentityMismatch | Reason::Warming) => State::Absent,
+            Err(reason) => State::Paused(reason, Instant::now()),
+        };
+    }
+
+    /// How many bytes it is loading.
+    fn loading(&self) -> Option<u64> {
+        matches!(self.state, State::Loading).then_some(self.bytes)
+    }
+
+    fn report(&self) -> Value {
+        let state = match &self.state {
+            State::Absent => "absent",
+            State::Loading => "loading",
+            State::Ready(_) => "ready",
+            State::Failed(reason) | State::Paused(reason, _) => reason.as_str(),
+        };
+        json!({"state": state, "bytes": self.bytes, "loaded_ms": self.loaded_ms})
+    }
+}
+
+#[derive(Default)]
+struct Held {
+    encoder: Slot<Settings, Encoder>,
+    picture_encoder: Slot<Settings, Encoder>,
+    pages: Slot<PathBuf, Matrix>,
+    pictures: Slot<PathBuf, Pictures>,
+    words: Slot<PathBuf, Mutex<Corpora>>,
+}
+
+impl Held {
+    fn bytes(&self) -> u64 {
+        self.encoder.bytes + self.picture_encoder.bytes + self.pages.bytes + self.pictures.bytes + self.words.bytes
+    }
+
+    /// How many bytes are loading. None when nothing is.
+    fn loading(&self) -> Option<u64> {
+        let encoders = [self.encoder.loading(), self.picture_encoder.loading()];
+        let rows = [self.pages.loading(), self.pictures.loading(), self.words.loading()];
+        encoders.into_iter().chain(rows).flatten().reduce(|one, other| one + other)
+    }
+}
+
+/// Which of the resident things a function is about.
+type Which<K, V> = fn(&mut Held) -> &mut Slot<K, V>;
+
+const PAGES: Which<PathBuf, Matrix> = |held| &mut held.pages;
+const PICTURES: Which<PathBuf, Pictures> = |held| &mut held.pictures;
+const WORDS: Which<PathBuf, Mutex<Corpora>> = |held| &mut held.words;
+
+pub struct Resident {
+    store: Arc<Store>,
+    grant: Option<u64>,
+    held: Mutex<Held>,
+    /// A load has ended.
+    ended: Condvar,
+}
+
+impl Resident {
+    pub fn new(store: Arc<Store>, grant: Option<u64>) -> Arc<Resident> {
+        Arc::new(Resident { store, grant, held: Mutex::default(), ended: Condvar::new() })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Held> {
+        self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    pub fn report(&self) -> Value {
+        let held = self.lock();
+        json!({
+            "encoder": held.encoder.report(),
+            "picture_encoder": held.picture_encoder.report(),
+            "page_vectors": held.pages.report(),
+            "picture_vectors": held.pictures.report(),
+            "task_words": held.words.report(),
+        })
+    }
+
+    /// Wait until nothing loads. False when that takes longer than a request may wait.
+    pub fn settled(&self, deadline: Instant) -> bool {
+        let until = deadline.min(Instant::now() + PATIENCE);
+        let mut held = self.lock();
+        while let Some(bytes) = held.loading() {
+            let left = until.saturating_duration_since(Instant::now());
+            if bytes > QUICK || left.is_zero() {
+                return false;
+            }
+            held = self.ended.wait_timeout(held, left).unwrap_or_else(|poisoned| poisoned.into_inner()).0;
+        }
+        true
+    }
+
+    /// The encoder with these settings, once it is loaded.
+    pub fn encoder(self: &Arc<Self>, settings: &Settings) -> Result<Arc<Encoder>, Reason> {
+        let which: Which<Settings, Encoder> =
+            if settings.output.is_some() { |held| &mut held.picture_encoder } else { |held| &mut held.encoder };
+        if let Some(encoder) = self.known(which, settings)? {
+            return Ok(encoder);
+        }
+        let lane = if settings.output.is_some() { Reason::ImageLane } else { Reason::VectorLane };
+        // The weights' file is close to what the open model holds of them.
+        let bytes = settings.bytes().map_err(|_| lane)?;
+        let key = settings.clone();
+        Err(self.start(which, key.clone(), bytes, move |_| {
+            Encoder::open(&key).map(|encoder| (encoder, bytes)).map_err(|_| lane)
+        }))
+    }
+
+    /// The rows of the vector sidecar `file` at the state that `conn` reads. A state a few commits later than the
+    /// resident one is caught up with here; any other is loaded again.
+    pub fn pages(
+        self: &Arc<Self>,
+        conn: &Connection,
+        store: &StoreRef,
+        file: &Path,
+        width: usize,
+        control: &Control,
+    ) -> Result<Arc<Matrix>, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let now = Token::read(conn).map_err(fail)?;
+        let path = store.root.join(file);
+        let mut read = Partial::new(width);
+        if let Some(matrix) = self.known(PAGES, &path)?.filter(|matrix| matrix.width() == width) {
+            if matrix.token == now {
+                return Ok(matrix);
+            }
+            if let Some(next) = matrix.follow(conn, now, control)? {
+                let next = Arc::new(next);
+                let mut held = self.lock();
+                // Another request may have caught up further meanwhile.
+                if let State::Ready(newest) = &held.pages.state {
+                    if held.pages.key.as_ref() == Some(&path) && next.token.follows(&newest.token) {
+                        held.pages.bytes = next.bytes() as u64;
+                        held.pages.state = State::Ready(next.clone());
+                    }
+                }
+                return Ok(next);
+            }
+            // This request reads an older state than another one already did: the rows are not at fault.
+            if matrix.token.follows(&now) {
+                return Err(Reason::Warming);
+            }
+            read = Partial::of(&matrix);
+        }
+        let bytes = Matrix::size(conn, width).map_err(fail)?;
+        let (store, file) = (only(store, file), file.to_path_buf());
+        Err(self.start(PAGES, path, bytes as u64, move |resident| {
+            let matrix = resident.windows(&store, &file, |conn, control| read.read(conn, bytes, control));
+            // More rows came meanwhile than the room was made for: the next request makes it anew.
+            let matrix = matrix.map_err(|reason| if reason == Reason::MemoryGrant { Reason::Warming } else { reason })?;
+            let bytes = matrix.bytes() as u64;
+            Ok((matrix, bytes))
+        }))
+    }
+
+    /// What `read` makes of `file`, in one store window after another. Where one ends early, to let the worker pass or
+    /// because it lasted too long, `read` goes on in the next from what it has.
+    fn windows<T>(
+        &self,
+        store: &StoreRef,
+        file: &Path,
+        mut read: impl FnMut(&Connection, &Control) -> Result<T, Reason>,
+    ) -> Result<T, Reason> {
+        let mut opened = Instant::now();
+        loop {
+            let found = self.store.begin(store, Instant::now() + LOAD, None).and_then(|mut window| {
+                opened = Instant::now();
+                let control = window.control();
+                read(window.read(file)?, &control)
+            });
+            match found {
+                Err(Reason::Deadline | Reason::StoreClosed) if opened.elapsed() < 2 * LOAD => std::thread::sleep(CLOSED),
+                found => return found,
+            }
+        }
+    }
+
+    /// The rows of the picture sidecar `file` at the state that `conn` reads. They load in a moment, so another
+    /// state is a new load.
+    pub fn pictures(
+        self: &Arc<Self>,
+        conn: &Connection,
+        store: &StoreRef,
+        file: &Path,
+        control: &Control,
+    ) -> Result<Arc<Pictures>, Reason> {
+        let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
+        let now = Token::read(conn).map_err(fail)?;
+        if let Some(pictures) = self.known(PICTURES, &store.root.join(file))? {
+            if pictures.token == now {
+                return Ok(pictures);
+            }
+            if pictures.token.follows(&now) {
+                return Err(Reason::Warming);
+            }
+        }
+        let bytes = Pictures::size(conn).map_err(fail)?;
+        Err(self.read(PICTURES, store, file, bytes, move |conn, control| {
+            Pictures::load(conn, bytes, control).map(|pictures| (pictures.bytes() as u64, pictures))
+        }))
+    }
+
+    /// What `read` makes of the words of the pages that a task may lead to, at the state that `conn` reads. A state a
+    /// few commits later than the held one is caught up with here; any other is loaded again.
+    pub fn words<T>(
+        self: &Arc<Self>,
+        conn: &Connection,
+        store: &StoreRef,
+        world: &Arc<World>,
+        rules: &Arc<WordRules>,
+        control: &Control,
+        read: impl FnOnce(&Corpora) -> Result<T, Reason>,
+    ) -> Result<T, Reason> {
+        let path = store.root.join(STORE_FILE);
+        if let Some(words) = self.known(WORDS, &path)? {
+            // The lock is kept while they are read, so that no other recall moves them on meanwhile.
+            let mut words = words.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match words.follow(conn, world, rules, control)? {
+                Stand::Current => return read(&words),
+                Stand::Older => return Err(Reason::Warming),
+                Stand::Lost => {}
+            }
+        }
+        let bytes = Corpora::size(conn, world).map_err(|_| control.stop_reason().unwrap_or(Reason::StoreError))? as usize;
+        let (store, mut load) = (only(store, Path::new(STORE_FILE)), WordLoad::new(world.clone(), rules.clone()));
+        Err(self.start(WORDS, path, bytes as u64, move |resident| {
+            let words = resident.windows(&store, Path::new(STORE_FILE), |conn, control| load.read(conn, control))?;
+            // The room was made for so much, and no more.
+            let held = words.bytes();
+            if held > bytes as u64 { Err(Reason::MemoryGrant) } else { Ok((Mutex::new(words), held)) }
+        }))
+    }
+
+    /// Whether a search has met pictures, so that the next one needs its query among them.
+    pub fn pictured(&self) -> bool {
+        matches!(self.lock().pictures.state, State::Ready(_))
+    }
+
+    /// The value under this key, or none when nothing under it was ever asked for.
+    fn known<K: PartialEq, V>(&self, which: Which<K, V>, key: &K) -> Result<Option<Arc<V>>, Reason> {
+        let mut held = self.lock();
+        let slot = which(&mut held);
+        match &slot.state {
+            _ if slot.key.as_ref() != Some(key) => Ok(None),
+            State::Ready(value) => Ok(Some(value.clone())),
+            State::Loading => Err(Reason::Warming),
+            State::Failed(reason) => Err(*reason),
+            State::Paused(reason, since) if since.elapsed() < PAUSE => Err(*reason),
+            State::Paused(..) | State::Absent => Ok(None),
+        }
+    }
+
+    /// Load `file` on a thread of its own, in a store window of its own.
+    fn read<V: Send + Sync + 'static>(
+        self: &Arc<Self>,
+        which: Which<PathBuf, V>,
+        store: &StoreRef,
+        file: &Path,
+        bytes: usize,
+        load: impl FnOnce(&Connection, &Control) -> Result<(u64, V), Reason> + Send + 'static,
+    ) -> Reason {
+        let (store, file) = (only(store, file), file.to_path_buf());
+        self.start(which, store.root.join(&file), bytes as u64, move |resident| {
+            let mut window = resident.store.begin(&store, Instant::now() + LOAD, None)?;
+            let control = window.control();
+            load(window.read(&file)?, &control).map(|(bytes, value)| (value, bytes))
+        })
+    }
+
+    /// Start a load of `bytes` when the grant has room for it. The reason says why this request is not served.
+    fn start<K, V>(
+        self: &Arc<Self>,
+        which: Which<K, V>,
+        key: K,
+        bytes: u64,
+        open: impl FnOnce(&Resident) -> Result<(V, u64), Reason> + Send + 'static,
+    ) -> Reason
+    where
+        K: Clone + PartialEq + Send + 'static,
+        V: Send + Sync + 'static,
+    {
+        let mut held = self.lock();
+        let slot = which(&mut held);
+        if slot.key.as_ref() == Some(&key) && matches!(slot.state, State::Loading) {
+            return Reason::Warming;
+        }
+        // The old value goes first, so that a new load never holds two.
+        *slot = Slot::default();
+        // An engine without a grant holds nothing.
+        if self.grant.unwrap_or(0) < RESERVE + held.bytes() + bytes {
+            return Reason::MemoryGrant;
+        }
+        *which(&mut held) = Slot { key: Some(key.clone()), state: State::Loading, bytes, loaded_ms: 0 };
+        drop(held);
+        let resident = self.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let found = open(&resident);
+            which(&mut resident.lock()).end(&key, found, started);
+            resident.ended.notify_all();
+        });
+        Reason::Warming
+    }
+}
+
+/// The store with this file alone, beside the one that holds its identity.
+fn only(store: &StoreRef, file: &Path) -> StoreRef {
+    let files = store.files.iter().filter(|(name, _)| [Path::new(STORE_FILE), file].contains(&name.as_path()));
+    let files: BTreeMap<_, _> = files.map(|(name, identity)| (name.clone(), *identity)).collect();
+    StoreRef { files, ..store.clone() }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+
+    use super::*;
+
+    /// A request that does not wait for a small load is lost, and one that waits for a large load only comes late.
+    #[test]
+    fn a_request_waits_for_a_small_load_and_not_for_a_large_one() {
+        let settled = |resident: &Resident| resident.settled(Instant::now() + Duration::from_secs(60));
+        for (bytes, waits) in [(QUICK, true), (QUICK + 1, false)] {
+            let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
+            assert!(settled(&resident), "nothing loads");
+            let (end, wait) = channel::<()>();
+            let started = resident.start(PAGES, PathBuf::from("rows"), bytes, move |_| {
+                let _ = wait.recv();
+                Err(Reason::VectorLane)
+            });
+            assert_eq!(started, Reason::Warming);
+            let asked = Instant::now();
+            assert!(!settled(&resident), "the load goes on");
+            assert_eq!(asked.elapsed() >= PATIENCE, waits);
+            drop(end);
+            assert!((0..200).any(|_| settled(&resident) || { std::thread::sleep(PATIENCE / 10); false }));
+        }
+    }
+
+    /// A request that is told `warming` asks again, so a load that always fails would run without end behind it.
+    #[test]
+    fn a_load_that_the_stored_rows_make_fail_is_refused_with_its_own_reason() {
+        for reason in [Reason::ProjectionBehind, Reason::StoreClosed, Reason::Warming] {
+            let known = if reason == Reason::ProjectionBehind { Err(reason) } else { Ok(()) };
+            let resident = Resident::new(Arc::new(Store::new()), Some(1 << 30));
+            let rows = PathBuf::from("rows");
+            assert_eq!(resident.start(PAGES, rows.clone(), 1, move |_| Err(reason)), Reason::Warming);
+            assert!((0..200).any(|_| resident.settled(Instant::now() + Duration::from_secs(60))));
+            assert_eq!(resident.known(PAGES, &rows).map(|found| assert!(found.is_none())), known);
+        }
+    }
+}

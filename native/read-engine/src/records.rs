@@ -363,7 +363,7 @@ const RECORD_ID: &str = "record_id";
 const INFERRED: &str = "inferred";
 const AMBIGUOUS: &str = "ambiguous";
 const ITEM_VERSION: &str = "item_version";
-const SYSTEM: [&str; 8] = [
+pub(crate) const SYSTEM: [&str; 8] = [
     COLLECTION_ID, RECORD_ID, INFERRED, AMBIGUOUS, ITEM_VERSION, "parent_record_id", "child_field", "child_index",
 ];
 
@@ -434,7 +434,7 @@ pub(crate) const PENDING_CREATE: &str = "SELECT 1 FROM store_meta WHERE key='pen
 
 /// The value of one top-level key of a manifest's header: `Some(None)` where the header lacks it, and none where this
 /// reading of its lines cannot be sure of it.
-fn header_value(manifest: &str, wanted: &str) -> Option<Option<Y>> {
+pub(crate) fn header_value(manifest: &str, wanted: &str) -> Option<Option<Y>> {
     let (header, _) = read::split_frontmatter(manifest)?;
     let mut lines = Vec::new();
     let mut within = false;
@@ -490,7 +490,7 @@ fn log(manifest: &str, declared: impl Fn(&str) -> bool) -> Option<Kept> {
 
 /// The declared fields of a manifest in their written order, read from the lines of its header. The stored schema
 /// holds the types, with its keys sorted. None for a header that this reading cannot be sure of.
-fn field_order(manifest: &str) -> Option<Vec<String>> {
+pub(crate) fn field_order(manifest: &str) -> Option<Vec<String>> {
     let (header, _) = read::split_frontmatter(manifest)?;
     if header.contains('\t') {
         return None;
@@ -1610,6 +1610,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
         unit: collection.id.clone(),
         revision: collection.revision,
         fragment: String::new(),
+        whole: false,
     }];
     for (part, mut row) in parts.iter().zip(marked).take(fitting) {
         query.mark(&collection, part, &mut row)?;
@@ -1620,6 +1621,7 @@ fn page_of(query: &Query, args: &Args, collection: &Name) -> Result<(J, Vec<Reco
                 unit: key.clone(),
                 revision: part.row_version,
                 fragment: String::new(),
+                whole: false,
             });
         }
         rows.push(J::Obj(row));

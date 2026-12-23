@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import os
 import shutil
 import signal
@@ -42,7 +43,8 @@ HANG_SECONDS = 50
 PATIENT = {"hard_bound_ms": HANG_SECONDS * 1000, "connect_timeout": HANG_SECONDS}
 
 CRATE = Path(__file__).resolve().parent / "read-engine"
-OWNER = {"kind": "owner", "is_owner": True, "hash": "owner"}
+OWNER = {"kind": "owner", "is_owner": True, "hash": "owner", "unrestricted": True,
+         "ceiling": {"denied_scope_ids": [], "read_view_scope": None, "restricts": False}}
 
 
 @pytest.fixture(scope="session")
@@ -67,6 +69,10 @@ def release(tmp_path, built_engine) -> str:
     engine.parent.mkdir(parents=True)
     engine.symlink_to(built_engine)
     return str(python)
+
+
+#: Why the engine leaves a page to Python that its open store has no rows of. It says so only after it read the store.
+UNREAD = "derivation_behind"
 
 
 def pinned(path: Path, identity: dict, **changes) -> dict:
@@ -107,11 +113,12 @@ def runtime_dir():
 
 
 @pytest.fixture
-def engine(runtime_dir, release):
-    """One engine process started the way the supervisor starts it."""
+def engine(runtime_dir, release, request):
+    """One engine process started the way the supervisor starts it. A test names a larger memory grant as its parameter."""
     socket_path = runtime_dir / read_engine_client.SOCKET_NAME
     process = subprocess.Popen(
-        [read_engine_client.engine_binary(release), "--socket", socket_path, "--memory-grant-bytes", "1", "--watch-stdin"],
+        [read_engine_client.engine_binary(release), "--socket", socket_path, "--memory-grant-bytes",
+         str(getattr(request, "param", 1)), "--watch-stdin"],
         stdin=subprocess.PIPE,
     )
     deadline = time.monotonic() + HANG_SECONDS
@@ -128,10 +135,20 @@ def engine(runtime_dir, release):
         raise
 
 
+@functools.cache
+def page_read() -> dict:
+    """What the frame of a page read holds beside its store, for a vault that is not there."""
+    vault = Path(tempfile.gettempdir()) / "no-vault"
+    state = read_engine_client.read_frame_state(vault)
+    state["vault"] |= {"store_mode": True, "held_fs": True}
+    return {"state": {"read": state},
+            "digests": {"connector_boundary": read_engine_client.boundary_digest(vault)}}
+
+
 def ask(client, store_ref, **overrides) -> read_engine_client.EngineReply:
-    """A request for an operation the engine does not serve yet, so its reply shows only the window."""
-    request = {"principal": OWNER, "budget_ms": 20_000, "guard_reserve_ms": 100, "store": store_ref, **overrides}
-    return client.request("recall", {"query": "a"}, **request)
+    """A read of a page from a store that holds none, so its reply shows only the window."""
+    request = {"principal": OWNER, "budget_ms": 2000, "guard_reserve_ms": 100, "store": store_ref, **page_read(), **overrides}
+    return client.request("read", {"page": "Notes/Absent.md"}, **request)
 
 
 def store_files_open(pid: int, path: Path) -> list[str]:
@@ -159,11 +176,11 @@ def test_the_handshake_greets_and_a_request_reads_only_inside_a_granted_window(e
     client.reopen_store(1)
     inside = ask(client, pin())
     # Recall is not ported: the reply proves the window opened on the right store at its revision.
-    assert (inside.status, inside.reason, inside.revision) == ("not_served", "not_ported", 0)
+    assert (inside.status, inside.reason, inside.revision) == ("not_served", UNREAD, 0)
     assert not inside.served and inside.intents == [] and inside.records == []
     assert inside.timings["wall_ms"] >= 0
     counters = read_engine_client.probe(socket_path)["counters"]
-    assert counters["not_served"] == {"store_closed": 1, "not_ported": 1}
+    assert counters["not_served"] == {"store_closed": 1, UNREAD: 1}
     assert client.status()["state"] == "healthy"
 
 
@@ -194,7 +211,7 @@ def test_close_ends_every_window_drops_every_connection_and_refuses_until_reopen
     path, pin = store
     client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     client.reopen_store(1)
-    assert ask(client, pin()).reason == "not_ported"
+    assert ask(client, pin()).reason == UNREAD
     assert store_files_open(process.pid, path), "the engine keeps its read connection between requests"
 
     assert client.close_store(1) is True
@@ -205,7 +222,7 @@ def test_close_ends_every_window_drops_every_connection_and_refuses_until_reopen
     assert process.poll() is None, "an acknowledged close does not kill the engine"
 
     client.reopen_store(2)
-    assert ask(client, pin()).reason == "not_ported"
+    assert ask(client, pin()).reason == UNREAD
 
 
 def test_a_worker_transition_on_the_gate_keeps_the_engine_out_until_it_ends(engine, store):
@@ -214,13 +231,13 @@ def test_a_worker_transition_on_the_gate_keeps_the_engine_out_until_it_ends(engi
     client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     client.reopen_store(1)
     request = pin()
-    assert ask(client, request).reason == "not_ported"
+    assert ask(client, request).reason == UNREAD
     transition = read_gate.transition(path.parent, lambda: (request["store_id"], request["instance_id"], 1))
     transition.begin(time.monotonic() + 5)
     assert transition.ready(), "no window holds the gate between requests"
     assert ask(client, request).reason == "store_closed"
     transition.end()
-    assert ask(client, request).reason == "not_ported"
+    assert ask(client, request).reason == UNREAD
 
 
 def test_a_close_the_engine_cannot_acknowledge_kills_it(engine, store):
@@ -228,7 +245,7 @@ def test_a_close_the_engine_cannot_acknowledge_kills_it(engine, store):
     _, pin = store
     serving = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     serving.reopen_store(1)
-    assert ask(serving, pin()).reason == "not_ported"
+    assert ask(serving, pin()).reason == UNREAD
     suspend(process.pid)
     # The worker that took over never reached this engine, yet its close must still prove no reader remains.
     successor = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
@@ -258,8 +275,8 @@ def test_the_engine_stops_at_its_deadline_and_the_client_gives_up_past_the_hard_
     assert waited >= 0.85, "the client gives the engine its budget and the hard bound, and then goes on without it"
     # The late reply went to a closed socket. The next request gets its own reply, never the stale one.
     following = ask(client, pin(), wait_ms=HANG_SECONDS * 1000)
-    assert (following.status, following.reason) == ("not_served", "not_ported")
-    assert client.status()["counters"] == {"engine_timeout": 1, "deadline": 1, "not_ported": 1}
+    assert (following.status, following.reason) == ("not_served", UNREAD)
+    assert client.status()["counters"] == {"engine_timeout": 1, "deadline": 1, UNREAD: 1}
 
 
 def test_a_window_that_cannot_take_its_snapshot_ends_at_the_deadline(engine, store_path):
@@ -282,7 +299,7 @@ def test_a_window_that_cannot_take_its_snapshot_ends_at_the_deadline(engine, sto
         holder.close()
     assert (reply.status, reply.reason) == ("not_served", "deadline")
     assert waited >= 0.75, "the reply is the engine's own, sent while the lock was still held"
-    assert ask(client, store_ref).reason == "not_ported", "the engine reads again once the lock is gone"
+    assert ask(client, store_ref).reason == UNREAD, "the engine reads again once the lock is gone"
 
 
 def test_an_engine_killed_mid_request_falls_back_and_the_supervisor_restarts_it(runtime_dir, release, store, monkeypatch):
@@ -309,7 +326,7 @@ def test_an_engine_killed_mid_request_falls_back_and_the_supervisor_restarts_it(
             # A long handshake wait, so the second request is still in its handshake when the engine dies.
             client = read_engine_client.ReadEngineClient(supervisor.socket_path, retry_after=0, connect_timeout=HANG_SECONDS)
             client.reopen_store(1)
-            assert (await asyncio.to_thread(ask, client, pin())).reason == "not_ported"
+            assert (await asyncio.to_thread(ask, client, pin())).reason == UNREAD
 
             await asyncio.to_thread(suspend, first)
             sent.clear()
@@ -318,7 +335,7 @@ def test_an_engine_killed_mid_request_falls_back_and_the_supervisor_restarts_it(
             for thread in in_flight:
                 thread.start()
             # One request went out on the pooled connection; the other opened a connection and sent its hello.
-            await until(lambda: sorted(op for thread, op in sent if thread in in_flight) == ["hello", "recall"])
+            await until(lambda: sorted(op for thread, op in sent if thread in in_flight) == ["hello", "read"])
             os.kill(first, signal.SIGKILL)
             await asyncio.to_thread(lambda: [thread.join(HANG_SECONDS) for thread in in_flight])
             assert [(reply.status, reply.reason) for reply in replies] == [("fallback", "engine_exit")] * 2
@@ -329,7 +346,7 @@ def test_an_engine_killed_mid_request_falls_back_and_the_supervisor_restarts_it(
             assert status["last_exit"] == {"reason": "exited", "returncode": -signal.SIGKILL}
             assert status["engine"]["pid"] == second
             # The restarted engine starts closed; the client's handshake brings it back to the worker's grant.
-            assert (await asyncio.to_thread(ask, client, pin())).reason == "not_ported"
+            assert (await asyncio.to_thread(ask, client, pin())).reason == UNREAD
         finally:
             await supervisor.stop()
         assert supervisor.pid is None

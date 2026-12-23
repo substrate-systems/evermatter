@@ -1,0 +1,337 @@
+"""Recall through the read door: a real managed service, and the engine's own answer to what the door never asks it.
+
+Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest native/test_read_door_recall.py``.
+"""
+
+from __future__ import annotations
+
+import datetime as dt
+import json
+import os
+import signal
+import sqlite3
+import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+
+import dreamer_fixture
+import pytest
+import test_read_door_service as pages
+from read_door_service import READY_SECONDS, result_of
+from test_agenda import dated_plan
+from test_collection_store_writer import manifest_path
+from test_read_door_service import compared, handed_back, store_mode_service
+from test_recall_parity import (  # noqa: F401
+    built_engine,
+    coordinator_url,
+    engine,
+    engine_recall,
+    release,
+    runtime_dir,
+    vault_root,
+)
+
+from evermatter import (
+    access,
+    dreamer_store,
+    kbdir,
+    read_door_recall,
+    read_door_state,
+    read_engine_client,
+    recall_summary,
+    reply_volatile,
+)
+from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.read_door_shadow import TOLD_ONCE
+
+pytestmark = pytest.mark.timeout(1500, method="signal")
+
+COMMAND = "activate_context"
+SETTING = "EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT"
+SHADOW, ON = {SETTING: "shadow"}, {SETTING: "on"}
+PERSON = "Orrin Vale"
+#: How old the door's copy of what the worker counts can be (design D10), and a moment more.
+BEHIND_SECONDS = 4
+
+
+def filled(service) -> None:
+    """Two linked notes, and a person whom one of them names."""
+    service.owner = service.token()
+    service.mcp("manage_memory", {"operation": "connections.create_entity", "arguments": {
+        "entity_type": "person", "name": PERSON, "summary": "An invented rigger."}}, service.owner)
+    service.page = pages.created(service, "Retry policy", "Keep retries bounded #reliability")
+    service.linked = pages.created(service, "Backoff policy", f"[[{PERSON}]] caps the wait as in [[Retry policy]] #reliability")
+
+
+@pytest.fixture(scope="module")
+def service(tmp_path_factory, built_engine):  # noqa: F811
+    with store_mode_service(tmp_path_factory.mktemp("door-recall"), built_engine) as found:
+        found.running(**SHADOW)
+        filled(found)
+        yield found
+
+
+def recall(service, turn: str, *, stranger: bool = False, **more):
+    """A call that recalls as the owner does, or as nobody that the vault knows."""
+    token = service.token(local=False) if stranger else service.owner
+    return lambda: service.post_mcp("recall_context", {"turn": turn, **more}, token, local=not stranger)
+
+
+def packet(response) -> dict:
+    """What a recall says, without what two calls of one process differ in, or what a caller is told once."""
+    reply = reply_volatile.normalise({"reply": result_of(response)["structuredContent"]})["reply"]
+    return {name: value for name, value in reply.items() if name not in TOLD_ONCE}
+
+
+def served(service, call) -> dict:
+    """The packet of ``call`` once the door serves it: a new engine still reads its indexes, and now and then the
+    worker has something to tell."""
+    ways: list[str] = []
+
+    def through() -> bool:
+        replies.append(None)
+        replies[-1], way = service.through(call)
+        ways.append(way)
+        return way == "served"
+
+    replies: list = []
+    try:
+        service.until(through, 120)
+    except AssertionError as error:
+        raise AssertionError(f"not served: {ways[-10:]}") from error
+    return packet(replies[-1])
+
+
+def recalls(service) -> dict:
+    """The recalls that the engine answers, and each that goes to the worker by the reason."""
+    return {
+        "a person": ("served", recall(service, f"What do I know about {PERSON}?")),
+        "a page": ("served", recall(service, "What is our retry policy?")),
+        "nothing": ("served", recall(service, "gannet")),
+        "every detail": ("served", recall(service, f"What do I know about {PERSON}?", response_detail="full")),
+        "little room": ("served", recall(service, f"What do I know about {PERSON}?", max_chars=900)),
+        "a conversation": ("served", recall(service, "And the backoff?", session="one", conversation={
+            "focus": "retries", "refs": [service.page["id"]]})),
+        "a new subject": ("served", recall(service, "What is our retry policy?", trigger="task_refresh")),
+        "an anchor": ("args_unported", recall(service, "And the wait?", anchor=service.page["id"])),
+        "a stranger": ("not_owner", recall(service, "What is our retry policy?", stranger=True)),
+    }
+
+
+def test_a_recall_is_the_workers_reply_in_the_shadow_and_through_the_door(service):
+    """Catches a part of a packet that only one of the two processes gives, a copy that leaves a receipt, and a status
+    that says a recall was compared when the engine never saw it."""
+    service.running(**SHADOW)
+    by_the_worker = {}
+    for name, (way, call) in recalls(service).items():
+        if way == "served":
+            found = compared(service, COMMAND, call, "same", "differs")
+            print("== shadow", name, json.dumps(found))
+            assert found.get("differs", {}).get("count", 0) == 0, (name, found)
+            by_the_worker[name] = packet(call())
+        elif way != "not_owner":
+            handed_back(service, way, call, COMMAND)
+    found = service.shadow(COMMAND)
+    assert found["not_an_owners_read"].get("not_owner", 0) == 0 and found["only_the_door_kept_back"] == 0, found
+    receipts = pages.receipt_count(service)
+    compared(service, COMMAND, recalls(service)["a page"][1], "same")
+    in_the_shadow = pages.receipt_count(service) - receipts
+    assert service.door()["ingress"]["served"] == 0
+
+    service.running(**ON)
+    for name, (way, call) in recalls(service).items():
+        if way == "served":
+            assert served(service, call) == by_the_worker[name], name
+        else:
+            assert pages.in_time(service, call)[1] == way, name
+    receipts = pages.receipt_count(service)
+    served(service, recalls(service)["a page"][1])
+    assert in_the_shadow and pages.receipt_count(service) > receipts, "a recall leaves its receipt"
+
+
+def saved(service, tool: str, arguments: dict) -> dict:
+    """The reply of a save once it is done. A new collection, or a busy worker, refuses it for a while."""
+    replies: list[dict] = []
+
+    def done() -> bool:
+        replies.append(service.mcp(tool, arguments, service.owner))
+        return "error" not in replies[-1]
+
+    service.until(done, 120)
+    return replies[-1]
+
+
+def test_what_is_due_since_a_moment_is_in_the_recall_right_after(service):
+    """Catches a door that answers from a list of due pages that is older than the page, and says nothing of it, and one
+    that reads the plans as they were."""
+    service.running(**ON)
+    work, today = manifest_path("planning"), dt.datetime.now(dt.UTC).date()
+    saved(service, "manage_memory", {"operation": "plans.create", "arguments": {
+        "manifest_path": work, "why": "Track the work",
+        "manifest_text": dated_plan().replace("strategy: markdown-items", "strategy: sqlite")}})
+    due_today = recall(service, "What is due today?")
+    assert "Sweep the bench" not in str(served(service, due_today))
+    saved(service, "add_plan_item", {"collection": work, "why": "An invented day", "item": {
+        "title": "Sweep the bench", "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week",
+        "window_start": str(today - dt.timedelta(days=1)), "window_end": str(today + dt.timedelta(days=1))}})
+    assert "Sweep the bench" in due_today().text
+    assert "Sweep the bench" in str(served(service, due_today))
+
+    about = recall(service, f"What do I know about {PERSON}?", response_detail="full")
+    assert "relevant_due_refs" not in served(service, about)
+    service.mcp("create_note", {
+        "title": "Mast rope", "type": "insight", "unlinked_reason": "standalone",
+        "content": f"# Mast rope\n\nSee [[{PERSON}]].\n\n## Prediction\n\n- id: p1\n- check_by: 2025-06-01\n\nThe rope holds.\n"},
+        service.owner)
+
+    def named() -> bool:
+        reply, way = service.through(about)
+        whole = recall_summary.expand(result_of(reply)["structuredContent"])
+        told = bool(whole.get("relevant_due_refs"))
+        assert told or way != "served" or whole["map"]["stale"], "the door knows of the page and not of what is due on it"
+        return told and way == "served"
+
+    service.until(named, 180)
+
+
+def test_a_folder_that_the_owner_closes_leaves_the_recall_at_once(service):
+    """Catches a lead that the door sends on from an index that knows no access rule."""
+    service.running(**ON)
+    ask = recall(service, "What is our retry policy?")
+    assert service.page["path"] in str(served(service, ask)) or "Retry policy" in str(served(service, ask))
+    folder = service.page["path"].removeprefix("Knowledge Base/").rpartition("/")[0]
+    rules = kbdir.managed_root(service.root / "vault") / access.ACCESS_FILENAME
+    rules.write_text(f"excluded: [{folder!r}]\n", encoding="utf-8")
+    try:
+        closed, way = pages.in_time(service, ask)
+        assert way != "served" and "Keep retries bounded" not in closed.text
+    finally:
+        rules.unlink()
+    served(service, ask)
+
+
+#: A recall of each step, or two at the same moment, and what its callers are told once.
+STORY = {
+    "the first two recalls": ["upkeep"],
+    "the next one": [],
+    "two after a new relation": ["vocabulary_delta"],
+    "one while the door starts again": [],
+    "one after a save": [],
+    "two, of which the first is the eighth": ["episode_due"],
+    "the one after the advice": [],
+    "two of a new worker": [],
+    "the last one": [],
+}
+PLANT = """
+import json, sys, time
+from pathlib import Path
+sys.path.insert(0, {tests!r})
+import dreamer_fixture
+from evermatter.governance.principal import library_scope
+with library_scope():
+    dreamer_fixture.seed(Path({root!r}))
+    print(json.dumps(dreamer_fixture.plant_deliverable(Path({root!r}), {subject!r}, [{other!r}], now=time.time())))
+"""
+HEARD = """
+import json
+from pathlib import Path
+from evermatter import read_engine_recall_day
+from evermatter.governance.principal import library_scope, owner_principal, request_scope
+with request_scope(owner_principal(surface="mcp")), library_scope():
+    now = read_engine_recall_day.PARTS["vocabulary_delta"](Path({root!r}), {{"session": "one"}})
+print(json.dumps([json.loads(one["entry"])["key"] for one in now["added"]]))
+"""
+
+
+def played(service, *, door: bool) -> dict[str, list[str]]:
+    """What the callers of one session are told once, step by step. Each step waits until the door's copy is no longer
+    behind, since an advice that comes one recall later would be right too."""
+    root, told = str(service.root / "vault"), {}
+    steps = iter(STORY)
+    ask = recall(service, "What is our retry policy?", session="one", response_detail="full")
+
+    def ask_at_once(count: int = 1) -> None:
+        time.sleep(BEHIND_SECONDS)
+        with ThreadPoolExecutor(count) as callers:
+            replies = [result_of(one.result())["structuredContent"] for one in [callers.submit(ask) for _ in range(count)]]
+        told[next(steps)] = sorted(
+            part for reply in replies for part in TOLD_ONCE if part in reply or part in reply.get("diagnostics", {}))
+
+    warm = recall(service, "What is our retry policy?", session="another")
+    served(service, warm) if door else warm()
+    # A saved recap starts the count of a caller's recalls again.
+    saved(service, "save_episode", {"summary": "An invented recap.", "subject": "Retry policy", "worked_on": ["The cap"]})
+    service.run(PLANT.format(tests=str(Path(dreamer_fixture.__file__).parent), root=root,
+                             subject=service.page["path"], other=service.linked["path"]))
+    ask_at_once(2)
+    ask_at_once()
+    held = service.mcp("inspect_memory", {"operation": "schema.inspect", "arguments": {"subject": "relations"}}, service.owner)
+    saved(service, "manage_memory", {"operation": "schema.save", "arguments": {
+        "subject": "relations", "why": "Invented", "expected_hash": held["content_hash"],
+        "proposal": {"upsert": {"vault.moors": {"parent": "relates_to", "description": "Ties up at the quay."}}}}})
+    service.until(lambda: "vault.moors" in service.run(HEARD.format(root=root)), 120)
+    ask_at_once(2)
+    if door:
+        os.kill(service.pid("door"), signal.SIGKILL)
+    ask_at_once()
+    if door:
+        service.wait_for_door()
+    pages.created(service, "Wait owner", "The pilot sets the wait #reliability")
+    ask_at_once()
+    ask_at_once(2)
+    ask_at_once()
+
+    def recorded() -> bool:
+        with closing(sqlite3.connect(f"file:{service.state() / dreamer_store.SIDECAR_NAME}?mode=ro", uri=True)) as sidecar:
+            return sidecar.execute("SELECT count(*) FROM deliveries").fetchone()[0] > 0
+
+    service.until(recorded, 120)
+    worker = service.pid("worker")
+    os.kill(worker, signal.SIGKILL)
+    service.until(lambda: service.pid("worker") not in (None, worker)
+                  and service.get("/health/ready").status_code == 200, READY_SECONDS)
+    ask_at_once(2)
+    ask_at_once()
+    return told
+
+
+def test_a_session_is_told_each_thing_once_with_and_without_the_door(tmp_path_factory, built_engine):  # noqa: F811
+    """Catches an upkeep item, a new vocabulary entry or an advice to save that comes twice, or never, because one
+    process answers a recall that the other one counts: at the same moment, after a save, after either starts again."""
+    stories, answered = {}, 0
+    for door in (False, True):
+        settings = {"EVERMATTER_DREAMER": "paused", "EVERMATTER_SURFACE": "claude-ai", **(ON if door else {})}
+        with store_mode_service(tmp_path_factory.mktemp(f"told-{door}"), built_engine) as found:
+            found.running(**settings)
+            filled(found)
+            stories[door] = played(found, door=door)
+            if door:
+                answered = found.door()["ingress"]["served"]
+                print("== ingress", json.dumps(found.door()["ingress"]))
+    assert stories[False] == STORY, "control: the worker alone"
+    assert stories[True] == STORY
+    assert answered >= 3, "the door answered too few of them to say anything"
+
+
+@pytest.mark.parametrize("args", [
+    {"turn": "What holds the wall?", "anchor": "Breakwater survey"},
+    {"turn": "What holds the wall?", "pending_write_refs": ["invented"]},
+    {"turn": "What holds the wall?", "include_timings": True},
+    {"turn": "", "trigger": "task_refresh"},
+    {"turn": "", "conversation": {"focus": "the wall"}},
+    {"turn": ""},
+    {"turn": "What holds the wall?", "trigger": "task_refresh"},
+    {"turn": "What holds the wall?", "anchor": "", "pending_write_refs": [], "include_timings": False},
+    {"turn": "What holds the wall?", "conversation": {"focus": "the wall"}, "native_skills": ["one"], "workspace": "wall"},
+])
+def test_the_door_asks_the_engine_every_recall_but_those_whose_arguments_it_refuses(vault_root, engine, monkeypatch, args):  # noqa: F811
+    """Catches a recall that the door takes from the engine although the engine answers it, and one that waits for a
+    refusal that was known."""
+    monkeypatch.setattr(read_door_state, "current", lambda _link: True)
+    client = read_engine_client.ReadEngineClient(engine[1])
+    client.reopen_store(1)
+    with request_scope(owner_principal(surface="mcp")):
+        found = engine_recall(client, vault_root, args)
+    refused = "args_unported" if found.status != "served" and found.reason == "args_unported" else None
+    assert read_door_recall.known_refusal(args) == refused, (args, found.status, found.reason)

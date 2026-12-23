@@ -14,7 +14,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -36,6 +36,7 @@ from evermatter import (
     operation_entries,
     procedure_approval,
     read_engine_client,
+    read_engine_unit_state,
     read_gate,
     reserved_paths,
     runtime_state,
@@ -153,14 +154,15 @@ See [[{INSIGHTS}/Odd scalars]] and [[Odd scalars.md#Odd scalars|the scalars]], n
 """
 
 
-@pytest.fixture
-def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
-    """A store-mode vault under a real loopback coordinator, as `init_vault` makes one with the default capability."""
-    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(tmp_path / "state"))
+@contextmanager
+def store_vault(base, monkeypatch, coordinator_url):  # noqa: F811
+    """A store-mode vault in `base` under a real loopback coordinator, as `init_vault` makes one with the default
+    capability, or the one that `base` has."""
+    monkeypatch.setenv("EVERMATTER_STATE_ROOT", str(base / "state"))
     monkeypatch.delenv(custody.SYNC_ROOTS_ENV, raising=False)
     monkeypatch.setattr("evermatter.records._capture_sweep_carrier", lambda *a, **kw: None)
     monkeypatch.setattr("evermatter.records._due_state_carrier", lambda *a, **kw: None)
-    for name, value in _lease_environment(tmp_path, coordinator_url).items():
+    for name, value in _lease_environment(base, coordinator_url).items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
     monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
@@ -168,28 +170,37 @@ def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
         monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)
     # A supervised worker: its custody mark lives in the runtime directory's file, where the engine reads it.
-    monkeypatch.setattr(runtime_state, "worker_directory", lambda: tmp_path / "runtime")
-    (tmp_path / "runtime").mkdir()
+    monkeypatch.setattr(runtime_state, "worker_directory", lambda: base / "runtime")
+    (base / "runtime").mkdir(exist_ok=True)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
-    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "ledger"))
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(base / "ledger"))
     monkeypatch.delenv("EVERMATTER_MCP_TOOL_SHAPE", raising=False)
     call_ledger.reset_chain_cache()
     with library_scope():
-        root = tmp_path / "vault"
-        assert init_vault(root)["store_mode"] is True and mode.store_mode_active(root)
+        root = base / "vault"
+        assert root.exists() or init_vault(root)["store_mode"] is True
+        assert mode.store_mode_active(root)
         yield root
     stop_writer()
     writer_lease.reset_managers_for_tests()
 
 
+@pytest.fixture
+def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
+    with store_vault(tmp_path, monkeypatch, coordinator_url) as root:
+        yield root
+
+
 async def call(client, tool: str, args: dict) -> dict:
     """The reply of one tool. A save that is refused only for now is sent again after the wait that its `retry` names."""
-    for _attempt in range(12):
+    for _attempt in range(30):
         reply = (await client.call_tool(*public_call(tool, args), raise_on_error=False)).structured_content
-        wait = (reply.get("error") or {}).get("retry") or {}
-        if "after_s" not in wait:
+        error = reply.get("error") or {}
+        wait = (error.get("retry") or {}).get("after_s")
+        # The service does not know the title of a new collection until it has set the collection up.
+        if wait is None and error.get("code") != "INVALID_COLLECTION_PATH":
             break
-        await asyncio.sleep(wait["after_s"])
+        await asyncio.sleep(wait or 1)
     assert not reply.get("error"), json.dumps(reply)[:1500]
     return reply
 
@@ -207,8 +218,8 @@ async def python_read(client, args: dict, *, current: Path | None = None) -> dic
     return {key: value for key, value in reply.items() if key not in NORMALISED}
 
 
-def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame) -> read_engine_client.EngineReply:
-    """The frame the door will send, computed with the worker's own functions."""
+def owner_frame(root: Path, units: bool = False) -> dict:
+    """The frame the door will send for the owner, computed with the worker's own functions."""
     store = connection.store_path(root)
     index = deferred_index.store_path(root)
     assert index.parent == store.parent, "the frame grants files under one root"
@@ -217,7 +228,9 @@ def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame
     files = {store.name: read_engine_client.file_identity(store)}
     if index.exists():
         files[index.name] = read_engine_client.file_identity(index)
-    request = {
+    with capabilities.active_surface(SURFACE):
+        state = {"read": read_engine_client.read_frame_state(root, units=units)}
+    return {
         "principal": read_engine_client.principal_frame(root, principal.effective_principal()),
         "budget_ms": PATIENT["hard_bound_ms"],
         "guard_reserve_ms": 100,
@@ -226,9 +239,12 @@ def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame
             "gate": read_gate.frame_paths(root, runtime_state.worker_directory()), "files": files,
         },
         "digests": {"connector_boundary": read_engine_client.boundary_digest(root)},
+        "state": state,
     }
-    with capabilities.active_surface(SURFACE):
-        request["state"] = {"read": read_engine_client.read_frame_state(root)}
+
+
+def engine_read(engine_client, root: Path, args: dict, op: str = "read", **frame) -> read_engine_client.EngineReply:
+    request = owner_frame(root, read_engine_unit_state.wanted(args))
     for name, change in frame.items():
         request[name] = change(request[name])
     return engine_client.request(op, args, **request)
@@ -385,7 +401,8 @@ def test_the_engine_serves_the_owners_page_reads_exactly_as_python_does(vault_ro
                 "malformed ref": ({"page": "evermatter://memory/not-a-uuid"}, {}, "name_unresolved"),
                 "continuation": ({"page": path, "more": "next"}, {}, "args_unported"),
                 "history": ({"page": path, "part": "history"}, {}, "args_unported"),
-                "units": ({"page": path, "part": "units"}, {}, "args_unported"),
+                "units without their vocabulary": ({"page": path, "part": "units"}, {"state": lambda state: {"read": {
+                    **state["read"], "units": None}}}, "registry_skew"),
                 "brief": ({"page": path, "part": "brief"}, {}, "args_unported"),
                 "options": ({"page": path, "options": {"frontmatter_only": True, "links": True}}, {}, "args_unported"),
                 "not the owner": ({"page": path}, {"principal": lambda who: {**who, "is_owner": False}}, "not_owner"),

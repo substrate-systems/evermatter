@@ -1,7 +1,11 @@
 //! The wire frame: a 4-byte big-endian length, then that many bytes of one UTF-8 JSON object.
 
+use std::cell::RefCell;
 use std::fmt;
 use std::io::{self, Read, Write};
+use std::os::unix::io::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::time::Instant;
 
 use serde_json::{Map, Value};
 
@@ -33,35 +37,72 @@ impl fmt::Display for FrameError {
     }
 }
 
-/// Read one frame body. `Ok(None)` is a clean end of stream between frames.
-pub fn read_frame<R: Read>(reader: &mut R, max: usize) -> Result<Option<Vec<u8>>, FrameError> {
-    let mut header = [0u8; 4];
-    let mut filled = 0;
-    while filled < header.len() {
-        match reader.read(&mut header[filled..]) {
-            Ok(0) if filled == 0 => return Ok(None),
-            Ok(0) => return Err(FrameError::Truncated),
-            Ok(read) => filled += read,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(FrameError::Io(error)),
+/// What a read of the next frame found.
+#[derive(Debug, PartialEq)]
+pub enum Next {
+    Frame(Vec<u8>),
+    /// The peer closed the connection between two frames.
+    Ended,
+    /// The time ran out before the frame had arrived whole.
+    Late,
+}
+
+/// One connection, which carries whole frames both ways.
+pub struct Line {
+    stream: UnixStream,
+    /// The bytes of a frame that has not arrived whole. A read that ran out of time leaves them for the next one.
+    held: RefCell<Vec<u8>>,
+}
+
+impl Line {
+    pub fn new(stream: UnixStream) -> Line {
+        Line { stream, held: RefCell::new(Vec::new()) }
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.stream.as_raw_fd()
+    }
+
+    /// The body of the next frame. Without `until`, it waits until the peer sends one or closes.
+    pub fn next(&self, max: usize, until: Option<Instant>) -> Result<Next, FrameError> {
+        let mut held = self.held.borrow_mut();
+        let mut chunk = [0u8; 1 << 14];
+        loop {
+            if let Some(header) = held.first_chunk::<4>() {
+                let length = u32::from_be_bytes(*header) as usize;
+                if length > max {
+                    return Err(FrameError::TooLarge(length));
+                }
+                let (start, end) = (header.len(), header.len() + length);
+                if held.len() >= end {
+                    let rest = held.split_off(end);
+                    return Ok(Next::Frame(std::mem::replace(&mut *held, rest).split_off(start)));
+                }
+            }
+            let left = until.map(|until| until.saturating_duration_since(Instant::now()));
+            if left.is_some_and(|left| left.is_zero()) {
+                return Ok(Next::Late);
+            }
+            self.stream.set_read_timeout(left).map_err(FrameError::Io)?;
+            match (&self.stream).read(&mut chunk) {
+                Ok(0) if held.is_empty() => return Ok(Next::Ended),
+                Ok(0) => return Err(FrameError::Truncated),
+                Ok(read) => held.extend_from_slice(&chunk[..read]),
+                Err(error) => match error.kind() {
+                    io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut => {}
+                    _ => return Err(FrameError::Io(error)),
+                },
+            }
         }
     }
-    let length = u32::from_be_bytes(header) as usize;
-    if length > max {
-        return Err(FrameError::TooLarge(length));
+
+    pub fn send(&self, body: &[u8]) -> io::Result<()> {
+        write_frame(&mut &self.stream, body)
     }
-    let mut body = vec![0u8; length];
-    reader
-        .read_exact(&mut body)
-        .map_err(|error| match error.kind() {
-            io::ErrorKind::UnexpectedEof => FrameError::Truncated,
-            _ => FrameError::Io(error),
-        })?;
-    Ok(Some(body))
 }
 
 /// Write one frame: the length prefix and the body in a single write, so a frame is never interleaved.
-pub fn write_frame<W: Write>(writer: &mut W, body: &[u8]) -> io::Result<()> {
+fn write_frame<W: Write>(writer: &mut W, body: &[u8]) -> io::Result<()> {
     let length = u32::try_from(body.len())
         .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "a frame body exceeds 4 GiB"))?;
     let mut frame = Vec::with_capacity(4 + body.len());
@@ -83,7 +124,6 @@ pub fn decode_object(body: &[u8]) -> Result<Map<String, Value>, FrameError> {
 mod tests {
     use super::*;
     use serde_json::json;
-    use std::io::Cursor;
 
     fn framed(body: &[u8]) -> Vec<u8> {
         let mut out = Vec::new();
@@ -98,49 +138,60 @@ mod tests {
         assert_eq!(&bytes[4..], br#"{"op":"hello"}"#);
     }
 
+    /// A line whose peer sent `bytes`, and the peer.
+    fn sent(bytes: &[u8]) -> (Line, UnixStream) {
+        let (ours, mut theirs) = UnixStream::pair().unwrap();
+        theirs.write_all(bytes).unwrap();
+        (Line::new(ours), theirs)
+    }
+
+    fn object(next: Next) -> Value {
+        let Next::Frame(body) = next else { panic!("{next:?}") };
+        Value::Object(decode_object(&body).unwrap())
+    }
+
     #[test]
     fn consecutive_frames_read_back_in_order_then_end_cleanly() {
-        let mut stream = framed(br#"{"id":"a"}"#);
-        stream.extend(framed(
-            "{\"id\":\"b\",\"text\":\"caf\u{e9} \u{1f33f}\"}".as_bytes(),
-        ));
-        let mut reader = Cursor::new(stream);
-        let first =
-            decode_object(&read_frame(&mut reader, MAX_REQUEST_BYTES).unwrap().unwrap()).unwrap();
-        let second =
-            decode_object(&read_frame(&mut reader, MAX_REQUEST_BYTES).unwrap().unwrap()).unwrap();
-        assert_eq!(Value::Object(first), json!({"id": "a"}));
+        let mut bytes = framed(br#"{"id":"a"}"#);
+        bytes.extend(framed("{\"id\":\"b\",\"text\":\"caf\u{e9} \u{1f33f}\"}".as_bytes()));
+        let (line, peer) = sent(&bytes);
+        assert_eq!(object(line.next(MAX_REQUEST_BYTES, None).unwrap()), json!({"id": "a"}));
         assert_eq!(
-            Value::Object(second),
+            object(line.next(MAX_REQUEST_BYTES, None).unwrap()),
             json!({"id": "b", "text": "caf\u{e9} \u{1f33f}"})
         );
-        assert!(read_frame(&mut reader, MAX_REQUEST_BYTES)
-            .unwrap()
-            .is_none());
+        drop(peer);
+        assert_eq!(line.next(MAX_REQUEST_BYTES, None).unwrap(), Next::Ended);
     }
 
     #[test]
     fn a_stream_that_ends_inside_the_header_or_the_body_is_truncated() {
         let whole = framed(br#"{"id":"a"}"#);
         for cut in [2, 4 + 3] {
-            let mut reader = Cursor::new(whole[..cut].to_vec());
-            assert!(matches!(
-                read_frame(&mut reader, MAX_REQUEST_BYTES),
-                Err(FrameError::Truncated)
-            ));
+            let (line, peer) = sent(&whole[..cut]);
+            drop(peer);
+            assert!(matches!(line.next(MAX_REQUEST_BYTES, None), Err(FrameError::Truncated)));
         }
     }
 
     #[test]
-    fn an_oversized_length_is_refused_before_its_body_is_read() {
-        let mut stream = ((MAX_REQUEST_BYTES as u32) + 1).to_be_bytes().to_vec();
-        stream.extend_from_slice(b"{}");
-        let mut reader = Cursor::new(stream);
+    fn an_oversized_length_is_refused_before_its_body_arrives() {
+        let (line, _peer) = sent(&((MAX_REQUEST_BYTES as u32) + 1).to_be_bytes());
         assert!(matches!(
-            read_frame(&mut reader, MAX_REQUEST_BYTES),
+            line.next(MAX_REQUEST_BYTES, None),
             Err(FrameError::TooLarge(length)) if length == MAX_REQUEST_BYTES + 1
         ));
-        assert_eq!(reader.position(), 4);
+    }
+
+    /// Catches a wait that loses the start of the frame it gave up on, so that the connection reads nonsense after it.
+    #[test]
+    fn a_read_that_ran_out_of_time_leaves_the_frame_whole() {
+        let bytes = framed(br#"{"id":"a"}"#);
+        let (line, mut peer) = sent(&bytes[..7]);
+        let soon = || Some(Instant::now() + std::time::Duration::from_millis(5));
+        assert_eq!(line.next(MAX_REQUEST_BYTES, soon()).unwrap(), Next::Late);
+        peer.write_all(&bytes[7..]).unwrap();
+        assert_eq!(object(line.next(MAX_REQUEST_BYTES, None).unwrap()), json!({"id": "a"}));
     }
 
     #[test]
