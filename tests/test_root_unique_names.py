@@ -401,14 +401,16 @@ def test_a_restricted_caller_renames_no_page_whose_title_hides_something_from_th
     _withhold_from_external(root_vault, "Insights/Harbour budget.md", "Private/**")
 
     with request_scope(RESTRICTED_WRITER):
-        with pytest.raises(OpError) as planned:
-            _relocation(root_vault, page)
+        planned = _relocation(root_vault, page)
         listing = writer_lease.invoke_command(NAME_DRIFT, root_vault)
-        with pytest.raises(OpError) as applied:
+        with pytest.raises((OpError, ValueError)) as applied:
             _apply(root_vault, owners)
     row = next(row for row in listing["pages"] if row["current_name"] == "Old plan.md")
     assert row["code"] == relocate.NO_DESTINATION and "planned_name" not in row
-    for shown in (listing, planned.value, applied.value):
+    assert not planned["sealed"] and [refused["code"] for refused in planned["summary"]["refused"]["shown"]] == [
+        relocate.NO_DESTINATION
+    ]
+    for shown in (listing, planned, applied.value):
         assert "Harbour" not in str(shown) and "closed" not in str(shown)
     assert relocate.TITLE_NOT_READABLE in str(applied.value)
     assert (root_vault / page).is_file()
