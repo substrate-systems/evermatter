@@ -651,23 +651,60 @@ class CorpusSource:
         )
 
 
+#: The most page bytes that one batch of a bulk pass's corpus read holds. An allowance.
+BULK_BATCH_BYTES = 8 * 1024 * 1024
+
+
+def _bulk_sources(root: Path, scope: str) -> Iterator[CorpusSource]:
+    """The stored pages of a bulk pass, in batches, each read in a snapshot that closes before the pass gets it.
+
+    A bulk pass parks for requests between its pages. A snapshot that stayed open meanwhile would keep the store's
+    WAL from being copied back for as long as the whole pass takes. The pages are those of the first listing, less
+    any that is gone when its batch is read, and each has the bytes of its own batch's revision.
+    """
+    from .vault_store import read
+
+    with read.snapshot(root) as view:
+        listed = [(meta.path, meta.size) for meta in view.pages() if read.corpus_member(meta.path, scope)]
+    start = 0
+    while start < len(listed):
+        batch, held = [], 0
+        for path, size in listed[start:start + read.KEYS_PER_QUERY]:
+            if batch and held + size > BULK_BATCH_BYTES:
+                break
+            batch.append(path)
+            held += size
+        start += len(batch)
+        with read.snapshot(root) as view:
+            view.prefetch_pages(batch)
+            sources = [source for path in batch if (source := view.page(path)) is not None]
+        for source in sources:
+            request_budget.checkpoint()
+            yield CorpusSource(root / source.meta.path, root, source)
+
+
 def corpus_sources(
     vault_root: Path, scope: str, disk_walk: Callable[..., Iterable[Path]],
 ) -> Iterable[CorpusSource]:
-    """Read a corpus's stored bytes and metadata in one query, then its unowned files.
+    """Read a corpus's stored bytes and metadata, then its unowned files.
 
+    The stored pages come from one query at one revision, except in a bulk pass (``_bulk_sources``).
     File mode keeps the caller's walk. A source reads a file only when the consumer asks for it,
     so admission still precedes parsing and an unreadable file can still count as a link target.
     """
+    from . import foreground_priority
     from .vault_store import read
 
     root = Path(vault_root)
     if store_serves(root):
-        with read.snapshot(root) as view:
-            for source in view.page_sources():
-                request_budget.checkpoint()
-                if read.corpus_member(source.meta.path, scope):
-                    yield CorpusSource(root / source.meta.path, root, source)
+        if foreground_priority.in_bulk() and not read.snapshot_open():
+            yield from _bulk_sources(root, scope)
+        else:
+            with read.snapshot(root) as view:
+                for source in view.page_sources():
+                    request_budget.checkpoint()
+                    if read.corpus_member(source.meta.path, scope):
+                        yield CorpusSource(root / source.meta.path, root, source)
         _corpus_read_ran(root)
         paths = disk_walk(skip=lambda path: _store_owned_path(path, root))
     else:

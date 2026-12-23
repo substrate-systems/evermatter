@@ -22,7 +22,8 @@ refused until it ends (`warmup.warm_all`).
 The rule that keeps this sound: no foreground thread ever waits on a parked
 bulk pass. Two mechanisms keep it.
 
-* A thread that holds a mutation boundary never parks (`_holds_a_boundary`).
+* A thread that holds a mutation boundary never parks (`_holds_a_boundary`), and neither does one
+  that borrows the collection store for a read (`borrowing()`): a collection create waits for it.
 * A foreground thread that waits on work a bulk pass may own -- a
   single-flight build, a lock a rebuild holds across its walk -- waits inside
   `awaiting_bulk()`. Every bulk pass runs until that wait ends, so the work
@@ -36,11 +37,6 @@ bulk pass. Two mechanisms keep it.
 
 A new wait on bulk-owned work must take one of the two, and a new yield in a
 bulk pass must hold no other lock that a foreground thread can wait on.
-
-A borrow of the collection store is the exception: a drain, such as a collection
-create's, waits for every thread that has one. The borrow binds the drain's signal
-to its thread (`borrowing`). While a drain waits, no yield of that thread parks, and
-a read that its owner can start again (`restartable()`) ends as `Recalled`.
 
 A scheduler that starts bulk work from outside a request, such as a maintenance
 tick, asks `bulk_free_since()` and starts only after bulk work has been free for
@@ -290,10 +286,6 @@ class BulkCancelled(BaseException):
     """Owned bulk work stopped; ordinary proof failures must not swallow it."""
 
 
-class Recalled(BulkCancelled):
-    """A drain waits for what this restartable work borrows: the work ended, and its owner starts it again."""
-
-
 def cancellation_event() -> threading.Event | None:
     """Return this scope's stop signal for a guarded operation on another thread."""
     return getattr(_local, "stop", None)
@@ -439,10 +431,9 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable 
     (`wait_share()`, unless its `PassBudget` sets its own), which every pass
     that meets a request divides with the others. The stop of an owned
     scope ends the wait and cancels the pass at once if it is a `StopEvent`.
-    A drain that waits for what this thread borrows ends the wait too (`borrowing`).
     """
     check_cancelled()
-    if _drained():
+    if getattr(_local, "borrowing", False):
         return 0.0
     budget: PassBudget | None = getattr(_local, "budget", None)
     independent = budget is not None and budget.independent
@@ -469,10 +460,9 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable 
 
 
 def _park(limit: float, stop: threading.Event | None, *, independent: bool, owner: Hashable | None) -> bool:
-    """Wait up to `limit` for bulk work to be free; whether it is, or the scope's stop or its drain is set."""
+    """Wait up to `limit` for bulk work to be free; whether it is, or the scope's stop is set."""
     def ready() -> bool:
-        return (_bulk_may_run(independent=independent, owner=owner) or (stop is not None and stop.is_set())
-                or _drained())
+        return _bulk_may_run(independent=independent, owner=owner) or (stop is not None and stop.is_set())
 
     with _condition:
         return _condition.wait_for(ready, timeout=limit)
@@ -492,49 +482,6 @@ class StopEvent(threading.Event):
             _condition.notify_all()
 
 
-@contextmanager
-def borrowing(drain: StopEvent) -> Iterator[None]:
-    """Bind the signal of a drain that waits for what this thread borrows in the block.
-
-    While it is set, no yield here parks: the work runs on without a pause, so the borrow ends as soon as it can.
-    Inside `restartable()`, the next yield or `request_budget.checkpoint()` ends the work instead.
-    """
-    previous = getattr(_local, "drain", None)
-    _local.drain = drain
-    try:
-        yield
-    finally:
-        _local.drain = previous
-
-
-def _drained() -> bool:
-    """Whether a drain waits for what this thread borrows."""
-    drain: StopEvent | None = getattr(_local, "drain", None)
-    return drain is not None and drain.is_set()
-
-
-@contextmanager
-def restartable() -> Iterator[None]:
-    """Let a drain end the borrowed reads of the block with `Recalled`, for a caller that then starts them again.
-
-    For a background read too long for a drain to wait for. It must publish nothing before it ends, and its caller
-    must bound how often it gives way, or drains that keep coming would starve it. A thread that runs foreground
-    work is never recalled.
-    """
-    previous = getattr(_local, "restartable", False)
-    _local.restartable = True
-    try:
-        yield
-    finally:
-        _local.restartable = previous
-
-
-def check_recalled() -> None:
-    """End restartable work whose borrow a drain waits for. `request_budget.checkpoint()` asks it."""
-    if _drained() and getattr(_local, "restartable", False) and not getattr(_local, "depth", 0):
-        raise Recalled()
-
-
 #: How often `wait_while` asks again. The writer it waits for polls the boundary at this rate
 #: (`mutation_lock`'s default poll interval), so a slower ask would outlast the wait it serves.
 _WAIT_WHILE_POLL_SECONDS = 0.025
@@ -547,11 +494,10 @@ def wait_while(waiting: Callable[[], bool], *, max_wait: float = MAX_YIELD_SECON
     boundary this thread just released. The floors are `yield_to_foreground`'s: the cap, the pass's
     progress share (priced as if the pass were alone, since no request is counted here), and a thread that holds a boundary never waits. A thread that runs foreground
     work does wait, since a CLI maintenance run is one and the cap bounds it. A stop of an owned bulk
-    scope ends the wait, and so does a drain that waits for what this thread borrows. It holds no lock;
-    `waiting` must hold none either.
+    scope ends the wait. It holds no lock; `waiting` must hold none either.
     """
     check_cancelled()
-    if _holds_a_boundary() or not waiting():
+    if getattr(_local, "borrowing", False) or _holds_a_boundary() or not waiting():
         return 0.0
     budget: PassBudget | None = getattr(_local, "budget", None)
     started = time.monotonic()
@@ -560,13 +506,28 @@ def wait_while(waiting: Callable[[], bool], *, max_wait: float = MAX_YIELD_SECON
         return 0.0
     deadline = started + limit
     released = True
-    while waiting() and not _drained():
+    while waiting():
         remaining = deadline - time.monotonic()
         if remaining <= 0.0:
             released = False
             break
         wait_for_retry(min(_WAIT_WHILE_POLL_SECONDS, remaining))
     return _account_wait(started, budget, released=released)
+
+
+@contextmanager
+def borrowing() -> Iterator[None]:
+    """Mark a block in which this thread borrows the collection store for a read, so that no yield in it parks.
+
+    A drain, such as a collection create's or a publication's, waits a bounded time for every borrow. A read
+    parked for requests would hold it for their length, and the write that drains is one of them.
+    """
+    previous = getattr(_local, "borrowing", False)
+    _local.borrowing = True
+    try:
+        yield
+    finally:
+        _local.borrowing = previous
 
 
 def _holds_a_boundary() -> bool:

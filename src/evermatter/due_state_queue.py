@@ -11,8 +11,10 @@ A lost update starts the due-state rebuild: an item that fails to apply, an item
 covered points, a process that stopped before a save held its item (the start check finds it),
 or a projection file that another process replaced, such as a command-line write while this
 service held no lease (the saver finds it). The rebuild reads its point pair, builds, and hands
-the build to the drainer. The drainer replays onto the build every item that it kept since the
-rebuild started and that is not before that pair, then publishes the build.
+the build to the drainer. The build reads in slices, at or after that pair, and holds no borrow
+and no snapshot of the store between two of them (``_Projection._build_served``). The drainer
+replays onto the build every item that it kept since the rebuild started and that is not before
+that pair, then publishes the build.
 
 Everything here is advisory. A failure costs a rebuild, never a save.
 """
@@ -26,7 +28,6 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable, Iterable
-from contextlib import nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,10 +44,6 @@ ROUND_ITEMS = 64
 ROUND_SECONDS = 0.05
 #: The longest wait before a refused round, or a refused rebuild, tries again.
 RETRY_SECONDS = 1.0
-#: How long a background rebuild gives way to drains of the store's readers, from the first drain that ended one.
-#: The next pass then runs to its end, so drains that keep coming cannot starve the projection. A drain that
-#: meets that pass is refused as busy, at most until the pass ends.
-GIVE_WAY_SECONDS = 300.0
 #: The least time between the end of one rebuild that failed applies asked for and the start of
 #: the next. Until it passes, readers are told that the projection may be stale. An allowance.
 #: Counting from the end keeps the bound when a rebuild itself takes longer than this.
@@ -326,23 +323,45 @@ def _served_points(root: Path) -> Points | None:
     return _snapshot_points(root)
 
 
-def _creating(root: Path) -> tuple[Any, ...]:
-    """The collections of a create that the caller's snapshot holds and no marker names yet.
+def _creating(root: Path) -> dict[str, dict[str, Any]]:
+    """The claims row of each Records collection that a pending create names, by its manifest's path.
 
-    Until the marker names them, a sweep of the vault does not find them.
+    The create has committed, and until the marker names its collection a sweep of the vault does not find it.
+    Its item is before the caller's points, so no replay adds the row either.
     """
     from .collection_store import authority
+    from .collection_store.preview import bound_writer
+    from .due_state import _claim_projection_row
+
+    writer = bound_writer(root)
+    if writer is None:
+        return {}
+    rows: dict[str, dict[str, Any]] = {}
+    try:
+        intent = authority.pending_create(writer.connection)
+        if intent is None or intent["kind"] != authority.CREATE:
+            return {}
+        for entry in intent["collections"]:
+            manifest = writer._projection_manifest(entry["collection_id"])
+            if manifest.semantic_profile == "records":
+                rows[str(manifest.path)] = _claim_projection_row(
+                    manifest, writer._projection_snapshot(entry["collection_id"])
+                )
+    except Exception:  # noqa: BLE001 -- advisory: that collection claims nothing until its next write
+        log.warning("due-state queue could not read the store's pending create", exc_info=True)
+    return rows
+
+
+def _stored_collections(root: Path) -> frozenset[tuple[Any, ...]]:
+    """Each collection that the store holds, with its paths and whether an import brought it in."""
     from .collection_store.preview import bound_writer
 
     writer = bound_writer(root)
     if writer is None:
-        return ()
-    try:
-        intent = authority.pending_create(writer.connection)
-    except Exception:  # noqa: BLE001 -- an unread intent leaves the build as its sweep found it
-        log.debug("due-state queue could not read the store's pending create", exc_info=True)
-        return ()
-    return tuple(intent["collections"]) if intent is not None and intent["kind"] == authority.CREATE else ()
+        return frozenset()
+    return frozenset(writer.connection.execute(
+        "SELECT collection_id, manifest_path, source_path, legacy_audit_status IS NOT NULL FROM collections"
+    ).fetchall())
 
 
 def _snapshot_points(root: Path) -> Points | None:
@@ -415,7 +434,7 @@ def _start_check(root: Path) -> tuple[Points | None, bool]:
 
 
 class _Refused(Exception):
-    """A rebuild found no snapshot to build in, so it built nothing."""
+    """The store refused a read of a rebuild, or changed what it owns under it: the rebuild starts again."""
 
 
 class _Projection:
@@ -440,7 +459,7 @@ class _Projection:
         self.current: dict[str, Any] | None = None
         self.covered: Points | None = None
         self.keeping: list[_Item] | None = None
-        self.build: tuple[dict[str, Any], Points | None, int, tuple[Any, ...]] | None = None
+        self.build: tuple[dict[str, Any], Points | None, int] | None = None
         self.replayed = 0
         #: The projection file's identity when this process last read or wrote it (``_replaced``).
         self.file_token: Any = None
@@ -450,7 +469,7 @@ class _Projection:
         self.pin: Points | None = None
         self.lost_count = 0
         self.keep = False
-        self.handed: tuple[dict[str, Any], Points | None, int, tuple[Any, ...]] | None = None
+        self.handed: tuple[dict[str, Any], Points | None, int] | None = None
         self.rebuilding = False
         #: Set when an item failed to apply, until a build starts that reads its commit.
         self.failed_apply = False
@@ -618,7 +637,7 @@ class _Projection:
             if self.handed is not None:
                 self.build, self.handed, self.replayed = self.handed, None, 0
         if self.build is not None:
-            payload, points, lost_count, creating = self.build
+            payload, points, lost_count = self.build
             kept = self.keeping or []
             while self.replayed < len(kept) and open_round():
                 item = kept[self.replayed]
@@ -632,9 +651,9 @@ class _Projection:
                 applied += 1
                 if not ok:
                     self._mark_lost()
-            self.build = (payload, points, lost_count, creating)
+            self.build = (payload, points, lost_count)
             if self.replayed == len(kept):
-                self._publish_build(self._with_creating(payload, creating), points, lost_count)
+                self._publish_build(payload, points, lost_count)
         self._publish()
 
     def _take(self, item: _Item) -> None:
@@ -702,23 +721,6 @@ class _Projection:
                 self.to_save = (self.published, self.pin if self.lost else self.covered, self.lost, self.taken)
             self.lock.notify_all()
 
-    def _with_creating(self, payload: dict[str, Any], creating: tuple[Any, ...]) -> dict[str, Any]:
-        """The build with the current claims row of each collection that a pending create names (`_creating`).
-
-        The build's sweep leaves such a collection out, and the create's item is not replayed, because the build
-        read past its commit. Without the row, the new collection would claim nothing until its next write.
-        """
-        from .collection_store import authority
-
-        if not creating or self.current is None:
-            return payload
-        built, entries = payload.get("claims") or {}, {"collections": creating}
-        kept = {
-            path: row for path, row in (self.current.get("claims") or {}).items()
-            if path not in built and authority.selected_entry(self.root, entries, path) is not None
-        }
-        return {**payload, "claims": {**built, **kept}} if kept else payload
-
     def _publish_build(self, payload: dict[str, Any], points: Points | None, lost_count: int) -> None:
         self.current = payload
         if points is not None and (self.covered is None or self.covered.before(points)):
@@ -767,26 +769,18 @@ class _Projection:
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
 
-            delay, gave_way_at = 1.0, None
+            delay = 1.0
             try:
                 self._hold_off()
                 while not self.stopping:
-                    gives_way = gave_way_at is None or time.monotonic() - gave_way_at < GIVE_WAY_SECONDS
                     try:
                         # The audit inside gives way to requests between its units only in a bulk pass.
-                        with (background_scope(self.root), library_scope(), foreground_priority.bulk(),
-                              foreground_priority.restartable() if gives_way else nullcontext()):
+                        with background_scope(self.root), library_scope(), foreground_priority.bulk():
                             self._rebuild(lambda: due_state._rebuilt(self.root), wait=None)
                         return
-                    except foreground_priority.Recalled:
-                        # A drain, such as a collection create's, waited for this read. Nothing was published and
-                        # the kept items stay, so the next pass reads the whole vault after the drain.
-                        log.info("due-state rebuild gave way to a drain of the store's readers; it starts again")
-                        gave_way_at = gave_way_at or time.monotonic()
-                        time.sleep(RETRY_SECONDS)
                     except _Refused:
-                        # No snapshot opened, so nothing was built: try again soon.
-                        log.debug("due-state rebuild could not open a snapshot", exc_info=True)
+                        # Nothing was handed on, and the kept items stay: try again soon.
+                        log.debug("due-state rebuild starts again", exc_info=True)
                         time.sleep(RETRY_SECONDS)
                     except Exception:  # noqa: BLE001 -- the mark stays; the rebuild starts again
                         log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
@@ -823,28 +817,51 @@ class _Projection:
     def rebuild_now(self, build: Callable[[], dict[str, Any]]) -> dict[str, Any]:
         return self._rebuild(build, wait=60.0 if self._may_wait() else 0.0)
 
-    def _build_served(
-        self, build: Callable[[], dict[str, Any]]
-    ) -> tuple[Points | None, tuple[Any, ...], dict[str, Any]]:
-        """Build in one served snapshot, so the build reads the store's collections, as the drainer does.
+    def _build_served(self, build: Callable[[], dict[str, Any]]) -> tuple[Points | None, dict[str, Any]]:
+        """Build from slices of the store, so that no borrow and no snapshot of it lasts for the whole build.
 
-        Off the store thread, a build outside it would read every store collection as unserved and
-        leave it out. P_r is the snapshot's own point pair. On the store thread, and where no store
-        is served, the build runs as it is.
+        A create, a publication and a takeover wait for every borrow, and an open snapshot keeps the WAL from
+        being copied back. So one short read takes P_r, its point pair, and the rows of a pending create. The build
+        then reads at or after P_r, each collection in a slice of its own (``runtime.read_slice``), and what it
+        read later than P_r is replayed onto the same result. A slice that the store refuses for good makes the
+        build incomplete, and an import, an export or a moved collection makes it read a collection where it no
+        longer is: both end it as ``_Refused``. A caller that the store already binds builds in that one snapshot.
         """
-        from .collection_store import runtime
+        from .collection_store import ownership, runtime
+        from .collection_store.preview import bound_writer
+        from .governance.principal import owner_local_producer
 
-        def work() -> tuple[Points | None, tuple[Any, ...], dict[str, Any]]:
-            started.append(True)
-            return _served_points(self.root), _creating(self.root), build()
+        bound = bound_writer(self.root) is not None
 
-        started: list[bool] = []
+        def begin() -> tuple[Points | None, dict[str, dict[str, Any]], frozenset[tuple[Any, ...]]]:
+            with owner_local_producer(self.root, "due_state_projection"):
+                stored = frozenset() if bound else _stored_collections(self.root)
+                return _served_points(self.root), _creating(self.root), stored
+
         try:
-            return runtime.read_served(self.root, work)
+            points, creating, before = runtime.read_served(self.root, begin)
         except Exception as error:
-            if not started:
-                raise _Refused from error
-            raise
+            raise _Refused from error
+        if bound:
+            payload = build()
+        else:
+            whole = runtime.WholePass(lambda: self.stopping)
+            try:
+                with whole.reading():
+                    # One proof of what the store owns, for every slice. It is not proved again at the end: a create
+                    # or a changed manifest is in a kept item, and the comparison below finds every other change.
+                    with ownership.read_scope(self.root):
+                        payload = build()
+                    after = runtime.read_served(self.root, lambda: _stored_collections(self.root), queue=True)
+            except Exception as error:
+                if whole.refused:
+                    raise _Refused from error
+                raise
+            if not before <= after or any(imported for *_paths, imported in after - before):
+                raise _Refused("the store owns other collections than when the build began")
+        if creating:
+            payload = {**payload, "claims": {**creating, **(payload.get("claims") or {})}}
+        return points, payload
 
     def _rebuild(self, build: Callable[[], dict[str, Any]], *, wait: float | None) -> dict[str, Any]:
         with self.lock:
@@ -862,7 +879,7 @@ class _Projection:
                 # next rebuild that a failure asks for waits from this one's end.
                 self.failed_apply, self.failed_rebuild_at = False, float("inf")
         try:
-            points, creating, payload = self._build_served(build)
+            points, payload = self._build_served(build)
         except BaseException:
             with self.lock:
                 self.building -= 1
@@ -875,7 +892,7 @@ class _Projection:
             self.building -= 1
             if answers_failed:
                 self.failed_rebuild_at = time.monotonic()
-            self.handed = (payload, points, lost_count, creating)
+            self.handed = (payload, points, lost_count)
             self.lock.notify_all()
             deadline = time.monotonic() + (wait if wait is not None else 1e9)
             while self.publishes == publishes and not self.stopping:

@@ -32,8 +32,6 @@ from contextvars import ContextVar
 from queue import Empty, Queue
 from typing import Literal, Protocol, TypeVar
 
-from . import foreground_priority
-
 _log = logging.getLogger(__name__)
 
 #: The origin's own bound, below both the ChatGPT connector's 60-second tool
@@ -693,7 +691,6 @@ def checkpoint() -> None:
     check = current_checkpoint()
     if check is not None:
         check()
-    foreground_priority.check_recalled()
 
 
 @contextmanager

@@ -5372,7 +5372,7 @@ def _build_and_admit_corpus_context(root: Path, cache_key: tuple[str, str]) -> b
         )
         return True
     except BaseException as error:
-        if isinstance(error, (request_budget.ReadBudgetExhausted, foreground_priority.BulkCancelled)):
+        if isinstance(error, request_budget.ReadBudgetExhausted):
             flight.discarded = True
         else:
             flight.error = error
@@ -6422,8 +6422,7 @@ def _build_corpus_context_with_census(
         )
     except BaseException as error:
         if flight is not None:
-            if isinstance(error, (request_budget.ReadBudgetExhausted, foreground_priority.BulkCancelled)):
-                # The owner's own end, which its waiters must not raise: they build the context themselves.
+            if isinstance(error, request_budget.ReadBudgetExhausted):
                 flight.discarded = True
             else:
                 flight.error = error

@@ -784,9 +784,7 @@ class CollectionStoreRuntime:
         With ``drain_seconds``, wait up to that long for checkout borrowers and release pins to
         end. A new borrow or release pin of a read waits for that drain (``await_retire_drain``),
         so reads cannot keep it going. ``drain_cause`` names what the drain makes way for, and a
-        read that it holds past its deadline hears it (``drain_refusal``). A borrower parked for
-        requests runs on, and one that can start again ends (``foreground_priority.borrowing``).
-        The caller of a drain holds the vault boundary, so two drains never overlap.
+        read that it holds past its deadline hears it (``drain_refusal``).
         """
         manager = self.manager
         until = time.monotonic() + drain_seconds
@@ -795,8 +793,6 @@ class CollectionStoreRuntime:
             with manager._store_condition:
                 self._retire_drain_until, self._retire_drain_cause = until, drain_cause
         try:
-            if drain_seconds:
-                manager._store_drain.set()
             while True:
                 with manager._lock:
                     if self._handle is None and not (manager._store_borrowers or manager._store_handoff):
@@ -816,7 +812,6 @@ class CollectionStoreRuntime:
         finally:
             door.end()
             if drain_seconds:
-                manager._store_drain.clear()
                 with manager._store_condition:
                     self._retire_drain_until = self._retire_drain_cause = None
                     manager._store_condition.notify_all()
@@ -1652,23 +1647,115 @@ def read_served(vault_root, work, *, queue=False):
 
     A background pass, such as the service's activation index build, otherwise reads every store
     collection as unserved and leaves it out. The work reads one snapshot of the store's last commit
-    beside the store thread (``StoreServer.read_beside``), so keep it short. By default it never
+    beside the store thread (``StoreServer.read_beside``), so keep it short: a create, a publication and
+    a takeover wait for it, and it never parks for requests (``foreground_priority.borrowing``). By default it never
     queues on the store thread: where no admitted writer is open, as while the store opens or after
     it released its lease when idle, it is refused as busy (`COLLECTION_STORE_BUSY`). Work that this
     process owes to its own commits, such as a round of the due-state projection queue, passes
     ``queue`` True: there a read with no admitted writer sends one empty admission unit to the store
     thread, whose checkout opens a writer, and ``work`` then reads beside that writer on the caller's
     thread. A call that a request already binds, a vault whose store owns nothing, a process that
-    serves no store for it and a rolled-back store run ``work`` as it is.
+    serves no store for it and a rolled-back store run ``work`` as it is. Inside a ``WholePass`` the read
+    waits for a store that refuses it.
     """
     from . import capability
+    from .preview import bound_writer
 
     root = Path(vault_root).resolve()
-    served = _unbound_server(root)
-    if served is None or capability.records_summary_disabled(root):
-        return work()
-    server, proof = served
-    return server.read_beside(work, initial=proof, progress=False, queue=queue)
+
+    def read(work=work):
+        served = _unbound_server(root)
+        if served is None or capability.records_summary_disabled(root):
+            return work()
+        server, proof = served
+
+        def borrowed():
+            with foreground_priority.borrowing():
+                return work()
+
+        return server.read_beside(borrowed, initial=proof, progress=False, queue=queue)
+
+    whole = getattr(_PASSES, "whole", None)
+    return read() if whole is None or bound_writer(root) is not None else whole.read(read, work)
+
+
+#: How long a read of a ``WholePass`` waits for a store that refuses it. A handoff, a publication or a takeover ends
+#: well inside it. When it runs out, the pass is refused and starts again from nothing, so its cost is one pass.
+PASS_WAIT_SECONDS = 60.0
+PASS_RETRY_SECONDS = 1.0
+
+
+class WholePass:
+    """A pass that reads the store in slices, and whose result replaces what a whole earlier pass published.
+
+    Such a pass must not take a store that is busy for a collection that is empty or unreadable. Each ``read_served``
+    inside ``reading`` waits for the store, up to ``PASS_WAIT_SECONDS``. After that the pass is ``refused``: its reads
+    wait no more, and its owner drops the result and starts again. An error that the read's own work raises twice is
+    that collection's own state. It raises as it does outside a pass, and refuses nothing.
+
+    Between two slices the pass holds no borrow and no snapshot of the store. ``read_served`` ends the borrow with
+    each slice; a snapshot left open would keep the WAL from being copied back for the whole pass, so the pass says so.
+    """
+
+    def __init__(self, stopped=lambda: False):
+        self.stopped, self.refused, self.pinned = stopped, False, False
+
+    @contextmanager
+    def reading(self):
+        _PASSES.whole = self
+        try:
+            yield self
+        finally:
+            _PASSES.whole = None
+
+    def read(self, read, work):
+        from ..cli_ops import OpError, _AuditBudgetExhausted
+        from ..vault_store import read as vault_store_read
+
+        own = []
+
+        def watched():
+            try:
+                return work()
+            except Exception as error:
+                own.append(error)
+                raise
+
+        self.require_whole()
+        if not self.pinned and vault_store_read.snapshot_open():
+            self.pinned = True
+            logger.warning("a pass over the whole store keeps a page snapshot open across its slices")
+        until = time.monotonic() + PASS_WAIT_SECONDS
+        while True:
+            request_budget.checkpoint()
+            failed = len(own)
+            try:
+                return read(watched)
+            except _AuditBudgetExhausted:
+                raise
+            except (connection.CollectionStoreError, OpError):
+                if len(own) > failed:
+                    if failed:
+                        raise
+                    continue  # the store may have closed under the work, so ask once more
+                if self.stopped() or time.monotonic() >= until:
+                    self.refused = True
+                    raise
+            time.sleep(PASS_RETRY_SECONDS)
+
+    def require_whole(self):
+        if self.refused:
+            raise connection.busy("the collection store refused a read of this pass, so the pass starts again")
+
+
+#: The pass that this thread runs. Not a context variable: a thread that the pass starts is no part of it.
+_PASSES = threading.local()
+
+
+def require_whole_pass():
+    """Raise busy inside a ``WholePass`` that the store refused, before the pass writes a result of its own."""
+    if (whole := getattr(_PASSES, "whole", None)) is not None:
+        whole.require_whole()
 
 
 def read_slice(vault_root, work):

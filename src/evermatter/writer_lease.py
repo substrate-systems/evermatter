@@ -48,7 +48,6 @@ from . import (
     call_spans,
     context_refs,
     durable_write,
-    foreground_priority,
     identity_change_log,
     mutation_journal,
     mutation_lock,
@@ -6928,8 +6927,6 @@ class LeaseManager:
         self._store_closed = False
         self._store_released = False
         self._store_condition = threading.Condition(self._lock)
-        # Set while a writer waits for the store's readers to end (`CollectionStoreRuntime.retire_idle_handle`).
-        self._store_drain = foreground_priority.StopEvent()
         self._report_lock = threading.Lock()
 
     def _record_coordinator_error(self, code: str) -> None:
@@ -10137,8 +10134,7 @@ class LeaseManager:
             self._store_bound = True
             self._store_borrowers[thread] = self._store_borrowers.get(thread, 0) + 1
         try:
-            with foreground_priority.borrowing(self._store_drain):
-                yield
+            yield
         finally:
             with self._lock:
                 remaining = self._store_borrowers[thread] - 1
