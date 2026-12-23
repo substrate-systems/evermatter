@@ -174,11 +174,12 @@ def changed(vault_root: Any, kept: Kept, current: Current | None, *, unverified:
         "withheld_fields": [*withheld, *(field for field in values if field not in visible)],
     }
     # A later save supersedes an open row by the target that its keep recorded, once: a row kept with no
-    # target, or one already superseded, is replaced by no new edit.
+    # target, or one already superseded, is replaced by no new edit. Some rows leave by their target alone and
+    # others only with their whole change (`write_intake_carried`), so the sentence names what closes both.
     replaceable = kept.target is not None and None not in kept.target and not kept.superseded
     error.kept_fate = (  # type: ignore[attr-defined]
         "This save stays kept; its reference is in `kept`."
-        + (" A new edit of the row replaces it." if replaceable else ""))
+        + (" A new edit that makes the same change replaces it." if replaceable else ""))
     error.kept_diagnostics = {  # type: ignore[attr-defined]
         "kept_state": "kept", "attempts": kept.attempts,
     }

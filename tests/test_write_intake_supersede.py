@@ -228,6 +228,33 @@ def test_a_landed_plan_edit_replaces_a_refused_one_only_when_it_sets_its_fields(
     assert _open_kept(vault) == still_open
 
 
+def test_a_refused_redeem_names_the_edit_that_closes_its_row(vault: Path, monkeypatch) -> None:
+    """Defect: the reply said that a new edit of the row replaces the kept one, and an edit with a part of its change
+    left it listed."""
+    mcp = _mcp(monkeypatch)
+    seed_vault(vault)
+    added = _mcp_call(mcp, "add_plan_item", {
+        "collection": PLANNING_PATH, "item": {"title": "Return the ladder"}, "why": "keep it"})
+    move = {"collection": PLANNING_PATH, "plan_item": added["id"], "why": "both are due"}
+    wanted = {"title": "Return both ladders", "priority": "high"}
+    ref = _refused(mcp, "edit_plan_item", {**move, "changes": {**wanted, "priority": "urgent"}})
+    other = _mcp_call(mcp, "edit_plan_item", {**move, "changes": {"title": "Return a ladder"}})
+
+    refused = _mcp_call(mcp, "manage_memory", {
+        "operation": "review.redeem_save", "arguments": {"ref": ref, "overrides": {"changes": wanted}}})["error"]
+    assert refused["code"] == "KEPT_SAVE_TARGET_CHANGED"
+    assert "A new edit that makes the same change replaces it." in refused["message"]
+
+    part = _mcp_call(mcp, "edit_plan_item", {
+        **move, "plan_item": other["id"], "changes": {"title": wanted["title"]}})
+    assert "error" not in part, part
+    assert _open_kept(vault) == 1
+    whole = _mcp_call(mcp, "edit_plan_item", {
+        **move, "plan_item": part["id"], "changes": {**wanted, "title": "Return the two ladders"}})
+    assert "error" not in whole, whole
+    assert _open_kept(vault) == 0
+
+
 @pytest.mark.parametrize(("item", "still_open"), [
     ({"tool": "Ladder", "lent_on": "2026-03-01", "to": "Tamlin"}, 0),
     ({"tool": "Ladder", "lent_on": "2026-03-01"}, 1),

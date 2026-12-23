@@ -261,7 +261,7 @@ A busy answer SHALL delete the save's idempotency claim after it writes the kept
 
 ### Requirement: An identical resend settles its kept row
 
-A covered save that commits SHALL close a `kept` row of its own caller scope with the same command and argument digest as applied, and clear that row's arguments, found by one point lookup on that key. A save to the same target with other arguments SHALL supersede the row instead. A resend that is refused again SHALL change only the row's attempt count.
+A covered save that commits SHALL close a `kept` row of its own caller scope with the same command and argument digest as applied, and clear that row's arguments, found by one point lookup on that key. A save to the same target with other arguments SHALL supersede the row instead, where "A later save to the same target supersedes a kept row" allows it. A resend that is refused again SHALL change only the row's attempt count.
 
 #### Scenario: A resend after a busy answer settles the row
 
@@ -272,8 +272,8 @@ A covered save that commits SHALL close a `kept` row of its own caller scope wit
 
 #### Scenario: The same target with other content supersedes
 
-- **WHEN** a save answered busy and its row is `kept`
-- **AND** a later save to the same target with other arguments commits
+- **WHEN** an `edit_record` answered busy and its row is `kept`
+- **AND** a later `edit_record` to the same row with other arguments commits
 - **THEN** the row is superseded and keeps its arguments
 
 ### Requirement: A save answers busy at once when waiting cannot help
@@ -679,6 +679,13 @@ An `update` row SHALL record its resolved target and guard values. A redeem that
 - **AND** the agent sends a new `edit_record` to the same row, and it commits
 - **THEN** the kept row is superseded and leaves `unsettled_writes`
 
+#### Scenario: A new edit of a plan item closes the refused row only with the same change
+
+- **WHEN** a redeem of a kept `edit_plan_item` was refused because the item changed
+- **THEN** the reply says that a new edit that makes the same change replaces the kept row
+- **AND** a new edit that sets only some of the kept fields leaves the row in `unsettled_writes`
+- **AND** a new edit that sets them all supersedes it
+
 #### Scenario: Overrides that name the same row in another form keep the guard
 
 - **WHEN** a kept `edit_record` named its row by a versioned id, and another save changed the row since
@@ -913,7 +920,7 @@ A crash or outcome-unknown row written without arguments SHALL take its target k
 
 ### Requirement: A later save to the same target supersedes a kept row
 
-A successful covered save SHALL look up its target key in its own scope with one point lookup on the intake's target index. A match SHALL mark the row superseded: it leaves `unsettled_writes` and the notice, keeps its arguments, stays redeemable and stays in owner review as "a later save wrote the same target". An open kept row named in `unsettled_writes` SHALL say that a later save may already hold it and that the agent checks before it redeems.
+A successful covered save SHALL look up its target key in its own scope with one point lookup on the intake's target index. A match SHALL mark the row superseded, unless the next requirement keeps it open: it leaves `unsettled_writes` and the notice, keeps its arguments, stays redeemable and stays in owner review as "a later save wrote the same target". An open kept row named in `unsettled_writes` SHALL say that a later save may already hold it and that the agent checks before it redeems.
 
 #### Scenario: A later row with the same natural key supersedes the kept row
 
@@ -927,6 +934,38 @@ A successful covered save SHALL look up its target key in its own scope with one
 - **WHEN** a save to the same target commits without finding the kept row
 - **THEN** the kept row stays in `unsettled_writes`
 - **AND** its entry says that a later save may already hold it and to check before redeeming
+
+### Requirement: A shared target alone does not replace every kept row
+
+A public call whose arguments fit no single route of its tool, such as a text edit of a page or an edit of a plan item, and an add with `new_collection` that was refused before its collection existed, SHALL be superseded only by a later save that also makes its whole change. In doubt the row SHALL stay open. Every other kept row is superseded by its target alone.
+
+#### Scenario: An unrelated edit of the same page or plan item leaves the row listed
+
+- **WHEN** an `edit_note` that replaces one line of a page was kept
+- **AND** a later `edit_note` that changes another line of that page commits, even with the same new text
+- **THEN** the kept row stays in `unsettled_writes` and the notice
+- **AND** an `edit_plan_item` that was kept with a new status stays there after a later edit of that item sets only its title
+
+### Requirement: A later row save makes a kept change when it sets and removes the same fields
+
+A row save makes the change of a kept one when it sets every field that the kept save sets and removes every field that the kept save removes. A field set to another value SHALL count as set, because it corrects the kept one. A field that the later save removes SHALL NOT count as set. A kept call whose changes are no object of fields SHALL stay open. A named field of a page counts as a field of a row does.
+
+#### Scenario: The same edit with a corrected value supersedes the kept row
+
+- **WHEN** an `edit_plan_item` that set a status that does not exist was kept
+- **AND** a later `edit_plan_item` to that item sets another status and commits
+- **THEN** the kept row is superseded and leaves `unsettled_writes`
+- **AND** a later edit that removes the field instead leaves the row open
+
+### Requirement: A later page edit makes a kept change when it is the same edit
+
+A page edit makes the change of a kept one when it is the same edit of the same place with the same reach, one place or every place, alone or as the last of its parts. An edit with another old text or heading SHALL count as another edit. A new page or file makes a kept change only with the same arguments. A public page edit SHALL also match by the page's path, where the keep read it.
+
+#### Scenario: A page edit under another name of the page supersedes the kept row
+
+- **WHEN** an `edit_note` that names its page by title was kept
+- **AND** the same edit under the page's path or current id commits
+- **THEN** the kept row is superseded and leaves `unsettled_writes`
 
 ### Requirement: Target keys come from results and arguments
 
