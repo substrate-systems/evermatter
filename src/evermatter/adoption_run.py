@@ -3757,6 +3757,13 @@ def _apply_chunk(
         root, store, run, own_copies, stage=stage, placed=placed, run_date=run_date, ceiling=ceiling, reads=reads,
         page_final=page_final,
     )
+    # A Source that gained a path has new text. Its row write inside that save gives up at once when the index is busy.
+    gained = [
+        outcomes[planned["original_path"]]["target_path"] for planned in settled
+        if outcomes[planned["original_path"]].get("mapped")
+    ]
+    if gained:
+        lexstore.record_payload_commit(root, gained)
     landed_paths = {planned["original_path"] for planned in landed}
     stats["kept_unpaired"] += sum(
         1 for path in as_text if (outcomes.get(path) or {}).get("status") in _APPLIED_STATUSES

@@ -36,6 +36,8 @@ log = logging.getLogger(__name__)
 IDLE_POLL_SECONDS = 30.0
 RETRY_SECONDS = 5.0
 MAX_RETRY_SECONDS = 120.0
+#: How long one turn of the worker waits for the word index to take the rows that filing missed.
+OWED_ROWS_WAIT_SECONDS = 5.0
 CLAIM_LEASE_SECONDS = 60.0
 # The hosted lifecycle calls a registered stopper with no arguments and never
 # shares the deadline the quiesce caller asked for, so a stop that blocks for
@@ -947,6 +949,18 @@ class DerivedDrain:
     def signal(self) -> None:
         self._wake.set()
 
+    def _write_owed_rows(self) -> None:
+        """Write the word-index rows that filing missed, so a filed page is found without another save.
+
+        What the index does not take in time stays owed for the next turn.
+        """
+        from . import lexstore
+
+        try:
+            lexstore.retry_payload_commits(self.vault_root, timeout=OWED_ROWS_WAIT_SECONDS, stop=self._stop)
+        except Exception:  # noqa: BLE001 - an owed row cannot kill ownership of the queue
+            log.warning("the word-index rows that filing missed could not be written", exc_info=True)
+
     def _run(self) -> None:
         interval = IDLE_POLL_SECONDS
         # The stranded-batch wait doubles in its own variable: doubling the shared wait met the
@@ -956,6 +970,8 @@ class DerivedDrain:
             while not self._stop.is_set():
                 self._wake.wait(timeout=interval)
                 self._wake.clear()
+                # Before the clock is read: this wait takes nothing from the time in which the pass may start work.
+                self._write_owed_rows()
                 if self._stop.is_set():
                     break
                 current = time.time()

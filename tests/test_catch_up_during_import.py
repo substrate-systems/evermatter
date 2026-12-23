@@ -6,11 +6,19 @@ the worker rebuilds the whole catalogue, and the stored checkpoint stands still 
 The tests state what a person can already find while the checkpoint stands still, and what a later
 repair of the catch-up must not break. That repair is task 7.1 of the OpenSpec change
 `keep-recall-available-during-pending-recovery`.
+
+Filing writes the row of each page itself. When the index is too busy to take it, the derived worker
+writes it soon after, and the last tests hold that worker to its limits.
 """
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
+import queue
+import threading
+import time
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -22,8 +30,8 @@ from test_lexical_deferred_upsert import (
 )
 from test_pending_recall_delta import _lane2_state, managed_runtime  # noqa: F401
 
+from evermatter import derived_drain, derived_receipts, freshness, lexstore, vault
 from evermatter import find as find_module
-from evermatter import freshness, lexstore
 
 pytestmark = pytest.mark.skipif(not lexstore.fts5_available(), reason="SQLite build lacks FTS5")
 
@@ -242,3 +250,225 @@ def test_a_page_filed_during_a_full_pass_is_found_before_the_pass_ends(
 
     assert during == {"found": [_rel(tmp_path, filed)], "checkpoint_stood_still": True}
     assert search() == [_rel(tmp_path, filed)]
+
+
+@contextlib.contextmanager
+def _busy_index(root: Path) -> Iterator[None]:
+    """Another thread holds the write barrier of the word index, as a publish does."""
+    taken, done = threading.Event(), threading.Event()
+
+    def hold() -> None:
+        with vault.vault_creation_lock(root, "lexical-catalog-publication", timeout=5):
+            taken.set()
+            done.wait(60)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    try:
+        assert taken.wait(5)
+        yield
+    finally:
+        done.set()
+        holder.join()
+
+
+@pytest.fixture
+def worker(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[Path], queue.Queue]]:
+    """Starts the derived worker with a pass that only reports the time it got and the time it began."""
+    started: list[derived_drain.DerivedDrain] = []
+    passes: queue.Queue[tuple[float, float]] = queue.Queue()
+
+    def one_pass(*_args: object, now: float, **_kwargs: object) -> int:
+        passes.put((now, time.time()))
+        return 0
+
+    monkeypatch.setattr(derived_drain, "drain_once", one_pass)
+    for counter in ("due_component_count", "recoverable_batch_count", "stranded_batch_count"):
+        monkeypatch.setattr(derived_receipts, counter, lambda *_args, **_kwargs: 0)
+
+    def start(root: Path) -> queue.Queue:
+        started.append(derived_drain.DerivedDrain(root).start())
+        return passes
+
+    yield start
+    for drain in started:
+        drain.stop(timeout=10)
+
+
+def _filed_while_busy(root: Path, monkeypatch: pytest.MonkeyPatch, token: str = "latetoken") -> str:
+    """File a page whose row write misses the barrier, so the row is owed."""
+    page = root / "Knowledge Base" / "Sources" / "Articles" / f"{token}.md"
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(_source_text(token), encoding="utf-8")
+    freshness.on_files_changed(root, changed=[page])
+    with monkeypatch.context() as short, _busy_index(root):
+        short.setattr(lexstore, "_PUBLICATION_TIMEOUT_BACKGROUND", 0.05)
+        assert not lexstore.record_payload_commit(root, [_rel(root, page)])
+    assert _row(root, _rel(root, page)) is None
+    return _rel(root, page)
+
+
+def _row(root: Path, rel: str) -> str | None:
+    return lexstore.get_store(root).page_content_hashes([rel])[rel]
+
+
+def _digest(root: Path, rel: str) -> str:
+    return hashlib.sha256((root / rel).read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def primed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    delta._seed_corpus(tmp_path)
+    delta._prime(tmp_path)
+    # The repair worker is busy with a whole build, so it writes none of these rows.
+    monkeypatch.setattr(lexstore, "_schedule_runtime_catalog_repair", lambda *_args, **_kwargs: None)
+    return tmp_path
+
+
+@pytest.mark.usefixtures("managed_runtime")
+def test_the_derived_worker_writes_a_row_that_filing_missed_while_a_full_pass_runs(
+    primed: Path, monkeypatch: pytest.MonkeyPatch, worker
+) -> None:
+    store = lexstore.get_store(primed)
+    real = store._build_and_publish
+    during = {}
+
+    def build(*args, **kwargs):
+        rel = _filed_while_busy(primed, monkeypatch)
+        worker(primed).get(timeout=20)
+        find_module.reset_page_and_result_caches()
+        during.update(row=_row(primed, rel) == _digest(primed, rel), found=delta._keyword(primed, "latetoken") == [rel])
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(store, "_build_and_publish", build)
+    assert store.rebuild_atomic() is True
+    assert during == {"row": True, "found": True}
+
+
+def test_a_busy_index_takes_nothing_from_the_pass_and_the_row_stays_owed(
+    primed: Path, monkeypatch: pytest.MonkeyPatch, worker
+) -> None:
+    rel = _filed_while_busy(primed, monkeypatch)
+    monkeypatch.setattr(derived_drain, "OWED_ROWS_WAIT_SECONDS", 1.5)
+    store = lexstore.get_store(primed)
+    attempts: list[float] = []
+    lock = store._publication_lock
+
+    def recorded(timeout: float):
+        attempts.append(timeout)
+        return lock(timeout=timeout)
+
+    monkeypatch.setattr(store, "_publication_lock", recorded)
+    with _busy_index(primed):
+        began = time.time()
+        passes = worker(primed)
+        clock, pass_began = passes.get(timeout=20)
+    assert pass_began - began >= 1.4, "the worker waited for the index first"
+    assert pass_began - clock < 0.5
+    assert len(attempts) >= 2 and max(attempts) <= 1.0
+    assert _row(primed, rel) is None
+
+    derived_drain.signal(primed)
+    passes.get(timeout=20)
+    assert _row(primed, rel) == _digest(primed, rel)
+
+
+def test_a_stop_ends_the_wait_for_a_busy_index(
+    primed: Path, monkeypatch: pytest.MonkeyPatch, worker
+) -> None:
+    _filed_while_busy(primed, monkeypatch)
+    monkeypatch.setattr(derived_drain, "OWED_ROWS_WAIT_SECONDS", 30.0)
+    store = lexstore.get_store(primed)
+    waiting = threading.Event()
+    lock = store._publication_lock
+
+    def recorded(timeout: float):
+        waiting.set()
+        return lock(timeout=timeout)
+
+    monkeypatch.setattr(store, "_publication_lock", recorded)
+    with _busy_index(primed):
+        passes = worker(primed)
+        assert waiting.wait(20)
+        derived_drain._ACTIVE[derived_drain._key(primed)].stop(timeout=2)
+    assert passes.empty()
+
+
+def test_a_turn_with_no_row_owed_opens_no_page(primed: Path, monkeypatch: pytest.MonkeyPatch, worker) -> None:
+    rel = _filed_while_busy(primed, monkeypatch)
+    read = Path.read_bytes
+    opened: list[str] = []
+
+    def recorded(self: Path) -> bytes:
+        if self.suffix == ".md":
+            opened.append(self.name)
+        return read(self)
+
+    monkeypatch.setattr(Path, "read_bytes", recorded)
+    passes = worker(primed)
+    passes.get(timeout=20)
+    assert opened and _row(primed, rel) == _digest(primed, rel)
+    opened.clear()
+    derived_drain.signal(primed)
+    passes.get(timeout=20)
+    assert opened == []
+
+
+def test_a_page_that_a_door_has_yet_to_write_stays_owed(primed: Path, worker) -> None:
+    """The worker runs beside the doors, so a missing file is no proof that the page is gone."""
+    page = primed / "Knowledge Base" / "Sources" / "Articles" / "soontoken.md"
+    rel = _rel(primed, page)
+    assert not lexstore.record_payload_commit(primed, [rel])
+    passes = worker(primed)
+    passes.get(timeout=20)
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(_source_text("soontoken"), encoding="utf-8")
+    derived_drain.signal(primed)
+    passes.get(timeout=20)
+    assert _row(primed, rel) == _digest(primed, rel)
+
+
+def test_a_page_that_is_missed_again_during_a_retry_stays_owed(
+    primed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rel = _filed_while_busy(primed, monkeypatch)
+    store = lexstore.get_store(primed)
+    apply = store._apply_payload_commits
+    turns: list[str] = []
+
+    def missed_again(paths: list[str], **options) -> list[str]:
+        turns.append(rel)
+        if len(turns) == 1:
+            missing = apply(paths, **options)
+            assert not store.record_payload_commit([rel])
+            return missing
+        return [rel] if len(turns) == 2 else apply(paths, **options)
+
+    monkeypatch.setattr(store, "_apply_payload_commits", missed_again)
+    assert store.retry_payload_commits()
+    assert store.retry_payload_commits() and len(turns) == 3
+    assert store.retry_payload_commits() and len(turns) == 3
+
+
+def test_a_source_that_kept_its_payload_gets_a_row_of_its_new_text(
+    primed: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Filing adds the path of a second copy to the Source, and its payload stays the same."""
+    rel = "Knowledge Base/Sources/Articles/twice.md"
+    page = primed / rel
+    page.parent.mkdir(parents=True, exist_ok=True)
+    page.write_text(_source_text("twicetoken"), encoding="utf-8")
+    freshness.on_files_changed(primed, changed=[page])
+    _write_rows(primed, [page])
+    page.write_text(_source_text("twicetoken").replace("status: active\n", "status: active\ntags: [copied]\n"), encoding="utf-8")
+    freshness.on_files_changed(primed, changed=[page])
+    assert _row(primed, rel) != _digest(primed, rel)
+
+    assert lexstore.record_payload_commit(primed, [rel])
+    assert _row(primed, rel) == _digest(primed, rel)
+
+    def written(*_args: object, **_kwargs: object) -> bool:
+        raise AssertionError("an exact row was written again")
+
+    monkeypatch.setattr(lexstore.LexicalStore, "upsert_paths", written)
+    assert lexstore.record_payload_commit(primed, [rel])

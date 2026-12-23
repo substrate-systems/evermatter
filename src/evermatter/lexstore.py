@@ -1544,6 +1544,8 @@ _PUBLICATION_TIMEOUT_FOREGROUND = 0.05
 # seconds on an older supervisor); a busier barrier leaves the live catalogue to
 # the ordinary repair instead of timing that request out.
 _PUBLICATION_TIMEOUT_ADOPT = 5.0
+# A wait that a stop signal can end asks for the barrier in attempts of this length.
+_PUBLICATION_ATTEMPT_SECONDS = 1.0
 
 
 @contextlib.contextmanager
@@ -6760,7 +6762,7 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
     if verify:
         # Only the pages pending before the reconcile began are applied by it: a commit that fails during it stays.
         with store._payload_lock:
-            applied = set(store._payload_pending)
+            applied = dict(store._payload_pending)
         try:
             reconciled = store.ensure_fresh()
         except OSError as error:
@@ -6768,8 +6770,7 @@ def _duplicate_index_store(vault_root: Path, *, verify: bool = False) -> Lexical
             return None
         if not reconciled or not store.catalogue_current():
             return None
-        with store._payload_lock:
-            store._payload_pending.difference_update(applied)
+        store._settle_payload_commits(applied)
     elif not store.retry_payload_commits():
         return None
     return store
@@ -6809,11 +6810,11 @@ def duplicate_groups(
 
 
 def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
-    """Make the payload hashes of pages a door just committed visible to the next lookup.
+    """Make the rows of pages a door just committed visible to search and to the next duplicate lookup.
 
     A storing door calls this under its mutation boundary, after its canonical write and before it
-    releases the boundary. Returns False when it could not; the next lookup in this process then
-    applies those pages again first. A sidecar that does not exist yet needs nothing, because its first
+    releases the boundary. Returns False when it could not; the derived worker and the next lookup in this
+    process then apply those pages again. A sidecar that does not exist yet needs nothing, because its first
     build reads the committed page.
     """
     if not _catalog_usable():
@@ -6822,6 +6823,17 @@ def record_payload_commit(vault_root: Path, rel_paths: Iterable[str]) -> bool:
     if not wanted or not lexical_path(vault_root).exists():
         return True
     return get_store(vault_root).record_payload_commit(wanted)
+
+
+def retry_payload_commits(vault_root: Path, *, timeout: float, stop: threading.Event) -> bool:
+    """Write the rows that the payload commits of this process missed; True when none is still missing.
+
+    The derived worker calls this, so a filed page does not wait for the next save to get its row. It runs
+    beside the storing doors, so a page without a file stays in the set: a door can be about to write it.
+    """
+    if not _catalog_usable() or not lexical_path(vault_root).exists():
+        return True
+    return get_store(vault_root).retry_payload_commits(absent_is_settled=False, timeout=timeout, stop=stop)
 
 
 def page_file_types(vault_root: Path, rel_paths: Iterable[str]) -> dict[str, str]:
@@ -7742,12 +7754,12 @@ class LexicalStore:
         # Guarded by `_lock`; consumed and cleared by that hand-off.
         self._stranded_scopes: set[str] = set()
         self._failed = False  # runtime-retired for this process
-        # The pages whose payload hash a door's commit could not record. The next duplicate lookup in this
-        # process applies these paths alone before it answers (`retry_payload_commits`); a door asks under
-        # its mutation boundary, so the lookup never reconciles the whole catalogue. Another process learns
-        # of a missing row from its own repair pass. Guarded by `_payload_lock`, never by `_lock`, which a
-        # background reconcile can hold for a whole pass.
-        self._payload_pending: set[str] = set()
+        # The pages whose row a door's commit could not write, each with a token of the commit that missed it.
+        # The derived worker and the next duplicate lookup in this process apply these paths alone
+        # (`retry_payload_commits`); a door asks under its mutation boundary, so the lookup never reconciles
+        # the whole catalogue. Another process learns of a missing row from its own repair pass. Guarded by
+        # `_payload_lock`, never by `_lock`, which a background reconcile can hold for a whole pass.
+        self._payload_pending: dict[str, object] = {}
         self._payload_lock = threading.Lock()
         self._last_rebuild_result: str | None = None
         # The step that produced `_last_rebuild_result`, and the path keys the
@@ -8493,6 +8505,23 @@ class LexicalStore:
             ),
             timeout,
         )
+
+    @contextlib.contextmanager
+    def _stoppable_publication_lock(self, timeout: float, stop: threading.Event):
+        """The publication barrier within `timeout`, for a worker whose `stop` must end the wait soon."""
+        from .vault import VaultLockTimeout
+
+        deadline = time.monotonic() + timeout
+        with contextlib.ExitStack() as held:
+            while True:
+                left = max(0.0, deadline - time.monotonic())
+                try:
+                    held.enter_context(self._publication_lock(timeout=min(_PUBLICATION_ATTEMPT_SECONDS, left)))
+                    break
+                except VaultLockTimeout:
+                    if stop.is_set() or time.monotonic() >= deadline:
+                        raise
+            yield
 
     def _maybe_publication_barrier(
         self, held: bool, *, timeout: float = _PUBLICATION_TIMEOUT_BACKGROUND
@@ -10103,15 +10132,16 @@ class LexicalStore:
         return _membership_of_parts(rel_parts)
 
     def upsert_paths(
-        self, paths: list[Path], *, timeout: float = _PUBLICATION_TIMEOUT_FOREGROUND
+        self, paths: list[Path], *, timeout: float = _PUBLICATION_TIMEOUT_FOREGROUND,
+        stop: threading.Event | None = None,
     ) -> bool:
         """Bounded inline upsert under the publication barrier.
 
         Replacing file rows is a LIVE-sidecar change, so it shares the publication
         barrier. Inline hooks and stale-parent request repair get only the short
-        foreground wait; `record_payload_commit` passes the longer one. Contention, absence,
-        or a noncurrent schema declines and schedules atomic repair; this path never
-        performs DDL or walks the corpus.
+        foreground wait; `record_payload_commit` passes the longer one, and `stop` ends
+        a wait early. Contention, absence, or a noncurrent schema declines and schedules
+        atomic repair; this path never performs DDL or walks the corpus.
         Returns whether the bounded row update committed.
         """
         if self._failed:
@@ -10120,7 +10150,10 @@ class LexicalStore:
         from .vault import VaultLockError
 
         try:
-            with self._publication_lock(timeout=timeout):
+            with (
+                self._publication_lock(timeout=timeout) if stop is None
+                else self._stoppable_publication_lock(timeout, stop)
+            ):
                 applied = self._upsert_paths_locked(paths)
         except VaultLockError as e:
             # Contention only: the writer held the vault lock, so the rows are
@@ -15128,43 +15161,56 @@ class LexicalStore:
             return None
 
     def record_payload_commit(self, rel_paths: list[str]) -> bool:
-        """Apply the rows of pages a door just committed, so their payload hashes are readable now.
+        """Apply the rows of pages a door just committed, so search and duplicate lookup read them now.
 
         Other derived indexes may lag and the inline upsert declines after 50 ms of contention, so this
-        waits for the publication barrier as the background repair does. A page whose row already carries
-        its current payload hash costs one read and no write. False means a hash may be missing: the next
-        lookup in this process applies these paths again first (`retry_payload_commits`).
+        waits for the publication barrier as the background repair does. A page whose row already holds the
+        page's exact text costs one read and no write. False means a row may be missing: the derived worker
+        and the next lookup in this process apply these paths again (`retry_payload_commits`).
         """
         missing = self._apply_payload_commits(rel_paths)
         if missing:
             with self._payload_lock:
-                self._payload_pending.update(missing)
+                self._payload_pending.update((rel, object()) for rel in missing)
         return not missing
 
-    def retry_payload_commits(self) -> bool:
+    def retry_payload_commits(
+        self, *, absent_is_settled: bool = True, timeout: float | None = None, stop: threading.Event | None = None,
+    ) -> bool:
         """Apply the pages that an earlier `record_payload_commit` missed; True when none is still missing.
 
-        A page whose file is still not on disk leaves the set: the file catalogue holds only pages on disk,
-        which is what a whole reconcile would also leave, so the lookup answers without it. A page that is on
-        disk but cannot be read stays in the set, so the lookup answers None and never an empty match.
+        For a lookup, a page whose file is still not on disk leaves the set: the file catalogue holds only
+        pages on disk, which is what a whole reconcile would also leave, so the lookup answers without it. A
+        page that is on disk but cannot be read stays in the set, so the lookup answers None and never an
+        empty match.
         """
         with self._payload_lock:
-            pending = sorted(self._payload_pending)
+            pending = dict(self._payload_pending)
         if not pending:
             return True
-        missing = self._apply_payload_commits(pending, absent_is_settled=True)
-        with self._payload_lock:
-            self._payload_pending.difference_update(set(pending) - set(missing))
+        missing = set(self._apply_payload_commits(
+            sorted(pending), absent_is_settled=absent_is_settled, timeout=timeout, stop=stop
+        ))
+        self._settle_payload_commits({rel: token for rel, token in pending.items() if rel not in missing})
         return not missing
 
-    def _apply_payload_commits(self, rel_paths: list[str], *, absent_is_settled: bool = False) -> list[str]:
-        """Probe and upsert the payload rows of `rel_paths` alone; the paths whose hash may still be missing.
+    def _settle_payload_commits(self, applied: Mapping[str, object]) -> None:
+        """Drop the applied pages, but keep one that a later commit missed again in the meantime."""
+        with self._payload_lock:
+            for rel, token in applied.items():
+                if self._payload_pending.get(rel) is token:
+                    del self._payload_pending[rel]
 
-        A page whose file is absent stays missing unless `absent_is_settled`; a page that cannot be read for
-        any other reason always stays missing.
+    def _apply_payload_commits(
+        self, rel_paths: list[str], *, absent_is_settled: bool = False,
+        timeout: float | None = None, stop: threading.Event | None = None,
+    ) -> list[str]:
+        """Probe and upsert the rows of `rel_paths` alone; the paths whose row may still be missing.
+
+        A row is written when the file's hash differs from the row's `content_hash`. That covers the payload
+        hash, and also a page that kept its payload while its other text changed. A page whose file is absent
+        stays missing unless `absent_is_settled`; a page that cannot be read for any other reason always does.
         """
-        from . import duplicates
-
         if self._reads_store():
             # The commit derived these rows in its own transaction. Reading a page file that store mode
             # never wrote would leave the page pending, and the next lookup would apply it for nothing.
@@ -15189,17 +15235,15 @@ class LexicalStore:
                         log.info("lexical payload commit probe failed (%s)", error)
                         unread.append(rel)
                         continue
-                    payload = duplicates.derive_page_payload(rel, data)
-                    if payload is None:
-                        continue
-                    row = conn.execute(f"SELECT payload_hash FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
-                    if row is None or row[0] != payload.sha256:
+                    row = conn.execute(f"SELECT content_hash FROM {lexical_source(conn, 'pages')} WHERE path = ?", (rel,)).fetchone()
+                    if row is None or row[0] != hashlib.sha256(data).hexdigest():
                         stale[rel] = path
         except (sqlite3.Error, OSError) as error:
             log.info("lexical payload commit probe failed (%s)", error)
             return list(rel_paths)
         missing = unread if absent_is_settled else unread + absent
-        if stale and not self.upsert_paths(list(stale.values()), timeout=_PUBLICATION_TIMEOUT_BACKGROUND):
+        wait = _PUBLICATION_TIMEOUT_BACKGROUND if timeout is None else timeout
+        if stale and not self.upsert_paths(list(stale.values()), timeout=wait, stop=stop):
             missing += list(stale)
         return missing
 
