@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import ast
 import re
+from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from test_collection_store_writer import store as store  # noqa: F401
@@ -124,6 +126,24 @@ def a_row_that_lacks_a_part_of_its_key_is_served_with_a_call_that_returns_it(wor
     # A row that only lacks room was read, so nothing may say that it was not checked.
     assert not any("were not checked" in limit for limit in beside.get("limits", ()))
     assert entry.get("rows") or "this reply does not show them" in beside["user_summary"], beside["user_summary"]
+
+
+@check((), ("loans",), ("loans", "gear"))
+def rows_that_lack_room_are_never_called_unchecked_or_absent(world, monkeypatch, leads):
+    settings = records_digest.settings_for
+    without_rows = 0
+    for room in range(150, 1450, 100):
+        monkeypatch.setattr(records_digest, "settings_for", lambda root, room=room: replace(settings(root), max_chars=room))
+        found = [reached(name, *(("partial", ("lexical_partial",)) if name == "gear" else ())) for name in leads]
+        packet, _cuts = recalled(world, "tool loans: " * bool(leads) + CABLE, *found)
+        said = packet["user_summary"]
+        assert not any("were not checked" in limit for limit in packet.get("limits", ())), (room, packet["limits"])
+        assert "Nothing in the part of memory" not in said, (room, said)
+        for entry in packet.get("records", {}).get("entries", []):
+            if entry["collection"]["title"] == COLLECTIONS["gear"]["title"] and not entry.get("rows"):
+                without_rows += 1
+                assert entry["matched"]["rows"] == 3 and "Read them whole with" in entry["summary"], (room, entry)
+    assert without_rows, "no room here left the rows out"
 
 
 @check("where is the quandrel?", "is there a tamsin at the back?")
@@ -315,10 +335,25 @@ def test_a_call_that_can_return_more_than_a_page_says_so():
     assert filters(3, maker=None, code=None) == {"where": (), "whole": False}
 
 
+@pytest.mark.parametrize(
+    ("route", "where", "whole", "wide", "said"),
+    [
+        (records_digest.WORDS, True, True, False, "Read them whole with"),
+        (records_digest.WORDS, True, True, True, "Read them, perhaps among others, page by page with"),
+        (records_digest.WORDS, True, False, False, "Read some of them, not all, whole with"),
+        (records_digest.WORDS, True, False, True, "Read some of them, not all, perhaps among others, page by page with"),
+        (records_digest.WORDS, False, False, False, "Read the collection page by page with"),
+        # The call of a collection that the turn names has no filter.
+        ("exact_alias", True, True, False, "Read the collection page by page with"),
+    ],
+)
+def test_an_entry_says_what_its_call_returns_and_whether_one_page_holds_it(route, where, whole, wide, said):
+    matched = records_rows.Matched(2, ("strap",), ({"column": "code", "op": "in", "value": ["S1"]},) if where else (), whole, wide)
+    assert records_digest._how_to_read(SimpleNamespace(reach=SimpleNamespace(route=route)), matched) == said
+
+
 def test_a_text_field_that_refers_to_another_row_is_not_indexed():
     """A reply never shows such a field, so a match in it could not be explained."""
-    from types import SimpleNamespace
-
     def spec(kind, references=None):
         return SimpleNamespace(type=kind, references=references)
 

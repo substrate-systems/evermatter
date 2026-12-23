@@ -26,6 +26,7 @@ from .vocabulary_delta import STAGE as VOCABULARY_NOTICE_STAGE
 _SUMMARY_LEADS = "Memory found <n> leads for this message, including <titles>."
 _SUMMARY_LEAD_ONE = "Memory found one lead for this message: <titles>."
 _SUMMARY_ROWS = "Memory found rows in <titles> that hold words of this message. They were not checked for relevance."
+_SUMMARY_RECORDS_WITHOUT_ROOM = "Memory reached Records for this message, but this reply has no room for them. Ask again with a larger max_chars, or use query_records."
 _SUMMARY_ROWS_UNREAD = "Memory found rows in <titles> that hold words of this message, but this reply does not show them. Run the call in their entry."
 _SUMMARY_NONE = "Nothing in the part of memory that was searched matches this message."
 _SUMMARY_UNFINISHED = "Memory did not finish searching, so it cannot say whether it holds this; see limits. Call search_memory with the names or key words in the message before you answer."
@@ -300,6 +301,14 @@ def _rows_unread(packet: Mapping[str, Any]) -> bool:
                for entry in _items(packet.get("records"), "entries"))
 
 
+def _records_without_room(packet: Mapping[str, Any]) -> bool:
+    """Whether recall reached Records collections and this reply has no room to name any of them."""
+    block = packet.get("records")
+    if not isinstance(block, Mapping):
+        return {"role": "records", "reason": "budget"} in (packet.get("missing") or [])
+    return bool(block.get("omitted")) and not block.get("entries") and block.get("state") != "skipped"
+
+
 def _missing_entries(packet: Mapping[str, Any]) -> list[Mapping[str, Any]]:
     entries = [e for e in packet.get("missing") or [] if isinstance(e, Mapping)]
     for block in packet.values():
@@ -550,6 +559,8 @@ def _user_summary(
         summary = rows
     elif _any_unchanged(packet):
         summary = _SUMMARY_HELD
+    elif _records_without_room(packet):
+        summary = _SUMMARY_RECORDS_WITHOUT_ROOM
     else:
         summary = _SUMMARY_NONE
     if limits:

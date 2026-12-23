@@ -133,6 +133,16 @@ When the `records` block serves a row that matched by words, `user_summary` SHAL
 - **THEN** the reply SHALL say that rows were found and not read
 - **AND** it SHALL NOT say that nothing matches the message
 
+### Requirement: An entry says how to read the rows that it does not show
+
+When the matching rows may not all stand on the first page of the entry's call, the entry SHALL say to read page by page. An entry without room for its rows SHALL still count them, and `limits` SHALL NOT call them unchecked. When the reply has no room for any entry, `user_summary` SHALL say that recall reached Records.
+
+#### Scenario: The rows lack room
+
+- **WHEN** the entry of a collection that words reached has no room for its rows
+- **THEN** it counts the rows and says how to read them
+- **AND** neither `limits` nor `user_summary` says that they were not checked or that nothing matched
+
 ### Requirement: The word lookup is honest about its coverage
 
 When the lookup was not done in full for a readable collection that the index covers, whatever the cause, `limits` SHALL say that words inside some Records were not checked and name the Records query. For collections that the index never covers, `limits` SHALL say so only when the recall found nothing. Recall SHALL NOT write the index or wait for it. A matching row SHALL be served only if its current released values still hold the words that matched.

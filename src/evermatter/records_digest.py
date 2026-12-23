@@ -779,10 +779,29 @@ def _entry(item: _Item, summary: str, state: str, **more: Any) -> dict[str, Any]
 
 def _header(item: _Item, reason: str, state: str = records_rows.HEADER, *,
             views: tuple[str, dict[str, Any]] = ("", {})) -> dict[str, Any]:
-    """A collection without rows: why, and the call that reads it; with ``views``, the saved views that run on it."""
+    """A collection without rows: why, and the call that reads it; with ``views``, the saved views that run on it.
+
+    Rows that hold words of the turn and only lack the room here were read, so the entry still counts them.
+    """
     sentence, members = views
-    summary = " ".join(part for part in (f"{item.title}: {reason} Read it with: {_call(item)}.", sentence) if part)
-    return _entry(item, summary, state, **members)
+    matched = item.read.matched if item.read is not None else None
+    call = "Read it with" if matched is None else _how_to_read(item, matched)
+    summary = " ".join(part for part in (f"{item.title}: {reason} {call}: {_call(item)}.", sentence) if part)
+    return _entry(item, summary, state, **_counted(matched), **members)
+
+
+def _counted(matched: records_rows.Matched | None) -> dict[str, Any]:
+    """The member that counts the rows that hold words of the turn."""
+    return {} if matched is None else {"matched": {"rows": matched.rows, "words": list(matched.words)}}
+
+
+def _how_to_read(item: _Item, matched: records_rows.Matched) -> str:
+    """What the entry's call returns of the rows that hold words of the turn, and whether one page holds it."""
+    if item.reach.route != WORDS or not matched.where:
+        return "Read the collection page by page with"
+    if matched.wide:
+        return f"Read {'them' if matched.whole else 'some of them, not all'}, perhaps among others, page by page with"
+    return "Read them whole with" if matched.whole else "Read some of them, not all, whole with"
 
 
 def _views(item: _Item) -> tuple[str, list[dict[str, Any]]]:
@@ -844,9 +863,7 @@ def _rows_entry(item: _Item, now: dt.datetime, count: int, fields: int, wide: in
     left_rows, left_fields = len(read.rows) - count, read.fields_left + (wide - fields if count else 0)
     unknown = read.total is None
     truncated = unknown or (read.total or 0) > count
-    more = {}
-    if read.matched is not None:
-        more["matched"] = {"rows": read.matched.rows, "words": list(read.matched.words)}
+    more = _counted(read.matched)
     if read.more_than is not None:
         more["more_than"] = read.more_than
     if left_rows or left_fields:
@@ -914,18 +931,13 @@ def _matched_lead(item: _Item, matched: records_rows.Matched, count: int, by: st
     if item.reach.route == WORDS or not (read.select and read.order):
         hold = f"{_plural(matched.rows)} of {item.title} {'holds' if matched.rows == 1 else 'hold'} words of this message ({words}), {when}."
         shown = f" Showing {first}." if first < matched.rows else ""
-        if item.reach.route != WORDS:
-            return f"{hold}{shown} {checked} Read the whole collection with: {call}."
-        rest = ("Read them, perhaps among others, page by page with" if matched.whole and matched.wide else
-                "Read them whole with" if matched.whole else "Read some of them, not all, whole with" if matched.where
-                else "Read the collection with")
-        return f"{hold}{shown} {checked} {rest}: {call}."
+        return f"{hold}{shown} {checked} {_how_to_read(item, matched)}: {call}."
     total = f"of {read.total} rows" if read.total is not None else (
         f"rows of more than {read.more_than}" if read.more_than is not None else "rows")
     newest = f", then the newest {by}" if count > first else ""
     return (f"Showing {count} {total} of {item.title}, {when}: first {first} of the {matched.rows} that "
             f"{'holds' if matched.rows == 1 else 'hold'} words of this message ({words}){newest}. {checked} "
-            f"Read the collection one page at a time with: {call}.")
+            f"{_how_to_read(item, matched)}: {call}.")
 
 
 # --- attach ----------------------------------------------------------------------------------------------------
