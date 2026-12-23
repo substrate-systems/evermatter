@@ -21,5 +21,5 @@
 - [x] 4.2 A page that the caller may not read never appears when its decision was cut
 - [x] 4.3 A category search that is cut reports `request_budget`, not `incomplete_exact_candidates`
 - [x] 4.4 A reply whose `budget` names no stage is byte-identical to the reply before the change: compared once with the unchanged code, and kept by a test that compares it with the reply without a budget
-- [x] 4.5 A load ends by itself, catches up with a save made meanwhile, and the next search uses it
+- [x] 4.5 A load ends by itself, catches up with every save made meanwhile without a second full load, and the next search uses it
 - [x] 4.6 A mixed search after a cut reads no more pages than the caller's limit

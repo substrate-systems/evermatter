@@ -207,6 +207,27 @@ def test_a_slow_step_of_the_lane_ends_at_the_deadline(
     assert "sealed" not in json.dumps(reply, default=str)
     if step == "decision":
         assert len(decided) == 1, "the lane decided no page after the deadline"
+    with request_scope(owner_principal()):  # the control: a caller who may see that page finds it
+        assert "sealed" in json.dumps(_search(made.vault, mode=mode, limit=20), default=str)
+
+
+@pytest.mark.parametrize("managed", [True, False], ids=["managed", "unmanaged"])
+def test_a_mixed_search_whose_lane_was_cut_refuses_for_its_page_half(
+    cell, monkeypatch: pytest.MonkeyPatch, managed: bool
+) -> None:
+    """The page half still needs a needed read, so the call says that time ran out and gives no part of an answer."""
+    made = cell(managed=managed)
+    made.index.unload_cache()
+    held = _HeldLoad(made.index, monkeypatch)
+    try:
+        with request_scope(RequestPrincipal(audience_id="external", surface="mcp")), _budget() as budget:
+            held.budget = budget
+            with pytest.raises(find_module.SearchDeadlineReached) as refused:
+                _search(made.vault, result_level="mixed")
+    finally:
+        held.finish()
+
+    assert refused.value.code == "SEARCH_DEADLINE_REACHED" and "vector" in budget.truncated
 
 
 @pytest.mark.parametrize("started", [True, False], ids=["cut", "skipped"])
@@ -266,8 +287,12 @@ def test_a_search_with_time_left_answers_as_one_without_a_budget(
     assert threads == ["exomem-unit-matrix-load"] * 2
 
 
-def test_a_load_ends_by_itself_with_a_save_made_meanwhile(cell, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Task 4.5. The load belonged to the request that began it, so no search could leave it behind."""
+@pytest.mark.parametrize("saves", [1, embedding_index.CATCHUP_MAX_GENERATIONS + 1])
+def test_a_load_ends_by_itself_with_the_saves_made_meanwhile(
+    cell, monkeypatch: pytest.MonkeyPatch, saves: int
+) -> None:
+    """Task 4.5. The load belonged to the request that began it, so no search could leave it behind.
+    Saves past the bounds of a catch-up must not cost a second full read, which the next ones would outrun too."""
     made = cell(managed=False)
     made.index.unload_cache()
     held = _HeldLoad(made.index, monkeypatch)
@@ -275,17 +300,55 @@ def test_a_load_ends_by_itself_with_a_save_made_meanwhile(cell, monkeypatch: pyt
         with _budget() as budget, pytest.raises(request_budget.ReadBudgetExhausted):
             held.budget = budget
             made.index.search_semantic_units(_vector(1.0), 20, validate=False)
-        saved = _write_page(made.vault, "saved-meanwhile", body="- [config] Harbor gauges moved. ^moved")
-        _store(made.index, made.vault, saved)
+        for n in range(saves):
+            saved = _write_page(made.vault, f"meanwhile-{n}", body="- [config] Harbor gauges moved. ^moved")
+            _store(made.index, made.vault, saved)
     finally:
         held.finish()
 
     # The load ended current, so this search starts none: another full load would be counted.
     with request_scope(owner_principal()):
-        hits = made.index.search_semantic_units(_vector(1.0), 20, validate=False)
-    assert "Knowledge Base/Notes/saved-meanwhile.md" in {hit.parent_path for hit in hits}
-    assert len(hits) == PAGES + 2 and len(held.threads) == 1
+        hits = made.index.search_semantic_units(_vector(1.0), 200, validate=False)
+    assert f"Knowledge Base/Notes/meanwhile-{saves - 1}.md" in {hit.parent_path for hit in hits}
+    assert len(hits) == PAGES + 1 + saves and len(held.threads) == 1
     assert made.index._unit_load.done()
+
+
+def test_a_load_that_fails_after_its_search_left_is_logged(
+    cell, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Only the waiting search heard of the failure, so after a cut nobody did, and every reply blamed the time."""
+    made = cell(managed=False)
+    made.index.unload_cache()
+
+    def fails(*_args):  # noqa: ANN002, ANN202
+        raise ValueError("the harbor matrix is damaged")
+
+    monkeypatch.setattr(made.index, "_load_unit_rows", fails)
+    held = _HeldLoad(made.index, monkeypatch)
+    try:
+        with _budget() as budget, pytest.raises(request_budget.ReadBudgetExhausted):
+            held.budget = budget
+            made.index.search_semantic_units(_vector(1.0), 20, validate=False)
+    finally:
+        held.finish()
+
+    failed = [record for record in caplog.records if "semantic-unit matrix load failed" in record.message]
+    assert len(failed) == 1 and "damaged" in str(failed[0].exc_info[1])
+    assert isinstance(made.index._unit_load.exception(), ValueError)
+
+
+def test_a_search_loads_on_its_own_thread_while_the_service_stops(cell, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A managed stop admits no new background work, and a search that it lets finish still answers."""
+    from evermatter import managed_stop
+
+    made = cell(managed=False)
+    with request_scope(owner_principal()):
+        before = made.index.search_semantic_units(_vector(1.0), 20, validate=False)
+        made.index.unload_cache()
+        monkeypatch.setattr(managed_stop, "start_work_thread", lambda *_a, **_k: None)
+        with _budget():
+            assert made.index.search_semantic_units(_vector(1.0), 20, validate=False) == before
 
 
 @pytest.mark.parametrize("result_level", ["unit", "mixed"])

@@ -346,6 +346,8 @@ UNIT_PATH_LOG = sidecar_store.PathChangeLog(
 CATCHUP_MAX_PATHS = 32
 # Unit vectors move in bounded blocks of their own, so their parent bound is its own to tune.
 UNIT_CATCHUP_MAX_PATHS = 32
+# No bound, for the catch-up that ends a full load: its only alternative is to read every row a second time.
+CATCHUP_UNBOUNDED = 1 << 62
 CATCHUP_MAX_GENERATIONS = 64
 # Rounds in which the background catch-up carries the matrix over the writes
 # that committed during the previous round. A round reads only the changed
@@ -715,12 +717,12 @@ _UNIT_COLUMNS = (
 
 def _catchup_delta(
     conn: sqlite3.Connection, log: sidecar_store.PathChangeLog, cached, epoch: int, generation: int,
-    instance: int, *, max_paths: int,
+    instance: int, *, max_paths: int, max_generations: int = CATCHUP_MAX_GENERATIONS,
 ) -> list[str] | None:
     """`sidecar_store.catchup_paths` under the one generation bound, which chunk and unit deltas share."""
     return sidecar_store.catchup_paths(
         conn, log, cached, epoch, generation, instance,
-        max_generations=CATCHUP_MAX_GENERATIONS, max_paths=max_paths,
+        max_generations=max_generations, max_paths=max_paths,
     )
 
 
@@ -4241,14 +4243,17 @@ class EmbeddingIndex:
                 finally:
                     conn.close()
         except BaseException as error:  # noqa: BLE001 - deliver the failure to the waiting searches
-            load.set_exception(error)
+            # Every search that waited may have ended at its deadline, so the failure is said here too.
+            log.warning("semantic-unit matrix load failed", exc_info=True)
+            # Its frames can hold the whole matrix for as long as the index keeps this load.
+            load.set_exception(error.with_traceback(None))
         else:
             load.set_result(None)
 
     def _refresh_unit_matrix(
         self, conn: sqlite3.Connection, token: tuple[int, int, int, int], width: int, *, full: bool = True
     ) -> bool:
-        """Make the unit matrix this read transaction's; whether that changed it. Without `full`, only by a catch-up."""
+        """Make the unit matrix this read transaction's; whether that changed it. Without `full`, only by a catch-up, of any size."""
         if not self._unit_lock.acquire(timeout=-1 if (left := _seconds_left()) is None else left):
             request_budget.stop_at_deadline(UNIT_LANE)
             return False
@@ -4257,7 +4262,7 @@ class EmbeddingIndex:
             cached = self._unit_cache
             if cached is not None and _unit_cache_at(cached, token, width):
                 return False
-            changed = self._unit_delta(conn, cached, token, width)
+            changed = self._unit_delta(conn, cached, token, width, bounded=full)
             patched = None
             if cached is not None and changed is not None:
                 try:
@@ -4284,6 +4289,7 @@ class EmbeddingIndex:
             cached = self._unit_cache = None
             with call_spans.span("embeddings.unit_matrix_load"):
                 loaded = self._unit_cache = self._load_unit_rows(conn, token, width)
+            self._hits += 1  # a use, so that the idle reaper keeps a matrix that no search has read yet
             log.info(
                 "semantic-unit matrix full load: rows=%d gen=%d epoch=%d",
                 loaded.row_count,
@@ -4300,6 +4306,8 @@ class EmbeddingIndex:
         cached: _UnitCache | None,
         token: tuple[int, int, int, int],
         width: int,
+        *,
+        bounded: bool = True,
     ) -> list[str] | None:
         """The parents changed since `cached`, or None if it cannot be carried forward.
 
@@ -4311,7 +4319,9 @@ class EmbeddingIndex:
         if cached is None or cached.width != width:
             return None
         return _catchup_delta(
-            conn, UNIT_PATH_LOG, cached, epoch, generation, instance, max_paths=UNIT_CATCHUP_MAX_PATHS
+            conn, UNIT_PATH_LOG, cached, epoch, generation, instance,
+            max_paths=UNIT_CATCHUP_MAX_PATHS if bounded else CATCHUP_UNBOUNDED,
+            max_generations=CATCHUP_MAX_GENERATIONS if bounded else CATCHUP_UNBOUNDED,
         )
 
     def _read_unit_blocks(self, cursor: sqlite3.Cursor, width: int) -> Iterator[_UnitBlock]:
