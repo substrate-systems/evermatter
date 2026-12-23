@@ -1078,14 +1078,29 @@ A redeemed save, or the same save sent again, SHALL close its kept row as applie
 - **WHEN** a redeem that found every file stored already is sent again
 - **THEN** it gives the same answer and writes nothing
 
-### Requirement: The whole input of a kept save is its files, texts and fields
+### Requirement: A redeem sends every kept file before its row closes
 
-A redeem that writes nothing SHALL also have sent every file that the row keeps before the row closes. Where the answer to the same save sent again cannot say whether something was left out, the row SHALL stay. A setting of the capture that no page keeps, such as speaker labels, is not compared. A file's name does not count. A queued save has no kept row; its receipt settles as "The same receipt resolves to one terminal outcome" says.
+A redeem SHALL have sent every file that the row keeps before the row closes, whether or not it wrote something. A kept file counts as sent under its own handle or as a new upload of the same bytes. A file that an adoption does not select is not sent.
 
 #### Scenario: A redeem that sends fewer files than the row keeps
 
 - **WHEN** the agent redeems a kept save of two files with only one of them, and the vault holds that one already
 - **THEN** nothing is written and the row stays with both files
+
+#### Scenario: A redeem that stores one file and leaves another out
+
+- **WHEN** the agent redeems a kept save of two new files with only one of them, or with an adoption that selects one
+- **THEN** that file is saved and the row stays with both files
+- **AND** the reply says to redeem the save again with its whole file list
+
+### Requirement: The whole input of a kept save is its files, texts and fields
+
+Where a save can answer from an earlier copy, and the answer to its redeem or its resend cannot say whether something was left out, the row SHALL stay. A note never answers from an earlier copy, so its shortened answer closes its row. A setting of the capture that no page keeps, such as speaker labels, is not compared. A file's name does not count. A queued save writes no kept row of its own; its receipt settles as "The same receipt resolves to one terminal outcome" says.
+
+#### Scenario: The reply of a file redeem was lost
+
+- **WHEN** a redeem that sent files commits and its reply is lost
+- **THEN** the row stays with its input and its files, and the reply says to read the saved pages for what they lack
 
 #### Scenario: A queued save answers with less than its whole reply
 

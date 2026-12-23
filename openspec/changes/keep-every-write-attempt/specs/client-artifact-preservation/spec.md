@@ -11,6 +11,30 @@ The result row of a Source or Evidence file that was stored already SHALL name e
 - **AND** the reply says to put what was not saved in a note that cites that page
 - **AND** the page is unchanged
 
+### Requirement: The row of a stored file leaves out what is not compared
+
+The row of a file that was stored already SHALL NOT name a setting that no page keeps, such as speaker labels. A page that the caller may not read in full SHALL NOT be compared, and the row SHALL say nothing about it.
+
+#### Scenario: The page of a stored file is owner-only
+
+- **WHEN** a caller hands over a stored file again with another reason, and may not read the file's page in full
+- **THEN** the row names no text and no field, and does not say that the page was not compared
+
+### Requirement: A hand-over records the text of the file that it selects
+
+A new hand-over of a Source file with an `adoption` SHALL record the transcription of the selected file on its page. A malformed transcription SHALL refuse the call before anything is stored. A transcription of a file that the adoption did not select SHALL be reported as `not_recorded` on that file's row, and the reply SHALL say to hand that file over with its text.
+
+#### Scenario: A hand-over of two files with a text for each
+
+- **WHEN** an agent hands over two files, each with a transcription, and selects one
+- **THEN** the selected file is stored with its text
+- **AND** the row of the other file reports its transcription as `not_recorded`
+
+#### Scenario: A malformed transcription
+
+- **WHEN** a hand-over sends a transcription that names no supplied file
+- **THEN** the call is refused and nothing is stored
+
 ## MODIFIED Requirements
 
 ### Requirement: File evidence carries a caption and a citation
