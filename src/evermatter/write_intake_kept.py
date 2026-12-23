@@ -1623,8 +1623,10 @@ def _makes_its_change(conn: sqlite3.Connection, row: sqlite3.Row, custody: Any, 
     return kept_custody is not None and write_intake_carried.carries(custody, leaf, kept_custody, kept_leaf)
 
 
-#: An open kept row whose call takes a claim when it is sent again.
-_LANDABLE = f"state = '{KEPT}' AND superseded_at IS NULL AND kept_custody = 1 AND resend_claim IS NOT NULL"
+#: An open kept row whose call takes a claim when it is sent again. A row that holds files is left out: the claim names
+#: a file by its link and the row by its bytes, and the same link can serve other bytes to the call that landed.
+_LANDABLE = (f"state = '{KEPT}' AND superseded_at IS NULL AND kept_custody = 1 AND resend_claim IS NOT NULL "
+             "AND file_states IS NULL")
 
 
 def settle_landed(vault_root: Path, idempotency: Any) -> int:
@@ -1632,11 +1634,12 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
 
     The landed call closes its row itself (`settle_resend`), but only within a short bound and only while its process
     lives. A row that it missed stayed open for good, so a saved save was named as failed and a redeem wrote it again.
-    The evidence is the completed claim of the same call by the same caller, never the target or the content. It
-    lasts for the claim's retry window; the sweep runs many times in that window (`write_intake_sweep`). A landing
-    before the row's last refusal is another save, and a call that takes no claim leaves its row open.
+    The evidence is the claim of the same call by the same caller once it proves a whole landing, never the target or
+    the content. It lasts for the claim's retry window; the sweep runs many times in that window
+    (`write_intake_sweep`). A landing before the row's last refusal is another save, and a call that takes no claim
+    leaves its row open.
     """
-    from . import write_intake, write_intake_pins
+    from . import write_intake
 
     deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
     try:
@@ -1651,28 +1654,31 @@ def settle_landed(vault_root: Path, idempotency: Any) -> int:
     closing = [(intake_id, landed[claim]) for intake_id, claim in claims.items() if claim in landed]
     if not closing:
         return 0
-    settled: list[tuple[str, ...]] = []
     deadline = time.monotonic() + write_intake._STORE_TIMEOUT_SECONDS  # noqa: SLF001
     with write_intake._write(vault_root, deadline=deadline) as conn:  # noqa: SLF001
-        for intake_id, landed_at in closing:
-            pins = _close_as_landed(conn, intake_id, f"{_LANDABLE} AND updated_at <= ?", (landed_at,))
-            if pins is not None:
-                settled.append(pins)
-    write_intake_pins.release(vault_root, tuple(pin for pins in settled for pin in pins))
-    return len(settled)
+        return sum(_close_as_landed(conn, intake_id, f"{_LANDABLE} AND updated_at <= ?", (landed_at,)) is not None
+                   for intake_id, landed_at in closing)
 
 
-def close_if_landed(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> tuple[str, ...] | None:
-    """`settle_landed` for one row, in the caller's write transaction: the pinned files to release after its commit.
+def resent(conn: sqlite3.Connection, intake_id: str, idempotency: Any) -> str | None:
+    """How the row's own call stands where it was sent again, in the write transaction of a redeem that would send it.
 
-    None leaves the row open. Raises where the claims cannot be read, so a redeem sends nothing on a guess.
+    "applied" once it landed whole since the row's last refusal, and then this closes the row, as `settle_landed`
+    does. "open" while it may still run. "partial", "owed" or "unknown" where it may have written since that refusal
+    (`IdempotencyStore.dead_redeem_claim`). None where nothing speaks against the redeem. Raises where the claim
+    cannot be read, so a redeem sends nothing on a guess.
     """
-    row = conn.execute(f"SELECT resend_claim FROM intake WHERE id = ? AND {_LANDABLE}",
+    row = conn.execute(f"SELECT resend_claim, updated_at FROM intake WHERE id = ? AND {_LANDABLE}",
                        (intake_id,)).fetchone() if _names_resend_claims(conn) else None
-    landed_at = None if row is None else idempotency.landed([row["resend_claim"]]).get(row["resend_claim"])
-    if landed_at is None:
+    standing = None if row is None else idempotency.standings([row["resend_claim"]]).get(row["resend_claim"])
+    if standing is None:
         return None
-    return _close_as_landed(conn, intake_id, f"{_LANDABLE} AND updated_at <= ?", (landed_at,))
+    stands, since = standing
+    if stands == "uncommitted" or (stands != "open" and since < row["updated_at"]):
+        return None
+    if stands == "applied":
+        _close_as_landed(conn, intake_id, _LANDABLE, ())
+    return stands
 
 
 def _names_resend_claims(conn: sqlite3.Connection) -> bool:

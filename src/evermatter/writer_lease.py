@@ -4280,38 +4280,37 @@ class IdempotencyStore:
         )
         if row is None or row[0] != origin.digest:
             return None
-        completed = self._complete_result(row[2])
-        return None if completed is None else project_terminal(completed)
+        try:
+            completed = pickle.loads(row[2])  # noqa: S301 - trusted runtime state
+        except Exception:  # noqa: BLE001 - an unreadable result proves nothing here
+            return None
+        if completed == _OUTCOME_UNKNOWN_TERMINAL or _write_effect(completed) is not WriteEffect.COMPLETE:
+            return None
+        return project_terminal(completed)
 
     def landed(self, claims: Sequence[str]) -> dict[str, float]:
-        """When each of `claims` (`_claim_name`) that has landed whole did so; the others are left out.
+        """When each of `claims` that has landed whole did so; the others are left out. Raises as `standings` does.
 
-        A claim that is retained past its retry window still proves its landing: nothing runs again on this answer.
+        A claim that is retained past its retry window still proves its landing: nothing runs again on this answer. A
+        commit whose head was reported late counts from that report: a call refused before it would have replayed it.
+        """
+        return {claim: since for claim, (stands, since) in self.standings(claims).items() if stands == "applied"}
+
+    def standings(self, claims: Sequence[str]) -> dict[str, tuple[str, float]]:
+        """How each of `claims` (`_claim_name`) stands (`_claim_standing`), and since when; one that is gone is left out.
+
         Raises where the claims cannot be read, as `_foreground_rows` says.
         """
         wanted = {key: (claim, digest) for claim in claims for digest, _, key in (claim.partition(":"),)}
         if not wanted or not self.path.exists():
             return {}
         rows = self._foreground_rows(
-            "SELECT key, digest, result, updated_at FROM mutations WHERE state = 'completed' "
-            "AND key IN (SELECT value FROM json_each(?))", (json.dumps(list(wanted)),),
+            "SELECT key, digest, state, result, updated_at, owner, attempt_id, commit_token, commit_secret "
+            "FROM mutations WHERE key IN (SELECT value FROM json_each(?))", (json.dumps(list(wanted)),),
             subject="the landed saves",
         )
-        return {
-            wanted[key][0]: landed_at for key, digest, result, landed_at in rows
-            if digest == wanted[key][1] and self._complete_result(result) is not None
-        }
-
-    @staticmethod
-    def _complete_result(payload: bytes) -> Any | None:
-        """The stored result of a completed claim that wrote its whole save, else None."""
-        try:
-            completed = pickle.loads(payload)  # noqa: S301 - trusted runtime state
-        except Exception:  # noqa: BLE001 - an unreadable result proves nothing here
-            return None
-        if completed == _OUTCOME_UNKNOWN_TERMINAL or _write_effect(completed) is not WriteEffect.COMPLETE:
-            return None
-        return completed
+        return {wanted[key][0]: (self._claim_standing(tuple(row), None)[0], row[3])
+                for key, *row in rows if row[0] == wanted[key][1]}
 
     def holds_refusal(self, scope: str, receipt: str, generation: int) -> bool:
         """Whether a queued save's attempt under this replay identity left a retained refusal.
@@ -5128,6 +5127,29 @@ class IdempotencyStore:
                     row = self._abandon_if_dead(conn, key, row, now, commit_evidence=commit_evidence)
         if row is None:
             return "missing", None
+        standing, found = self._claim_standing(row, commit_evidence)
+        if standing != "owed":
+            return standing, found
+        if report_head is None or read_timeout is not None:
+            return "owed", None
+        try:
+            # Without the request id: a sweep needs only the standing, so it skips the receipt read and its
+            # collection authorization. A retry reads the receipt from the settled record (`head_receipt`).
+            report_head(found.binding, None)
+        except _HeadUnreported:
+            return "owed", None
+        except Exception:  # noqa: BLE001 - a lost commit, or an unreadable store, stays for the owner
+            return "unknown", None
+        self._record_head_reported(key, row[0], found)
+        return "applied", None
+
+    def _claim_standing(self, row: tuple[Any, ...], commit_evidence: Any) -> tuple[str, Any]:
+        """How the claim `row` stands and its evidence, as `dead_redeem_claim` names them; "owed" gives its record.
+
+        `committed_uncertain` proves a whole commit. Its two writers record it only after the commit was proven
+        (`_persist_committed_uncertain`, after `_commit_proven` and never for a partial save) or once the coordinator
+        holds the head of a commit that was read from its transaction (`_record_head_reported`).
+        """
         try:
             disposition, stored = self._decode_disposition(
                 row, row[0], commit_evidence=commit_evidence
@@ -5137,18 +5159,7 @@ class IdempotencyStore:
         if disposition == "pending":
             return "open", None
         if isinstance(stored, _HeadReportOwed):
-            if report_head is None or read_timeout is not None:
-                return "owed", None
-            try:
-                # Without the request id: a sweep needs only the standing, so it skips the receipt read and its
-                # collection authorization. A retry reads the receipt from the settled record (`head_receipt`).
-                report_head(stored.binding, None)
-            except _HeadUnreported:
-                return "owed", None
-            except Exception:  # noqa: BLE001 - a lost commit, or an unreadable store, stays for the owner
-                return "unknown", None
-            self._record_head_reported(key, row[0], stored)
-            return "applied", None
+            return "owed", stored
         if disposition == "committed_uncertain":
             return "applied", None
         if disposition == "refused":

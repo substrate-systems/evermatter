@@ -278,7 +278,7 @@ A covered save that commits SHALL close a `kept` row of its own caller scope wit
 
 ### Requirement: A landing that could not close its kept row closes it later
 
-A `kept` row SHALL record the claim that the same call takes when it is sent again. Where a landing could not close the row, the sweep SHALL close it as applied by the completed claim of that call, when that claim completed after the row's last refusal and shows a whole write. No other evidence SHALL close the row this way: a call that takes no claim, another caller's identical call and an earlier landing leave it open.
+A `kept` row SHALL record the claim that the same call takes when it is sent again. Where a landing could not close the row, the sweep SHALL close it as applied when that claim proves a whole landing after the row's last refusal. No other evidence SHALL close the row this way: a call that takes no claim, another caller's identical call and an earlier landing leave it open. A row that holds files SHALL stay open, because the claim does not name their bytes.
 
 #### Scenario: The sweep closes the row of a save that landed
 
@@ -291,15 +291,31 @@ A `kept` row SHALL record the claim that the same call takes when it is sent aga
 - **WHEN** a save landed, and the same call is sent again later and refused
 - **THEN** the earlier landing does not close the row of the later refusal
 
-### Requirement: A redeem of a save that landed writes nothing
+#### Scenario: A kept file outlives a landing of other bytes
 
-A redeem SHALL read the claim that its `kept` row records before it sends. It SHALL write nothing when the call has landed, and SHALL answer a retryable busy refusal when it cannot read the claim.
+- **WHEN** a save with a file is sent again, its link serves other bytes, and the write that settles its row runs out of its bound
+- **THEN** the sweep leaves the row open and keeps the first file
+- **AND** the first file goes only when its own bytes are saved or the row is dismissed
+
+### Requirement: A redeem writes nothing when its save landed or may have landed
+
+A redeem of a `kept` row without files SHALL read the claim that the row records before it sends. It SHALL write nothing when the claim proves a landing after the row's last refusal, or cannot rule one out. It SHALL answer a retryable busy refusal while the call still runs, and when it cannot read the claim.
 
 #### Scenario: A redeem before the sweep writes nothing
 
 - **WHEN** a kept save has landed, and the agent redeems its row before a sweep has closed it
 - **THEN** the reply says that the save was applied earlier and that nothing was written now
 - **AND** the row closes as applied
+
+#### Scenario: A correction after the landing
+
+- **WHEN** a redeem carries a correction for a save that has landed already
+- **THEN** the reply says that the correction was not saved, and how to save it
+
+#### Scenario: The same save may have landed
+
+- **WHEN** the call was sent again after the row's last refusal, and its claim proves neither a whole landing nor none
+- **THEN** the redeem is refused, writes nothing, and the row keeps its input
 
 ### Requirement: A save answers busy at once when waiting cannot help
 

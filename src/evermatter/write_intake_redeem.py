@@ -160,7 +160,7 @@ def redeem(vault_root: Path, ref: Any, overrides: Any) -> Any:
     key = idempotency_key(ref, overrides)
     # The row records the claim that its merged call takes, so a sweep can tell whose claim it is.
     claim = writer_lease.explicit_claim_key(Path(vault_root), key, principal_scope)
-    taken = _take(vault_root, intake_id, claim, principal)
+    taken = _take(vault_root, intake_id, claim, principal, overrides or {})
     if isinstance(taken, _PendingSettlement):
         return _retry_settlement(vault_root, intake_id, taken)
     if not isinstance(taken, _Taken):
@@ -419,7 +419,7 @@ def reaches_binding(conn: Any, binding: Any, caller: Access, *, include_registra
 
 
 def _take(
-    vault_root: Path, intake_id: str, claim: str | None, principal: Any
+    vault_root: Path, intake_id: str, claim: str | None, principal: Any, overrides: Mapping[str, Any],
 ) -> _Taken | _PendingSettlement | dict[str, Any]:
     """Move the row to `redeeming` under one conditional update, or answer without a dispatch."""
     from . import write_intake, write_intake_access, write_intake_kept, writer_lease
@@ -465,7 +465,7 @@ def _take(
                 with _PENDING_SETTLEMENTS_LOCK:
                     _PENDING_SETTLEMENTS.pop(identity, None)
             if row["state"] == write_intake.APPLIED:
-                return _applied(ref, row, claim)
+                return _applied(ref, row, claim, overrides)
             if row["unresolved"]:
                 from .write_intake_settle import unknown_step
 
@@ -494,11 +494,23 @@ def _take(
                     details={"committed": False, "ref": ref},
                 )
             try:
-                # The same call may have landed since, and its landing could not close the row.
-                landed = write_intake_kept.close_if_landed(conn, intake_id, writer_lease.get_manager().idempotency)
+                # The same call may have been sent again since, and its landing could not close the row.
+                resent = write_intake_kept.resent(conn, intake_id, writer_lease.get_manager().idempotency)
             except (OSError, sqlite3.Error, TimeoutError, RuntimeError) as error:
                 raise _busy("Not sent: Evermatter could not check whether this save landed already.") from error
-            if landed is None:
+            if resent == "open":
+                raise _busy("Not sent: the same save is being sent again already.")
+            if resent is not None and resent != "applied":
+                from .write_intake_settle import named
+
+                raise OpError(
+                    "KEPT_SAVE_NEEDS_OWNER",
+                    "Not sent: the same save was sent again and may have landed, at least in part.",
+                    f"Read {named(row['title'])} once. If it holds all of this save, dismiss the kept save. If it does "
+                    "not, send only what is missing as a new save, then dismiss the kept save.",
+                    details={"committed": False, "ref": ref},
+                )
+            if resent is None:
                 conn.execute(
                     "UPDATE intake SET state = ?, redeem_key = ?, owner_attempt = ?, owner_phase = ?, "
                     "updated_at = ? WHERE id = ? AND state = ?",
@@ -515,19 +527,24 @@ def _take(
                 return _Taken(row)
     except FileNotFoundError:
         raise write_intake.reference_unavailable(started_at, lookup=False) from None
-    write_intake_pins.release(vault_root, landed)
-    return _applied(ref, None, claim)
+    return _applied(ref, row, claim, overrides)
 
 
-def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None) -> dict[str, Any]:
-    """A redeem of an applied row: its own first outcome, else a reply that writes nothing."""
+def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None,
+             overrides: Mapping[str, Any]) -> dict[str, Any]:
+    """A redeem of an applied row: its own first outcome, else a reply that writes nothing.
+
+    That reply leads with a correction in `overrides`, which this redeem did not save, unless this same redeem applied
+    the row before. Another login's redeem may have saved the same correction, so the next step reads first.
+    """
     from . import write_intake
 
-    if row is not None and claim is not None and row["redeem_key"] == claim and row["outcome"]:
-        outcome = json.loads(row["outcome"])
-        if isinstance(outcome, Mapping) and "redeemed" in outcome:
-            return outcome  # the reply of the redeem that applied it; a sweep leaves none
-    return {
+    outcome = json.loads(row["outcome"]) if row is not None and row["outcome"] else None
+    outcome = outcome if isinstance(outcome, Mapping) else {}
+    mine = row is not None and claim is not None and row["redeem_key"] == claim
+    if mine and "redeemed" in outcome:
+        return outcome  # the reply of the redeem that applied it; a sweep leaves none
+    reply = {
         "user_summary": (
             "Already saved: this kept save was applied earlier, so nothing was written now."
         ),
@@ -535,6 +552,13 @@ def _applied(ref: str, row: Mapping[str, Any] | None, claim: str | None) -> dict
         "mutated": False,
         "redeemed": {"ref": ref, "state": write_intake.APPLIED},
     }
+    # The value that only fills the row's slot corrects nothing.
+    applied_by_this = mine and not outcome.get("settled_by_resend")
+    if row is not None and not applied_by_this and set(overrides) - {row["redeem_fill"]}:
+        reply["user_summary"] = ("This correction was not saved now: the kept save was applied earlier, so nothing was "
+                                 "written.")
+        reply["next_step"] = "Read what is saved now. If it lacks the correction, send the correction as a new save."
+    return reply
 
 
 def _merged_call(
@@ -799,7 +823,7 @@ def _retry_settlement(vault_root: Path, intake_id: str, pending: _PendingSettlem
             "redeemed": {"ref": ref, "state": write_intake.FAILED},
         }
     if pending.applied:
-        reply = _applied(ref, None, pending.claim)
+        reply = _applied(ref, None, pending.claim, {})
         _finish(vault_root, intake_id, pending.claim, (write_intake.APPLIED, None, None, reply),
                 committed=pending.committed, origin=pending.origin)
         return reply
