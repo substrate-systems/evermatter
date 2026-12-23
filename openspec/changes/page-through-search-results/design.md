@@ -115,7 +115,8 @@ A reply shape is a first-line form, a `next_action` state or a set of keys of a 
 | Ranked page, the last | "...; these are the last.", no `next_action`, no `continuation` | `ranked-last-page` |
 | Ranked page, at the pool's end | "...; more may match, but this search cannot show more of them.", `narrow_search` | `ranked-pool-end` |
 | Ranked page, ranking changed | "The ranking changed since the previous page, so a match may repeat or be missing. " before the line, `list_changed` key | `ranked-changed` |
-| Ranked page, continued and empty | "Found no more matches after the first N." with ".", "; more may match." or the pool's end, no `next_action` | `ranked-continued-empty` |
+| Ranked page, continued and empty | "Found no more matches after the first N.", no `next_action` | `ranked-continued-empty` |
+| Ranked page, continued and empty, ending otherwise | "Found no more matches after the first N" ending "; more may match." or at the pool's end | no case yet |
 | Ranked page one, not cut | "Found N matches.", no paging keys | unchanged; `query` of the `open` fixture |
 | List, whole | "Found N matches.", `total` and `total_exact`, no `next_action` | `unit-list-whole-without-near` |
 | List, empty | "Found no matches.", `total` 0, `search_miss` | `unit-list-empty` |
