@@ -854,8 +854,8 @@ fits is shown:
 |---|---|
 | `slow` | One kind has a confirmed miss that nothing has closed. |
 | `slow in bursts` | The running block of one kind, or its last ended one, has the slow calls of a miss, but they came within ten minutes. |
-| `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
-| `not known yet` | Anything else, so also a name with few calls or none. |
+| `met` | The last ended block passed with its own p95 under the limit, which allows 3 slow calls of 60, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
+| `not known yet` | Anything else, so also a name with few calls or none, or whose last block passed with 4 to 7 slow calls. |
 
 An open item holds the state until it closes. A burst, or a miss without an item, holds
 it only while its kind still serves the name.

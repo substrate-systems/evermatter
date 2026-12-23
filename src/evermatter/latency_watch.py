@@ -776,7 +776,7 @@ BLOCK_SLOW = 8
 SLOW_SPREAD_SECONDS = 600.0
 #: Clean blocks without a miss between them before the alert of a command that Python serves arms (D2).
 ARM_BLOCKS = 3
-#: The states of a judged name (D1). Only `_clean` evidence reads `met`.
+#: The states of a judged name (D1). Only `_met` evidence reads `met`.
 VERDICTS = ("slow", "slow in bursts", "met", "not known yet")  # nosemgrep: ep-word-set -- the judge's closed states.
 CLOSING_RULE = (
     f"An item closes by itself after a full block of {BLOCK_CALLS} calls with fewer than {BLOCK_SLOW} slow ones, "
@@ -976,8 +976,15 @@ def _enough_slow(block: dict) -> bool:
 
 
 def _clean(block: dict) -> bool:
-    """A full block with few slow calls: only this reads `met`, ends a miss or counts towards arming."""
+    """A full block with few slow calls: only this ends a miss or counts towards arming."""
     return block["calls"] >= BLOCK_CALLS and block["slow"] < BLOCK_SLOW
+
+
+def _met(block: dict) -> bool:
+    """A full block whose own percentile is under the limit: only this says that the limit was met. One that passed
+    with more slow calls than that shows no miss either, so it decides nothing."""
+    slowness = [0.0] * (block["calls"] - block["slow"]) + [1.0] * block["slow"]
+    return _clean(block) and not nearest_rank(slowness, _bar(JUDGE_BAR_ID).percentile)
 
 
 def _ended(block: dict) -> dict:
@@ -1157,7 +1164,7 @@ def _rows(name: dict, now: float, since: float | None) -> list[dict[str, Any]]:
                 "calls": block["calls"], "slow": block["slow"],
             }]
     steady = sides[order[0]]["last"].get("steady")
-    if steady and _clean(steady) and (order[0], "steady", steady) in blocks:
+    if steady and _met(steady) and (order[0], "steady", steady) in blocks:
         return [row | {
             "verdict": "met", "implementation": order[0], "calls": steady["calls"], "slow": steady["slow"],
         }]
@@ -1388,7 +1395,7 @@ class Judge:
         """What a clean block ends: the side's own miss, and for the core also that of the calls it refused."""
         side, refused = name["sides"][served_by], name["sides"].get("fallback")
         if phase == "steady":
-            side["good"] = block["release"] or side["good"]
+            side["good"] = _met(block) and block["release"] or side["good"]
             side["streak"] += 1
             side["held"] = side["held"] or side["streak"] >= ARM_BLOCKS
         side["misses"].pop(phase, None)

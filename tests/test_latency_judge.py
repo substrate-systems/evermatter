@@ -133,6 +133,26 @@ def test_met_needs_a_full_block_of_calls_that_passed(ledger, monkeypatch) -> Non
     assert _states(judge.verdicts(now=ledger.at + 16 * 86_400)) == [("not known yet", 0, 0)]
 
 
+def test_a_block_whose_own_p95_is_over_the_limit_does_not_read_met(ledger, monkeypatch) -> None:
+    """Failure: a command with 4 to 7 slow calls of 60 reads as one that meets a limit at p95."""
+    _release(monkeypatch, "1.0.0")
+    ledger.block(slow=3, of=60, implementation="core")
+    judge = _replay()
+    assert _states(judge.verdicts()) == [("met", 3, 60)]
+
+    _release(monkeypatch, "1.1.0")
+    total = 3
+    for slow in (4, 7):
+        ledger.block(slow=slow, of=60, implementation="core")
+        total += slow
+        assert _states(_replay(judge).verdicts()) == [("not known yet", total, judge.verdicts()[0]["calls"])]
+    assert "read_page (14 of 180 calls)" in latency_watch.core_summary(judge.verdicts())
+
+    ledger.block(slow=5, of=20, implementation="core")
+    [item] = _items(_replay(judge))
+    assert item["last_good_release"] == "1.0.0"
+
+
 def test_a_served_name_without_calls_is_listed_beside_a_used_one(ledger) -> None:
     """Failure: a write that nobody made is missing from the list, because a read of its command was made."""
     ledger.calls(3, FAST, tool="plan_memory", rendering="query_plan_items", implementation="core")
