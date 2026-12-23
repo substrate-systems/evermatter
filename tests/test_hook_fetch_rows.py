@@ -42,6 +42,8 @@ KEY = "fetch-" + "rows-key"
 TURN = "Compare the depot ledger with the carrier's statement"
 HEADER, SESSION_HEADER = hook_cadence_carrier.FETCH_HEADER, hook_cadence_carrier.HEADER
 NAMED = re.compile(r"(start|prompt|switch|level)\.[0-9a-f]{16}")
+#: A reply that brings the session its context.
+CONTEXT = {"map": {"ref": "evermatter://map", "generation": "map-1", "description": "Index.", "items": []}}
 
 
 # --- the header --------------------------------------------------------------------------------------------
@@ -98,6 +100,10 @@ def run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureF
     return once
 
 
+def _ends(note: dict) -> list[tuple[str, str]]:
+    return [(end["id"], end["outcome"]) for end in note.get("told", ())]
+
+
 def _sent(service: _Service) -> list[dict]:
     """What each request says of the hook's fetches, as the service reads it."""
     return [hook_cadence_carrier.fetch_note(request["headers"]) for request in service.requests]
@@ -106,7 +112,7 @@ def _sent(service: _Service) -> list[dict]:
 def test_the_next_fetch_tells_the_service_that_the_hook_gave_up_on_the_last_one(run, monkeypatch) -> None:
     """Failure: the service answers late, thinks that all is well, and the chat started without its context."""
     monkeypatch.setattr(hook, "SESSION_START_BUDGET_SECONDS", 0.3)
-    with _Service([None, {}, {}, {}]) as service:
+    with _Service([None, CONTEXT, CONTEXT, CONTEXT]) as service:
         assert run(service, start=True) == ""
         run(service)
         run(service, start=True, session="chat-two")
@@ -120,8 +126,44 @@ def test_the_next_fetch_tells_the_service_that_the_hook_gave_up_on_the_last_one(
     assert (late["id"], late["for"], late["outcome"]) == (start["id"], "start", "gave_up")
     assert 300 <= late["ms"] < 1500
     # Every session of this machine tells for all of them, and an end that a service has heard of is told no more.
-    assert [(end["id"], end["outcome"]) for end in second["told"]] == [(prompt["id"], "arrived")]
-    assert [(end["id"], end["outcome"]) for end in last["told"]] == [(second["id"], "arrived")]
+    assert _ends(second) == [(prompt["id"], "arrived")]
+    assert _ends(last) == [(second["id"], "arrived")]
+
+
+def test_a_prompt_that_got_no_context_has_not_arrived_whatever_the_reason(run, monkeypatch) -> None:
+    """Failure: the first answer after a give-up brings the saved level alone, or the hook pauses and asks nothing, and
+    the mark counts these prompts as ones that got their context, or not at all."""
+    monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 0.3)
+    clock = time.time()
+    monkeypatch.setattr(hook.time, "time", lambda: clock)
+    unchanged = {"map": {"generation": "map-1", "unchanged": True}}
+    level = {"hook_cadence": {"level": "maximal", "source": "preference"}, "hook_cadence_only": True}
+    with _Service([None, level, None, None, CONTEXT, unchanged, {"abstained": True}, CONTEXT, {}]) as service:
+        run(service)  # the hook gives up
+        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 1.5)
+        run(service)  # so this one asks for the level alone
+        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 0.3)
+        run(service)
+        run(service)
+        for _ in range(3):
+            run(service)  # the pause
+        monkeypatch.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 1.5)
+        clock += hook.SESSION_FIRST_PAUSE_SECONDS + 1
+        for _ in range(3):
+            run(service)
+        monkeypatch.setattr(hook, "_format_session_context", lambda *args, **more: ("", False, False, False))
+        run(service)  # a new map that finds no room
+        run(service, session="chat-two")
+        sent = _sent(service)
+
+    assert [note["for"] for note in sent] == ["prompt", "level", *["prompt"] * 7]
+    paused = [end for end in sent[4]["told"] if end["outcome"] == "paused"]
+    assert len(paused) == 3 and {(end["for"], end["ms"]) for end in paused} == {("prompt", 0)}
+    ended = {name: outcome for note in sent for name, outcome in _ends(note)}
+    assert [ended[note["id"]] for note in sent[:-1]] == [
+        "gave_up", "no_context", "gave_up", "gave_up", "arrived", "arrived", "no_context", "no_context"]
+    # An answer without context is still an answer: what its request told is told no more.
+    assert _ends(sent[2]) == [(sent[1]["id"], "no_context")]
 
 
 def test_an_end_is_told_until_a_service_has_answered(run) -> None:
@@ -130,7 +172,7 @@ def test_an_end_is_told_until_a_service_has_answered(run) -> None:
         run(refusing)
         run(refusing, session="chat-two")
         first, second = _sent(refusing)
-    with _Service([{}, {}]) as service:
+    with _Service([CONTEXT, CONTEXT]) as service:
         run(service, session="chat-three")
         run(service, session="chat-four")
         third, fourth = _sent(service)
@@ -148,13 +190,46 @@ def test_a_hook_without_a_key_has_made_no_fetch(run, monkeypatch) -> None:
     assert service.requests == [] and hook._fetch_ends() == {}
 
 
+def test_a_fetch_that_fails_before_it_is_sent_has_not_arrived(run, monkeypatch) -> None:
+    """Failure: a prompt without its context leaves no word, because the hook could not build the request."""
+    def broken(*_args):
+        raise ValueError("no such folder")
+
+    with _Service([CONTEXT]) as service, monkeypatch.context() as failing:
+        failing.setattr(hook, "attribution", broken)
+        run(service)
+    assert service.requests == [] and [end.split(".")[2] for end in hook._fetch_ends()] == ["failed"]
+
+
+def test_a_file_that_another_chat_replaced_during_the_read_loses_no_end(run, monkeypatch) -> None:
+    """Failure: the reader refuses a file that is no longer the one it opened, and the waiting ends are thrown away."""
+    core = hook._state_core()
+    read, reads = core.read_nudge_file, []
+
+    def replaced(path, *args, **more):
+        if path.name == "fetch_ends":
+            reads.append(path)
+            if len(reads) == 2:  # the first one is for the request, this one for the file
+                raise PermissionError("redirected nudge state file")
+        return read(path, *args, **more)
+
+    with _Service([]) as refusing:
+        run(refusing)
+        monkeypatch.setattr(core, "read_nudge_file", replaced)
+        run(refusing, session="chat-two")
+        first, second = _sent(refusing)
+    assert len(reads) == 3
+    assert [end.split(".")[1] for end in hook._fetch_ends()] == [first["id"], second["id"]]
+
+
 def test_the_hooks_file_stays_small_private_and_without_a_word_of_the_chat(run) -> None:
-    """Failure: the file grows with each prompt, or keeps what somebody wrote."""
-    with _Service([{} for _ in range(3)]) as service:
+    """Failure: the file grows with each prompt, keeps what somebody wrote, or gets too long to read, so that a long
+    time without the service leaves no word at all."""
+    with _Service([CONTEXT] * 3) as service:
         run(service)
         path = hook._fetch_ends_path()
         old = f"prompt.{1:016x}.failed.12.{int(time.time()) - hook._FETCH_ENDS_SECONDS - 5}"
-        waiting = [f"prompt.{number:016x}.failed.12.{int(time.time()) - 60}" for number in range(2, 100)]
+        waiting = [f"prompt.{number:016x}.failed.12.{int(time.time()) - 60}" for number in range(2, 500)]
         checkpoint.write_nudge_file(path, "".join(f"{line}\n" for line in [old, *waiting]).encode())
         run(service, session="chat-two")
         run(service, session="chat-three")
@@ -164,16 +239,17 @@ def test_the_hooks_file_stays_small_private_and_without_a_word_of_the_chat(run) 
     lines = path.read_text("ascii").splitlines()
     assert all(re.fullmatch(rf"-?{NAMED.pattern}\.(arrived|gave_up|failed)\.\d+(\.\d+)?", line) for line in lines)
     assert not any(f"{1:016x}" in line for line in lines), "an end of more than a day ago"
-    assert path.stat().st_size < hook._FETCH_ENDS_MAX_BYTES
+    assert path.stat().st_size < hook._FETCH_ENDS_MAX_BYTES * 0.6
+    assert f"{499 - hook._FETCH_ENDS_TOLD:016x}" in str(lines), "the newest ones wait for the next fetches"
     assert path.stat().st_mode & 0o077 == 0
 
 
 @pytest.mark.parametrize("content", [
-    b"\xff\x00\n", b"start.zz\n", b"x" * 9000, b"start.00000000000000aa.arrived.1." + b"9" * 5000 + b"\n",
+    b"\xff\x00\n", b"start.zz\n", b"x" * 40_000, b"start.00000000000000aa.arrived.1." + b"9" * 5000 + b"\n",
 ], ids=["bytes", "form", "size", "a number without an end"])
 def test_a_damaged_file_costs_one_telling_at_most(run, content) -> None:
     """Failure: one bad write ends the telling for ever, or its bytes break the request of the prompt."""
-    with _Service([{}, {}, {}]) as service:
+    with _Service([CONTEXT] * 3) as service:
         run(service)
         checkpoint.write_nudge_file(hook._fetch_ends_path(), content)
         run(service, session="chat-two")
@@ -236,7 +312,8 @@ def test_a_recall_over_rest_leaves_the_row_that_a_tool_call_leaves(service) -> N
     assert "hook_fetch" not in agent
     # REST does not give these, and nothing may stand there as if it did.
     unknown = ("session_id", "client_version", "app_id", "caller_principal_hash", "protocol_version",
-               "client_capabilities", "client_extensions", "budget", "activation_result", "refusal_holder")
+               "client_capabilities", "client_extensions", "budget", "access", "item_count", "activation_result",
+               "refusal_holder")
     assert [name for row in (hooked, agent) for name in unknown if row.get(name) is not None] == []
     assert TURN not in json.dumps([hooked, agent]) and "depot" not in json.dumps(agent)
     assert call_ledger.verify(call_ledger.ledger_path()) == []
@@ -298,15 +375,21 @@ def test_a_recall_that_the_engine_handed_back_says_so(service, reason, implement
 
 @pytest.fixture
 def held_append(monkeypatch: pytest.MonkeyPatch):
-    """A disk that stops: the append waits, with the ledger's lock taken, until the test sets this event."""
+    """A disk that stops: the append waits, with the ledger's lock taken, until the test sets this event. After 15 s it
+    goes on by itself, so a service that waits for it fails the test's own check and not the time limit of the run."""
     let_go, append = threading.Event(), call_ledger.append_row
+    by_itself = threading.Timer(15, let_go.set)
+    by_itself.daemon = True
 
     def held(row, **more):
-        assert let_go.wait(20)
+        if not let_go.is_set() and not by_itself.is_alive():
+            by_itself.start()
+        let_go.wait()
         append(row, **more)
 
     monkeypatch.setattr(call_ledger, "append_row", held)
     yield let_go
+    by_itself.cancel()
     let_go.set()
     authorization_transport._EXACT_OBSERVATIONS.join()
 
@@ -384,6 +467,30 @@ def test_a_stopped_disk_holds_no_request_and_the_lost_rows_leave_a_mark(service,
     assert call_ledger.verify(call_ledger.ledger_path()) == []
 
 
+def test_the_lost_row_of_a_saved_receipt_leaves_a_mark_too(vault, tmp_path, monkeypatch, held_append) -> None:
+    """Failure: the transport hands a receipt's row to the same queue, finds no room there, and nothing says that a call
+    is missing."""
+    monkeypatch.setenv("EVERMATTER_CALL_LEDGER_DIR", str(tmp_path / "logs"))
+    monkeypatch.delenv("EVERMATTER_DISABLE_CALL_LEDGER", raising=False)
+    call_ledger.reset_chain_cache()
+    queue = authorization_transport._EXACT_OBSERVATIONS
+    queue.join()
+    release = lambda: server._ExactReceiptTrace({}, time.perf_counter()).finish(refusal=None)  # noqa: E731
+    release()
+    while not queue.empty():
+        time.sleep(0.01)  # until the append of that row is held
+    assert call_ledger.last_append_failure() is None
+    while authorization_transport.submit_exact_observation(lambda: None):
+        pass
+    release()
+    assert not held_append.is_set() and call_ledger.last_append_failure() is not None
+
+    held_append.set()
+    queue.join()
+    release()
+    assert len(_rows()) == 2 and call_ledger.gap_marker_path().exists()
+
+
 def test_the_measurement_sees_a_loop_that_waits_for_the_ledgers_lock(service, held_append, monkeypatch) -> None:
     """The control: with the lock of the append where the loss is noted, the test above has to fail."""
     monkeypatch.setattr(call_ledger, "_failure_lock", call_ledger._lock)
@@ -419,15 +526,22 @@ def test_a_stopped_disk_does_not_stop_the_loop_for_tool_calls(built, held_append
 def test_the_judge_hears_from_the_hook_that_a_chat_started_without_its_context(run, service, monkeypatch) -> None:
     """The whole way: the hook gives up, its next request says so, and the doctor's counts show it."""
     monkeypatch.setattr(hook, "SESSION_START_BUDGET_SECONDS", 0.3)
-    with _Service([None, {}]) as stub:
+    level = {"hook_cadence_only": True}
+    with _Service([None, CONTEXT, None, level, CONTEXT]) as stub:
         run(stub, start=True)
         run(stub)
+        with monkeypatch.context() as impatient:
+            impatient.setattr(hook, "SESSION_CONTEXT_BUDGET_SECONDS", 0.3)
+            run(stub)
+        run(stub)
+        run(stub, start=True, session="chat-two")
     for request in stub.requests:
         kept = {name: value for name, value in request["headers"].items() if name.startswith("x-evermatter-hook")}
         assert _recall(service, {"turn": ""}, **kept).status_code == 200
-    assert [row["hook_fetch"]["for"] for row in _rows()] == ["start", "prompt"]
+    assert [row["hook_fetch"]["for"] for row in _rows()] == ["start", "prompt", "prompt", "level", "start"]
 
     judge = latency_watch.Judge()
     judge.catch_up()
-    [row] = [row for row in judge.verdicts() if row["public"] == "chat start arrival"]
-    assert (row["recent_slow"], row["recent_calls"], row["not_told_yet"]) == (1, 1, 0)
+    counts = {row["public"]: (row["recent_slow"], row["recent_calls"], row["not_told_yet"]) for row in judge.verdicts()
+              if row["public"].endswith(" arrival")}
+    assert counts == {"chat start arrival": (1, 1, 1), "prompt arrival": (2, 3, 0)}

@@ -57,7 +57,7 @@ The system SHALL append one row for each recall over REST that passed the check 
 
 ### Requirement: The Row Of A REST Recall Leaves Out What REST Does Not Give
 
-In the row of a recall over REST, `session_id`, `client_version`, `app_id`, `caller_principal_hash`, `protocol_version`, `client_capabilities`, `client_extensions`, `budget`, `activation_result` and `refusal_holder` SHALL be empty or absent. The row SHALL hold neither the name nor the text of an argument that the command does not have.
+In the row of a recall over REST, `session_id`, `client_version`, `app_id`, `caller_principal_hash`, `protocol_version`, `client_capabilities`, `client_extensions`, `budget`, `access`, `item_count`, `activation_result` and `refusal_holder` SHALL be empty or absent. The row SHALL hold neither the name nor the text of an argument that the command does not have.
 
 #### Scenario: An agent recalls over REST
 

@@ -823,8 +823,8 @@ class _Fetch(NamedTuple):
 
     #: The name of its time in the service.
     served: str
-    #: The name of the mark on what the hook saw: the share that arrived before it gave up. The share is the
-    #: percentile of the judge's bar, and a fetch that did not arrive counts as a slow call does.
+    #: The name of the mark on what the hook saw: the share whose context arrived before it gave up. The share is the
+    #: percentile of the judge's bar, and a chat or prompt without its context counts as a slow call does.
     arrival: str
     when: str
     #: Whether a miss of that mark opens an item.
@@ -841,6 +841,9 @@ _ARRIVALS = {fetch.arrival: fetch for fetch in _FETCHES.values()}
 _HOOK_NAMES = (*(fetch.served for fetch in _FETCHES.values()), *_ARRIVALS)
 #: How long the judge waits for word of a fetch. The hook tells it for a day (`hook_cadence_carrier.TOLD_SECONDS`).
 _UNTOLD_SECONDS = 2 * _DAY_SECONDS
+#: How long an end can still come again once the hook knows that a service has it: from another chat's request that
+#: carried it too and whose row is written later.
+_HEARD_SECONDS = 3600
 #: The slow commands that the compact advisory names after the one it says.
 NAMED_ITEMS = 4
 
@@ -877,6 +880,9 @@ class _Told(NamedTuple):
     own: tuple[str, str] | None
     #: The ends of earlier ones: the kind, the id, whether it arrived, the time the hook waited, and when it was made.
     told: tuple[tuple[str, str, bool, float, float], ...]
+    #: The id of the request that tells them, and the earlier requests, of any kind, that were answered in time.
+    by: str | None
+    answered: tuple[str, ...]
 
 
 @lru_cache(maxsize=1)
@@ -944,6 +950,8 @@ def _judged_call(row: dict, at: float, deep_digests: frozenset[str]) -> _Call | 
 
 def _told_fetches(row: dict, at: float) -> _Told | None:
     """What a row says of the hook's judged fetches; None for a row that no hook wrote."""
+    from .hook_cadence_carrier import ANSWERED
+
     note = row.get("hook_fetch")
     if not isinstance(note, dict):
         return None
@@ -953,7 +961,8 @@ def _told_fetches(row: dict, at: float) -> _Told | None:
         for end in note.get("told") or () if end["for"] in _FETCHES
     )
     return _Told(
-        at, str(row.get("implementation") or "python"), row.get("release"), row.get("startup") is True, own, told
+        at, str(row.get("implementation") or "python"), row.get("release"), row.get("startup") is True, own, told,
+        note.get("id"), tuple(end["id"] for end in note.get("told") or () if end["outcome"] in ANSWERED),
     )
 
 
@@ -1149,7 +1158,7 @@ def _says(row: dict) -> str:
     if row.get("unknown"):
         detail.append(f"the end of {row['unknown']} is unknown")
     parts = [
-        f"The context {_ARRIVALS[row['public']].when} comes too late here{when}: {row['slow']} of {row['calls']} fetches "
+        f"The context {_ARRIVALS[row['public']].when} is missing here{when}: {row['slow']} of {row['calls']} times it "
         f"did not arrive before the hook gave up ({', '.join(detail)})."
         if arrival else
         f"{name} is slow here{when}: {row['slow']} of {row['calls']} calls took "
@@ -1295,8 +1304,11 @@ class Judge:
         state = state or {"lost": lost}
         self.sequence: int = state.get("sequence", 0)
         self.names: dict[str, dict] = state.get("names", {})
-        #: The hook's judged fetches by id, oldest first, until no word of them can come any more.
+        #: The hook's judged fetches by id whose end is not told yet, until no word of them can come any more.
         self.fetches: dict[str, dict] = state.get("fetches", {})
+        #: The counted ones by id whose end can be told again: when they were made, which request told of them last,
+        #: and when the hook was known to have its answer.
+        self.told: dict[str, dict] = state.get("told", {})
         #: When the service's judge began this state, and what was wrong with the one before it.
         #: Without a time, no service keeps it (`serve`).
         self.began: float | None = state.get("began")
@@ -1328,7 +1340,7 @@ class Judge:
             state = {
                 "version": _STATE_VERSION, "sequence": self.sequence, "began": self.began, "lost": self.lost,
                 "counting": self.counting, "counted_since": self.counted_since, "names": self.names,
-                "fetches": self.fetches,
+                "fetches": self.fetches, "told": self.told,
             }
             data = json.dumps(state).encode()
         write_whole(path, data)
@@ -1435,7 +1447,8 @@ class Judge:
         stay unknown.
 
         A fetch without a row of its own never reached a service, so it counts for what served the row that tells of
-        it. The word can also come before the row, when the hook gave up and the service still worked."""
+        it. The word can also come before the row, when the hook gave up and the service still worked. A told end is
+        kept only while it can come again: the hook tells it until a request that carried it was answered in time."""
         calls = []
 
         def ended(fetch: dict, **end: Any) -> None:
@@ -1444,22 +1457,24 @@ class Judge:
                 implementation=fetch["implementation"], release=fetch["release"], startup=fetch["startup"], **end,
             ))
 
-        seen = {"implementation": row.implementation, "release": row.release, "startup": row.startup, "told": False}
+        seen = {"implementation": row.implementation, "release": row.release, "startup": row.startup}
         for kind, name, arrived, waited_ms, at in row.told:
-            fetch = self.fetches.setdefault(name, {"for": kind, "at": at, **seen})
-            if not fetch["told"]:
-                fetch["told"] = True
-                ended(fetch, total_ms=waited_ms, slow=not arrived)
-        if row.own:
-            kind, name = row.own
-            self.fetches.setdefault(name, {"for": kind, "at": row.at, **seen})
-        while self.fetches:
-            name, fetch = next(iter(self.fetches.items()))
-            if row.at - fetch["at"] <= _UNTOLD_SECONDS:
-                break
-            del self.fetches[name]
-            if not fetch["told"]:
-                ended(fetch, total_ms=0.0, slow=False, unknown=True)
+            if name not in self.told:
+                ended(self.fetches.pop(name, None) or {"for": kind, "at": at, **seen},
+                      total_ms=waited_ms, slow=not arrived)
+            self.told[name] = {"at": at, "by": row.by, "heard": None}
+        if row.own and row.own[1] not in self.told:
+            self.fetches.setdefault(row.own[1], {"for": row.own[0], "at": row.at, **seen})
+        for name, fetch in list(self.fetches.items()):
+            fetch["at"] = min(fetch["at"], row.at)  # a clock that ran ahead wrote a later time
+            if row.at - fetch["at"] > _UNTOLD_SECONDS:
+                ended(self.fetches.pop(name), total_ms=0.0, slow=False, unknown=True)
+        for name, told in list(self.told.items()):
+            if told["by"] in row.answered:
+                told["heard"] = row.at
+            told.update(at=min(told["at"], row.at), heard=told["heard"] and min(told["heard"], row.at))
+            if row.at - told["at"] > _UNTOLD_SECONDS or told["heard"] and row.at - told["heard"] > _HEARD_SECONDS:
+                del self.told[name]
         return calls
 
     def _count(self, call: _Call, closed: dict[str, float] | None = None) -> None:
@@ -1594,8 +1609,7 @@ class Judge:
                     if _name_key(row) not in named:
                         rows.append(row)
         with self._lock:
-            untold = collections.Counter(
-                _FETCHES[fetch["for"]].arrival for fetch in self.fetches.values() if not fetch["told"])
+            untold = collections.Counter(_FETCHES[fetch["for"]].arrival for fetch in self.fetches.values())
         arrivals = {row["public"]: row["verdict"] for row in rows if row["public"] in _ARRIVALS}
         for row in rows:
             if row["public"] in _ARRIVALS:
@@ -1709,8 +1723,8 @@ def _arrival_line(row: dict[str, Any], fetch: _Fetch) -> str:
     """The mark on one kind of the hook's fetches, with its counts. A fetch whose end is unknown stands apart: it is
     neither one that arrived nor one that did not."""
     said = (
-        f"At least {_CORE_LIVE.percentile:g}% of the fetches {fetch.when} must arrive before the hook gives "
-        f"up: {row['verdict'].replace('slow', 'missed')}"
+        f"The context {fetch.when} must arrive before the hook gives up in at least {_CORE_LIVE.percentile:g}% of the "
+        f"cases: {row['verdict'].replace('slow', 'missed')}"
         + (", which opens no item yet" if row["verdict"] == "slow" and not fetch.opens_item else "")
     )
     if row["recent_calls"] is None:

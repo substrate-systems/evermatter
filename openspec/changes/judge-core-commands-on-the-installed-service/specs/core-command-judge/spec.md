@@ -92,7 +92,7 @@ The service SHALL judge the recalls that the retrieve hook makes over REST at th
 
 ### Requirement: The context for a new chat arrives before the hook gives up
 
-At least 95% of the fetches at the start of a chat, and at least 95% of those at a prompt, SHALL arrive before the hook gives up. The service SHALL judge each share from what the hook saw, with the same blocks and states as the time in the service. A fetch that did not arrive SHALL count as a slow call does. A miss at the start of a chat SHALL open an item. A miss at prompts SHALL make the doctor check warn and SHALL open no item.
+In at least 95% of the starts of a chat, and of the prompts, for which the hook gets context, that context SHALL arrive before the hook gives up. The service SHALL judge each share from what the hook saw, with the same blocks and states as the time in the service. A start or prompt that got no context SHALL count as a slow call does, whatever the reason. A miss at the start of a chat SHALL open an item. A miss at prompts SHALL make the doctor check warn and SHALL open no item.
 
 #### Scenario: The hook gave up and the service still answered
 
@@ -104,6 +104,16 @@ At least 95% of the fetches at the start of a chat, and at least 95% of those at
 - **WHEN** the service answers 60 fetches at prompts within its own bar, and the hook gave up on 12 of them, over ten minutes or more
 - **THEN** the doctor check warns, and says that 48 of 60 arrived
 - **AND** the time of these fetches in the service reads `late at the hook` and not `met`, and no item opens
+
+#### Scenario: An answer in time that brings no context
+
+- **WHEN** the hook gave up on a prompt, and its request at the next one brings only the saved involvement level
+- **THEN** both prompts count as ones whose context did not arrive
+
+#### Scenario: Prompts in the hook's pause
+
+- **WHEN** the hook makes no request at some prompts, because the service did not answer the last ones
+- **THEN** each of these prompts counts as one whose context did not arrive
 
 #### Scenario: Contexts that come too late
 
@@ -117,7 +127,7 @@ At least 95% of the fetches at the start of a chat, and at least 95% of those at
 
 ### Requirement: The share that arrived says what is known
 
-The doctor check SHALL give the share of the known fetches that arrived, and how many are unknown. A fetch whose end no hook told within two days SHALL count as unknown: never as arrived, and against `met`. Neither the mark nor the time in the service SHALL read `met` while that share is under 95%.
+The doctor check SHALL give the share of the known fetches that arrived, and how many are unknown. A fetch whose end no hook told within two days SHALL count as unknown, whatever the others do: never as arrived, and against `met`. Neither the mark nor the time in the service SHALL read `met` while that share is under 95%.
 
 #### Scenario: The mark holds again
 
@@ -128,6 +138,11 @@ The doctor check SHALL give the share of the known fetches that arrived, and how
 
 - **WHEN** 4 of 60 fetches at the start of a chat have no known end after two days, and all others arrived
 - **THEN** the state is `not known yet`, and the doctor check gives 4 as unknown
+
+#### Scenario: A clock that ran ahead
+
+- **WHEN** one fetch without a known end has a time in the future, and others have waited two days
+- **THEN** the others count as unknown
 
 #### Scenario: A hook of an older release
 
@@ -145,12 +160,17 @@ The service SHALL take the word of a hook only from the owner, and SHALL ignore 
 
 ### Requirement: The hook tells how its fetches ended with its next one
 
-The retrieve hook SHALL keep how each of its session fetches ended, and for how long it waited, and tell it with the next fetch of any session that shares its state. It SHALL make no request for this and SHALL NOT wait longer for the service because of it. It SHALL tell an end until a service has answered the request that carried it, for one day at most. What it keeps and tells SHALL hold only the kind of the fetch, a random id, the end and times.
+The retrieve hook SHALL keep how each of its session fetches ended, and for how long it waited, and tell it with the next fetch of any session that shares its state. A prompt in its pause SHALL have an end too. It SHALL make no request for this and SHALL NOT wait longer for the service because of it. It SHALL tell an end until a service has answered the request that carried it, for one day at most. What it keeps and tells SHALL hold only the kind of the fetch, a random id, the end and times.
 
 #### Scenario: The service was restarting
 
 - **WHEN** two fetches fail while the service restarts, and the next one is answered
 - **THEN** that next request tells both ends, and the one after it tells neither
+
+#### Scenario: Two chats write at the same time
+
+- **WHEN** another chat replaces the hook's file while the hook reads it
+- **THEN** the hook reads it again, and the ends in it are kept
 
 #### Scenario: An older service
 

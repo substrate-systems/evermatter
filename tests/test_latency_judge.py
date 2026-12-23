@@ -722,9 +722,9 @@ def test_every_name_has_its_own_line_and_its_own_close_item_target(ledger) -> No
     called = {f"{label} (11 of 11 calls)" for label in labels if label != "chat start arrival"}
     assert [set(entries) for entries in listed] == [called] * 2
     assert len(called) == len(names) - 2
-    assert "at the start of a chat must arrive before the hook gives up: missed; 0 of 11 known ones arrived" in summary
-    assert ("at a prompt must arrive before the hook gives up: missed, which opens no item yet; 0 of 11 known ones arrived"
-            in summary)
+    mark = "must arrive before the hook gives up in at least 95% of the cases"
+    assert f"at the start of a chat {mark}: missed; 0 of 11 known ones arrived" in summary
+    assert f"at a prompt {mark}: missed, which opens no item yet; 0 of 11 known ones arrived" in summary
     message = doctor._check_latency().message
     for closed, label in enumerate(labels, start=1):
         assert f"`evermatter logs close-item '{label}'`" in message
@@ -1037,11 +1037,22 @@ def test_the_mark_is_95_of_100_fetches_that_the_hook_saw_arrive(
     row = _arrival(judge, arrival)
     assert (row["verdict"], row["recent_slow"], row["recent_calls"], row["not_told_yet"]) == (
         verdict, len(missed), 60, 1)
-    said, check = f"fetches {when} must arrive before the hook gives up: {line}", doctor._check_latency()
+    said, check = f"The context {when} must arrive before the hook gives up in at least 95% of the cases: {line}", doctor._check_latency()
     assert said in latency_watch.core_summary(judge.verdicts()) and said in check.message
     assert check.status == ("pass" if verdict == "met" else "warn")
     # The time in the service has a name of its own. All of these were fast there, and that alone is not `met`.
     assert _states(judge.verdicts(), served) == [(service, 0, 60)]
+
+
+@pytest.mark.parametrize("outcome", ["gave_up", "failed", "no_context", "paused"])
+def test_a_prompt_without_its_context_counts_against_the_mark_whatever_the_reason(ledger, outcome) -> None:
+    """Failure: 6 of 60 prompts got nothing, and the mark reads `met` with 57 of 60."""
+    for number in range(1, 62):
+        ends = [_end(number - 1, "arrived" if number % 10 else outcome, kind="prompt")] if number > 1 else []
+        _fetch(ledger, number, *ends, kind="prompt")
+    row = _arrival(_replay(), "prompt arrival")
+    assert (row["verdict"], row["recent_slow"], row["recent_calls"]) == ("just under the mark", 6, 60)
+    assert "54 of 60 known ones arrived" in latency_watch.core_summary(_replay().verdicts())
 
 
 def test_prompts_that_got_no_context_show_and_open_no_item(ledger) -> None:
@@ -1051,7 +1062,7 @@ def test_prompts_that_got_no_context_show_and_open_no_item(ledger) -> None:
 
     assert (_items(judge), _arrival(judge, "prompt arrival")["verdict"]) == ([], "slow")
     summary = latency_watch.core_summary(judge.verdicts())
-    assert "gives up: missed, which opens no item yet; 225 of 240 known ones arrived" in summary
+    assert "of the cases: missed, which opens no item yet; 225 of 240 known ones arrived" in summary
     assert "0 met, 0 just under the mark, 1 late at the hook" in summary
     assert _arrival(judge)["verdict"] == "not known yet", "prompts say nothing of the start of a chat"
 
@@ -1061,7 +1072,7 @@ def test_a_mark_that_holds_again_stands_beside_the_share_of_the_fortnight(ledger
     _chats(ledger, 121, missed=range(1, 61, 4))
     judge = _replay()
     assert _arrival(judge)["verdict"] == "recovering"
-    assert "gives up: recovering; 105 of 120 known ones arrived" in latency_watch.core_summary(judge.verdicts())
+    assert "of the cases: recovering; 105 of 120 known ones arrived" in latency_watch.core_summary(judge.verdicts())
     assert _states(judge.verdicts(), "chat start fetch") == [("recovering", 0, 60)]
     assert doctor._check_latency().status == "pass"
 
@@ -1105,7 +1116,7 @@ def test_late_context_at_the_start_of_chats_opens_an_item_that_closes_when_it_ar
     judge = _replay()
     [item] = _items(judge)
     assert item["says"].startswith(
-        "The context at the start of a chat comes too late here: 5 of 17 fetches did not arrive before the hook gave up "
+        "The context at the start of a chat is missing here: 5 of 17 times it did not arrive before the hook gave up "
         "(served by Python)."
     )
     assert (item["command"], item["public"], item["longest_stage"]) == ("activate_context", "chat start arrival", None)
@@ -1137,6 +1148,57 @@ def test_a_fetch_that_reached_no_service_counts_and_each_end_counts_once(ledger,
     _fetch(ledger, 9, _end(1, "failed", ago_s=600), _end(3, "gave_up"), _end(4), kind="prompt")
     row = _arrival(_replay(latency_watch.Judge.load(state)))
     assert (row["recent_slow"], row["recent_calls"], row["not_told_yet"]) == (3, 4, 0)
+
+
+def test_one_fetch_with_a_time_from_the_future_does_not_hold_back_the_others(ledger) -> None:
+    """Failure: a clock ran ahead for one row, and no fetch is ever counted as unknown again."""
+    ledger.at += 40 * 86_400
+    _fetch(ledger, 1)
+    ledger.at -= 40 * 86_400
+    for number in (2, 3):
+        _fetch(ledger, number)
+    judge = _replay()
+    assert _arrival(judge)["not_told_yet"] == 3
+    ledger.at += 3 * 86_400
+    _fetch(ledger, 4)
+    row = _arrival(_replay(judge))
+    assert (row["recent_unknown"], row["not_told_yet"]) == (3, 1), "its two days began when the clock was right again"
+
+
+def test_the_stored_state_does_not_grow_with_the_prompts_of_two_days(ledger, tmp_path: Path) -> None:
+    """Failure: the service writes each prompt of the last two days again every minute."""
+    judge = latency_watch.Judge()
+    sizes = []
+    for part in range(3):
+        _chats(ledger, 300, first=1 + 300 * part, kind="prompt")
+        _replay(judge).save(tmp_path / "judge.json")
+        sizes.append((tmp_path / "judge.json").stat().st_size)
+    assert (len(judge.fetches), _arrival(judge, "prompt arrival")["recent_calls"]) == (1, 899)
+    assert len(judge.told) <= 62, "those of the last hour, which another chat's late row can still tell again"
+    assert sizes[2] < sizes[0] * 1.05
+
+
+def test_an_end_that_the_hook_tells_again_after_a_night_counts_once(ledger, tmp_path: Path) -> None:
+    """Failure: the hook gave up on the request that told an end, tells it again hours later, and it counts twice."""
+    _fetch(ledger, 1)
+    _fetch(ledger, 2, _end(1))
+    _replay().save(tmp_path / "judge.json")
+    judge = latency_watch.Judge.load(tmp_path / "judge.json")
+    ledger.at += 9 * 3600
+    _fetch(ledger, 3, _end(1, ago_s=9 * 3600), _end(2, "gave_up", ago_s=9 * 3600))
+    row = _arrival(_replay(judge))
+    assert (row["recent_slow"], row["recent_calls"]) == (1, 2)
+
+    # Two chats asked at the same time and told the same end. The row of the slower one comes after the hook's next word.
+    _fetch(ledger, 5, _end(3), _end(4))
+    _fetch(ledger, 6, _end(3))
+    row = _arrival(_replay(judge))
+    assert (row["recent_slow"], row["recent_calls"]) == (1, 4)
+    for number in (7, 8):
+        ledger.at += 2 * 3600
+        _fetch(ledger, number, *([_end(5), _end(6)] if number == 7 else [_end(7)]))
+    assert _arrival(_replay(judge))["recent_calls"] == 7
+    assert sorted(judge.told) == [f"{number:016x}" for number in (5, 6, 7)], "the others can come no more"
 
 
 def test_the_hooks_fetches_and_an_agents_recalls_are_names_of_their_own(ledger) -> None:

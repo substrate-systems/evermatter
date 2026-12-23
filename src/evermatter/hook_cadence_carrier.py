@@ -52,8 +52,13 @@ FETCH_HEADER = "x-evermatter-hook-fetch"
 #: The hook's fetches: at the start of a chat, before a prompt, after a tool call that entered another repository, and
 #: for the saved level alone.
 FETCHES = ("start", "prompt", "switch", "level")  # nosemgrep: ep-word-set -- the protocol's closed kinds
-#: How a fetch ended for the hook: an answer in time, no answer before it gave up, or a refusal or a failed connection.
-FETCH_ENDS = ("arrived", "gave_up", "failed")  # nosemgrep: ep-word-set -- the protocol's closed ends
+#: How a fetch ended for the hook: its context arrived in time, no answer came before the hook gave up, the service
+#: refused or the connection failed, an answer in time brought no context, or the hook paused and asked nothing.
+FETCH_ENDS = (  # nosemgrep: ep-word-set -- the protocol's closed ends
+    "arrived", "gave_up", "failed", "no_context", "paused",
+)
+#: The ends of a request that was answered in time. The hook tells what such a request told no more.
+ANSWERED = ("arrived", "no_context")  # nosemgrep: ep-word-set -- two of the closed ends
 #: The earlier fetches that one request may tell of, and for how long the hook tells of one.
 MAX_TOLD = 16
 TOLD_SECONDS = 86_400

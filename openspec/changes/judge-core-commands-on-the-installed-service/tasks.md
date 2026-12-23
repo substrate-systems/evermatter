@@ -17,9 +17,9 @@
 - [x] 1.9 Write a row for each recall over REST, with the hook's fetch and without text of the turn.
   - Proof: `tests/test_hook_fetch_rows.py` calls the real REST door: a fetch of the hook, another recall, a refused one, one with a wrong key, one of another caller, and one that the core handed back. It holds the append and sends 100 recalls, with the real queue, while it times the event loop.
 - [x] 1.10 Let the hook tell with its next fetch how the earlier ones ended.
-  - Proof: the same file runs the shipped hook against a loopback service that answers, that never answers, and that refuses. It damages and fills the hook's file.
+  - Proof: the same file runs the shipped hook against a loopback service that answers with and without context, that never answers, and that refuses. It damages and fills the hook's file, and lets another chat replace it during the read.
 - [x] 1.11 Judge the hook's fetches, and the share that arrived in time, at the start of a chat and at prompts.
-  - Proof: `tests/test_latency_judge.py` has one test each for both shares at both sides of 95%, for prompts that the hook gave up on while the service was fast, for a share that recovers, for unknown ends, an older hook, an end that is told twice or before its row, and an item that opens and closes. One test in `tests/test_hook_fetch_rows.py` goes the whole way from the hook to the count.
+  - Proof: `tests/test_latency_judge.py` has one test each for both shares at both sides of 95%, for prompts that the hook gave up on while the service was fast, for a share that recovers, for prompts without context for each reason, for unknown ends, a clock that ran ahead, an older hook, an end that is told twice or before its row, a state that does not grow with the prompts, and an item that opens and closes. One test in `tests/test_hook_fetch_rows.py` goes the whole way from the hook to the count.
 
 ## 2. Closure
 

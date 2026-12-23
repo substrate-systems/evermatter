@@ -246,9 +246,10 @@ it with `evermatter logs verify`.
   other caller is ignored. `for` is `start` (the start of a chat), `prompt`, `switch`
   (the agent entered another repository), `level` (only the saved involvement level) or
   `unknown` (a hook of an older release). `id` is random. `told` says how earlier
-  fetches of that hook ended, because only the hook knows it: `outcome` is `arrived`,
-  `gave_up` or `failed`, `ms` the time that the hook waited, and `ago_s` the seconds
-  since then. The row never holds text of the turn.
+  fetches of that hook ended, because only the hook knows it. `outcome` is `arrived`,
+  `gave_up`, `failed`, `no_context` (an answer in time that brought none) or `paused` (the
+  hook asked nothing). `ms` is the time that the hook waited, and `ago_s` the seconds since
+  then. The row never holds text of the turn.
 
 - **Latency, on every call — read, write, success, refusal.** `duration_ms` is
   the tool leaf, the number the prose trace and `evermatter_tool_duration_ms` have
@@ -869,7 +870,7 @@ fits is shown:
 | `slow in bursts` | The running block of one kind, or its last ended one, has the slow calls of a miss, but they came within ten minutes. |
 | `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
 | `just under the mark` | The last ended block of one kind is full and has 4 to 7 slow calls, so its p95 is over the limit. |
-| `late at the hook` | Only for the hook's fetches: the service was fast enough, and too many of them came after the hook had given up. |
+| `late at the hook` | Only for the hook's fetches: the service was fast enough, and too many chats or prompts got no context before the hook gave up. |
 | `recovering` | Only for the hook's fetches: the last ended block passed, and the share of the last 14 days is still under the mark. |
 | `not known yet` | Anything else, so also a name with few calls or none. |
 
@@ -926,17 +927,18 @@ last 14 days.
 The fetches of the retrieve hook come over REST and have names of their own under
 `activate_context`. `chat start fetch` and `prompt fetch` are judged by their time in
 the service. `chat start arrival` and `prompt arrival` are judged by what the hook saw:
-at least 95% of the fetches must arrive before the hook gives up. A fetch that did not
-arrive counts there as a slow call does. The time in the service reads `met` only when
-the mark beside it does, because the hook gives up on a prompt before the service's own
-limit. A missed mark for prompts makes `doctor` warn and opens no item yet. After two
-fetches without an answer the hook makes none at prompts for a minute or more, so the
-prompts of that pause are in no count, and the share for prompts is then too high. The
-hook tells the end of a fetch with its next one, from the file `fetch_ends` beside its
-other state. A fetch without a word for two days counts as unknown, never as arrived,
-and a block with more than 3 slow or unknown calls does not pass. `doctor` gives the
-share of the known ones and how many are unknown. Other recalls over REST have a row and
-are not judged. Other REST calls and the CLI have no row.
+in at least 95% of the cases the context must arrive before the hook gives up. A chat or
+prompt that got no context counts there as a slow call does, whatever the reason. So it
+counts when the hook gave up or the request failed, when an answer in time brought only
+the saved level or nothing, and when the hook asked nothing, as it does at prompts for a
+minute or more after two fetches without an answer. The time in the service reads `met`
+only when the mark beside it does, because the hook gives up on a prompt before the
+service's own limit. A missed mark for prompts makes `doctor` warn and opens no item
+yet. The hook tells the end of a fetch with its next one, from the file `fetch_ends`
+beside its other state. A fetch without a word for two days counts as unknown, never as
+arrived, and a block with more than 3 slow or unknown calls does not pass. `doctor`
+gives the share of the known ones and how many are unknown. Other recalls over REST have
+a row and are not judged. Other REST calls and the CLI have no row.
 
 ## Recall availability
 
