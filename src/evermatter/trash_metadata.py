@@ -438,6 +438,24 @@ def _store_binary(rel: str) -> bool:
     return ownership.classify(rel) is ownership.Ownership.BINARY
 
 
+def trashed_from(vault: Path, path: str) -> str | None:
+    """The path that the file at `path` in the trash had before its deletion. None for a file outside the trash, and
+    when no placement beside it, or beside the folder that went to the trash with it, tells the path."""
+    if not is_trash_path(path):
+        return None
+    census, current = PlacementCensus(vault), PurePosixPath(path)
+    for root in (current, current.with_suffix(""), *current.parents):
+        if not is_trash_path(root.as_posix()):
+            continue
+        try:
+            placement = census._placement(root.as_posix())
+            if placement is not None:
+                return original_path(placement, trash_root=root.as_posix(), current_path=path)
+        except (ValueError, reserved_paths.ReservedPathLeafError):
+            continue
+    return None
+
+
 class PlacementCensus:
     """Reuse bounded placement parsing and recheck every acquired metadata version.
 

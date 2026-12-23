@@ -2648,9 +2648,11 @@ def _dependency_records(
 
 
 def _authored_targets(
-    body: str, candidates: semantic_units.SemanticUnitCandidates, frontmatter: Mapping[str, Any],
+    body: str,
+    candidates: semantic_units.SemanticUnitCandidates,
+    frontmatter: Mapping[str, Any],
 ) -> dict[str, bool]:
-    """Each link target as written, and whether a body link outside the relation section names it."""
+    """Each link target as written, and whether a body link outside the relation section has it."""
     notes = _note_relations(candidates)
     canonical_lines = {relation.line for relation in notes if relation.canonical}
     targets: dict[str, bool] = {}
@@ -2676,8 +2678,11 @@ def _authored_targets(
 def _note_relations(
     candidates: semantic_units.SemanticUnitCandidates,
 ) -> list[markdown_relations.MarkdownRelation]:
-    """The page's own relation bullets. The note grammar admits every grammar-valid row with a target;
-    membership of a legacy row without a colon is the selected interpretation's choice."""
+    """The page's own relation bullets.
+
+    The note grammar admits every grammar-valid row with a target; membership of a legacy row
+    without a colon is the selected interpretation's choice.
+    """
     return markdown_relations.interpret_markdown_relations(
         candidates.note_relations,
         relation_types=frozenset(item.kind for item in candidates.note_relations.candidates),
@@ -2686,12 +2691,12 @@ def _note_relations(
 
 
 def _unit_relation_label(relation: semantic_blocks.SemanticRelation) -> str:
-    """The label that a unit's relation is stored under, normalized so a reader can look candidates up by it."""
+    """The label that a unit's relation is stored under, normalized so a reader can look it up."""
     return relation_registry.normalize_relation(relation.raw.split(":", 1)[0])
 
 
 class AuthoredReferences(NamedTuple):
-    """What a page's body names, as written: each relation as `(label, target)`, and every link target."""
+    """What a page's body names, as written: each relation as `(label, target)`, and every link."""
 
     relations: tuple[tuple[str, str], ...]
     links: tuple[str, ...]
@@ -2700,8 +2705,9 @@ class AuthoredReferences(NamedTuple):
 def authored_references(rel: str, source: str) -> AuthoredReferences:
     """The references that `page_graph_rows` stores for the body of the page `source` at `rel`.
 
-    It reads the text alone, through the parse and the rules of that derivation, and resolves no target. A reader
-    of a page whose graph rows are still to come sees here what they will name. It raises where the parse does.
+    It reads the text alone, through the parse and the rules of that derivation, and resolves no
+    target. A reader of a page whose graph rows are still to come sees here what they will name. It
+    raises where the parse does.
     """
     from . import semantic_contract
 

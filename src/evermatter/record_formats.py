@@ -29,7 +29,7 @@ from . import (
     vault,
 )
 from . import structured_collections as collections
-from .collection_profiles import profile_for
+from .collection_profiles import PROFILES, profile_for
 from .governance import egress
 from .query_compat import DEFAULT_DATE_COLUMN
 
@@ -841,6 +841,52 @@ def read_log_block_stamp(data: bytes) -> dict[str, str | int] | None:
             return None
         found.append({"s": identities[0], "i": identities[1], "v": int(match.group(3)), "h": match.group(4).decode()})
     return found[0] if len(found) == 1 else None
+
+
+@dataclass(frozen=True, slots=True)
+class RecordText:
+    """What the text of a page says about the rows that a Records or Planning writer put in it (`record_text`)."""
+
+    #: Whether the collection store wrote it: the page or one of its log blocks carries the view stamp.
+    stamped: bool
+    #: The collection that a page of one row names.
+    collection: str | None
+    #: The row that each block of a log names, in the order of the text.
+    rows: tuple[str, ...]
+
+
+#: Bytes that a page with a `record_text` holds at least one of, for a first look at many pages.
+RECORD_TEXT_SIGNS = (b"exomem-record-id:", VIEW_STAMP_FIELD.encode(), COLLECTION_ID_FIELD.encode())
+
+
+def record_text(frontmatter: Mapping[str, Any] | None, data: bytes) -> RecordText | None:
+    """The mark that a writer of record pages left in a page, or None for a page that no such writer wrote.
+
+    A copy of the page under any path keeps the mark: the view stamp of the collection store, the frontmatter of a page
+    of one row (`render_markdown_item`), or the marker of a log's block (`render_markdown_log_item`) on a line of its
+    own. A marker in a fenced code block is an example, as in `read_log_block_stamp`.
+    """
+    fields = frontmatter or {}
+    collection = memory_refs.normalize_id(fields.get(COLLECTION_ID_FIELD))
+    of_row = collection is not None and any(
+        fields.get("type") == profile.item_type and memory_refs.normalize_id(fields.get(profile.item_id_property))
+        for profile in PROFILES.values()
+    )
+    stamped, rows = VIEW_STAMP_FIELD in fields, []
+    fence: tuple[bytes, int] | None = None
+    for raw in data.splitlines(keepends=True) if _MARKER.search(data) else ():
+        if fence is not None:
+            if _closes_fence(raw, fence):
+                fence = None
+        elif (opened := _opens_fence(raw)) is not None:
+            fence = opened
+        elif (match := _MARKER.fullmatch(raw.strip())) is not None:
+            rows.append(match.group(1).decode("ascii").lower())
+        elif _LOG_STAMP.fullmatch(raw.strip()) is not None:
+            stamped = True
+    if not (stamped or of_row or rows):
+        return None
+    return RecordText(stamped, collection if of_row else None, tuple(rows))
 
 
 def render_markdown_log_item(

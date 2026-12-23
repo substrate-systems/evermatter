@@ -117,7 +117,8 @@ def land(
 def settle(writer: CollectionWriter) -> str | None:
     """Derive what the store owes: every page first, because the lineage waits for that pass.
 
-    Return the page that does not derive, with its error, or None when every one did.
+    Return the page that does not derive, with its error, or None when every one did. A file that cannot be read is no
+    such page: the store counts it as unknown.
     """
     root = Path(writer.root)
     failed: Exception | None = None
@@ -134,7 +135,11 @@ def settle(writer: CollectionWriter) -> str | None:
         except Exception as error:  # noqa: BLE001 - any content can fail a parser, and the refusal names it
             failed = error
     if rederive.pending(writer.connection, root) == rederive.IDLE:
-        return f"The sensitivity classes do not derive: {failed}."
+        # The lineage raises once every part that can derive has done so, and the first page that still owes it failed.
+        errors = failed.exceptions if isinstance(failed, ExceptionGroup) else (failed,)
+        owed = sensitivity_lineage.page_debt(writer.connection, 1)
+        what = f"The sensitivity of {owed[0]}" if owed else "The sensitivity of a row or a file"
+        return f"{what} does not derive: {'; '.join(map(str, errors))}."
     return f"{rederive.next_page(writer.connection, root)} does not derive: {failed}."
 
 
@@ -146,7 +151,7 @@ def require_settled(writer: CollectionWriter) -> None:
 
 def _owes_derivation(conn: Connection, root: Path) -> bool:
     return (_queued_derivation(conn) is not None or rederive.pending(conn, root) != rederive.IDLE
-            or sensitivity_lineage.pending(conn, root) == rederive.READY)
+            or sensitivity_lineage.pending(conn, root, retries=False) == rederive.READY)
 
 
 def _queued_derivation(conn: Connection) -> str | None:

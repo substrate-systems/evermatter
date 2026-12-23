@@ -64,6 +64,28 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 - **THEN** the page of the first collection holds it and the page of the second does not, also after an update from a release that gave it to both
 - **AND** when the page of the first carries its collection's identity, a copy of it and the page of a folder renamed outside the store hold it too
 
+### Requirement: A copy of record text is withheld
+
+A page that carries the mark of a writer of Records or Planning pages, and that no collection of the store keeps, SHALL count as unknown. A page with the identity of a collection that shows its rows in a summary SHALL hold the classes of the rows instead. A mark in a fenced code block SHALL not count. A file in a collection layer that belongs to no collection SHALL stay unproven. The text of a page in a collection that keeps its rows as files SHALL decide its classes.
+
+#### Scenario: A copy of a log, of a row's page or of a summary
+
+- **GIVEN** a log, a row's page or a summary that the store wrote
+- **WHEN** a copy under another file name lies in the trash, outside the store or among the ordinary pages, and a summary's copy has lost the identity of its collection
+- **THEN** the copy and each note that cites it are withheld from a caller from whom a class policy withholds anything
+- **AND** the explanation for the copy says that it copies record text, and the owner's count of unreadable labels does not grow
+
+#### Scenario: A log written by hand
+
+- **WHEN** a copy of a log without any mark lies in a collection layer and belongs to no collection
+- **THEN** a caller from whom a class policy withholds anything cannot read it
+
+#### Scenario: An update after a migration of an earlier release
+
+- **GIVEN** a store that a release without this rule built from the files, which left the files outside the store's own pages without classes
+- **WHEN** a release with this rule opens it and has derived what it owes
+- **THEN** of the files that were withheld, a restricted caller can read only the pages of collections whose rows have no withheld class, the pages of collections that keep their rows as files, and Markdown files outside the collection layers without a mark or a withheld class
+
 ### Requirement: A claim names an item by a trailing path
 
 Each trailing path of an item's path or prior path that starts at a folder boundary SHALL be a lookup key of the item. In a vault whose managed root is a folder, a claim that starts with that folder SHALL name only the items that answer to that whole text, and no item whose path ends only in the part below the folder. A page's embed of a file is the one exception: it can add classes to a file whose path ends in that part.
@@ -144,7 +166,7 @@ When a stored item that holds a class is removed, the store SHALL keep its class
 
 ### Requirement: A new naming rule adds names to every item
 
-A change of the naming rule SHALL give each stored item, retired name and pending removal the trailing paths of each path that it has or had, and the rule's keys of each claim that it keeps. It SHALL remove no name, derive only the pages without graph rows or an item that the rule has not derived yet, and leave an unproven item unproven. It SHALL cut no title, except in a vault whose managed root is the vault root, where a name with a slash does not show whether it is a path.
+A change of the naming rule SHALL give each stored item, retired name and pending removal the trailing paths of each path that it has or had, and the rule's keys of each claim that it keeps. It SHALL remove no name, derive only the pages without graph rows or an item and the copies of record text, each at most once, and leave an unproven item unproven. It SHALL cut no title, except in a vault whose managed root is the vault root, where a name with a slash does not show whether it is a path.
 
 #### Scenario: An existing store holds a removed page when the naming rule changes
 
@@ -286,12 +308,18 @@ A page derivation SHALL update the lineage of each page it derives or removes, a
 #### Scenario: A page without graph rows embeds a file
 
 - **WHEN** a labelled page that embeds a file goes to the trash, or is a Markdown file that the store does not own
-- **THEN** the file holds the label's class until the page is deleted or no longer names it
+- **THEN** the file holds the label's class until the page is deleted or no longer names it, also when no commit recorded the file
 
 #### Scenario: The owner takes the label off a moved page
 
 - **WHEN** a labelled page moved, also to the trash and back, and the owner then takes its label off
 - **THEN** the store holds no item at its old paths, and a note that cites an old path no longer holds the class
+
+#### Scenario: A page is in the trash before a migration
+
+- **GIVEN** a labelled page that the owner deleted, alone or with its folder, or whose text names an earlier path
+- **WHEN** a migration builds the store from the files
+- **THEN** a note that cites the path from before the deletion, or the earlier path, holds the class
 
 #### Scenario: A revision that changes no row input
 
@@ -300,20 +328,21 @@ A page derivation SHALL update the lineage of each page it derives or removes, a
 
 ### Requirement: A page that cannot be derived stops no other page
 
-A page whose file is there and cannot be read SHALL keep its item and its debt until the store can read it, and the owner SHALL see how many there are and the paths of a few. A page whose derivation raises an error of its own SHALL count as unknown until it changes, and answer to every name that its derivation would give. When those names cannot be told, it SHALL keep its debt. Every other page SHALL be derived. A storage error SHALL leave the debt of the page in place.
+A page whose file is there and cannot be read SHALL count as unknown until the store can read it, and the store SHALL go on trying. The owner SHALL see how many such files there are and the paths of a few. A page whose derivation raises an error of its own SHALL count as unknown until it changes. Each SHALL answer to every name that the store or its text tells, and SHALL owe nothing. Every other page SHALL be derived. A storage error SHALL leave the debt of the page in place.
 
 #### Scenario: A file cannot be read
 
 - **GIVEN** a labelled Markdown file that the store does not own, and a note that cites it
 - **WHEN** the system refuses to read the file while the store derives it
-- **THEN** each filtering read under a class policy refuses with the retry outcome, and the owner reads as before
+- **THEN** the file and the note are withheld from each caller from whom a class policy withholds anything, and no other read waits
 - **AND** the owner's settings count such files and name a few, a restricted caller gets neither, and no log names a file
-- **AND** once the file can be read again, the note is withheld from a caller from whom the class is withheld
+- **AND** once the file can be read again, a later try derives it, and the note holds the classes that its text gives
 
 #### Scenario: Many files cannot be read, or each try is slow
 
 - **WHEN** the store thread tries files that cannot be read
 - **THEN** each try counts toward the limit and the time of its transaction, and the next one takes the pages that none has tried, then those whose last try is the longest ago
+- **AND** a file whose last try is less than a minute old waits, so files that stay broken do not keep the store thread busy
 
 #### Scenario: The derivation of one page raises
 

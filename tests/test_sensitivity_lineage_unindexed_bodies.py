@@ -211,6 +211,32 @@ def test_an_unindexed_page_and_its_citer_stay_withheld_also_when_it_is_deleted_f
     reads_as_fresh(served)
 
 
+def test_a_read_parses_a_waiting_page_once(stored, writer, monkeypatch):  # noqa: F811
+    """Defect: each filtering read parsed every page that waits. A page that changes again is parsed again, and nothing
+    is kept of a page that waits no longer."""
+    restrict_external(stored, HEALTH)
+    commit(writer, {CLINIC: LABELLED, SUMMARY: PLAIN, DIGEST: PLAIN, OPEN: cites("Open", "Notes/Visit Digest")})
+    settle_lineage(stored, writer)
+    parsed, parse = [], sensitivity_lineage._overlay_parse
+    monkeypatch.setattr(sensitivity_lineage, "_overlay_parse", lambda *page: (parsed.append(page[0]), parse(*page))[1])
+
+    def withheld():
+        """The pages that a read withholds, and those that it parsed for that."""
+        parsed.clear()
+        return withheld_from_external(stored, [SUMMARY, DIGEST, OPEN]), sorted(parsed)
+
+    with not_indexed(monkeypatch):
+        commit(writer, {SUMMARY: cites("Visit Summary", "Clinic Visit"), DIGEST: PLAIN + b"Edited.\n"})
+        assert withheld() == ({SUMMARY, DIGEST}, [DIGEST, SUMMARY])
+        assert withheld() == ({SUMMARY, DIGEST}, [])
+        commit(writer, {DIGEST: cites("Visit Digest", "Clinic Visit")})
+        assert withheld() == ({SUMMARY, DIGEST, OPEN}, [DIGEST])
+    derivation.drain(stored, writer)
+    settle_lineage(stored, writer)
+    assert withheld() == ({SUMMARY, DIGEST, OPEN}, [])
+    assert not derivation._PARSED[sensitivity_lineage._PARSE_KIND]
+
+
 def test_an_unindexed_page_keeps_its_new_label_on_the_path_that_it_left(stored, writer, monkeypatch):  # noqa: F811
     """Defect: a page is labelled and moved before it is indexed. A page that cites it by its earlier path is served,
     and after a delete of the moved page it is served for good."""
