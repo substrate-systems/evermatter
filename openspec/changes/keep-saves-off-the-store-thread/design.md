@@ -46,7 +46,7 @@ Terms used in this change, each with one meaning:
 - The records-routing fix. It lives on branch `perf/cheaper-saves-on-store-thread`.
 - The answer budget, its switch or the kept rows. `keep-every-write-attempt` owns them.
 
-**Load and latency target.** The load target is the drill's 20,000 pages and 10,000-link hub. The budgets are `ordinary-write-warm` at p95 under 1000 ms (`request_latency_contract.json`), and the bars of D6. On the store thread the advance and the preflight cost O(delta) in the pages changed since the context's point. Two steps are O(N), and both run off that thread: a build, which reads every page, and the widest advance, which derives every page from the states in memory (D2).
+**Load and latency target.** The load target is the drill's 20,000 pages and 10,000-link hub. The budgets are `ordinary-write-warm` at p95 under 1000 ms (`request_latency_contract.json`), and the bars of D6. On the store thread the advance costs O(delta) in the pages changed since the context's point and the pages that link to them, and so does the preflight after a change within the fixed limit. Two O(N) steps run off that thread: a build, which reads every page, and the widest advance, which derives every page from the states in memory (D2). The first preflight after a wider change is the exception: it enriches every changed page on the store thread (Known gaps).
 
 ## Decisions
 
@@ -556,6 +556,8 @@ Not switched, each because it does not change what the off arm does:
 Tests on the off arm: `test_the_corpus_a_commit_advances_equals_a_build_from_nothing[...-switch-off]`, `test_a_commit_that_this_process_never_saw_is_not_served_stale[switch-off]`, `test_a_served_save_marks_where_its_leaf_returned[switch-off]` and `test_a_refusal_whose_filter_fails_answers_as_the_store_thread_path_does`, which compares the two arms.
 
 ## Known gaps
+
+**The first save after a wide change prepares it on the store thread.** Its preflight enriches each page that changed, up to half of the corpus, and derives every relation again when more than half of the pages are reached. Other saves wait behind it. The start-up warm fills this memo off the store thread (`warm_writer_enrichment`), and nothing refills it after a wide change. The code is older than the wide advance.
 
 **An unmarked vocabulary block.** When the CPU allowance for optional advice or the call's deadline runs out, the reply leaves the vocabulary block out without a `sync: unavailable` mark. So an empty vocabulary block can mean "could not run". Not fixed here.
 
