@@ -25,7 +25,7 @@ from fastmcp import Client
 from test_collection_store_migration import OPERATOR, stop_writer
 from test_managed_collections_migration import OPERATOR_SECRET, coordinator_url  # noqa: F401
 from test_read_engine import PATIENT, built_engine, engine, release, runtime_dir  # noqa: F401
-from test_vault_store_default_migration import RELEASED, _lease_environment
+from test_vault_store_default_migration import _lease_environment
 
 from evermatter import (
     access,
@@ -165,7 +165,7 @@ def vault_root(tmp_path, monkeypatch, coordinator_url):  # noqa: F811
     for name, value in _lease_environment(tmp_path, coordinator_url).items():
         monkeypatch.setenv(name, value)
     monkeypatch.setenv(OPERATOR, OPERATOR_SECRET)
-    monkeypatch.setattr(capability, "RELEASED", RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.VAULT_STORE_DEFAULT_V1})
     if capability.vault_store_migration_platform_refusal():
         monkeypatch.setattr(capability, "sys", SimpleNamespace(platform="linux"))
     monkeypatch.setattr(server_module, "load_dotenv", lambda *a, **k: None)

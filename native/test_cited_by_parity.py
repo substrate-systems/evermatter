@@ -36,7 +36,7 @@ from test_read_page_parity import (  # noqa: F401
 
 from evermatter import freshness, read_engine_client, semantic_contract
 from evermatter import server as server_module
-from evermatter.collection_store import capability, reference_index
+from evermatter.collection_store import reference_index
 from evermatter.governance import egress
 from evermatter.governance.principal import library_scope
 from evermatter.vault_store import derivation, projector, write
@@ -79,8 +79,6 @@ def index(root, *files: str) -> None:
 
 def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root, engine, monkeypatch, corpus_cache_on):  # noqa: F811
     """A lost, doubled or misordered citation, a label that spells a value another way, or a cursor that Python rejects."""
-    monkeypatch.setattr(
-        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1, capability.COLLECTION_VIEWS_V1})
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)

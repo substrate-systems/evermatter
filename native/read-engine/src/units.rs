@@ -1060,9 +1060,12 @@ fn words(reader: &Reader, path: &str) -> Result<HashMap<String, Words>, Reason> 
     Ok(words)
 }
 
-/// The page, the name and that page's reference of the unit that each of these addresses once named
-/// (`unit_anchors.lookup`), by the address as stored. An address that never moved is absent.
-fn moved(reader: &Reader, addresses: &[String]) -> Result<HashMap<String, (String, String, Option<String>)>, Reason> {
+/// The page, the name and that page's reference of a unit, by an address that once named it.
+type Moved = HashMap<String, (String, String, Option<String>)>;
+
+/// The units that these addresses once named (`unit_anchors.lookup`), by the address as stored. An address that never
+/// moved is absent.
+fn moved(reader: &Reader, addresses: &[String]) -> Result<Moved, Reason> {
     if addresses.is_empty() || !reader.has_table("store_unit_aliases")? {
         return Ok(HashMap::new());
     }

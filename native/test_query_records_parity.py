@@ -43,7 +43,7 @@ from evermatter import (
     structured_collections,
 )
 from evermatter import server as server_module
-from evermatter.collection_store import capability, ownership, served_import
+from evermatter.collection_store import ownership, served_import
 from evermatter.collection_store import runtime as store_runtime
 from evermatter.governance import lifecycle
 from evermatter.governance.principal import owner_principal, request_scope
@@ -335,10 +335,8 @@ async def walk(asker: Asker, args: dict, rows: int) -> None:
 
 
 @pytest.fixture
-def ask(vault_root, engine, monkeypatch):  # noqa: F811
+def ask(vault_root, engine):  # noqa: F811
     """Run ``scenario(client, asker)`` against a server on the vault and an engine beside it."""
-    monkeypatch.setattr(
-        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1, capability.COLLECTION_VIEWS_V1})
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
