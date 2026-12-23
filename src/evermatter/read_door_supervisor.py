@@ -138,6 +138,11 @@ def status(manager: Any) -> dict[str, Any]:
         door = {**(found["door"] or {})}
         for command, reasons in (door.get("on_unproven") or {}).items():
             found["summary"] += f"; {command} is on, and its comparisons in this release forbid that: {'; '.join(reasons)}"
+        for command, gone in (door.get("withdrawn") or {}).items():
+            found["summary"] += (
+                f"; the worker answers {command} since {gone['since']}, because a served reply was wrong and a second read"
+                f" confirmed it ({'; '.join(gone['classes'])}): the door serves it again after its next start, or once"
+                " the owner clears it")
         ingress = manager.ingress.door.status()
         for command, rest in (ingress.get("resting") or {}).items():
             found["summary"] += (

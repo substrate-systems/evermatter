@@ -153,9 +153,9 @@ def test_the_worker_checks_the_receipts_unless_the_door_said_goodbye(vault: Path
 def test_a_door_that_ends_takes_no_new_request_and_waits_for_the_one_that_runs() -> None:
     door = Door()
     door.routes = SimpleNamespace(command=lambda _scope, _body: "read_memory")
-    assert door.takes({}, b"") and not door.idle()
+    assert door.takes(read_door.Attempt(), {}, b"") and not door.idle()
     door.close()
-    assert not door.takes({}, b"") and not door.idle()
+    assert not door.takes(read_door.Attempt(), {}, b"") and not door.idle()
     door.finished(SimpleNamespace(served=False, reason="late"), taken=True)
     assert door.idle()
     assert FINISH_SECONDS < LEAVE_SECONDS

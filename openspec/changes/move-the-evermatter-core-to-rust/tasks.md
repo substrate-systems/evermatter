@@ -35,6 +35,8 @@ Each task closes when its piece's own change archives. That change holds the pie
   - Proof: `tests/test_read_door_on.py` has an engine that is wrong, a store that moves between the two replies, and the limits in number, time and memory. `test_a_sample_of_what_the_door_served_is_compared_with_the_workers_reply` in `native/test_read_door_service.py` makes the real engine's reply wrong under the real service.
 - [x] 3.8 Before the first switch: let a door that is `on` rest as the shadow does after repeated deadlines, so that a slow engine cannot make every read wait.
   - Proof: `tests/test_read_door_on.py` counts how often a silent engine is asked, and `test_an_engine_that_hangs_makes_three_reads_wait_and_no_more` in `native/test_read_door_service.py` stops the real engine under the real service.
+- [x] 3.13 Before the first switch: give a command back to the worker once a second read confirms that the door served a wrong reply, until the door starts again or its owner clears it.
+  - Proof: `tests/test_read_door_on.py` has the confirmed difference, the ones that a second read does not confirm, the other command, the next door and the owner's way back. The native test of 3.7 does it with the real engine and socket.
 - [ ] 3.9 Turn the two commands on for the installed service, one at a time, each when it has the three results of design D10.
 - [ ] 3.10 Publish the engine with each release and keep it in a folder of its own beside the service, without making a release or an install depend on it (design D11).
   - Proof: `test_the_read_engine_cannot_hold_up_or_fail_a_release`, `test_a_retry_publishes_the_engine_wheels_of_the_first_build` and `tests/test_read_engine_by_hand.py`. This stays open until a release has put the wheels on PyPI.

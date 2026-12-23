@@ -23,9 +23,11 @@ from evermatter import (
     media_brakes,
     read_door,
     read_door_ingress,
+    read_door_process,
     read_door_shadow,
     read_door_supervisor,
     recall_canary,
+    reply_judge,
     service_ingress,
 )
 from evermatter.read_door_ingress import Rest
@@ -132,6 +134,8 @@ def on(vault, monkeypatch):
     monkeypatch.setattr(media_brakes, "short_of_memory", lambda: False)
     monkeypatch.setattr(read_door_shadow, "moment", lambda _root: ())
     monkeypatch.setattr(DOOR, "routes", read_door.Routes({"read_page": "read_memory", "query_records": "record_memory"}))
+    monkeypatch.setattr(DOOR, "withdrawn", {})
+    monkeypatch.setattr(DOOR, "doubted", None)
     service = Service(vault)
     monkeypatch.setattr(DOOR, "link", SimpleNamespace(marks=read_door.marks_of, record=service.recorded.extend, dropped=0))
     with closing(read_door_shadow.Shadow(vault)) as store:
@@ -315,8 +319,8 @@ def test_a_wrong_reply_that_the_door_served_is_found_after_the_caller_has_it(on,
             assert on.asked_by_then == 0, "the worker is asked once the reply has left"
             goes_on.set()
             found = await on.compared()
-            assert on.in_door == on.in_worker == ["read_page"], "neither answers twice"
-            assert await on.read(gets=gets) == "served", "a comparison switches nothing off"
+            assert on.in_door == on.in_worker == ["read_page"] * 2, "both read once more, and then no more"
+            assert await on.read() == "withdrawn", "a wrong reply that both reads show goes on to nobody"
             return found
 
     with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
@@ -325,8 +329,9 @@ def test_a_wrong_reply_that_the_door_served_is_found_after_the_caller_has_it(on,
     named = [reason for reason in found["blocks_a_switch"] if any(reason.startswith(part) for part in forbids)]
     assert len(named) >= len(forbids), found
     assert set(named) <= set(DOOR.status()["on_unproven"]["read_memory"])
-    said = [record.getMessage() for record in caplog.records if "read_door_served_another_reply" in record.getMessage()]
-    assert said and all(part in said[0] for part in ("command=read_memory", *named))
+    said = [record.getMessage() for record in caplog.records]
+    assert [line.split()[0] for line in said] == ["event=read_door_served_another_reply", "event=read_door_withdrew"]
+    assert all(part in line for part in ("command=read_memory", *named) for line in said)
     assert "Monday" not in str(said) and "Hidden" not in str(said)
 
 
@@ -360,7 +365,7 @@ def test_equal_replies_count_as_same_and_only_the_doors_own_read_is_recorded(on)
     (1, "right", {"same": 1}, 2),
     (2, "right", {"store_moved": 1}, 2),
     (1, "wrong", {"differs": 1}, 2),
-    (1, "shows a hidden page", {"differs": 1}, 1),
+    (1, "shows a hidden page", {"differs": 1}, 2),
     (0, "right", {"same": 1}, 1),
 ], ids=["one commit", "a commit each time", "a fault beside a commit", "a hidden page beside a commit", "no commit"])
 def test_a_commit_between_the_served_reply_and_the_workers_is_no_difference(on, monkeypatch, commits, engine, counts, asked):
@@ -386,6 +391,110 @@ def test_a_commit_between_the_served_reply_and_the_workers_is_no_difference(on, 
     got = {**found["not_compared"], **{verdict: found[verdict]["count"] for verdict in ("same", "differs")}}
     assert {verdict: count for verdict, count in got.items() if count} == counts, "both tries are one read"
     assert found["sampled"] == 1 and len(on.in_worker) == len(on.in_door) == asked
+
+
+def test_a_confirmed_wrong_reply_gives_its_command_back_to_the_worker_until_the_owner_clears_it(on, caplog):
+    """Catches a wrong reply that goes on being served, a later read that ends this like a rest, a fault of one command
+    that takes the other one with it, and a command that nobody can find out about or bring back."""
+    async def scenario():
+        async with on:
+            on.engine = lambda attempt: mcp(WRONG)
+            assert await on.read(gets=WRONG) == "served"
+            await on.compared()
+            on.engine = lambda attempt: mcp(REPLY)  # right again, and nobody asks it
+            assert [await on.read() for _ in range(5)] == ["withdrawn"] * 5 and on.in_door == ["read_page"] * 2
+            assert await on.read("query_records") == "served", "the other command goes on"
+            await on.compared()
+
+            found = DOOR.status()["withdrawn"]
+            assert list(found) == ["read_memory"] and "$.reply.body:value" in found["read_memory"]["classes"]
+            said = read_door_supervisor.status(SimpleNamespace(
+                read_door=SimpleNamespace(status=lambda: {"summary": "door healthy", "door": DOOR.status()}),
+                ingress=on.ingress))
+            assert f"the worker answers read_memory since {found['read_memory']['since']}" in said["summary"]
+            assert "$.reply.body:value" in said["summary"] and "Monday" not in str(said)
+            assert ("read_memory", "withdrawn", 5) in [
+                (line["command"], line["reason"], line["count"]) for line in said["handed_back"]]
+
+            clear = lambda name: on.door._client.post(read_door.STATUS_PATH, content=name)  # noqa: E731
+            assert (await clear(b"record_memory")).status_code == 404 and await on.read() == "withdrawn"
+            assert (await clear(b"read_memory\n")).json()["withdrawn"] == {}
+            assert await on.read() == "served"
+
+    with caplog.at_level(logging.WARNING, logger="evermatter.read_door_process"):
+        asyncio.run(scenario())
+    events = [record.getMessage().split()[0] for record in caplog.records]
+    assert events.count("event=read_door_withdrew") == events.count("event=read_door_serves_again") == 1
+
+
+#: A reply that differs only where ``EXPLAINED`` says that no caller is misled.
+EXPLAINED = {**REPLY, "invented_field": "other"}
+
+
+@pytest.mark.parametrize(("engine", "silent", "moves", "counts", "asked"), [
+    ([EXPLAINED] * 2, 0, 0, {"differs": 1}, 1),
+    ([WRONG] * 2, 0, 2, {"store_moved": 1}, 2),
+    ([HIDDEN] * 2, 0, 2, {"differs": 1}, 2),
+    ([WRONG] * 2, 1, 0, {"worker_unfinished": 1}, 1),
+    ([WRONG] * 2, 2, 0, {"differs": 1}, 2),
+    ([WRONG, REPLY], 0, 0, {"differs": 1}, 2),
+    ([WRONG, None], 0, 0, {"differs": 1}, 2),
+], ids=["an explained difference", "a commit each time", "a hidden page beside a commit each time",
+        "a worker that does not answer", "a worker that does not answer again", "a right second reply",
+        "an engine out of time"])
+def test_a_difference_that_no_second_read_confirms_leaves_the_command_with_the_door(
+    on, monkeypatch, engine, silent, moves, counts, asked,
+):
+    """Catches a command that goes back to the worker for nothing, and a wrong reply that a right one takes out of the
+    count. ``engine`` has its replies in order, ``silent`` the worker's read without an answer, and ``moves`` how many
+    of its reads come after a commit."""
+    store = {"commits": 0}
+    monkeypatch.setattr(read_door_shadow, "moment", lambda _root: (("store", 0, store["commits"]),))
+    monkeypatch.setattr(reply_judge, "EXPLAINED", {"$.reply.*:value": "an invented field"})
+    if silent:
+        monkeypatch.setattr(read_door, "SETTLE_SECONDS", 1)
+
+    def in_door(attempt):
+        reply = engine[len(on.in_door) - 1] if len(on.in_door) <= len(engine) else REPLY
+        if reply is None:
+            attempt.reason = "deadline"
+        return None if reply is None else mcp(reply)
+
+    async def in_worker():
+        while len(on.in_door) < len(on.in_worker):  # the commit comes after the engine's read, also when both read again
+            await asyncio.sleep(0)
+        if len(on.in_worker) == silent:
+            await out_of_time()
+        store["commits"] += len(on.in_worker) <= moves
+        return mcp({**REPLY, "invented_field": "one"} if EXPLAINED in engine else REPLY)
+
+    async def scenario():
+        async with on:
+            on.engine, on.worker = in_door, in_worker
+            assert await on.read(gets=engine[0]) == "served"
+            found = await on.compared()
+            assert len(on.in_worker) == len(on.in_door) == asked
+            on.engine, on.worker = (lambda attempt: mcp(REPLY)), (lambda: mcp(REPLY))
+            assert await on.read() == "served"
+            return found
+
+    found = asyncio.run(scenario())
+    got = {**found["not_compared"], **{verdict: found[verdict]["count"] for verdict in ("same", "differs")}}
+    assert {verdict: count for verdict, count in got.items() if count} == counts and found["sampled"] == 1, found
+    assert DOOR.status()["withdrawn"] == {}
+
+
+def test_the_next_door_serves_a_command_that_the_last_one_left_to_the_worker(on, monkeypatch):
+    async def scenario():
+        async with on:
+            DOOR.withdraw("read_memory", ["truth"])
+            assert await on.read() == "withdrawn"
+            door = read_door_process.Door()
+            door.routes, door.link, door.shadow = DOOR.routes, DOOR.link, DOOR.shadow
+            monkeypatch.setattr(read_door_process, "DOOR", door)
+            assert await on.read() == "served"
+
+    asyncio.run(scenario())
 
 
 def test_one_served_reply_at_a_time_is_compared_and_the_next_much_later(on):

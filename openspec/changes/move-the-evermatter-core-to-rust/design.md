@@ -126,6 +126,7 @@ Alternative rejected: a door in the worker. Its time would again be a wait for t
 | The door is dead | at once | `door_unreachable`. The manager starts another |
 | The door hangs | after 1.2 seconds | `door_silent`. The manager ends it after three probes without an answer |
 | Three reads of a command in a row are late | at once, for ten minutes | `resting`, with the reason and the end of the rest |
+| A second read confirms that a served reply was wrong | at once, until the door starts again or its owner clears it | `withdrawn`, with the classes and the time |
 | The store has a schema that this release does not know | at once: a worker that cannot open the store gives no lease | The worker's own error, as without a door |
 | The writer changes or the store is replaced during the read | after 1.2 seconds at most, and the door writes no receipt | `gate_moved`, `gate_closed` or `store_closed` |
 | The service stops or upgrades | at once, while there is a worker | The new release starts its own engine and door |
@@ -142,9 +143,11 @@ Alternative rejected: a door that forwards the request to the worker. Every live
 - One comparison runs at a time, and each read of the worker for it gets ten seconds. The next one of its command waits fifty times as long as the last one took. So for each command they take at most a fiftieth of one worker thread.
 - It rests when the shadow rests, by the same rule: under memory pressure, and after three comparisons in a row without an answer of the door in time. The canary's reads are not compared.
 - A sampled reply counts as a comparison and in no share of the answered reads, because the door has counted it as served. `sampled` gives the number. `samples` in the ingress's status says how many replies the door kept for a comparison, and why others were lost.
-- A served reply that was wrong is with its caller already. The status names the command and the reasons, and the door logs a warning with the classes. Nothing switches the command off: that is for the service's owner to decide.
+- A served reply that was wrong is with its caller already. The door logs a warning with the classes, and both processes read once more. When the two replies differ again while nothing moved, in a class that forbids a switch, the difference is confirmed. The door then hands back every read of that command (`withdrawn`), and the other command goes on. The status and the log name the command, the classes and the time, and nothing of a reply.
+- A withdrawn command stays with the worker until the door starts again. The service's owner can clear it earlier: a POST to `/internal/read-door` on the door's private socket, with the command's name as its body. No later read tries the engine, as one does after a rest, because a right reply about one page says nothing about the page that was wrong. A withdrawal without cause costs what a door that is `off` costs: the worker answers that command's reads.
+- Nothing is withdrawn for a difference that the second read does not confirm, for a store that moves both times, for a worker that does not answer in time, or for a class in `EXPLAINED`. A wrong reply that was found once still counts.
 
-Alternative rejected: a second read by the engine, as in the shadow. It would judge another reply than the caller got.
+Alternative rejected: to compare only a second read by the engine, as in the shadow. It would judge another reply than the caller got.
 
 **What the shadow counts.** One row for each read of the owner's that it compared or handed back stays in a private store beside the vault's other state, and one for each sampled reply. It holds the verdict and the places that differ, and never a value from a reply nor a name that the owner gave a field. For two replies that differ it also holds the request, with the words and paths that the caller sent. A service that logs no private content keeps no request. Any other request adds only to a count, and one that the worker did not let in counts nowhere. The store keeps the newest 20,000 rows, and beside them the newest 5,000 that forbid a switch. An older read stays in every count, by its reason, its verdict and its classes. With both switches off nothing opens the store, so its owner can then delete `.read-door-shadow.sqlite`, with its `-wal` and `-shm` files, from the vault's state folder. The service status sums all of it up for each command:
 - the share of the owner's reads that the engine answered, and the reason for each other read;
@@ -168,7 +171,7 @@ The one sentence for each command also says how many answers were not compared, 
 - fewer than 1,000 comparisons, or fewer than 100 different requests among them, as `not known yet`;
 - `too_many_not_compared`: more than one in ten of the reads that the engine answered could not be compared. It gives the count by reason.
 
-`this_release` counts only what the running release did, so it is the part that decides. A command can be `on` while it still holds reasons, for example after an upgrade. Nothing stops that command: the door logs one warning when it starts, and the status names the command and the reasons as they are now.
+`this_release` counts only what the running release did, so it is the part that decides. A command can be `on` while it still holds reasons, for example after an upgrade. They do not stop that command: the door logs one warning when it starts, and the status names the command and the reasons as they are now. Only a confirmed difference in a reply that this door served withdraws it.
 
 **Not compared.** Some reads are neither equal nor different:
 - *A commit between the two reads* explains a difference as well as a fault does. The ingress then asks both once more, and that result takes the first one's place. If the store changed again, the read is not compared (`store_moved`).

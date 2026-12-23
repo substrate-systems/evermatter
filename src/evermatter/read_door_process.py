@@ -23,6 +23,7 @@ import threading
 import time
 from collections import Counter, deque
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -37,6 +38,8 @@ log = logging.getLogger(__name__)
 #: How long the door waits between two tries while the worker, the engine or the first lease is not there yet.
 WAIT_SECONDS = 0.25
 _SAMPLES = 256
+#: The pass of a read whose command this door leaves to the worker.
+WITHDRAWN = "withdrawn"
 #: How long the reads that run may go on once the door is told to end: the ingress waits no longer for any of them.
 FINISH_SECONDS = (read_door.BUDGET_MS + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
@@ -66,6 +69,11 @@ class Door:
         self.shadow: Shadow | None = None
         #: The one served reply that waits for its comparison, by the id of its copy.
         self._held: tuple[str, Served] | None = None
+        #: The copy of the last served reply that was wrong, until both sides have read once more.
+        self.doubted: str | None = None
+        #: The commands that this door leaves to the worker: where a served reply was wrong, and since when. Only this
+        #: process knows them, so the next door begins without.
+        self.withdrawn: dict[str, dict[str, Any]] = {}
         self.waiting: str | None = "starting"
         #: The vault whose reads this process serves, once it may serve any.
         self.vault: Path | None = None
@@ -114,12 +122,33 @@ class Door:
 
     # -- the reads that run -----------------------------------------------------------------------------------------
 
-    def takes(self, scope: Any, body: bytes | None) -> bool:
+    def takes(self, attempt: read_door.Attempt, scope: Any, body: bytes | None) -> bool:
         """Whether this door answers the request. One that it takes runs until ``finished``."""
         with self._lock:
-            taken = body is not None and self.routes is not None and self.routes.command(scope, body) is not None
+            command = None if body is None or self.routes is None else self.routes.command(scope, body)
+            taken = command is not None and command not in self.withdrawn
             self._running += taken
+        if command is not None and not taken:
+            attempt.reason = WITHDRAWN
         return taken
+
+    def withdraw(self, command: str, classes: list[str]) -> None:
+        """Leave every read of the command to the worker, until ``serve_again`` or the end of this process. No read tries
+        whether the engine is right again: what it says about one page says nothing about the others."""
+        with self._lock:
+            if command in self.withdrawn:
+                return
+            since = datetime.now(UTC).isoformat(timespec="seconds")
+            self.withdrawn[command] = {"classes": classes, "since": since}
+        log.warning("event=read_door_withdrew command=%s classes=%s since=%s", command, json.dumps(classes), since)
+
+    def serve_again(self, command: str) -> bool:
+        """Serve a withdrawn command again. False when it is none."""
+        with self._lock:
+            found = self.withdrawn.pop(command, None)
+        if found is not None:
+            log.warning("event=read_door_serves_again command=%s", command)
+        return found is not None
 
     def close(self) -> None:
         """Take no request from now on."""
@@ -180,6 +209,7 @@ class Door:
                 "shadow": counted,
                 "handed_back": handed_back,
                 "on_unproven": unproven,
+                "withdrawn": dict(self.withdrawn),
                 "ready_after_seconds": None if self._ready_after is None else round(self._ready_after, 2),
                 "served": self._served,
                 "passes": dict(sorted(self._passes.items())),
@@ -237,8 +267,11 @@ class Gate:
             await self.app(scope, receive, send)
             return
         if scope["path"] == read_door.STATUS_PATH:
+            # The service's owner posts the name of a withdrawn command to have it served again.
+            named = (await _body(receive) or b"").decode("ascii", "replace").strip() if scope["method"] == "POST" else None
+            known = named is None or DOOR.serve_again(named)
             found = await asyncio.to_thread(DOOR.status)
-            await _reply(send, 200, [(b"content-type", b"application/json")], json.dumps(found).encode())
+            await _reply(send, 200 if known else 404, [(b"content-type", b"application/json")], json.dumps(found).encode())
             return
         copy = read_door.header(scope, read_door.SHADOW_HEADER)
         if copy is not None:
@@ -249,7 +282,7 @@ class Gate:
         reply: list[dict[str, Any]] = []
         body = await _body(receive)
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
-        taken = DOOR.takes(scope, body)
+        taken = DOOR.takes(attempt, scope, body)
         before = self._moment() if taken and attempt.sampled else ()
         try:
             if taken:
@@ -322,6 +355,9 @@ class Gate:
         A difference beside a change that may explain it is kept as not compared, and the ingress asks both once more.
         That copy names the ``first`` one, whose result it replaces if the two replies could be compared this time. Only
         a served read is repeated, so never a write.
+
+        A served reply that was wrong is asked about once more, too. If the two differ again while nothing moved, this
+        door serves the command no longer. If not, the first result stands: the caller got that reply.
         """
         from . import media_brakes, read_door_serve, read_door_shadow, vault
 
@@ -364,8 +400,13 @@ class Gate:
                 if compared is not None:
                     compared = read_door_shadow.settled(
                         compared, moved=moved, marked=marks is not None, again=first is not None)
-            # Then the first copy's row stands. It says that the read was not compared.
-            stands = first is not None and (compared is None or compared.verdict not in read_door_shadow.JUDGED)
+            wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
+                compared.verdict, compared.classes)
+            doubted = first is not None and first == DOOR.doubted
+            confirmed = first is not None and attempt.served and not moved and bool(wrong)
+            # When the first copy's row stands, it says that the read was not compared, or that the served reply was wrong.
+            stands = first is not None and (
+                compared is None or compared.verdict not in read_door_shadow.JUDGED or doubted and not confirmed)
             if stands:
                 pass
             elif attempt.served or attempt.owners and (let_in or worker is None):
@@ -382,11 +423,16 @@ class Gate:
             if worker is not None and time.monotonic() - worker.ended > read_door.SETTLE_SECONDS:
                 raise TimeoutError("the ingress counted this read as one the door did not answer")
             DOOR.shadow.keep(reads, tallies, instead_of=None if stands else first)
-            if sampled and compared is not None and (
-                    wrong := read_door_shadow.forbidding(compared.verdict, compared.classes)):
+            if wrong and not doubted:
                 # The caller has this reply already. The class names where it differs, and never what it says.
                 log.warning("event=read_door_served_another_reply command=%s classes=%s", command, json.dumps(wrong))
-            return first is None and compared is not None and read_door_shadow.asks_again(compared)
+            if confirmed:
+                DOOR.withdraw(command, wrong)
+            if first is not None:
+                return False
+            if sampled:
+                DOOR.doubted = copy if wrong else None
+            return bool(wrong) or compared is not None and read_door_shadow.asks_again(compared)
 
         try:
             repeat = await asyncio.to_thread(settle)

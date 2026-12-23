@@ -63,7 +63,7 @@ A switch SHALL belong to one service and rest on that service's own evidence. Ev
 
 ### Requirement: A sample of what the core serves is compared
 
-While a read command is `on`, the service SHALL compare a sample of the replies that the core has served with Python's, so that every release is judged on live requests. The rules and counts of the shadow SHALL decide. A comparison SHALL begin after the reply has left, and its number and time SHALL be bounded. It SHALL rest as the shadow does. A difference that forbids a switch SHALL show in the status and in the log, and SHALL NOT switch the command off.
+While a read command is `on`, the service SHALL compare a sample of the replies that the core has served with Python's, so that every release is judged on live requests. The rules and counts of the shadow SHALL decide. A comparison SHALL begin after the reply has left, and its number and time SHALL be bounded. It SHALL rest as the shadow does. A difference that forbids a switch SHALL show in the status and in the log.
 
 #### Scenario: The core goes wrong while it serves
 
@@ -80,6 +80,27 @@ While a read command is `on`, the service SHALL compare a sample of the replies 
 
 - **WHEN** the service has too little memory for a comparison
 - **THEN** the core goes on to serve, and no comparison runs until the rest is over
+
+### Requirement: A command goes back to Python once a served reply is proven wrong
+
+When a sampled reply differs in a class that forbids a switch, both sides SHALL read once more. If they differ in such a class again at an unmoved store, Python SHALL answer that command until the core's door starts again or the service's owner clears it. No other result SHALL do so.
+
+#### Scenario: A second read confirms the difference
+
+- **WHEN** a served reply differs in a class that forbids a switch, and both sides read once more at an unmoved store and differ again
+- **THEN** Python answers every later read of that command, and no read tries the core
+- **AND** the status and the log name the command, the class and the time, and nothing of a reply
+- **AND** the core still serves the other command
+
+#### Scenario: A second read does not confirm the difference
+
+- **WHEN** the second replies are equal, the store moves again, or Python does not answer in time
+- **THEN** the core goes on to serve the command, and a difference that was found once still counts
+
+#### Scenario: The door starts again
+
+- **WHEN** Python answers a command because of a confirmed difference, and the core's door starts again or the owner clears it
+- **THEN** the core serves the command again, and its replies are compared as before
 
 ### Requirement: The status names every reason that forbids a switch
 

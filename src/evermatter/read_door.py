@@ -67,7 +67,8 @@ SLOTS = 2
 #: The largest reply of the worker's that the ingress copies for a comparison, and so the largest one that a door serves:
 #: it never sends what no shadow could judge.
 REPLY_BYTES = 2 * 1024 * 1024
-#: The pass of a shadowed read whose two replies differ beside a change that may explain it: both read once more.
+#: The pass of a shadowed read whose two replies differ beside a change that may explain it, and of a served reply that
+#: was wrong: both read once more.
 AGAIN = "again"
 #: How long the door may take to compare a shadowed read and to keep the result, once the worker's reply ended.
 SETTLE_SECONDS = 10.0
