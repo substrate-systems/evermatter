@@ -13,7 +13,7 @@ An owner who asks for every unit of one category ("all my goals") gets the first
   - a continued page carries `offset`. When the memory changed since the first page, it carries `list_changed` and says that a unit saved or edited since then may be missing;
   - a `more` value from another search, or one that `search_memory` did not return, is refused with `INVALID_CONTINUATION`, naming what to send.
 - A page seeks after the last unit shown, in the catalogue's own order. The work per page does not grow with the number of matches, and the bound of "Limited Exact Unit Recall Bounds Parent Work" holds for each page.
-- Hybrid and vector searches, restricted callers, the governed projected path, the `find` tool, and searches with a relation, person or dimension check on the hits keep their reply.
+- Hybrid and vector searches get no count; an owner's one pages as a ranked search (change `page-through-search-results`, which also holds the owner exception to the governed continuation refusal). Restricted callers, the governed projected path, the `find` tool, and searches with a relation, person or dimension check on the hits keep their reply.
 
 ## Capabilities
 

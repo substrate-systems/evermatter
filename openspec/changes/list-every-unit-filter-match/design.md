@@ -38,14 +38,14 @@ The value carries a digest of the recall scope's freshness triple, which moves w
 
 ### D7. Who gets the list
 
-Only `search_memory` (`op_ask_memory`) asks for it, and only for an unrestricted caller with no governed projection runtime. A restricted caller's `more` keeps the content-free refusal it had. The `find` tool keeps its reply. A relation, person or dimension check on the hits, or a dimension grouping, changes which hits stand after the lane, so those searches keep their reply.
+Only `search_memory` (`op_ask_memory`) asks for it, and only for an unrestricted caller with no governed projection runtime. A restricted caller's `more` keeps the content-free refusal it had. The `find` tool keeps its reply. The owner exception to the governed continuation refusal, for this list's value and a ranked page's alike, is one modified requirement in `page-through-search-results`. A relation, person or dimension check on the hits, or a dimension grouping, changes which hits stand after the lane, so those searches keep their reply.
 
 ## Rejected alternatives
 
 - **Read every eligible unit and count it.** Exact, but each page opens every matching parent: the work grows with the matches and breaks the bound of "Limited Exact Unit Recall Bounds Parent Work".
 - **A fingerprint of the whole ordered list in the value.** It needs that whole list on every page, the same cost.
 - **Offset paging.** A save between pages shifts every offset after it, so a unit repeats or vanishes without a word.
-- **A count and a next page for ranked searches.** The fused ranking of an exact plan covers the whole category, so the count misleads, and a ranked order has no stable key. A separate change gives ranked searches a next page without a count.
+- **A count and a next page for ranked searches.** The fused ranking of an exact plan covers the whole category, so the count misleads, and a ranked order has no stable key. The change `page-through-search-results` gives ranked searches, these included, a next page without a count.
 - **Counting exactly in SQL.** The candidate SQL is a superset by design. An exact count would interpret every candidate parent, the cost this change avoids.
 - **A new index on `semantic_units.updated`.** It would speed the sort of a large category, but it changes the stored schema, which this change does not do.
 

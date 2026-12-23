@@ -33,14 +33,15 @@ The `user_summary` of a complete list SHALL be a sentence the agent can repeat t
 - **THEN** `user_summary` is "Found 25 of up to 172 matches."
 - **AND** only `next_action` mentions `more`
 
-### Requirement: Ranked And Restricted Unit Searches Keep Their Reply
+### Requirement: Ranked And Restricted Unit Searches Get No Count
 
-A hybrid or vector search, a restricted caller, a governed projected search, the `find` tool, and a search with a relation, person or dimension check or a dimension grouping on its hits SHALL keep their reply, with no `total`, `total_exact`, `offset` or `continuation`.
+A hybrid or vector search, a restricted caller, a governed projected search, the `find` tool, and a search with a relation, person or dimension check or a dimension grouping on its hits SHALL get no `total` or `total_exact` and no unit list `continuation`. An owner's ranked `search_memory` search among them SHALL page as a ranked search, as the change `page-through-search-results` specifies; the others keep their reply.
 
 #### Scenario: A ranked search gives no count
 
-- **WHEN** an exact category filter is searched with a query in hybrid or vector mode
-- **THEN** the reply carries no `total`, `total_exact`, `offset` or `continuation`
+- **WHEN** an owner searches an exact category filter with a query in hybrid or vector mode, and the page is full
+- **THEN** the reply carries no `total` or `total_exact`
+- **AND** it says "more may match" and carries a ranked page's `continuation`, whose next page repeats no hit of the first
 
 #### Scenario: A guest gets no count
 
