@@ -15,7 +15,7 @@ import json
 import math
 import random
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 GIB = 1 << 30
@@ -58,6 +58,7 @@ CAPTIONS = 20
 MEDIA_FILES_DIVISOR = 100  # the second folder holds this share of the files
 NOTES_SHARE = 0.8  # the first folder holds this share of the bytes
 MIN_NOTES = 3
+SAMPLES = {"notes": 45, "media": 5}  # text files with a word that no other file holds
 
 # Peak disk use of the first folder: its source, the client's ciphertext (x1.05), the object store
 # (x1.05) and the backup repository (x1.0), plus the cell volume and some headroom for images.
@@ -109,6 +110,7 @@ class Spec:
     ordinal: int = 0
     hidden: str | None = None  # "folder" for a file inside a hidden folder, "file" for a loose one
     marked: bool = False  # carries the sentinel phrase
+    sample: str | None = None  # a word that no other file holds
 
 
 @dataclass(frozen=True)
@@ -149,6 +151,27 @@ def word(number: int) -> str:
 def sentinel_phrase(seed: str, folder: str) -> str:
     digest = hashlib.sha256(f"{seed}:{folder}:sentinel".encode()).digest()
     return " ".join(word(int.from_bytes(digest[i : i + 4], "big") % VOCAB) for i in (0, 4, 8))
+
+
+def sample_word(seed: str, path: str) -> str:
+    """A word of five syllables. Every other generated word has three, so no other file can hold it."""
+    digest = hashlib.sha256(f"{seed}:{path}:sample".encode()).digest()
+    return word(SYLLABLES**4 + int.from_bytes(digest[:8], "big") % (SYLLABLES**5 - SYLLABLES**4))
+
+
+def with_samples(folder: str, seed: str, specs: Sequence[Spec]) -> list[Spec]:
+    """Give a word of its own to `SAMPLES` text files, one from each equal run of the text files in path order.
+
+    An import files its text by path, page after page, so equal runs put samples on every page that holds text.
+    """
+    texts = sorted(spec.path for spec in specs if spec.disposition == FILED_TEXT)
+    count = min(SAMPLES[folder], len(texts))
+    rng = random.Random(f"{seed}:{folder}:samples")
+    chosen = {texts[rng.randrange(len(texts) * k // count, len(texts) * (k + 1) // count)] for k in range(count)}
+    words = {path: sample_word(seed, path) for path in chosen}
+    if len(set(words.values())) != count:
+        raise FixtureError(f"the seed gives two samples of the {folder} folder one word")
+    return [replace(spec, sample=words.get(spec.path)) for spec in specs]
 
 
 # --- layout ---------------------------------------------------------------------------------
@@ -259,7 +282,7 @@ def layout(folder: str, *, seed: str, files: int, total_bytes: int, ceiling: int
                               ordinal=n, marked=n == 0))
         specs += [_binary(f"clips/set-{n // 50:02d}/clip-{n:04d}.dat", size, n)
                   for n, size in enumerate(sizes)]
-    return specs
+    return with_samples(folder, seed, specs)
 
 
 # --- writing --------------------------------------------------------------------------------
@@ -284,7 +307,7 @@ def _link_targets(ordinal: int, notes: int) -> list[int]:
     return found or [(ordinal + 1) % notes]
 
 
-def note_text(seed: str, ordinal: int, notes: int, attachments: int, sentinel: str | None) -> str:
+def note_text(seed: str, ordinal: int, notes: int, attachments: int, sentinel: str | None, sample: str | None = None) -> str:
     rng = random.Random(f"{seed}:note:{ordinal}")
     title = f"{word(rng.randrange(VOCAB))} {word(rng.randrange(VOCAB))}"
     links = " ".join(f"[[{word(target)}]]" for target in _link_targets(ordinal, notes))
@@ -294,6 +317,8 @@ def note_text(seed: str, ordinal: int, notes: int, attachments: int, sentinel: s
         lines.append(f"![[att-{(ordinal * 31) % attachments:05d}.dat]]\n")
     if sentinel:
         lines.append(f"Remember {sentinel}.\n")
+    if sample:
+        lines.append(f"Sample {sample}.\n")
     wanted = rng.randint(NOTE_BYTES * 2 // 3, NOTE_BYTES * 4 // 3)
     body = ""
     while len(body) < wanted:
@@ -314,9 +339,9 @@ def write_tree(root: Path, specs: Sequence[Spec], *, seed: str, sentinel: str | 
             made_directories.add(target.parent)
         if spec.kind == "note":
             chunks: Iterable[bytes] = [note_text(seed, spec.ordinal, notes, attachments,
-                                                 sentinel if spec.marked else None).encode()]
+                                                 sentinel if spec.marked else None, spec.sample).encode()]
         elif spec.kind == "caption":
-            text = f"Caption {spec.ordinal}. {word(spec.ordinal)} {sentinel if spec.marked else ''}\n"
+            text = f"Caption {spec.ordinal}. {word(spec.ordinal)} {sentinel if spec.marked else ''}\n" + (f"Sample {spec.sample}.\n" if spec.sample else "")
             chunks = [text.encode()]
         else:
             chunks = _stream(seed, spec.path, spec.size)
