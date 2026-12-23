@@ -2156,6 +2156,7 @@ def _describe_batch(root: Path) -> bool:
     from . import structured_collections
 
     foreground_priority.check_cancelled()
+    foreground_priority.yield_in_bulk()  # a request goes first, between two batches
     with closing(ContextCatalogue(root)) as catalogue:
         paths = catalogue.described_otherwise(DESCRIBE_BATCH)
         # A named fold leaves a manifest to the fold that reads the collection set.
