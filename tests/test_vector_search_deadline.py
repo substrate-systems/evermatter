@@ -187,7 +187,7 @@ def test_a_slow_step_of_the_lane_ends_at_the_deadline(
             if step != "decision":
                 held.budget = budget
             try:
-                reply = _search(made.vault, mode=mode)
+                reply = _search(made.vault, mode=mode, limit=20)  # room for the withheld page
             except find_module.SearchDeadlineReached as error:
                 refusal = error
             if step != "decision":
@@ -203,7 +203,7 @@ def test_a_slow_step_of_the_lane_ends_at_the_deadline(
         assert refusal is not None and refusal.code == "SEARCH_DEADLINE_REACHED"
         return
     assert refusal is None and reply is not None
-    assert len(reply["hits"]) == 3 and "vector" not in (reply.get("degraded") or [])
+    assert len(reply["hits"]) == PAGES and "vector" not in (reply.get("degraded") or [])
     assert "sealed" not in json.dumps(reply, default=str)
     if step == "decision":
         assert len(decided) == 1, "the lane decided no page after the deadline"
@@ -335,7 +335,8 @@ def test_a_load_that_fails_after_its_search_left_is_logged(
 
     failed = [record for record in caplog.records if "semantic-unit matrix load failed" in record.message]
     assert len(failed) == 1 and "damaged" in str(failed[0].exc_info[1])
-    assert isinstance(made.index._unit_load.exception(), ValueError)
+    error = made.index._unit_load.exception()
+    assert isinstance(error, ValueError) and error.__traceback__ is None, "its frames can hold the matrix"
 
 
 def test_a_search_loads_on_its_own_thread_while_the_service_stops(cell, monkeypatch: pytest.MonkeyPatch) -> None:
