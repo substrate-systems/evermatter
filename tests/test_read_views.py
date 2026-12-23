@@ -848,7 +848,7 @@ def test_a_search_under_the_view_returns_the_statements_of_inside_pages_only(vau
     full, viewed = _serve(scenario)
     inside, outside = pages
     assert [hit["parent_path"] for hit in full["hits"]] == [inside, outside]
-    # The same hit, and a first line that counts what it returns.
-    assert viewed["hits"] == full["hits"][:1]
+    # The same hit, ranked as if the outside page were absent, and a first line that counts what it returns.
+    assert [{**hit, "signals": None} for hit in viewed["hits"]] == [{**full["hits"][0], "signals": None}]
     assert viewed["user_summary"] == "Found 1 match."
     assert "outside" not in json.dumps(viewed) and "22222222" not in json.dumps(viewed)
