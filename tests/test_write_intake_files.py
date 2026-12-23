@@ -683,6 +683,30 @@ def test_a_kept_hand_over_that_selects_one_of_two_files_closes_when_the_vault_ho
 
 
 @pytest.mark.parametrize("cards", ["save_source"], indirect=True)
+def test_a_hand_over_names_the_text_of_a_file_that_it_did_not_select(vault: Path, cards: _Cards) -> None:
+    """Defect: the text was dropped without a word, and the kept row that held it closed."""
+    ref = cards.keep(1, 2, adopt="card-1", text="Card text.")
+    before = _kept_row(vault, ref)["arguments"]
+
+    reply = cards.redeem(ref)
+
+    chosen, other = reply["files"]
+    assert chosen["transcription"]["state"] == "recorded" and other["outcome"] == "unselected"
+    assert other["transcription"]["state"] == "not_recorded" and "not select" in other["transcription"]["reason"]
+    assert "transcription" in reply["next_action"] and "hand" in reply["next_action"], reply
+    assert reply["redeemed"] == {"ref": ref, "state": "failed"} and _kept_row(vault, ref)["arguments"] == before
+
+
+@_BOTH_LANES
+def test_a_redeem_that_gives_up_the_missing_text_closes_the_row(vault: Path, cards: _Cards) -> None:
+    cards.land(1)
+    ref = cards.keep(1, text="Card text.")
+    assert cards.redeem(ref)["redeemed"]["state"] == "kept"
+
+    assert cards.redeem(ref, options={"transcriptions": None})["redeemed"] == {"ref": ref, "state": "applied"}
+
+
+@pytest.mark.parametrize("cards", ["save_source"], indirect=True)
 @pytest.mark.parametrize(("sent", "differs"), [
     ({}, None), ({"title": "Another note"}, "title"), ({"options": {"custody_only": True}}, "custody_only"),
 ], ids=["whole", "other-title", "custody-only"])

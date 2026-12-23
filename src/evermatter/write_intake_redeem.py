@@ -754,15 +754,15 @@ def incomplete_save(arguments: Mapping[str, Any], result: Any) -> dict[str, Any]
     """The failure of a save that landed without all of its input, else None: rows or files it did not apply, or a
     text or field of a file that was there already (`mutation_terminal.input_not_recorded`)."""
     from . import write_intake
-    from .mutation_terminal import input_not_recorded
+    from .mutation_terminal import input_not_recorded, not_recorded_step
 
     if (unapplied := write_intake._incomplete_save(arguments, result)) is not None:  # noqa: SLF001 - the drainer's own
         return unapplied
     if not (names := input_not_recorded(result)):
         return None
     return {"code": write_intake.INCOMPLETE_SAVE, "committed": True,
-            "message": f"the save landed without its {', '.join(names)}, which the earlier page of a file does not hold",
-            "remediation": f"Put what is missing in a note that cites that page. {_closing_step()}"}
+            "message": f"the save landed without its {', '.join(names)}",
+            "remediation": f"{not_recorded_step(result)} {_closing_step()}"}
 
 
 def _lost_reply() -> dict[str, Any]:

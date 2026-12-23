@@ -91,6 +91,8 @@ ADOPTION_CEILING_ENV = "EVERMATTER_ADOPTION_MAX_FILE_BYTES"
 _MAX_FILE_ID_CHARS = 256
 #: Why a hand-over of a file that was there already reports a text or field as `not_recorded`.
 _PAGE_UNCHANGED = "the original was already preserved; its page is unchanged"
+#: Why a hand-over reports the text of a file that its adoption leaves out as `not_recorded`.
+_FILE_NOT_SELECTED = "the hand-over did not select this file, so neither the file nor its text was saved"
 _MAX_CONTENT_TYPE_CHARS = 255
 _MAX_ADOPTION_KEY_CHARS = 512
 _MAX_ADOPTION_TRIGGER_CHARS = 64
@@ -1875,8 +1877,11 @@ def _capture_source_adoption(
     if isinstance(prepared, dict):
         return prepared
     envelope, selected_index = prepared
-    transcript, transcript_warnings = _redacted_transcript(_transcriptions_by_file(transcriptions, files), selected_index)
+    transcripts = _transcriptions_by_file(transcriptions, files)
+    transcript, transcript_warnings = _redacted_transcript(transcripts, selected_index)
     outcomes = _adoption_outcomes(files, selected_index)
+    for index in transcripts.keys() - {selected_index}:
+        outcomes[index]["transcription"] = {"state": "not_recorded", "reason": _FILE_NOT_SELECTED}
     try:
         destination = _source_destination(vault_root, source_fields)
     except SafeFetchError as error:

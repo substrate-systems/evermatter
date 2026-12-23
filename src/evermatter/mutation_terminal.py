@@ -789,13 +789,20 @@ def says_what_it_left_out(result: Mapping[str, Any]) -> bool:
     return result.get("mutated") is True and result.get("reply_recorded") is not False
 
 
-def _not_recorded_step(leaf_result: Any) -> str | None:
+def not_recorded_step(leaf_result: Any) -> str | None:
     """What a save left out because an earlier copy answered it, and how to keep that."""
-    names = input_not_recorded(leaf_result)
-    if not names:
+    if not (names := input_not_recorded(leaf_result)):
         return None
-    return (f"Not saved: {', '.join(names)}. The page that already holds this file or text keeps its own. "
-            "To keep what was not saved, put it in a note that cites that page.")
+    leaf = leaf_result["leaf_result"] if is_canonical_terminal(leaf_result) else leaf_result
+    rows = [row for row in leaf.get("files") or () if isinstance(row, Mapping)]
+    chosen = {**leaf, "files": [row for row in rows if row.get("outcome") != "unselected"]}
+    steps = [f"Not saved: {', '.join(names)}."]
+    if input_not_recorded(chosen):
+        steps.append("The page that already holds this file or text keeps its own. "
+                     "To keep what was not saved, put it in a note that cites that page.")
+    if any(row.get("outcome") == "unselected" and "transcription" in row for row in rows):
+        steps.append("To keep the text of a file that was not selected, hand that file over with its text.")
+    return " ".join(steps)
 
 
 def is_reused_capture(leaf_result: Any) -> bool:
@@ -1120,6 +1127,8 @@ def _artifact_receipt_projection(result: Any) -> dict[str, Any]:
                 row["unverified_fields"] = unverified
         elif outcome == "unselected":
             row = {"file_id": item["file_id"], "outcome": "unselected"}
+            if (text := transcription(item.get("transcription"))) is not None:
+                row["transcription"] = text
         elif (
             outcome == "failed"
             and string(item.get("code"), limit=64)
@@ -3410,7 +3419,7 @@ def project_terminal(
         compact["next_action"] = _correction_next_action(flagged[0][0], len(flagged))
     elif (filing_step := _unfiled_record_step(records_routing)) is not None:
         compact.setdefault("next_action", filing_step)
-    if (left_out := _not_recorded_step(leaf)) is not None:
+    if (left_out := not_recorded_step(leaf)) is not None:
         compact["next_action"] = " ".join(filter(None, (left_out, compact.get("next_action"))))
     reply, operational = _agent_reply(
         compact,
