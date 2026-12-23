@@ -471,7 +471,9 @@ def test_a_store_move_repeats_each_phase_and_keeps_what_it_did_not_place(stored,
     assert new_replica.read_bytes() == b"occupied"
     new_replica.unlink()
     # A program that saves by rename leaves the same content under another inode, and so does a restore from a copy.
-    for number, entry in enumerate((f"{KB}/_Governance", f"{KB}/_access.yaml", part.parent)):
+    # The projection has already moved the part folder with its page.
+    part_folder = Path(draft.moved[part.as_posix()]).parent
+    for number, entry in enumerate((f"{KB}/_Governance", f"{KB}/_access.yaml", part_folder)):
         copy = tmp_path / f"copy {number}"
         (shutil.copytree if (stored / entry).is_dir() else shutil.copy2)(stored / entry, copy)
         (stored / entry).rename(tmp_path / f"replaced {number}")
