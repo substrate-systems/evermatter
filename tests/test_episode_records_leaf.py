@@ -349,9 +349,10 @@ def test_the_curation_door_cannot_seal_a_records_plan_but_runs_one_the_episode_s
 
 @pytest.mark.parametrize("folder", ["Withheld Readings", "Vat Readings"])
 @pytest.mark.parametrize("kind", ["append-record", "update-record"])
-def test_a_stored_record_step_shows_its_row_only_to_a_reader_of_the_collection(
+def test_a_stored_record_step_shows_its_row_only_to_the_owner(
     vault: Path, folder: str, kind: str
 ) -> None:
+    """A row's fields and classes have release rules that a stored step does not carry, also in a visible collection."""
     collection = f"Knowledge Base/Records/{folder}/_collection.md"
     with request_scope(owner_principal(surface="mcp")):
         _collection(vault, collection)
@@ -366,11 +367,10 @@ def test_a_stored_record_step_shows_its_row_only_to_a_reader_of_the_collection(
     with request_scope(RequestPrincipal(audience_id="client-a", surface="mcp")):
         shown = curation.preview(vault, run_id=run)
     (step,), (bound,) = shown["actions"], shown["binding_manifest"]
-    if folder == "Vat Readings":
-        assert (step["args"], "prepared" in bound) == (args, True)
-    else:
-        assert step == {"step_id": "s", "kind": kind, "args": egress.UNAVAILABLE_REFERENCE}
-        assert bound == {"step_id": "s", "kind": kind, "ordinal": 0, "path": egress.UNAVAILABLE_REFERENCE}
+    assert step == {"step_id": "s", "kind": kind, "args": egress.UNAVAILABLE_REFERENCE}
+    assert bound == {"step_id": "s", "kind": kind, "ordinal": 0, "path": egress.UNAVAILABLE_REFERENCE}
+    with request_scope(owner_principal(surface="mcp")):
+        assert curation.preview(vault, run_id=run)["actions"][0]["args"] == args
 
 
 def test_every_other_kind_stays_out_of_the_records_tree(vault: Path, owner) -> None:

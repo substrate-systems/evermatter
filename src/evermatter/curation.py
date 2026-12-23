@@ -3483,9 +3483,11 @@ def _bound_hash(vault_root: Path, path: str, keep: Callable[[str], bool] | None)
 def _shown_steps(root: Path, plan: Mapping[str, Any], committed: set[str]) -> tuple[list[Any], list[Any]]:
     """A plan's steps and bindings as this caller may read them.
 
-    A step holds text of the page or the row that it changes: the words to replace, the text before it, the lines to
-    restore. A restricted caller gets a step whole only when it may read every page, collection and row that the step
-    binds. Of any other step, only the id and the kind show, alike for a page that is withheld and one that is gone.
+    A step holds text of what it changes: the words to replace, the text before it, the lines to restore. A restricted
+    caller gets a step whole only when it has yet to run, changes no row, and binds only pages that the caller may read
+    and that still hold the text it was sealed on. Of any other step, only the id and the kind show, alike for a page
+    that is withheld and one that is gone. A row's fields and classes have rules of their own, and a step that has run
+    keeps text that its page may have lost on purpose, so neither shows.
     """
     from .governance import egress
 
@@ -3496,7 +3498,11 @@ def _shown_steps(root: Path, plan: Mapping[str, Any], committed: set[str]) -> tu
     marker = egress.UNAVAILABLE_REFERENCE
     kinds = {step["step_id"]: index for index, step in enumerate(steps)}
     for index, item in enumerate(bindings):
-        if _reads_binding(root, item, readable, item["step_id"] in committed):
+        if item["step_id"] not in committed and _reads_binding(root, item, readable):
+            if isinstance(prepared := item.get("prepared"), Mapping) and "renames" in prepared:
+                # Each rename lists endings of the names of files beside it, which nothing judged for this caller.
+                bindings[index] = {**item, "prepared": {
+                    key: value for key, value in prepared.items() if key != "renames"}}
             continue
         named = {"step_id": item["step_id"], "kind": item["kind"]}
         steps[kinds[item["step_id"]]] = {**named, "args": marker}
@@ -3504,33 +3510,15 @@ def _shown_steps(root: Path, plan: Mapping[str, Any], committed: set[str]) -> tu
     return steps, bindings
 
 
-def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str], bool], committed: bool) -> bool:
-    """Whether the caller may read every page, collection and row that a binding names. A place that the step has yet
-    to fill can be empty."""
-    from . import structured_collections as collections
-    from .collection_store import connection
-    from .collection_store.preview import selected_writer
-
-    prepared = held if isinstance(held := item.get("prepared"), Mapping) else {}
-    collection = prepared.get("collection_id")
-    if isinstance(collection, str) and (writer := selected_writer(root, collection)) is not None:
-        try:
-            adds = item["kind"] in {RECORDS_STEP_KIND, "add-plan"} and not committed
-            return writer.released_manifest(collection) is not None and (adds or bool(writer.released_item_keys(
-                collection, [prepared["item_key"]],
-                facade_profile="planning" if item["kind"] in PLANNING_STEP_KINDS else "records")))
-        except (collections.CollectionError, connection.CollectionStoreError, connection.CollectionStoreUnavailable):  # A store that cannot decide shows nothing.
-            return False
-    before, after = item.get("effect_before") or (), item.get("effect_after") or ()
-    empty = {row["path"] for row in before if row.get("absent") is True} | (
-        {row["path"] for row in after} - {row["path"] for row in before})
-    if item.get("expected_absent"):
-        empty.add(item["path"])
-    if committed:
-        empty = {row["path"] for row in after if row.get("absent") is True}
-    places = {item["path"], *(row["path"] for row in (*before, *after)), *(
-        prepared[name] for name in ("destination", "manifest_path") if isinstance(prepared.get(name), str))}
-    return all(readable(str(place)) and (place in empty or (root / str(place)).is_file()) for place in places)
+def _reads_binding(root: Path, item: Mapping[str, Any], readable: Callable[[str], bool]) -> bool:
+    """Whether the caller may read every page that a step has yet to change, and each still holds the text that the
+    step was sealed on. A place that the step fills is empty until then."""
+    if item["kind"] in COLLECTION_STEP_KINDS:
+        return False
+    rows = (*(item.get("effect_before") or ()), *(item.get("effect_after") or ()))
+    sealed = {str(row["path"]): None for row in rows} | {str(item["path"]): item.get("before_hash")}
+    sealed |= {str(row["path"]): row["content_hash"] for row in item.get("effect_before") or () if row.get("content_hash")}
+    return all(readable(path) and _bound_hash(root, path, None) == content for path, content in sealed.items())
 
 
 def preview(

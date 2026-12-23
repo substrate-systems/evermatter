@@ -469,18 +469,26 @@ def test_a_stored_step_shows_nothing_of_a_page_the_caller_cannot_see(root_vault:
     assert [step["kind"] for step in shown["actions"]] == [step["kind"] for step in shown["binding_manifest"]] == ["edit"]
 
 
-@pytest.mark.parametrize("committed", [False, True])
-def test_a_stored_step_on_a_page_the_caller_may_read_stays_whole(root_vault: Path, committed: bool) -> None:
+@pytest.mark.parametrize("since", ["nothing", "applied", "edited"])
+def test_a_stored_step_on_a_readable_page_shows_until_the_page_changes(root_vault: Path, since: str) -> None:
+    """A page can be opened to a caller because a line was taken out of it. The plan still holds that line."""
     with library_scope():
         page, plan = _planned_edit(root_vault)
-        if committed:
+        if since == "applied":
             _apply(root_vault, plan)
+        elif since == "edited":
+            (root_vault / page).write_text("---\ntitle: Zebra quorum lantern\n---\n\nCleaned.\n", encoding="utf-8")
     find.clear_cache()
     _withhold_from_external(root_vault, HIDDEN)
 
     with request_scope(RESTRICTED_WRITER):
-        (step,) = _curate(root_vault, "preview", run_id=plan["run_id"])["actions"]
-    assert (step["args"]["path"], step["args"]["operation"]["old_string"]) == (page, "restart order")
+        shown = _curate(root_vault, "preview", run_id=plan["run_id"])
+    (step,) = shown["actions"]
+    if since == "nothing":
+        assert (step["args"]["path"], step["args"]["operation"]["old_string"]) == (page, "restart order")
+    else:
+        assert step["args"] == egress.UNAVAILABLE_REFERENCE
+        assert not any(word in str(shown).lower() for word in TEXT)
 
 
 def test_the_undo_of_a_link_correction_shows_no_line_of_a_page_the_caller_cannot_see(root_vault: Path) -> None:
