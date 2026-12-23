@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import threading
+import time
 from collections.abc import Mapping
 from pathlib import Path, PurePosixPath
 
@@ -83,13 +84,14 @@ def declared(claim: dict) -> dict:
 
 
 class LineageCheck:
-    """One sender, a read of the parent at preparation and a recheck before publication, each with its own ceiling."""
+    """One sender, a read of the parent at preparation, and the rechecks around publication, which share one ceiling."""
 
     def __init__(self, root: Path, claim: dict):
         from . import artifact_recovery
 
         self.root = root
         self.claim = claim
+        self.recheck_left = _RECHECK_SECONDS
         self.who = artifact_recovery.delegated_principal()
         self.parent = None
 
@@ -105,7 +107,12 @@ class LineageCheck:
         return self.parent[0], {**self.claim, "verdict": "verified", "decoder": proof[1]}
 
     def require_current(self) -> None:
-        if self.parent is not None and not self._bounded_read(self._parent_is_current, _RECHECK_SECONDS):
+        if self.parent is None:
+            return
+        started = time.monotonic()
+        current = self._bounded_read(self._parent_is_current, self.recheck_left)
+        self.recheck_left -= time.monotonic() - started
+        if not current:
             raise ParentChanged
 
     def _bounded_read(self, operation, seconds: float):
@@ -177,6 +184,8 @@ class LineageCheck:
         from . import artifact_recovery
 
         _, held, descriptor, revision = self.parent
-        return self._session_active() and (
+        # The login comes last, so a login that ends during the slower binding read is still seen.
+        return (
             artifact_recovery.require_retained_binding(self.root, held, self.who, descriptor) == revision
+            and self._session_active()
         )
