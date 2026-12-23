@@ -69,8 +69,13 @@ MARK = f"<!-- exomem-record-id: {ROW_ID} -->"
     ({"type": "record", "collection_id": CID, "record_id": "the third"}, "", False),
     ({"type": "record", "record_id": ROW_ID}, "", False),
     ({record_formats.VIEW_STAMP_FIELD: "any"}, "", True),
+    ({"type": "held-record", "collection_id": CID, "held_id": ROW_ID}, "", True),
+    ({"type": "held-record", "collection_id": CID}, "", False),
+    ({}, f"---\ndescription: |\n  ```\n---\n\n{MARK}\n", True),
+    ({}, f"```\n---\n{MARK}\n```\n", False),
 ], ids=["a block of a log", "a mark in a sentence", "a mark in an example", "a mark after an example", "a row's page",
-        "another type", "no row identity", "no collection", "a view"])
+        "another type", "no row identity", "no collection", "a view", "a refused row", "no identity of a refused row",
+        "a mark after a header with a fence", "a mark in an example with a rule"])
 def test_only_the_marks_of_the_writers_make_a_page_record_text(fields, body, marked):
     """An ordinary note that explains the format, or that uses the same field names, is no copy."""
     assert (record_formats.record_text(fields, body.encode()) is not None) == marked
@@ -79,14 +84,16 @@ def test_only_the_marks_of_the_writers_make_a_page_record_text(fields, body, mar
 def collection(bound, name, text, **fields):
     """A collection of the store with one row, without any class."""
     identity, page = memory_refs.new_id(), f"{RECORDS}/{name}/_collection.md"
+    folder = (bound.root / page).parent
+    earlier = set(folder.rglob("*.md"))
     with request_scope(OWNER):
         bound.create_collection(
             page, text.replace(CID, identity).replace("title: Work", f"title: {name}"), why="fixture", scaffold=False,
         )
         bound.append_record(identity, item={"title": f"{name} one", **fields}, item_key=ROW_ID, why="fixture")
+        settled(bound.root, bound)  # A new collection owes the pages of its folder, and its views wait for them.
         views.drain_pending(bound)
-    files = (bound.root / page).parent.rglob("*.md")
-    refresh(bound, *(path.relative_to(bound.root).as_posix() for path in files))
+    refresh(bound, *(path.relative_to(bound.root).as_posix() for path in set(folder.rglob("*.md")) - earlier))
     return identity, page
 
 
@@ -181,7 +188,7 @@ def test_a_page_that_a_collection_comes_to_keep_is_no_copy_any_longer(served, wr
     settled(served, writer)
     assert withheld_from_external(served, [page, copy, OPEN]) == set()
     with monkeypatch.context() as earlier:
-        earlier.setattr(sensitivity_lineage, "_is_record_copy", lambda *given: given[1] in (page, copy, log))
+        earlier.setattr(sensitivity_lineage, "_row_copies", lambda *given: {page, copy, log} & set(given[1]))
         with writer.handle.transaction() as tx:
             tx.executemany(f"INSERT INTO {sensitivity_lineage.OWED}(key) VALUES (?)", [(page,), (copy,), (log,)])
         settle_lineage(served, writer)
@@ -194,6 +201,20 @@ def test_a_page_that_a_collection_comes_to_keep_is_no_copy_any_longer(served, wr
     settle_lineage(served, writer)
     assert withheld_from_external(served, [page, copy, OPEN]) == set()
     assert sensitivity_lineage.page_classes(served, log, digest) == (), "no page of a log names its collection"
+
+
+def test_a_page_with_a_row_of_a_later_collection_counts_as_a_copy_from_then_on(served, writer):  # noqa: F811
+    """Defect: a log with the marks of rows lies in a folder whose collection comes to the store later. It names no
+    collection, so what cites it was served until the log was saved again."""
+    restrict_external(served, HEALTH)
+    log = f"{RECORDS}/Walks/Earlier Log.md"
+    commit(writer, {DIGEST: cites("Visit Digest", log.removesuffix(".md")), OPEN: PLAIN})
+    put(served, writer, {log: note("title: Walks\ntype: note\n", f"### One\n{MARK}\n\n- Title: One\n")})
+    settled(served, writer)
+    assert withheld_from_external(served, [log, DIGEST, OPEN]) == {log}
+    collection(writer, "Walks", manifest_text())
+    settled(served, writer)
+    assert withheld_from_external(served, [log, DIGEST, OPEN]) == {log, DIGEST}
 
 
 @pytest.mark.parametrize("deleted", ["the page", "its folder"])
@@ -230,42 +251,106 @@ def opened(root):
             preview._BOUND.reset(token)
 
 
+TRAINING, PUBLICATIONS = "9ba8d1cf-d1e7-4309-95ae-cb28d7a6eea8", "5e9d1e2f-8f0a-4b6c-9d21-6f0f4a2b7c31"
+
+
+def layer_files(vault):  # noqa: F811
+    """Each kind of file that a collection layer can hold beside the pages that the store keeps: whether a collection
+    vouches for it, and one example or more. The next kind is one row."""
+    training, publications = f"{RECORDS}/Health/X3", f"{RECORDS}/Publications"
+    log, manifest, entry = ((vault / path).read_bytes() for path in (
+        f"{training}/Training Log.md", f"{training}/_collection.md", f"{publications}/Entries/entry-0-0.md"))
+    marked = note("title: Walks\ntype: note\n", f"### One\n<!-- exomem-record-id: {memory_refs.new_id()} -->\n")
+    walks, tides, moved, harbour = (f"{RECORDS}/{name}" for name in ("Walks", "Tides", "X3 copy", "Harbour"))
+    own = memory_refs.new_id()
+
+    def in_files(identity, label="", text=manifest_text()):  # noqa: B008
+        return text.replace(CID, identity).replace("\ntitle:", f"\n{label}title:", 1).encode()
+
+    def row(identity):
+        return note(f"type: record\ncollection_id: {identity}\nrecord_id: {memory_refs.new_id()}\nschema_version: 1\n"
+                    "title: One\n")
+
+    def held(identity):
+        return note(f"type: held-record\ncollection_id: {identity}\nheld_id: {ROW_ID}\n", '```json\n{"title": "One"}\n```\n')
+
+    def labelled(folder, label, identity=None):
+        named = identity or memory_refs.new_id()
+        return {f"{folder}/_collection.md": in_files(named, label), f"{folder}/Items/One.md": row(named)}
+
+    return {
+        "a collection in files with a page for each row": (True, {
+            f"{walks}/_collection.md": in_files(own), f"{walks}/Items/One.md": row(own), f"{walks}/Items/2026/Two.md": row(own),
+        }),
+        "a collection in files with a log": (True, {
+            f"{tides}/_collection.md": in_files(memory_refs.new_id(), text=log_manifest_text()), f"{tides}/Log.md": BY_HAND,
+        }),
+        "a renamed log beside its collection": (False, {f"{training}/Old Log.md": log}),
+        "a renamed page of a row": (False, {f"{publications}/Entries/Entry backup.md": entry}),
+        "a refused row": (False, {
+            f"{training}/Held/{ROW_ID}.md": held(TRAINING), f"{walks}/Held/{ROW_ID}.md": held(own),
+        }),
+        "a copied folder of a collection": (False, {f"{moved}/_collection.md": manifest, f"{moved}/Training Log.md": log}),
+        "a renamed log in a copied folder": (False, {f"{moved}/Old Log.md": log}),
+        "a copied folder below a collection in files": (False, {
+            f"{walks}/Items/X3/_collection.md": manifest, f"{walks}/Items/X3/Training Log.md": log,
+        }),
+        "a log beside a collection in files": (False, {
+            f"{RECORDS}/dataset/Old Log.md": log, f"{RECORDS}/dataset/Walks.md": marked, f"{tides}/Old Log.md": log,
+            f"{walks}/Items/Old Log.md": log,
+        }),
+        "a row of another collection": (False, {f"{walks}/Items/Other.md": row(memory_refs.new_id())}),
+        "a note": (False, {
+            f"{harbour}/Tides.md": BY_HAND, f"{walks}/Items/Tides.md": BY_HAND, f"{RECORDS}/Loose.md": PLAIN,
+            "Knowledge Base/Planning/Harbour/Idea.md": PLAIN,
+        }),
+        "a manifest alone": (False, {f"{harbour}/_collection.md": manifest}),
+        "a manifest that cannot be read": (False, {
+            f"{RECORDS}/Broken/_collection.md": note("title: Broken\ntype: collection\n"), f"{RECORDS}/Broken/Log.md": BY_HAND,
+        }),
+        "a collection in files with the identity of one in the store": (False, labelled(f"{RECORDS}/Twin", "", PUBLICATIONS)),
+        "a collection in files with a class": (False, labelled(f"{RECORDS}/Visits", f"{HEALTH}\n")),
+        "a collection in files with a class that cannot be read": (False, labelled(
+            f"{RECORDS}/Moods", "sensitivity: [no such class]\n")),
+    }
+
+
 def test_an_update_serves_nothing_that_the_release_before_withheld(vault, monkeypatch):  # noqa: F811
     """Defect: a migration of the release before gave a file that the store does not own no item, so the file was withheld.
-    The update derives it from its text, which served copies of logs with the text of the rows.
+    The update derives it from its text, which served the text of rows from each file that only its place in a collection
+    layer tells from a note.
 
-    What the update serves and the release before did not: the pages of collections whose rows have no class, and plain
-    Markdown files that no writer of records made."""
+    What the update serves and the release before did not: the pages of collections whose rows have no class, the files
+    that a collection in files names as its own, and plain Markdown files outside those layers."""
     restrict_external(vault, HEALTH)
-    folder, entry = f"{RECORDS}/Health/X3", f"{RECORDS}/Publications/Entries/entry-0-0.md"
-    by_hand = (vault / folder / "Training Log.md").read_bytes()
+    entry = (vault / f"{RECORDS}/Publications/Entries/entry-0-0.md").read_bytes()
     marked = note("title: Walks\ntype: note\n", f"### One\n<!-- exomem-record-id: {ROW_ID} -->\n\n- Title: One\n")
-    copies = {
-        **copied("Entry backup", (vault / entry).read_bytes()), **copied("Walks backup", marked),
-        f"{folder}/Training Log backup.md": by_hand,
-        f"{RECORDS}/Harbour/Training Log backup.md": by_hand,
-        f"{RECORDS}/Harbour/Tides.md": BY_HAND,
-    }
+    held = note(f"type: held-record\ncollection_id: {TRAINING}\nheld_id: {ROW_ID}\n")
+    copies = {**copied("Entry backup", entry), **copied("Walks backup", marked), **copied("Refused row", held)}
     plain, labelled = "Reference/Harbour/Walk.md", "Reference/Harbour/Visit.md"
-    #: A page of a collection whose rows are in files: the text of each row states its classes.
-    in_files = f"{RECORDS}/dataset/Walks.md"
     citer = {DIGEST: cites("Visit Digest", labelled.removesuffix(".md")), SUMMARY: cites("Visit Summary", plain[:-3])}
-    for path, body in {**copies, **citer, in_files: marked, plain: PLAIN, labelled: LABELLED}.items():
-        (vault / path).parent.mkdir(parents=True, exist_ok=True)
-        (vault / path).write_bytes(body)
+
+    def write_files(files):
+        for path, body in files.items():
+            (vault / path).parent.mkdir(parents=True, exist_ok=True)
+            (vault / path).write_bytes(body)
+
+    write_files({**copies, **citer, plain: PLAIN, labelled: LABELLED})
     build_indexes(vault)
-    every = sorted(path.relative_to(vault).as_posix() for path in vault.rglob("*.md")
-                   if not any(part.startswith(".") for part in path.relative_to(vault).parts))
-    collections = ("9ba8d1cf-d1e7-4309-95ae-cb28d7a6eea8", "5e9d1e2f-8f0a-4b6c-9d21-6f0f4a2b7c31")
+    kinds = layer_files(vault)
+
+    def every():
+        return sorted(path.relative_to(vault).as_posix() for path in vault.rglob("*.md")
+                      if not any(part.startswith(".") for part in path.relative_to(vault).parts))
 
     with release_without_graphless_text(monkeypatch), monkeypatch.context() as before:
         before.setattr(rederive, "page_domain", lambda *_given: "SELECT path FROM store_pages")
-        before.setattr(sensitivity_lineage, "_is_record_copy", lambda *_given: False)
-        before.setattr(sensitivity_lineage, "_strays", lambda *_given: set())
+        before.setattr(sensitivity_lineage, "_row_copies", lambda *_given: set())
+        before.setattr(sensitivity_lineage, "_vouched", lambda _conn, _root, files: set(files))
         assert migrate_apply(vault) == 0
         with opened(vault) as bound:
             with request_scope(OWNER):
-                for identity in collections:
+                for identity in (TRAINING, PUBLICATIONS):
                     [(page,)] = bound.connection.execute(
                         "SELECT manifest_path FROM collections WHERE collection_id = ?", (identity,),
                     ).fetchall()
@@ -273,16 +358,22 @@ def test_an_update_serves_nothing_that_the_release_before_withheld(vault, monkey
                     guards = bound.inspect_collection(identity)["lifecycle_guards"]
                     bound.revise_collection(identity, manifest_text=text, why="floor", **guards)
             settled(vault, bound)
-            withheld = withheld_from_external(vault, every)
-    assert withheld >= {plain, labelled, *(path for path in every if path.startswith(RECORDS))}
+            for _, files in kinds.values():
+                write_files(files)
+            withheld = withheld_from_external(vault, every())
+    assert withheld >= {plain, labelled, *(path for path in every() if path.startswith((RECORDS, "Knowledge Base/Planning")))}
 
     with opened(vault) as bound:
+        refresh(bound, *(path for _, files in kinds.values() for path in files))
         assert finish_upgrade(vault, bound) == 0
-        after = withheld_from_external(vault, every)
-        assert withheld - after == {
-            plain, in_files, f"{RECORDS}/dataset/_collection.md", "Knowledge Base/Planning/Work/_collection.md",
+        after = withheld_from_external(vault, every())
+        released = withheld - after
+        assert {kind: released & files.keys() for kind, (_, files) in kinds.items()} == {
+            kind: set(files) if vouched else set() for kind, (vouched, files) in kinds.items()
+        }
+        assert released.difference(*(files for _, files in kinds.values())) == {
+            plain, f"{RECORDS}/dataset/_collection.md", "Knowledge Base/Planning/Work/_collection.md",
             f"{RECORDS}/Work/_collection.md", f"{RECORDS}/Work/Items/Original.md",
-            f"{RECORDS}/Work/Held/00000000-0000-4000-8000-000000000001.md",
         }
         assert {DIGEST, labelled, *copies} <= after
         assert not any(downloads(vault, path) for path in after)

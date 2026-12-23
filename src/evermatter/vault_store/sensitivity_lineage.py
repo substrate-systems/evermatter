@@ -27,11 +27,11 @@ import time
 import uuid
 from bisect import bisect_left
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, suppress
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
 from pathlib import Path, PurePosixPath
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 from .. import relation_registry, sensitivity_classes
 from ..collection_store import schema
@@ -89,7 +89,7 @@ PATH_KEY = "\x00path:"
 #: The prefix of the claim keys that a page keeps when its text alone states its relations and links (`_text_claims`):
 #: the prefix itself, and one key for each file that its body names. Nothing answers to such a key, so it cites nothing.
 TEXT_KEY = "\x00text:"
-#: The one claim key like those of `TEXT_KEY` that a page of any kind keeps: it copies record text (`_is_record_copy`).
+#: The one claim key like those of `TEXT_KEY` that a page of any kind keeps: it copies record text (`_row_copies`).
 COPY_KEY = "\x00copy:"
 _COPY_KEY_SQL = f"(char(0) || '{COPY_KEY[1:]}')"  # a statement holds no null character
 
@@ -545,6 +545,8 @@ class _Batch:
     tx: sqlite3.Connection
     #: Items whose effective classes changed in this transaction.
     changed: set[int] = field(default_factory=set)
+    #: The pages in the trash whose placement could not be read just now (`UNTOLD`).
+    untold: set[str] = field(default_factory=set)
     #: How far the store followed today's naming rule before this batch wrote (`NAME_PROOF`). `_finish` writes it back.
     named: str | None = field(init=False)
 
@@ -948,15 +950,9 @@ def keep_deleted_inputs(tx: sqlite3.Connection, root: Path, paths: Iterable[str]
     deleting = list(paths)
     wanted = json.dumps(deleting)
     ready = owner_tables_present(tx)
-    priors: dict[str, list[str]] = {}
     if not ready:
         # The first owner pass may yield to a deletion. Its derived tables still belong to that pass.
         create_outside_tables(tx)
-        if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prior_paths'").fetchone():
-            for path, prior in tx.execute(
-                "SELECT path, prior_path FROM prior_paths WHERE path IN (SELECT value FROM json_each(?))", (wanted,),
-            ):
-                priors.setdefault(path, []).append(prior)
     with _owner_lineage_inputs(root):
         rules = claim_rules(root)
         held = frozenset(sensitivity_classes.held_keys(root))
@@ -984,13 +980,12 @@ def keep_deleted_inputs(tx: sqlite3.Connection, root: Path, paths: Iterable[str]
         if stored is None:
             stored = _stored_relation_claims(tx, rules, deleting)
         parsed = _overlay_parse(path, bytes(body))
-        names, claims = _pending_inputs(path, parsed, rules, priors.get(path, ()))
-        claims.update(stored[path])
+        names, own, _ = _stated(tx, root, held, {path: parsed})[path]
+        claims = {**_authored_claims(path, parsed, rules), **stored[path]}
         keys = {(name, 0) for name in names} | {(key, 1) for key, reverse in claims if reverse}
         forward = {key for key, reverse in claims if not reverse}
         label = own_classes(parsed.frontmatter, held)
-        own = parsed.own(held)
-        known = set(own) | _retired_classes(tx, names, claims=True)
+        known = own | _retired_classes(tx, names, claims=True)
         if live:
             known |= _classes(tx, item)
             keys.update(tx.execute(_REMOVED_NAMES, (item,)))
@@ -1128,7 +1123,7 @@ def _plan_removals(conn: sqlite3.Connection, root: Path, limit: int) -> _Plan:
     found = _overlay_seeds(conn, root, removals=False)
     reason = found if isinstance(found, str) else None
     if reason is None:
-        seeds, _, pending, rules = found
+        seeds, _, pending, stated, rules = found
         external = set(_up(conn, seeds, OVERLAY_ITEMS + 1))
         if len(external) > OVERLAY_ITEMS:
             reason = "a recent change reaches more items than one read can check"
@@ -1141,10 +1136,9 @@ def _plan_removals(conn: sqlite3.Connection, root: Path, limit: int) -> _Plan:
     reversed_on: dict[str, set[str]] = {}
     linking: dict[str, set[str]] = {}
     for path, page in pending.items():
-        names, stated = _pending_inputs(path, page, rules)
-        for key in names:
+        for key in stated[path].names:
             answers.setdefault(key, set()).add(path)
-        for key, reverse in stated:
+        for key, reverse in _authored_claims(path, page, rules):
             if reverse:
                 reversed_on.setdefault(key, set()).add(path)
         for target in page.links:
@@ -1458,7 +1452,7 @@ def move_items(
     tx.executemany(f"UPDATE OR IGNORE {OWED} SET key = ? WHERE key = ?", keys)
     # A file that could not be read is tried again where it is now.
     tx.executemany("UPDATE OR REPLACE store_meta SET key = ? WHERE key = ?", [
-        (UNREAD + new, UNREAD + old) for old, new in moved.items()
+        (mark + new, mark + old) for old, new in moved.items() for mark in (UNREAD, UNTOLD)
     ])
     spellings: dict[str, set[str]] = {}
 
@@ -1773,7 +1767,7 @@ def derive_pages(
             unread.append(path)
     gone = [path for path, body in bodies.items() if body is None]
     # The path that a page moved to can derive in a later batch, and it can hold the item of a page that was deleted.
-    moves = {path: target for path in gone if (target := _moved_to(tx, path)) is not None}
+    moves = _moved_to(tx, gone)
     for (path,) in tx.execute(
         "SELECT key FROM sensitivity_items WHERE retired = 1 AND key IN (SELECT value FROM json_each(?))",
         (json.dumps([*moves.values(), *(path for path, body in bodies.items() if body is not None)]),),
@@ -1790,9 +1784,7 @@ def derive_pages(
         _derive_page(batch, root, rules, held, path, body)
     for path in unread:
         _count_as_unknown(batch, root, path, None)
-    _pay(tx, wanted)
-    now = str(time.time_ns())
-    tx.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", [(UNREAD + path, now) for path in unread])
+    _pay(batch, wanted, unread)
     _finish(batch)
 
 
@@ -1801,17 +1793,27 @@ def derive_pages(
 UNREAD = "sensitivity_unread:"
 #: The marks of `UNREAD` in `store_meta`.
 _UNREAD_MARKS = f"store_meta WHERE key >= '{UNREAD}' AND key < '{UNREAD[:-1]};'"
+#: The same for a page in the trash that is derived without the path it was deleted from, because its placement cannot be
+#: read (`trash_metadata.trashed_from`). It is tried again like such a file, and it does not count as unknown.
+UNTOLD = "sensitivity_untold:"
+_UNTOLD_MARKS = f"store_meta WHERE key >= '{UNTOLD}' AND key < '{UNTOLD[:-1]};'"
+#: The marks of `UNREAD` and `UNTOLD`, between which no other key lies: what the next tries follow.
+_RETRY_MARKS = f"store_meta WHERE key >= '{UNREAD}' AND key < '{UNTOLD[:-1]};'"
 #: How long files that could not be read rest before a batch tries them again. A file that stays broken then costs one
 #: batch in this time, whatever the number of such files.
 UNREAD_WAIT_SECONDS = 60
 
 
-def _pay(tx: sqlite3.Connection, paths: Iterable[str]) -> None:
-    """Clear the debt and the mark of each page at `paths`, which this transaction derives, removes or counts as
-    unknown."""
-    done = json.dumps(list(paths))
+def _pay(batch: _Batch, paths: Iterable[str], unread: Iterable[str] = ()) -> None:
+    """Clear the debt and the marks of each page at `paths`, which this transaction derives, removes or counts as
+    unknown, and mark what a later try can read: the files at `unread`, and the placements that told nothing."""
+    tx, done, now = batch.tx, json.dumps(list(paths)), str(time.time_ns())
     tx.execute(f"DELETE FROM {OWED} WHERE key IN (SELECT value FROM json_each(?))", (done,))
-    tx.execute(f"DELETE FROM store_meta WHERE key IN (SELECT '{UNREAD}' || value FROM json_each(?))", (done,))
+    tx.execute("DELETE FROM store_meta WHERE key IN (SELECT m.value || p.value FROM json_each(?) m, json_each(?) p)",
+               (json.dumps([UNREAD, UNTOLD]), done))
+    tx.executemany("INSERT INTO store_meta(key, value) VALUES (?, ?)", [
+        *((UNREAD + path, now) for path in unread), *((UNTOLD + path, now) for path in batch.untold),
+    ])
 
 
 #: What storage raised, and not the page: the page keeps its debt, so nothing that cites it is served.
@@ -1842,7 +1844,7 @@ def _derive_alone(
                 type(raised[0]).__name__)
     batch = _Batch(tx)
     _count_as_unknown(batch, root, path, body)
-    _pay(tx, [path])
+    _pay(batch, [path])
     _finish(batch)
 
 
@@ -1856,7 +1858,7 @@ def _count_as_unknown(batch: _Batch, root: Path, path: str, body: bytes | None) 
     if tx.execute("SELECT 1 FROM sensitivity_items WHERE key = ? AND retired = 1", (path,)).fetchone():
         _remove(batch, path)
     item = _item(tx, path)
-    _add_names(batch, item, _told_names(tx, root, path, body).difference(
+    _add_names(batch, item, _told_names(batch, root, path, body).difference(
         name for (name,) in tx.execute("SELECT lookup_key FROM sensitivity_names WHERE item_id = ?", (item,))
     ))
     _set_own(batch, item, {sensitivity_classes.UNKNOWN}.union(cls for (cls,) in tx.execute(
@@ -1868,27 +1870,93 @@ def _count_as_unknown(batch: _Batch, root: Path, path: str, body: bytes | None) 
         )
 
 
-def _stored_names(tx: sqlite3.Connection, root: Path, path: str) -> tuple[list[str | None], list[str]]:
-    """What the store tells of the page at `path` besides its text: its identity, which is None for a page without one,
-    and the paths that it had before. The first list is empty for a page that the reference scan does not read, such as
-    one in the trash: only its text tells its identity, and only its placement the path that it was deleted from."""
+class _Stored(NamedTuple):
+    """What the store tells of a page besides its text (`_stored_names`)."""
+
+    identities: set[str]
+    #: The paths that the page had before.
+    priors: set[str]
+    #: Whether its placement in the trash could not be read just now, so a later try can tell one path more.
+    untold: bool
+
+
+def _stored_names(conn: sqlite3.Connection, root: Path, paths: Iterable[str]) -> dict[str, _Stored]:
+    """What the store tells of each page at `paths` besides its text. For a page that the reference scan does not read,
+    such as one in the trash, only its placement tells the path that it was deleted from."""
     from .. import trash_metadata
+    from ..governance import trusted_views
 
-    deleted_from = trash_metadata.trashed_from(root, path)
-    return (
-        [row[0] for row in tx.execute("SELECT exomem_id FROM identities WHERE path = ?", (path,))],
-        [*(row[0] for row in tx.execute("SELECT prior_path FROM prior_paths WHERE path = ?", (path,))),
-         *(() if deleted_from is None else (deleted_from,))],
-    )
+    census = trash_metadata.PlacementCensus(root)
+    found: dict[str, _Stored] = {}
+    for path in paths:
+        deleted_from, untold = trash_metadata.trashed_from(census, path)
+        found[path] = _Stored(set(), set() if deleted_from is None else {deleted_from}, untold)
+    wanted = json.dumps(list(found))
+    for path, identity in conn.execute(
+        f"SELECT path, exomem_id FROM {trusted_views.source(conn, 'identities')} "
+        "WHERE path IN (SELECT value FROM json_each(?)) AND exomem_id IS NOT NULL", (wanted,),
+    ):
+        found[path].identities.add(identity)
+    # A deletion can come before the first owner pass has created this table.
+    if conn.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'prior_paths'").fetchone():
+        for path, prior in conn.execute(
+            f"SELECT path, prior_path FROM {trusted_views.source(conn, 'prior_paths')} "
+            "WHERE path IN (SELECT value FROM json_each(?))", (wanted,),
+        ):
+            found[path].priors.add(prior)
+    return found
 
 
-def _told_names(tx: sqlite3.Connection, root: Path, path: str, body: bytes | None) -> set[str]:
+class _Stated(NamedTuple):
+    """The names that a page answers to and the classes that it holds by itself (`_stated`)."""
+
+    names: set[str]
+    own: set[str]
+    #: Whether it holds the unknown marker as a copy of record text.
+    copied: bool
+
+
+def _stated(
+    conn: sqlite3.Connection, root: Path, held: frozenset[str], pages: Mapping[str, _Pending],
+    untold: set[str] | None = None,
+) -> dict[str, _Stated]:
+    """What each of `pages` answers to and what it holds by itself.
+
+    The derivation of a page stores exactly this, and until then the overlay and a deletion ask for it. So a page
+    protects the same citers whatever it waits for. The statements do not grow in number with the pages. `untold` takes
+    the pages that a later try can give one name more."""
+    from .. import memory_refs, page_lineage
+
+    stored, copies = _stored_names(conn, root, pages), _row_copies(conn, pages)
+    found: dict[str, _Stated] = {}
+    for path, page in pages.items():
+        front, (identities, priors, missed) = page.frontmatter, stored[path]
+        if missed and untold is not None:
+            untold.add(path)
+        # The reference tables hold no row for a page that their scan does not read, and an older one for a page that
+        # waits.
+        own_identity = memory_refs.read_identity(front).id
+        if own_identity is not None:
+            identities.add(own_identity)
+        if front is not None:
+            priors.update(page_lineage.prior_paths(front, path))
+        names = {PATH_KEY + path} | page_names(path, page.title, None, priors)
+        for identity in identities:
+            names |= page_names(path, None, identity, ())
+        copied = path in copies
+        found[path] = _Stated(names, {*page.own(held), *((sensitivity_classes.UNKNOWN,) if copied else ())}, copied)
+    return found
+
+
+def _told_names(batch: _Batch, root: Path, path: str, body: bytes | None) -> set[str]:
     """The names of the page at `path` that its text `body` and the store's tables tell, for a page that does not
     derive. `body` is None for a file that cannot be read.
 
     Each reader of the text fails alone, so the names that the others tell do not wait for it.
     """
     from .. import memory_refs, page_lineage, vault
+
+    tx = batch.tx
 
     def told(read: Callable[..., Any], *given: Any) -> list[Any]:
         try:
@@ -1905,9 +1973,11 @@ def _told_names(tx: sqlite3.Connection, root: Path, path: str, body: bytes | Non
     if not titles:
         titles = [title for (title,) in tx.execute("SELECT title FROM pages WHERE path = ?", (path,))]
     fronts = [front or {} for front, _ in page]
-    identities, priors = _stored_names(tx, root, path)
-    identities += [note.id for front in fronts for note in told(memory_refs.read_identity, front)]
-    priors += [prior for front in fronts for paths in told(page_lineage.prior_paths, front, path) for prior in paths]
+    identities, priors, untold = _stored_names(tx, root, (path,))[path]
+    if untold:
+        batch.untold.add(path)
+    identities.update(note.id for front in fronts for note in told(memory_refs.read_identity, front) if note.id)
+    priors.update(prior for front in fronts for paths in told(page_lineage.prior_paths, front, path) for prior in paths)
     names = {PATH_KEY + path} | page_names(path, None, None, priors)
     for title in titles:
         names.update(*told(page_names, path, title, None, ()))
@@ -1916,58 +1986,46 @@ def _told_names(tx: sqlite3.Connection, root: Path, path: str, body: bytes | Non
     return names
 
 
-def _moved_to(tx: sqlite3.Connection, path: str) -> str | None:
-    """Where the store holds the page that last left `path`, by the audit trail; None when it was deleted, or when the
-    trail does not say that the page left.
+def _moved_to(conn: sqlite3.Connection, paths: Iterable[str]) -> dict[str, str]:
+    """Where the store holds each page that last left one of `paths`, by the audit trail. It names no page that was
+    deleted, and none of which the trail does not say that it left.
 
     A move writes a row for its old path, and as the next row the one for its new path (`write._Trail.moved`)."""
+    from ..governance import trusted_views
     from .write import ENDS_A_LIFE
 
-    left = tx.execute(
-        "SELECT seq, operation FROM store_audit WHERE path = ? ORDER BY revision DESC, seq DESC LIMIT 1", (path,),
-    ).fetchone()
-    if left is None:
-        return None
-    while left is not None:
-        seq, operation = left
-        moved = tx.execute(
-            "SELECT path FROM store_audit WHERE seq = ? AND from_path = ?", (seq + 1, path),
-        ).fetchone() if operation == "move" else None
-        if moved is None:
-            return None
-        path = moved[0]
-        # The page can have moved on since.
-        left = tx.execute(
-            f"SELECT seq, operation FROM store_audit WHERE path = ? AND seq > ? AND {ENDS_A_LIFE} ORDER BY seq LIMIT 1",
-            (path, seq + 1),
-        ).fetchone()
-    return path if tx.execute("SELECT 1 FROM store_pages WHERE path = ?", (path,)).fetchone() is not None else None
+    wanted = list(paths)
+    # `ended` is the row that says what became of the page at `path`. The page can have moved on since.
+    return {} if not wanted else dict(conn.execute(
+        "WITH RECURSIVE trail(origin, path, ended) AS ("
+        "SELECT j.value, j.value, (SELECT seq FROM store_audit WHERE path = j.value ORDER BY revision DESC, seq DESC "
+        "LIMIT 1) FROM json_each(?) j "
+        "UNION ALL SELECT t.origin, m.path, (SELECT seq FROM store_audit WHERE path = m.path AND seq > m.seq "
+        f"AND {ENDS_A_LIFE} ORDER BY seq LIMIT 1) FROM trail t "
+        "CROSS JOIN store_audit o ON o.seq = t.ended AND o.operation = 'move' "
+        "CROSS JOIN store_audit m ON m.seq = t.ended + 1 AND m.from_path = t.path) "
+        "SELECT t.origin, t.path FROM trail t WHERE t.ended IS NULL AND t.path != t.origin AND EXISTS("
+        f"SELECT 1 FROM {trusted_views.source(conn, 'store_pages_meta')} p WHERE p.path = t.path)",
+        (json.dumps(wanted),),
+    ))
 
 
 def _derive_page(
     batch: _Batch, root: Path, rules: ClaimRules, held: frozenset[str], path: str, body: bytes,
 ) -> None:
-    from .. import memory_refs, page_lineage
-
     tx = batch.tx
     item = _item(tx, path)
     # The graph keeps no rows for a page in the trash, a file that the store does not own or a page that it cannot
     # parse. The relations and the links of such a page are in its text alone.
     text = _text_alone(tx, path)
     page = _overlay_parse(path, body) if text else _header_parse(path, body)
-    # The reference tables hold no row for a page that their scan does not read, such as one in the trash. Its identity
-    # and its earlier paths are in its text alone.
-    identities, priors = _stored_names(tx, root, path)
-    identity = identities[0] if identities else memory_refs.read_identity(page.frontmatter).id
-    if page.frontmatter is not None:
-        priors += page_lineage.prior_paths(page.frontmatter, path)
-    _set_names(batch, item, {PATH_KEY + path} | page_names(path, page.title, identity, priors))
-    copied = _is_record_copy(tx, path, page)
+    names, own, copied = _stated(tx, root, held, {path: page}, batch.untold)[path]
+    _set_names(batch, item, names)
     _set_claims(batch, item, {
         **_authored_claims(path, page, rules), **stored_relation_claims(tx, rules, path),
         **(_text_claims(page) if text else {}), **({(COPY_KEY, 0): ""} if copied else {}),
     })
-    _set_own(batch, item, {*page.own(held), *((sensitivity_classes.UNKNOWN,) if copied else ())})
+    _set_own(batch, item, own)
     tx.execute(
         "UPDATE sensitivity_items SET content = ?, label = ? WHERE item_id = ?",
         (hashlib.sha256(body).hexdigest(),
@@ -1975,70 +2033,101 @@ def _derive_page(
     )
 
 
-def _is_record_copy(conn: sqlite3.Connection, path: str, page: _Pending) -> bool:
-    """Whether the page at `path`, whose text a writer of record pages made, is a copy that no row gives its classes.
+def _row_copies(conn: sqlite3.Connection, pages: Mapping[str, _Pending]) -> set[str]:
+    """Those of `pages` whose text a writer of record pages made, and that are copies which no row gives its classes.
 
     Each row that the store holds gives its classes to the pages that its collection keeps, and to each page with the
     identity of a summary (`_shown_claims`). Any other page with rows of the store is a copy, and its text does not
     say what the store knows of the rows, so it counts as unknown. A collection whose rows are in files has no floor,
     and its text states the classes of each row. So a page of it, which can only be in a collection layer, says all
-    there is. No reader proves the classes of another page there (`_strays`).
+    there is. No reader proves the classes of another page there (`_vouched`).
     """
     from .. import memory_refs
     from ..collection_store import governance
     from ..collection_store import ownership as collection_ownership
 
-    if page.records is None:
-        return False
-    identity = memory_refs.read_identity(page.frontmatter).id
-    summary = None if identity is None else conn.execute(
-        "SELECT manifest_path, source_path, layout, view_mode FROM collections WHERE collection_id = ?", (identity,),
-    ).fetchone()
-    if summary is not None and governance.shared_row_path(summary) == summary[0]:
-        return False
-    if not collection_ownership.relevant(path):
-        return True
-    if _kept_by_collections(conn, (path,)):
-        return False
-    found = page.records
-    return found.stamped or conn.execute(
-        "SELECT EXISTS(SELECT 1 FROM collections WHERE collection_id = ?1) OR EXISTS("
-        "SELECT 1 FROM collections c CROSS JOIN items i ON i.collection_id = c.collection_id "
-        "AND i.item_key IN (SELECT value FROM json_each(?2)))", (found.collection, json.dumps(found.rows)),
-    ).fetchone()[0]
+    marked = {path: page.records for path, page in pages.items() if page.records is not None}
+    if not marked:
+        return set()
+    identities = {path: memory_refs.read_identity(pages[path].frontmatter).id for path in marked}
+    shown = {identity for identity, *summary in conn.execute(
+        "SELECT collection_id, manifest_path, source_path, layout, view_mode FROM collections "
+        "WHERE collection_id IN (SELECT value FROM json_each(?))",
+        (json.dumps(sorted(filter(None, identities.values()))),),
+    ) if governance.shared_row_path(tuple(summary)) == summary[0]}
+    found = {path for path in marked if identities[path] not in shown}
+    inside = {path for path in found if collection_ownership.relevant(path)}
+    if inside:
+        kept = _kept_by_collections(conn, inside)
+        rows = [[path, marked[path].collection, marked[path].rows] for path in sorted(inside - kept) if not marked[path].stamped]
+        known = {path for (path,) in conn.execute(
+            "SELECT j.value->>0 FROM json_each(?) j WHERE EXISTS("
+            "SELECT 1 FROM collections WHERE collection_id = j.value->>1) OR EXISTS("
+            "SELECT 1 FROM collections c CROSS JOIN items i ON i.collection_id = c.collection_id "
+            "AND i.item_key IN (SELECT value FROM json_each(j.value, '$[2]')))", (json.dumps(rows),),
+        )} if rows else set()
+        found -= kept | {path for path, *_ in rows if path not in known}
+    return found
 
 
 def _kept_by_collections(conn: sqlite3.Connection, paths: Iterable[str]) -> set[str]:
-    """Those of `paths` that a collection of the store keeps: its manifest, its log and its views."""
+    """Those of `paths` that a collection of the store keeps: its manifest, its log and its views. The page of a row that
+    it refused is not among them, because no row gives that page its classes."""
     from ..collection_store import views
 
     paths = tuple(paths)
     return {*views.owned_view_paths(conn, paths), *(path for (path,) in conn.execute(
         "SELECT value FROM json_each(?) j WHERE EXISTS("
         "SELECT 1 FROM collections WHERE j.value IN (manifest_path, source_path))", (json.dumps(paths),),
-    ))}
+    ))} - {path for (path,) in conn.execute(
+        "SELECT path FROM projection_state WHERE kind = 'held' AND path IN (SELECT value FROM json_each(?))",
+        (json.dumps(paths),),
+    )}
 
 
-def _strays(conn: sqlite3.Connection, paths: Iterable[str]) -> set[str]:
-    """Those of `paths` that lie in a collection layer and belong to no collection.
+def _vouched(conn: sqlite3.Connection, root: Path, files: Mapping[str, str | None]) -> set[str]:
+    """Those of `files`, each with the hash of its text, that lie outside the collection layers or that a collection
+    there names as its own.
 
-    A log that its owner wrote by hand carries no mark of a writer, so nothing tells a copy of it from another page. The
-    store proves no classes for such a file, whatever its text says; what cites the file takes the classes that its text
-    gives. A file under the manifest of a collection whose rows are in files is a page of that collection.
+    Only a collection says what a file in its layer holds, so the store proves no classes for any other file there,
+    whatever its text says: a renamed copy of a log, a note, a row that was refused. What cites such a file takes the
+    classes that its text gives. A collection of the store names what it keeps. A collection whose rows are in files
+    names what its reader takes for its own (`record_formats.lists_file`). It names nothing when its manifest carries the
+    identity of a collection of the store, which makes it a copy, or a class, which its files do not state.
     """
+    from .. import record_formats, record_item_cache
+    from .. import structured_collections as collections
     from ..collection_store import ownership as collection_ownership
 
-    found = {path for path in paths if collection_ownership.relevant(path)}
-    if not found:
-        return found
-    manifests = {path: [f"{folder}/_collection.md" for folder in PurePosixPath(path).parents] for path in found}
-    in_store = dict(conn.execute(
-        "SELECT j.value, EXISTS(SELECT 1 FROM collections c WHERE c.manifest_path = j.value) AS kept "
-        "FROM json_each(?) j WHERE kept OR EXISTS(SELECT 1 FROM sensitivity_items i WHERE i.key = j.value AND i.retired = 0)",
-        (json.dumps(sorted(set().union(*manifests.values()))),),
-    ))
-    found = {path for path in found if next((in_store[above] for above in manifests[path] if above in in_store), True)}
-    return found - _kept_by_collections(conn, found)
+    layered = {path for path in files if collection_ownership.relevant(path)}
+    rest = layered - _kept_by_collections(conn, layered) if layered else layered
+    if not rest:
+        return set(files)
+    above: dict[str, list[str]] = {}
+    for path in sorted(rest):
+        for folder in PurePosixPath(path).parents:
+            above.setdefault(f"{folder}/{collections.MANIFEST_FILENAME}", []).append(path)
+    manifests = {}
+    for path, content in conn.execute(
+        "SELECT i.key, i.content FROM sensitivity_items i WHERE i.key IN (SELECT value FROM json_each(?)) "
+        "AND i.retired = 0 AND NOT EXISTS("
+        f"SELECT 1 FROM sensitivity_support s WHERE s.item_id = i.item_id AND s.basis = '{OWN}')",
+        (json.dumps(list(above)),),
+    ):
+        with suppress(Exception):  # A manifest that cannot be read names nothing.
+            data, digest, _guard = record_item_cache.read_item(root, path, limit=collections._MAX_MANIFEST_BYTES)
+            if digest == content:
+                manifests[path] = collections.parse_manifest_bytes(root, path, data)
+    of_store = {cid for (cid,) in conn.execute(
+        "SELECT collection_id FROM collections WHERE collection_id IN (SELECT value FROM json_each(?))",
+        (json.dumps([manifest.collection_id for manifest in manifests.values()]),),
+    )} if manifests else set()
+    for path, manifest in manifests.items():
+        for file in above[path] if manifest.collection_id not in of_store else ():
+            with suppress(Exception):  # Nor does one whose file cannot be read, or holds a row of another collection.
+                if file in rest and record_formats.lists_file(root, manifest, file, files[file] or ""):
+                    rest.discard(file)
+    return set(files) - rest
 
 
 def _text_alone(tx: sqlite3.Connection, path: str) -> bool:
@@ -2519,7 +2608,7 @@ def prove_owed_rows(tx: sqlite3.Connection, root: Path, collection_id: str, limi
 
 _LINKS_STAMP = "sensitivity_links:"
 _LINKS_PENDING = (
-    "SELECT c.collection_id, c.manifest_version, m.value FROM collections c "
+    "SELECT c.collection_id, c.manifest_version, m.value, c.manifest_path FROM collections c "
     "LEFT JOIN store_meta m ON m.key = ? || c.collection_id "
     "WHERE (m.value IS NULL OR substr(m.value, 1, instr(m.value, ':') - 1) != CAST(c.manifest_version AS TEXT))"
 )
@@ -2529,7 +2618,7 @@ def owe_changed_collections(
     tx: sqlite3.Connection, known: _Collections, collection_id: str | None = None,
 ) -> None:
     """Owe every row of a collection whose inheriting link fields or showing page changed since its rows derived, and
-    each page of a changed collection that can count as a copy no longer, or from now on (`_is_record_copy`)."""
+    each page of a changed collection that can count as a copy no longer, or from now on (`_row_copies`)."""
     from .. import memory_refs
 
     if tx.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'collections'").fetchone() is None:
@@ -2537,7 +2626,7 @@ def owe_changed_collections(
     sql, args = _LINKS_PENDING, (_LINKS_STAMP,)
     if collection_id is not None:
         sql, args = sql + " AND c.collection_id = ?", (*args, collection_id)
-    for cid, version, stamp in tx.execute(sql, args).fetchall():
+    for cid, version, stamp, manifest in tx.execute(sql, args).fetchall():
         # The durable version finds changed headers. Only a different claim digest owes their rows.
         links = known.digest(cid)
         if stamp is None or stamp.partition(":")[2] != links:
@@ -2547,11 +2636,22 @@ def owe_changed_collections(
             tx.execute(f"INSERT OR IGNORE INTO {OWED}(key) SELECT i.key FROM sensitivity_names n JOIN sensitivity_items i "
                        "ON i.item_id = n.item_id WHERE n.lookup_key = ? AND i.retired = 0 AND (i.key < '/' OR i.key >= '0')",
                        (identity,))
-        # A page counted as a copy until its collection came, or moved with its folder, to the page's path.
+            # So does a page in its folder that names one of its rows and not the collection.
+            folder = manifest.rpartition("/")[0]
+            below = [key for (key,) in tx.execute(
+                "SELECT key FROM sensitivity_items i WHERE key >= ? AND key < ? AND retired = 0 AND NOT EXISTS("
+                f"SELECT 1 FROM sensitivity_support s WHERE s.item_id = i.item_id AND s.basis = '{OWN}' AND s.class = ?)",
+                (f"{folder}/", f"{folder}0", sensitivity_classes.UNKNOWN),
+            )]
+            tx.executemany(f"INSERT OR IGNORE INTO {OWED}(key) VALUES (?)", [
+                (key,) for key in sorted(set(below) - _kept_by_collections(tx, below))
+            ])
+        # A page counted as a copy until its collection came, or moved with its folder, to the page's path. The page of a
+        # refused row stays one (`_kept_by_collections`).
         tx.execute(
             f"INSERT OR IGNORE INTO {OWED}(key) SELECT i.key FROM sensitivity_items i JOIN sensitivity_support s "
             f"ON s.item_id = i.item_id AND s.basis = '{OWN}' AND s.class = ?1 WHERE i.key IN ("
-            "SELECT path FROM projection_state WHERE collection_id = ?2 "
+            "SELECT path FROM projection_state WHERE collection_id = ?2 AND kind != 'held' "
             "UNION SELECT view_path FROM items WHERE collection_id = ?2 AND view_path IS NOT NULL "
             "UNION SELECT manifest_path FROM collections WHERE collection_id = ?2 "
             "UNION SELECT source_path FROM collections WHERE collection_id = ?2)", (sensitivity_classes.UNKNOWN, cid),
@@ -2647,30 +2747,33 @@ def page_debt(conn: sqlite3.Connection, limit: int) -> list[str]:
     )]
 
 
-def unread_pages(conn: sqlite3.Connection, limit: int) -> list[str]:
-    """The first `limit` files, by path, that the last try could not read."""
-    return [row[0].removeprefix(UNREAD) for row in conn.execute(
-        f"SELECT key FROM {_UNREAD_MARKS} ORDER BY key LIMIT ?", (limit,),
-    )]
+def unread_pages(conn: sqlite3.Connection, limit: int, marks: str = _UNREAD_MARKS) -> list[str]:
+    """The first `limit` files, by path, that the last try could not read, or that have others of these `marks`."""
+    return [row[0].partition(":")[2] for row in conn.execute(f"SELECT key FROM {marks} ORDER BY key LIMIT ?", (limit,))]
 
 
 def _retry_due(conn: sqlite3.Connection) -> bool:
-    """Whether the next batch tries the files again that could not be read: none of them was tried just now.
+    """Whether the next batch tries again what could not be read, files and placements: none was tried just now.
 
-    A batch that reads every file it tries leaves no new time, so the next one goes on at once."""
-    last = conn.execute(f"SELECT MAX(CAST(value AS INTEGER)) FROM {_UNREAD_MARKS}").fetchone()[0]
-    # A clock that was set back leaves a time in the future, which says nothing.
-    return last is not None and not 0 <= time.time_ns() - last < UNREAD_WAIT_SECONDS * 10**9
+    A batch that reads every file it tries leaves no new time, so the next one goes on at once. A clock that was set back
+    leaves times in the future, which say nothing."""
+    now = time.time_ns()
+    marks, last = conn.execute(
+        f"SELECT COUNT(*), MAX(CAST(value AS INTEGER)) FILTER (WHERE CAST(value AS INTEGER) <= ?) FROM {_RETRY_MARKS}",
+        (now,),
+    ).fetchone()
+    return marks > 0 and (last is None or now - last >= UNREAD_WAIT_SECONDS * 10**9)
 
 
 def _owed_pages(conn: sqlite3.Connection, limit: int) -> list[str]:
-    """The next pages to derive: those that owe it, then the files that could not be read, the one that waited longest
-    first. So such a file holds no other page back."""
+    """The next pages to derive: those that owe it, then those with a mark to try again: first the ones whose time is in
+    the future, then the one that waited longest. So such a page holds no other one back."""
     owed = page_debt(conn, limit)
     if len(owed) == limit or not _retry_due(conn):
         return owed
-    return list(dict.fromkeys((*owed, *(row[0].removeprefix(UNREAD) for row in conn.execute(
-        f"SELECT key FROM {_UNREAD_MARKS} ORDER BY CAST(value AS INTEGER), key LIMIT ?", (limit - len(owed),),
+    return list(dict.fromkeys((*owed, *(row[0].partition(":")[2] for row in conn.execute(
+        f"SELECT key FROM {_RETRY_MARKS} ORDER BY CAST(value AS INTEGER) <= ?, CAST(value AS INTEGER), key LIMIT ?",
+        (time.time_ns(), limit - len(owed)),
     )))))
 
 
@@ -2901,7 +3004,8 @@ def _record_copies(tx: sqlite3.Connection, keys: list[str]) -> list[str]:
         f"WHERE i.key = p.path AND s.basis = '{OWN}' AND s.class = ?)",
         (json.dumps(keys), *signs, sensitivity_classes.UNKNOWN),
     ).fetchall()
-    return [path for path, body in found if _is_record_copy(tx, path, _header_parse(path, bytes(body)))]
+    copies = _row_copies(tx, {path: _header_parse(path, bytes(body)) for path, body in found})
+    return [path for path, _ in found if path in copies]
 
 
 def _shown_by_row(tx: sqlite3.Connection, keys: list[str]) -> dict[str, Claims]:
@@ -3213,10 +3317,10 @@ _MEMO_KEY = (__name__, "classes")
 
 
 @contextmanager
-def reading(conn: sqlite3.Connection, keys: list[str] | None = None) -> Iterator[None]:
+def reading(conn: sqlite3.Connection, root: Path, keys: list[str] | None = None) -> Iterator[None]:
     """Read lineage through `conn` for the length of the block: a derivation sees its own transaction."""
     # Only a scope pass pins classes across its batch. Derivation can change them inside a transaction.
-    token = _CONN.set((conn, _read(conn, keys) if keys else {}))
+    token = _CONN.set((conn, _read(conn, root, keys) if keys else {}))
     try:
         yield
     finally:
@@ -3233,7 +3337,7 @@ class _Held:
     generation: int | None = None
 
 
-def _read(conn: sqlite3.Connection, keys: list[str]) -> dict[str, _Held]:
+def _read(conn: sqlite3.Connection, root: Path, keys: list[str]) -> dict[str, _Held]:
     from ..governance import trusted_views
 
     found = dict.fromkeys(keys, _Held(None, None, None))
@@ -3251,9 +3355,9 @@ def _read(conn: sqlite3.Connection, keys: list[str]) -> dict[str, _Held]:
             (json.dumps(chunk),),
         ):
             found[key] = _Held(content, sha256, None if owed else tuple(sorted(json.loads(classes or "[]"))), revision)
-    files = [key for key, held in found.items() if held.classes is not None and held.page_sha256 is None
-             and not key.startswith("/")]
-    for path in _strays(conn, files):
+    files = {key: held.content for key, held in found.items() if held.classes is not None and held.page_sha256 is None
+             and not key.startswith("/")}
+    for path in files.keys() - _vouched(conn, root, files):
         found[path] = replace(found[path], classes=None)
     return found
 
@@ -3307,7 +3411,7 @@ def prefetch(root: Path, keys: Iterable[str]) -> None:
     wanted = [key for key in dict.fromkeys(keys) if key not in held]
     if wanted:
         with read.snapshot(root) as view:
-            held.update(_read(view.connection, wanted))
+            held.update(_read(view.connection, root, wanted))
 
 
 def page_classes(root: Path, path: str, content: str | None = None) -> tuple[str, ...] | None:
@@ -3321,7 +3425,7 @@ def page_classes(root: Path, path: str, content: str | None = None) -> tuple[str
     batch = _CONN.get()
     if batch is not None:
         conn, rows = batch
-        held = rows.get(path) or _read(conn, [path])[path]
+        held = rows.get(path) or _read(conn, root, [path])[path]
     else:
         memo = read.request_memo(root)
         if memo is not None:
@@ -3337,7 +3441,7 @@ def page_classes(root: Path, path: str, content: str | None = None) -> tuple[str
                     # Outside a request nothing waits for a retry, so the gate withholds instead of refusing.
                     if gate(view.connection, root).withholds(path):
                         return None
-                    held = _read(view.connection, [path])[path]
+                    held = _read(view.connection, root, [path])[path]
             except Exception:  # noqa: BLE001 - a store that cannot be read proves nothing, so the page is withheld
                 log.debug("the lineage of %s could not be read", path, exc_info=True)
                 return None
@@ -3428,15 +3532,15 @@ def figures(conn: sqlite3.Connection) -> dict[str, Any]:
     if not owner_tables_present(conn):
         return {"state": "absent"}
     reason = unsettled(conn, None)
-    (own_unknown, cited_unknown, rows, binaries, pages, unread, rechecks, retired, retired_claims, retired_unknown,
-     nothing, removals) = conn.execute(
+    (own_unknown, cited_unknown, rows, binaries, pages, unread, untold, rechecks, retired, retired_claims,
+     retired_unknown, nothing, removals) = conn.execute(
         f"SELECT (SELECT COUNT(*) FROM {_UNREADABLE_LABELS}), "
         f"(SELECT COUNT(*) FROM sensitivity_support s WHERE class = ?1 AND basis = '{CITED}' AND NOT EXISTS("
         f"SELECT 1 FROM sensitivity_support o WHERE o.item_id = s.item_id AND o.class = ?1 AND o.basis = '{OWN}')), "
         f"(SELECT COUNT(*) FROM {OWED} WHERE key >= '{ROW_KEY}' AND key < '{ROW_KEY[:-1]}0'), "
         f"(SELECT COUNT(*) FROM {OWED} WHERE key >= '{BINARY_KEY}' AND key < '{BINARY_KEY[:-1]}0'), "
         f"(SELECT COUNT(*) FROM {OWED} WHERE key < '/' OR key >= '0'), "
-        f"(SELECT COUNT(*) FROM {_UNREAD_MARKS}), "
+        f"(SELECT COUNT(*) FROM {_UNREAD_MARKS}), (SELECT COUNT(*) FROM {_UNTOLD_MARKS}), "
         "(SELECT COUNT(*) FROM sensitivity_work), "
         f"(SELECT COUNT(DISTINCT lookup_key) FROM {RETIRED} WHERE reverse = 0), "
         f"(SELECT COUNT(DISTINCT lookup_key) FROM {RETIRED} WHERE reverse = 1), "
@@ -3456,6 +3560,8 @@ def figures(conn: sqlite3.Connection) -> dict[str, Any]:
         "pages_waiting": pages,
         # Files that the last try could not read. Each counts as unknown, and the store thread tries it again.
         "pages_unreadable": unread,
+        # Deleted pages whose trash metadata cannot be read. What cites one by its earlier path takes no class from it.
+        "deleted_pages_without_origin": untold,
         "rechecks_pending": rechecks,
         "retired_names": retired,
         # Names that a removed item's reverse claims named; whatever answers to one keeps the item's classes.
@@ -3833,7 +3939,7 @@ def removal_note(root: Path, path: str, removed: Iterable[str], limit: int = 20)
     }
 
 
-#: The files that cannot be read which the owner's view names; `pages_unreadable` counts them all.
+#: How many of the files that cannot be read the owner's view names, and of the deleted pages without an origin.
 UNREAD_NAMED = 5
 
 
@@ -3874,6 +3980,7 @@ def owner_view(root: Path, limit: int = 20, *, more: str | None = None) -> dict[
             "revision": stamp(conn, PAGES_STAMP),
             "waiting_for_indexing": None if pending.unsettled is not None else len(pending.withheld),
             "unreadable_pages": unread_pages(conn, UNREAD_NAMED),
+            "deleted_without_origin": unread_pages(conn, UNREAD_NAMED, _UNTOLD_MARKS),
             "unreadable_label_items": unreadable,
             "retired_unreadable_items": retired,
             "more": following,
@@ -4011,19 +4118,6 @@ def _resolve(conn: sqlite3.Connection, keys: Iterable[str], *, limit: int = -1) 
     )}
 
 
-def _pending_inputs(
-    path: str, page: _Pending, rules: ClaimRules, priors: Iterable[str] = (),
-) -> tuple[set[str], Claims]:
-    """The names and authored claims that a save can add before its graph rows exist."""
-    from .. import memory_refs, page_lineage
-
-    frontmatter = page.frontmatter
-    if frontmatter is not None:
-        priors = {*priors, *page_lineage.prior_paths(frontmatter, path)}
-    identity = memory_refs.read_identity(frontmatter).id if frontmatter is not None else None
-    return {PATH_KEY + path} | page_names(path, page.title, identity, priors), _authored_claims(path, page, rules)
-
-
 def _authored_claims(path: str, page: _Pending, rules: ClaimRules) -> Claims:
     """The claims of the page's frontmatter, and of the relations that `page` read from its text."""
     claims: Claims = {}
@@ -4037,10 +4131,13 @@ def _authored_claims(path: str, page: _Pending, rules: ClaimRules) -> Claims:
 
 
 def _pending_seeds(
-    conn: sqlite3.Connection, rules: ClaimRules, held: frozenset[str], pending: Mapping[str, _Pending],
-    linked: set[str], *, rows_pending: bool,
+    conn: sqlite3.Connection, rules: ClaimRules, pending: Mapping[str, _Pending], pages: Mapping[str, _Stated],
+    gone: Iterable[str], linked: set[str], *, rows_pending: bool,
 ) -> set[int]:
     """The items that pending pages' bytes could give a class to, beyond what their stored lineage holds.
+
+    `pages` is what each of them answers to and holds (`_stated`), and `gone` are the paths that a page left. The page
+    takes the item at the path that it left along, with every name of it, as its derivation does (`_hand_over`).
 
     A page can grow when its bytes add an own class, a claim on a classified item or a name that a stored claim
     or a retired claim uses. Its own item is already unproven (its content differs), so the seeds are the items
@@ -4053,9 +4150,10 @@ def _pending_seeds(
     paths = sorted(pending)
     if not paths:
         return set()
+    moves = _moved_to(conn, gone)
     items: dict[str, int] = dict(conn.execute(
         "SELECT p.value, i.item_id FROM json_each(?) p JOIN sensitivity_items i ON i.key = p.value",
-        (json.dumps(paths),),
+        (json.dumps([*paths, *moves, *moves.values()]),),
     ))
     known = json.dumps(sorted(items.values()))
     stored: dict[int, set[str]] = {item: set() for item in items.values()}
@@ -4081,12 +4179,21 @@ def _pending_seeds(
                 (known,),
             ):
                 existing[item].add((key, reverse))
+    names_of = {path: set(pages[path].names) for path in paths}
+    seeds: set[int] = set()
+    for old, path in moves.items():
+        left = items.get(old)
+        if left is None:
+            continue
+        if path in names_of:
+            names_of[path] |= names_held[left]
+            items.setdefault(path, left)
+        elif path in items and not stored[items[path]] <= stored[left]:
+            seeds.add(left)  # the page is derived at its new path, and what cites it by an older name waits
     stated = _stored_relation_claims(conn, rules, paths)
-    names_of: dict[str, set[str]] = {}
     for path in paths:
-        names, new_claims = _pending_inputs(path, pending[path], rules)
-        stated[path].update(new_claims)
-        names_of[path] = names - names_held.get(items.get(path), set())
+        stated[path].update(_authored_claims(path, pending[path], rules))
+        names_of[path] -= names_held.get(items.get(path), set())
     forward = {path: {key for key, reverse in stated[path] if not reverse} for path in paths}
     every_forward: set[str] = set().union(*forward.values())
     every_name: set[str] = set().union(*names_of.values())
@@ -4114,7 +4221,6 @@ def _pending_seeds(
             (json.dumps(sorted(every_name)),),
         ):
             by_reverse.setdefault(key, set()).add(cls)
-    seeds: set[int] = set()
     owners: list[tuple[int | None, str]] = []
     targets: list[tuple[int | None, str]] = []
     stating: set[str] = set()
@@ -4122,9 +4228,7 @@ def _pending_seeds(
         item, claims, names = items.get(path), stated[path], names_of[path]
         # A body edit keeps its existing edges. The overlay reaches it if one of those edges can grow.
         may_inherit_pending = others and bool(names or claims.keys() - existing.get(item, set()))
-        would = set(pending[path].own(held))
-        if _is_record_copy(conn, path, pending[path]):
-            would.add(sensitivity_classes.UNKNOWN)
+        would = set(pages[path].own)
         for key in forward[path]:
             would |= retired.get((key, 0), set()) | by_name.get(key, set())
         for key in names:
@@ -4280,9 +4384,10 @@ def _owner_lineage_inputs(root: Path):
 
 def _overlay_seeds(
     conn: sqlite3.Connection, root: Path, *, removals: bool,
-) -> str | tuple[set[int], set[str], dict[str, _Pending], ClaimRules]:
+) -> str | tuple[set[int], set[str], dict[str, _Pending], dict[str, _Stated], ClaimRules]:
     """The items from which a pending change may spread a class, why the snapshot cannot say instead, or with them
-    the lookup keys that a pending page holding a class links, the parsed pending pages and the claim rules.
+    the lookup keys that a pending page holding a class links, the parsed pending pages, what they state and the
+    claim rules.
 
     `removals` counts pending removals among the changes; the lineage tick leaves them out to see what they wait for.
     """
@@ -4318,8 +4423,10 @@ def _overlay_seeds(
     # Every restricted read asks this, so a page is parsed once while it waits.
     waiting = derivation.underived_parsed(conn, None, _PARSE_KIND, _overlay_parse, keep=True)
     pending = {path: parsed for path, parsed in waiting.items() if parsed is not None}
-    seeds |= _pending_seeds(conn, rules, held, pending, linked, rows_pending=bool(owed_rows))
-    return seeds, linked, pending, rules
+    pages = _stated(conn, root, held, pending)
+    gone = [path for path, parsed in waiting.items() if parsed is None]
+    seeds |= _pending_seeds(conn, rules, pending, pages, gone, linked, rows_pending=bool(owed_rows))
+    return seeds, linked, pending, pages, rules
 
 
 def overlay(conn: sqlite3.Connection, root: Path) -> Overlay:
@@ -4331,7 +4438,7 @@ def overlay(conn: sqlite3.Connection, root: Path) -> Overlay:
     found = _overlay_seeds(conn, root, removals=True)
     if isinstance(found, str):
         return Overlay(found, frozenset())
-    seeds, linked, _, _ = found
+    seeds, linked, *_ = found
     keys = _citers(conn, seeds, OVERLAY_ITEMS + 1)
     if len(keys) > OVERLAY_ITEMS:
         return Overlay("a recent change reaches more items than one read can check", frozenset())
@@ -4458,7 +4565,7 @@ def _file_classes(root: Path, path: str, memo: dict | None) -> tuple[str, ...] |
                     if memo is not None:
                         found.refuse()
                     return None
-                held = _read(conn, [key])[key]
+                held = _read(conn, root, [key])[key]
                 return held.classes if held.content == binary.sha256 else None
             # Some originals are only in the held pool. Their readers still require the existing path proof.
             if found.filtering and (found.overlay.unsettled is not None or not found.overlay.linked.isdisjoint(names)):

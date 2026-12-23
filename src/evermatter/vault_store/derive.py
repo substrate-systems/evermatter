@@ -482,7 +482,7 @@ class _Derivation:
         if any(raw is not None for _, raw, _ in rows) and not self._scope_basis_read:
             self._scope_basis, self._scope_basis_read = scope_sets.current_basis(self.root), True
         # The row reads the page's effective classes as this transaction has just derived them.
-        with sensitivity_lineage.reading(self.tx):
+        with sensitivity_lineage.reading(self.tx, self.root):
             for rel, raw, page in rows:
                 self.give_way()
                 scope_sets.replace_row(self.tx, self.root, rel, raw, page, self._scope_basis)

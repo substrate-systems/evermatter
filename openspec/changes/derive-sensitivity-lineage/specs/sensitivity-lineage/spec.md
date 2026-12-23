@@ -66,7 +66,7 @@ A claim SHALL name every stored item that answers to one of its lookup keys: the
 
 ### Requirement: A copy of record text is withheld
 
-A page that carries the mark of a writer of Records or Planning pages, and that no collection of the store keeps, SHALL count as unknown. A page with the identity of a collection that shows its rows in a summary SHALL hold the classes of the rows instead. A mark in a fenced code block SHALL not count. A file in a collection layer that belongs to no collection SHALL stay unproven. The text of a page in a collection that keeps its rows as files SHALL decide its classes.
+A page that carries the mark of a writer of Records or Planning pages, and that no collection of the store keeps, SHALL count as unknown. A page with the identity of a collection that shows its rows in a summary SHALL hold the classes of the rows instead. The page of a refused row SHALL count as such a page, and no collection keeps it. A mark in a fenced code block SHALL not count.
 
 #### Scenario: A copy of a log, of a row's page or of a summary
 
@@ -75,16 +75,25 @@ A page that carries the mark of a writer of Records or Planning pages, and that 
 - **THEN** the copy and each note that cites it are withheld from a caller from whom a class policy withholds anything
 - **AND** the explanation for the copy says that it copies record text, and the owner's count of unreadable labels does not grow
 
-#### Scenario: A log written by hand
+### Requirement: A file in a collection layer needs a collection that vouches for it
 
-- **WHEN** a copy of a log without any mark lies in a collection layer and belongs to no collection
+A file in a collection layer that no collection of the store keeps SHALL stay unproven unless a collection that keeps its rows as files names it as its own: its manifest, the file of its rows, or a file with a row of it. The text of such a file SHALL decide its classes. A manifest with the identity of a collection of the store, or with a class, SHALL name nothing. What cites an unproven file SHALL take the classes of its text.
+
+#### Scenario: A file that belongs to no collection
+
+- **WHEN** a renamed log, the page of a refused row or a note lies in a collection layer, also below the manifest of a collection that keeps its rows as files
 - **THEN** a caller from whom a class policy withholds anything cannot read it
+
+#### Scenario: A folder is a copy of a collection's folder
+
+- **WHEN** a folder in a collection layer holds a manifest with the identity of a collection of the store
+- **THEN** a caller from whom a class policy withholds anything can read no file in it
 
 #### Scenario: An update after a migration of an earlier release
 
 - **GIVEN** a store that a release without this rule built from the files, which left the files outside the store's own pages without classes
 - **WHEN** a release with this rule opens it and has derived what it owes
-- **THEN** of the files that were withheld, a restricted caller can read only the pages of collections whose rows have no withheld class, the pages of collections that keep their rows as files, and Markdown files outside the collection layers without a mark or a withheld class
+- **THEN** of the files that were withheld, a restricted caller can read only the pages of collections whose rows have no withheld class, the files that a collection with its rows in files names as its own, and Markdown files outside the collection layers without a mark or a withheld class
 
 ### Requirement: A claim names an item by a trailing path
 
@@ -337,6 +346,12 @@ A page whose file is there and cannot be read SHALL count as unknown until the s
 - **THEN** the file and the note are withheld from each caller from whom a class policy withholds anything, and no other read waits
 - **AND** the owner's settings count such files and name a few, a restricted caller gets neither, and no log names a file
 - **AND** once the file can be read again, a later try derives it, and the note holds the classes that its text gives
+
+#### Scenario: What tells the earlier path of a deleted page cannot be read
+
+- **WHEN** a page in the trash derives while its placement cannot be read
+- **THEN** the page lacks that one name and nothing else, no other read waits, and the owner's settings count the page and name it
+- **AND** once the placement can be read again, a later try gives the page the name
 
 #### Scenario: Many files cannot be read, or each try is slow
 

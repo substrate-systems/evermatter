@@ -7,6 +7,7 @@ OpenSpec derive-sensitivity-lineage, "A filtering read serves only proven lineag
 
 from __future__ import annotations
 
+import json
 from contextlib import contextmanager
 
 import pytest
@@ -36,7 +37,7 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, epistemic_graph, memory_refs, semantic_units, sensitivity_classes
+from evermatter import commands, epistemic_graph, memory_refs, semantic_units, sensitivity_classes, trash_metadata
 from evermatter.governance.principal import request_scope
 from evermatter.vault_store import derivation, sensitivity_lineage, write
 
@@ -113,31 +114,60 @@ REVERSE = {"field successor", "block twin", "listed twin"}
 COMMENT = "<!-- exomem-origin:v9\n```\n-->\n\n"
 
 
-@pytest.mark.parametrize(("path", "comment", "newline"), [
-    ("Knowledge Base/Notes/Every Kind.md", COMMENT, "\n"), (FRAME, "", "\r\n"),
-], ids=["a note", "a frame of a video"])
-def test_a_page_names_the_same_before_and_after_it_is_indexed(stored, writer, path, comment, newline):  # noqa: F811
-    """Defect: a restricted read parses a waiting page by its own rules, so each kind of reference that those rules
-    miss serves the pages that cite it until it is indexed."""
+#: What a writer of records leaves above each block of a log.
+MARKED = f"<!-- exomem-record-id: {memory_refs.new_id()} -->\n\n"
+EVERY_NOTE = "Knowledge Base/Notes/Every Kind.md"
+TRASHED = "Knowledge Base/_trash/2026-12-01/Every Kind.md"
+
+
+@pytest.mark.parametrize(("path", "comment", "newline", "placement"), [
+    (EVERY_NOTE, COMMENT, "\n", None), (FRAME, "", "\r\n", None), (EVERY_NOTE, MARKED, "\n", None),
+    (TRASHED, "", "\n", TRASHED), (TRASHED, MARKED, "\n", TRASHED.rpartition("/")[0]),
+], ids=["a note", "a frame of a video", "a copy of record text", "a deleted page", "a copy in a deleted folder"])
+def test_a_page_states_the_same_before_and_after_it_is_indexed(
+    stored, writer, monkeypatch, path, comment, newline, placement,  # noqa: F811
+):
+    """Defects: a restricted read parses a waiting page by its own rules, so each kind of reference that those rules
+    miss serves the pages that cite it until it is indexed. The path that a page in the trash was deleted from, which
+    only its placement tells, was one of them."""
     restrict_external(stored, HEALTH)
     body = EVERY_KIND.format(identity=memory_refs.new_id(), comment=comment).replace("\n", newline).encode()
-    waiting = sensitivity_lineage._overlay_parse(path, body)
-    names, claims = sensitivity_lineage._pending_inputs(path, waiting, sensitivity_lineage.claim_rules(stored))
+    if placement is not None:
+        left = f"Knowledge Base/Notes/Deleted From{path.removeprefix(placement) if placement != path else '.md'}"
+        (stored / placement).parent.mkdir(parents=True, exist_ok=True)
+        (stored / f"{placement}{trash_metadata.METADATA_SUFFIX}").write_text(json.dumps(
+            {"original_path": "Knowledge Base/Notes/Deleted From" + ("" if placement != path else ".md")},
+        ))
+    conn = writer.connection
+    with not_indexed(monkeypatch):
+        commit(writer, {path: body})
+        _, _, pending, stated, rules = sensitivity_lineage._overlay_seeds(conn, stored, removals=True)
+    waiting, (names, own, copied) = pending[path], stated[path]
+    claims = {
+        **sensitivity_lineage._authored_claims(path, waiting, rules),
+        **sensitivity_lineage._stored_relation_claims(conn, rules, [path])[path],
+    }
     links = {key for target in waiting.links for key in epistemic_graph.dependency_lookup_keys(target)}
 
-    commit(writer, {path: body})
-    conn = writer.connection
+    derivation.drain(stored, writer)
     item = conn.execute("SELECT item_id FROM sensitivity_items WHERE key = ?", (path,)).fetchone()[0]
     assert names == {key for (key,) in conn.execute(
         "SELECT lookup_key FROM sensitivity_names WHERE item_id = ?", (item,),
     )}
-    assert set(claims) == set(conn.execute(
+    assert own == {cls for (cls,) in conn.execute(
+        "SELECT class FROM sensitivity_support WHERE item_id = ? AND basis = 'own'", (item,),
+    )} == ({sensitivity_classes.UNKNOWN} if comment == MARKED else set())
+    assert set(claims) == {(key, reverse) for key, reverse in conn.execute(
         "SELECT lookup_key, reverse FROM sensitivity_claims WHERE stater = ?", (item,),
-    ))
-    assert links == {key for (key,) in conn.execute(
-        "SELECT lookup_key FROM graph_dependencies d WHERE source_path = ? AND "
-        + epistemic_graph.outside_frontmatter_sql(conn, "d"), (path,),
-    )}
+    ) if not key.startswith((sensitivity_lineage.TEXT_KEY, sensitivity_lineage.COPY_KEY))}
+    if placement is None:
+        assert links == {key for (key,) in conn.execute(
+            "SELECT lookup_key FROM graph_dependencies d WHERE source_path = ? AND "
+            + epistemic_graph.outside_frontmatter_sql(conn, "d"), (path,),
+        )}
+    else:
+        assert sensitivity_lineage.PATH_KEY + path in names and copied == (comment == MARKED)
+        assert left.removeprefix("Knowledge Base/").removesuffix(".md").casefold() in names
 
     # The two routes agree on what the page states, not on an empty reading.
     in_notes = [(key.removeprefix("notes/"), reverse) for key, reverse in claims if key.startswith("notes/")]

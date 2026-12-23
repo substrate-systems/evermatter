@@ -8,8 +8,10 @@ OpenSpec derive-sensitivity-lineage, "Lineage follows every change". The policy 
 from __future__ import annotations
 
 import hashlib
+import json
 import logging
 import sqlite3
+import time
 from contextlib import contextmanager
 
 import pytest
@@ -43,7 +45,8 @@ from test_vault_store_readers import EXTERNAL, restrict_external
 from test_vault_store_scope_sets import commit
 from test_vault_store_write_path import served  # noqa: F401
 
-from evermatter import commands, kbdir, layout, memory_refs, semantic_units, sensitivity_classes, vault as vault_files
+from evermatter import commands, kbdir, layout, memory_refs, runtime_resources, semantic_units, sensitivity_classes, trash_metadata
+from evermatter import vault as vault_files
 from evermatter.governance import egress, store
 from evermatter.governance.principal import request_scope
 from evermatter.relayout import store_change
@@ -401,7 +404,7 @@ def time_passes(bound):
     with bound.handle.transaction() as tx:
         tx.execute(
             f"UPDATE store_meta SET value = CAST(value AS INTEGER) - {sensitivity_lineage.UNREAD_WAIT_SECONDS} * 1000000000 "
-            f"WHERE key LIKE '{sensitivity_lineage.UNREAD}%'",
+            f"WHERE key LIKE '{sensitivity_lineage.UNREAD}%' OR key LIKE '{sensitivity_lineage.UNTOLD}%'",
         )
 
 
@@ -614,6 +617,19 @@ def test_files_that_cannot_be_read_hold_nothing_back_and_the_owner_sees_them(ser
         assert (tick(), tick()) == ([broken[1]], [])
         time_passes(writer)
         assert (tick(), tick(), tick()) == ([broken[2]], [broken[3]], [])
+        # A clock that was set back leaves times in the future. Each is tried once, and no batch asks for the next at once.
+        with writer.handle.transaction() as tx:
+            tx.execute("UPDATE store_meta SET value = CAST(value AS INTEGER) + 86400000000000 "
+                       f"WHERE key LIKE '{sensitivity_lineage.UNREAD}%'")
+        ahead = []
+        for _ in broken[1:]:
+            ahead += tick()
+            assert tick() == [], "the store thread rests"
+            with writer.handle.transaction() as tx:
+                tx.execute(f"UPDATE store_meta SET value = CAST(value AS INTEGER) - {sensitivity_lineage.UNREAD_WAIT_SECONDS}"
+                           f" * 1000000000 WHERE key LIKE '{sensitivity_lineage.UNREAD}%' AND CAST(value AS INTEGER) <= ?",
+                           (time.time_ns(),))
+        assert ahead == [broken[number] for number in (4, 5, 6, 0, 1, 3)]
     # Once a batch reads what it tries, the next one goes on at once.
     time_passes(writer)
     assert [tick() for _ in range(7)] == [[broken[number]] for number in (4, 5, 6, 0, 1, 3)] + [[]]
@@ -727,3 +743,88 @@ def test_a_file_that_a_relayout_moves_too_early_is_read_where_it_is_now(served, 
     content = hashlib.sha256((served / moved).read_bytes()).hexdigest()
     assert sensitivity_lineage.page_classes(served, moved, content) == ("health",)
     assert withheld_from_external(served, [DIGEST, OPEN]) == {DIGEST}
+
+
+@pytest.mark.parametrize("waits", ["since its first save", "since its label", "at its old path only"])
+def test_a_page_labelled_and_deleted_before_it_is_indexed_withholds_what_cites_it(
+    served, writer, monkeypatch, waits,  # noqa: F811
+):
+    """Defect: the text of a page in the trash tells neither the path that it was deleted from nor a title that it had
+    earlier. While the page waited, the pages that cite it by one of them were served."""
+    restrict_external(served, HEALTH)
+    asked = [DIGEST, SUMMARY, OPEN]
+    commit(writer, {DIGEST: cites("Visit Digest", "Notes/Clinic Visit"), SUMMARY: cites("Visit Summary", "First Visit"),
+                    OPEN: PLAIN})
+    if waits != "since its first save":
+        for title in ("First Visit", "Clinic Visit"):
+            commit(writer, {CLINIC: note(f"title: {title}\ntype: note\n")})
+    settled(served, writer)
+    assert withheld_from_external(served, asked) == set()
+    held = {DIGEST} if waits == "since its first save" else {DIGEST, SUMMARY}
+
+    with not_indexed(monkeypatch):
+        commit(writer, {CLINIC: LABELLED})
+        assert withheld_from_external(served, asked) == held
+        trashed = to_trash(served, writer, CLINIC)
+        if waits == "at its old path only":
+            with writer.handle.transaction() as tx:
+                sensitivity_lineage.derive_pages(tx, served, [trashed], sensitivity_lineage._owed_page_source(tx, served))
+                tx.execute("DELETE FROM store_derivation_queue WHERE path = ?", (trashed,))
+        assert withheld_from_external(served, asked) == held
+    settled(served, writer)
+    assert withheld_from_external(served, asked) == held
+    reads_as_fresh(served)
+
+
+@pytest.mark.parametrize("fault", ["not JSON", "over the parser budget", "nested too deeply", "a busy parser budget",
+                                   "a storage error"])
+def test_a_placement_that_cannot_be_read_leaves_out_one_name_only(served, writer, monkeypatch, fault):  # noqa: F811
+    """Defects: a placement over the parser budget kept the debt of its page, so every restricted read refused. A budget
+    that was busy for one try left a page without a label unknown for good. The page lacks the path that it was deleted
+    from, and nothing else. The owner sees such pages, and they are tried again."""
+    restrict_external(served, HEALTH)
+    commit(writer, {CLINIC: LABELLED, SUMMARY: PLAIN, DIGEST: cites("Visit Digest", "Notes/Clinic Visit"),
+                    REVIEW: cites("Visit Review", "Clinic Visit"), OPEN: cites("Open", "Harbour Walk")})
+    trashed = to_trash(served, writer, CLINIC)
+    placement = served / f"{trashed}{trash_metadata.METADATA_SUFFIX}"
+    told = json.loads(placement.read_text())
+    settled(served, writer)
+    asked = [trashed, SUMMARY, DIGEST, REVIEW, OPEN]
+    assert withheld_from_external(served, asked) == {trashed, DIGEST, REVIEW}
+
+    def rebuilt():
+        with writer.handle.transaction() as tx:
+            # A migration builds the store from the files, so it knows no name of a removed page.
+            tx.execute(f"DELETE FROM {sensitivity_lineage.RETIRED}")
+            sensitivity_lineage.rebuild(tx, served)
+        settled(served, writer)
+        return withheld_from_external(served, asked)
+
+    def seen():
+        with request_scope(OWNER):
+            view = sensitivity_lineage.owner_view(served)
+        assert (view["state"], view["pages_unreadable"], view["unreadable_labels"]) == ("settled", 0, 0)
+        assert sensitivity_lineage.owner_sentence(view) is None, "it withholds nothing"
+        return view["deleted_pages_without_origin"], view["deleted_without_origin"]
+
+    assert seen() == (0, [])
+    with monkeypatch.context() as broken:
+        if fault == "a busy parser budget":
+            broken.setattr(runtime_resources, "_preparation_bytes", runtime_resources.SEMANTIC_PREPARATION_BYTES)
+        elif fault == "a storage error":
+            def fails(*_given):
+                raise OSError(5, "Input/output error")
+
+            broken.setattr(trash_metadata, "_document", fails)
+        else:
+            placement.write_text({
+                "not JSON": "{", "over the parser budget": json.dumps({**told, "pad": "x" * 1024 * 1024}),
+                "nested too deeply": json.dumps(told)[:-1] + ', "pad": ' + "[" * 100_000 + "]" * 100_000 + "}",
+            }[fault])
+        assert rebuilt() == {trashed, REVIEW}
+        assert seen() == (1, [trashed])
+    placement.write_text(json.dumps(told))
+    time_passes(writer)
+    settled(served, writer)
+    assert withheld_from_external(served, asked) == {trashed, REVIEW, DIGEST}
+    assert seen() == (0, [])
