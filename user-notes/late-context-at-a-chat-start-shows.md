@@ -1,4 +1,4 @@
 ---
-title: Late memory at a chat's start now shows
+title: The health check shows late memory
 ---
-Your assistant can now tell you when the start of a chat did not get its context from memory in time, and how often that happens.
+The health check now shows how often a new chat or a message did not get its context from memory in time.

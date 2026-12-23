@@ -31,9 +31,12 @@
 | `slow` | A side has a confirmed miss that nothing has closed. | The block that missed, for each such side. |
 | `slow in bursts` | The running block of a side, or its last ended one, has the slow calls of a miss, but they came within ten minutes. | That block. |
 | `met` | The last ended block passed, outside the start-up time. It is a block of the side that served most of the name's last 60 calls. | That block. |
+| `just under the mark` | The last ended block of a side is full and has 4 to 7 slow calls: its p95 is over the bar, and these are too few for a miss. | That block. |
+| `late at the hook` | Only for the time of the hook's fetches in the service (D3). That time is within the bar, and the mark on what the hook saw is not. | The block of the time in the service. |
+| `recovering` | Only for a mark on what the hook saw, and for the time in the service beside it. The last ended block passed, and the share of the last 14 days is still under the mark. | That block. |
 | `not known yet` | Anything else. | The calls and the slow calls of the last 14 days. |
 
-The first state that fits is shown. So `met` also needs that no other side has an open item, a miss or a burst. An open item holds the state until it closes. A burst, or a miss without an item, holds it only while its side still serves the name, as D2 defines that. Otherwise a slow Python would keep a name at `slow` after the core took it over.
+The first state that fits is shown. So `met` also needs that no other side has an open item, a miss, a burst or a block just under the mark. An open item holds the state until it closes. Each of the others holds it only while its side still serves the name, as D2 defines that. Otherwise a slow Python would keep a name at `slow` after the core took it over. The doctor check warns about every state except `met`, `recovering` and `not known yet`.
 
 A block decides a state, and slow calls outside that block must not stay unseen. So the doctor also names every slow call of the last 14 days, whichever block or side it was in, and every call that the core refused. These counts come from a count per day, which no block and no closing changes.
 
@@ -85,9 +88,12 @@ Alternatives rejected:
 
 The retrieve hook recalls over REST at the start of a chat and before a prompt, and gives up after a fixed time. The service cannot see that. It answers late, and its row reads like every other.
 
-- **The row.** Each recall over REST that passed the key check leaves a row like that of an MCP call. It is written after the reply, so nobody waits for it. A caller who left still gets a row, because that call matters most here.
+- **The row.** Each recall over REST that passed the key check leaves a row like that of an MCP call. It is written after the reply, so nobody waits for it. A caller who left still gets a row, because that call matters most here. The rows wait in a queue of a fixed size. When a stopped disk fills it, a further row is lost, and only memory notes the gap at that moment. The writer marks it beside the ledger with the next row. So nothing on the event loop waits for the disk or for the ledger's lock.
+- **Whose word counts.** Only a header from the owner's own key goes into the row. The service ignores that of every other caller without an error.
+- **Why the hook's own log was not enough.** That log stays on the client's machine, where neither the judge nor the doctor of the service reads it, and nothing in it joins a fetch with what served it.
 - **The word of the hook.** The hook gives each fetch a random id, and keeps its end in a small file beside its other state: arrived, gave up or failed, and for how long it waited. The next fetch of any session of the same client profile tells the ends in a header. So there is no second request and no new wait. An older service ignores a header, while it would refuse an unknown field of the body. An end is told until a service answered the request that carried it, and for one day at most.
-- **Names.** `chat start fetch` and `prompt fetch` are judged by their time in the service, as every other name. `chat start arrival` is the mark on what the hook saw, for the start of a chat: at least 95% arrive before the hook gives up. It uses the blocks of D1, and a fetch that did not arrive takes the place of a slow call. So it gets the same states, items and rules for closing. Its calls are the fetches whose end is known or given up as unknown.
+- **Names.** `chat start fetch` and `prompt fetch` are judged by their time in the service, as every other name. `chat start arrival` and `prompt arrival` are the marks on what the hook saw: at least 95% arrive before the hook gives up. They use the blocks of D1, and a fetch that did not arrive takes the place of a slow call. So they get the same states, items and rules for closing. Their calls are the fetches whose end is known or given up as unknown. A miss at prompts is shown and makes the doctor warn, but opens no item yet.
+- **No `met` beside a missed share.** The hook gives up on a prompt before the bar on the time in the service is reached. So that time alone never reads `met`: it does only when the mark on what the hook saw reads `met` too.
 - **Unknown stays unknown.** A fetch without a word for two days counts in a block as unknown. A block with more than 3 calls that were slow or unknown does not pass. Until the two days are over, the doctor counts the fetch as unknown beside the state.
 - **A fetch without a row.** It never reached a service. When the hook tells of it, it counts for what served the request that tells it.
 
@@ -103,6 +109,7 @@ Alternatives rejected:
 - **Only MCP calls and the hook's fetches are judged.** Another recall over REST has a row and no state. Every other call over REST, and each one of the command line, has no row.
 - **The last fetch of a client profile that goes quiet stays unknown.** The hook has no next fetch that could tell of it. The same holds for a hook that was stopped before it wrote the end, and for one of an older release.
 - **A hook that sends the turn itself names no fetch.** Its recall has a row, and no state shows how often it came too late.
+- **Prompts in the hook's pause are in no count.** After two fetches without an answer in a row, the hook makes none at prompts for a minute, and for longer each time that this goes on, up to ten minutes. These prompts got no context, and nothing tells of them. So the share for prompts is too high after a time in which the service did not answer.
 - **What the hook says is taken as it is.** Who has the key can tell any end. The mark guards against a mistake and not against its owner.
 - **Rare refusals go on after their item closes.** 60 calls of the core without a refusal between them close the item for refused calls. A core that refuses one call in a hundred passes such blocks. The doctor still counts those refusals and their slow calls for 14 days.
 - **A name with few calls shows a switched-off core late.** Below 60 calls, only 14 days without a call of the core show it. Until then the owner cannot close the item.
@@ -123,10 +130,13 @@ The judge may leave something out only where the reader can tell. This table lis
 | No ledger row: the client cancelled the call, or it came over the command line, or over REST for another command than the recall | The call | Nothing. D4 names this limit. |
 | A recall over REST without the name of a fetch that is judged | Its state | Nothing. It has a row. |
 | A recall over REST that its key, its query or its credential kept out | The call | Nothing. The counters of the latency watch have it. |
-| More rows of REST recalls wait than the queue takes | The row | The same as for a failed write. |
-| No hook tells how a fetch at the start of a chat ended | Whether it arrived | It counts as unknown beside the share, and after two days also against `met`. |
+| More rows wait than the queue takes, because the disk stopped | The row | The same as for a failed write, once the next row is written. |
+| No hook tells how a fetch at the start of a chat or at a prompt ended | Whether it arrived | It counts as unknown beside the share, and after two days also against `met`. |
 | A hook does not name its fetch, or the header has another form | Which fetch it was, and the ends that it tells | The mark counts nothing for it. Without any other fetch, it says that no end is known. |
 | A fetch reached no service, and the hook told of it for a day in vain | The fetch | Nothing. No service saw it. |
+| The hook pauses after fetches without an answer | The prompts of that time | Nothing. D4 names this limit. |
+| Another caller than the owner sends the hook's header | The header | Nothing. The recall has a row, and no mark counts it. |
+| A recall over REST has an argument that the command does not have | Its name and its text | The row says that the call was refused, and why. |
 | Row of a probe, or of a command outside the class | The call | Nothing. No person waited, or the bar is not for that command. |
 | Call that failed or was refused within the bar | The call | Nothing. A command whose calls all fail at once looks like one without calls. |
 | Row that cannot be read | The call | The source coverage of the doctor counts recent rows of this kind. |
@@ -147,6 +157,7 @@ The judge may leave something out only where the reader can tell. This table lis
 | The first state that fits is shown | A burst or a passed block of another side | The slow side. The 14-day counts add up all sides, and the doctor's details split them. |
 | One side has a miss just after a start and another miss | The one just after a start, until the other closes | The other miss. The 14-day counts have both. |
 | Python has a miss before it passed three blocks | The item | `slow`, with the reason why it has no item. |
+| Too many prompts got no answer in time | The item | `missed`, and that this mark opens no item yet. |
 | Evidence turns 14 days old | A burst, a passed block, or a miss without an item | `not known yet`. An open item stays. |
 | A side serves none of the name's last 60 calls | Its burst, or its miss without an item | The state of the side that serves. The 14-day counts have the slow calls. |
 | A name that is no longer served has no call for 14 days | Its row | Nothing, unless it has an open item. |

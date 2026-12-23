@@ -42,17 +42,12 @@ Under one name, the service SHALL judge three kinds of calls apart: those of Pyt
 
 ### Requirement: A state says only what the calls show
 
-The service SHALL give each name one of four states, with its calls and its slow calls: `slow`, `slow in bursts`, `met` or `not known yet`. `met` SHALL need a full block of 60 calls with at most 3 slow ones, so that the p95 of the block is within the bar. A count that is unknown SHALL NOT read as zero, and a command without enough calls SHALL NOT read as `met`.
+The service SHALL give each name one state, with its calls and its slow calls: `slow`, `slow in bursts`, `just under the mark`, `met` or `not known yet`. `met` SHALL need a full block of 60 calls with at most 3 slow ones, so that the p95 of the block is within the bar. A count that is unknown SHALL NOT read as zero, and a command without enough calls SHALL NOT read as `met`.
 
 #### Scenario: One call short of a full block
 
 - **WHEN** a command has 59 calls, all fast
 - **THEN** its state is `not known yet`, with 0 slow of 59 calls
-
-#### Scenario: A full block over the bar
-
-- **WHEN** 4 of the 60 calls in a full block are slow
-- **THEN** the state is `not known yet`, with 4 slow of 60 calls
 
 #### Scenario: Every call is slow, in bursts
 
@@ -71,6 +66,16 @@ The service SHALL give each name one of four states, with its calls and its slow
 - **THEN** the item stays open, and says that new calls are not counted
 - **AND** every other command is `not known yet`, without a count
 
+### Requirement: A full block over the bar says so
+
+A full block with 4 to 7 slow calls of 60 SHALL read `just under the mark`, and the doctor check SHALL warn about it. `not known yet` SHALL stand only where calls are missing or unknown.
+
+#### Scenario: A full block over the bar
+
+- **WHEN** 4 of the 60 calls in a full block are slow
+- **THEN** the state is `just under the mark`, with 4 slow of 60 calls
+- **AND** the doctor check warns and names the command
+
 ### Requirement: The fetches of the retrieve hook are judged apart
 
 The service SHALL judge the recalls that the retrieve hook makes over REST at the start of a chat, and those before a prompt, each under a name of its own. Every other recall over REST SHALL have a ledger row and no state.
@@ -87,12 +92,18 @@ The service SHALL judge the recalls that the retrieve hook makes over REST at th
 
 ### Requirement: The context for a new chat arrives before the hook gives up
 
-At least 95% of the fetches at the start of a chat SHALL arrive before the hook gives up. The service SHALL judge this from what the hook saw, beside the bar on the time in the service, with the same blocks, states and items. A fetch that did not arrive SHALL count as a slow call does. A fetch whose end no hook told within two days SHALL count as unknown: never as arrived, and against `met`. The doctor check SHALL give the share of the known ones that arrived, and how many are unknown.
+At least 95% of the fetches at the start of a chat, and at least 95% of those at a prompt, SHALL arrive before the hook gives up. The service SHALL judge each share from what the hook saw, with the same blocks and states as the time in the service. A fetch that did not arrive SHALL count as a slow call does. A miss at the start of a chat SHALL open an item. A miss at prompts SHALL make the doctor check warn and SHALL open no item.
 
 #### Scenario: The hook gave up and the service still answered
 
 - **WHEN** the hook gives up on a fetch at the start of a chat, and the service finishes that fetch later without an error
 - **THEN** the fetch counts as one that did not arrive
+
+#### Scenario: Prompts that the hook gave up on
+
+- **WHEN** the service answers 60 fetches at prompts within its own bar, and the hook gave up on 12 of them, over ten minutes or more
+- **THEN** the doctor check warns, and says that 48 of 60 arrived
+- **AND** the time of these fetches in the service reads `late at the hook` and not `met`, and no item opens
 
 #### Scenario: Contexts that come too late
 
@@ -104,6 +115,15 @@ At least 95% of the fetches at the start of a chat SHALL arrive before the hook 
 - **WHEN** a fetch reached no service, so it has no row, and a later request of the hook tells of it
 - **THEN** it counts as one that did not arrive
 
+### Requirement: The share that arrived says what is known
+
+The doctor check SHALL give the share of the known fetches that arrived, and how many are unknown. A fetch whose end no hook told within two days SHALL count as unknown: never as arrived, and against `met`. Neither the mark nor the time in the service SHALL read `met` while that share is under 95%.
+
+#### Scenario: The mark holds again
+
+- **WHEN** a full block of fetches passes, and the share of the last 14 days is still under 95%
+- **THEN** the state is `recovering`, beside that share
+
 #### Scenario: The hook never told
 
 - **WHEN** 4 of 60 fetches at the start of a chat have no known end after two days, and all others arrived
@@ -113,6 +133,15 @@ At least 95% of the fetches at the start of a chat SHALL arrive before the hook 
 
 - **WHEN** every fetch comes from a hook that does not name its fetches
 - **THEN** the state is `not known yet`, and the doctor check says that no end is known
+
+### Requirement: Only the owner's hook decides about the marks
+
+The service SHALL take the word of a hook only from the owner, and SHALL ignore that of any other caller without an error.
+
+#### Scenario: Another caller sends the header
+
+- **WHEN** a caller who is not the owner recalls over REST and sends the header of the hook
+- **THEN** the recall is answered as without the header, and no mark counts it
 
 ### Requirement: The hook tells how its fetches ended with its next one
 
@@ -130,7 +159,7 @@ The retrieve hook SHALL keep how each of its session fetches ended, and for how 
 
 ### Requirement: Met holds for the implementation that serves the name
 
-`met` SHALL come from a passed block of the implementation that served most of the name's last 60 calls. A name SHALL NOT read `met` while another implementation has an open item, or while one that still serves the name has a miss or a burst.
+`met` SHALL come from a passed block of the implementation that served most of the name's last 60 calls. A name SHALL NOT read `met` while another implementation has an open item, or while one that still serves the name has a miss, a burst or a block just under the mark.
 
 #### Scenario: The core was fast and Python serves now
 

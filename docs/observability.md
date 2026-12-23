@@ -239,14 +239,16 @@ it with `evermatter logs verify`.
   A row also carries `startup` within ten minutes of the process's start, `deep`
   for a deep search, and `probe` for the service's own probe client.
 - **A recall over REST** (`transport` is `rest`) leaves a row too, once its key passed.
-  It has no handshake, so it carries no session and no client version. No other REST
-  call has a row.
-- **`hook_fetch`** marks a recall that the retrieve hook made. `for` is `start` (the start
-  of a chat), `prompt`, `switch` (the agent entered another repository), `level` (only the
-  saved involvement level) or `unknown` (a hook of an older release). `id` is random.
-  `told` says how earlier fetches of that hook ended, because only the hook knows it:
-  `outcome` is `arrived`, `gave_up` or `failed`, `ms` the time that the hook waited, and
-  `ago_s` the seconds since then. The row never holds text of the turn.
+  It has no handshake, so it carries no session, no client version, no caller hash and no
+  protocol. An argument that the command does not have is left out, name and text. No
+  other REST call has a row.
+- **`hook_fetch`** marks a recall that the owner's retrieve hook made. The header of any
+  other caller is ignored. `for` is `start` (the start of a chat), `prompt`, `switch`
+  (the agent entered another repository), `level` (only the saved involvement level) or
+  `unknown` (a hook of an older release). `id` is random. `told` says how earlier
+  fetches of that hook ended, because only the hook knows it: `outcome` is `arrived`,
+  `gave_up` or `failed`, `ms` the time that the hook waited, and `ago_s` the seconds
+  since then. The row never holds text of the turn.
 
 - **Latency, on every call — read, write, success, refusal.** `duration_ms` is
   the tool leaf, the number the prose trace and `evermatter_tool_duration_ms` have
@@ -851,8 +853,9 @@ Python served are judged apart. The calls of one kind form blocks of 60:
 - 5 slow calls among the first 20, or 8 among 60, confirm a miss when the slow
   calls span at least ten minutes. A new block then starts.
 - A block passes when it is full and has at most 3 slow calls, so its p95 is within the
-  limit. A full block with 4 to 7 slow calls neither passes nor confirms a miss. A block
-  lasts at most 14 days, or until it is full while a miss stands.
+  limit. A full block with 4 to 7 slow calls neither passes nor confirms a miss: it is
+  `just under the mark`. A block lasts at most 14 days, or until it is full while a miss
+  stands.
 - Calls within ten minutes of a start form their own blocks. A call that failed
   or was refused within the limit does not count.
 - The time that a refused call waited at the core counts as part of that call.
@@ -865,10 +868,14 @@ fits is shown:
 | `slow` | One kind has a confirmed miss that nothing has closed. |
 | `slow in bursts` | The running block of one kind, or its last ended one, has the slow calls of a miss, but they came within ten minutes. |
 | `met` | The last ended block passed, outside the time just after a start. It is a block of the kind that served most of the name's last 60 calls. |
+| `just under the mark` | The last ended block of one kind is full and has 4 to 7 slow calls, so its p95 is over the limit. |
+| `late at the hook` | Only for the hook's fetches: the service was fast enough, and too many of them came after the hook had given up. |
+| `recovering` | Only for the hook's fetches: the last ended block passed, and the share of the last 14 days is still under the mark. |
 | `not known yet` | Anything else, so also a name with few calls or none. |
 
-An open item holds the state until it closes. A burst, or a miss without an item, holds
-it only while its kind still serves the name.
+An open item holds the state until it closes. A burst, a block just under the mark, or a
+miss without an item holds it only while its kind still serves the name. `doctor` warns
+about every state but `met`, `recovering` and `not known yet`.
 
 Beside the states, `doctor` counts every slow call and every call that the core
 refused in the last 14 days, whichever block it was in. Its details split the counts
@@ -917,15 +924,19 @@ run there is no file, so `doctor` says that no service judges calls here and sho
 last 14 days.
 
 The fetches of the retrieve hook come over REST and have names of their own under
-`activate_context`. `chat start fetch` and `prompt fetch` are judged by their time in the
-service. `chat start arrival` is judged by what the hook saw: at least 95% of the
-fetches at the start of a chat must arrive before the hook gives up. A fetch that did not
-arrive counts there as a slow call does. The hook tells the end of a fetch with its next
-one, from the file `fetch_ends` beside its other state. A fetch without a word for two
-days counts as unknown, never as arrived, and a block with more than 3 slow or unknown
-calls does not pass. `doctor` gives the share of the known ones and how many are unknown.
-Other recalls over REST have a row and are not judged. Other REST calls and the CLI have
-no row.
+`activate_context`. `chat start fetch` and `prompt fetch` are judged by their time in
+the service. `chat start arrival` and `prompt arrival` are judged by what the hook saw:
+at least 95% of the fetches must arrive before the hook gives up. A fetch that did not
+arrive counts there as a slow call does. The time in the service reads `met` only when
+the mark beside it does, because the hook gives up on a prompt before the service's own
+limit. A missed mark for prompts makes `doctor` warn and opens no item yet. After two
+fetches without an answer the hook makes none at prompts for a minute or more, so the
+prompts of that pause are in no count, and the share for prompts is then too high. The
+hook tells the end of a fetch with its next one, from the file `fetch_ends` beside its
+other state. A fetch without a word for two days counts as unknown, never as arrived,
+and a block with more than 3 slow or unknown calls does not pass. `doctor` gives the
+share of the known ones and how many are unknown. Other recalls over REST have a row and
+are not judged. Other REST calls and the CLI have no row.
 
 ## Recall availability
 
