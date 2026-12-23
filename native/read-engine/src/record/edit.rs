@@ -24,9 +24,19 @@ struct Call {
     /// A refused change that this one goes on from. The call gives the fields that change.
     held: Option<String>,
     effective_at: Option<String>,
+    options: Option<Options>,
     /// How much of the answer the caller sees. The answer that is stored is the same.
     #[serde(default, rename = "detail")]
     _detail: Option<String>,
+    #[serde(flatten)]
+    other: Map<String, Value>,
+}
+
+/// The rare settings of `edit_record`.
+#[derive(Default, Deserialize)]
+struct Options {
+    /// The write whose values this one replaces, by its transition id.
+    corrects: Option<String>,
     #[serde(flatten)]
     other: Map<String, Value>,
 }
@@ -58,17 +68,19 @@ struct Change {
     why: String,
     held: Option<String>,
     effective_at: Option<String>,
+    corrects: Option<String>,
 }
 
 pub fn record(request: &Request, store: &Connection) -> Result<Save, Refusal> {
     let call: Call = serde_json::from_value(request.args.clone()).map_err(|_| back(ArgsUnported))?;
-    require(call.other.values().all(Value::is_null), ArgsUnported)?;
+    let options = call.options.unwrap_or_default();
+    require(call.other.values().chain(options.other.values()).all(Value::is_null), ArgsUnported)?;
     let change = Change {
         profile: Profile::Records,
         operation: "update",
         sent: from_value(&call.changes).ok_or_else(|| back(ArgsUnported))?,
         collection: call.collection, row: call.record, body: None, why: call.why, held: call.held,
-        effective_at: call.effective_at,
+        effective_at: call.effective_at, corrects: options.corrects,
     };
     decide(request, store, change)
 }
@@ -84,7 +96,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Save, Refusal> {
     };
     let change = Change {
         profile: Profile::Planning, collection: call.collection, row: call.plan_item, body: call.body, why: call.why,
-        held: None, effective_at: None, operation, sent,
+        held: None, effective_at: None, corrects: None, operation, sent,
     };
     decide(request, store, change)
 }
@@ -95,7 +107,8 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     let target = &named.target;
     let held = named.held(store, call.held.as_deref(), "update")?;
     let changed = named.fields(&call.sent, held.as_ref(), "changes")?;
-    require(!changed.is_empty() || call.body.is_some(), ArgsUnported)?;
+    // A correction may say a time alone.
+    require(!changed.is_empty() || call.body.is_some() || call.corrects.is_some(), ArgsUnported)?;
     let bound = bound(store, target, &call.row)?;
     let before = Before::read(store, target, &bound.key)?.ok_or_else(|| back(CollectionShape))?;
     // What an older tool refused may be a change of another row, of a body, or of fields that it takes away.
@@ -127,7 +140,11 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     require(call.profile == Profile::Records || !is_same, ArgsUnported)?;
     let fields: Vec<String> = changed.iter().map(|(name, _)| name.clone()).collect();
     let row = timeline::Before { conn: store, stored: &target.found.stored, row: before.row, values: &before.values, is_retracted: false };
-    let time = timeline::place(&mut values, &fields, call.effective_at.as_deref(), request.given.at_ns, Some(&row))?;
+    let (stated, now) = (call.effective_at.as_deref(), request.given.at_ns);
+    let time = match &call.corrects {
+        Some(corrected) => timeline::correct(&mut values, &fields, stated, now, &row, corrected)?,
+        None => timeline::place(&mut values, &fields, stated, now, Some(&row))?,
+    };
 
     let payload = target.payload(&before.key, &values, &body)?;
     let natural_key = target.natural_key(&values)?;
@@ -147,6 +164,7 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
         ("held", call.held.map_or(J::Null, J::Str)), ("sources", J::Arr(Vec::new())), ("changes", call.sent),
     ];
     arguments.extend(call.effective_at.map(|text| ("effective_at", J::Str(text))));
+    arguments.extend(call.corrects.map(|text| ("corrects", J::Str(text))));
     let mut ids = request.given.ids();
     let transition = transition(ids.take()?);
     // The last id: once Python took the page away, no row shows it.

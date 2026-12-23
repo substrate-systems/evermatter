@@ -1,7 +1,7 @@
 """Python and the engine save rows and plan items by turns, and Python verifies the whole history after each save.
 
 The calls are drawn at random from a fixed seed: past, future and equal times, repairs of refused rows, refused rows that
-are thrown away, rows that are taken back and come back, several fields at once, text with characters that newer Unicode tables order otherwise, and a clock that jumps both ways. A call that
+are thrown away, rows that are taken back and come back, corrections of earlier saves, several fields at once, text with characters that newer Unicode tables order otherwise, and a clock that jumps both ways. A call that
 the engine gives back goes to Python, as it does in service.
 
 Run it with ``PYTHONPATH=src:tests:benchmarks pytest -p conftest native/test_record_save_history.py``.
@@ -32,7 +32,7 @@ from test_record_saves import asked as engine_asked
 from test_record_saves import tool as public_tool
 from test_save_protocol import client, grant  # noqa: F401
 
-from evermatter import save_protocol
+from evermatter import page_ids, save_protocol
 from evermatter import server as server_module
 from evermatter.collection_store import chain, history, writer
 from evermatter.vault_store import write
@@ -162,7 +162,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
 
             async def drawn() -> tuple[str, str, dict[str, Any]]:
                 what = draw.choice(["add"] * 3 + ["edit"] * 5 + ["refuse"] * 4 + ["add plan"] * 2 + ["edit plan"] * 2 + ["take back"] * 3
-                                   + ["throw away"] * 2)
+                                   + ["throw away"] * 2 + ["correct"] * 4)
                 (present,), = rows("SELECT count(*) FROM items JOIN collections USING (collection_id) WHERE manifest_path LIKE '%/Harbor works/%'")
                 if what == "throw away" and not refused or what == "take back" and present < 3:
                     what = "add"
@@ -190,6 +190,15 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
                     gone.append(found["vessel"])
                     return what, "change_records", {"operation": "records.retract", "arguments": {
                         "collection": "Harbor works", "why": HARBOR_WHY, "item_id": found["id"]}}
+                if what == "correct":
+                    found = await row("query_records", "Harbor works")
+                    head = found["id"].partition(".")[0]
+                    (key,) = [key for (key,) in rows("SELECT item_key FROM items") if page_ids.part_head(key) == head]
+                    writes = rows("SELECT t.transition_id FROM txns t JOIN audit_effects e USING (txn_id) WHERE e.item_key=? "
+                                  "ORDER BY t.txn_id", key)
+                    return what, "edit_record", {
+                        **args, "record": found["id"], "options": {"corrects": draw.choice(writes)[0]},
+                        "changes": {} if "effective_at" in args and draw.random() < 0.6 else values}
                 if gone and what == "add":
                     return "bring back", "add_record", {**args, "item": {**values, "vessel": gone.pop()}}
                 if what == "add" or draw.random() < 0.2:
@@ -225,7 +234,7 @@ def test_python_verifies_every_history_that_both_wrote(vault_root, store, client
     asyncio.run(run())
     print(f"seed {seed}: {dict(made)}, given back {dict(given_back)}")
     assert {what for by, what in made if by == "engine"} >= {
-        "add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "throw away"}
+        "add", "edit", "repair", "add plan", "edit plan", "take back", "bring back", "throw away", "correct"}
     assert sum(count for (by, _what), count in made.items() if by == "engine") >= SAVES / 4
     # Python saves what the engine gives back for its own wrong rows, so only the reason shows that fault.
     assert "store_error" not in given_back

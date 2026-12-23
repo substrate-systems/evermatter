@@ -42,6 +42,11 @@ impl Effective {
         Some(Effective { text: instant(order.checked_mul(1_000)?), order, is_date: false })
     }
 
+    /// The time that a caller gives a write of `now`, if it gives one.
+    fn given(text: Option<&str>, now: i64) -> Result<Option<Effective>, Refusal> {
+        text.map(|text| Effective::stated(text, now).ok_or_else(|| back(ArgsUnported))).transpose()
+    }
+
     /// `timeline.stated`: a time that the caller gives a write of `now`, in nanoseconds since the epoch.
     fn stated(text: &str, now: i64) -> Option<Effective> {
         let now = now.div_euclid(1_000);
@@ -74,7 +79,16 @@ pub struct Write {
     pub stated: Option<String>,
     /// Each field that it changes, and whether its value is the present one or lies in the past.
     placements: Vec<(String, Placement)>,
-    points: Vec<Past>,
+    /// What it says beside the version: each value of the past, and each value that a correction gives.
+    points: Vec<Fact>,
+    corrects: Option<Corrected>,
+}
+
+/// The write whose values another one corrects.
+struct Corrected {
+    transition: String,
+    /// When those values took effect and whether a caller said so, for a correction that says no time of its own.
+    kept: Option<(String, bool)>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -83,11 +97,10 @@ enum Placement {
     Past,
 }
 
-/// A value that a field had once, which a later one has replaced already.
-struct Past {
-    field: String,
-    /// Its canonical text, none for a value that was absent.
-    value: Option<String>,
+impl Placement {
+    fn name(self) -> &'static str {
+        if self == Placement::Past { "past" } else { "current" }
+    }
 }
 
 /// The row that a write changes, and the layout of its versions.
@@ -106,7 +119,7 @@ pub struct Before<'a> {
 pub fn place(
     values: &mut Vec<(String, J)>, named: &[String], stated: Option<&str>, now: i64, before: Option<&Before>,
 ) -> Result<Write, Refusal> {
-    let effective = stated.map(|text| Effective::stated(text, now).ok_or_else(|| back(ArgsUnported))).transpose()?;
+    let effective = Effective::given(stated, now)?;
     let versions = match (before, &effective) {
         (Some(before), Some(_)) => versions(before)?,
         _ => Vec::new(),
@@ -134,12 +147,13 @@ pub fn place(
             }
             continue;
         };
-        values.retain(|(field, _)| field != name);
-        values.extend(before.values.iter().filter(|(field, _)| field == name).cloned());
+        keep(values, name, before);
         let then = live.iter().take_while(|point| point.order.0 <= effective.order).last().and_then(|point| point.value.clone());
         if new != then {
             placements.push((name.clone(), Placement::Past));
-            points.push(Past { field: name.clone(), value: new });
+            points.push(Fact {
+                field: name.clone(), placement: Placement::Past, effective: effective.clone(), value: new, corrects: None,
+            });
         }
     }
     placements.sort_by(|left, right| left.0.cmp(&right.0));
@@ -147,47 +161,122 @@ pub fn place(
     points.sort_by(|left, right| left.field.cmp(&right.field));
     // A time that dates no field is no fact (`timeline.Write.place`).
     let stated = effective.filter(|_| !placements.is_empty()).map(|effective| effective.text);
-    Ok(Write { stated, placements, points })
+    Ok(Write { stated, placements, points, corrects: None })
+}
+
+/// The field `name` of an edit keeps the value that the row has.
+fn keep(values: &mut Vec<(String, J)>, name: &str, before: &Before) {
+    values.retain(|(field, _)| field != name);
+    values.extend(before.values.iter().filter(|(field, _)| field == name).cloned());
+}
+
+/// `timeline._correct`: an edit that replaces what the write `transition` said of the fields `named`, or only the time
+/// of all that it said. Python words the answer to a correction of nothing, and to one that would change which value of
+/// a field is its latest.
+pub fn correct(
+    values: &mut Vec<(String, J)>, named: &[String], stated: Option<&str>, now: i64, before: &Before, transition: &str,
+) -> Result<Write, Refusal> {
+    let effective = Effective::given(stated, now)?;
+    require(!named.is_empty() || effective.is_some(), ArgsUnported)?;
+    let versions = versions(before)?;
+    let corrected = versions.iter().position(|version| version.transition == transition);
+    let corrected = corrected.ok_or_else(|| back(ArgsUnported))?;
+    let txn = versions[corrected].txn;
+    let mut fields: Vec<&String> = versions.iter().flat_map(|version| {
+        version.values.iter().map(|(name, _)| name).chain(version.facts.iter().map(|fact| &fact.field))
+    }).collect();
+    fields.sort();
+    fields.dedup();
+    require(named.iter().all(|name| fields.contains(&name)), ArgsUnported)?;
+    fields.retain(|name| named.is_empty() || named.contains(name));
+    let (mut placements, mut points, mut kept) = (Vec::new(), Vec::new(), Vec::new());
+    for name in fields {
+        let live = live(&versions, name)?;
+        let Some(at) = live.iter().position(|point| point.txn == txn) else {
+            require(named.is_empty(), ArgsUnported)?;
+            continue;
+        };
+        let replaced = &live[at];
+        // The first version gives a point to every field, so a new time alone moves only those that it set.
+        if named.is_empty() && corrected == 0 && replaced.value.is_none() {
+            continue;
+        }
+        let value = if named.is_empty() { replaced.value.clone() } else { text_of(values, name) };
+        let effective = effective.as_ref().unwrap_or(&replaced.effective).clone();
+        let (placement, stays) = match live.get(at + 1..) {
+            Some([.., latest]) => (Placement::Past, effective.compare(&latest.effective) == Ordering::Less),
+            _ => (Placement::Current, at == 0 || effective.compare(&live[at - 1].effective) != Ordering::Less),
+        };
+        // A new time alone leaves the present value as it is.
+        let is_kept = !named.is_empty() || placement == Placement::Past || text_of(values, name) == value;
+        require(stays && is_kept, ArgsUnported)?;
+        if placement == Placement::Past {
+            keep(values, name, before);
+        }
+        kept.push((replaced.effective.text.clone(), replaced.is_stated));
+        placements.push((name.clone(), placement));
+        let value = value.filter(|_| placement == Placement::Past);
+        points.push(Fact { field: name.clone(), placement, effective, value, corrects: Some(txn) });
+    }
+    require(!points.is_empty(), ArgsUnported)?;
+    kept.dedup();
+    let kept = if let ([only], None) = (kept.as_slice(), &effective) { Some(only.clone()) } else { None };
+    let corrects = Some(Corrected { transition: transition.to_owned(), kept });
+    Ok(Write { stated: effective.map(|effective| effective.text), placements, points, corrects })
 }
 
 impl Write {
-    /// The entry of the row in the event, for a write that states a time (`timeline.Write.member`).
+    /// The entry of the row in the event, for a write that says something of a time (`timeline.Write.member`).
     pub fn member(&self, key: &str) -> Option<J> {
-        let stated = self.stated.as_ref()?;
+        if self.stated.is_none() && self.points.is_empty() {
+            return None;
+        }
+        let text = |text: Option<&String>| text.map_or(J::Null, J::str);
+        let corrects = self.corrects.as_ref().map(|corrected| &corrected.transition);
         let points = self.points.iter().map(|point| {
             J::obj([
-                ("field", J::str(&point.field)), ("placement", J::str("past")), ("effective_at", J::str(stated)),
-                ("value_json", point.value.as_ref().map_or(J::Null, J::str)), ("corrects", J::Null),
+                ("field", J::str(&point.field)), ("placement", J::str(point.placement.name())),
+                ("effective_at", J::str(&point.effective.text)), ("value_json", text(point.value.as_ref())),
+                ("corrects", text(corrects)),
             ])
         });
         Some(J::obj([
-            ("key", J::str(key)), ("effective_at", J::str(stated)), ("points", J::Arr(points.collect())),
+            ("key", J::str(key)), ("effective_at", text(self.stated.as_ref())), ("points", J::Arr(points.collect())),
         ]))
     }
 
     /// `timeline.Write.receipt`, for a write of `at`.
     pub fn receipt(&self, transition: &str, at: &str) -> J {
-        let placed = self.placements.iter().map(|(name, placement)| {
-            (name.clone(), J::str(if *placement == Placement::Past { "past" } else { "current" }))
-        });
-        super::object(vec![
+        let placed = self.placements.iter().map(|(name, placement)| (name.clone(), J::str(placement.name())));
+        let kept = self.corrects.as_ref().and_then(|corrected| corrected.kept.as_ref());
+        let (effective, is_stated) = match (&self.stated, kept) {
+            (Some(stated), _) => (stated.as_str(), true),
+            (None, Some((kept, is_stated))) => (kept.as_str(), *is_stated),
+            (None, None) => (at, false),
+        };
+        let mut receipt = vec![
             ("transition_id", J::str(transition)),
-            ("effective_at", J::str(self.stated.as_deref().unwrap_or(at))),
-            ("effective_basis", J::str(if self.stated.is_some() { "stated" } else { "written" })),
+            ("effective_at", J::str(effective)),
+            ("effective_basis", J::str(if is_stated { "stated" } else { "written" })),
             ("placements", J::Obj(placed.collect())),
-        ])
+        ];
+        receipt.extend(self.corrects.as_ref().map(|corrected| ("corrects", J::str(&corrected.transition))));
+        super::object(receipt)
     }
 
     /// Store the time beside the version that the write made (`writer._record_timeline`).
     pub fn store(&self, tx: &Connection, txn: i64, row: i64, version: i64) -> Result<(), Refusal> {
-        let Some(stated) = &self.stated else { return Ok(()) };
-        let dated = "INSERT INTO version_effective(row_id,row_version,effective_at) VALUES(?,?,?)";
-        tx.execute(dated, params![row, version, stated])?;
+        if let Some(stated) = &self.stated {
+            let dated = "INSERT INTO version_effective(row_id,row_version,effective_at) VALUES(?,?,?)";
+            tx.execute(dated, params![row, version, stated])?;
+        }
         for point in &self.points {
             tx.execute(
-                "INSERT INTO timeline_points(row_id,field_path,txn_id,row_version,placement,effective_at,value_json) \
-                 VALUES(?,?,?,?,'past',?,?)",
-                params![row, point.field, txn, version, stated, point.value],
+                "INSERT INTO timeline_points(row_id,field_path,txn_id,row_version,placement,effective_at,value_json,\
+                 corrects_txn) VALUES(?,?,?,?,?,?,?,?)",
+                params![
+                    row, point.field, txn, version, point.placement.name(), point.effective.text, point.value, point.corrects,
+                ],
             )?;
         }
         Ok(())
@@ -202,6 +291,7 @@ fn text_of(values: &[(String, J)], name: &str) -> Option<String> {
 /// One stored version of a row, and what later writes said of its time.
 struct Version {
     txn: i64,
+    transition: String,
     seq: i64,
     effective: Effective,
     is_stated: bool,
@@ -214,6 +304,7 @@ struct Fact {
     field: String,
     placement: Placement,
     effective: Effective,
+    /// The canonical text of a value of the past, none for one that was absent.
     value: Option<String>,
     corrects: Option<i64>,
 }
@@ -222,6 +313,7 @@ struct Fact {
 struct Point {
     value: Option<String>,
     effective: Effective,
+    is_stated: bool,
     /// The instant that it orders at, and the place of its write in the store.
     order: (i64, i64),
     txn: i64,
@@ -232,7 +324,7 @@ fn versions(before: &Before) -> Result<Vec<Version>, Refusal> {
     let Stored::Native(layout) = before.stored else { return Err(back(CollectionShape)) };
     let time = |text: String| Effective::parse(&text).ok_or_else(|| back(CollectionShape));
     let mut said = before.conn.prepare(
-        "SELECT v.row_version,v.txn_id,t.commit_seq,t.committed_at,e.effective_at FROM version_identity v \
+        "SELECT v.row_version,v.txn_id,t.commit_seq,t.committed_at,e.effective_at,t.transition_id FROM version_identity v \
          JOIN txns t ON t.txn_id=v.txn_id \
          LEFT JOIN version_effective e ON e.row_id=v.row_id AND e.row_version=v.row_version \
          WHERE v.row_id=? ORDER BY v.row_version",
@@ -244,6 +336,7 @@ fn versions(before: &Before) -> Result<Vec<Version>, Refusal> {
         let values = row::read(before.conn, before.stored, layout, &memo, before.row, version)?;
         found.push(Version {
             txn: row.get(1)?,
+            transition: row.get(5)?,
             seq: row.get(2)?,
             is_stated: stated.is_some(),
             effective: time(stated.unwrap_or(written))?,
@@ -287,7 +380,8 @@ fn live(versions: &[Version], field: &str) -> Result<Vec<Point>, Refusal> {
             None if previous.as_ref() == Some(&value) => continue,
             None => {
                 let order = (latest(&points, version.effective.order), version.seq);
-                Point { value: value.clone(), effective: version.effective.clone(), order, txn: version.txn }
+                let (effective, is_stated) = (version.effective.clone(), version.is_stated);
+                Point { value: value.clone(), effective, is_stated, order, txn: version.txn }
             }
             Some(fact) => {
                 let replaced = match fact.corrects {
@@ -297,13 +391,13 @@ fn live(versions: &[Version], field: &str) -> Result<Vec<Point>, Refusal> {
                         Some(points.remove(at))
                     }
                 };
-                let order = match (replaced, fact.placement) {
-                    (Some(replaced), _) if !version.is_stated => replaced.order,
-                    (_, Placement::Current) => (latest(&points, fact.effective.order), version.seq),
-                    (_, Placement::Past) => (fact.effective.order, version.seq),
+                let (order, is_stated) = match (replaced, fact.placement) {
+                    (Some(replaced), _) if !version.is_stated => (replaced.order, replaced.is_stated),
+                    (_, Placement::Current) => ((latest(&points, fact.effective.order), version.seq), version.is_stated),
+                    (_, Placement::Past) => ((fact.effective.order, version.seq), version.is_stated),
                 };
                 let value = if fact.placement == Placement::Current { value.clone() } else { fact.value.clone() };
-                Point { value, effective: fact.effective.clone(), order, txn: version.txn }
+                Point { value, effective: fact.effective.clone(), is_stated, order, txn: version.txn }
             }
         };
         points.insert(points.partition_point(|held| held.order <= point.order), point);

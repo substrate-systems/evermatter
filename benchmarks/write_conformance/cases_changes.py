@@ -39,6 +39,13 @@ def _discard(step: int, expect: str = SAVED) -> Step:
     return _door("discard", lambda replies: {"held": replies[step]["error"]["retry"]["arguments"]["held"]}, expect)
 
 
+def _correct(row: int, step: int, changes: dict[str, Any], expect: str = SAVED, **more: Any) -> Step:
+    """Edit the row that the reply of step ``row`` names, in place of what the save of ``step`` said."""
+    return Step("edit_record", lambda replies: {
+        "collection": _DELIVERIES, "record": replies[row]["id"], "changes": changes, "why": "An invented second count.",
+        "options": {"corrects": replies[step]["timeline"]["transition_id"]}, **more}, expect)
+
+
 CASES: tuple[Case, ...] = (
     Case("change_records/retract", (
         _deliver("netting", "2026-03-17", 2, body="Two rolls.\n"), _retract(0), _rows(), _search("netting delivery"),
@@ -68,5 +75,20 @@ CASES: tuple[Case, ...] = (
     Case("change_records/meanwhile_same_row", (
         _deliver("capstan", "2026-03-23", 1),
         _retract(0, expect="STALE_ITEM", meanwhile=(Row(_DELIVERIES, {"quantity": 5}, of="capstan"),)), _rows(),
+    )),
+    # A correction of the latest value, by its value and then by its time. The first save has no value left to correct.
+    Case("edit_record/corrects", (
+        _deliver("grapnel", "2026-03-24", 3, effective_at="2026-03-25"), _correct(0, 0, {"quantity": 4}), _rows(),
+        _correct(1, 1, {}, effective_at="2026-03-26"), _rows(),
+        _correct(3, 0, {"quantity": 5}, expect="TIMELINE_POINT_NOT_FOUND"),
+    )),
+    # A correction of a value of the past leaves the present one. It may not go behind the value that follows.
+    Case("edit_record/corrects_the_past", (
+        _deliver("swivel", "2026-03-25", 1, effective_at="2026-03-25"),
+        Step("edit_record", lambda replies: {
+            "collection": _DELIVERIES, "record": replies[0]["id"], "changes": {"quantity": 2}, "why": "An invented return.",
+            "effective_at": "2026-03-28"}, SAVED),
+        _correct(1, 0, {"quantity": 6}, effective_at="2026-03-26"), _rows(),
+        _correct(2, 2, {"quantity": 6}, effective_at="2026-03-29", expect="TIMELINE_ORDER_CONFLICT"),
     )),
 )
