@@ -735,4 +735,8 @@ CASES: tuple[Case, ...] = (
     )),
 )
 
+# Below the helpers and the names above, which each file of further cases takes from here.
+from .cases_changes import CASES as _CHANGES  # noqa: E402
+
+CASES += _CHANGES
 BY_ID = {case.id: case for case in CASES}

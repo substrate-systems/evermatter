@@ -4,7 +4,8 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{chain, is_plain, is_reason, object, plan, timeline, transition, values, Before, Held, Named, Profile, Save, Target, MAX_ROWS};
+use super::row::{Before, Present};
+use super::{chain, is_plain, is_reason, object, plan, timeline, transition, values, Held, Named, Profile, Save, Target, MAX_ROWS};
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
@@ -95,7 +96,8 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     let held = named.held(store, call.held.as_deref(), "update")?;
     let changed = named.fields(&call.sent, held.as_ref(), "changes")?;
     require(!changed.is_empty() || call.body.is_some(), ArgsUnported)?;
-    let before = bound(store, target, &call.row)?;
+    let bound = bound(store, target, &call.row)?;
+    let before = Before::read(store, target, &bound.key)?.ok_or_else(|| back(CollectionShape))?;
     // What an older tool refused may be a change of another row, of a body, or of fields that it takes away.
     let is_this = |held: &Held| held.text("item_key") == Some(&before.key) && held.text("body").is_none() && held.keeps_all();
     require(held.as_ref().is_none_or(is_this), ArgsUnported)?;
@@ -124,7 +126,7 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
     let is_same = body == before.body && J::Obj(values.clone()).canonical() == J::Obj(before.values.clone()).canonical();
     require(call.profile == Profile::Records || !is_same, ArgsUnported)?;
     let fields: Vec<String> = changed.iter().map(|(name, _)| name.clone()).collect();
-    let row = timeline::Before { conn: store, stored: &target.found.stored, row: before.row, values: &before.values };
+    let row = timeline::Before { conn: store, stored: &target.found.stored, row: before.row, values: &before.values, is_retracted: false };
     let time = timeline::place(&mut values, &fields, call.effective_at.as_deref(), request.given.at_ns, Some(&row))?;
 
     let payload = target.payload(&before.key, &values, &body)?;
@@ -164,7 +166,7 @@ fn decide(request: &Request, store: &Connection, call: Change) -> Result<Save, R
 
 /// The row that an id names, at the version that it names (`collection_refs.bound_row`). Python words the answer to an
 /// id that is stale, or that names no row or more than one.
-fn bound(store: &Connection, target: &Target, id: &str) -> Result<Before, Refusal> {
+pub fn bound(store: &Connection, target: &Target, id: &str) -> Result<Present, Refusal> {
     let (head, _) = id.split_once('.').ok_or_else(|| back(ArgsUnported))?;
     let mut keys = store.prepare("SELECT item_key FROM item_rows WHERE collection_id=?")?;
     let mut keys = keys.query([&target.found.id])?;
@@ -178,8 +180,8 @@ fn bound(store: &Connection, target: &Target, id: &str) -> Result<Before, Refusa
         }
     }
     let [key] = found.as_slice() else { return Err(back(ArgsUnported)) };
-    let before = Before::read(store, target, key)?;
-    let version = chain::item(&target.found.id, key, before.version, &before.payload);
+    let present = Present::read(store, target, key)?.ok_or_else(|| back(ArgsUnported))?;
+    let version = chain::item(&target.found.id, key, present.version, &present.payload);
     require(read::part_id(key, &version) == id, ArgsUnported)?;
-    Ok(before)
+    Ok(present)
 }

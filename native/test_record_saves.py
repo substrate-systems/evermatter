@@ -42,6 +42,7 @@ from test_save_protocol import client, grant  # noqa: F401
 from evermatter import (
     __version__,
     capabilities,
+    public_surface,
     read_engine_client,
     save_protocol,
     save_state_records,
@@ -54,6 +55,7 @@ from evermatter.collection_store import (
     connection,
     history,
     native_operands,
+    tokens,
     version_sources,
     views,
     writer,
@@ -154,6 +156,18 @@ def replan(name: str, row: str, reason: str | None = None, /, **args: Any) -> Ca
     return Case(name, "edit_plan_item", {"collection": "Harbor plan", "why": PLAN_WHY, **args}, reason, row)
 
 
+def change(name: str, operation: str, reason: str | None = None, /, *, row: str | None = None, is_stale: bool = False,
+           held: str | None = None, **args: Any) -> Case:
+    """An operation of the write door. An ``item_key`` is given as the vessel, and gets the guards that ``args`` leaves out."""
+    args = {"collection": "Harbor works", "why": HARBOR_WHY, **args}
+    return Case(name, "change_records", {"operation": f"records.{operation}", "arguments": args}, reason, row, is_stale, held=held)
+
+
+def tool(command: str) -> str:
+    """The public tool that carries ``command``."""
+    return public_surface.DOORS["write"] if command == "change_records" else command
+
+
 #: What an item needs to be under way.
 AGREED = {"commitment": "committed", "horizon": "quarter"}
 UNDER_WAY = {"status": "active", **AGREED}
@@ -217,6 +231,26 @@ CASES = [
     add("its_resumption", held="a_held_item", item={"crew": 4}),
     edit("a_held_change", "Curlew", "args_unported", changes={"crew": "many", "tons": 3}),
     edit("its_repair", "Curlew", held="a_held_change", changes={"crew": 4}),
+    add("a_row_to_take_back", effective_at="2026-01-05", body="Seen once.\n", item={
+        "vessel": "Petrel", "built": "2001-05-04", "moored": "2026-01-02T03:04:05Z", "crew": 3, "rig": "sloop", "berths": ["south"]}),
+    change("taken_back_by_an_old_id", "retract", "args_unported", row="Heron", is_stale=True),
+    change("taken_back", "retract", row="Petrel"),
+    add("back_before_its_values", "args_unported", item={"vessel": "Petrel", "crew": 4}, effective_at="2026-01-04"),
+    # The fields that the row had, and that this call does not name, are gone from this time on.
+    add("back_again", item={"vessel": "Petrel", "crew": 4, "tons": 2.5}, effective_at="2026-01-06"),
+    edit("before_it_was_back", "Petrel", changes={"crew": 5}, effective_at="2026-01-05T12:00:00Z"),
+    change("under_an_old_guard", "retract", "args_unported", item_key="Petrel", expected_container_hash="0" * 64),
+    change("taken_back_by_its_key", "retract", item_key="Petrel"),
+    add("a_held_return", "args_unported", item={"vessel": "Petrel", "crew": "many"}),
+    add("its_return", held="a_held_return", item={"crew": 6}),
+    change("taken_back_a_third_time", "retract", row="Petrel"),
+    # Its values are the ones that it had, so the time that the call states dates nothing.
+    add("back_as_it_was", item={"vessel": "Petrel", "crew": 6}, effective_at="2026-01-02"),
+    add("a_wrong_row", "args_unported", item={"vessel": "Teal", "crew": "many"}),
+    change("the_wrong_row_thrown_away", "discard", held="a_wrong_row"),
+    change("thrown_away_twice", "discard", "args_unported", held="a_wrong_row"),
+    edit("a_wrong_change", "Curlew", "args_unported", changes={"crew": "many"}),
+    change("the_wrong_change_thrown_away", "discard", held="a_wrong_change"),
     plan("an_idea", "Dredge the basin"),
     plan("an_outcome", "Open the west pier", kind="outcome", priority="high", window_start="2026-01-02",
          window_end="2026-03-31", **UNDER_WAY),
@@ -328,6 +362,10 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
     monkeypatch.setattr(views.PublicationBatch, "publish", publishing)
     monkeypatch.setattr(  # Each save asks it for the collection first.
         writer.CollectionWriter, "_identified_collection", saving(writer.CollectionWriter._identified_collection))  # noqa: SLF001
+    refusal = writer.CollectionWriter._held  # noqa: SLF001
+    # A discard asks for the refused row first, and no other save asks with ``corrections``.
+    monkeypatch.setattr(writer.CollectionWriter, "_held", lambda self, *args, **named: (
+        saving(refusal) if named.get("corrections") else refusal)(self, *args, **named))
     monkeypatch.setattr(writer_lease, "committed_terminal", answering)
 
     async def run() -> None:
@@ -343,11 +381,15 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
             made: dict[str, dict[str, Any]] = {}
             refused: dict[str, str] = {}
             for case in CASES:
+                args = case.args.get("arguments", case.args)
                 if case.row is not None:
-                    row = await row_id(server, case.args["collection"], case.row)
+                    row = await row_id(server, args["collection"], case.row)
                     ids = seen.setdefault(case.row, [])
                     ids += [row] if row not in ids else []
-                    case.args["plan_item" if case.tool == "edit_plan_item" else "record"] = ids[-2] if case.is_stale else row
+                    names = {"edit_plan_item": "plan_item", "change_records": "item_id"}
+                    args[names.get(case.tool, "record")] = ids[-2] if case.is_stale else row
+                if "item_key" in args:
+                    args.update({**guards(store, args["item_key"]), **args, "item_key": guards(store, args["item_key"])["item_key"]})
                 values = case.args.get("item") or case.args.get("changes") or {}
                 for name in ("parent", "area"):
                     if str(values.get(name)).startswith("@"):
@@ -356,15 +398,16 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
                 if case.corrects is not None:
                     case.args["options"] = {"corrects": made[case.corrects]["timeline"]["transition_id"]}
                 if case.held is not None:
-                    (case.args["held"],) = [kept_id for kept_id, name in refused.items() if name == case.held]
-                    # A repair whose page the service has not published yet goes back to Python.
-                    await asyncio.to_thread(until, partial(is_published, case.args["held"]), 60)
+                    (args["held"],) = [kept_id for kept_id, name in refused.items() if name == case.held]
+                    if case.reason is None:
+                        # A repair whose page the service has not published yet goes back to Python.
+                        await asyncio.to_thread(until, partial(is_published, args["held"]), 60)
                 copied(f"{case.name}.sqlite")
                 with capabilities.active_surface(PUBLIC):
                     state = await asyncio.to_thread(
                         save_state_records.state, vault_root, plans="plan_item" in case.tool)
                 now.update(name=case.name, is_equal=case.reason is None)
-                result = await server.call_tool(case.tool, case.args, raise_on_error=False)
+                result = await server.call_tool(tool(case.tool), case.args, raise_on_error=False)
                 now.pop("thread", None)
                 # A case that Python refused although the engine is to save it proves nothing.
                 assert case.reason is not None or "terminal" in now, (case.name, result.structured_content)
@@ -378,7 +421,7 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
                 if "terminal" in kept:
                     made[case.name] = kept["terminal"]["leaf_result"]
                 kept["given"] = _given(
-                    held / f"{case.name}.after", kept.get("terminal"), case.args.get("held"))
+                    held / f"{case.name}.after", kept.get("terminal"), args.get("held"))
                 (held / f"{case.name}.json").write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
 
     asyncio.run(run())
@@ -392,6 +435,16 @@ async def row_id(server: Client, name: str, named: str) -> str:
         tool, field, args = "query_records", "vessel", {}
     rows = (await call(server, tool, {"collection": name, **args}))["rows"]
     return [row["id"] for row in rows if row[field] == named][0]
+
+
+def guards(store: Path, vessel: str) -> dict[str, str]:
+    """The key of a present vessel, and what a call that names it by this key says of the state that it saw."""
+    with closing(sqlite3.connect(f"{store.as_uri()}?mode=ro", uri=True)) as conn:
+        collection_id, generation, head, key, version, payload = conn.execute(
+            "SELECT c.collection_id,c.generation,c.audit_head,i.item_key,i.row_version,i.payload_hash FROM items i "
+            "JOIN collections c USING (collection_id) WHERE c.collection_id=? AND instr(i.natural_key,?)", (CID, vessel)).fetchone()
+    return {"item_key": key, "expected_container_hash": tokens.container_hash(collection_id, generation, head),
+            "expected_item_version": tokens.item_version(collection_id, key, version, payload)}
 
 
 async def plans(server: Client) -> None:
@@ -409,12 +462,15 @@ def _given(after: Path, terminal: dict[str, Any] | None, held: str | None) -> di
         return given
     with closing(sqlite3.connect(after)) as conn:
         conn.row_factory = sqlite3.Row
+        retired = [json.loads(install)["token"] for (install,) in conn.execute(
+            "SELECT install_json FROM projection_state WHERE kind='held' AND path LIKE '%/'||?||'.md'", (held,))]
+        if terminal["leaf_result"]["operation"] == "discard":
+            # The chain says nothing of it, so no row has its time.
+            return {**given, "request_id": terminal["request_id"], "receipt_id": terminal["receipt_id"], "ids": retired}
         txn = conn.execute("SELECT * FROM txns ORDER BY commit_seq DESC LIMIT 1").fetchone()
         (key,) = conn.execute(
             "SELECT iif(i.natural_key IS NULL AND e.effect='insert',i.item_key,NULL) FROM audit_effects e JOIN item_rows i USING(row_id) "
             "WHERE e.txn_id=?", (txn["txn_id"],)).fetchone()
-        retired = [json.loads(install)["token"] for (install,) in conn.execute(
-            "SELECT install_json FROM projection_state WHERE kind='held' AND path LIKE '%/'||?||'.md'", (held,))]
     drawn = [*([] if key is None else [key.replace("-", "")]), f"{txn['transition_id']}{0:08x}", *retired]
     at = dt.datetime.fromisoformat(txn["committed_at"])
     return {**given, "request_id": terminal["request_id"], "receipt_id": terminal["receipt_id"],
@@ -453,8 +509,9 @@ def compared(kept: dict[str, Any], case: Case, held: Path) -> str:
     assert ours.pop("_worker_advice_unavailable") == "advice_skipped"
     # The advice that the engine names as left out.
     leaf = python["leaf_result"]
-    leaf["warnings"] = [each for each in leaf["warnings"] if not each.startswith("RELATED_PAGES")]
-    python["warnings_count"] = len(leaf["warnings"])
+    if "warnings" in leaf:
+        leaf["warnings"] = [each for each in leaf["warnings"] if not each.startswith("RELATED_PAGES")]
+        python["warnings_count"] = len(leaf["warnings"])
     lines = [difference(held / f"{case.name}.after", held / f"{case.name}.sqlite")]
     if json.dumps(python) != json.dumps(ours):
         lines += [f"python: {json.dumps(python)}", f"engine: {json.dumps(ours)}"]
@@ -616,13 +673,20 @@ FAULTS = {
     "stated_time": ("version_effective", "effective_at='2026-01-03'", THE_VERSION),
     "no_mark_of_a_time": ("txns", "timeline_version=NULL", f"txn_id={NEW}"),
 }
+#: The same for a row that is taken back, which has no version of its own.
+FAULTS_OF_A_RETRACTION = {
+    **{name: FAULTS[name] for name in ("event", "link", "head", "collection", "effect")},
+    "kept_key": ("item_rows", "natural_key='Heron'", f"retracted_txn={NEW}"),
+    "still_there": ("item_rows", "retracted_txn=NULL", f"retracted_txn={NEW}"),
+    "another_version": ("item_rows", "row_version=row_version+1", f"retracted_txn={NEW}"),
+}
 
 
 @contextmanager
-def wrong(path: Path, what: str) -> Iterator[None]:
+def wrong(path: Path, fault: tuple[str, str, str]) -> Iterator[None]:
     """Let the store change one row of each save after its transaction has its place in the chain, as a writer with this
     fault would leave it."""
-    table, change, where = FAULTS[what]
+    table, change, where = fault
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
         (versions,) = [name for (name,) in conn.execute(
             "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'tv~_%' ESCAPE '~'")]
@@ -638,7 +702,8 @@ def wrong(path: Path, what: str) -> Iterator[None]:
             conn.execute("DROP TRIGGER fault")
 
 
-def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client, grant, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("command", ["edit_record", "change_records"])
+def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client, grant, tmp_path, command):  # noqa: F811
     """Catches a check that passes a row which Python's verifier refuses for ever, and one that moves the collection's
     mark or leaves a row of the save although it refuses."""
     (tmp_path / "journal").mkdir()
@@ -649,14 +714,17 @@ def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client
             return await row_id(server, "Harbor works", "Heron")
 
     def saved() -> save_protocol.SaveReply:
-        """An edit, which has a version before it, of a time in the past, which has a point."""
+        """An edit, which has a version before it, of a time in the past, which has a point. Or the row taken back."""
         assert grant() is None
-        return asked(vault_root, client, store, "edit_record", {
-            "collection": "Harbor works", "why": HARBOR_WHY, "record": row, "changes": {"crew": 2}, "effective_at": "2026-01-02"})
+        call = {"collection": "Harbor works", "why": HARBOR_WHY}
+        return asked(vault_root, client, store, command, {
+            "edit_record": {**call, "record": row, "changes": {"crew": 2}, "effective_at": "2026-01-02"},
+            "change_records": {"operation": "records.retract", "arguments": {**call, "item_id": row}},
+        }[command])
 
     row = asyncio.run(made())
-    for what in FAULTS:
-        with wrong(store[0], what):
+    for what, fault in (FAULTS if command == "edit_record" else FAULTS_OF_A_RETRACTION).items():
+        with wrong(store[0], fault):
             before = tables(store[0])
             reply = saved()
             assert (reply.status, reply.reason) == (save_protocol.REFUSED, "store_error"), what
@@ -664,8 +732,8 @@ def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client
             assert tables(store[0]) == before, what
     assert saved().status == save_protocol.SAVED
     with closing(sqlite3.connect(store[0])) as conn:
-        # Without a point and a time, four of the faults change nothing.
-        assert conn.execute(f"SELECT count(*) FROM timeline_points JOIN version_effective USING (row_id,row_version) "  # noqa: S608
+        # Without a point and a time, four of the faults of an edit change nothing.
+        assert command != "edit_record" or conn.execute(f"SELECT count(*) FROM timeline_points JOIN version_effective USING (row_id,row_version) "  # noqa: S608
                             f"WHERE txn_id={NEW}").fetchone() == (1,)
 
 

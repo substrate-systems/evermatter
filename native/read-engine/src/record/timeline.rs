@@ -96,10 +96,13 @@ pub struct Before<'a> {
     pub stored: &'a Stored,
     pub row: i64,
     pub values: &'a [(String, J)],
+    /// Whether the write brings a row back that was taken back.
+    pub is_retracted: bool,
 }
 
 /// `timeline.changed` for a new row, and `timeline.place_update` for an edit of the fields `named`. The values of an edit
-/// that lie in the past leave `values`, whose fields keep what the row has.
+/// that lie in the past leave `values`, whose fields keep what the row has. A row that comes back has no value of the
+/// past: Python refuses a field whose latest value is a later one (`writer._appended_placements`).
 pub fn place(
     values: &mut Vec<(String, J)>, named: &[String], stated: Option<&str>, now: i64, before: Option<&Before>,
 ) -> Result<Write, Refusal> {
@@ -121,7 +124,11 @@ pub fn place(
         let past = effective.as_ref().zip(live).filter(|(effective, points)| {
             points.last().is_some_and(|last| effective.compare(&last.effective) == Ordering::Less)
         });
-        let Some((effective, live)) = past else {
+        if before.is_retracted {
+            let is_latest = |points: &[Point]| points.last().is_some_and(|last| last.value == new);
+            require(past.as_ref().is_none_or(|(_, points)| is_latest(points)), ArgsUnported)?;
+        }
+        let Some((effective, live)) = past.filter(|_| !before.is_retracted) else {
             if new != held {
                 placements.push((name.clone(), Placement::Current));
             }

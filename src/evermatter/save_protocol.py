@@ -43,6 +43,7 @@ COMMANDS = (  # nosemgrep: ep-word-set -- the wire's closed set of commands
     "edit_record",
     "add_plan_item",
     "edit_plan_item",
+    "change_records",
     "save_source",
     "save_evidence",
     "decide_review_item",

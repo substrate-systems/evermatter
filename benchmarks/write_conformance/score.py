@@ -95,6 +95,7 @@ def score(
     opening = compare.opened(python, other, reference["opening"], candidate["opening"])
     run.steps.append(Scored(OPENING, "opening", "", layout, opening.diffs))
     run.declared += opening.declared
+    leaves_behind = False
     for ours, theirs in zip(reference["steps"], candidate["steps"], strict=True):
         at = At(*ours["at"])
         python.declared = other.declared = entries(name, python_made=theirs["python_made"] not in (None, READS))
@@ -107,8 +108,12 @@ def score(
         command = at.case.partition("/")[0]
         if (reason := theirs["python_made"]) not in (None, READS, *_ABOUT_THE_SAVE):
             run.broken.append(f"{at.case}#{at.step}: the engine made no save, for a reason of the run and not of the save: {reason}")
-        if ours["titles_behind"] != theirs["titles_behind"]:
-            verdict.diffs.append(Diff("title_index:behind", f"before the step: python {ours['titles_behind']} / "
+        # Python's twin brought its index up to another writer's pages before its own save. The core reads the store, so
+        # its twin finds the index where that writer left it.
+        behind = ours["titles_behind"] or leaves_behind
+        leaves_behind = ours["titles_moved"] and theirs["python_made"] is None
+        if behind != theirs["titles_behind"]:
+            verdict.diffs.append(Diff("title_index:behind", f"before the step: python {behind} / "
                                                             f"candidate {theirs['titles_behind']}"))
         run.steps.append(Scored(at, command, ours["says"], layout, verdict.diffs, verdict.carried, theirs["python_made"],
                                 ours["titles_behind"] and ours["says"] == SAVED,

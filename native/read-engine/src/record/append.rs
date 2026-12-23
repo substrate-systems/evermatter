@@ -4,6 +4,7 @@ use rusqlite::{params, Connection};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use super::row::Before;
 use super::{chain, is_plain, is_reason, keys, object, timeline, transition, values, Named, Profile, Save};
 use crate::json::J;
 use crate::note::{back, require};
@@ -59,18 +60,26 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
         Some(text) => keys::derived(&target.found.id, text).ok_or_else(|| back(CollectionShape))?,
         None => dashed(ids.take()?)?,
     };
-    // Python answers a call for a row that is there or was.
-    let is_known: bool = store.query_row(
-        "SELECT EXISTS(SELECT 1 FROM item_rows WHERE collection_id=? AND (item_key=? OR natural_key=?))",
+    // Python answers a call for a row that is there. A row that was taken back comes back.
+    let is_present: bool = store.query_row(
+        "SELECT EXISTS(SELECT 1 FROM items WHERE collection_id=? AND (item_key=? OR natural_key=?))",
         params![target.found.id, key, natural_key],
         |row| row.get(0),
     )?;
-    require(!is_known, ArgsUnported)?;
+    require(!is_present, ArgsUnported)?;
+    let before = Before::read(store, target, &key)?;
     if let Some(rules) = &named.rules.plans {
         rules.check(store, target, &key, None, &mut values)?;
     }
-    let fields: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
-    let time = timeline::place(&mut values, &fields, call.effective_at.as_deref(), request.given.at_ns, None)?;
+    let mut fields: Vec<String> = values.iter().map(|(name, _)| name.clone()).collect();
+    let row = before.as_ref().map(|before| {
+        let gone = before.values.iter().map(|(name, _)| name).filter(|name| !fields.contains(name)).cloned().collect::<Vec<_>>();
+        fields.extend(gone);
+        timeline::Before {
+            conn: store, stored: &target.found.stored, row: before.row, values: &before.values, is_retracted: true,
+        }
+    });
+    let time = timeline::place(&mut values, &fields, call.effective_at.as_deref(), request.given.at_ns, row.as_ref())?;
     let payload = target.payload(&key, &values, &body)?;
 
     let mut arguments = vec![
@@ -86,7 +95,7 @@ fn decide(request: &Request, store: &Connection, call: Call, profile: Profile) -
         operation: "append",
         request_hash: chain::request("append", &named.selector, object(arguments)),
         transition,
-        before: None,
+        before,
         why: call.why,
         vault: named.rules.vault,
         target: named.target,

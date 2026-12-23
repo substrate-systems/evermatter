@@ -50,43 +50,27 @@ const EFFECTS: &str = "SELECT e.ordinal,e.row_id,e.item_key,e.version_after,e.ha
     LEFT JOIN version_identity v ON v.row_id=e.row_id AND v.row_version=e.version_after \
     LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before WHERE e.txn_id=?";
 
+/// The row that a transaction took back, the version that it ended, and whether the effect is bound to both
+/// (`history._retract_material`).
+const RETRACTED: &str = "SELECT e.item_key AS key,e.version_before AS retracted_version,e.hash_before AS payload_hash,\
+    e.effect IS 'retract' AND e.version_after IS NULL AND e.hash_after IS NULL AND i.collection_id IS t.collection_id \
+    AND i.item_key IS e.item_key AND i.row_version IS e.version_before AND i.retracted_txn IS e.txn_id \
+    AND i.natural_key IS NULL AND p.payload_hash IS e.hash_before AS is_bound \
+    FROM audit_effects e JOIN txns t ON t.txn_id=e.txn_id LEFT JOIN item_rows i ON i.row_id=e.row_id \
+    LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before WHERE e.txn_id=?";
+
 /// Prove the transaction that this save added to the collection, and move the collection's mark to it.
 pub fn newest(tx: &Connection, target: &Target) -> Result<(), Refusal> {
     let id = &target.found.id;
     let found = rows(tx, NEWEST, [id])?;
     let [txn] = found.as_slice() else { return Err(back(StoreError)) };
     let number = whole(txn, "txn_id")?;
-    require(txn.get("event_version") == Some(&J::Int(2)), StoreError)?;
-
-    let found = rows(tx, EFFECTS, [number])?;
-    let [effect] = found.as_slice() else { return Err(back(StoreError)) };
-    let (row, version) = (whole(effect, "row_id")?, whole(effect, "version_after")?);
-    let payload = payload(tx, target, effect, row, version)?;
-    require(effect.get("is_bound") == Some(&J::Int(1)) && effect.get("hash_after") == Some(&payload), StoreError)?;
-    let cites = "SELECT EXISTS(SELECT 1 FROM version_source_bindings WHERE auth_txn_id=?)";
-    require(!tx.query_row(cites, [number], |row| row.get::<_, bool>(0))?, StoreError)?;
-    let sources = rows(tx, "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? ORDER BY ordinal", [row, version])?;
-
+    let is_retraction = txn.get("operation") == Some(&J::str("retract"));
     let mut event = picked(txn, &SAID);
-    event.extend([
-        ("effects".to_owned(), J::obj([
-            ("key", part(effect, "item_key")),
-            ("payload_hash", payload),
-            ("sources", J::Arr(sources.iter().map(|source| part(source, "source_ref")).collect())),
-        ])),
-        ("store_id".to_owned(), part(txn, "store_id")),
-        ("source_bindings".to_owned(), J::Arr(Vec::new())),
-        ("source_completeness".to_owned(), J::Arr(vec![J::obj([
-            ("effect_ordinal", part(effect, "ordinal")), ("current", flag(effect, "current")), ("prior", flag(effect, "prior")),
-        ])])),
-    ]);
-    let timeline = timeline(tx, number, effect, row, version)?;
-    if part(txn, "timeline_version") != J::Null {
-        event.push(("timeline".to_owned(), J::Arr(timeline)));
-    } else {
-        require(timeline.is_empty(), StoreError)?;
-    }
-    let event = digest("exomem-collection-event:v2", &J::Obj(event).canonical());
+    event.extend(if is_retraction { retracted(tx, txn, number)? } else { written(tx, target, txn, number)? });
+    let form = if is_retraction { 1 } else { 2 };
+    require(txn.get("event_version") == Some(&J::Int(form)), StoreError)?;
+    let event = digest(&format!("exomem-collection-event:v{form}"), &J::Obj(event).canonical());
     require(txn.get("event_hash") == Some(&J::str(&event)), StoreError)?;
 
     let (seq, generation) = (whole(txn, "commit_seq")?, whole(txn, "generation_before")?);
@@ -104,6 +88,46 @@ pub fn newest(tx: &Connection, target: &Target) -> Result<(), Refusal> {
         params![number, id, event, generation + 1, whole(txn, "manifest_version_after")?],
     )?;
     require(moved == 1, StoreError)
+}
+
+/// What the event of a transaction says that took a row back. It wrote no version and says nothing of its time.
+fn retracted(tx: &Connection, txn: &J, number: i64) -> Result<Vec<(String, J)>, Refusal> {
+    let found = rows(tx, RETRACTED, [number])?;
+    let [effect] = found.as_slice() else { return Err(back(StoreError)) };
+    require(effect.get("is_bound") == Some(&J::Int(1)) && part(txn, "timeline_version") == J::Null, StoreError)?;
+    Ok(vec![("effects".to_owned(), J::Obj(picked(effect, &["key", "retracted_version", "payload_hash"])))])
+}
+
+/// What the event of a transaction says that wrote the version of a row.
+fn written(tx: &Connection, target: &Target, txn: &J, number: i64) -> Result<Vec<(String, J)>, Refusal> {
+    let found = rows(tx, EFFECTS, [number])?;
+    let [effect] = found.as_slice() else { return Err(back(StoreError)) };
+    let (row, version) = (whole(effect, "row_id")?, whole(effect, "version_after")?);
+    let payload = payload(tx, target, effect, row, version)?;
+    require(effect.get("is_bound") == Some(&J::Int(1)) && effect.get("hash_after") == Some(&payload), StoreError)?;
+    let cites = "SELECT EXISTS(SELECT 1 FROM version_source_bindings WHERE auth_txn_id=?)";
+    require(!tx.query_row(cites, [number], |row| row.get::<_, bool>(0))?, StoreError)?;
+    let sources = rows(tx, "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? ORDER BY ordinal", [row, version])?;
+
+    let mut said = vec![
+        ("effects".to_owned(), J::obj([
+            ("key", part(effect, "item_key")),
+            ("payload_hash", payload),
+            ("sources", J::Arr(sources.iter().map(|source| part(source, "source_ref")).collect())),
+        ])),
+        ("store_id".to_owned(), part(txn, "store_id")),
+        ("source_bindings".to_owned(), J::Arr(Vec::new())),
+        ("source_completeness".to_owned(), J::Arr(vec![J::obj([
+            ("effect_ordinal", part(effect, "ordinal")), ("current", flag(effect, "current")), ("prior", flag(effect, "prior")),
+        ])])),
+    ];
+    let timeline = timeline(tx, number, effect, row, version)?;
+    if part(txn, "timeline_version") != J::Null {
+        said.push(("timeline".to_owned(), J::Arr(timeline)));
+    } else {
+        require(timeline.is_empty(), StoreError)?;
+    }
+    Ok(said)
 }
 
 /// The hash of the stored version that an effect names (`tokens.payload_hash`).

@@ -6,6 +6,7 @@
 
 mod append;
 mod chain;
+mod change;
 mod dates;
 mod edit;
 mod held;
@@ -34,7 +35,7 @@ use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, BadFrame, CollectionShape, RegistrySkew};
 use crate::records::{header_value, Collection, Kept, State};
 use crate::rows::{Layout, Stored};
-use crate::save::plan::{Plan, Turn};
+use crate::save::plan::{Plan, Stage, Turn};
 use crate::save::{terminal, Decision, Refusal, Request};
 use crate::store::Control;
 use crate::yaml::Y;
@@ -127,6 +128,10 @@ pub fn edit_plan_item(request: &Request, store: &Connection) -> Result<Decision,
     decide(edit::plan, request, store)
 }
 
+pub fn change_records(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    change::decide(request, store).map(|plan| Decision::Commit(Box::new(plan)))
+}
+
 fn decide(save: Decided, request: &Request, store: &Connection) -> Result<Decision, Refusal> {
     Ok(Decision::Commit(Box::new(save(request, store)?.plan(request))))
 }
@@ -179,7 +184,9 @@ impl Named {
 
     /// The refused `action` that `id` names, if the call names one.
     fn held(&self, store: &Connection, id: Option<&str>, action: &str) -> Result<Option<Held>, Refusal> {
-        id.map(|id| Held::read(store, &self.rules.vault, &self.target, id, action)).transpose()
+        let held = id.map(|id| Held::read(store, &self.rules.vault, &self.target, id)).transpose()?;
+        require(held.as_ref().is_none_or(|held| held.text("action") == Some(action)), ArgsUnported)?;
+        Ok(held)
     }
 }
 
@@ -289,40 +296,55 @@ struct Save {
     advice: Vec<(String, J)>,
 }
 
+/// Who asks for a save, as the row of its transaction says.
+struct Asker {
+    audience: String,
+    request_id: String,
+}
+
+impl Asker {
+    fn of(request: &Request) -> Asker {
+        Asker { audience: request.given.audience.clone(), request_id: request.given.request_id.clone() }
+    }
+}
+
+/// The plan of a save in the collection at `path`, whose rows and whose result `stage` makes.
+fn planned(request: &Request, operation: &str, path: &str, stage: Stage) -> Plan {
+    let given = request.given.clone();
+    Plan {
+        operation: operation.to_owned(),
+        writes: Vec::new(),
+        reads: Vec::new(),
+        relations: None,
+        landings: Vec::new(),
+        entities: "[]".to_owned(),
+        meta: Vec::new(),
+        records: Some(stage),
+        derived: None,
+        collection_free: false,
+        intents: vec![
+            J::obj([("advice_skipped", J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect()))]),
+            J::obj([("row_saved", J::str(path))]),
+        ],
+        finish: Box::new(move |committed| {
+            let leaf = &committed.records;
+            let list = |name| leaf.get(name).cloned().unwrap_or_else(|| J::Arr(Vec::new()));
+            let warnings = if let J::Arr(warnings) = list("warnings") { warnings.len() } else { 0 };
+            let marks = [terminal::ADVICE_SKIPPED];
+            terminal::committed(&given, ("paths", list("affected_paths")), warnings, leaf.clone(), &marks)
+        }),
+    }
+}
+
 impl Save {
     fn plan(self, request: &Request) -> Plan {
-        let given = request.given.clone();
-        let collection = J::str(&self.target.found.path);
-        let (operation, actor, id) =
-            (self.operation.to_owned(), request.given.audience.clone(), request.given.request_id.clone());
-        Plan {
-            operation,
-            writes: Vec::new(),
-            reads: Vec::new(),
-            relations: None,
-            landings: Vec::new(),
-            entities: "[]".to_owned(),
-            meta: Vec::new(),
-            records: Some(Box::new(move |tx, turn| self.commit(tx, turn, &actor, &id))),
-            derived: None,
-            collection_free: false,
-            intents: vec![
-                J::obj([("advice_skipped", J::Arr(ADVICE_SKIPPED.iter().map(|name| J::str(*name)).collect()))]),
-                J::obj([("row_saved", collection)]),
-            ],
-            finish: Box::new(move |committed| {
-                let leaf = &committed.records;
-                let list = |name| leaf.get(name).cloned().unwrap_or_else(|| J::Arr(Vec::new()));
-                let warnings = if let J::Arr(warnings) = list("warnings") { warnings.len() } else { 0 };
-                let marks = [terminal::ADVICE_SKIPPED];
-                terminal::committed(&given, ("paths", list("affected_paths")), warnings, leaf.clone(), &marks)
-            }),
-        }
+        let (asker, operation, path) = (Asker::of(request), self.operation, self.target.found.path.clone());
+        planned(request, operation, &path, Box::new(move |tx, turn| self.commit(tx, turn, &asker)))
     }
 
     /// Store the version and its link in the chain, and give the result that the caller of the leaf gets
     /// (`records._result`).
-    fn commit(self, tx: &Connection, turn: &Turn, actor: &str, request_id: &str) -> Result<J, Refusal> {
+    fn commit(self, tx: &Connection, turn: &Turn, asker: &Asker) -> Result<J, Refusal> {
         let target = &self.target;
         if !target.stands(tx)? {
             return Err(Refusal::Conflict);
@@ -345,9 +367,8 @@ impl Save {
             operation: self.operation,
             transition: &self.transition,
             at: &at,
-            actor,
+            asker,
             why: &self.why,
-            request_id,
             request_hash: &self.request_hash,
             effects: J::obj([
                 ("key", J::str(&self.key)), ("payload_hash", J::str(payload)), ("sources", J::Arr(Vec::new())),
@@ -363,30 +384,9 @@ impl Save {
         views::queue(tx, &self.vault, target)?;
         entry.advance(tx, &link)?;
 
-        let item = |version, payload: &str| J::Str(chain::item(id, &self.key, version, payload));
-        let is_plan = target.profile == Profile::Planning;
-        let (mark, name, key) = if is_plan {
-            ("_plan_receipt", "exomem.planning-mutation", "plan_id")
-        } else {
-            ("_record_receipt", "exomem.records-mutation", "item_key")
-        };
-        let mut result = vec![
-            (mark, J::str(name)),
-            ("receipt_version", J::Int(1)),
-            ("operation", J::str(if is_plan { plan::operation(self.operation) } else { self.operation })),
-            ("collection_id", J::str(id)),
-            (key, J::str(&self.key)),
-            ("before_item_hash", self.before.as_ref().map_or(J::Null, |before| item(before.version, &before.payload))),
-            ("after_item_hash", item(version.number(), payload)),
-            ("before_container_hash", J::str(&target.found.snapshot)),
-            ("after_container_hash", J::Str(chain::container(id, target.found.revision + 1, &link.event))),
-            ("affected_paths", J::Arr(target.pages.iter().map(J::str).collect())),
-            // An edit says what it made in the hash of the item alone.
-            ("payload_hash", if self.before.is_none() { J::str(payload) } else { J::Null }),
-            ("outcome", J::str("committed")),
-            ("audit_correlation", J::str(&self.transition)),
-        ];
-        if !is_plan {
+        let replaced = version.replaced().map(|before| (before.version, before.payload.as_str()));
+        let mut result = entry.receipt(&link, &self.key, replaced, Some((version.number(), payload)));
+        if target.profile == Profile::Records {
             result.push(("timeline", self.time.receipt(&self.transition, &at)));
         }
         entry.insert(tx, &link, &object(result.clone()))?;

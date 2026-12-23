@@ -30,6 +30,7 @@ from evermatter import (
     save_protocol,
     save_settle,
 )
+from evermatter import structured_collections as collections
 from evermatter.collection_store import connection, schema, typed_storage
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.init import init_vault
@@ -74,8 +75,13 @@ MOORINGS, MOORINGS_ID = "Knowledge Base/Records/Moorings/_collection.md", "33333
 
 def row_save(root: Path, writer, command: str, key: str, title: str, **values: object) -> str:  # noqa: F811
     """Append a row and leave what the core leaves with ``command``. The core writes no page for it."""
+    return leave(root, writer, command, writer.append_record(
+        MOORINGS_ID, item={"title": title, **values}, item_key=key, why="an invented row"))
+
+
+def leave(root: Path, writer, command: str, leaf: dict[str, object]) -> str:  # noqa: F811
+    """Leave what the core leaves with a save of ``command`` whose result is ``leaf``."""
     token = save_protocol.new_token()
-    leaf = writer.append_record(MOORINGS_ID, item={"title": title, **values}, item_key=key, why="an invented row")
     reply = {"terminal": {"paths": leaf["affected_paths"], "leaf_result": leaf},
              "intents": [{"wrote": [], "created": []}, {"row_saved": MOORINGS}], "revision": 1}
     with writer.handle.transaction() as tx:
@@ -206,6 +212,35 @@ def test_a_saved_row_is_judged_by_what_lists_read_of_it(stored, writer):  # noqa
     assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1)}
     spoil(writer, (f"UPDATE item_dates SET starts = '2026-01-04' WHERE row_id = {row}", (OTHER,)))  # noqa: S608
     assert judged() == {"add_record": figures(1, items=1), "edit_record": figures(1, item_dates=1)}
+
+
+def test_a_row_taken_back_and_a_refused_row_thrown_away_are_judged(stored, writer):  # noqa: F811
+    """Catches an audit that calls each of them unproved, because neither has a version after the save, and a core that
+    leaves the row in the agenda or the refused row in the store."""
+    def judged() -> dict:
+        return audited(stored)["commands"]["change_records"]["rows"]
+
+    dated = manifest_text().replace(CID, MOORINGS_ID).replace("storage:", "dated: {starts: seen}\nstorage:").replace(
+        "    count: {type: integer}\n", "    count: {type: integer}\n    seen: {type: date}\n")
+    writer.create_collection(MOORINGS, dated, why="an invented collection", scaffold=False)
+    while writer.migrate_typed_encoding(MOORINGS_ID) == "building":
+        pass
+    for key, title in ((KEY, "The pilot boat"), (OTHER, "The ferry")):
+        writer.append_record(MOORINGS_ID, item={"title": title, "seen": "2026-01-02"}, item_key=key, why="an invented row")
+    container, version = writer.current_guards(MOORINGS_ID, KEY)
+    leave(stored, writer, "change_records", writer.retract_record(
+        MOORINGS_ID, item_key=KEY, expected_container_hash=container, expected_item_version=version, why="it was no boat"))
+    for title in ("The dredger", "The tug"):
+        with pytest.raises(collections.CollectionError):
+            writer.append_record(MOORINGS_ID, item={"title": title, "count": "many"}, why="an invented row")
+    (refused,), (kept,) = rows(stored, "SELECT held_id FROM held_candidates ORDER BY held_id")
+    thrown = writer.discard_held(MOORINGS_ID, held=refused, why="it was no boat")
+    leave(stored, writer, "change_records", thrown)
+    assert judged() == figures(2)
+    leave(stored, writer, "change_records", {**thrown, "held_id": kept})
+    row = f"(SELECT row_id FROM item_rows WHERE item_key = ? AND collection_id = '{MOORINGS_ID}')"  # noqa: S608
+    spoil(writer, (f"UPDATE item_dates SET row_id = {row} WHERE row_id = {row}", (KEY, OTHER)))  # noqa: S608
+    assert judged() == {**figures(3, item_dates=1, unproved=1), "different": 2}
 
 
 def test_a_vault_without_a_knowledge_folder_is_judged_by_its_own_layout(vault_root, monkeypatch):  # noqa: F811

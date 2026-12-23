@@ -233,12 +233,20 @@ class Rows:
     def save(self, save: Save) -> list[str]:
         """How the stored history, version and row differ from the receipt and the reply of ``save``."""
         leaf = save.reply.get("leaf_result") or {}
+        if (held := leaf.get("held_id")) is not None:
+            # A refused row that was thrown away was never part of the collection, so the history says nothing of it.
+            kept = self._conn.execute("SELECT 1 FROM held_candidates WHERE held_id = ?", (held,)).fetchone()
+            return [] if kept is None else [stored_rows.UNPROVED]
         stored = self._conn.execute(
-            "SELECT e.row_id, t.collection_id, e.item_key, e.version_after, e.hash_after FROM txns AS t "
-            "JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
-        is_proved = (stored is not None and self._proved(stored[1])
-                     and leaf.get("after_item_hash") == tokens.item_version(*stored[1:]))
-        return self._standing(stored[0]) if is_proved else [stored_rows.UNPROVED]
+            "SELECT e.row_id, t.collection_id, e.item_key, e.version_before, e.hash_before, e.version_after, e.hash_after "
+            "FROM txns AS t JOIN audit_effects AS e USING (txn_id) WHERE t.transition_id = ?", (leaf.get("audit_correlation"),)).fetchone()
+        if stored is None or not self._proved(stored[1]):
+            return [stored_rows.UNPROVED]
+        row, *named, before, hash_before, after, hash_after = stored
+        # A row that was taken back has no version after the save, and the reply names the one that it ended.
+        said, version = ("before", (before, hash_before)) if after is None else ("after", (after, hash_after))
+        is_told = leaf.get(f"{said}_item_hash") == tokens.item_version(*named, *version)
+        return self._standing(row) if is_told else [stored_rows.UNPROVED]
 
     def _standing(self, row: int) -> list[str]:
         """The tables whose entry for the row is not the one that Python makes of its newest version.
@@ -246,12 +254,16 @@ class Rows:
         The counts of a cursor are not judged: nothing in the store says how many writes they counted.
         """
         newest = self._conn.execute(
-            "SELECT i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i JOIN collections AS c USING (collection_id) "
-            "JOIN collection_manifests AS m USING (collection_id, manifest_version) "
-            "WHERE i.row_id = ? AND i.retracted_txn IS NULL", (row,)).fetchone()
+            "SELECT i.retracted_txn, i.collection_id, i.row_version, c.manifest_path, m.manifest_text FROM item_rows AS i "
+            "JOIN collections AS c USING (collection_id) JOIN collection_manifests AS m USING (collection_id, manifest_version) "
+            "WHERE i.row_id = ?", (row,)).fetchone()
         if newest is None:
             return []
-        version, path, text = newest
+        retracted, collection_id, version, path, text = newest
+        if retracted is not None:
+            present = {"items": typed_storage.require_layout(self._conn, collection_id).current_relation, "item_dates": "item_dates"}
+            return [name for name, table in present.items() if self._conn.execute(  # noqa: S608 - the layout names its own table
+                f"SELECT 1 FROM {table} WHERE row_id = ?", (row,)).fetchone()]
         manifest = collections.parse_manifest_bytes(
             self._root, path, text.encode(), planning_values=PlanningValues(self._root, server_side=True))
         values = typed_storage.version_values(self._conn, row, version)[0]

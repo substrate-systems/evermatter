@@ -161,14 +161,17 @@ def _leave_advice_out(root: Path, ref: str | None, created: Sequence[str] = ()) 
 
 
 def _follow_row(root: Path, leaf: dict[str, Any], collection: str) -> None:
-    """Follow a saved row of ``collection``, its manifest's path. Python logs a record under that path, and no plan."""
+    """Follow a saved row of ``collection``, its manifest's path. Python logs a record under that path, and no plan and
+    no refused row that was discarded."""
     from . import query_log, structured_collections
     from .collection_store import runtime
 
     if plan := leaf.get("plan_id"):
         ref = structured_collections.plan_ref(leaf["collection_id"], plan)
+    elif (key := leaf.get("item_key")) is None:
+        ref = None
     else:
-        ref = structured_collections.record_ref(leaf["collection_id"], leaf["item_key"])
+        ref = structured_collections.record_ref(leaf["collection_id"], key)
         query_log.log_write_call(tool="record_memory", written_path=collection, cited_sources=[])
     runtime.wake_store_thread(root)  # its due-state step is due now, and no page of the commit asks for the thread
     _leave_advice_out(root, ref)
