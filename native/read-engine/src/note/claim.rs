@@ -82,18 +82,18 @@ struct Wire {
 /// What the call says of the older claim.
 pub struct Claim {
     pub act: Act,
-    pub(super) asked: Asked,
+    asked: Asked,
     /// Whether the call says which tags the claim has.
-    pub(super) has_tags: bool,
+    has_tags: bool,
     /// The verdict and the day that an assessment gives. An empty one takes the claim's own away.
-    pub(super) verdict: Option<Option<String>>,
-    pub(super) check_by: Option<Option<String>>,
+    verdict: Option<Option<String>>,
+    check_by: Option<Option<String>>,
     /// Why the claim changed, as the history of the page keeps it.
     pub why: String,
 }
 
 /// How the caller names the older claim.
-pub(super) enum Asked {
+enum Asked {
     /// By its name, its reference or its id.
     Unit(String),
     /// By its reference or its id.
@@ -106,7 +106,7 @@ pub(super) enum Asked {
 pub struct Old<'a> {
     pub unit: &'a Unit,
     /// What the caller can name it by, beside its reference and its id.
-    pub(super) name: String,
+    name: String,
 }
 
 /// The claim as the caller words it, without a kind and a category where the call names none, and the older one.
@@ -340,6 +340,6 @@ fn has_markup(body: &str) -> bool {
     body.lines().any(|line| line.trim_start().starts_with('<'))
 }
 
-pub(super) fn byte(text: &str, chars: usize) -> usize {
+fn byte(text: &str, chars: usize) -> usize {
     text.char_indices().nth(chars).map_or(text.len(), |(at, _)| at)
 }

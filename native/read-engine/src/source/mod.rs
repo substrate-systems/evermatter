@@ -26,7 +26,6 @@ use crate::derive::unicode::casefold;
 use crate::derive::value::V;
 use crate::edge::text::history::{Change, HistoryEntry};
 use crate::edge::text::recap::{captured, Filed, Shown};
-use crate::edge::text::sensitivity::Classes;
 use crate::edge::text::SharedEdit;
 use crate::json::J;
 use crate::model::{HistoryId, PageRef};
@@ -92,7 +91,6 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let shown =
         Shown { title: &recap.title, summary: &recap.summary, digest: &digest, client: recap.client.as_deref(), body: &recap.body() };
 
-    let classes = classes(&rules, head, recap.classes.as_deref())?;
     let (path, id, changed) = match head {
         Some(head) => {
             let id = own(head, &rules, &digest)?;
@@ -106,8 +104,7 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
             let path = format!("{}/{named}.md", rules.folder);
             require(!inputs.loose_files.contains(&path) && stored(store, &path)?.is_none(), PageUnported)?;
             let id = dashed(ids.take()?)?;
-            let classes = Classes { field: &rules.class_field, names: &classes };
-            let page = Filed { id: (&rules.id_field, &id), kind: &rules.kind, key: &key, captured: &second, classes };
+            let page = Filed { id: (&rules.id_field, &id), kind: &rules.kind, key: &key, captured: &second };
             let body = shown.filed(&page).ok_or_else(|| back(PageUnported))?;
             (path.clone(), id, vec![Write::Create { page: named_page(&path)?, body }])
         }
@@ -118,7 +115,7 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 
     let reference = format!("{MEMORY}{id}");
     // A door that stops before it binds the caller's ledger leaves what Python says of a recap that its ledger missed.
-    let mut leaf = vec![
+    let leaf = J::obj([
         ("operation", J::str(COMMAND)),
         ("episode", J::str(&key)),
         ("revision", J::Null),
@@ -127,11 +124,8 @@ pub fn episode(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         ("recovery", J::str("unavailable")),
         ("ledger", J::str("unbound")),
         ("about_skipped", J::Int(0)),
-    ];
-    if let Some(known) = rules.classes.as_ref().filter(|_| !classes.is_empty()) {
-        leaf.push(("sensitivity", known.report(&classes)?));
-    }
-    let answer = committed(given, ("path", J::str(&path)), 0, J::obj(leaf), &[]);
+    ]);
+    let answer = committed(given, ("path", J::str(&path)), 0, leaf, &[]);
     let texts = |items: Vec<&String>| J::Arr(items.into_iter().map(J::str).collect());
     let pages = speaking.iter().map(|held| &held.path).chain(is_new.then_some(&path));
     let bound = J::obj([
@@ -244,30 +238,10 @@ fn own(head: &Revision, rules: &Rules, digest: &str) -> Result<String, Refusal> 
     // The answer to the same words again names the page and saves nothing.
     require(!says("episode_digest", digest), ArgsUnported)?;
     let is_recorded = says("type", "source") && says("source_type", &rules.kind);
-    // A history entry names the origin that the page states.
-    let is_plain = !carriers::may_carry(&head.page.text);
+    // The answer names the page's classes, and a history entry the origin that the page states.
+    let is_plain = !head.fields.has(&rules.class_field) && !carriers::may_carry(&head.page.text);
     require(is_recorded && is_plain, PageUnported)?;
     identity(&head.fields)?.id.ok_or_else(|| back(PageUnported))
-}
-
-/// The classes that the recap's page has after the save: those that `declared` names for a new page, and those that the
-/// page `head` had. Any class gives the save back where Python states no rules of classes: in a vault with a policy.
-fn classes(rules: &Rules, head: Option<&Revision>, declared: Option<&[String]>) -> Result<Vec<String>, Refusal> {
-    let stored = head.and_then(|head| head.fields.get(&rules.class_field));
-    if stored.is_none() && (head.is_some() || declared.is_none_or(<[String]>::is_empty)) {
-        // Python refuses a class that the page does not have.
-        require(declared.is_none_or(<[String]>::is_empty), ArgsUnported)?;
-        return Ok(Vec::new());
-    }
-    let unported = if stored.is_some() { PageUnported } else { ArgsUnported };
-    let known = rules.classes.as_ref().ok_or_else(|| back(unported))?;
-    match (stored, declared) {
-        (Some(V::Seq(items)), _) => {
-            known.kept(items.iter().map(|item| item.as_str().map(str::to_owned)).collect(), declared)
-        }
-        (Some(_), _) => Err(back(PageUnported)),
-        (None, declared) => known.new_page(declared.unwrap_or_default()),
-    }
 }
 
 /// The page with the new recap, and the entry that keeps its old text.

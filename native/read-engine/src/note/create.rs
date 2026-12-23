@@ -24,11 +24,9 @@ use crate::source::keeps_links;
 /// How the audit rows name the save, and how the log does.
 const COMMAND: &str = "remember";
 const LOGGED: &str = "note";
-/// What the receipt says that the save does.
-const CREATE: &str = "create";
 /// What Python may add to the answer of this save besides what it adds to every save of a note: the pages that say
 /// nearly the same or that share its sources, which it finds after the commit.
-pub(super) const ADVICE_SKIPPED: [&str; 2] = ["near_duplicate", "overlap"];
+const ADVICE_SKIPPED: [&str; 2] = ["near_duplicate", "overlap"];
 /// What an index page says of the vault as a whole.
 const ACTIVITY: &str = "## Recent activity";
 const COUNTS: &str = "## Counts";
@@ -37,7 +35,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     let vault = Vault::of(request, store)?;
     let (inputs, rules, given) = (&*vault.inputs, &*vault.rules, &request.given);
     let new = rules.new.as_ref().ok_or_else(|| back(VaultLayout))?;
-    let draft = draft(&vault, new, store, given, args::created(&request.args, rules, new)?, CREATE, None)?;
+    let draft = draft(&vault, new, store, given, args::created(&request.args, rules, new)?)?;
     let units = units_in(&draft.reading, inputs)?;
     let ground = match &draft.call.reason {
         Some(reason) if draft.linked == 0 => Ground::Reviewed { reason, receipt: &draft.receipt_path },
@@ -49,7 +47,6 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         kind: "creation",
         path: &draft.path,
         before: None,
-        predecessor: None,
         after: &draft.after,
         at: &draft.at,
         placement: Some("type_default"),
@@ -68,10 +65,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     writes.insert(0, Write::Prepared { page: named_page(&draft.receipt_path)?, base: None, record });
     writes.push(Write::Create { page: named_page(&draft.path)?, body: draft.body });
 
-    let sensitivity = match draft.call.classes.as_slice() {
-        [] => J::from_compact(&new.sensitivity).ok_or_else(|| back(VaultLayout))?,
-        classes => new.classes.report(classes)?,
-    };
+    let sensitivity = J::from_compact(&new.sensitivity).ok_or_else(|| back(VaultLayout))?;
     let written: Vec<String> = writes.iter().map(|write| write.page().as_str().to_owned()).collect();
     let (call, side, named) = (&draft.call, &draft.side, draft.named);
     let rejected = citations(&draft.citing, &cited, side, inputs, rules)?;
@@ -129,7 +123,7 @@ pub fn plan(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
 
 /// The lines of the index pages and of the log, which has the `record` of the save below its line
 /// (`note._plan_navigation`). Python writes the index of the sources and of the entities as they were.
-pub(super) fn activity(
+fn activity(
     store: &Connection,
     vault: &Vault,
     draft: &Draft,
@@ -151,14 +145,12 @@ pub(super) fn activity(
     let status = made.shows_status.then_some(&made.status);
     let mut what = vec![call.key.to_owned()];
     what.extend((!call.projects.is_empty()).then(|| call.projects.join("+")));
-    what.extend(call.typed.listed.iter().cloned());
     what.extend(status.cloned());
     what.push("mobile via evermatter".to_owned());
     let line = format!("- {day} — `{name}` ({}) — \"{title}\"", what.join(", "));
     let scope = if call.projects.is_empty() { "cross-cutting".to_owned() } else { call.projects.join("+") };
-    let logged = &call.typed.logged;
     let mut text =
-        format!("> Mobile compile via evermatter. note_type={}. scope={scope}. \"{title}\".{logged}", call.key);
+        format!("> Mobile compile via evermatter. note_type={}. scope={scope}. \"{title}\".", call.key);
     if let Some(status) = status {
         text.push_str(&format!(" status={status}."));
     }

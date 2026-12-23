@@ -97,13 +97,13 @@ fn decider(command: Command) -> Option<Decide> {
         Command::AddObservation => Some(crate::note::add_observation),
         Command::CreateNote => Some(crate::note::create_note),
         Command::EditNote => Some(crate::note::edit_note),
-        Command::SupersedeNote => Some(crate::note::supersede_note),
         Command::SaveEpisode => Some(crate::source::save_episode),
         Command::AddRecord => Some(crate::record::add_record),
         Command::EditRecord => Some(crate::record::edit_record),
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
-        Command::SaveSource
+        Command::SupersedeNote
+        | Command::SaveSource
         | Command::SaveEvidence
         | Command::DecideReviewItem
         | Command::DismissSaves

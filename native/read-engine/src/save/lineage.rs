@@ -1,7 +1,7 @@
 //! What a page of a save brings to the sensitivity of the store's items, as `sensitivity_lineage._derive_page` writes it.
 //!
-//! A class spreads along every claim that rests on an item, over the whole store. A page brings its own classes while
-//! nothing rests on it yet. A save that would give another item a class, or take one that a page states, is Python's.
+//! A class spreads along every claim that rests on an item, over the whole store. A save that would give an item a class,
+//! or take one that a page states, is Python's.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -48,39 +48,14 @@ pub fn write(tx: &Connection, path: &str, rows: &[Row]) -> Result<(), Refusal> {
     let mut held = tx.prepare("SELECT class FROM sensitivity_support WHERE item_id = ?1 AND basis = 'own'")?;
     let held = held.query_map([item], |row| row.get(0))?.collect::<rusqlite::Result<BTreeSet<String>>>()?;
     let own: BTreeSet<&str> = of("sensitivity_support").filter_map(|row| row.text("class")).collect();
-    if !held.iter().map(String::as_str).eq(own.iter().copied()) {
-        if !held.is_empty() {
-            return Err(Refusal::ClassScope);
-        }
-        first_classes(tx, item, path, &own)?;
+    if !held.iter().map(String::as_str).eq(own) {
+        return Err(Refusal::ClassScope);
     }
     let stated = of("sensitivity_items").next().ok_or(Reason::StoreError)?;
     tx.execute(
         "UPDATE sensitivity_items SET content = ?1, label = ?2 WHERE item_id = ?3",
         params![stated.text("content"), stated.text("label"), item],
     )?;
-    Ok(())
-}
-
-/// `_set_own` for an item that has no class yet, and what `_finish` writes of it: its generation, its place in the queue
-/// of the scope pass, which then counts `vault_store_scope_rows`, and the stamp of the pages.
-fn first_classes(tx: &Connection, item: i64, path: &str, own: &BTreeSet<&str>) -> Result<(), Refusal> {
-    // Python passes the classes on to each item that rests on this one.
-    let is_cited = exists(tx, "SELECT 1 FROM sensitivity_edges WHERE target = ?1", [item])?;
-    // One batch moves the stamp once, so a save brings the classes of one page.
-    let others = "SELECT 1 FROM scope_set_queue q JOIN store_derivation_queue d ON d.path = q.path WHERE q.path != ?1";
-    if is_cited || exists(tx, "SELECT 1 FROM sensitivity_support WHERE item_id = ?1", [item])? || exists(tx, others, [path])? {
-        return Err(Refusal::ClassScope);
-    }
-    for class in own {
-        let new = "INSERT INTO sensitivity_support(item_id, class, basis) VALUES (?1, ?2, 'own')";
-        tx.prepare(new)?.execute(params![item, class])?;
-    }
-    tx.execute("UPDATE sensitivity_items SET generation = generation + 1 WHERE item_id = ?1", [item])?;
-    tx.execute("INSERT OR IGNORE INTO scope_set_queue(path) VALUES (?1)", [path])?;
-    let stamp = "INSERT INTO store_meta(key, value) VALUES ('sensitivity_pages_stamp', '1') \
-                 ON CONFLICT(key) DO UPDATE SET value = CAST(CAST(value AS INTEGER) + 1 AS TEXT)";
-    tx.execute(stamp, [])?;
     Ok(())
 }
 
@@ -194,62 +169,4 @@ fn takes_no_retired_class(tx: &Connection, item: i64, key: &str, is_reverse: boo
     let gains = "SELECT 1 FROM sensitivity_retired r WHERE r.lookup_key = ?1 AND r.reverse = ?2 AND NOT EXISTS \
                  (SELECT 1 FROM sensitivity_support s WHERE s.item_id = ?3 AND s.class = r.class)";
     if exists(tx, gains, params![key, is_reverse, item])? { Err(Refusal::ClassScope) } else { Ok(()) }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    const PAGE: &str = "Notes/Bill.md";
-
-    /// A store in which the item 1 is the new page and the item 2 another one, and what `before` adds to it.
-    fn store(before: &str) -> Connection {
-        let store = Connection::open_in_memory().unwrap();
-        store
-            .execute_batch(&format!(
-                "CREATE TABLE sensitivity_items(item_id INTEGER PRIMARY KEY, key TEXT, generation INTEGER DEFAULT 0);
-                 CREATE TABLE sensitivity_support(item_id, class, basis);
-                 CREATE TABLE sensitivity_edges(citer, target, stater, lookup_key);
-                 CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT);
-                 CREATE TABLE scope_set_queue(path TEXT PRIMARY KEY);
-                 CREATE TABLE store_derivation_queue(path TEXT PRIMARY KEY);
-                 INSERT INTO sensitivity_items(key) VALUES ('{PAGE}'), ('Notes/Story.md');
-                 INSERT INTO store_derivation_queue VALUES ('{PAGE}'), ('Notes/Story.md'); {before}"
-            ))
-            .unwrap();
-        store
-    }
-
-    fn classed(store: &Connection) -> Result<(), Refusal> {
-        first_classes(store, 1, PAGE, &BTreeSet::from(["tide", "deck-log"]))
-    }
-
-    /// A class without its generation, its queued page or its stamp leaves a kept answer that shows the page.
-    #[test]
-    fn the_first_classes_of_a_page_move_what_a_kept_answer_is_known_by() {
-        for (before, stamp) in [("", "1"), ("INSERT INTO store_meta VALUES ('sensitivity_pages_stamp', '9')", "10")] {
-            let store = store(before);
-            classed(&store).unwrap();
-            let one = |sql: &str| store.query_row(sql, [], |row| row.get::<_, String>(0)).unwrap();
-            let own = "SELECT group_concat(item_id || class || basis, ' ' ORDER BY class) FROM sensitivity_support";
-            assert_eq!(one(own), "1deck-logown 1tideown");
-            assert_eq!(one("SELECT group_concat(generation, ' ' ORDER BY item_id) FROM sensitivity_items"), "1 0");
-            assert_eq!(one("SELECT group_concat(path) FROM scope_set_queue"), PAGE);
-            assert_eq!(one("SELECT value FROM store_meta"), stamp);
-        }
-    }
-
-    /// Where another page has to take the classes too, or moved the stamp in this save already, Python makes the save.
-    #[test]
-    fn classes_that_reach_another_page_are_refused_by_name() {
-        for before in [
-            "INSERT INTO sensitivity_edges VALUES (2, 1, 2, 'bill')",
-            "INSERT INTO sensitivity_support VALUES (1, 'tide', 'cited')",
-            "INSERT INTO scope_set_queue VALUES ('Notes/Story.md')",
-        ] {
-            assert_eq!(classed(&store(before)), Err(Refusal::ClassScope), "{before}");
-        }
-        // A page that waits for the scope pass since an earlier save is no page of this one.
-        assert_eq!(classed(&store("INSERT INTO scope_set_queue VALUES ('Notes/Older.md')")), Ok(()));
-    }
 }

@@ -34,9 +34,9 @@ pub struct Held {
     pub path: String,
     pub base: Base,
     pub text: parse::Reading,
-    pub(super) edges: Vec<Edge>,
+    edges: Vec<Edge>,
     /// The pages that cite the note.
-    pub(super) citing: BTreeSet<String>,
+    citing: BTreeSet<String>,
 }
 
 /// The new text of the note.

@@ -178,18 +178,13 @@ def _corpus_at_hand(root: Path) -> SemanticCorpusContext | None:
     return None if published is None else published.corpus
 
 
-def _page_of(terminal: Mapping[str, Any]) -> str:
-    """The page that a save of notes is about: of two, the one that takes the other's place."""
-    return terminal["path"] if "path" in terminal else terminal["leaf_result"]["new_path"]
-
-
 def _advised(root: Path, terminal: Mapping[str, Any], said: Mapping[str, Any]) -> dict[str, Any]:
     """The answer of a page's save, with the place that the request's worker puts the advice in."""
     from . import write_advice
 
     leaf = terminal["leaf_result"]
-    ref = leaf.get("unit_ref") or leaf.get("ref") or leaf.get("new_ref")
-    advice = _LinkAdvice(root, _page_of(terminal), ref, said.get("created", ()), said.get("named_before"))
+    advice = _LinkAdvice(root, terminal["path"], leaf.get("unit_ref") or leaf.get("ref"), said.get("created", ()),
+                         said.get("named_before"))
     slot = _defer(root, advice)
     if slot is None or advice.named_before is None:
         return leaf
@@ -253,7 +248,7 @@ def follow_saved(vault_root, reply: SaveReply) -> dict[str, Any]:
         # Python logs a new page and an observation as a write, and an edit of a page's text or fields not.
         logged = said.get("logged") or ({"tool": trace[1], "cited_sources": []} if trace[1] == "observe_memory" else None)
         if logged is not None:
-            query_log.log_write_call(written_path=_page_of(terminal), **logged)
+            query_log.log_write_call(written_path=terminal["path"], **logged)
             working_set_heat.note_citations(root, logged["cited_sources"])
         terminal["leaf_result"] = _advised(root, terminal, said)
     if wrote:
