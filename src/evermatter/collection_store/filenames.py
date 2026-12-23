@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Any
@@ -129,7 +129,7 @@ def plan(
     *,
     source_snapshot: str,
     reserved_keys: set[str],
-    referrers: Callable[[list[str]], Mapping[str, Iterable[str]]],
+    referrers: Callable[[list[str]], Mapping[str, tuple[Iterable[str], Collection[str]]]],
     regenerated: Callable[[str], bool],
     blockers: list[dict[str, str]],
 ) -> Plan:
@@ -137,7 +137,8 @@ def plan(
 
     ``reserved_keys`` holds the portable keys of paths that something other than these rows
     holds: the collection's own aggregate and held views, and files already in its folders.
-    ``referrers(paths)`` maps each path to every vault file that wikilinks to it, and
+    ``referrers(paths)`` maps each path to every vault file that wikilinks to it, with the link keys
+    that name it in another letter case (``rewrite_wikilinks_for_move``), and
     ``regenerated(path)`` whether a referrer is a view this collection renders from current
     view paths (its history), so its links follow a move without a rewrite.
     """
@@ -171,7 +172,8 @@ def plan(
     inbound = referrers([source for _key, source, _target in moves]) if moves else {}
     for _key, source, target in moves:
         # The index omits a file's links to itself, so the moving row's own body is read too.
-        for referrer in sorted({*inbound[source], source}):
+        linking, spellings = inbound[source]
+        for referrer in sorted({*linking, source}):
             row = by_path.get(referrer)
             if row is None:
                 if not regenerated(referrer):
@@ -179,12 +181,12 @@ def plan(
                                  "an inbound link outside this collection's items cannot be rewritten "
                                  "in the collection's store transaction")
                 continue
-            if any(semantic_writes.rewrite_wikilinks_for_move(text, source, target)[1]
+            if any(semantic_writes.rewrite_wikilinks_for_move(text, source, target, spellings)[1]
                    for text in _strings(row.values)):
                 _add_blocker(blockers, "IMMUTABLE_INBOUND_LINK",
                              "an item value links to a moved item, and values are not rewritten")
             rewritten, changed = semantic_writes.rewrite_wikilinks_for_move(
-                bodies.get(row.key, row.body), source, target)
+                bodies.get(row.key, row.body), source, target, spellings)
             if changed:
                 bodies[row.key] = rewritten
                 links[row.key] = links.get(row.key, 0) + changed

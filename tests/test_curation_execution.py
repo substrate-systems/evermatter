@@ -1273,6 +1273,28 @@ def test_a_copy_folds_into_the_oldest_filing_with_every_link_rewritten(vault: Pa
     assert list((vault / "Knowledge Base/_trash").rglob("*exhibit-a.png")) and result["step"]["leaf_result"]["moved"]
 
 
+def test_a_fold_repoints_a_link_that_spells_the_copy_in_another_letter_case(vault: Path, owner_scope) -> None:  # noqa: ANN001
+    """The page that cites the copy only this way is found and rewritten too."""
+    from duplicate_fixtures import evidence_filing
+
+    from evermatter import vault as vault_module
+
+    data = b"\x89PNG photo of the notice"
+    canonical = evidence_filing(vault, "Case", "letters", "notice.png", data)
+    copy = evidence_filing(vault, "Case", "exhibits", "exhibit-a.png", data)
+    citing = _seed_note(vault, "curation-dup-cites", sources=[copy.removesuffix(".md")])
+    page = vault / citing
+    # The writer respells a link that it saves, so the other case comes from an outside edit.
+    page.write_text(page.read_text(encoding="utf-8").replace("/exhibits/", "/Exhibits/"), encoding="utf-8")
+    assert "/Exhibits/" in page.read_text(encoding="utf-8")
+    proposed = _propose(vault, _fold_duplicate_step(vault, canonical, copy))
+
+    assert _apply(vault, proposed)["phase"] == "completed"
+
+    cited = vault_module.parse_frontmatter((vault / citing).read_text(encoding="utf-8"))[0]["sources"]
+    assert cited == [f"[[{canonical.removesuffix('.md')}]]"]
+
+
 def test_a_page_changed_after_preview_stops_the_fold_with_nothing_moved(vault: Path, owner_scope) -> None:  # noqa: ANN001
     """The reviewed hash binds the page: a later edit voids the approval and the copy stays whole."""
     from duplicate_fixtures import evidence_filing

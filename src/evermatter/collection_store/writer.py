@@ -4364,10 +4364,16 @@ class CollectionWriter:
         reserved |= listed - owned
         history = {path for (path,) in self.connection.execute(
             "SELECT path FROM projection_state WHERE collection_id=? AND kind='history'", (cid,))}
+
+        def referrers(paths):
+            moving = set(paths)
+            own = vault.case_spellings(self.root, paths, [row.body for row in rows if row.path in moving])
+            return {path: ([hit.path for hit in hits], vault.case_link_keys(hits, path) | own.get(path, frozenset()))
+                    for path, hits in vault.find_inbound_wikilinks_many(self.root, paths).items()}
+
         plan = filenames.plan(
             manifest, rows, source_snapshot=self._container(row), reserved_keys=reserved,
-            referrers=lambda paths: {path: [hit.path for hit in hits] for path, hits in
-                                     vault.find_inbound_wikilinks_many(self.root, paths).items()},
+            referrers=referrers,
             regenerated=history.__contains__, blockers=blockers,
         )
         return plan, {item["item_key"]: item for item in items}

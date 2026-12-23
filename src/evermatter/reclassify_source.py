@@ -1456,7 +1456,13 @@ def _referrer_outcome(
         if not planned_paths.issubset(read_hashes):
             raise preview_warming()
     if relocating:
-        _, self_links = semantic_writes.rewrite_wikilinks_for_move(text, rel, destination)
+        spellings = vault.case_spellings(
+            vault_root, [rel], [text], visible=visible,
+            resolver_factory=borrow_resolver if read_hashes is not None else None,
+        )
+        _, self_links = semantic_writes.rewrite_wikilinks_for_move(
+            text, rel, destination, spellings.get(rel, ())
+        )
         if self_links:
             refusals.append({
                 "code": "APPEND_ONLY",

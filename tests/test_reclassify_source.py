@@ -2201,6 +2201,17 @@ def test_a_legacy_source_is_previewed_moved_twice_and_reverted_through_the_opera
                for event in events)
 
 
+def test_a_source_that_links_itself_in_another_letter_case_is_refused_as_with_its_exact_path(vault: Path) -> None:
+    source = _legacy_source(vault)
+    page = vault / source
+    link = source.removesuffix(".md").replace("/Sources/", "/sources/")
+    page.write_text(page.read_text(encoding="utf-8") + f"\nSee [[{link}]].\n", encoding="utf-8")
+
+    proposal = rc.propose(vault, source, source_kind="dataset", domain="travel")
+
+    assert [(item["code"], item["path"]) for item in proposal.refusals] == [("APPEND_ONLY", source)]
+
+
 def test_an_evidence_path_link_refuses_the_move_and_nothing_changes(vault: Path) -> None:
     """A path-form link in an append-only page would dangle, so the source stays."""
     source = _legacy_source(vault)

@@ -215,6 +215,7 @@ def visible_referrers(
         # breaks nothing. They resolve against `home`, the page before the write.
         normalized = after_text.replace("\r\n", "\n").replace("\r", "\n")
         body = vault.parse_frontmatter(normalized)[1]
+        own_names |= vault.case_spellings(root, [path], [body], visible=keep).get(path, frozenset())
         for start, stop in vault.rewritable_link_ranges(body):
             page, fragment = vault.split_wikilink_target(body[start + 2:stop - 2])
             names_home = not page or page.removesuffix(".md") in own_names
