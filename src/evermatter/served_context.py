@@ -255,6 +255,34 @@ def append(root: Path, packet: dict[str, Any], *, session: str | None = None, pu
     return identifier
 
 
+def restate(root: Path, identifier: object, packet: dict[str, Any] | None) -> None:
+    """Make a row describe only what the reply delivered, after the connector cut the reply to its size.
+
+    `packet` is the released packet less what the reply left out; None means that nothing was delivered, and the row
+    goes. Best effort, as `append` is: an audit write never fails the read.
+    """
+    if not isinstance(identifier, str) or not identifier:
+        return
+    try:
+        with closing(_connect(root)) as connection, connection:
+            if packet is None:
+                connection.execute("DELETE FROM served_context WHERE id = ?", (identifier,))
+                return
+            values = metadata(packet)
+            connection.execute(
+                "UPDATE served_context SET map_generation = ?, map_unchanged = ?, stance_state = ?, stance_refs = ?,"
+                " slice_state = ?, slice_refs = ?, next_action_state = ?, upkeep = ?, task_context = ?, positions = ?,"
+                " skills_generation = ?, skills_turn_refs = ?, standing_rules = ? WHERE id = ?",
+                (values["map_generation"], int(values["map_unchanged"]), values["stance_state"],
+                 json.dumps(values["stance_refs"]), values["slice_state"], json.dumps(values["slice_refs"]),
+                 values["next_action_state"], json.dumps(values["upkeep"]), json.dumps(values["task_context"]),
+                 json.dumps(values["positions"]), values["skills_generation"], json.dumps(values["skills_turn_refs"]),
+                 json.dumps(values["standing_rules"]), identifier),
+            )
+    except Exception:  # noqa: BLE001 - a private record must never fail a read or expose row fields in logs
+        log.debug("served context not restated", exc_info=True)
+
+
 def record_invocation(root: Path, *, ref: str, audience: str, binding: str) -> None:
     """One best-effort row for a read of a skill's `SKILL.md`: no retries, and a failed insert never fails the read."""
     try:

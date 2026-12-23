@@ -426,7 +426,7 @@ def test_verified_prefix_reuses_only_accounted_committed_work_and_a_new_handle_r
     original = history.verify_event
     checked = []
 
-    def verify(conn, txn):
+    def verify(conn, txn, **options):
         checked.append(txn["txn_id"])
         return original(conn, txn)
 

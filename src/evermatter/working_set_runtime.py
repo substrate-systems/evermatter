@@ -726,6 +726,28 @@ def with_capture_policy(token: str | None, digest: str, key: str = "capture_poli
     return stamped if len(stamped) <= CONTINUITY_MAX_CHARS else text
 
 
+#: The token field that attests each block: its holder is not sent that block again while the field still matches.
+ATTESTED_BY_BLOCK = {  # nosemgrep: ep-word-dict -- closed wire fields of the activation reply and its token.
+    "map": "map_generation", "skills": "skills_generation", "stance": "stance_generation",
+    "domain_profiles": "profile_generations", "domain_registers": "register_generations",
+    "task_context": "method_versions", "capture_policy": "capture_policy", "capture_scopes": "capture_scopes",
+}
+
+
+def without_attestations(token: str | None, blocks: Iterable[str]) -> str | None:
+    """`token` without the fields that attest `blocks`, so that a later call serves those blocks again.
+
+    For a reply that delivered a block in part or not at all. The signed thread fields are untouched. A token that
+    this server did not write comes back unchanged: it attests nothing.
+    """
+    text = str(token or "").strip()
+    fields = {ATTESTED_BY_BLOCK[name] for name in blocks if name in ATTESTED_BY_BLOCK}
+    if not fields or decode_continuity(text) is None:
+        return token
+    payload = json.loads(base64.urlsafe_b64decode(text + "=" * (-len(text) % 4)).decode("utf-8", "surrogatepass"))
+    return _pack({key: value for key, value in payload.items() if key not in fields})
+
+
 def decode_continuity(token: str | None) -> dict[str, Any] | None:
     """The token's fields, or `None` when it is not a token this server wrote.
 

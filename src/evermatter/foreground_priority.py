@@ -22,7 +22,8 @@ refused until it ends (`warmup.warm_all`).
 The rule that keeps this sound: no foreground thread ever waits on a parked
 bulk pass. Two mechanisms keep it.
 
-* A thread that holds a mutation boundary never parks (`_holds_a_boundary`).
+* A thread that holds a mutation boundary never parks (`_holds_a_boundary`), and neither does one
+  that borrows the collection store for a read (`borrowing()`): a collection create waits for it.
 * A foreground thread that waits on work a bulk pass may own -- a
   single-flight build, a lock a rebuild holds across its walk -- waits inside
   `awaiting_bulk()`. Every bulk pass runs until that wait ends, so the work
@@ -432,6 +433,8 @@ def yield_to_foreground(*, max_wait: float = MAX_YIELD_SECONDS, owner: Hashable 
     scope ends the wait and cancels the pass at once if it is a `StopEvent`.
     """
     check_cancelled()
+    if getattr(_local, "borrowing", False):
+        return 0.0
     budget: PassBudget | None = getattr(_local, "budget", None)
     independent = budget is not None and budget.independent
     if owner is None:
@@ -494,7 +497,7 @@ def wait_while(waiting: Callable[[], bool], *, max_wait: float = MAX_YIELD_SECON
     scope ends the wait. It holds no lock; `waiting` must hold none either.
     """
     check_cancelled()
-    if _holds_a_boundary() or not waiting():
+    if getattr(_local, "borrowing", False) or _holds_a_boundary() or not waiting():
         return 0.0
     budget: PassBudget | None = getattr(_local, "budget", None)
     started = time.monotonic()
@@ -510,6 +513,21 @@ def wait_while(waiting: Callable[[], bool], *, max_wait: float = MAX_YIELD_SECON
             break
         wait_for_retry(min(_WAIT_WHILE_POLL_SECONDS, remaining))
     return _account_wait(started, budget, released=released)
+
+
+@contextmanager
+def borrowing() -> Iterator[None]:
+    """Mark a block in which this thread borrows the collection store for a read, so that no yield in it parks.
+
+    A drain, such as a collection create's or a publication's, waits a bounded time for every borrow. A read
+    parked for requests would hold it for their length, and the write that drains is one of them.
+    """
+    previous = getattr(_local, "borrowing", False)
+    _local.borrowing = True
+    try:
+        yield
+    finally:
+        _local.borrowing = previous
 
 
 def _holds_a_boundary() -> bool:
