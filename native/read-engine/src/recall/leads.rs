@@ -9,6 +9,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 
 use crate::encoder::Encoder;
+use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::resident::matrix::{exact, product, Matrix, ROUNDING};
@@ -192,7 +193,7 @@ impl Basis<'_> {
         let found: HashSet<String> = reach.anchors(&paths)?.into_iter().collect();
         let mut without = |paths: &BTreeSet<String>, words: &BTreeSet<String>| reach.without(paths, words);
         let claimed = self.claimed(turn);
-        let lanes = Lanes { near, found, used: self.used(), claimed, without: &mut without };
+        let lanes = Lanes { near, found, used: self.used()?, claimed, without: &mut without };
         let reached = candidates(turn, self.anchors, self.names, self.language, &self.rules.resolution, lanes)?;
         let mut halves = Halves::new();
         for item in reached.iter().filter(|item| !item.partial.is_empty() && !item.row.path.is_empty()) {
@@ -424,17 +425,17 @@ impl Basis<'_> {
     }
 
     /// The anchors' pages that are used much.
-    fn used(&self) -> HashSet<String> {
+    fn used(&self) -> Result<HashSet<String>, Reason> {
         let mut used = HashSet::new();
-        for row in &self.anchors.rows {
+        for row in self.anchors.rows.iter().filter(|_| !self.rules.used.is_empty()) {
             let path = row.path.trim_matches(space);
             let path = path.strip_suffix(".md").unwrap_or(path);
             let key = path.strip_prefix(&self.rules.root_prefix).unwrap_or(path);
-            if !key.is_empty() && self.rules.used.contains(&key.to_lowercase()) {
+            if !key.is_empty() && self.rules.used.contains(&fold::lower(key).ok_or(Reason::PageUnported)?) {
                 used.insert(row.path.clone());
             }
         }
-        used
+        Ok(used)
     }
 
     /// `_named_beside`: the pages that the words which name no resolved anchor name.

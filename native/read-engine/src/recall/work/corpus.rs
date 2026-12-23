@@ -4,11 +4,12 @@
 //! A load reads every page once. After it, a recall reads again only the pages that the store's change journal names
 //! since the last one, and compares the paths of the catalogue's entries when the catalogue itself moved.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 
 use rusqlite::{Connection, OptionalExtension};
 
+use crate::journal::Position;
 use crate::protocol::Reason;
 use crate::recall::catalogue::World;
 use crate::store::Control;
@@ -18,69 +19,10 @@ use super::okapi::Corpus;
 
 /// A commit that changed more pages than this is read by a new load, not by the recall that finds it.
 const FOLLOWED: usize = 256;
-/// The tables whose writes the journal names (`lexstore._JOURNALED_PATHS`), as far as a store has them.
-const JOURNALED: [&str; 3] = ["pages", "unit_revisions", "fts_content"];
 /// What a load reserves before it knows better: for the vocabulary, for each entry and for each unit.
 const VOCABULARY: u64 = 16 << 20;
 const PAGE: u64 = 4096;
 const UNIT: u64 = 1024;
-
-/// Where the change journal stands (`lexstore._JournalPosition`). A change of the schema could drop a trigger, and the
-/// journal would then miss a write, so a position holds only under its own schema.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Position {
-    schema: i64,
-    seq: i64,
-    stamp: Vec<u8>,
-}
-
-impl Position {
-    /// None when the journal cannot vouch for a later write.
-    fn read(conn: &Connection) -> rusqlite::Result<Option<Position>> {
-        let held = |kind: &str, name: &str| -> rusqlite::Result<bool> {
-            conn.prepare_cached("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = ? AND name = ?)")?
-                .query_row([kind, name], |row| row.get(0))
-        };
-        if !held("table", "catalogue_changes")? {
-            return Ok(None);
-        }
-        for table in JOURNALED {
-            if held("table", table)? {
-                for event in ["insert", "update", "delete"] {
-                    if !held("trigger", &format!("catalogue_change_{table}_{event}"))? {
-                        return Ok(None);
-                    }
-                }
-            }
-        }
-        let schema = conn.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
-        conn.prepare_cached("SELECT seq, stamp FROM catalogue_changes ORDER BY seq DESC LIMIT 1")?
-            .query_row([], |row| Ok(Position { schema, seq: row.get(0)?, stamp: row.get(1)? }))
-            .optional()
-    }
-
-    /// The paths that were written between `self` and `now`, None when the journal no longer tells
-    /// (`lexstore._changed_paths`).
-    fn changed(&self, now: &Position, conn: &Connection) -> rusqlite::Result<Option<BTreeSet<String>>> {
-        if self == now {
-            return Ok(Some(BTreeSet::new()));
-        }
-        if self.schema != now.schema || self.seq >= now.seq {
-            return Ok(None);
-        }
-        let stamp: Option<Vec<u8>> = conn
-            .prepare_cached("SELECT stamp FROM catalogue_changes WHERE seq = ?")?
-            .query_row([self.seq], |row| row.get(0))
-            .optional()?;
-        if stamp.as_ref() != Some(&self.stamp) {
-            return Ok(None);
-        }
-        let mut statement = conn.prepare_cached("SELECT DISTINCT path FROM catalogue_changes WHERE seq > ? LIMIT ?")?;
-        let rows = statement.query_map([self.seq, FOLLOWED as i64 + 1], |row| row.get(0))?;
-        let paths: BTreeSet<String> = rows.collect::<rusqlite::Result<_>>()?;
-        Ok((paths.len() <= FOLLOWED).then_some(paths))
-    }
-}
 
 /// Whether the held words are those of a recall's own snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -194,13 +136,13 @@ impl Corpora {
     ) -> Result<Stand, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         let Some(now) = Position::read(conn).map_err(fail)? else { return Ok(Stand::Lost) };
-        if self.at.schema == now.schema && self.at.seq > now.seq {
+        if self.at.follows(&now) {
             return Ok(Stand::Older);
         }
         if self.rules != *rules {
             return Ok(Stand::Lost);
         }
-        let Some(mut changed) = self.at.changed(&now, conn).map_err(fail)? else { return Ok(Stand::Lost) };
+        let Some(mut changed) = self.at.changed(&now, conn, FOLLOWED).map_err(fail)? else { return Ok(Stand::Lost) };
         if !Arc::ptr_eq(&self.world, world) {
             let known = |path: &str| self.pages.holds(path) || self.silent.contains(path);
             changed.extend(world.carriers.keys().filter(|path| !known(path)).cloned());

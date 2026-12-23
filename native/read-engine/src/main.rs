@@ -14,6 +14,7 @@ mod evidence;
 mod filters;
 mod fold;
 mod frame;
+mod journal;
 mod json;
 mod links;
 mod list;

@@ -11,6 +11,7 @@ use rusqlite::types::Value;
 use rusqlite::params_from_iter;
 use serde::Deserialize;
 
+use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::records::header_value;
@@ -67,7 +68,8 @@ impl Rules {
 
     /// Whether a page is a generated list (`find_corpus.NAVIGATION_BASENAMES`).
     pub fn lists(&self, path: &str) -> bool {
-        self.navigation.iter().any(|name| path.rsplit('/').next() == Some(name))
+        let name = fold::casefold(path.rsplit('/').next().unwrap_or(path));
+        name.is_some_and(|name| self.navigation.contains(&name))
     }
 
     pub fn window(&self) -> usize {

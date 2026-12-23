@@ -43,6 +43,7 @@ use serde_json::Value;
 
 use crate::citations::Citations;
 use crate::encoder::Settings;
+use crate::fold;
 use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request, Status, Timings};
 use crate::read::{self, Reader};
@@ -476,7 +477,7 @@ pub fn serve(
     };
     let index = if kept { Some(window.opened(values)?) } else { None };
     let found = if valued {
-        values::search(&reader, index, search, query, &pages, revision)?
+        values::search(&reader, index, search, query, &pages)?
     } else {
         Vec::new()
     };
@@ -1188,7 +1189,7 @@ impl Run<'_> {
         if !pages.is_source(path) || !stored.body.contains('[') || !timed(&stored.body.chars().collect::<Vec<char>>())? {
             return Ok(None);
         }
-        let raw = page.page_type.as_deref().is_some_and(|kind| search.quoted.contains(&kind.to_lowercase()));
+        let raw = page.page_type.as_deref().and_then(fold::casefold).is_some_and(|kind| search.quoted.contains(&kind));
         if !raw || parents::count(reader, path)? > 1 {
             return Ok(None);
         }
@@ -1229,7 +1230,7 @@ impl Run<'_> {
             let held = match place {
                 Place::Page(page) => &selected[*page],
                 Place::Dataset(found) => {
-                    let (hit, record, row) = self.dataset(&self.found[*found], &mut links)?;
+                    let (hit, record, row) = self.dataset(&self.found[*found])?;
                     hits.push(hit);
                     records.push(record);
                     logged.push(row);
@@ -1437,7 +1438,7 @@ impl Run<'_> {
 
     /// The hit of a dataset that a value in it brought, the record that the door releases it by, and its row in the log.
     /// It names the file, which has no id, and its passage has no offset, because no page holds the text.
-    fn dataset(&self, found: &Found, links: &mut links::Links) -> Result<(J, Record, J), Reason> {
+    fn dataset(&self, found: &Found) -> Result<(J, Record, J), Reason> {
         let Run { search, pages, .. } = *self;
         let (page, facts) = (pages.page(&found.card)?, pages.facts(&found.card)?);
         let path = quoted(&found.original).ok_or(Reason::DatasetValues)?;
@@ -1453,7 +1454,8 @@ impl Run<'_> {
             ("title".to_owned(), J::str(&page.title)),
             ("updated".to_owned(), J::str(&page.updated)),
         ];
-        let excerpt = self.excerpt(&found.excerpt, links)?.unwrap_or_default();
+        // It quotes a value of the dataset, so a link in it stays as it is written there.
+        let excerpt = if self.query.full { found.excerpt.clone() } else { excerpt::compact(&found.excerpt) };
         hit.push(("excerpt".to_owned(), J::Str(excerpt)));
         hit.push(("passage".to_owned(), J::obj([("text", J::Str(passage.join("\n\n")))])));
         if let Some(status) = facts.status.as_deref().filter(|status| *status != "active") {

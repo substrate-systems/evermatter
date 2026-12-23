@@ -14,6 +14,7 @@ use rusqlite::OptionalExtension;
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::fold;
 use crate::protocol::Reason;
 use crate::read::{self, Identity, Reader};
 use crate::records::header_value;
@@ -145,30 +146,28 @@ impl<'a> Pages<'a> {
         if let Some(known) = self.facts.borrow().get(path) {
             return Ok(known.clone());
         }
-        type Columns = (Option<String>, bool, Option<String>, Option<String>, Option<String>);
-        let (page_type, media, script, status_kind, status): Columns = self
+        type Columns = (Option<String>, bool, Option<String>, Option<String>);
+        // A status that is no text, such as an unquoted day, counts as none (`lifecycle_statuses.canonical_class`). The
+        // view tells the two apart by the kind that it writes before the value.
+        let (page_type, media, script, status): Columns = self
             .reader
             .conn
             .prepare_cached(
                 "SELECT json_extract(ranking_json, '$.page_type'), \
                  json_extract(ranking_json, '$.media_type') IS NOT NULL, \
                  json_extract(ranking_json, '$.letter_script'), \
-                 json_type(eligibility_view_json, '$.view.status[1]'), \
-                 CASE json_type(eligibility_view_json, '$.view.status[1]') \
-                 WHEN 'text' THEN json_extract(eligibility_view_json, '$.view.status[1]') END \
+                 CASE WHEN json_extract(eligibility_view_json, '$.view.status[0]') = 'scalar' \
+                 AND json_type(eligibility_view_json, '$.view.status[1]') = 'text' \
+                 THEN json_extract(eligibility_view_json, '$.view.status[1]') END \
                  FROM pages WHERE path = ? AND ranking_json IS NOT NULL AND eligibility_view_json IS NOT NULL",
             )
             .and_then(|mut statement| {
                 statement
-                    .query_row([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)))
+                    .query_row([path], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)))
                     .optional()
             })
             .map_err(self.reader.fail(Reason::PageUnported))?
             .ok_or(Reason::PageUnported)?;
-        // A status that is no plain text is read by its YAML type, which the port does not carry.
-        if !matches!(status_kind.as_deref(), None | Some("null" | "text")) {
-            return Err(Reason::PageUnported);
-        }
         let facts = Rc::new(Facts {
             page_type,
             media,
@@ -360,12 +359,13 @@ impl<'a> Pages<'a> {
     }
 
     pub fn in_layer(&self, path: &str) -> bool {
-        // The layer's roots are ASCII (`admit`), so an alias in another case or script cannot equal one but by
-        // compatibility folding, which only a path that is not ASCII can need.
-        let folded = path.to_lowercase();
+        // The layer's roots are ASCII (`admit`), so a folder that this build cannot fold is none of them.
         self.reader.state.vault.layer_roots.iter().any(|layer| {
-            let layer = layer.to_lowercase();
-            folded.strip_prefix(&layer).is_some_and(|rest| rest.starts_with('/'))
+            let last = layer.matches('/').count();
+            let Some((end, _)) = path.match_indices('/').nth(last) else { return false };
+            let folder = &path[..end];
+            folder.eq_ignore_ascii_case(layer)
+                || (!folder.is_ascii() && fold::casefold(folder).is_some_and(|folder| folder.eq_ignore_ascii_case(layer)))
         })
     }
 
@@ -375,14 +375,15 @@ impl<'a> Pages<'a> {
         Ok(!self.config.navigation.contains(&name) && self.recalled(path)?)
     }
 
-    /// The first folder of a page below the managed root, lower-case (`vault.in_append_only_tree`).
+    /// The first folder of a page below the managed root, folded (`vault.in_append_only_tree`). The areas that it is
+    /// compared with are ASCII, so a folder that this build cannot fold is none of them.
     fn area(&self, path: &str) -> String {
-        let prefix = &self.reader.state.vault.managed_prefix;
-        let below = path
-            .get(..prefix.len())
-            .filter(|head| head.eq_ignore_ascii_case(prefix))
-            .map_or(path, |_| &path[prefix.len()..]);
-        below.split('/').next().unwrap_or(below).to_lowercase()
+        let prefix = self.reader.state.vault.managed_prefix.as_str();
+        let folded = |folder: &str| fold::casefold(folder).unwrap_or_default();
+        // `prefix` is one folder with its slash, or nothing.
+        let alias = || path.split_once('/').filter(|(head, _)| folded(head) + "/" == folded(prefix));
+        let below = path.strip_prefix(prefix).or_else(|| alias().map(|(_, below)| below)).unwrap_or(path);
+        folded(below.split('/').next().unwrap_or(below))
     }
 
     /// `transcript_passages.is_source`: the page lies in the captured Sources.
@@ -546,7 +547,11 @@ impl<'a> Pages<'a> {
         }
         let held: Option<String> = self.column(path, "SELECT frontmatter_json -> '$.aliases' FROM store_pages WHERE path = ?")?;
         let held = held.map_or(Ok(Value::Null), |held| serde_json::from_str(&held)).map_err(|_| Reason::PageUnported)?;
-        let one = |name: Value| if let Value::String(name) = name { Ok(name) } else { Err(Reason::PageUnported) };
+        // The store keeps an unquoted day as text, and Python cannot read it as a name.
+        let one = |name: Value| match name {
+            Value::String(name) if !dated(&name) => Ok(name),
+            _ => Err(Reason::PageUnported),
+        };
         match held {
             Value::Null => Ok(Vec::new()),
             Value::Array(names) => names.into_iter().map(one).collect(),
@@ -599,6 +604,6 @@ impl<'a> Pages<'a> {
 }
 
 /// Whether text of the store may be an unquoted day of the front matter.
-fn dated(text: &str) -> bool {
+pub fn dated(text: &str) -> bool {
     text.get(..10).is_some_and(|day| rank::calendar_day(day).is_some())
 }

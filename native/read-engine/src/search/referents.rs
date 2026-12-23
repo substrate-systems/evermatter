@@ -8,12 +8,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::{self, Reader};
 
 use super::graph::Tie;
-use super::pages::Pages;
+use super::pages::{dated, Pages};
 use super::query::space;
 use super::rank::{registry_token, Facts};
 use super::words;
@@ -53,12 +54,13 @@ struct Type {
 
 impl Config {
     /// `EntityTypeRegistry.resolve(value).id`.
-    fn resolve(&self, value: &str) -> Option<&String> {
+    fn resolve(&self, value: &str) -> Result<Option<&String>, Reason> {
         let known = |token: &str| self.types.get_key_value(token).map(|(id, _)| id).or_else(|| self.aliases.get(token));
-        let folder = value.trim_matches(space).to_lowercase();
-        known(&token(value))
-            .or_else(|| self.types.iter().find(|(_, held)| held.folder.to_lowercase() == folder).map(|(id, _)| id))
-            .or_else(|| self.types.iter().find(|(_, held)| token(&held.folder) == token(value)).map(|(id, _)| id))
+        let folder = fold::casefold(value.trim_matches(space)).ok_or(Reason::PageUnported)?;
+        let same = |held: &Type| fold::casefold(&held.folder).as_ref() == Some(&folder);
+        Ok(known(&token(value))
+            .or_else(|| self.types.iter().find(|(_, held)| same(held)).map(|(id, _)| id))
+            .or_else(|| self.types.iter().find(|(_, held)| token(&held.folder) == token(value)).map(|(id, _)| id)))
     }
 
     /// The hits whose edges support an entity.
@@ -260,8 +262,10 @@ fn phrases(front: &Map<String, Value>, key: &str, any: bool) -> Result<Vec<Strin
     let held = match front.get(key) {
         Some(Value::Array(items)) => items.iter().map(one).collect::<Result<Vec<String>, Reason>>()?,
         None | Some(Value::Null | Value::Object(_)) => Vec::new(),
-        // A single name keeps the space around it in Python.
-        Some(Value::String(text)) if text.trim_matches(space) != text => return Err(Reason::PageUnported),
+        // A single name keeps the space around it in Python. The store keeps an unquoted day as text, which is no name.
+        Some(Value::String(text)) if text.trim_matches(space) != text || (!any && dated(text)) => {
+            return Err(Reason::PageUnported)
+        }
         Some(Value::String(text)) => vec![text.clone()],
         Some(value) if any => vec![one(value)?],
         Some(_) => Vec::new(),
@@ -273,10 +277,10 @@ impl Entity {
     fn read(reader: &Reader, config: &Config, path: String, title: &str, front: &str) -> Result<Option<Entity>, Reason> {
         let front: Map<String, Value> = serde_json::from_str(front).map_err(|_| Reason::PageUnported)?;
         let kind = front.get("type").and_then(Value::as_str).unwrap_or_default();
-        if !config.hubs.contains(&kind.trim_matches(space).to_lowercase()) {
+        if !fold::casefold(kind.trim_matches(space)).is_some_and(|kind| config.hubs.contains(&kind)) {
             return Ok(None);
         }
-        let Some(kind) = config.resolve(&phrase(&front, "entity_type")?).cloned() else { return Ok(None) };
+        let Some(kind) = config.resolve(&phrase(&front, "entity_type")?)?.cloned() else { return Ok(None) };
         let status = phrase(&front, "status")?.to_lowercase();
         let mut attributes = phrases(&front, "tags", false)?;
         attributes.extend([phrase(&front, "relationship")?, phrase(&front, "affiliation")?]);

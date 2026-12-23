@@ -10,13 +10,14 @@ use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::Value;
 
+use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read::Reader;
 use crate::recall::{pyjson, Recall};
 use crate::search::pages::Pages;
 use crate::search::query::space;
-use crate::search::{calendar_day, rank, words};
+use crate::search::{calendar_day, rank};
 use crate::sha256;
 use crate::units::{self, Form, Relation, Unit, Vocabulary};
 
@@ -241,15 +242,18 @@ impl<'a> Session<'a> {
         let rules = self.rules;
         let prefix = &self.reader.state.vault.managed_prefix;
         let Some(below) = path.strip_prefix(prefix.as_str()) else { return Err(Reason::PageUnported) };
-        let name = below.rsplit('/').next().unwrap_or(below).to_lowercase();
-        let stem = name.strip_suffix(".md").ok_or(Reason::PageUnported)?;
-        let folder = below.split('/').next().unwrap_or(below).to_lowercase();
+        let name = below.rsplit('/').next().unwrap_or(below);
+        let lower = name.to_lowercase();
+        let stem = lower.strip_suffix(".md").ok_or(Reason::PageUnported)?;
+        let folder = below.split('/').next().unwrap_or(below);
+        // These names are ASCII, so a name that this build cannot fold is none of them.
+        let among = |names: &HashSet<String>, name: &str| fold::casefold(name).is_some_and(|name| names.contains(&name));
         let closed = rules.closed_folders.as_ref().ok_or(Reason::PageUnported)?;
         if closed.iter().any(|folder| below.strip_prefix(folder.as_str()).is_some_and(|rest| rest.starts_with('/'))) {
             return Ok(None);
         }
-        if rules.lists.contains(&name)
-            || rules.append_only.contains(&folder)
+        if among(&rules.lists, name)
+            || among(&rules.append_only, folder)
             || rules.broad_endings.iter().any(|ending| stem.ends_with(ending.as_str()))
         {
             return Ok(None);
@@ -287,10 +291,11 @@ impl<'a> Session<'a> {
         };
         for tag in tags {
             // Several tags in one text are split by rules that the port does not have.
-            if !words::portable(tag) || tag.contains([',', ';']) {
+            if tag.contains([',', ';']) {
                 return Err(Reason::PageUnported);
             }
-            if self.rules.broad_tags.contains(words::folded(tag.trim_matches(space)).trim_start_matches('#')) {
+            let tag = fold::casefold(tag.trim_matches(space));
+            if tag.is_some_and(|tag| self.rules.broad_tags.contains(tag.trim_start_matches('#'))) {
                 return Ok(true);
             }
         }
