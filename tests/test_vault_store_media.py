@@ -18,6 +18,7 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import types
 from pathlib import PurePosixPath
 
@@ -675,6 +676,46 @@ def test_a_crop_keeps_its_citation_and_private_receipt_before_projection(stored,
     receipt = json.loads(body)
     assert receipt["page"] == item["page"]
     assert receipt["derivative"]["verdict"] == "verified"
+
+
+@pytest.mark.frame_codecs
+def test_a_crop_keeps_its_citation_when_each_check_of_its_parent_is_slow(stored, store_thread, tmp_path, monkeypatch):
+    """The first check in a new process on a busy machine is slow, and the parent is readable and unchanged all along."""
+    from test_image_view import _flat_png, _panel, _save_panel
+
+    from evermatter import image_lineage, schema, transcript_links
+    from evermatter import vault as pages
+
+    parents, saves = [], []
+
+    def file_original(_writer):
+        with library_scope():
+            parents.append(preserve.preserve(
+                stored, scope="Test", category="photo", filename="panels.png",
+                content_stream=io.BytesIO(_flat_png(80, 40)), text="A pair of panels.",
+            ))
+
+    store_thread.run(file_original)
+    [parent] = parents
+    with library_scope():
+        data, claim = _panel(stored, parent.path, 0)
+    for name in ("_read_parent", "_parent_is_current"):
+        check = getattr(image_lineage.LineageCheck, name)
+
+        def slow(self, check=check):
+            time.sleep(0.3)
+            return check(self)
+
+        monkeypatch.setattr(image_lineage.LineageCheck, name, slow)
+
+    def save_crop(_writer):
+        with library_scope():
+            saves.append(_save_panel(stored, schema.load_source_schema(stored), tmp_path, monkeypatch, data, claim))
+
+    store_thread.run(save_crop)
+    [item] = saves
+    fields = pages.parse_frontmatter(read.owned_bytes(stored, item["page"]).decode())[0]
+    assert fields.get("sources") == [transcript_links.link_to(parent.sidecar_path)]
 
 
 def test_a_new_original_that_a_store_mode_vault_offloads_can_then_be_evicted_and_restored(

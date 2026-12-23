@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import AbstractContextManager
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -47,6 +48,11 @@ def _check(renames: Mapping[str, str], labels: Sequence[str]) -> dict[str, str]:
     return pending
 
 
+def _labels_on(texts: Sequence[str]) -> list[str]:
+    """The labels that the lines of `texts` carry, in order of first appearance."""
+    return list(dict.fromkeys(label for text in texts for label in speaker_names.labels_in(text)))
+
+
 def rename(
     vault_root: Path,
     path: str,
@@ -62,23 +68,31 @@ def rename(
         current = resolve(vault, path)
         before, guard = read_guarded_text(vault, current.sidecar)
         fields = parse_frontmatter(before)[0]
-        labels = [label for label in fields.get("speakers") or [] if isinstance(label, str)]
+
+        @cache
+        def pages() -> tuple[list[tuple[Path, str, Any]], list[str]]:
+            """The part pages, and the extraction text of every page of the recording."""
+            parts = _part_pages(vault, current.sidecar, fields)
+            return parts, [preserve.extracted_text(before), *(extraction_parts.text_of_part(content) for _, content, _ in parts)]
+
+        listed = [label for label in fields.get("speakers") or [] if isinstance(label, str)]
+        # An older page lists no voices in its header: then the labels on its lines are the list.
+        labels = listed or _labels_on(pages()[1])
         pending = _check(renames, labels)
         if not pending:
             return _reply(current, before, outcome="unchanged", applied={})
-        parts = _part_pages(vault, current.sidecar, fields)
+        parts, texts = pages()
 
         def rewrite(text: str) -> str:
             return speaker_names.rename_labels(text, pending)
 
-        texts = [preserve.extracted_text(before), *(extraction_parts.text_of_part(content) for _, content, _ in parts)]
-        on_lines = {label for text in texts for label in speaker_names.labels_in(text)}
+        on_lines = _labels_on(texts)
         # `speakers` can list a label that no line carries; a rename of it would change no line and still say `renamed`.
         for label in pending:
             if label not in on_lines:
                 raise refuse("SPEAKER_LABEL_UNKNOWN", f"no line of the extraction carries the label {label!r}")
         # Every page's lines, as they read after the rename: `speakers` lists the labels they then carry.
-        carried = list(dict.fromkeys(label for text in texts for label in speaker_names.labels_in(rewrite(text))))
+        carried = _labels_on([rewrite(text) for text in texts])
         entries = speaker_names.rename_entries(
             [item for item in fields.get("speaker_names") or [] if isinstance(item, dict)], pending
         )
