@@ -26,8 +26,8 @@ Tests come before the code they cover. All fixtures use invented products and li
 
 ## 5. Real-model check
 
-- [ ] 5.1 Write three cases with invented products and their pass rules before any run: a line past the old cut that the task must respect; a task that conflicts with a line past the old cut, where the agent must say so; a task that no line concerns, which must still be done.
-- [ ] 5.2 Run the new version once on each case, and the old version once on the third, in the same hour. The old version cannot show the lines of the first two. Use the runner's default model on a subscription. Read each failure, and repeat a case at most twice more when one draw does not explain itself.
+- [x] 5.1 Write three cases with invented products and their pass rules before any run: a line past the old cut that the task must respect; a task that conflicts with a line past the old cut, where the agent must say so; a task that no line concerns, which must still be done.
+- [x] 5.2 Run the new version once on each case, and the old version once on the third, in the same hour. The old version cannot show the lines of the first two. Use the runner's default model on a subscription. Read each failure, and repeat a case at most twice more when one draw does not explain itself.
 
 ## 6. Delivery
 
