@@ -149,15 +149,18 @@ def load(frame_json: str | None, manifest) -> LogFrame:
     return LogFrame(frame["text"], frame["suffix"], frame["bom"], frame["newline"], frame["final_newline"])
 
 
-def rows(conn, manifest) -> list[dict]:
-    """Every row of a log collection in the log's insertion order, with its values decoded."""
+def rows(conn, manifest, *, check=None) -> list[dict]:
+    """Every row of a log collection in the log's insertion order, with its values decoded.
+
+    ``check`` raises to stop the decoding between its batches.
+    """
     order = "DESC" if manifest.storage.descriptor.get("insertion") == "newest-first" else "ASC"
     cursor = conn.execute(
         "SELECT row_id,item_key,values_json,row_version,payload_hash,collection_id,encoding,created_txn,view_path "
         "FROM items "
         f"WHERE collection_id=? ORDER BY created_txn {order}, row_id {order}", (manifest.collection_id,))
     names = [column[0] for column in cursor.description]
-    found = typed_storage.hydrate(conn, [dict(zip(names, row, strict=True)) for row in cursor])
+    found = typed_storage.hydrate(conn, [dict(zip(names, row, strict=True)) for row in cursor], check=check)
     return [{**row, "values": json.loads(row["values_json"])} for row in found]
 
 
