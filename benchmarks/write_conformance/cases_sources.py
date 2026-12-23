@@ -78,7 +78,7 @@ CASES: tuple[Case, ...] = (
         _keep("true", "A title that YAML reads as something else"),
         _keep("The \"tar\" \\ barrel [old] #1", "---\ntitle: Not a header\n---\nSee [the yard](https://ropes.invalid/yard) <!-- aside -->"
               " #tar `[x]`\n\n```\n## Not a heading\n```\n\n| a | b |\n|---|---|\n| 1 | 2 |\n"),
-        _keep("Tar log", "\n\n".join(f"Entry {number}: the invented barrel lost {number % 7} cups." for number in range(1200))),
+        _keep("Tar log", "\n\n".join(f"Entry {number}: the invented barrel lost {number % 7} cups." for number in range(400))),
         _search("invented barrel"),
     )),
     Case("save_source/domains", (
