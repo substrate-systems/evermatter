@@ -1022,6 +1022,12 @@ jobs:
         run: uv run --frozen python scripts/cloud-plugin.py check
       - name: Validate unpacked build artifacts
         run: python scripts/validate-public-artifacts.py dist
+      - name: Let a test make mounts of its own
+        if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        run: |
+          if [[ -e /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]]; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       # The full run at the release PR's base already built the engine at that tree.
       - name: Build and verify the optional read engine
         if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
@@ -1042,9 +1048,17 @@ jobs:
           EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
             'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
           .venv/bin/python -m pytest -q native/test_read_engine.py
+          # The installed engine is a release build and has the real clock alone. These two end a read at a chosen look at the
+          # clock (`store.rs`), so they run on a debug build.
+          timed=(native/test_query_records_parity.py::test_a_read_whose_time_ends_is_refused_whole
+                 native/test_page_roles_parity.py::test_the_files_of_a_skill_are_listed_as_python_lists_them)
+          cargo build --locked --manifest-path native/read-engine/Cargo.toml
+          EVERMATTER_READ_ENGINE_BINARY="$CARGO_TARGET_DIR/debug/evermatter-read" PYTHONPATH=tests \
+              .venv/bin/python -m pytest -q -p conftest "${timed[@]}"
           # The comparisons with Python build their stores and vaults with the service tests' fixtures.
-          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
-              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py
+          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest "${timed[@]/#/--deselect=}" native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
+              native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
+              native/test_read_units_parity.py
           # The read door in the real service, and the owner steps that replace a store the engine holds open.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_engine_store_swap.py
       # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.

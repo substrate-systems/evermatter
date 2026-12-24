@@ -309,6 +309,7 @@ def _mark_kind(tool_name: str, tool_input: object, payloads: list[dict], errored
         "input": tool_input if isinstance(tool_input, dict) else {},
         "failed": failed,
         "saved_to_vault": any(_unwrapped(payload).get("saved_to_vault") is True for payload in payloads),
+        "unsent_ticket": bool(capture._issued_tickets(payloads)),
     }
     if capture._successful_episode_record(tool):
         return "record"

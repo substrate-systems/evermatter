@@ -617,20 +617,26 @@ def test_headers_that_the_port_does_not_read_do_not_guess(side):
 
 
 @pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT], ids=["backlog", "stale", "activation"])
-def test_a_page_that_names_the_registry_of_its_status_stays_with_python(side, asked):
-    """Python reads such a status in the registry that the page names, and the frame has the vault's own."""
+def test_a_page_that_names_the_registry_of_its_words_stays_with_python(side, asked):
+    """Python reads the status of such a page in the registry that it names, and an activation its relations too. The frame
+    has the vault's own."""
     async def scenario():
         async with serving() as client:
             await side.opened(client)
             make, name = (source, "Sources/Notes/Slip.md") if asked is BACKLOG else (page, "Shelf/Slip.md")
             days = {"captured": days_ago(50), "updated": days_ago(500)}
             await side.write({name: make("Slip", "The kiln cools slowly.", registry_scope="quay", **days)})
-            await side.same(asked)
+            if asked is DEBT:
+                counted = json.loads(await asyncio.to_thread(side.python, asked))["coverage"]
+                assert counted["definitions_unavailable_pages"] == 1, "control: Python measures no relation of the page"
+                await side.refused(asked, "page_unported")
+            else:
+                await side.same(asked)
             await side.write({name: make("Slip", "The kiln cools slowly.", registry_scope="quay", status="laid-up", **days)})
             await side.refused(asked, "page_unported")
 
     asyncio.run(scenario())
-    assert side.told["served"] == 1
+    assert side.told["served"] == (0 if asked is DEBT else 1)
 
 
 @pytest.mark.parametrize("asked", [BACKLOG, STALE, DEBT], ids=["backlog", "stale", "activation"])

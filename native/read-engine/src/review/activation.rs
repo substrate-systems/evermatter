@@ -118,6 +118,10 @@ fn scan(checked: &Checked<Rules>) -> Result<Found, Reason> {
         if !eligible(checked, page)? {
             continue;
         }
+        // Such a page selects the registries that its relations are read by, and Python measures none where it has none.
+        if page.front.contains_key("registry_scope") {
+            return Err(Reason::PageUnported);
+        }
         let text = text(checked.loader, page)?;
         if checked.loader.silent(&page.path, &text)? {
             continue;

@@ -21,8 +21,9 @@ use super::session::{self, collapsed, digest, item, Line, Served, Session};
 
 pub const PART: Entry = Entry::ported("domain_profiles", &["turn_slice"], admit);
 
-/// Frames the definitions, which stand on one line (`DEFINITIONS_FRAME` and `DEFINITIONS_SEPARATOR`).
+/// `domain_profiles.DEFINITIONS_FRAME`: it frames the definitions, which stand on one line.
 const FRAME: &str = "- profile definitions: ";
+/// `domain_profiles.DEFINITIONS_SEPARATOR`.
 const SEPARATOR: &str = "; ";
 
 /// `read_engine_recall_units._domain_profiles`.

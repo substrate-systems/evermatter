@@ -264,7 +264,7 @@ pub fn step(
         return Ok(found);
     }
     if !exists(tx, "SELECT 1 FROM sqlite_master WHERE name = 'name_mention_fts'", [])? {
-        return Err(Refusal::StoreSchema);
+        return Err(Reason::StoreSchema.into());
     }
     // The names before the save and after it: a page whose prose holds either has other rows now.
     let probe = entities.of_walks(walks.iter().map(|walk| (&walk.key, &walk.spellings)));

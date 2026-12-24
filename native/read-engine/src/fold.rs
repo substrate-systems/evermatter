@@ -169,6 +169,25 @@ pub fn caseless(text: &str) -> std::borrow::Cow<'_, str> {
     if text.contains(['\u{131}', '\u{130}']) { text.replace(['\u{131}', '\u{130}'], "i").into() } else { text.into() }
 }
 
+/// A pattern of Python's `re` in the spelling that has the same meaning here. A word of Python's holds no combining mark,
+/// and its white space holds the four information separators. A `\b` at the end of the pattern ends a word there, and any
+/// other one begins a word, so the pattern can tell whether a text matches, but not where.
+pub fn python_pattern(pattern: &str) -> String {
+    let mut out = String::with_capacity(pattern.len() * 2);
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match (c == '\\').then(|| chars.next()).flatten() {
+            Some('b') if chars.as_str().is_empty() => out.push_str(r"(?:[^\p{L}\p{N}_]|$)"),
+            Some('b') => out.push_str(r"(?:^|[^\p{L}\p{N}_])"),
+            Some('w') => out.push_str(r"[\p{L}\p{N}_]"),
+            Some('s') => out.push_str(r"[\s\x1c-\x1f]"),
+            Some(escaped) => out.extend(['\\', escaped]),
+            None => out.push(c),
+        }
+    }
+    out
+}
+
 /// `str.isspace()`: Unicode's White_Space, and the four information separators that Python counts too.
 pub fn is_space(character: char) -> bool {
     character.is_whitespace() || ('\u{1c}'..='\u{1f}').contains(&character)
@@ -289,6 +308,20 @@ mod tests {
         // An emoji that 15.0 added has no case; U+1C89 is an uppercase letter that 16.0 added.
         assert_eq!(lower("A \u{1fae8}").as_deref(), Some("a \u{1fae8}"));
         assert_eq!(lower("A \u{1c89}"), None);
+    }
+
+    /// Catches a pattern of Python's that ends its words elsewhere here: beside a combining mark or a raised digit.
+    #[test]
+    fn a_pattern_of_pythons_keeps_its_meaning() {
+        let found = |pattern: &str, text: &str| regex::Regex::new(&python_pattern(pattern)).unwrap().is_match(text);
+        for (text, held) in [
+            ("week", true), ("last week\u{301}", true), ("\u{301}year", true),
+            ("weeks", false), ("week\u{b2}", false), ("a_year", false),
+        ] {
+            assert_eq!(found(r"\b(week|year)\b", text), held, "{text}");
+        }
+        assert!(found(r"\bby\s$", "by\u{1c}"));
+        assert!(found(r"^\d[\s-]$", "1\u{1f}"));
     }
 
     /// Catches a fold that is only a lower case: Python's name key joins `Straße` and `STRASSE`.

@@ -21,7 +21,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from _upload_block import Sandbox, Wire, curl_wrapper
+from _upload_block import Sandbox, Wire, built, curl_wrapper
 from test_agent_upload_handoff import (  # noqa: F401 - `upload_env` is the fixture
     _mcp_client,
     _reply,
@@ -449,6 +449,29 @@ def test_a_stale_block_file_is_not_run_and_a_fresh_copy_is(upload_env, monkeypat
     assert first == second == (5, "Upload block mismatch.\n")
     assert nothing_sent == []
     assert third[0] == TOOK and _body(third[1])["outcome"] == SAVED
+
+
+@needs_shell
+def test_two_skill_versions_on_one_machine_both_keep_uploading(upload_env, monkeypatch, tmp_path):  # noqa: F811
+    from evermatter import upload_block
+
+    file = tmp_path / "recording.bin"
+    file.write_bytes(b"recording bytes\n")
+    other = built(("```sh upload-block\n", "```sh upload-block\n# another version\n"))
+
+    with _personal(upload_env, monkeypatch, tmp_path) as server:
+        box = server.sandbox
+        ours, results = box.markdown, []
+        # Each assistant sets up once, when it first sends, and never again.
+        for markdown in (ours, other, ours, other):
+            box.markdown = markdown
+            file.write_bytes(file.read_bytes() + b"more\n")
+            results.append(box.send(server.save(file), file))
+
+    assert [(rc, _body(output)["outcome"]) for rc, output in results] == [(TOOK, SAVED)] * 4
+    # Each version's own copy instruction names the file that its run command reads.
+    for markdown in (ours, other):
+        assert markdown.count(f"upload-block-{upload_block.digest(markdown)[:12]}.sh") == 3
 
 
 @needs_shell

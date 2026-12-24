@@ -776,6 +776,17 @@ def _memberships_for_path(
             ) from exc
     try:
         page = find_corpus.parse_page(path, path.stat().st_mtime, vault_root)
+        unread = None
+    except (OSError, UnicodeError) as exc:
+        page, unread = None, exc
+    if page is None:
+        # The file went missing or is being replaced, or it is no text. Its scopes are unknown, never none.
+        raise GovernanceError(
+            "MEMBERSHIP_UNRESOLVED",
+            f"cannot read {rel!r}, so its scopes are unknown; send the request again when the file is in place and "
+            "readable",
+        ) from unread
+    try:
         return membership.evaluate(page, candidate)
     except (OSError, UnicodeError, membership.MembershipUnresolved) as exc:
         raise GovernanceError(

@@ -6,13 +6,13 @@
 //! mount, so all kept folders are of one root and of its own mount.
 
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{CString, OsStr};
+use std::ffi::{CString, OsString};
 use std::fs::{self, File};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::ops::Bound::{Excluded, Included};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::ffi::OsStrExt;
-use std::path::Path;
+use std::os::unix::ffi::OsStringExt;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -53,11 +53,15 @@ struct Watched {
 }
 
 impl Tree {
-    /// An empty tree. None where the system gives no events, or does not tell of mounts.
+    /// An empty tree. None where the system gives no events, or does not tell of the mounts in the vault.
     pub fn open(root: &Root, most: Option<usize>) -> Option<Tree> {
         // Open before any folder is read, so that `poll` tells of each change after this.
-        let mounts = File::open("/proc/self/mountinfo").ok()?;
+        let mut mounts = File::open("/proc/self/mountinfo").ok()?;
         let (place, most) = (place_of(root)?, most.or_else(share)?);
+        // The table names the mounts of this process's own namespace. A path through `/proc/PID/root` leads to another.
+        if !is_named(place.3, &table_of(&mut mounts).ok()?) {
+            return None;
+        }
         // SAFETY: the descriptor that the call gives belongs to the file alone.
         let events = unsafe {
             let events = libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC);
@@ -120,7 +124,9 @@ impl Tree {
         // SAFETY: the path outlives the call.
         let watch = unsafe { libc::inotify_add_watch(self.events.as_raw_fd(), place.as_ptr(), CHANGES) };
         if watch < 0 {
-            return Err(self.fail(&io::Error::last_os_error()));
+            // The folder is open for reading, so no error says that it is closed. SELinux has another right for a watch.
+            self.refused = true;
+            return Err(Reason::NameUnresolved);
         }
         if before == Some(watch) {
             return Ok(());
@@ -232,11 +238,9 @@ impl Tree {
         if unsafe { libc::poll(&mut mounts, 1, 0) } == 0 {
             return false;
         }
-        let (before, mut table) = (root.path(), Vec::new());
-        let read = self.mounts.seek(SeekFrom::Start(0)).and_then(|_| self.mounts.read_to_end(&mut table));
-        match (before, read, root.path()) {
-            // A folder above the root can be renamed while the table is read.
-            (Ok(before), Ok(_), Ok(after)) if before == after => names_below(&after, &table),
+        match (root.path(), table_of(&mut self.mounts), root.path()) {
+            // The root can be renamed while the table is read, and the event of that comes a moment later.
+            (Ok(before), Ok(table), Ok(after)) if before == after => is_above_a_mount(&after, self.place.3, &table),
             _ => true,
         }
     }
@@ -288,12 +292,41 @@ fn share() -> Option<usize> {
     Some(limit.trim().parse::<usize>().ok()? / 2)
 }
 
-/// Whether the text of `/proc/self/mountinfo` names a mount below `root`. The mount point is the fifth word of a line.
-fn names_below(root: &Path, table: &[u8]) -> bool {
-    let places = table.split(|byte| *byte == b'\n').filter_map(|line| line.split(|byte| *byte == b' ').nth(4));
-    places.map(unescaped).any(|place| {
-        Path::new(OsStr::from_bytes(&place)).strip_prefix(root).is_ok_and(|below| !below.as_os_str().is_empty())
+/// The text of `/proc/self/mountinfo`, as it is now.
+fn table_of(mounts: &mut File) -> io::Result<Vec<u8>> {
+    let mut table = Vec::new();
+    mounts.seek(SeekFrom::Start(0))?;
+    mounts.read_to_end(&mut table)?;
+    Ok(table)
+}
+
+/// Of each line of that text the number of the mount, the number of the mount that it stands on, and its mount point: its
+/// first, second and fifth word.
+fn lines(table: &[u8]) -> impl Iterator<Item = (u64, u64, PathBuf)> + '_ {
+    table.split(|byte| *byte == b'\n').filter_map(|line| {
+        let mut words = line.split(|byte| *byte == b' ');
+        let mut number = || std::str::from_utf8(words.next()?).ok()?.parse::<u64>().ok();
+        let (own, on) = (number()?, number()?);
+        Some((own, on, PathBuf::from(OsString::from_vec(unescaped(words.nth(2)?)))))
     })
+}
+
+/// Whether the table names the mount `number`.
+fn is_named(number: u64, table: &[u8]) -> bool {
+    lines(table).any(|(own, ..)| own == number)
+}
+
+/// Whether the table can have a mount below `root`, which is a folder of the mount `number`. The first mount on the way
+/// down stands on that one, and its mount point has the root's own name on the way. A folder above the root can have
+/// another name while the table is read, so the rest of the way is not compared. A mount elsewhere that has the root's
+/// name on its way counts too.
+fn is_above_a_mount(root: &Path, number: u64, table: &[u8]) -> bool {
+    let is_through = |place: &Path| match (root.file_name(), place.parent()) {
+        (Some(name), Some(way)) => way.iter().any(|part| part == name),
+        // Each mount is below `/`.
+        (name, _) => name.is_none(),
+    };
+    lines(table).any(|(_, on, place)| on == number && is_through(&place))
 }
 
 /// The kernel writes a space, a tab, a line end and a backslash of a path as a backslash and three octal digits.

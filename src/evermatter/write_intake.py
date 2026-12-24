@@ -2401,6 +2401,31 @@ def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
             and all(isinstance(file, Mapping) and file.get("outcome") == "failed" for file in files))
 
 
+def _awaits_vocabulary_decision(result: Any) -> dict[str, Any] | None:
+    """The refusal of a save that asked for a vocabulary decision and wrote nothing, else None.
+
+    A direct caller reads the question in the reply. A queued save has no reader, so settling it `applied` would report a
+    save that never happened and drop its text.
+    """
+    if not isinstance(result, Mapping) or result.get("mutated") is not False or "vocabulary_preparation" not in result:
+        return None
+    preparation = result["vocabulary_preparation"]
+    requested = preparation.get("requested") if isinstance(preparation, Mapping) else None
+    family = preparation.get("family") if isinstance(preparation, Mapping) else None
+    term = f"the {family} {requested!r}" if family and requested else "a new term"
+    deferred = result.get("vocabulary_decision") == "deferred"  # its answer holds no candidates and no fingerprint
+    return {
+        "code": "VOCABULARY_DECISION_REQUIRED",
+        "message": f"nothing was saved: {term} " + ("was put off" if deferred else "is new and close to existing ones"),
+        "remediation": "Send the save again with an existing term, or without `vocabulary_decision` to get the choices."
+                       if deferred else
+                       "Send the save again with an existing term from `vocabulary_preparation.candidates`, or answer with "
+                       "`vocabulary_decision` and its `evidence_fingerprint`.",
+        "committed": False,
+        "vocabulary_preparation": preparation,
+    }
+
+
 def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None) -> tuple[Any, ...]:
     """Run one replay and return its outcome, including any proved rollback.
 
@@ -2454,6 +2479,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             mutation_request_id=str(uuid.uuid5(_REQUEST_NAMESPACE, f"{claim.id}:{claim.attempts}")),
             **claim.arguments,
         )
+        if (undecided := _awaits_vocabulary_decision(result)) is not None:
+            return (FAILED, undecided["code"], undecided)
         if _all_source_files_failed(claim, result):
             from .write_intake_inputs import compact_source_outcome
 
@@ -4559,8 +4586,19 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         # a save keeps today's busy refusal and full wait, so only its caller retries it.
         return None
     control = {key: kwargs[key] for key in control_names if key in kwargs}
+    claimed = arguments
+    if command.name == "edit_memory":
+        from .edit_operations import normalize_edit_surface_arguments
+
+        try:
+            claimed = normalize_edit_surface_arguments(arguments)
+        except ValueError:
+            return None  # the dispatcher refuses this edit by name, before any effect
     try:
         origin = writer_lease.replay_origin(command, injected, {**jsonable, **control})
+        # The dispatcher claims an edit in its normalised form, so the look at that claim takes this form too. The
+        # queue's own rows keep the identity of the JSON as it came.
+        identity = writer_lease.replay_origin(command, injected, {**claimed, **control})
     except Exception:  # noqa: BLE001 - a call whose identity cannot be derived runs as before
         if eligible:
             raise _scoped_retry_unavailable() from None
@@ -4587,8 +4625,8 @@ def admission(command: Any, injected: tuple[Any, ...], kwargs: Mapping[str, Any]
         ),
         arguments=jsonable,
         claim_only=claim_only,
-        early_origin=origin if eligible else None,
-        identity=origin,
+        early_origin=identity if eligible else None,
+        identity=identity,
         receipt_only=not queues,
         source_schema=injected[1] if source_mode != "off" and eligible else None,
         source_mode=source_mode if eligible else "off",
@@ -4611,6 +4649,12 @@ class ReceiptDelivery:
     unverified_cleared: bool = False
     #: The vault and caller scopes whose `unsettled_writes` block the reply carries after release.
     unsettled: tuple[Path, tuple[str, ...]] | None = None
+    #: The caller's block as the intake holds it, when it went into a reply that no login check follows.
+    unsettled_read: dict[str, Any] | None = None
+    #: A compact recall settled both of its save notices (`write_intake_recall`): the transport adds this block, or the
+    #: unknown one, reads neither notice again, and so sends no text that the reply has no room for.
+    recall_settled: bool = False
+    recall_block: dict[str, Any] | None = None
     reference_started: float | None = None
     reference_found: bool = False
     stored_details: bool = False
@@ -4651,7 +4695,9 @@ class ReceiptDelivery:
         return self.admission or self.read_reservation is not None
 
     def pending_unsettled(self) -> dict[str, Any] | None:
-        return _pending_unsettled(*self.unsettled) if self.unsettled is not None else None
+        if self.unsettled is None:
+            return None
+        return self.recall_block if self.recall_settled else _pending_unsettled(*self.unsettled)
 
     def check_release(self, principal: RequestPrincipal, *, has_unsettled: bool) -> bool:
         """Check transport release after the reply and any `unsettled_writes` block have been prepared."""
@@ -4737,6 +4783,12 @@ def prepare_reference_result(result: Any) -> Any:
     return result
 
 
+def recall_settled() -> bool:
+    """Whether this call's reply is a compact recall that settled its own save notices."""
+    delivery = _RECEIPT_DELIVERY.get()
+    return delivery is not None and delivery.recall_settled
+
+
 def preparing_reference() -> bool:
     delivery = _RECEIPT_DELIVERY.get()
     return delivery is not None and delivery.reference_started is not None
@@ -4794,15 +4846,41 @@ def _later_save_next_step(count: int) -> str:
 
 #: The block's own note of what `user_summary` takes from it; `render_unsettled_writes` removes it from every reply.
 _SPOKEN = "spoken_summary"
+#: What a compact recall words its block from (`UnsettledFacts`), removed from every reply like `_SPOKEN`.
+_FACTS = "facts"
 
 
-def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
+@dataclass(frozen=True, slots=True)
+class UnsettledFacts:
+    """What one caller's `unsettled_writes` block is worded from, for a reply that words it shorter."""
+
+    #: What `_unsettled_sentence` takes of the block's counts and names.
+    wording: Mapping[str, Any]
+    #: The saves that are not past their naming window, and the ones that the block only counts.
+    current: int
+    past: int
+    cloud: bool
+    #: Whether the block's own summary offers the shared dismissal.
+    offers: bool
+    #: Whether saves over seven days old are left out of every count.
+    retired: bool
+    #: Why each listed save was refused, by reference; empty for a caller who may not read stored details.
+    refusals: Mapping[str, str]
+    #: The listed saves that landed and whose follow-up failed.
+    landed: frozenset[str]
+
+
+def _unsettled_sentence(names: Sequence[str], own: int, can_gather: bool = False,
                         kept_names: Sequence[str] = (), kept: int = 0, *, cloud: bool = False,
-                        later_names: Sequence[str] = (), later: int = 0, past: int = 0) -> str:
+                        later_names: Sequence[str] = (), later: int = 0, past: int = 0,
+                        for_person: bool = False, redeem: str | None = "with the call in its entry",
+                        unnamed: int = 0) -> str:
     """What the reply says about the caller's own saves; failed saves it cannot act on are in the diagnostics.
 
     `past` counts failed and kept saves whose naming window has ended: the sentence counts them and names the review
     that lists them, with no title or reference. Only when it counts nothing else does it say when to tell the person.
+    `for_person` leaves out how the agent redeems a kept save, and `redeem` says where its call stands, None when
+    nowhere. With no names a sentence counts its saves, and `unnamed` says how many of them the reply leaves unnamed.
     """
     sentences = []
     if own:
@@ -4829,11 +4907,15 @@ def _unsettled_sentence(names: list[str], own: int, can_gather: bool,
         )
     if kept:
         listed = ", ".join(kept_names)
-        if kept > len(kept_names):
+        if kept_names and kept > len(kept_names):
             listed += f" and {kept - len(kept_names)} more"
         each = _plural(kept, "it", "each one")
-        sentences.append(f"Not saved earlier: {listed}. The input is kept: fix what the refusal "
-                         f"named, then redeem {each} with the call in its entry.")
+        step = "." if for_person or redeem is None else f": fix what the refusal named, then redeem {each} {redeem}."
+        led = f"Not saved earlier: {listed}." if kept_names else (
+            f"{kept} earlier {_plural(kept, 'save is', 'saves are')} not saved.")
+        sentences.append(f"{led} The input is kept{step}")
+    if unnamed:
+        sentences.append(f"This reply does not name {unnamed} of these.")
     if past:
         from . import write_intake_notice
 
@@ -4982,10 +5064,12 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             answered = conn.execute("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?",
                                     (write_intake_kept.LATER_COUNTS,)).fetchone() is not None
             kept_columns += "intake.later_save_at IS NOT NULL AS later, " if answered else "0 AS later, "
+            # Why a save was refused is stored display text, as its title is.
+            reasons = write_intake_notice.REFUSAL_COLUMNS if details else ", NULL AS message, NULL AS remediation"
             columns = ("intake.id, intake.command, intake.state, intake.seq, "
                        f"intake.error_code, {kept_columns} intake.commit_reached, "
                        f"{write_intake_access.unresolved_effect_sql('intake')} AS unresolved, "
-                       f"{'title_row.title' if titled else 'NULL'} AS title")
+                       f"{'title_row.title' if titled else 'NULL'} AS title{reasons}")
             titles = " LEFT JOIN intake_titles AS title_row USING (seq)" if titled else ""
             split = failed_saves(conn, scopes, told_before)
             complete = split.complete
@@ -4995,25 +5079,32 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 "AND state IN (?, ?) AND n > 0 LIMIT 1", (*scopes, FAILED, KEPT),
             ).fetchone() is not None
             # The notice's own rule, so both leave out the same saves. An older access identifier's failures are
-            # counted, never read by row, so a login that holds them retires none: its count would mix every age.
-            retire = (write_intake_notice.retirement(conn, scopes, time.time()) if complete and own_holds
+            # counted, never read by row, so a login that holds a receipt under one retires none: its count would mix
+            # every age. Its window still decides the names, and what is older than the window counts as past it.
+            retire = (write_intake_notice.retirement(conn, scopes, time.time()) if own_holds
                       else write_intake_notice.Retirement.none(time.time()))
             failed_rows, queued_rows, kept_rows = [], [], []
             kept_source, kept_where = _kept_past_grace()
             own_queued, own_kept, own_later = 0, 0, 0
             # The caller's counted saves whose naming window has ended, which the rows below leave out, and
             # whether one of them can be dismissed with others.
-            past_failed, past_later, past_kept, gather_past = 0, 0, 0, False
+            past_failed, past_later, past_kept, gather_past = split.older, 0, 0, False
             # The caller's retired failed saves, those of them a later save answered, and its retired kept saves.
             retired_failed, retired_later, retired_kept = 0, 0, 0
             for scope, scope_kept in zip(scopes, split.kept, strict=True):
-                announced, since = retire.announced(scope)
+                announced, since = retire.announced(scope) if complete else ("", ())
                 # The counts below cover every announced save; the rows name only those inside their window.
                 windowed, in_window = retire.named(scope)
                 if (aged := retire.scopes.get(scope)) is not None:
-                    retired_failed += aged.failed
-                    retired_later += aged.later
-                    retired_kept += aged.kept
+                    if complete:
+                        retired_failed += aged.failed
+                        retired_later += aged.later
+                        retired_kept += aged.kept
+                    else:
+                        past_failed += aged.failed
+                        past_later += aged.later
+                        past_kept += aged.kept
+                        gather_past = gather_past or aged.gather_retired
                     past_failed += aged.past_failed
                     past_later += aged.past_later
                     past_kept += aged.past_kept
@@ -5075,7 +5166,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
     named_own = max(0, own_failed - past_failed) + own_queued
     named_later = max(0, own_later - past_later)
     named_kept = max(0, own_kept - past_kept)
-    past = past_failed + past_kept
+    past = min(past_failed, own_failed) + min(past_kept, own_kept)
     if not own and not own_kept and not others and not older_unresolved:
         return None
     # Failed saves, newest first, then kept saves, newest first, then the saves that have waited
@@ -5085,7 +5176,7 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
             + sorted(queued_rows, key=lambda row: row["seq"]))
     from .write_intake_settle import shared_dismissal_allowed
 
-    saves = []
+    saves, refusals, landed = [], {}, set()
     # A counted save past its window offers the dismissal too: its reply has no name to offer it by.
     can_gather = gather_past
     for row in rows[:_UNSETTLED_LIMIT]:
@@ -5116,26 +5207,28 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
                 save["redeem"] = redeem_call(save["ref"])
             else:
                 save["resend"] = input_not_kept(bool(row["targeted"]))
+        if row["error_code"] == write_intake_access.CONFIRMED_CLEANUP:
+            landed.add(save["ref"])
+        elif row["state"] in (FAILED, KEPT) and not row["unresolved"] and row["error_code"] != NOT_LANDED_CODE:
+            if refusal := write_intake_notice.refusal_text(row["message"], row["remediation"]):
+                refusals[save["ref"]] = refusal
         saves.append(save)
     names = {save["ref"]: save.get("title") or f"untitled ({save['command']})" for save in saves}
     # The later-save sentence asks the agent to read the failed save's content, which only a reader of stored
     # details on a local service can do; any other reader keeps the plain "not confirmed" sentence.
     later = named_later if details and not cloud else 0
-    sentence = partial(
-        _unsettled_sentence,
-        [names[save["ref"]] for save in saves
-         if save["state"] != KEPT and not (later and save.get("later_save"))],
-        named_own - later,
+    wording = dict(
+        names=[names[save["ref"]] for save in saves
+               if save["state"] != KEPT and not (later and save.get("later_save"))],
+        own=named_own - later,
         kept_names=[names[save["ref"]] for save in saves if save["state"] == KEPT], kept=named_kept, cloud=cloud,
         later_names=[names[save["ref"]] for save in saves if save.get("later_save")], later=later,
     )
-    summary = sentence(can_gather=can_gather, past=past)
+    summary = _unsettled_sentence(**wording, can_gather=can_gather, past=past)
     # An agent repeats the reply's `user_summary` as it stands, so that takes only the saves that are not past their
-    # window: no count of the older ones, no note of the retired ones and no offer that only they would carry.
-    spoken = sentence(can_gather=any(
-        row["state"] in (FAILED, KEPT) and shared_dismissal_allowed(row["error_code"], row["commit_reached"])
-        for row in rows[:_UNSETTLED_LIMIT]
-    ))
+    # window: no count of the older ones and no note of the retired ones. How to redeem a save or prepare a dismissal
+    # is for the agent, so it stays in the block's own summary.
+    spoken = _unsettled_sentence(**wording, for_person=True)
     if summary and retired:
         # Beside what it announces only: a block of old saves alone is silent about them, as the notice is.
         summary += " " + write_intake_notice.OLDER_IN_REVIEW
@@ -5143,6 +5236,9 @@ def _pending_unsettled(vault_root: Path, scopes: tuple[str, ...]) -> dict[str, A
         "state": "ready",
         **({"summary": summary} if summary else {}),
         _SPOKEN: spoken,
+        _FACTS: UnsettledFacts(wording=wording, current=named_own + named_kept, past=past, cloud=cloud,
+                               offers=can_gather and not cloud, retired=retired > 0, refusals=refusals,
+                               landed=frozenset(landed)),
         "saves": saves,
         "queued": own_queued,
         "failed": own_failed,
@@ -5212,6 +5308,8 @@ def with_unsettled_writes(vault_root: Path, result: Any, *, scopes: tuple[str, .
             block = dict(_UNKNOWN_UNSETTLED)
         except _ReceiptUnavailable:
             return result
+    if delivery is not None:
+        delivery.unsettled_read = block
     return render_unsettled_writes(block, result)
 
 
@@ -5221,29 +5319,12 @@ def render_unsettled_writes(block: dict[str, Any] | None, result: Any) -> Any:
         return result
     block = dict(_UNKNOWN_UNSETTLED if block is None else block)
     spoken = block.pop(_SPOKEN, block.get("summary"))
+    block.pop(_FACTS, None)
     summary = result.get("user_summary")
     rendered = {**result, "unsettled_writes": block}
     if isinstance(summary, str) and summary and spoken:
         rendered["user_summary"] = f"{summary} {spoken}" if summary.endswith(".") else f"{summary}. {spoken}"
     return rendered
-
-
-def unsettled_room() -> int:
-    """Characters that the transport adds to this reply for its `unsettled_writes` block, after the tool returned.
-
-    0 when the reply carries no such block. The transport reads the block again at the release and can turn it unknown,
-    so the room covers the longer of the two forms.
-    """
-    delivery = _RECEIPT_DELIVERY.get()
-    if delivery is None or delivery.unsettled is None:
-        return 0
-    from .recall_fit import added_chars
-
-    try:
-        block = delivery.pending_unsettled()
-    except Exception:  # noqa: BLE001 - the release reads it again and fails there with its own error
-        block = None
-    return max(added_chars(lambda reply, form=form: render_unsettled_writes(form, reply)) for form in (block, None))
 
 
 # --------------------------------------------------------------------------- reads and owner operations

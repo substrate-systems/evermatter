@@ -299,6 +299,16 @@ def proposals(service) -> int:
         return 0  # the worker is making the file
 
 
+def proposer(service) -> dict:
+    """What the background worker says of itself, and how many rows it has of each kind."""
+    file = service.state() / dreamer_store.SIDECAR_NAME
+    if not file.exists():
+        return {}
+    with closing(sqlite3.connect(f"file:{file}?mode=ro", uri=True, timeout=5)) as conn:
+        rows = {table: conn.execute(f"SELECT count(*) FROM {table}").fetchone()[0] for table in ("seen", "pending", "candidates")}
+        return rows | dict(conn.execute("SELECT key, value FROM meta").fetchall())
+
+
 def test_what_the_worker_proposes_through_the_door_is_the_workers_reply(service):
     """Catches an upkeep list that the real door never gets served: a file that it does not grant, a page without a record,
     or a call that it spells for another set of tools than the caller has."""
@@ -308,7 +318,10 @@ def test_what_the_worker_proposes_through_the_door_is_the_workers_reply(service)
                          ("Evening round", "Cover the [[Water gauges]] last.")):
         pages.created(service, title, words)
     # The worker waits until the vault is quiet, so nothing asks the service meanwhile.
-    service.until(lambda: proposals(service), 600)
+    try:
+        service.until(lambda: proposals(service), 300)
+    except AssertionError:
+        raise AssertionError(f"no proposal came: {proposer(service)}") from None
 
     def call():
         return service.post_mcp("list_review_items", {"queue": "upkeep"}, service.owner)

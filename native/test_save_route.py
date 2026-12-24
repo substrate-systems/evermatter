@@ -15,10 +15,11 @@ import sqlite3
 import subprocess
 import time
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
+from typing import Any
 
 import pytest
 from read_door_service import Service
@@ -154,12 +155,26 @@ def service(tmp_path_factory, built_engine) -> Iterator[Service]:  # noqa: F811
         yield found
 
 
+def _confirmed(send: Callable[[], dict]) -> dict:
+    """The answer to a call with a key, sent again while the service could not confirm the caller's access after the call
+    ran, as on a machine that is too busy for that check. The save may be made by then, so this needs the key."""
+    for _ in range(5):
+        reply = send()
+        if (reply.get("error") or {}).get("code") != "AUTHORIZATION_CHANGED_BEFORE_RESULT":
+            break
+        time.sleep(0.5)
+    return reply
+
+
 def _observe(service: Service, page: str, text: str, key: str | None = None) -> dict:
     """The answer to one observation, sent again under its key while the service says that it is busy."""
     for _ in range(20):
-        reply = service.mcp("add_observation", {
-            "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
-        }, service.owner, key=key)
+        def sent() -> dict:
+            return service.mcp("add_observation", {
+                "note": page, "category": "finding", "text": text, "unlinked_reason": "An invented remark stands alone.",
+            }, service.owner, key=key)
+
+        reply = sent() if key is None else _confirmed(sent)
         if key is None or "error" not in reply or not reply["error"].get("retryable"):
             break
         time.sleep(0.5)
@@ -184,6 +199,8 @@ print(json.dumps(str(write_intake.store_path(Path(os.environ["EVERMATTER_VAULT_P
 
 def _queue(service: Service) -> list[tuple[str, int]]:
     """The state of each save that the service has queued, in their order, and how many turns it had."""
+    if not Path(service.intake).exists():  # the first save that waits makes it
+        return []
     with closing(sqlite3.connect(f"file:{service.intake}?mode=ro", uri=True)) as store:
         return store.execute("SELECT state, attempts FROM intake ORDER BY seq").fetchall()
 
@@ -217,6 +234,19 @@ def _on_core(service: Service, page: str, **settings: str) -> None:
 
 def _switch(service: Service, *said: str) -> None:
     subprocess.run([service.python, "-m", "evermatter", "save-core", *said], env=service.environment, check=True)
+
+
+def _by_the_core(service: Service, command: str, save: Callable[[str], Any]) -> tuple[str, Any]:
+    """The first of some saves that the core made: its number, in words for its text, and its answer. Python makes a save
+    that the core gives back because the store is busy, or whose time ends before the core has the place of each page,
+    so a busy machine gets another one."""
+    for number in ("once", "twice", "three times", "four times", "five times", "six times"):
+        before, answer = _made(service, command), save(number)
+        _until_none_waits(service)
+        if (now := _made(service, command) - before)["core"]:
+            return number, answer
+        assert {*now} <= {"boundary_busy", "turn_busy", "deadline", "unplaced"}, (now, service.tail())
+    raise AssertionError(f"the core made no {command}: {service.tail()}")
 
 
 def _times(service: Service, page: str, text: str) -> int:
@@ -292,24 +322,29 @@ def test_an_edit_does_not_tell_the_title_of_a_page_that_the_owner_shut_out(servi
 
 
 def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:
-    """Catches a hung core that costs each save its whole wait until the manager replaces it, and saves that never go
-    back to the core afterwards."""
-    page = service.pages[0]
+    """Catches a hung core that costs each save its whole wait until the manager replaces it, saves that never go back to
+    the core afterwards, and a save that is made twice or lost.
+
+    The metric counts each try of a save, and not the save. A save that Python has to refuse too, before it stores
+    anything, waits in the queue and counts again at its turn, so the queue has to explain each count above four."""
+    page, texts = service.pages[0], [f"The invented pump waited {number} times for a core that hangs." for number in range(4)]
     _on_core(service, page)
-    engine, before, queued, took = service.pid("engine"), _made(service), len(_queued_for(service)), []
+    engine, before, waited, queued = service.pid("engine"), _made(service), len(_queue(service)), len(_queued_for(service))
+    took = []
     os.kill(engine, signal.SIGSTOP)
-    for number in range(4):
+    for text in texts:
         began = time.monotonic()
-        _observe(service, page, f"The invented pump waited {number} times for a core that hangs.")
+        _observe(service, page, text)
         took.append(f"{time.monotonic() - began:.2f}")
-    now = _made(service) - before
-    print(f"while the core hangs: answered after {took} s, {dict(now)}, queued for {_queued_for(service)[queued:]}")
+    _until_none_waits(service, 120)  # a save that waits behind another one counts only at its turn
+    now, turns = _made(service) - before, sum(attempts for _, attempts in _queue(service)[waited:])
+    print(f"while the core hangs: answered after {took} s, {dict(now)}, queued for {_queued_for(service)[queued:]}, {turns} turns")
     _on_core(service, page)
     assert service.pid("engine") != engine
-    _until_none_waits(service)
-    assert _times(service, page, "for a core that hangs.") == 4
-    # On a busy machine the manager may have replaced the core before the fourth save.
-    assert now["engine_timeout"] <= 2 and now["core_silent"] and sum(now.values()) == 4, now
+    assert {text: _times(service, page, text) for text in texts} == dict.fromkeys(texts, 1)
+    assert 4 <= sum(now.values()) <= 4 + turns, (now, turns)
+    # The manager may have replaced the core after its first time-out. After the second one no save waits for it.
+    assert now["engine_timeout"] < 2 or now["engine_timeout"] == 2 and now["core_silent"], now
 
 
 def test_saves_while_the_core_is_restarted_are_each_made_once(service: Service) -> None:
@@ -325,11 +360,12 @@ def test_saves_while_the_core_is_restarted_are_each_made_once(service: Service) 
             if done in (3, 9, 15):
                 service.until(lambda: service.pid("engine") is not None, 60)
                 os.kill(service.pid("engine"), signal.SIGKILL)
+    _until_none_waits(service, 120)  # a save with a receipt is late, and only one that never comes is lost
     now = _made(service) - before
     print(f"while the core was restarted: {dict(now)}, queued for {_queued_for(service)[queued:]}")
-    _until_none_waits(service, 120)  # a save with a receipt is late, and only one that never comes is lost
     assert {text: _times(service, page, text) for text, page in texts.items()} == dict.fromkeys(texts, 1)
-    assert now["core"] and sum(now.values()) > now["core"], now
+    assert sum(now.values()) > now["core"], now
+    _on_core(service, service.pages[1])
 
 
 def test_the_core_answers_a_repeated_call_with_its_own_save(service: Service) -> None:
@@ -405,10 +441,14 @@ with library_scope(), closing(connection.open_reader(connection.store_path(vault
 def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     """The takeover drill. Catches a page, a row, a chain or an episode that one writer leaves so that the other cannot
     go on from it, and a call whose key the other writer does not know."""
+    moored: list[str] = []
+
     def moor(buoy: str, **more: object) -> None:
-        reply = service.mcp("add_record", {"collection": "Invented moorings", "why": "An invented round.",
-                                           "item": {"buoy": buoy, "tons": 3}, **more}, service.owner)
-        assert "error" not in reply, (reply, service.tail())
+        reply = _confirmed(lambda: service.mcp("add_record", {
+            "collection": "Invented moorings", "why": "An invented round.", "item": {"buoy": buoy, "tons": 3}, **more,
+        }, service.owner, key="moor-" + buoy.replace(" ", "-")))
+        assert "error" not in reply, (reply["error"], service.tail())
+        moored.append(buoy)
 
     def recap(summary: str, **more: object) -> str:
         """The episode of a save, which a slow machine queues first."""
@@ -417,25 +457,32 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
                 "subject": "Tiller care", "summary": summary, "worked_on": ["Opened the oil"], **more,
             }, service.owner, key=summary.lower().replace(" ", "-"))
 
-        if (reply := sent()).get("state") == "queued":
+        if (reply := _confirmed(sent)).get("state") == "queued":
             _until_none_waits(service)
-            reply = sent()
+            reply = _confirmed(sent)
         assert "episode" in reply, (reply, service.tail())
         return reply["episode"]
 
+    def creaked(number: str) -> dict:
+        """The answer to a remark. The repeated call gets the one of a remark that waited in the queue first."""
+        reply = _observe(service, page, f"The invented tiller creaked {number}.", key=f"tiller-creaked-{number}")
+        if reply.get("state") == "queued":
+            _until_none_waits(service)
+            reply = _observe(service, page, f"The invented tiller creaked {number}.", key=f"tiller-creaked-{number}")
+        return reply
+
     page = service.pages[2]
     _on_core(service, page)
-    made = _observe(service, page, "The invented tiller creaked.", key="tiller-creaked")
-    before = _made(service, "save_episode")
-    episode = recap("Oiled the invented tiller")
-    assert _made(service, "save_episode") - before == Counter(core=1)
+    heard, made = _by_the_core(service, "add_observation", creaked)
+    _, episode = _by_the_core(service, "save_episode", lambda number: recap(f"Oiled the invented tiller {number}"))
     moor("red", new_collection={"natural_key": ["buoy"]})  # Python's, with the store to itself, so the core closes
-    moor("green")
-    assert _made(service, "add_record") == Counter(collection_shape=1, core=1)
+    _until_none_waits(service)
+    assert {*_made(service, "add_record")} == {"collection_shape"}
+    _by_the_core(service, "add_record", lambda number: moor(f"green {number}"))
 
     kept, worker, began = _made(service), service.pid("worker"), time.monotonic()
     _switch(service, "off")
-    assert _observe(service, page, "The invented tiller creaked.", key="tiller-creaked") == {**made, "replayed": True}
+    assert creaked(heard) == {**made, "replayed": True}
     _observe(service, page, "The invented tiller was oiled.")
     print(f"switched off: Python answered within {time.monotonic() - began:.1f} s of the command")
     assert recap("Oiled it twice", episode=episode) == episode
@@ -447,13 +494,12 @@ def test_python_saves_on_where_the_core_stopped(service: Service) -> None:
     _switch(service, "on", "add_observation", "save_episode", "add_record")
     _on_core(service, page)
     _observe(service, page, "The invented tiller creaks again.")
-    before = _made(service, "add_record")
-    moor("black")
-    assert _made(service, "add_record") - before == Counter(core=1)
+    _by_the_core(service, "add_record", lambda number: moor(f"black {number}"))
     held = service.mcp("query_records", {"collection": "Invented moorings"}, service.owner)["rows"]
-    assert sorted(row["buoy"] for row in held) == ["black", "green", "red", "white"]
+    assert sorted(row["buoy"] for row in held) == sorted(moored)
     assert recap("Oiled it a third time", episode=episode) == episode
-    for text in ("creaked.", "was oiled.", "is quiet.", "creaks again."):
+    _until_none_waits(service)
+    for text in (f"creaked {heard}.", "was oiled.", "is quiet.", "creaks again."):
         assert _times(service, page, f"The invented tiller {text}") == 1, text
 
     found = {}

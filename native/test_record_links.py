@@ -276,8 +276,16 @@ def served(vault_root, tmp_path, monkeypatch):  # noqa: F811
         for title, text in PLANS.items():
             await call(server, "plan_memory", {"action": "create", "manifest_path": f"{PLANNING}/{title}/_collection.md",
                                                "manifest_text": text, "why": saves.PLAN_WHY})
+        # A title names the page of a collection once the projector has written the page and its rows. Until then the
+        # engine gives the save back.
+        await asyncio.to_thread(saves.until, lambda: _has_rows(vault_root, f"{RECORDS}/Pilots/_collection.md"), 60)
 
     return saves.captured(vault_root, tmp_path / "saves", monkeypatch, CASES, prepare)
+
+
+def _has_rows(root: Path, page: str) -> bool:
+    with closing(sqlite3.connect(f"{saves.connection.store_path(root).as_uri()}?mode=ro", uri=True)) as conn:
+        return conn.execute("SELECT EXISTS(SELECT 1 FROM pages WHERE path=? AND in_vault=1)", (page,)).fetchone() == (1,)
 
 
 #: How far the index of links has come, set before the save.

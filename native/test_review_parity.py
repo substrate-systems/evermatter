@@ -14,7 +14,6 @@ import os
 import random
 import select
 import signal
-import struct
 import subprocess
 import sys
 import time
@@ -658,16 +657,16 @@ def test_chains_whose_pages_are_copies_stay_with_python(meaning):
 # --- What changes or hides a file while the engine reads -------------------------------------
 
 
-IN_OPEN, IN_CLOSE_NOWRITE = 0x20, 0x10
+IN_OPEN = 0x20
 
 
 @contextmanager
 def held_at(folder: Path, process: subprocess.Popen):
-    """Stop the engine while it lists `folder`. The caller gets a function that waits for that, and that says whether the
-    engine still had the folder open when it stood still."""
+    """Stop the engine while it lists `folder`. The caller gets a function that waits until somebody opens the folder, and
+    that says whether the engine had it open when it stood still. The service lists folders too."""
     libc = ctypes.CDLL(None, use_errno=True)
     watch = libc.inotify_init1(os.O_NONBLOCK | os.O_CLOEXEC)
-    assert watch >= 0 and libc.inotify_add_watch(watch, os.fsencode(folder), IN_OPEN | IN_CLOSE_NOWRITE) >= 0, os.strerror(ctypes.get_errno())
+    assert watch >= 0 and libc.inotify_add_watch(watch, os.fsencode(folder), IN_OPEN) >= 0, os.strerror(ctypes.get_errno())
 
     def reached() -> bool:
         ready, _, _ = select.select([watch], [], [], 60)
@@ -677,11 +676,8 @@ def held_at(folder: Path, process: subprocess.Popen):
         while (state := Path(f"/proc/{process.pid}/stat").read_text().rpartition(")")[2].split()[0]) != "T":
             assert state != "Z" and time.monotonic() < until, f"the engine does not stand still but has the state {state}"
             time.sleep(0.001)
-        events, masks = os.read(watch, 65536), 0
-        while events:
-            _, mask, _, length = struct.unpack_from("iIII", events)
-            masks, events = masks | mask, events[16 + length:]
-        return not masks & IN_CLOSE_NOWRITE
+        # A socket or a file that is gone has a link that leads nowhere.
+        return any(handle.exists() and handle.samefile(folder) for handle in Path(f"/proc/{process.pid}/fd").iterdir())
 
     try:
         yield reached

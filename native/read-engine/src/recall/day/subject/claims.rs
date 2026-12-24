@@ -10,7 +10,7 @@ use crate::yaml::Y;
 /// `structured_collections._CLAIM_LISTS`, and `match`, which claims no turn.
 const LISTS: [&str; 4] = ["tags", "terms", "entity_types", "evidence_kinds"];
 const MATCH: &str = "match";
-/// `_MAX_CLAIMS_PER_LIST`.
+/// `structured_collections._MAX_CLAIMS_PER_LIST`.
 const MOST: usize = 24;
 
 /// The words of a manifest's `claims`. None where Python refuses it, or folds a character that the port does not.

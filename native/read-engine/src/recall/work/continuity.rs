@@ -13,14 +13,16 @@ use crate::recall::handed::{HeldProfiles, HeldRegisters, HeldStance};
 use crate::recall::parts::{self, Draft, Part};
 use crate::recall::Recall;
 
-/// The layout of the token, and its longest text (`CONTINUITY_VERSION`, `CONTINUITY_MAX_CHARS`).
+/// `working_set_runtime.CONTINUITY_VERSION`: the layout of the token.
 const VERSION: i64 = 1;
+/// `working_set_runtime.CONTINUITY_MAX_CHARS`: its longest text.
 const LONGEST: usize = 8192;
-/// The most domains that it names of one block, and the longest name of a domain or of its generation
-/// (`CONTINUITY_MAX_PROFILES`, `CONTINUITY_MAX_REGISTERS` and `CONTINUITY_PROFILE_FIELD_MAX_CHARS`).
+/// `working_set_runtime.CONTINUITY_MAX_PROFILES` and `working_set_runtime.CONTINUITY_MAX_REGISTERS`: the most domains
+/// that it names of one block.
 const MOST_DOMAINS: usize = 16;
+/// `working_set_runtime.CONTINUITY_PROFILE_FIELD_MAX_CHARS`: the longest name of a domain or of its generation.
 const LONGEST_FIELD: usize = 64;
-/// The blocks that the packet carries once per change (`CARRIED_DIGESTS`).
+/// `working_set_runtime.CARRIED_DIGESTS`: the blocks that the packet carries once per change.
 const CARRIED: [&str; 2] = ["capture_policy", "capture_scopes"];
 
 /// `read_engine_recall_work.registry_digests`: the digests of the registries that the packet was made under.

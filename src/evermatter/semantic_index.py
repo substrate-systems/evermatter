@@ -817,6 +817,11 @@ class Interpretations:
         self._parents[key] = selected
         return selected
 
+    def release(self, parents: Iterable[SelectedParent]) -> None:
+        """Forget these interpretations; a later read of one interprets its summary again, to the same result."""
+        for parent in parents:
+            self._parents.pop((parent.path, str(parent.metadata.get("parent_source_hash") or "")), None)
+
 
 class AdmittedParents:
     """One operation's admitted parents over one sidecar's stored summaries.
@@ -855,6 +860,32 @@ class AdmittedParents:
         self._admitted = admitted if admitted is not None else {}
         self._parents: dict[str, SelectedParent | None] = {}
         self._stored: dict[str, Mapping[str, Any] | None] = {}
+        #: The instance each released parent selected, which outlives its interpretation.
+        self._released_instances: dict[str, str | None] = {}
+
+    def instance(self, path: str) -> str | None:
+        """The instance the page's interpretation selected, without interpreting a released parent again."""
+        if path not in self._parents and path in self._released_instances:
+            return self._released_instances[path]
+        parent = self.parent(path)
+        return parent.instance_id if parent is not None else None
+
+    def release(self, paths: Iterable[str]) -> None:
+        """Forget the interpretations of `paths` that this operation has finished reading.
+
+        Its verdicts stay: each page's admission, its instance, and whether its coverage was incomplete. A later
+        read of a released page loads and interprets it again from the same snapshot, to the same result.
+        """
+        done = []
+        for path in paths:
+            self._stored.pop(path, None)
+            if path not in self._parents:
+                continue
+            parent = self._parents.pop(path)
+            self._released_instances[path] = parent.instance_id if parent is not None else None
+            if parent is not None:
+                done.append(parent)
+        self.interpretations.release(done)
 
     def allowed(self, path: str) -> bool:
         verdict = self._admitted.get(path)

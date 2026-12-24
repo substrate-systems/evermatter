@@ -506,8 +506,8 @@ class ReadEngineClient:
         )
 
     def listing(self) -> str | None:
-        """What the engine says of the vault's folder listing: ``kept``, also where the walk has not ended yet, ``walks``
-        while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
+        """What the engine says of the vault's folder listing: ``kept``, ``unfinished`` where the last walk did not come to
+        its end, ``walks`` while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
         return probe(self.socket_path).get("listing")
 
     # -- the store grant ---------------------------------------------------------------------------------
@@ -735,14 +735,19 @@ def boundary_digest(vault_root: str | os.PathLike[str]) -> str:
 def _access_frame(root: Path) -> dict[str, Any]:
     """The access file, with its stamp when the worker's own load says that it hides no page.
 
-    The stamp is taken first, so a file that changed after it no longer matches where the engine looks.
+    The stamp is taken first, so a file that changed after it no longer matches where the engine looks. A file that
+    the worker cannot use gets a stamp that no file has, because the reply then needs the worker's warning to the owner
+    and because a link without a target looks like no file to the engine.
     """
     from . import access
 
     stamp = access.policy_file_stamp(root)
     _fingerprint, tiers, closed = access.unbounded_policy_state(root)
+    file = str(access.access_config_path(root))
+    if access.unread_rules(root) is not None:
+        return {"file": file, "harmless": [-1] * 5}
     harmless = isinstance(stamp, tuple) and not closed and not tiers["excluded"]
-    return {"file": str(access.access_config_path(root)), "harmless": list(stamp) if harmless else None}
+    return {"file": file, "harmless": list(stamp) if harmless else None}
 
 
 def _history_frame(root: Path) -> dict[str, Any]:
@@ -925,6 +930,9 @@ def _released_whole(root: Path) -> bool:
     from . import access
     from .governance import decisions, egress, policy, principal
 
+    if access.unread_rules(root) is not None:
+        # Beside a fault each process keeps the rules that it knew, so the worker may close a folder that is open here.
+        return False
     who = principal.effective_principal()
     compiled = policy.load(root)
     _fingerprint, rules, blocked = access._policy_state(root)  # noqa: SLF001
@@ -939,16 +947,22 @@ def _released_whole(root: Path) -> bool:
 
 def governance_digest(vault_root: str | os.PathLike[str]) -> str:
     """The frame's ``digests.governance``: what ``state.records`` decided a release by, which the door re-checks
-    before it releases a reply."""
+    before it releases a reply.
+
+    The stamps of the rules' files are in it too. A rule that was away while the engine read, and is back with the same
+    bytes, leaves the content equal and the stamps not.
+    """
     import hashlib
 
     from . import access, layout
     from .governance import lifecycle, policy
 
     root = Path(vault_root)
+    # The stamps come first, so a file that changes after them no longer matches at the release.
+    stamps = access.policy_file_stamp(root), policy.files_stamp(root)
     fingerprint, _rules, blocked = access._policy_state(root)  # noqa: SLF001
-    parts = (layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
-             sorted(lifecycle.tombstoned_paths(root)))
+    parts = (stamps, layout.fold_selector_identity(policy.load(root).fingerprint), fingerprint, blocked,
+             access.unread_rules(root), sorted(lifecycle.tombstoned_paths(root)))
     return hashlib.sha256(repr(parts).encode("utf-8")).hexdigest()
 
 

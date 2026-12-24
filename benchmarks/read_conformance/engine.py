@@ -40,6 +40,7 @@ from evermatter import (
     reply_judge,
     reporting_detail,
     runtime_state,
+    source_corrections,
     structured_collections,
 )
 from evermatter import vault as vault_module
@@ -126,7 +127,8 @@ def _asked(vault: Path, op: str, leaf: dict[str, Any]) -> read_engine_client.Eng
     attempt = read_door.Attempt(started=time.monotonic() + SPARE_SECONDS)
     with _opened(vault) as (window, lease):
         held = read_door_serve._Held(  # noqa: SLF001
-            window, lease, read_engine_client.boundary_digest(vault), read_engine_client.governance_digest(vault))
+            window, lease, read_engine_client.boundary_digest(vault), read_engine_client.governance_digest(vault),
+            source_corrections.receipts_stamp(vault))
         return read_door_serve._ask(  # noqa: SLF001
             attempt, held, _COMMANDS[op], vault, leaf, time.monotonic())
 

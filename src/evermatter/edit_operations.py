@@ -132,7 +132,7 @@ EditOperation = Annotated[
 
 EDIT_OPERATION_ADAPTER = TypeAdapter(EditOperation)
 #: Each operation model by its `kind`, read from the discriminated union itself.
-_OPERATION_MODELS: dict[object, type[BaseModel]] = {
+OPERATION_MODELS: dict[object, type[BaseModel]] = {
     get_args(model.model_fields["kind"].annotation)[0]: model
     for model in get_args(get_args(EditOperation)[0])
 }
@@ -219,7 +219,7 @@ def _required_field_rule(location: tuple[object, ...], item: dict[str, Any]) -> 
     # Only a top-level field of an operation: a deeper error belongs to its own location.
     if len(location) != 2 or not (item.get("type") == "missing" or item.get("input") is None):
         return None
-    model = _OPERATION_MODELS.get(location[0])
+    model = OPERATION_MODELS.get(location[0])
     field = model.model_fields.get(str(location[1])) if model is not None else None
     if field is None or not field.is_required():
         return None

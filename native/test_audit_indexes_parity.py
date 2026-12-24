@@ -238,8 +238,8 @@ def test_a_rule_that_comes_during_the_walk_goes_back(side, engine, rule):  # noq
             await side.found("index_drift")
             shelf = side.root / side.path("Sources/Books")
             shelf.mkdir(parents=True, exist_ok=True)
-            # A long listing leaves the time to stop the engine in it.
-            for at in range(20_000):
+            # A long listing leaves the time to stop the engine in it. The service looks at each of these files too.
+            for at in range(3_000):
                 (shelf / f"note {at}.txt").touch()
             rules = access.access_config_path(side.root) if rule == "access" else policy.governance_root(side.root) / "rules" / "shelf.yaml"
             await side.found("index_drift")
