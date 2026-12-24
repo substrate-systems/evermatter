@@ -306,7 +306,7 @@ class RelationFit:
                    for candidate in candidates if registry.is_bare(str(candidate.get("relation_type") or ""))}
         self._authored_pages = {path: _page_for(self._root, path) for path in sorted(targets)}
         pages = [page, *(other for other in self._authored_pages.values() if other is not None)]
-        self._authored_snapshot = semantic_contract_module.current_reference_identity_snapshot(self._root)
+        self._authored_snapshot = semantic_contract_module.graph_identity_snapshot(self._root)
         self._authored_links = semantic_contract_module.resolve_reference_wikilinks(
             self._root, self._authored_snapshot,
             (str(relation.target or "") for source in pages for relation in self.note_relations(source)),
@@ -314,11 +314,14 @@ class RelationFit:
 
     def authored_links(self, targets: tuple[str, ...]) -> Iterable[semantic_contract_module.ReferenceWikilinkResolution]:
         if self._authored_links is None:
-            snapshot = semantic_contract_module.current_reference_identity_snapshot(self._root)
+            snapshot = semantic_contract_module.graph_identity_snapshot(self._root)
             return semantic_contract_module.resolve_reference_wikilinks(self._root, snapshot, targets).values()
         unavailable = semantic_contract_module.ReferenceWikilinkResolution("unavailable")
-        if self._authored_snapshot is None or not semantic_contract_module.reference_identity_snapshot_is_current(
-            self._root, self._authored_snapshot,
+        if (
+            self._authored_snapshot is None
+            or not semantic_contract_module.graph_identity_snapshot_is_current(
+                self._root, self._authored_snapshot
+            )
         ):
             return (unavailable,)
         return (self._authored_links.get(target, unavailable) for target in targets)
@@ -621,7 +624,7 @@ def _authors_toward(
         return False
     targets = tuple(str(relation.target or "") for relation in matching_relations)
     if fit is None:
-        snapshot = semantic_contract_module.current_reference_identity_snapshot(vault_root)
+        snapshot = semantic_contract_module.graph_identity_snapshot(vault_root)
         resolutions = semantic_contract_module.resolve_reference_wikilinks(vault_root, snapshot, targets).values()
     else:
         resolutions = fit.authored_links(targets)

@@ -573,7 +573,7 @@ def page_cache(monkeypatch) -> Iterator[SimpleNamespace]:
 def test_the_list_is_ready_once_the_page_cache_is_built(corpus, page_cache, served) -> None:
     """The list asked a proof that only a file vault has, so a service said "warming" for ever."""
     index = relation_queue.epistemic_graph_module.EpistemicGraphIndex(served.root)
-    _until(lambda: index.available)
+    _until(lambda: index.available())
     warming = call(served.root, "review_memory", mode="relation-queue", limit=50)
     assert (warming["status"], warming["retryable"], warming["groups"]) == ("warming", True, [])
     assert page_cache.asked.is_set()
@@ -915,6 +915,96 @@ def test_a_reviewed_vocabulary_choice_takes_the_same_look_up(corpus, served, lis
         item["ref"], item["fingerprint"], item["from"]
     )
     assert lists == [False]
+
+
+def _suggested_beside_a_relation(root: Path, *, target: str = "seasonal-fare-scouting", name: str = "5d1") -> dict:
+    """One listed generic suggestion on a page that already states a specific relation to another page."""
+    source = f"{FOLDER}/linked-{name}.md"
+    _commit(root, f"{FOLDER}/harbour-timetable.md", _page(1).replace("5a1", "5c0"))
+    _commit(root, source, _stating("harbour-timetable", target=target, name=name))
+    _until(lambda: source in {group["path"] for group in _suggestions(root)["groups"]})
+    group = next(group for group in _suggestions(root)["groups"] if group["path"] == source)
+    assert "options" in group["items"][0]
+    _until(lambda: relation_queue.epistemic_graph_module.EpistemicGraphIndex(root).available())
+    return {**group["items"][0], "content_hash": group["content_hash"]}
+
+
+def _stating(related: str, *, target: str = "seasonal-fare-scouting", name: str = "5d1") -> str:
+    return (
+        _page(2).replace("5a1", name)
+        + f"\nSee [[{target}]] for the fares.\n\n## Relations\n\n- supports [[{related}]]\n"
+    )
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_a_page_that_states_a_relation_takes_a_suggestion(corpus, served, by: str) -> None:
+    """The stated relation was read by a proof that only a file vault has, so every acceptance was refused."""
+    item = _suggested_beside_a_relation(served.root)
+    _accept(served.root, item, by=by)
+
+    stated = _text(served.root, item["from"]).partition("## Relations")[2]
+    assert "[[harbour-timetable]]" in stated and "seasonal-fare-scouting" in stated
+
+
+@pytest.mark.parametrize("change", ["another page", "the target", "back from the target"])
+def test_a_stated_relation_that_changed_refuses_the_suggestion(corpus, served, monkeypatch, change: str) -> None:
+    """A relation stated after the suggestion was made can settle it. One that the target states leaves
+    the suggestion's own page and fingerprint as they were, so only the stated relations tell."""
+    item = _suggested_beside_a_relation(served.root)
+    page, text = {
+        "another page": (item["from"], _stating("autumn-timetable")),
+        "the target": (item["from"], _stating("seasonal-fare-scouting")),
+        "back from the target": (
+            PAGE, _page(STEP - 1) + "\n## Relations\n\n- supports [[linked-5d1]]\n",
+        ),
+    }[change]
+    keep = request_side.keep_sent
+    index = relation_queue.epistemic_graph_module.EpistemicGraphIndex(served.root)
+
+    def keep_then_change(key, found):
+        keep(key, found)
+        _commit(served.root, page, text)
+        _until(index.available)
+
+    monkeypatch.setattr(request_side, "keep_sent", keep_then_change)
+    before = _text(served.root, item["from"]) if page == PAGE else text
+    with pytest.raises((OpError, ValueError)) as refused:
+        _accept(served.root, item)
+
+    told = f"{getattr(refused.value, 'code', '')} {refused.value}"
+    assert ("authored_edge" if page == PAGE else "STALE_ITEM") in told
+    assert _text(served.root, item["from"]) == before
+
+
+@pytest.mark.parametrize("by", ["id", "ref"])
+def test_a_caller_who_may_not_read_the_target_learns_nothing(corpus, served, monkeypatch, by: str) -> None:
+    """An answer from the stated relations would tell that the withheld page exists and is linked."""
+    withheld = "Withheld fare rules"
+    _commit(served.root, f"Knowledge Base/Notes/Insights/{withheld}.md", _page(1).replace("5a1", "5e1"))
+    item = _suggested_beside_a_relation(served.root, target=withheld)
+    assert withheld in item["to"]
+    _withhold_notes_from(served.root, "client-a")
+    connect = next(c for c in commands.product_commands_for("mcp") if c.name == "connect_memory")
+    monkeypatch.setattr(relation_queue, "_authors_toward", lambda *_a, **_k: pytest.fail("a relation was read"))
+
+    def answer(named: str) -> dict:
+        arguments = {"item_id": named} if by == "id" else {
+            "ref": named, "expected_fingerprint": item["fingerprint"], "expected_hash": item["content_hash"],
+        }
+        with request_scope(_audience("client-a")), pytest.raises((OpError, ValueError)) as refused:
+            writer_lease.invoke_command(
+                connect, served.root, operation="accept-relation", why=WHY,
+                requested_relation=item["options"][0]["key"], **arguments,
+            )
+        error = refused.value
+        told = error.as_public_dict() if isinstance(error, OpError) else {"error": str(error)}
+        told = json.loads(json.dumps(told).replace(named, "<item>"))
+        return {key: value for key, value in told.items() if key != "request_id"}
+
+    absent = "aaaaaaa.bbbb" if by == "id" else relation_queue.relation_review_ref("a" * 24)
+    told = answer(item[by])
+    assert told == answer(absent)
+    assert withheld not in json.dumps(told)
 
 
 def test_an_acceptance_of_another_audience_answers_as_for_no_item(notes, monkeypatch) -> None:

@@ -2733,17 +2733,21 @@ def resolve_reference_wikilinks(
     snapshot: ReferenceIdentitySnapshot | None,
     raw_targets: Iterable[str],
 ) -> dict[str, ReferenceWikilinkResolution]:
-    """Resolve from one exact current cached context without walking the vault or rereading pages."""
+    """Resolve from one exact current cached context without walking the vault or rereading pages.
+
+    `snapshot` keeps the proof it was taken with: the file registry's, or the store's in a
+    served vault.
+    """
     root = Path(vault_root)
     targets = tuple(dict.fromkeys(raw_targets))
     unavailable = ReferenceWikilinkResolution("unavailable")
-    if snapshot is None or not reference_identity_snapshot_is_current(root, snapshot):
+    if snapshot is None or not graph_identity_snapshot_is_current(root, snapshot):
         return dict.fromkeys(targets, unavailable)
     context = snapshot._cache_context_identity
     if not isinstance(context, SemanticCorpusContext):
         return dict.fromkeys(targets, unavailable)
     results = resolve_corpus_wikilinks(context, targets)
-    if not reference_identity_snapshot_is_current(root, snapshot):
+    if not graph_identity_snapshot_is_current(root, snapshot):
         return dict.fromkeys(targets, unavailable)
     return results
 
