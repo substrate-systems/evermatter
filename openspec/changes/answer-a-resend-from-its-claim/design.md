@@ -55,7 +55,7 @@ A claim that proves a commit answers the committed-uncertain error, and tells th
 
 ### 4. A full queue keeps no input of a call whose claim is unread or unknown
 
-The queue can refuse a call: it is full, or it holds the most saves of a login that is not verified yet. If the call's claim is unread or unknown, the refusal says `committed: null`, that this send saved nothing, and that the same call can be sent again. Nothing is kept. The same call sent again is judged by its claim.
+The queue can refuse a call: it is full, or it holds the most saves of a login that is not verified yet. If the call's claim is unread or unknown, the refusal says `committed: null`, that this send saved nothing, and that the same call can be sent again. Nothing is kept. Within the retry window, the same call sent again is judged by its claim.
 
 Alternatives:
 
@@ -71,5 +71,6 @@ The call's own way deletes an expired claim before it compares arguments. The lo
 - [The retry window of a landed save ends while the row waits, and another save removes the expired claim] → The save is stored twice. This needs an unread claim of a landed save and a queue that waits longer than the rest of the window.
 - [Other arguments under a key whose claim was unread are refused only in their turn] → The receipt names the refusal and keeps the input.
 - [The queue's file cannot be written] → A save with a free claim still runs at once, as before. One with an unread claim is refused, because it could pass the saves that wait. When the state of the queue cannot be read, it counts as empty, as before.
-- [A refusal with an unknown outcome keeps no input] → The refusal says that this send saved nothing and asks for the same call again. A client that does not send it again loses the save if no earlier send landed.
-- [The queue gives up a save whose claim it never asked] → Its receipt and each answer about it say `committed: null`. The later notice of failed saves still says that it was not saved, and asks for the same save again, which the claim then judges.
+- [A refusal with an unknown outcome keeps no input] → The refusal says that this send saved nothing and asks for the same call again. A client that does not send it again loses the save if no earlier send landed. One that sends it again after the retry window of a landed save stores it twice.
+- [The queue gives up a save whose claim it never asked] → Its receipt and each answer about it say `committed: null`. By default the queue gives up after thirty minutes, and the claim of a save without a key of its own ends after ten. The same call sent again is then queued again, and if another save has removed the expired claim, the text is stored twice. The failure therefore says to read the target first. The later notice of failed saves still says that the save was not saved, and asks for it again.
+- [A refusal without a write lands just as the caller leaves with a receipt] → The unknown claim can stand again before the call is marked as receipted. The receipt then ends as not confirmed, and the call is not run again by itself.

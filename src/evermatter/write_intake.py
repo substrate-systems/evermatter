@@ -2667,7 +2667,9 @@ def _gave_up(code: str, *, claimed: bool) -> dict[str, Any]:
         "code": code,
         "message": f"the service {held} for {_head_wait_text()} and gave up so the saves waiting for it can run"
                    + (f"; {_EARLIER_SEND_UNKNOWN}" if claimed else ""),
-        "remediation": "Send the same save again once the service is available. It queues again under this reference.",
+        "remediation": ("Read the target once the service is available. If the save is not there, send the same save again. "
+                        "It queues again under this reference." if claimed else
+                        "Send the same save again once the service is available. It queues again under this reference."),
         "committed": None if claimed else False,
     }
 

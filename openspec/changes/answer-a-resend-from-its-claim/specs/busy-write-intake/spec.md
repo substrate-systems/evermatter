@@ -70,7 +70,8 @@ Until the claim has been asked, each answer about a save that waits on its unrea
 - **WHEN** a save landed, and the same call is queued because its claim cannot be read
 - **AND** a busy store holds the call at the head of the queue until the queue gives it up
 - **THEN** the failure says `committed: null` and that it is not known whether an earlier send landed
-- **AND** the same call sent again, once its claim can be read, answers that an identical save already landed
+- **AND** it tells the caller to read the target before the save is sent again
+- **AND** the same call sent again within the retry window, once its claim can be read, answers that an identical save already landed
 
 ### Requirement: A save with an unread claim is refused only in its turn
 
@@ -193,7 +194,7 @@ When the queue cannot take a call whose claim is unread or unknown, the call SHA
 - **AND** the client sends the same call again and its claim cannot be read
 - **THEN** the call answers `WRITE_INTAKE_BUSY` with `committed: null`
 - **AND** no kept input is listed for it
-- **AND** the same call sent again after the queue has drained leaves the text once
+- **AND** the same call sent again within the retry window, after the queue has drained, leaves the text once
 
 ### Requirement: The rules of a call's claim come before the rules of the queue
 
@@ -204,7 +205,7 @@ The rules on a call's claim SHALL apply before these rules:
 - The same key with another payload is a different save.
 - A refused save keeps its input.
 
-A key whose first save the queue accepted as a new save SHALL have no claim, so another payload under it stays a different save. A refusal with `committed: null` or `true` SHALL keep no input, because its redeem could write the save twice.
+A key whose first save was queued as a new save SHALL have no claim, so another payload under it is a different save. A refusal that these rules give with `committed: null` or `true` SHALL keep no input, because its redeem could write twice.
 
 #### Scenario: Another payload under the key of a queued save
 

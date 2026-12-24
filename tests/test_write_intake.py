@@ -2362,6 +2362,8 @@ def test_a_give_up_denies_no_save_that_its_claim_may_hold(
     observation, ref, failed, _ = _observation_that_gives_up_at_the_head(
         vault, holder, monkeypatch, "COLLECTION_STORE_BUSY", False, sent_before=claim)
     assert failed["error"]["committed"] is None and "not known whether" in failed["error"]["message"], failed
+    # The claim of the earlier send can end before the queue gives up, so the target is asked first.
+    assert failed["error"]["remediation"].startswith("Read the target"), failed
     observe, page = _command("observe_memory"), vault / observation["path"]
 
     def full(*_args):
