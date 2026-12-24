@@ -242,7 +242,8 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
         return derive_paths(tx, root, **named)
 
     monkeypatch.setattr(derive, "derive_paths", failing)
-    other, itself, link = ({"query": words, "types": ["insight"]} for words in ("spruce oars", "cork floats", "hemp rope"))
+    asked = ("spruce oars", "cork floats", "hemp rope", "sisal twine")
+    other, itself, link, ending = ({"query": words, "types": ["insight"]} for words in asked)
 
     def failed() -> bool:
         with closing(sqlite3.connect(f"file:{connection.store_path(side.root)}?mode=ro", uri=True)) as store:
@@ -261,10 +262,11 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
                 shed: file_page(51, "Net shed", "Cork floats dry in the shed.", type="insight"),
                 f"{side.folder}/Oar rack.md": file_page(52, "Oar rack", "Spruce oars hang here.", type="insight"),
                 f"{side.folder}/Rope list.md": file_page(53, "Rope list", "Hemp rope is in the [[Net shed]].", type="insight"),
+                f"{side.folder}/Twine list.md": file_page(54, "Twine list", "Sisal twine is in the [[Net shed.MD]].", type="insight"),
             })
 
             async def all_served() -> None:
-                for search, title in ((other, "Oar rack"), (itself, "Net shed"), (link, "Rope list")):
+                for search, title in ((other, "Oar rack"), (itself, "Net shed"), (link, "Rope list"), (ending, "Twine list")):
                     served, oracle, logged = await side.ask(client, search)
                     assert titles(oracle)[0] == title and "notice" not in oracle, f"control: {oracle}"
                     assert served.status == "served", (search, served)
@@ -284,7 +286,7 @@ def test_a_page_that_could_not_be_indexed_stops_only_the_searches_that_show_it(s
             deep = await same_deep_search(client, side.engine, side.root, side.log, other)
             assert deep["notice"] == oracle["notice"], "control"
             # Python shows the page, and the name of a page that a link means, from the bytes.
-            for search in (itself, link):
+            for search in (itself, link, ending):
                 served, oracle, _ = await side.ask(client, search)
                 assert oracle["hits"], "control"
                 assert (served.status, served.reason) == ("not_served", "derivation_behind"), (search, served)

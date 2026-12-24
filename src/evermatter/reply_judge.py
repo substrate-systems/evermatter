@@ -198,10 +198,10 @@ def _strings(value: Any) -> Iterator[str]:
 
 def names_a_page(key: Any) -> bool:
     """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
-    reference by which a recall names each of its leads. The key of the vault's state is none, and moves with each save."""
+    reference by which a recall names each of its leads."""
     from .governance import egress  # the one definition of a path-bearing key
 
-    return key == "ref" or key != "freshness_key" and egress._is_identifier_key(key)
+    return key == "ref" or egress._is_identifier_key(key)
 
 
 def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:

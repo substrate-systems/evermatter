@@ -59,7 +59,7 @@ KEPT_ROWS = 20_000
 KEPT_BLOCKING = 5000
 #: How many of the last answered reads the times in the status come from.
 _TIMED_ROWS = 1000
-#: The budgets for which the status says what a caller would wait, beside the command's own (``read_door.budget_ms``).
+#: The budgets for which the status says what a caller would wait (``read_door.budget_ms``).
 _BUDGETS_MS = (250, 500, 1000, 2000, 4000)
 
 #: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
@@ -180,13 +180,9 @@ class Answer:
     refused: str | None
 
     @classmethod
-    def read(cls, body: bytes, *, rest: bool = False) -> Answer:
-        """The answer in one MCP reply, JSON or an event stream, or in one reply over ``rest``. Raises ``ValueError``
-        when it holds none."""
-        text = _CLOCK.sub(rb"\1", body).decode("utf-8")
-        if rest:
-            return cls._enveloped(json.loads(text))
-        message = _message(text)
+    def read(cls, body: bytes) -> Answer:
+        """The answer in one MCP reply, JSON or an event stream. Raises ``ValueError`` when it holds none."""
+        message = _message(_CLOCK.sub(rb"\1", body).decode("utf-8"))
         result = message.get("result")
         if not isinstance(result, dict) or result.get("isError") is True:
             code = _CODE.match(_said(message))
@@ -201,16 +197,6 @@ class Answer:
             {**part, "text": _same_or_text(part["text"], structured)} if isinstance(part, dict) and "text" in part
             else part for part in result.get("content") or ()]
         return cls(structured, {**message, "result": {**result, "structuredContent": None, "content": content}}, None)
-
-    @classmethod
-    def _enveloped(cls, envelope: Any) -> Answer:
-        """The answer in the envelope of the REST facade."""
-        said = envelope.get("success") if isinstance(envelope, dict) else None
-        if said is False and isinstance(error := envelope.get("error"), dict):
-            return cls(None, None, str(error.get("code") or "UNNAMED"))
-        if said is not True or "data" not in envelope:
-            raise ValueError("the reply answers no call")
-        return cls(envelope["data"], {**envelope, "data": None}, None)
 
 
 def _said(message: dict[str, Any]) -> str:
@@ -335,20 +321,10 @@ def _quoted(mine: Any, its: Any, place: str = "$.reply") -> tuple[Any, list[str]
     return mine, []
 
 
-def _digested(recall: dict[str, Any]) -> dict[str, Any]:
-    """A recall whose block of leads has the digest that belongs to what the block now says."""
-    from .context_task import _with_generation
-
-    leads = recall.get("task_context")
-    return {**recall, "task_context": _with_generation(leads)} if isinstance(leads, dict) and "generation" in leads else recall
-
-
-def _no_room(recall: dict[str, Any], *, rest: bool = False) -> bool:
+def _no_room(recall: dict[str, Any]) -> bool:
     """Whether a recall says that it had no room for a lead or for a link. The line that a link quotes takes some."""
-    from .recall_summary import _LIMIT_DID_NOT_FIT, _limits
+    from .recall_summary import _LIMIT_DID_NOT_FIT
 
-    if rest and "did_not_fit" in _limits(recall)[0]:
-        return True  # The connector makes that sentence of the packet that REST sends whole.
     leads = (recall.get("task_context") or {}).get("candidates") or ()
     return bool(_omitted(recall)) or _LIMIT_DID_NOT_FIT in (recall.get("limits") or ()) or any(
         isinstance(lead, dict) and lead.get("links_omitted") for lead in leads)
@@ -361,16 +337,18 @@ def _omitted(recall: dict[str, Any]) -> list[str]:
     return recall.get(OMITTED) or []
 
 
-def _in_both(mine: Any, its: Any, *, entry: bool = False) -> tuple[Any, Any]:
+def _in_both(mine: Any, its: Any, *, entry: bool = False, whole: bool = False) -> tuple[Any, Any]:
     """What both replies state of each entry that both hold. No cut explains a difference in that: it takes an entry away
-    and never makes it say something else."""
+    and never makes it say something else. A pointer to a picture counts ``whole``: its page alone decides what it says."""
     if isinstance(mine, dict) and isinstance(its, dict):
-        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key]) else _in_both(value, its[key])
+        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key])
+                 else _in_both(value, its[key], whole=key == "pictures")
                  for key, value in mine.items() if key in its}
         return {key: ours for key, (ours, _) in pairs.items()}, {key: theirs for key, (_, theirs) in pairs.items()}
     if isinstance(mine, list) and isinstance(its, list):
         held = {name: one for one in its if (name := _entry(one)) is not None}
-        found = [_in_both(one, held[name], entry=True) for one in mine if (name := _entry(one)) in held]
+        found = [(one, held[name]) if whole else _in_both(one, held[name], entry=True)
+                 for one in mine if (name := _entry(one)) in held]
         return [ours for ours, _ in found], [theirs for _, theirs in found]
     return None, None
 
@@ -449,17 +427,17 @@ def _alone(kept_back: dict[str, str], left: list[str] | None) -> list[str]:
     return [reply_judge.GOVERNANCE, *alone] if alone else []
 
 
-def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str], *, rest: bool = False) -> Compared | None:
+def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str]) -> Compared | None:
     """The verdict on a read that the door handed back because its release kept something back: None when the worker
     kept the same back."""
     alone = _alone(kept_back, left)
-    return _unavailable(Answer.read(worker, rest=rest)) or Compared(ONLY_THE_DOOR, tuple(dict.fromkeys(alone))) if alone else None
+    return _unavailable(Answer.read(worker)) or Compared(ONLY_THE_DOOR, tuple(dict.fromkeys(alone))) if alone else None
 
 
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
-            kept_back: dict[str, str] | None = None, *, recall: bool = False, rest: bool = False,
+            kept_back: dict[str, str] | None = None, *, recall: bool = False,
             lets_go: Callable[[str], bool] | None = None) -> Compared:
-    """The judge's verdict on two replies to one request, a ``recall`` or a read, over MCP or over ``rest``.
+    """The judge's verdict on two MCP replies to one request, a ``recall`` or a read.
 
     ``marks`` is what the two reads leave to record, or None when the worker cannot say. ``kept_back`` is what the
     door's filter took out of the engine's reply. It counts although it never left (``_alone``). What a notice, unknown
@@ -470,7 +448,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     A recall that the worker answered from an earlier map decides nothing when it differs (``WORKER_BEHIND``). Only a page
     that the door's own release check did not let go (``lets_go``), or that only the door kept back, counts at once.
     """
-    ours, theirs = (Answer.read(reply, rest=rest) for reply in (worker, door))
+    ours, theirs = Answer.read(worker), Answer.read(door)
     if unavailable := _unavailable(ours):
         return unavailable
     mine, its = ours.result, theirs.result
@@ -514,8 +492,6 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         left, kept, excused[WORKER_CUT] = [], [], []
     elif cold and recall:
         mine, quotes = _quoted(mine, its)
-        if quotes and rest:
-            mine = _digested(mine)
         if quotes:
             # A line that only the engine could quote is a release of its own.
             left, kept = ([mark for mark in found if not mark.startswith("receipt:")] for found in (left, kept))
@@ -524,20 +500,18 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         if titles:
             excused[read_door.COLD_TITLES] = titles
     if uneven or quotes:
-        # Over REST a recall is the whole packet, which says its sizes outside any ``diagnostics``.
-        mine, its = (_unsized(reply) if rest
-                     else {**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
+        mine, its = ({**reply, "diagnostics": _unsized(reply["diagnostics"])} if "diagnostics" in reply else reply
                      for reply in (mine, its))
     found = _differences(mine, its, left, kept)
     if both and recall and found:
         from .recall_fit import uncut
 
-        squeezed = _LEADS if led or cold and _no_room(its, rest=rest) else ()
+        squeezed = _LEADS if led or cold and _no_room(its) else ()
         # What only one of the two had to hold, or a cut that took such a part away.
         uneven = uneven or notice or quotes or any(name in _omitted(reply) for reply in (mine, its) for name in TOLD_ONCE)
-        if (squeezed or uneven) and (whole := uncut(mine, its, squeezed)):
+        if (squeezed or uneven) and (rest := uncut(mine, its, squeezed)):
             excused[TOLD_APART] = found
-            found = [*_differences(*whole, left, kept), *_differences(*_in_both(mine, its))]
+            found = [*_differences(*rest, left, kept), *_differences(*_in_both(mine, its))]
     if quotes:
         excused[WORKER_WARMING] = quotes
     if ours.refused != theirs.refused:
@@ -884,10 +858,6 @@ class Shadow:
         read = [f"the engine would have answered {answered} of {reads} reads by {reader}"] if reads or not sampled else []
         if sampled:
             read.append(f"the worker also answered {sampled} of the reads that the door had served")
-        # A sample holds only replies that the door served, so its reads would show the waits too short.
-        timed = rows("reason IS NULL, worker_ms, door_ms",
-                     f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
-                     f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")
         return {
             "summary": (
                 f"{'; '.join(read)}; "
@@ -921,10 +891,11 @@ class Shadow:
             "ms": self._times(rows(
                 "worker_ms, door_ms, timings",
                 f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
-            "if_on_ms": self._waits(values[0], timed),
-            # How many of the same reads took longer than the budget that a caller of this command gets. A late read may
-            # also begin a rest, and the worker answers the reads that come during it.
-            "late_if_on": _part(sum(door_ms > read_door.budget_ms(values[0]) for *_, door_ms in timed), len(timed)),
+            # A sample holds only replies that the door served, so its reads would show the waits too short.
+            "if_on_ms": self._waits(rows(
+                "reason IS NULL, worker_ms, door_ms",
+                f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
+                f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
         }
 
     @staticmethod
@@ -938,17 +909,16 @@ class Shadow:
         return {phase: _shares(values) for phase, values in found.items()}
 
     @staticmethod
-    def _waits(command: str, rows: list[tuple[Any, ...]]) -> dict[str, dict[str, float]]:
+    def _waits(rows: list[tuple[Any, ...]]) -> dict[str, dict[str, float]]:
         """What a caller waits now, and would wait for the last reads if the door were asked first, for each budget that it
         could get. A read that the door hands back, or for which the budget is too short, takes the wait for the door and
         then the worker's whole time."""
         if not rows:
             return {}
-        silence, budgets = read_door.silence_ms(command), sorted({*_BUDGETS_MS, read_door.budget_ms(command)})
         return {"worker": _shares([worker_ms for _, worker_ms, _ in rows])} | {
             f"budget_{budget}": _shares([
-                door_ms if served and door_ms <= budget else min(door_ms, budget + silence) + worker_ms
-                for served, worker_ms, door_ms in rows]) for budget in budgets}
+                door_ms if served and door_ms <= budget else min(door_ms, budget + read_door.SILENCE_MS) + worker_ms
+                for served, worker_ms, door_ms in rows]) for budget in _BUDGETS_MS}
 
 
 def _shares(values: list[float]) -> dict[str, float]:

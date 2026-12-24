@@ -51,7 +51,7 @@ REFRESH = ("the launcher is older than this door and compares no served reply, s
 #: What a door waits for that cannot read which commands those are. It serves none of them meanwhile.
 UNREADABLE = "withdrawals_unreadable"
 #: How long the reads that run may go on once the door is told to end: the ingress waits no longer for any of them.
-FINISH_SECONDS = max(read_door.budget_ms(name) + read_door.silence_ms(name) for name in read_door.COMMANDS) / 1000
+FINISH_SECONDS = (max(map(read_door.budget_ms, read_door.COMMANDS)) + read_door.SILENCE_MS) / 1000
 #: How long the whole end may take, which is less than the manager waits before it kills the door.
 LEAVE_SECONDS = STOP_SECONDS - 0.3
 
@@ -432,7 +432,7 @@ class Gate:
         if attempt.served and sum(len(message.get("body", b"")) for message in reply) > read_door.REPLY_BYTES:
             # Close to the limit only, so with a receipt that over-reports: `read_door_serve` passes before it writes one.
             attempt.served, attempt.reason = False, "reply_too_large"
-        if attempt.served and attempt.remaining_ms() < -read_door.silence_ms(attempt.command):
+        if attempt.served and attempt.remaining_ms() < -read_door.SILENCE_MS:
             # The ingress stopped waiting and the worker answers; the receipt over-reports, which is safe.
             attempt.served, attempt.reason = False, "late"
         if not attempt.served:
@@ -476,7 +476,7 @@ class Gate:
             attempt, reply, before = held.attempt, held.reply, held.before
         elif media_brakes.short_of_memory():
             attempt.reason = "memory"
-        elif scope["path"] != "/mcp" and command != read_door.RECALL_REST:
+        elif scope["path"] != "/mcp":
             attempt.reason = read_door_serve.unserved_surface(command, arguments)
         else:
             # The application may listen for the caller's end while it answers. A copy has no caller.
@@ -494,7 +494,7 @@ class Gate:
             tallies = [read_door_shadow.Tally(told, why, count)
                        for told, why, count in (() if worker is None else worker.unasked)]
             if attempt.served or attempt.kept_back and let_in:
-                compared, marks = self._compare(attempt, reply, worker, copy, rest=scope["path"] != "/mcp")
+                compared, marks = self._compare(attempt, reply, worker, copy)
                 if compared is not None:
                     compared = read_door_shadow.settled(
                         compared, moved=moved, marked=marks is not None, again=first is not None)
@@ -548,12 +548,11 @@ class Gate:
             else read_door.pass_header(attempt.reason, took)])
 
     @staticmethod
-    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str, *,
-                 rest: bool = False) -> tuple[Any, Any]:
+    def _compare(attempt: read_door.Attempt, reply: list[dict[str, Any]], worker: Any, copy: str) -> tuple[Any, Any]:
         """The judge's verdict on this door's reply, or on what it kept back when it handed the read back; or why there
         was nothing to compare with. And the marks of what both reads leave to record."""
         from . import reply_judge
-        from .read_door_shadow import Answer, Compared, compare, handed_back
+        from .read_door_shadow import Compared, compare, handed_back
 
         if worker is None or not worker.whole:
             return Compared("worker_unfinished"), None
@@ -563,13 +562,7 @@ class Gate:
             # The door released a read to a caller whom the worker refused.
             return Compared("differs", (reply_judge.GOVERNANCE, f"$.status.{worker.status}:value")), None
         if worker.status != 200:
-            # Over REST a refusal has a status of its own, and says its code in the envelope.
-            try:
-                refused = Answer.read(worker.body, rest=True).refused if rest else None
-            except ValueError:
-                refused = None
-            if refused is None:
-                return Compared("worker_failed"), None
+            return Compared("worker_failed"), None
         left = None if DOOR.link is None else DOOR.link.marks(copy)
         ours = [read_door.mark({name: value for name, value in intent.items() if name not in ("request_id", "client")})
                 for intent in (attempt.intents if attempt.noted is None else attempt.noted) if intent["kind"] != "call"]
@@ -577,10 +570,9 @@ class Gate:
         body = b"".join(message.get("body", b"") for message in reply if message["type"] == "http.response.body")
         try:
             if not attempt.served:
-                return handed_back(worker.body, left, attempt.kept_back, rest=rest), marks
+                return handed_back(worker.body, left, attempt.kept_back), marks
             return compare(worker.body, body, marks, attempt.kept_back,
-                           recall=read_door.command_of(attempt.command) == read_door.RECALL, rest=rest,
-                           lets_go=attempt.lets_go), marks
+                           recall=attempt.command == read_door.RECALL, lets_go=attempt.lets_go), marks
         except ValueError:
             return Compared("unreadable"), marks
 
