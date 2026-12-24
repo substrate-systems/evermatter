@@ -89,7 +89,7 @@ const fn stage(names: &'static [&'static str]) -> Stage {
 }
 
 /// The stages in the order in which `audit.audit` runs them.
-const STAGES: [Stage; 48] = [
+const STAGES: [Stage; 49] = [
     stage(&["broken_wikilink", "forward_reference"]),
     stage(&["orphan_entity"]),
     stage(&["uncompiled_episode"]),
