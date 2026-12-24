@@ -34,6 +34,7 @@ from test_recall_parity import (  # noqa: E402, F401
     engine_recall,
     ledger,
     packets,
+    places,
     register,
     same_parts,
 )
@@ -288,11 +289,11 @@ YARD = {
     f"{NOTES}/rope-walk.md": page(
         "Rope walk",
         "## Summary\n\nTarred rope is laid in the long shed.\n\n## Relations\n\n"
-        "- supports [[Hemp store]] after the [[Tar boil]]\n- derived_from [[Yarn count]]\n- contradicts [[Wet lay]]\n"
+        "- supports [[Hemp store]] after the [[Quarry gate]]\n- derived_from [[Yarn count]]\n- contradicts [[Wet lay]]\n"
         "- part_of [[Yard year]]\n- supports [[Bollard wear]]\n",
     ),
     f"{NOTES}/hemp-store.md": page("Hemp store", "Bales stand on battens.\n"),
-    f"{NOTES}/tar-boil.md": page("Tar boil", "The kettle stands outside.\n"),
+    f"{NOTES}/quarry-gate.md": page("Quarry gate", "The hinge was greased twice.\n"),
     f"{NOTES}/yarn-count.md": page("Yarn count", "Counted by hand below the [[Loft hatch]].\n"),
     f"{NOTES}/loft-hatch.md": page("Loft hatch", "It opens to the north.\n"),
     f"{NOTES}/wet-lay.md": page("Wet lay", "Strands swell and part.\n"),
@@ -317,24 +318,15 @@ def test_each_page_that_the_reason_of_a_link_names_has_a_record(
     served = same_parts(vault_root, engine, tmp_path, packets, LAMP | YARD, (
         "rope walk", "Where is tarred rope laid, in the long shed of the rope walk?",
     ))
-    beside = {"Tar boil": f"{NOTES}/tar-boil.md", "Loft hatch": f"{NOTES}/loft-hatch.md"}
-
-    def split(packet):
-        """The reasons of a packet's links, and the packet without them."""
-        rest = json.loads(json.dumps(packet))
-        links = [link for lead in rest["task_context"]["candidates"] for link in lead.get("links") or ()]
-        return [link.pop("why", "") for link in links], json.dumps(rest)
-
+    beside = {"Quarry gate": f"{NOTES}/quarry-gate.md", "Loft hatch": f"{NOTES}/loft-hatch.md"}
     for packet in served:
-        reasons, rest = split(packet)
-        assert any("Hemp store after the Tar boil" in why for why in reasons), reasons
-        assert any("below the Loft hatch" in why for why in reasons), reasons
-        assert not [title for title in beside if title in rest], "control: nothing else in the packet names these pages"
+        assert places(packet, "Hemp store after the Quarry gate") and places(packet, "below the Loft hatch"), packet
+        shown = [place for title in beside for place in places(packet, title)]
+        assert all(place.endswith(".why") for place in shown), f"control: only reasons of links name these pages: {shown}"
     told = [reply for reply in replies if reply.status == "served"]
     assert told
     for reply in told:
-        reasons, _ = split(reply.reply)
-        shown = {path for title, path in beside.items() if any(title in why for why in reasons)}
+        shown = {path for title, path in beside.items() if places(reply.reply, title)}
         assert shown <= {record["path"] for record in reply.records}, reply.records
 
 
