@@ -16799,14 +16799,17 @@ def is_registry_save(operation: object, subject: object) -> bool:
 
 def _registry_save_boundary(vault_root: Path, operation: str, subject: str) -> AbstractContextManager[object]:
     """The mutation boundary around a whole save or restore, from the choice of its instance to its commit, and around
-    nothing for a read. A caller that holds the boundary already keeps it."""
-    if not is_registry_save(operation, subject):
-        return nullcontext()
+    nothing for a read. A caller that holds the boundary already keeps it.
+
+    Only a call through the dispatcher, whose boundary this one replaces, takes it here. A direct call of the leaf never
+    had one: its batch takes the boundary and finishes the graph before the call returns. Under a boundary of the whole
+    leaf, that call would return while the graph is still built."""
     from .writer_lease import active_manager, active_mutation_request_id
 
-    return active_manager().mutation_guard(
-        vault_root, request_id=active_mutation_request_id(), operation="schema_memory",
-    )
+    request_id = active_mutation_request_id()
+    if request_id is None or not is_registry_save(operation, subject):
+        return nullcontext()
+    return active_manager().mutation_guard(vault_root, request_id=request_id, operation="schema_memory")
 
 
 def _registry_schema_operation(

@@ -204,6 +204,16 @@ pub struct Link {
     pub unit: Option<String>,
 }
 
+/// Whether Python writes these links of a line into the header of its page, and not as relations of the line
+/// (`observe_memory._liftable_frontmatter_targets`): each one says that the line comes from a source.
+pub fn are_citations(links: &[Link], inputs: &Inputs, rules: &Rules) -> bool {
+    let is_citation = |link: &Link| {
+        let relation = active(&link.label, inputs, rules).and_then(|label| rules.relations.get(label));
+        relation.is_some_and(|relation| relation.is_citation) && rules.is_citable(&link.path)
+    };
+    !links.is_empty() && links.iter().all(is_citation)
+}
+
 /// `unit_edges.plan_change` for a unit that no relation has yet.
 pub fn added(
     store: &Connection,

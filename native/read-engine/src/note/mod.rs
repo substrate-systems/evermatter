@@ -199,6 +199,9 @@ fn observed(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
         Ok(Link { label: label.clone(), path, unit })
     });
     let mut links = links.collect::<Result<Vec<_>, Refusal>>()?;
+    // This engine does not write the sources of a line into the header of its page.
+    let is_line = claim.is_none() && call.observation.kind.is_none();
+    require(!is_line || !relations::are_citations(&links, inputs, rules), ArgsUnported)?;
     let mut linked = links::written(&call.observation.content, names.names(), &inputs.layout, &rules.editor)?;
     require(args::is_plain(&linked.text, rules), ArgsUnported)?;
     call.observation.content = std::mem::take(&mut linked.text);

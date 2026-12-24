@@ -27,6 +27,7 @@ from . import (
     context_refs,
     due_state,
     entity_recurrence,
+    epistemic_graph,
     find_corpus,
     homes,
     indexes,
@@ -109,6 +110,7 @@ def _categories(language: semantic_language_registry.SemanticLanguageRegistry) -
 def _relations(relations: relation_registry.RelationRegistry) -> dict[str, dict[str, object]]:
     """What each relation says beyond its meaning, which the inputs of the derivation hold."""
     roles = {note_type.role for note_type in note_types.shipped(lambda _type: True)} - {relation_endpoints.ENTITY_ROLE}
+    cited_in = (epistemic_graph.declared_sources_binding()[0], "forward")
 
     def unfit(key: str, relation: relation_registry.RelationDefinition, *, in_header: bool = False) -> list[str]:
         """Why such a relation connects no note, in the words of `semantic_contract.qualify_relation`."""
@@ -136,6 +138,8 @@ def _relations(relations: relation_registry.RelationRegistry) -> dict[str, dict[
             # `relation_barrier` refuses the others, or asks for a preview first.
             "is_addable": not relation.generic
             and not any(relations.has(key, behaviour) for behaviour in ("plain_link", "fallback")),
+            # `observe_memory._liftable_frontmatter_targets`.
+            "is_citation": relations.has(key, "sources") and cited_in in relation.frontmatter_fields,
             "symmetric": relation.direction == "symmetric",
             "endpoints": fitting(key),
         }
@@ -408,8 +412,6 @@ def new(vault_root: Path) -> dict[str, object] | None:
             "is_vault_wide": layout.of(vault_root) is layout.Layout.ROOT,
         },
         "untagged": sorted(f"/{name.lower()}/" for name in tag_variants._owned_names()),
-        # `source_closure._eligible_path`.
-        "citable": [managed_join(folder) for folder in ("Sources/", "Evidence/")],
         "corrected": corrected(vault_root),
         "custody": source_custody.manifest_root(vault_root).relative_to(vault_root).as_posix(),
         "id_field": memory_refs.identity_entry("")[0],
@@ -542,6 +544,8 @@ def rules(vault_root: Path) -> dict[str, object]:
         "own_categories": sorted({*language.categories, *language.category_aliases}),
         "relations": _relations(relations),
         "own_relations": own_relations,
+        # `source_closure._eligible_path`.
+        "citable": [managed_join(folder) for folder in ("Sources/", "Evidence/")],
         # An answer names these on every page.
         "registry_findings": [semantic_contract.registry_finding(found, "").as_dict() for found in relations.findings],
         "entity_ends": save_state_entities.stated(vault_root, relations),

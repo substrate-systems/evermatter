@@ -802,12 +802,13 @@ def test_a_save_that_stored_a_wrong_row_leaves_nothing(vault_root, store, client
                             f"WHERE txn_id={NEW}").fetchone() == (1,)
 
 
-#: How a field names rows of the register of pilots, and the register of vessels with one such field and a list of them.
+#: How a field names rows of the register of pilots, and the register of vessels with each kind of such a field.
 NAMES_A_PILOT = f"{{type: string, references: {{collection: {LINKED}}}}}"
 MANNED = VESSELS.replace("  natural_key: [vessel]\n  fields:\n", f"""  natural_key: [vessel]
   fields:
     master: {NAMES_A_PILOT}
-    mates: {{type: array, items: {NAMES_A_PILOT}}}
+    mates: {{type: array, items: {{type: string}}, references: {{collection: {LINKED}}}}}
+    watches: {{type: array, items: {{type: object, properties: {{pilot: {NAMES_A_PILOT}}}}}}}
 """)
 
 
@@ -832,7 +833,9 @@ def referring(path: Path, field: str, option: dict[str, Any]) -> Iterator[None]:
         ((text, schema),) = conn.execute(stored, (CID,))
     changed = json.loads(schema)
     spec = changed["fields"][field]
-    spec.get("items", spec)["references"].update(option)
+    while not spec.get("references"):
+        spec = spec["items"] if spec.get("items") else spec["properties"]["pilot"]
+    spec["references"].update(option)
     (line,) = [line for line in text.splitlines() if line.startswith(f"    {field}: ")]
     options = "".join(f", {name}: {json.dumps(value)}" for name, value in option.items())
     write(text.replace(line, line.replace(LINKED, LINKED + options)), json.dumps(changed))
@@ -867,7 +870,8 @@ def test_an_unknown_option_of_a_reference_hands_back_every_save(vault_root, stor
         reply = asked(vault_root, client, store, command, calls[command], state=states[command])
         return reply.status, reply.reason
 
-    for field, option in (("master", {"on_retract": "refuse"}), ("master", {"unique": True}), ("mates", {"on_retract": "refuse"})):
+    for field, option in (("master", {"on_retract": "refuse"}), ("master", {"unique": True}),
+                          ("mates", {"on_retract": "refuse"}), ("watches", {"unique": True})):
         with referring(store[0], field, option):
             before = tables(store[0])
             for command in calls:

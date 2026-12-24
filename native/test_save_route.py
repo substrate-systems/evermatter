@@ -302,6 +302,8 @@ def test_saves_stop_waiting_for_a_core_that_hangs(service: Service) -> None:
         began = time.monotonic()
         _observe(service, page, f"The invented pump waited {number} times for a core that hangs.")
         took.append(f"{time.monotonic() - began:.2f}")
+    # A save that waits behind another one counts when its turn comes.
+    service.until(lambda: sum((_made(service) - before).values()) >= 4, 60)
     now = _made(service) - before
     print(f"while the core hangs: answered after {took} s, {dict(now)}, queued for {_queued_for(service)[queued:]}")
     _on_core(service, page)

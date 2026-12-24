@@ -52,7 +52,7 @@ STEPS[ADD] = {
     "absent_page": {0: "name_unresolved"},
     "no_reason": {0: None},
     "withheld": {1: "governance"},  # another caller sees only a part of the vault
-    "on_source": {1: None, 4: None},
+    "on_source": {1: "args_unported", 4: None},  # Python cites the source of the line in the header of its page
     "after_a_link_to_a_source": {2: None, 3: None},
 }
 STEPS[CREATE] = {
@@ -341,13 +341,30 @@ claims:
         add("Cited pier", "Beside [[dockside memo]]"),
         add("Cited pier", "And after", relation=("supports", TIDE)),
     ],
+    # Python writes the sources of a line into the header of its page, where each link of the line names one. It stores
+    # the links of another line, of a claim with a kind and of one with a day as relations.
+    "lines_from_a_source": [
+        letter("Old letter"),
+        letter("New letter"),
+        note("Lined pier", "Stands alone."),
+        add("Lined pier", "The keeper wrote it", relation=("derived_from", FOG)),
+        change_of(add("Lined pier", "The log agrees", relation=("supports", TIDE)), links=[
+            {"relation": "derived_from", "page": "New letter"}, {"relation": "supports", "page": TIDE}]),
+        add("Lined pier", "The lamp stays lit", relation=("derived_from", "New letter"), kind="decision",
+            category="requirement"),
+        add("Lined pier", "It burned in winter", relation=("derived_from", "New letter"), as_of="2026-02-01"),
+        add("Lined pier", "The lamp is lit", "args_unported", relation=("derived_from", "Old letter")),
+        add("Lined pier", "And after"),
+        change_of(add("Lined pier", "It burned a week", "args_unported", relation=("supports", TIDE)), kind="observation",
+                  links=[{"relation": "derived_from", "page": name} for name in ("Old letter", "New letter")]),
+    ],
     # A relation that says only where a claim comes from, or that ends at what somebody else wrote, connects a note as a
     # link does, and the answer says why no more. One that comes in connects nothing. The letter has a title of its own:
     # a second save of the same letter answers without a path.
     "loose_relations": [
         letter("Signed letter"),
         note("Quoted pier", "Stands alone."),
-        add("Quoted pier", "The lamp is lit", relation=("derived_from", "Signed letter")),
+        add("Quoted pier", "The lamp is lit", relation=("evidenced_by", "Signed letter")),
         add("Quoted pier", "And after"),
         add("Quoted pier", "The letter bears it out", relation=("supports", "Signed letter")),
         add("Quoted pier", "Seen in the fog", relation=("observed_in", FOG)),

@@ -35,6 +35,8 @@ SAYS = "    description: What a thing leans on\n"
 REGISTRY = f"schema_version: 1\nextensions:\n  vault.leans_on:\n    parent: supports\n{SAYS}    aliases: [depends_on]\n"
 #: What Python answers to a save beside a registry whose relation has no description.
 FAULT = "missing_description"
+#: How long a page's file has waited. SQLite reads the machine's own clock for it, which the twins do not share.
+WAITED = tuple(f"$.reply.diagnostics.operational.projection.{name}:value" for name in ("age_seconds", "note"))
 UNITS = "\n\n## Observations\n- [finding] The {} is dry ^one\n"
 
 
@@ -121,7 +123,8 @@ def twins(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFacto
     assert found.broken == [], "\n".join(found.broken)
     steps = {role: {tuple(step["at"]): step for step in pickle.loads((out / f"{role}.pickle").read_bytes())["steps"]}  # noqa: S301
              for role in ("reference", "candidate")}
-    told = {tuple(step.at): [f"{diff.cls} | {diff.example}" for diff in step.diffs] for step in found.steps}
+    told = {tuple(step.at): [f"{diff.cls} | {diff.example}" for diff in step.diffs if diff.cls not in WAITED]
+            for step in found.steps}
     return {"python": steps["reference"], "engine": steps["candidate"], "told": told}
 
 

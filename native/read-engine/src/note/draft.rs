@@ -314,7 +314,7 @@ fn source_page(
     };
     let held = stored(store, &path)?.ok_or_else(|| back(NameUnresolved))?;
     let stem = path.strip_suffix(".md").ok_or_else(|| back(PageUnported))?;
-    require(new.citable.iter().any(|folder| path.starts_with(folder.as_str())), PageUnported)?;
+    require(vault.rules.is_citable(&path), PageUnported)?;
     let id = page::with(store, &path, held.text.clone(), inputs, |page| page::cited(page, &vault.rules))?;
     require(!is_shared(store, &id, &path)? && !new.corrected.contains(&id), PageUnported)?;
     require(stored(store, &format!("{}/{id}.json", new.custody))?.is_none(), PageUnported)?;

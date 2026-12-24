@@ -169,6 +169,28 @@ The corpus rows are `{op, tool, args, ts}`. The runner refuses an `--out` inside
 ignores it. Every output holds real content (case arguments, replies, example diffs) and stays in the
 private directory. The private scoreboard has no committed baseline.
 
+## Draw lookups for a real store
+
+Few recorded calls are lookups. `drawn.py` draws them from a copy's store file: `KINDS` names, for each kind, the
+drawer, the engine's operation, the function of `evermatter.commands` that takes the same arguments, and the parts of the
+frame. The same seed gives the same requests, and a request carries only what the store holds. Keep what it draws
+as private as the copy.
+
+| Kind | Public call | Setting of its door |
+|---|---|---|
+| `links` | `connect_memory`, `suggest-links` | `EVERMATTER_READ_DOOR_CONNECT_MEMORY` |
+| `note` | `compile_source` | `EVERMATTER_READ_DOOR_COMPILE_SOURCE` |
+| `tags` | `review_memory`, `provenance` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `history` | `review_memory`, `evolution` by `path` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `topics` | `review_memory`, `evolution` by `query` | `EVERMATTER_READ_DOOR_REVIEW_MEMORY` |
+| `reclassify-source` | `manage_memory_file`, `propose-reclassification` | on no door yet |
+
+A new kind is ready when a store at rest gives 1,000 different requests, and when Python answers each one twice with the
+same bytes. Folders, datasets, connections and web addresses have no drawer here yet.
+
+Installed packs are asked with `drawn_packs.py`, outside `KINDS`: a store gives only a few questions about them, and each of the
+three has its own function in Python. Ask every one that `draw` gives, and take Python's reply from `answer`.
+
 ## Limits to know
 
 - The store-mode fixtures are small (a few dozen pages and three collections). They prove a port's shape, not

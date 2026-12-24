@@ -112,6 +112,8 @@ CASES: tuple[Case, ...] = (
         _inspect(_PROVIDERS), _recall("Which folder does the pier keep?"),
         _restore(_PROVIDERS, _kept(5), _saved(5)),                                                                 # 8
         _restore(_PROVIDERS, _kept(1), _saved(8)),                                                                 # 9
+        # A version as a person pastes it.
+        _restore(_PROVIDERS, lambda replies: f" {_kept(5)(replies)} ", _saved(9)),                                 # 10
         _inspect(_PROVIDERS),
     )),
     # Only Python judges a new unit or a new pattern. The engine then saves what leaves its meaning as it was.
@@ -125,6 +127,8 @@ CASES: tuple[Case, ...] = (
         _inspect(_UNITS), _recall("How much herring is in a cask?"),
         _restore(_UNITS, _kept(4), _saved(4)),                                                                     # 7
         _restore(_UNITS, _kept(0), _saved(7)),                                                                     # 8
+        # The two casks come back into a registry that has no unit of its own.
+        _restore(_UNITS, _kept(4), _saved(8)),                                                                     # 9
         _inspect(_UNITS),
     )),
     Case("schema_memory/names", (

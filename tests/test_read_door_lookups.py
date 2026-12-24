@@ -402,5 +402,7 @@ def test_the_names_of_a_lookups_fields_are_known_and_the_owners_are_not():
                 yield from keys(value)
 
     replies = [overview(), listing((PAGE, "file")), suggested(PAGE), history(PAGE), prepared([PAGE], [PAGE]), tagged(PAGE)]
+    # What stands beside a result in every reply, and what a name with many meanings leaves out.
+    replies.append(dict.fromkeys(("omitted_candidate_count", "reporting_detail", "store", "vault_id")))
     assert {key for key in keys(replies) if reply_judge.name(key) == "*"} == {"shop"}, "the key of a tag is the owner's"
     assert reply_judge.name("blade_width") == "*"

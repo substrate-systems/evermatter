@@ -16,10 +16,19 @@ use crate::sha256::hex_digest;
 /// The answer to a proposal, and the text that a save of it would write.
 fn answered(call: &Value) -> Result<J, Refusal> {
     let store = Connection::open_in_memory()?;
-    store.execute_batch("CREATE TABLE store_pages(path TEXT, body BLOB, revision INTEGER, sha256 TEXT)")?;
-    if let Some(text) = call["text"].as_str() {
-        let row = params![call["page"].as_str(), text.as_bytes(), hex_digest(text.as_bytes())];
-        store.execute("INSERT INTO store_pages VALUES (?, ?, 7, ?)", row)?;
+    store.execute_batch(
+        "CREATE TABLE store_pages(path TEXT, body BLOB, revision INTEGER, sha256 TEXT);
+         CREATE TABLE store_held(path TEXT);
+         CREATE TABLE store_audit(seq INTEGER, path TEXT, from_path TEXT);
+         CREATE TABLE pages(path TEXT, in_vault INTEGER)",
+    )?;
+    // The overlay, and the versions of it that the store keeps.
+    let kept = call["kept"].as_object().into_iter().flatten().map(|(path, text)| (Some(path.as_str()), text.as_str()));
+    for (path, text) in kept.chain([(call["page"].as_str(), call["text"].as_str())]) {
+        if let Some(text) = text {
+            let row = params![path, text.as_bytes(), hex_digest(text.as_bytes())];
+            store.execute("INSERT INTO store_pages VALUES (?, ?, 7, ?)", row)?;
+        }
     }
     let request: Request = serde_json::from_value(json!({
         "id": "s1", "token": "0188c4a0b0007abc8def012345678901", "command": "schema_memory", "args": call["args"],
