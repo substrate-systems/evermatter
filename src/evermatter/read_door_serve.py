@@ -675,15 +675,15 @@ def _list_folders(read: Callable[[], str]) -> str | None:
 
 
 def routes(held_over: Collection[str] = ()) -> read_door.Routes:
-    """The public tools whose calls the engine serves. No REST path is among them: the engine answers as the MCP
-    surface does, and refuses every other one. The commands ``held_over`` from an earlier release run in the shadow."""
+    """The public tools whose calls the door serves. No REST path is among them, so a recall over REST stays with the
+    worker, although the engine would answer it. The commands ``held_over`` from an earlier release run in the shadow."""
     return read_door.Routes(
         {_tool(command): command for command in read_door.commands_in("on") if command not in held_over})
 
 
 def shadowed(held_over: Collection[str] = ()) -> read_door.Routes:
     """The requests this door wants copies of. The REST paths are among them, so that the shadow counts the reads that
-    the engine does not answer there."""
+    the door does not serve there."""
     commands = [*read_door.commands_in("shadow"), *held_over]
     return read_door.Routes(
         {_tool(command): command for command in commands},

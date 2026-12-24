@@ -264,13 +264,30 @@ def test_a_copy_may_take_longer_than_a_caller_waits(monkeypatch):
 def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # noqa: F811
     """Catches a budget that is chosen by the engine's times alone: a late engine costs its wait and the worker's time."""
     shadow.keep([
-        Read("ask_memory", compared=read_door_shadow.Compared("same"), input="a", worker_ms=1000, door_ms=1500),
+        Read("ask_memory", compared=read_door_shadow.Compared("same"), input="a", worker_ms=1000, door_ms=1500,
+             timings={"frame": 50, "engine": 1400}),
         Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=10)], [])
     found = shadow.summary()["ask_memory"]["if_on_ms"]
     assert found["worker"] == {"p50": 1000, "p95": 1000}
     late = 500 + read_door.SILENCE_MS + 1000
     assert found["budget_500"] == {"p50": late, "p95": late}, "it is worse than without a door"
-    assert found["budget_2000"] == {"p50": 1500, "p95": 1500} and found["budget_250"]["p50"] == 250 + read_door.SILENCE_MS + 1000
+    assert found["budget_2000"] == {"p50": 1500, "p95": 1500}
+
+
+def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(shadow):  # noqa: F811
+    """Catches a budget that looks long enough because a copy's engine may answer in the time that a live read keeps for
+    the release and the receipt, and a budget in the list that leaves a live engine nothing."""
+    kept = read_door_serve.RELEASE_MS + read_door.ENGINE_LATE_MS
+    waited = {}
+    for late, name in enumerate(("read_memory", "ask_memory")):
+        shadow.keep([Read(name, compared=read_door_shadow.Compared("same"), input="a", worker_ms=3000, door_ms=700,
+                          timings={"frame": 20, "engine": 1000 - kept - 20 + late})], [])
+        waited[name] = shadow.summary()[name]["if_on_ms"]
+    assert waited["read_memory"]["budget_1000"]["p50"] == 700
+    assert waited["ask_memory"]["budget_1000"]["p50"] == 700 + 3000, "the engine was one millisecond late"
+    assert waited["ask_memory"]["budget_2000"]["p50"] == 700
+    budgets = [int(name.removeprefix("budget_")) for name in waited["ask_memory"] if name.startswith("budget_")]
+    assert min(budgets) > kept and f"{kept} ms less" in waited["ask_memory"]["means"]
 
 
 def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, monkeypatch):  # noqa: F811

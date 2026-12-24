@@ -63,8 +63,9 @@ KEPT_ROWS = 20_000
 KEPT_BLOCKING = 5000
 #: How many of the last answered reads the times in the status come from.
 _TIMED_ROWS = 1000
-#: The budgets for which the status says what a caller would wait (``read_door.budget_ms``).
-_BUDGETS_MS = (250, 500, 1000, 2000, 4000)
+#: The budgets for which the status says what a caller would wait (``read_door.budget_ms``). Each leaves the engine some
+#: time beside what the door keeps for itself.
+_BUDGETS_MS = (500, 1000, 2000, 4000)
 
 #: What a switch needs: this many comparisons, of this many different requests, and so many equal replies among a
 #: thousand of them.
@@ -999,7 +1000,7 @@ class Shadow:
                 f"AND (reason IS NULL OR reason = '{SAMPLED}') ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
             # A sample holds only replies that the door served, so its reads would show the waits too short.
             "if_on_ms": self._waits(rows(
-                "reason IS NULL, worker_ms, door_ms",
+                "reason IS NULL, worker_ms, door_ms, timings",
                 f"AND worker_ms IS NOT NULL AND door_ms IS NOT NULL AND reason IS NOT '{SAMPLED}'"
                 f" ORDER BY id DESC LIMIT {_TIMED_ROWS}")),
         }
@@ -1015,16 +1016,31 @@ class Shadow:
         return {phase: _shares(values) for phase, values in found.items()}
 
     @staticmethod
-    def _waits(rows: list[tuple[Any, ...]]) -> dict[str, dict[str, float]]:
-        """What a caller waits now, and would wait for the last reads if the door were asked first, for each budget that it
-        could get. A read that the door hands back, or for which the budget is too short, takes the wait for the door and
-        then the worker's whole time."""
+    def _waits(rows: list[tuple[Any, ...]]) -> dict[str, Any]:
+        """What a caller waits now, and would wait at most for the last reads if the door were asked first, for each budget
+        that it could get. A copy has a longer budget than a caller. So it counts as served only if its engine answered in
+        what the caller's budget leaves the engine, and the door ended within the whole. Any other read takes the longest
+        wait for the door that it can cost, and then the worker's whole time."""
+        from .read_door_serve import RELEASE_MS
+
         if not rows:
             return {}
-        return {"worker": _shares([worker_ms for _, worker_ms, _ in rows])} | {
+        kept = RELEASE_MS + read_door.ENGINE_LATE_MS
+        reads = [(worker_ms, door_ms, _least(door_ms, json.loads(timings or "{}"), kept) if served else None)
+                 for served, worker_ms, door_ms, timings in rows]
+        means = ("the most that a caller would wait with the command on, for each time limit. The engine gets "
+                 f"{kept} ms less than the limit, and a read that is late for it also waits for the worker")
+        return {"means": means, "worker": _shares([worker_ms for worker_ms, _, _ in reads])} | {
             f"budget_{budget}": _shares([
-                door_ms if served and door_ms <= budget else min(door_ms, budget + read_door.SILENCE_MS) + worker_ms
-                for served, worker_ms, door_ms in rows]) for budget in _BUDGETS_MS}
+                door_ms if least is not None and least <= budget
+                else min(door_ms, budget + read_door.SILENCE_MS) + worker_ms
+                for worker_ms, door_ms, least in reads]) for budget in _BUDGETS_MS}
+
+
+def _least(door_ms: float, timings: dict[str, float], kept_ms: float) -> float:
+    """The smallest budget under which the door would have served this read, when it keeps ``kept_ms`` of each budget from
+    the engine (``read_door_serve._ask``)."""
+    return max(door_ms, timings.get("frame", 0) + timings.get("engine", 0) + kept_ms)
 
 
 def _shares(values: list[float]) -> dict[str, float]:

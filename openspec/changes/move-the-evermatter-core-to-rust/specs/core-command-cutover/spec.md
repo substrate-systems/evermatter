@@ -27,11 +27,11 @@ Until Python's core paths retire, Python MAY hand the core facts of its own proc
 
 ### Requirement: The worker names what is due until the core can
 
-Until Python's core paths retire, `recall_context` MAY take the rows of `relevant_due_refs` from the worker. When the rows come late, or do not cover the recall's store snapshot, the core MUST refuse the whole request by name. It MUST NOT leave the block out for that reason.
+Until Python's core paths retire, `recall_context` MAY take the rows of `relevant_due_refs` from the read door, which answers from its copy of the worker's list. A recall MUST NOT ask the worker for them. When the rows come late, or do not cover the recall's store snapshot, the core MUST refuse the whole request by name. It MUST NOT leave the block out for that reason.
 
-#### Scenario: The worker does not answer in time
+#### Scenario: The door does not answer in time
 
-- **GIVEN** a recall that reaches pages, and a worker that does not answer the core's question within its limit
+- **GIVEN** a recall that reaches pages, and a door that does not answer the core's question within its limit
 - **WHEN** the core serves the recall
 - **THEN** the core refuses it with `due_rows_late`
 - **AND** Python serves the same recall from its start
