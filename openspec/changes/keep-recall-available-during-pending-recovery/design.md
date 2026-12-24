@@ -289,19 +289,6 @@ The former protects data and authorization; the latter avoids making unrelated r
 - A completed batch can retain custody after a crash. Retire it independently of new foreground requests or hydrated overlay state.
 - A retained reader can delay publication. Close it before provider work and preserve the publisher's existing safe decline and recovery. The maps packet's request read view is the one reader held across provider work: it closes after the packet's compilation, which the request budget stops cooperatively, it binds only in WAL mode, and while it is held the publisher declines with `wal_busy` and keeps the pass for a later flight.
 
-### Hand a waiting batch to the vector worker once
-
-The vector worker publishes the pages of a batch one by one, and the batch's vector components ask again until it has finished. Each time, a component handed all pages of the batch to the vector queue again. That proves every page, and a proof that the bounded cache has lost reads, parses and cuts the page. The more batches wait, the more often this repeats.
-
-The process now remembers which batches it has handed over and which of their pages it has proven since. A component proves pages from the first one that is not known as finished, and stops at the first unfinished one. The memory only decides what to ask, never the answer:
-
-- A component completes only when each page of the batch was proven in that same call, with the hash that the batch saved. Pages that an earlier call proved are proven again, last. The hash check at completion stays.
-- When the unfinished page has no row in the vector queue, it is handed over again with the later pages that have none. Otherwise a lost row would leave the batch waiting for ever.
-- The key holds the batch, its generation, whether claims are required, and the serving vector file. After a rebuild makes another file the serving one, the batch starts again.
-- A restart, or an entry dropped from the bounded memory, costs one more hand-over.
-
-A wake-up hint goes to the worker with each hand-over only. The worker reads the durable rows itself, so a lost hint delays a page and does not lose it.
-
 ## Build parts
 
 This delivery has four parts. The pace part follows the release part, because both change `derived_receipts.py` and `pending_recall.py`. The other parts share no product file, so they can be built side by side.
@@ -309,7 +296,7 @@ This delivery has four parts. The pace part follows the release part, because bo
 | Part | Tasks | Files |
 | --- | --- | --- |
 | Release waiting pages | group 5 | `derived_receipts.py`, `pending_recall.py`, `find.py`, `find_candidates.py`, `derived_drain.py`, `lexstore.py`, `adoption_run.py`, `kept_speech.py` |
-| Pace of a large import | group 8 | `derived_receipts.py`, `pending_recall.py`, `index_sync.py` |
+| Pace of a large import | group 8 | `derived_receipts.py`, `pending_recall.py` |
 | Notice text | `return-minimal-agent-replies` 1.6 | `commands.py` |
 | Rehearsal | `scale-agent-led-imports` 5.3 | `infra/cloud-rehearsal`, `cloud-rehearsal.yml` |
 
@@ -330,16 +317,17 @@ A whole build starts when a lag-only catch-up declines. During an import, two of
 
 The repair keeps, with each round, the pages that were settled when its target was read, and counts them as proven for that target. When the proof fails and nothing lags, the worker asks once more if the registry's checkpoints moved meanwhile. The whole build stays for every other cause. `tests/test_catch_up_during_import.py` holds the guards that this repair must keep. That these two shapes stop the checkpoint in a real import is an inference: a closed log token names the refusal but not its cause.
 
-### Finish a started batch in its pass
+### Finish a started batch in its pass, and check its files once
 
 **Starts when** the number of pages without usable vectors does not fall in the rehearsal. It is then built before the release, because a page with active custody counts as not covered. Expect this: with the repeated work below, the first full run will probably fail this one rule, and this part then comes before the release. It is not built in advance, because the run also shows how many pages the hour gains and so whether this repair is enough.
 
-One fan-out writes all indexes of a batch, and the batch's components then complete one by one. Two habits still repeat work while a long queue waits:
+One fan-out writes all indexes of a batch, and the batch's components then complete one by one. Three habits repeat work while a long queue waits:
 
 1. A pass claims a fixed number of components, oldest first. With many waiting batches it claims the first component of that many batches, and their next components sort behind every other batch. When their turn comes, the fan-out's remembered result (`_DERIVED_FANOUT_MEMO`) is gone, and the whole fan-out runs again.
 2. The files of a batch are hashed at the proof of each claim round and again at each component's completion.
+3. Each component hands the batch's pages to the semantic queue again and asks whether their vectors are published. When the bounded proof cache has lost a page, that question reads, parses and cuts the page again.
 
-The checks have two reasons: a file can change between the fan-out and the completion, and after a restart any component can run first. The repair keeps both. The pass completes the next components of its own batches beyond its allowance while its window is open. It keeps the file guards of a proven batch and rechecks them without reading the file. A third habit is gone: each component handed the batch's pages to the vector queue again (see "Hand a waiting batch to the vector worker once"). Rejected: ordering claims by batch (a new save waits for all older ones), a larger memory (a restart still loses it), and no check at completion (an edit would be recorded as indexed).
+The checks have two reasons: a file can change between the fan-out and the completion, and after a restart any component can run first. The repair keeps both. The pass completes the next components of its own batches beyond its allowance while its window is open. It keeps the file guards of a proven batch and rechecks them without reading the file. The hand-over to the semantic queue runs with the fan-out, and an open receipt there answers "not published" without a new proof. A first version of that hand-over, once per batch, was built alone and taken back: it brought no gain that stood out from the variation between runs. Rejected: ordering claims by batch (a new save waits for all older ones), a larger memory (a restart still loses it), and no check at completion (an edit would be recorded as indexed).
 
 ### Reuse computed vectors while a file-mode vault embeds again
 
