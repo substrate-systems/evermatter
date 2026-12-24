@@ -51,7 +51,7 @@ The first release that accepts a committed inbox item without a parent SHALL cha
 
 #### Scenario: The floor changes no served text
 - **WHEN** an agent reads the capture rule, the delegation envelope, the inventory hint or the text of a Planning refusal at the floor
-- **THEN** each has the same bytes as in the release before it
+- **THEN** each has the same bytes as in the release before it, except the refusal of a completed inbox item, which no longer asks for a horizon
 
 #### Scenario: An operator plans a rollback below the floor
 - **WHEN** an operator reads `docs/release.md` before a rollback below the floor

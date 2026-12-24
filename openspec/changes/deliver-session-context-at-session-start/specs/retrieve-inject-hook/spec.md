@@ -37,7 +37,7 @@ In native activation mode, for Claude and for Codex, the installer SHALL registe
 - **THEN** settings hold no `--session-start` entry
 
 ### Requirement: Session context fits the client's limit with the goals first
-The retrieve hook SHALL render session context with the goals first and the skills last. For a session fetch it SHALL keep its whole `additionalContext` within `HOOK_CONTEXT_MAX_CHARS` (10,000, counted in characters on Claude Code and in UTF-8 bytes on Codex), cutting the parts in a fixed order and closing with one line when any part was cut. A context that is cut SHALL still name the listed skills, up to a fixed bound, and say how many names it leaves out.
+The retrieve hook SHALL render session context with the goals first and the skills last. For a session fetch it SHALL keep its whole `additionalContext` within `HOOK_CONTEXT_MAX_CHARS` (10,000, counted in characters on Claude Code and in UTF-8 bytes on Codex), cutting parts in a fixed order and closing with one line when any was cut. Until only the registers and the goals are left, a cut context SHALL name the listed skills, up to a fixed bound, and count the rest.
 
 #### Scenario: Parts give way in a fixed order
 - **WHEN** the session context would exceed the cap
