@@ -202,7 +202,8 @@ def test_a_tool_that_fails_after_the_release_leaves_the_read_to_the_worker(break
         attempt.taken.append(lambda: claims.append("given back"))
         if breaks:
             raise RuntimeError("no room for the notice")
-        return {**REPLY, "path": page, "error_count": 0, "body": 'It says {"isError": true, "error": {}}.'}
+        return {**REPLY, "path": page, "error_count": 0, "body": 'It says {"isError": true, "error": {}}.',
+                "rows": [{"values": {"tool": "lathe", "error": {"code": "BELT_SLIPPED"}, "isError": True}}]}
 
     async def scenario():
         app = tools.http_app(stateless_http=True, json_response=True)

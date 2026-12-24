@@ -71,6 +71,22 @@ def mcp(structured, *, sse=False, text=None, error=None, wrapped=False) -> bytes
     return (f"event: message\r\ndata: {message}\r\n\r\n" if sse else message).encode()
 
 
+@pytest.mark.parametrize("form", [{}, {"wrapped": True}, {"sse": True}, {"text": '{"error": {"code": "BELT_SLIPPED"}}'}],
+                         ids=["structured", "wrapped", "an event stream", "a text of its own"])
+@pytest.mark.parametrize("value", ["belt slipped", 4, None, True, [], {}, {"code": "BELT_SLIPPED", "message": "It stopped."}],
+                         ids=["text", "number", "nothing", "flag", "list", "empty object", "object"])
+def test_a_field_named_error_is_no_refusal_and_a_refusal_is_one(value, form):
+    """Catches a person's own table of failures that always goes to the worker, because its column is named as MCP names an
+    error, and a refusal that passes for such a table."""
+    row = {"id": "r1", "error": value, "isError": True, "values": {"tool": "lathe", "error": value}}
+    for reply in ({"rows": [row]}, {"record": row}, {"page": {"frontmatter": row}}):
+        body = mcp(reply, **form)
+        assert read_door_process._ERROR.search(body), "control: the quick look alone does not tell"
+        assert not Gate._refusal(body)
+    assert Gate._refusal(mcp({"error": {"code": "BELT_SLIPPED", "message": "Nothing was read."}}, **form))
+    assert Gate._refusal(mcp(None, sse="sse" in form, error="BELT_SLIPPED: nothing was read"))
+
+
 def scored(score: float) -> dict:
     return {"hits": [{"path": PAGE, "signals": {"vector_score": score}}]}
 
