@@ -37,9 +37,9 @@ So `PreInvocation` adds one short text, and only when a part of it is new for th
 - a reminder that the capture hook left for the next message;
 - the notice of decision 7.
 
-At level `off` it adds only the level.
+At level `off` it adds only the level. The short line about the level is written in the retrieve hook, beside the texts for each level.
 
-**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) counts whether the assistant recalls when it should. If the rule misses, the full text comes at each message, found as decision 2 says.
+**Alternative:** the full text at each message, as in Claude Code, which has no such rule. The live run (task 4.4) sends eight messages that need a recall, spread over two conversations, one of them after a long piece of other work. If the assistant misses more than one, the full text comes at each message, found as decision 2 says.
 
 ### 2. One module translates, the shared hooks decide
 
@@ -63,9 +63,11 @@ A lazily loaded tool counts under the server and tool that its arguments name, i
 
 The reminder after a landing and the length rule at `maximal` then work as in Claude Code. They act on every `Stop` of the root conversation that ends a turn. `fullyIdle` no longer decides, so a server that runs in the background does not silence them.
 
+One message can bring several such `Stop` events, because each helper and command that ends wakes the agent. So a person's message counts as one typed turn, by the place of its row. A landing counts once, at the first root `Stop` after its outcome is known. The hook keeps both places in the conversation's state.
+
 ### 5. The file check waits for helpers, not for commands
 
-A helper is running when its start row has neither a later message from it nor the row that it went idle. While one runs, the check names nothing. A message that arrived is a report, also when the helper ended without the idle row. The check follows the logs of helpers of helpers through their parents.
+A helper is running when its start row has neither a later message from it nor the row that it went idle. No helper runs when `fullyIdle` is true, or after the client's notice that a restart stopped them all. So a helper that a person stopped does not silence the check for good. While one runs, the check names nothing. A message that arrived is a report, also when the helper ended without the idle row. The check follows the logs of helpers of helpers through their parents.
 
 It takes paths from messages as in Claude Code, and from links with `file:///` addresses. The rules on which file counts stay, with one addition: a file directly in the folder of a helper, `brain/<helper id>/`, counts, although the folder lies below a hidden one. The client's own companion files (`.metadata.json`) and its subfolders do not count, and neither do artifacts of the root conversation, such as its task list.
 
@@ -84,7 +86,7 @@ The Python package carries a template, as it does for the self-hosted Claude plu
 
 ### 7. The plugin says when it is old
 
-The update is the install line with the newer release: `agy plugin install https://github.com/substrate-systems/evermatter/tree/v<release>/plugins/cloud/generated/antigravity`. The client keeps the sign-in, the settings and the hook state. A plugin from the client's Marketplace updates itself.
+The update is the install line with the newer release: `agy plugin install https://github.com/substrate-systems/evermatter/tree/v<release>/plugins/cloud/generated/antigravity`. The client keeps the sign-in, the settings and the hook state. A plugin from the client's Marketplace updates itself and must get no notice. The plugin is not listed yet. How the hook tells the two apart is settled before the listing.
 
 The tool-result hook sees the server's version in the reply of `read_instructions`. When the plugin's own version is lower, the next message carries one line for the assistant to pass on, with that command. It comes at most once in seven days, because releases are frequent and most do not change the plugin, and never at level `off`. For a self-hosted plugin the line names `evermatter install-hook --client antigravity`. The hooks still send nothing over the network.
 
@@ -100,6 +102,8 @@ Claude Code lets no reminder continue a scripted run, because only the last mess
   - the start text, self-hosted, at the start and after the shortening;
   - the reminder after a landing, also while a background command runs, and none after a failed push beside a passing test;
   - no ask when the agent saved, with an eager and with a lazy tool;
+  - one message with two background commands: one typed turn and one reminder;
+  - a helper that was stopped, after which the check still names files;
   - a report in the helper's own folder named, and not named again once it is kept;
   - only the level at `off`; a hook that crashes leaves the conversation alone.
 - **The live run** uses the real model and one made-up note. It shows a save and an unasked recall, and it settles decision 1.
@@ -110,4 +114,5 @@ Claude Code lets no reminder continue a scripted run, because only the last mess
 - **The message hook runs before every model call.** Its time is measured on the client, and it must stay below a tenth of a second at the median.
 - **What real helpers write is not known yet.** The stand-in's messages are ours. The live run looks at one real helper.
 - **A person who updates from the Marketplace must review changed hooks.** The hooks therefore ship before the plugin is listed.
+- **A helper that reports and then goes on working.** The check can name a file that the helper still changes. The cost is one early reminder.
 - **`/rewind`** can give a new message the place of an old one. The next change of level or context then still comes, because the hook compares content and not only the place.

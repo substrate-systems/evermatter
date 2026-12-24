@@ -84,7 +84,7 @@ Every query of a plan checks all of its stored rows. A release without decision 
 
 So the rows must be readable before any text asks for them.
 
-- **Release A** holds decision 1. It changes no served text: no rule, hint, envelope line or refusal.
+- **Release A** holds decision 1. It changes no served text: no rule, hint, envelope line or refusal text (one refusal gets shorter, see decision 1).
 - **Release B** holds decisions 2 and 3 and the corrected refusals. It ships only when A has been live, never together with A.
 - **A is the rollback floor.** It reads, completes and cancels every such row. From its first day A also accepts these rows from any caller, before B asks for them. Once a plan holds one, no rollback goes below A. The remedy for a service below A is to upgrade it again. The stored rows are unharmed, and no release rewrites them.
 

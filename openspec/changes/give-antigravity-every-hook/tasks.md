@@ -7,7 +7,7 @@
 ## 2. End of a turn
 
 - [ ] 2.1 The reader of the log, and lazy tools in the tool-result hook and its matcher (decision 4).
-- [ ] 2.2 The reminder after a landing and the length rule use it, on every root `Stop` that ends a turn.
+- [ ] 2.2 The reminder after a landing and the length rule use it, on every root `Stop` that ends a turn. A message counts once, and so does a landing.
 - [ ] 2.3 The file check uses it (decision 5).
 
 ## 3. Self-hosted, update and pages
@@ -15,7 +15,7 @@
 - [ ] 3.1 The template, and `install-hook --client antigravity` with `--check` (decision 6). First show on the client that the local connection works from inside a plugin.
 - [ ] 3.2 The start text for the self-hosted plugin, at a start and after a shortening.
 - [ ] 3.3 The notice about an old plugin (decision 7).
-- [ ] 3.4 `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `plugins/cloud/definition.json` and the edition's readme: the one-line install and update, what the hooks do at each level, the gap of decision 3, scripted runs, and that the App is not proven. One user note.
+- [ ] 3.4 `README.md`, `docs/ai-assistant-guide.md`, `docs/cloud-plugin-distribution.md`, `plugins/cloud/definition.json` and the edition's readme: the one-line install and update, what the hooks do at each level, that the install line needs `git`, the gap of decision 3, scripted runs, and that the App is not proven. One user note.
 
 ## 4. Proof and delivery
 
@@ -24,3 +24,4 @@
 - [ ] 4.3 After the release, install the published plugin with the documented line and run the client test on it.
 - [ ] 4.4 The live run on the real model. Settle decision 1 by its result.
 - [ ] 4.5 The App: a message, a start, the end of a turn. Then change what the pages say about it.
+- [ ] 4.6 Before the plugin is listed: no notice for a plugin from the Marketplace (decision 7).

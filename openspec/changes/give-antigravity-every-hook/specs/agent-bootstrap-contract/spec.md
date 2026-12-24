@@ -8,6 +8,10 @@ In Antigravity, the capture hook SHALL apply the file check of Claude Code at th
 - **WHEN** a helper reports a file in its artifact folder, the turn ends and nothing shows that the file was kept
 - **THEN** the hook names the file once more to the agent before the turn ends
 
+#### Scenario: A person stops a helper
+- **WHEN** a person stopped one helper before it reported, and a later turn ends with everything idle
+- **THEN** the hook names the files of the other helpers that nothing proves kept
+
 #### Scenario: A background command runs
 - **WHEN** every helper has reported and a background command still runs
 - **THEN** the hook names the files that nothing proves kept
