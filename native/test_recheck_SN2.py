@@ -193,38 +193,54 @@ class _Drawn:
         subject = _title(draw)
         self.recaps.append((self._add("save_episode", {"subject": subject, **{k: v for k, v in given.items() if v}}), subject))
 
-    def _note(self, title: str) -> dict[str, Any]:
-        draw = self.draw
+    def _note(self, title: str, cited: list[Callable[[list[Any]], str]]) -> dict[str, Any]:
         content = f"{self._sentence()}.\n\n## Observations\n\n- [finding] {self._sentence()} #harbor\n"
-        cited = [self._place() for _ in range(draw.randint(1, 2))] if draw.random() < 0.6 else []
         return {"title": title, "type": "insight", "content": content, "unlinked_reason": "An invented note stands alone.",
                 "sources": (lambda replies: [each(replies) for each in cited]) if cited else None}
 
-    def note(self) -> None:
-        title = _title(self.draw)
-        self.pages.append((title, self._add("create_note", self._said([], **self._note(title)))))
+    def _strange(self) -> dict[str, Any]:
+        """A note with any name, which cites pages by any spelling. The engine hands many of these back."""
+        draw = self.draw
+        return self._note(_title(draw), [self._place() for _ in range(draw.randint(1, 2))] if draw.random() < 0.6 else [])
 
-    def instead(self) -> None:
-        """A note in the place of one that this history made. At times another writer adds a source before the commit."""
+    def _plain(self) -> dict[str, Any]:
+        """A note that is sure to come to the engine: a name of plain words, and at times a source by its path."""
+        held = [step for step, title in self.sources.items() if title in self.whole]
+        cited = self.draw.sample(held, 1) if held and self.draw.random() < 0.6 else []
+        return self._note(f"Bollard log {self.said}", [lambda replies, step=step: replies[step]["path"] for step in cited])
+
+    def note(self) -> None:
+        self._make(self._plain() if self.draw.random() < 0.5 else self._strange())
+
+    def _make(self, note: dict[str, Any]) -> tuple[str, int]:
+        self.pages.append((note["title"], self._add("create_note", self._said([], **note))))
+        return self.pages[-1]
+
+    def instead(self, is_plain: bool = False) -> None:
+        """A note in the place of one that this history made. At times another writer adds a source before the commit.
+        Half of the calls replace a plain note that nothing names yet, since the engine leaves the others to Python."""
         made = [page for page in self.pages if page[1] is not None]
-        if not made:
-            return
-        (older, step), title = self.draw.choice(made), _title(self.draw)
+        is_plain = is_plain or not made or self.draw.random() < 0.5
+        older, step = self._make(self._plain()) if is_plain else self.draw.choice(made)
+        note = self._plain() if is_plain else self._strange()
         self.pages = [page for page in self.pages if page != (older, step)]
         named, meanwhile = self.draw.choice(("path", "path", "id")), ()
         if self.draw.random() < 0.25:
             self.moved += 1
             meanwhile = (cases._letter(f"Ice note {self.moved}", 0xA00 + self.moved),)
-        self.pages.append((title, self._add("supersede_note", self._said(
-            [], note=lambda replies: replies[step].get(named, older), why="An invented change.", **self._note(title)),
-            meanwhile=meanwhile)))
+        self.pages.append((note["title"], self._add("supersede_note", self._said(
+            [], note=lambda replies: replies[step].get(named, older), why="An invented change.", **note), meanwhile=meanwhile)))
 
-    def edit(self) -> None:
-        _, page = self._page()
+    def edit(self, step: int | None = None) -> None:
+        """New tags for the note of ``step``, or for any page."""
+        page = self._page()[1] if step is None else lambda replies: replies[step]["path"]
         self._add("edit_note", self._said([], note=page, action="set_tags", tags=["harbor", self.draw.choice(("ice", "bell"))],
                                           why="An invented word."))
 
     def case(self, calls: int) -> Case:
+        # A draw may leave these two out, or bring only calls of them that the engine hands back.
+        self.edit(self._make(self._plain())[1])
+        self.instead(is_plain=True)
         while len(self.steps) < calls:
             getattr(self, self.draw.choices([*self.odds], [*self.odds.values()])[0])()
         return Case("add_observation/drawn", self.steps)
