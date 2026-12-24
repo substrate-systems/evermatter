@@ -48,6 +48,11 @@ def test_the_file_reference_promises_no_more_removal_than_a_save_does() -> None:
     assert "it keeps a short password as written" in words
 
 
+def test_a_failed_link_is_not_reported_as_evermatter_being_down() -> None:
+    text = flat("references/tools.md")
+    assert "read `if_transfer_fails` in the reply before you report it" in text and "never report it as down" in text
+
+
 @pytest.mark.parametrize("name", [
     "SKILL.md", "references/tools.md", "references/planning-records.md", "references/write-scope.md",
     "../evermatter-capture/SKILL.md", "../evermatter-ingest/SKILL.md", "../evermatter-media/SKILL.md",

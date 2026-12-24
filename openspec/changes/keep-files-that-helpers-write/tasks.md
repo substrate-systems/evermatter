@@ -27,7 +27,7 @@
 - [x] 3.10 A network or device path meets no file system call. A link does not lead past the folder rules. A later reply can name an earlier report. Evidence sent with `upload_files` counts as a save in both checks.
 - [x] 3.11 In the main reply, a path inside a command in a fence does not count. One alone on its line, one in inline backticks and one after a fence of a list item or a quotation do. A helper's list in a fence counts. A neighbour counts for a helper and not for the main reply.
 - [x] 3.12 A file from before the session does not count, for the main reply and for a helper. An unknown creation time and a failing call leave the file counted. A report that an older hook stored is read as a helper's report.
-- [x] 3.13 Files that only the main reply names continue one turn per cooldown, wait for the next one or join another reminder, and bring no file beside them. A helper's file does not wait.
+- [x] 3.13 Files that only the main reply names continue one turn per cooldown, wait for the next one or join a capture reminder or an episode ask, and bring no file beside them. A helper's file does not wait.
 
 ## 4. Real client
 
@@ -36,3 +36,6 @@
 - [ ] 4.3 After the release, on an installed client, read back one file check and the pages that it led to.
 - [x] 4.4 Add the case `main-report-is-kept`, and check its files and bounds in `tests/test_incident_helper_file_cases.py`.
 - [x] 4.5 Run `main-report-is-kept` with and without the three rules, and commit its admission line. Every run on both sides kept only the report, so the case guards the behaviour and does not prove the rules. The rules show in the reminder: without them it named two files that the work did not need, with them only the report, in each of three runs.
+- [ ] 4.6 Say the rule in all three served texts that still say the old one: `references/engagement.md`, `references/write-scope.md` and `_ADOPTION_TRIGGER` in `src/evermatter/prominence.py`, and in `QUICKSTART.md`. The instructions are at their byte ceiling, so replace words there. Prove it in two runs, each with and without the new text:
+  - The skill and no hooks, on `helper-reports-are-kept` with its exact-bytes check. This run decides whether the hook's file check stays.
+  - The connector only. A client without the skill has no route for the exact bytes, so the run passes when the text of each report is saved or the person is told that it is not kept.
