@@ -25,7 +25,7 @@ use super::Derived;
 /// The keys that a canonical reference and an exact path are looked up by, which no title or path spells.
 const REF_KEY: &str = "\0ref:";
 const PATH_KEY: &str = "\0path:";
-const FIELD: &str = "sensitivity";
+pub(crate) const FIELD: &str = "sensitivity";
 const SCHEMES: [&str; 2] = ["exomem", "evermatter"];
 const LONGEST_ROW_KEY: usize = 512;
 
@@ -283,7 +283,7 @@ fn own_classes(fields: Option<&V>, rules: &Rules) -> BTreeSet<String> {
 }
 
 /// `vocabulary.registry.token`.
-fn token(text: &str) -> String {
+pub(crate) fn token(text: &str) -> String {
     let folded = casefold(strip(text));
     let kept = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit();
     folded.split(|c| !kept(c)).filter(|part| !part.is_empty()).collect::<Vec<_>>().join("-")

@@ -14,7 +14,7 @@ mod hostile;
 pub(crate) mod inputs;
 pub(crate) mod interpret;
 pub(crate) mod land;
-mod lineage;
+pub(crate) mod lineage;
 mod linkify;
 mod linkify_tables;
 pub mod markdown;

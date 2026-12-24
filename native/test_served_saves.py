@@ -34,8 +34,12 @@ pytestmark = [
                          "Python: save_episode derivation_behind"}),
     ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
                      "Python: add_observation page_unported", "Python: add_observation registry_skew"}),
-    ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner"}),
-    ("save_episode", {"args_unported", "class_scope", "derivation_behind", "registry_skew",
+    # The index pages do not count a page that another writer made, so the next change of a text is Python's.
+    ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "vault_layout"}),
+    # An older page that another writer left, or that names pages already, stays with Python, and so does an entity.
+    ("supersede_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
+                        "Python: add_observation page_unported", "Python: create_note vault_layout"}),
+    ("save_episode", {"args_unported", "derivation_behind", "registry_skew",
                       "Python: add_observation args_unported", "Python: add_observation page_unported"}),
     ("add_record", {"args_unported"}),
     ("edit_record", {"args_unported"}),

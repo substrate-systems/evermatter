@@ -168,7 +168,8 @@ def in_store(root: Path, sql: str, *arguments: Any) -> list[tuple]:
 
 def an_export(root: Path) -> str:
     """The intent of an export that was interrupted, as `collection_store.export` leaves it."""
-    marker = authority.marker_path(root / "vault").read_text(encoding="utf-8")
+    file, = (root / "vault").rglob("_Collections/mode.json")  # the service knows the vault's layout, this process does not
+    marker = file.read_text(encoding="utf-8")
     parts = ("collection_id", "manifest_path", "source_path")
     return json.dumps({
         "version": 2, "kind": authority.EXPORT, "request_id": "export:interrupted", "plan_id": "unpublished-export",
@@ -186,9 +187,11 @@ FENCES = {
     authority.PENDING_CREATE: (an_export, "COLLECTION_STORE_EXPORT_PENDING"),
 }
 #: The rows that a save of Python asks for and that forbid nothing: what the store is, and how far its commits and its
-#: passes have come.
+#: passes have come. The last two are the ends of the range that a read of all the other rows leaves out.
 ASKED_TOO = {
     "commit_seq", "instance_id", "lease_epoch", "lineage", "schema_version", "store_head_hash", "store_id",
+    "core.commits", "core.revisions", "vault_store_overlay_revision", "vault_store_registry_revision",
+    "legacy-original:", "legacy-original;",
 }
 
 

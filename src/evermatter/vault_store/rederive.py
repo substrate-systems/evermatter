@@ -128,6 +128,8 @@ READY = "ready"
 ADVANCED = "advanced"
 DONE = "done"
 BATCH_PAGES = 32
+#: The most pages that a piece of a batch takes although they do not fit in the time left (``_least_pages``).
+PIECE_PAGES = 4
 
 
 @dataclass(frozen=True, slots=True)
@@ -442,6 +444,7 @@ def waiting_on(conn: Connection, root: Path) -> int:
 
 def settle(
     root: Path, writer, *, deadline: float | None = None, stop: Callable[[], bool] | None = None,
+    pages: int | None = None,
 ) -> str:
     """Derive one batch of pages again toward the overlay revision, or say why none can run.
 
@@ -453,8 +456,10 @@ def settle(
     With a ``deadline``, as the store thread runs it, the batch derives its pages in pieces sized to
     the time left (``_derive_pieces``) and ends at the first piece boundary where the deadline has
     passed or ``stop`` is true, such as when a request waits. It commits the pages derived so far and
-    saves the cursor at the last of them, so the next batch starts at the page after it.
+    saves the cursor at the last of them, so the next batch starts at the page after it. ``pages`` is
+    the most pages that the batch takes, ``BATCH_PAGES`` when it is None.
     """
+    limit = pages or BATCH_PAGES
     conn = writer.connection
     due, registry = _due(conn, root)
     target = registry.target
@@ -463,17 +468,12 @@ def settle(
     with writer.handle.transaction() as tx:
         if registry.owner_schema_behind:
             _create_owner_objects(tx, root)
-        cursor = _cursor(tx)
-        # An overlay pass restarts when its target moves. An upgrade pins its initial target:
-        # otherwise each page commit would restart the walk before it could finish.
-        if cursor and (registry.state == mode.UNKNOWN or cursor["target"] == target):
-            target, found = cursor["target"], cursor["after"]
-        else:
-            cursor, found = None, ""
+        cursor = _resumed(tx, registry)
+        target, found = (cursor["target"], cursor["after"]) if cursor else (target, "")
         paths = [
             row[0]
             for row in tx.execute(
-                f"{_page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, BATCH_PAGES)
+                f"{_page_domain(tx, 'WHERE path > ?1')} ORDER BY path LIMIT ?2", (found, limit)
             )
         ]
         revision = tx.execute("SELECT revision FROM store_mode WHERE id = 1").fetchone()[0]
@@ -486,7 +486,7 @@ def settle(
         # Moving the store revision makes every cache keyed on it see that change (task 3.3).
         tx.execute("UPDATE store_mode SET revision = ? WHERE id = 1", (revision + 1,))
         # Only a batch that found fewer pages than its ceiling and derived them all reached the end.
-        if derived == len(paths) < BATCH_PAGES:
+        if derived == len(paths) < limit:
             _set(tx, REGISTRY_REVISION, str(target))
             overlay = tx.execute(
                 "SELECT value FROM store_meta WHERE key = ?", (OVERLAY_REVISION,)
@@ -547,6 +547,27 @@ def settle(
     return outcome
 
 
+def _resumed(conn: Connection, registry: Registry) -> dict | None:
+    """The cursor that the next batch goes on from, or None when the pass starts at the first page.
+
+    An overlay pass restarts when its target moves. An upgrade pins its initial target: otherwise each page commit
+    would restart the walk before it could finish.
+    """
+    cursor = _cursor(conn)
+    if cursor and (registry.state == mode.UNKNOWN or cursor["target"] == registry.target):
+        return cursor
+    return None
+
+
+def next_page(conn: Connection, root: Path) -> str | None:
+    """The page that the next batch starts with: after a batch of one page failed, the page that does not derive."""
+    cursor = _resumed(conn, _due(conn, root)[1])
+    row = conn.execute(
+        f"{_page_domain(conn, 'WHERE path > ?1')} ORDER BY path LIMIT 1", (cursor["after"] if cursor else "",)
+    ).fetchone()
+    return row[0] if row else None
+
+
 def _page_domain(conn: Connection, where: str = "") -> str:
     """The pages a pass derives, as one statement over ``path`` for the walk and its count.
 
@@ -579,9 +600,15 @@ def _derive_pieces(
 
     Return how many it derived and the last derivation's delta, whose catalogue covers every page
     derived, or None when there was no page. Without a deadline it derives them all in one derivation.
-    With one, each piece takes the pages that fit in the time left at the cost per page of the last
-    piece on this writer, one page while it has none, and the pieces stop once not one more page fits
-    or ``stop`` is true. The first piece always derives a page, so that a busy store still moves the pass.
+    With one, each piece takes the pages that fit in the time left at the pace of the last piece on this
+    writer, and the pieces stop once the fewest pages of a piece (``_least_pages``) do not fit or ``stop``
+    is true.
+
+    The first piece takes its fewest pages even when they do not fit. Every piece first repeats work that no
+    page adds to, such as loading the registries, and that work costs as much as several pages. A piece of
+    one page would spend nearly all its time there, and beside other work in the process the pass would go on
+    one page per batch. So a piece has up to ``PIECE_PAGES``, which share that cost. Where the pages themselves
+    are slow or not yet measured, it has fewer, because a waiting request waits for the whole piece.
     """
     if not paths:
         return 0, None
@@ -589,31 +616,44 @@ def _derive_pieces(
         return len(paths), derive.rederive_pages(tx, root, paths, before=before)
     derived, delta = 0, None
     while derived < len(paths):
-        fit = _pages_that_fit(writer, deadline - time.monotonic())
-        if derived and (not fit or (stop is not None and stop())):
+        fit, least = _pages_that_fit(writer, deadline - time.monotonic()), _least_pages(writer)
+        if derived and (fit < least or (stop is not None and stop())):
             break
         # One derivation per piece, not per page: each derivation loads again the registries and claim
         # rules that it derives under, so pieces of one page would repeat that work for every page.
-        piece = paths[derived:derived + max(fit, 1)]
+        piece = paths[derived:derived + max(fit, least)]
         began = time.monotonic()
         # The resident catalogue stands at ``before`` until the batch commits, so a later piece starts
         # from the catalogue that the piece before it left, never from the resident one.
         delta = derive.rederive_pages(
             tx, root, piece, before=before, catalogue=None if delta is None else delta.catalogue,
         )
-        writer.handle.registry_page_seconds = (time.monotonic() - began) / len(piece)
+        fixed = delta.fixed_seconds
+        writer.handle.registry_pace = fixed, (time.monotonic() - began - fixed) / len(piece)
         derived += len(piece)
     return derived, delta
 
 
 def _pages_that_fit(writer, seconds: float) -> int:
-    """How many pages of a batch fit in ``seconds`` at the cost per page measured on this writer."""
-    if seconds <= 0:
+    """How many pages of one piece fit in ``seconds`` at the pace measured on this writer, 0 while it has none."""
+    pace = writer.handle.registry_pace
+    if pace is None or seconds <= pace[0]:
         return 0
-    page = writer.handle.registry_page_seconds
-    if page is None:
+    fixed, page = pace
+    return min(BATCH_PAGES, int((seconds - fixed) / page)) if page > 0 else BATCH_PAGES
+
+
+def _least_pages(writer) -> int:
+    """The fewest pages of a piece: as many as cost no more than the work that no page adds to, 1 to ``PIECE_PAGES``.
+
+    So a piece that does not fit takes at most about twice the time that its first page needs. It has one page while
+    the writer has no pace: on an overloaded machine four could hold a request for many seconds.
+    """
+    pace = writer.handle.registry_pace
+    if pace is None:
         return 1
-    return min(BATCH_PAGES, int(seconds / page)) if page else BATCH_PAGES
+    fixed, page = pace
+    return min(PIECE_PAGES, max(1, int(fixed / page))) if page > 0 else PIECE_PAGES
 
 
 def _create_owner_objects(tx: Connection, root: Path) -> None:
