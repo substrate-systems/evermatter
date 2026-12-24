@@ -97,7 +97,7 @@ A command SHALL switch to the core only after its results match Python's. The co
 A read command SHALL have three results with the core that will serve:
 - Every corpus case that the core answers is equal. The baseline names every other case and may only shrink.
 - At least 1,000 comparisons of at least 100 different requests, from the shadow and a replay on a copy of the store, are 99.9% equal with no blocking difference.
-- The shadow ran on the service over one night and one restart and names no reason but too few comparisons or different requests. The latency row is met.
+- At least one night and one restart of the service in shadow, after which the status names no reason but too few comparisons or different requests. The command's bound fits.
 
 #### Scenario: The corpus alone is equal
 
@@ -428,12 +428,18 @@ The core SHALL leave no record of use for a request that Python answers. A core 
 
 ### Requirement: A wait for the core never costs more than it saves
 
-Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with Python's own answer after a late core included, next to how long they did wait. The bound of a command that is `on` SHALL come from these times. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
+Each read command SHALL have its own bound on the wait for the core. The shadow's status SHALL give, for several bounds, how long callers would have waited with the command `on`, with Python's own answer after a late core included, next to how long they did wait. These times SHALL show that the bound of a command that is `on` fits. A request of a form that the core is known to refuse SHALL go to Python before anything waits for the core.
 
 #### Scenario: The core is slower than the bound
 
 - **WHEN** the shadow measures a search that takes the core longer than a bound
 - **THEN** the status counts that bound, the wait for a silent core and Python's own time for this search
+
+#### Scenario: The bound of a command fits
+
+- **WHEN** the shadow has measured a command with the running release
+- **THEN** its bound fits only when the 95th percentile at that bound is under one second and not above Python's own
+- **AND** a command whose bound does not fit stays in shadow
 
 #### Scenario: A search that only Python can answer
 

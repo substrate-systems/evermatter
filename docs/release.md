@@ -615,10 +615,11 @@ with the next try or upgrade.
 
 **On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
 `blocks_a_switch` under `this_release` names what still forbids a switch. `if_on_ms` says how long callers would have
-waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The
-limit of this release is 2,000 ms (`budget_2000`) for searches and recalls, and 1,000 ms (`budget_1000`) for page reads
-and records queries. `means` names the limit of the command, and no setting changes it. Switch a command on only when
-the `p95` of its limit is under one second.
+waited at most with the command `on`, for each of four time limits, and `worker` in it how long they did wait. The time
+to write the receipt is not in it, because a copy writes none. The limit of this release is 2,000 ms (`budget_2000`) for
+searches and recalls, and 1,000 ms (`budget_1000`) for page reads and records queries. `means` names the limit of the
+command, and no setting changes it. Switch a command on only when, in `if_on_ms` under `this_release`, the `p95` of its
+limit is under one second and not above that of `worker`.
 
 1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time. What
    `blocks_a_switch` names is a warning: the service serves a command that is `on` without that evidence, and the status

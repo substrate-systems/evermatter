@@ -1021,7 +1021,8 @@ class Shadow:
         """What a caller waits now, and would wait at most for the last reads if the door were asked first, for each budget
         that it could get. A copy has a longer budget than a caller. So it counts as served only if its engine answered in
         what the caller's budget leaves the engine, and the door ended within the whole. Any other read takes the longest
-        wait for the door that it can cost, and then the worker's whole time."""
+        wait for the door that it can cost, and then the worker's whole time. A copy writes no receipt, so no number holds
+        that time."""
         from .read_door_serve import RELEASE_MS
 
         if not rows:
@@ -1029,7 +1030,8 @@ class Shadow:
         kept = RELEASE_MS + read_door.ENGINE_LATE_MS
         reads = [(worker_ms, door_ms, _least(door_ms, json.loads(timings or "{}"), kept) if served else None)
                  for served, worker_ms, door_ms, timings in rows]
-        means = ("the most that a caller would wait with the command on, for each time limit. The limit of this command in "
+        means = ("the most that a caller would wait with the command on, for each time limit, but for the time to write the "
+                 "receipt, because a copy writes none. The limit of this command in "
                  f"this release is {read_door.budget_ms(command)} ms. The engine gets {kept} ms less than the limit, and a "
                  "read that is late for it also waits for the worker")
         return {"means": means, "worker": _shares([worker_ms for worker_ms, _, _ in reads])} | {

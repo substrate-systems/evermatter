@@ -443,8 +443,9 @@ class Gate:
             for message in reply:
                 await send(message)
             if DOOR.link is not None:
-                # A sampled read also noted its receipt, which it has written itself. An end waits for this read, so it
-                # finds these in the queue.
+                # A sampled read also noted its receipt, which it has written itself. An end waits ``FINISH_SECONDS`` for
+                # this read, so it finds these in the queue. A search or a recall that sends its reply just after that
+                # loses them, and its receipt stands.
                 DOOR.link.record([intent for intent in attempt.intents if intent["kind"] != "receipt"])
         finally:
             DOOR.finished(attempt, taken=taken)

@@ -299,6 +299,7 @@ def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(sh
     assert waited["ask_memory"]["budget_2000"]["p50"] == 700
     budgets = [int(name.removeprefix("budget_")) for name in waited["ask_memory"] if name.startswith("budget_")]
     assert min(budgets) > kept and f"{kept} ms less" in waited["ask_memory"]["means"]
+    assert "a copy writes none" in waited["ask_memory"]["means"], "a live read waits for its receipt too"
 
 
 def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, monkeypatch):  # noqa: F811
