@@ -191,6 +191,21 @@ def test_a_password_in_the_settings_of_uv_stays_out_of_the_output(release, pypi,
     assert "not added (install_failed)" in said
 
 
+def test_a_password_in_the_setting_of_a_proxy_stays_out_of_the_output(release, monkeypatch, capfd) -> None:
+    """Catches the real client's error for a proxy that it cannot read. It asks nobody then, and its message holds the
+    password up to an unescaped slash."""
+    first, second = "invented" + "-first", "invented" + "-second"
+    for name in ("no_proxy", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", f"http://user:{first}/{second}@proxy.example.test:3128")
+
+    assert read_engine_install.main() == 1
+
+    said = "".join(capfd.readouterr())
+    assert first not in said and second not in said
+    assert "not added (index_unavailable)" in said
+
+
 def test_an_engine_that_names_another_release_is_replaced(release, pypi) -> None:
     broken = read_engine_client.engine_binary(release)
     broken.parent.mkdir(parents=True)

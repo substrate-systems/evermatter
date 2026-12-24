@@ -67,7 +67,7 @@ def _ask_pypi(path: str, not_found: str) -> Any:
         if answer.status_code == httpx.codes.NOT_FOUND:
             raise _Absent(not_found)
         return answer.raise_for_status().json()
-    except (httpx.HTTPError, ValueError) as error:
+    except (httpx.HTTPError, httpx.InvalidURL, ValueError) as error:  # the second quotes a piece of the proxy's setting
         raise _Absent("index_unavailable") from error
 
 
