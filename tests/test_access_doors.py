@@ -9,6 +9,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import os
 import re
 import shutil
 from collections.abc import Iterable, Iterator
@@ -288,7 +289,8 @@ def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: P
                 _RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in (with_page, without)
             )
             if present != absent or SECRET in present.replace(json.dumps(arguments), ""):
-                faults.append((command, arguments, present[:400], absent[:400]))
+                at = max(0, len(os.path.commonprefix((present, absent))) - 100)
+                faults.append((command, arguments, present[at : at + 400], absent[at : at + 400]))
             changed = [vault.parent.name for vault, state in before.items() if _state(vault, watched) != state]
             assert not changed, (command, arguments, present[:400], changed)
     assert not faults, "\n".join(map(str, faults))
