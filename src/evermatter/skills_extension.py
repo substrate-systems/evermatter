@@ -164,10 +164,6 @@ def _offered(
 
 #: A retry sooner than this would meet the same build of the skill list, which reads every page.
 _SKILL_LIST_RETRY_MS = 5000
-#: A list still not ready this long after an address first asked for it is no longer promised to a retry.
-NOT_READY_SECONDS = 600.0
-#: When an address first found each vault's list not ready.
-_NOT_READY: dict[str, float] = {}
 
 
 class SkillListWarming(find.RetrievalIndexWarming):
@@ -193,19 +189,17 @@ def _catalogue(root: Path) -> tuple[str, Any]:
 def _address_catalogue(root: Path) -> Any:
     """The catalogue to look a `skill://` address up in, or None while skills are switched off.
 
-    While the list is being built every address is refused alike. A list that cannot be read, or stays unready for
-    `NOT_READY_SECONDS`, is not promised to a retry: a build that keeps failing would answer warming for good.
+    While the list is being built every address is refused alike. A list that cannot be read is not promised to a retry.
     """
     if not vault_skills.enabled():
         return None
     state, catalogue = _catalogue(root)
     if state in (READY, DISABLED):
-        _NOT_READY.pop(str(root), None)
         return catalogue
-    if state == WARMING and _now() - _NOT_READY.setdefault(str(root), _now()) < NOT_READY_SECONDS:
+    if state == WARMING:
         raise SkillListWarming()
     raise ValueError(
-        "SKILL_LIST_UNAVAILABLE: the list of skills cannot be built on this server now, so no skill address opens. "
+        "SKILL_LIST_UNAVAILABLE: the list of skills cannot be read on this server now, so no skill address opens. "
         "Read the file by its vault path. Nothing was read."
     )
 

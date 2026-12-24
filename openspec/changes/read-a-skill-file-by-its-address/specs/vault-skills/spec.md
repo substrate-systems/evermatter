@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A skill's files open by their skill address
-A page read SHALL take `skill://<name>/<path>` for a file of a live skill the caller sees, and `skill://<name>` for its page, and answer as for that vault path. While the skill list is being built, every address SHALL get one retryable answer, never waiting for page titles; a list that cannot be built SHALL NOT be promised to a retry. Any other address, withheld ones included, SHALL be one not-found. A write SHALL NOT take it. A served `SKILL.md` with files SHALL say a page read opens them.
+A page read SHALL take `skill://<name>/<path>` for a file of a live skill the caller sees, and `skill://<name>` for its page, and answer as for that vault path. While the skill list is being built, every address SHALL get one retryable answer, never waiting for page titles; a list that cannot be read SHALL NOT be promised to a retry. Any other address, withheld ones included, SHALL be one not-found. A write SHALL NOT take it. A served `SKILL.md` with files SHALL say a page read opens them.
 
 #### Scenario: A helper with no resource tool reads a reference file
 - **WHEN** the skill `plan-a-trip` holds `references/checklist.md` and an agent calls `read_page` with `skill://plan-a-trip/references/checklist.md`

@@ -149,28 +149,6 @@ def test_every_address_gets_one_retryable_answer_while_the_skill_list_is_not_rea
     assert "passport" in _read(trip, CHECKLIST)["body"]
 
 
-def test_a_skill_list_that_stays_unready_is_no_longer_promised_to_a_retry(
-    trip: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    clock = [1000.0]
-    monkeypatch.setattr(skills_extension, "_now", lambda: clock[0])
-    ready = context_catalogue.ensure
-
-    _not_ready(monkeypatch, WARMING)
-    assert _answer(trip, REFERENCE)["code"] == "RETRIEVAL_INDEX_WARMING"
-    clock[0] += skills_extension.NOT_READY_SECONDS
-    late = _answer(trip, REFERENCE)
-    assert late["code"] == "SKILL_LIST_UNAVAILABLE"
-    assert "vault path" in late["message"] and "retry" not in late["message"].casefold()
-    assert late == _answer(trip, UNKNOWN[1])
-
-    # A list that got ready starts the next wait afresh.
-    monkeypatch.setattr(context_catalogue, "ensure", ready)
-    assert "passport" in _read(trip, REFERENCE)["body"]
-    _not_ready(monkeypatch, WARMING)
-    assert _answer(trip, REFERENCE)["code"] == "RETRIEVAL_INDEX_WARMING"
-
-
 def test_a_skill_list_that_cannot_be_read_is_not_promised_to_a_retry(
     trip: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -179,6 +157,7 @@ def test_a_skill_list_that_cannot_be_read_is_not_promised_to_a_retry(
     answer = _answer(trip, REFERENCE)
 
     assert answer["code"] == "SKILL_LIST_UNAVAILABLE"
+    assert "vault path" in answer["message"] and "retry" not in answer["message"].casefold()
     assert answer == _answer(trip, UNKNOWN[1])
 
 
