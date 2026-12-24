@@ -1244,9 +1244,12 @@ def test_a_filtering_read_checks_pending_pages_in_statements_that_do_not_grow_wi
     monkeypatch.setattr(derivation, "committed", lambda *_arguments: None)
 
     def overlay_statements(pending):
-        # Each pending page cites the labelled page and the next walk, so each could pass a class along.
+        # Each pending page cites the labelled page and the next walk, so each could pass a class along. Each carries
+        # an identity and the mark of a record writer, so each could be a copy of record text.
         commit(writer, {path: note(
-            f'title: Walk {n}\ntype: note\nsources: ["[[Clinic Visit]]", "[[Walk {(n + 1) % pending}]]"]\n',
+            f'title: Walk {n}\ntype: note\nexomem_id: {memory_refs.new_id()}\n'
+            f'sources: ["[[Clinic Visit]]", "[[Walk {(n + 1) % pending}]]"]\n',
+            f"<!-- exomem-record-id: {memory_refs.new_id()} -->\n",
         ) for n, path in enumerate(walks[:pending])})
         with closing(connection.open_reader(connection.store_path(stored), governed=False)) as reader:
             reader.execute("BEGIN")
@@ -1349,7 +1352,7 @@ def test_a_policy_without_a_class_scope_reads_no_lineage(stored, writer, monkeyp
         tx.execute("UPDATE store_meta SET value = '0' WHERE key = ?", (sensitivity_lineage.READY,))
     lineage_reads = []
     real_read = sensitivity_lineage._read
-    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, keys: lineage_reads.append(keys) or real_read(conn, keys))
+    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, root, keys: lineage_reads.append(keys) or real_read(conn, root, keys))
 
     restrict_external(stored, 'tags: ["private"]')
     assert withheld_from_external(stored, [CLINIC, SUMMARY, OPEN]) == {OPEN}
@@ -1370,7 +1373,7 @@ def test_a_release_decision_reads_lineage_in_statements_that_do_not_grow_with_it
     commit(writer, {CLINIC: LABELLED, **walks})
     lineage_reads = []
     real_read = sensitivity_lineage._read
-    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, keys: lineage_reads.append(len(keys)) or real_read(conn, keys))
+    monkeypatch.setattr(sensitivity_lineage, "_read", lambda conn, root, keys: lineage_reads.append(len(keys)) or real_read(conn, root, keys))
 
     assert withheld_from_external(stored, [CLINIC, *list(walks)[:2]]) == {CLINIC}
     few = len(lineage_reads)
