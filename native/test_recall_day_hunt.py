@@ -280,6 +280,32 @@ def test_a_date_in_another_form_is_named_and_placed_as_python_does(hunt, turn, d
     assert not (found := harness.difference(python, ours)), found
 
 
+@pytest.mark.parametrize("turn", ["What does Mara Quillon owe me?", "What is due today?", "Tide Log"],
+                         ids=["sum", "agenda", "ledger"])
+def test_a_ledger_that_claims_a_turn_in_several_languages_is_read(hunt, turn):
+    """A ledger's claims say the same in four languages. An engine that cannot fold one of these words, which none of its
+    turns holds, leaves every recall of the vault to Python."""
+    rows = [{"label": "Visit one", "day": "2030-02-14", "person": f"evermatter://memory/{day.MARA}", "amount": 2}]
+    python, ours = hunt.answers(DATED.replace("[owes]", "[долг, owes, χρέος, պարտք]"), rows, {"turn": turn})
+    assert ours is not None, hunt.counts
+    assert not (found := harness.difference(python, ours)), found
+
+
+@pytest.mark.parametrize("written", ["20300201T00:00:00Z", "2030-W05-5T0930+02"], ids=["packed", "week"])
+def test_a_plan_that_is_put_off_until_a_moment_in_another_form_is_served(hunt, written):
+    """The store takes these spellings of a moment and keeps them as written. One plan of this kind in the agenda leaves
+    every recall of the vault to Python, where the engine reads only the usual spelling."""
+    core = ("kind", "status", "lifecycle", "priority", "commitment", "horizon", "health", "parent", "area", "who", "reason")
+    fields = {"title": "{type: string, required: true}", **dict.fromkeys(core, "{type: string}"), "later": "{type: datetime}"}
+    declared = "view_mode: summary\nfollow_up: {owner: who, vault_owner: [me], deferred_until: later, deferral_note: reason}\n"
+    plan = {"title": "Mend the lamp", "kind": "outcome", "status": "active", "commitment": "committed", "horizon": "week",
+            "who": "me", "later": written, "reason": "after the frost"}
+    python, ours = hunt.answers(declared, [plan], {"turn": "What is due today?"}, fields)
+    assert written in json.dumps(python["agenda"]), python["agenda"]
+    assert ours is not None, hunt.counts
+    assert not (found := harness.difference(python, ours)), found
+
+
 def test_a_recall_with_a_purpose_shows_the_collections_that_python_shows(hunt):
     """The person asks for the tide log, and the agent names a purpose. Python then shows no ledger and says that memory
     could not search everything. An engine that shows the ledger says nothing of a gap."""

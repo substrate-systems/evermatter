@@ -61,7 +61,7 @@ impl Part for Packet {
         let mut generation: Vec<(String, J)> = Vec::new();
         let opened = [
             ("freshness_key", J::str(&recall.stamp)),
-            ("index_generation", J::Int(recall.anchors.token.1)),
+            ("index_generation", J::Int(recall.anchors.token.generation())),
             ("roles_hash", J::Null),
             ("continuity", J::str(&recall.asked.token.state)),
         ];

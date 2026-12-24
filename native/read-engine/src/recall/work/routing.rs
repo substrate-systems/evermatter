@@ -68,10 +68,14 @@ impl Vocabulary {
         (turn.contains(&best.title) || turn.intersection(&best.claims).any(|word| tells(&word))).then_some(best)
     }
 
-    /// `normalize_terms`.
+    /// `normalize_terms`, which folds a value twice: once as a whole, and once more to part its words.
     fn terms<'v>(&self, values: impl Iterator<Item = &'v str>) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
-        for word in values.flat_map(|value| parts(&words::folded(value))) {
+        let fold = |value: &str| {
+            let once = words::folded(value);
+            if once.is_ascii() { once } else { words::folded(&words::separated(&once)) }
+        };
+        for word in values.flat_map(|value| parts(&fold(value))) {
             if self.tells(&word) {
                 found.insert(self.singular(word));
             }
