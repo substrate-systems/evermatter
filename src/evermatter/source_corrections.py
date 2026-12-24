@@ -247,6 +247,11 @@ def _receipt(root: Path, reference: str) -> tuple[dict | None, vault.PathGuard]:
     return entry, guard
 
 
+def receipt_text(entry: dict) -> str:
+    """The stored form of a receipt."""
+    return json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+
+
 def has_correction(root: Path, metadata: dict) -> bool:
     """Inspect only an already-admitted page's deterministic correction slot."""
     identity = memory_refs.read_identity(metadata).id
@@ -619,7 +624,7 @@ class CorrectionPlan:
             "expected_hash": self.correction["expected_hash"], "reason": self.correction["reason"],
             "timestamp": timestamp,
         }
-        text = json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":")) + "\n"
+        text = receipt_text(entry)
         if len(text.encode("utf-8")) > RECEIPT_MAX_BYTES:
             raise ValueError("INVALID_SOURCE_CORRECTION: correction receipt exceeds its byte limit")
         return vault.PlannedWrite(

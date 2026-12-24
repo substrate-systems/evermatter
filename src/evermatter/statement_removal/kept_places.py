@@ -20,20 +20,37 @@ from .. import (
     media_engines,
     media_types,
     originals,
+    pointer_write,
     privacy_log,
+    query_log,
+    relation_review,
     reserved_paths,
+    source_corrections,
+    source_imports,
     structured_collections,
     voice_profiles,
 )
-from ..collection_store import ownership
 from ..collection_store.owner import _FOREIGN_PREFIX
-from ..collection_store.preview import bound_writer, production_bound
 from ..forget import folders
 from ..governance.policy import governance_root
+from ..state_paths import vault_state_dir
 from ..trash_metadata import is_trash_path
-from . import deletion, memory, replies, store_kept
+from . import (
+    activity_log,
+    deletion,
+    file_collections,
+    index_lists,
+    memory,
+    pointer_records,
+    recap_journals,
+    receipts,
+    replies,
+    review_reasons,
+    store_kept,
+)
 from .progress import Progress
-from .report import KEPT_UNSHOWN, Outcome, named, stays
+from .report import KEPT_LETTERS, KEPT_UNSHOWN, Outcome, named, stays
+from .rewriting import Paths
 from .wordings import Wordings
 
 _FACES, _VOICES = "faces_of_removed", "voices_of_removed"
@@ -67,7 +84,7 @@ def named_places(root: Path, wordings: Wordings, *, progress: Progress) -> list[
             *_people(root, wordings, progress.get(_FACES, ())),
             *_voices(root, wordings, bool(progress.get(_VOICES))),
             *_collections(root, wordings, in_files),
-            *_files(root, wordings, in_files),
+            *_files(root, wordings, in_files, Paths(root, wordings, progress)),
         ]
 
 
@@ -99,13 +116,8 @@ def _collections(root: Path, wordings: Wordings, in_files: set[str]) -> Iterator
 
     The folders of the former go into ``in_files``: each is named once, with every file in it.
     """
-    writer = bound_writer(root)
-    proof = ownership.current(root, conn=None if writer is None else writer.connection,
-                              private=writer is not None and not production_bound(root))
-    unreadable: list[structured_collections.UnreadableManifest] = []
-    as_files = structured_collections.discover_file_manifests(root, proof, lambda _path: True, unreadable)
-    everything, others = structured_collections.discover_collections_with_errors(root, reject_duplicates=False)
-    for path in sorted({manifest.path for manifest in (*unreadable, *others)}):
+    as_files, unreadable, everything = file_collections.find(root)
+    for path in unreadable:
         folder = PurePosixPath(path).parent.as_posix()
         in_files.add(folder)
         found = [(file, deletion.read(root, file)) for file in deletion.tree(root, folder)]
@@ -132,7 +144,7 @@ def _files_of(root: Path, manifest: structured_collections.CollectionManifest) -
                                *deletion.tree(root, folder.as_posix()))))
 
 
-def _files(root: Path, wordings: Wordings, in_files: Collection[str]) -> Iterator[Outcome]:
+def _files(root: Path, wordings: Wordings, in_files: Collection[str], paths: Paths) -> Iterator[Outcome]:
     """Every file that a search reads and that no page, bin entry or saved original stands for."""
     # Named above by person, and row by row by the replies' own cleaner.
     spoken = {face_store.people_path(root), voice_profiles.voice_profiles_path(root)}
@@ -150,11 +162,12 @@ def _files(root: Path, wordings: Wordings, in_files: Collection[str]) -> Iterato
             yield Outcome(place, "stays", _UNREADABLE)
         elif held and not (in_memory and _saved_original(root, file.rel)):
             rebuilt = places.rank(file) == folders.LAST
-            need = "it is built from what stays" if rebuilt else _need(root, file)
+            whole = _held(file, wordings, whole=True) is not False
+            need = "it is built from what stays" if rebuilt else _need(root, file, paths, whole)
             if need == _NO_CLEANER and places.hidden(file):
                 yield Outcome(place, "stays", f"{need}; {KEPT_UNSHOWN}")
             else:
-                yield stays(place, _held(file, wordings, whole=True) is not False, need)
+                yield stays(place, whole, need)
 
 
 def _saved_original(root: Path, rel: str) -> bool:
@@ -175,30 +188,56 @@ def _stands_elsewhere(rel: str, in_files: Collection[str]) -> bool:
     )
 
 
-def _need(root: Path, file: folders.File) -> str:
+def _need(root: Path, file: folders.File, paths: Paths, whole: bool) -> str:
+    """Why a file still holds the words after every cleaner ran."""
     curation = governance_root(root) / "curation"
     if file.path.is_relative_to(curation / "runs"):
         return "the name and the approval of a clean-up run come from its exact text, so the record stays"
-    if file.path.is_relative_to(curation / "episodes") and _carries_plan(file.path):
-        return "this recap journal carries the plan of a clean-up run, whose approval comes from its exact text"
+    if file.path.is_relative_to(curation / "episodes"):
+        if _carries_plan(file.path):
+            return "this recap journal carries the plan of a clean-up run, whose approval comes from its exact text"
+        because = recap_journals.kept_because(root, file.path, paths.wordings)
+        return _NO_CLEANER if because is None else because if whole else KEPT_LETTERS
     if file.path.is_relative_to(governance_root(root) / "events"):
         return "a permission receipt is part of the legal trail and is never changed"
     if file.path.name.startswith(_FOREIGN_PREFIX):
         return "this is the only record of what another computer wrote; the person can delete it once the conflict is settled"
-    return _NO_CLEANER
+    kept = _kept_by_its_cleaner(root, file, paths)
+    return _NO_CLEANER if kept is None else kept if whole else KEPT_LETTERS
+
+
+def _kept_by_its_cleaner(root: Path, file: folders.File, paths: Paths) -> str | None:
+    """What the cleaner of a log, listing, receipt or record leaves in it; None where none of them applies."""
+    searches = query_log.past_search_files()
+    if file.path in searches:
+        return KEPT_LETTERS
+    if file.folder.role == folders.MEMORY and memory.is_activity_log(file.rel):
+        return activity_log.KEPT
+    if file.path in {root / rel for rel in index_lists.paths()}:
+        return index_lists.KEPT
+    state, reviews = vault_state_dir(root), relation_review.review_root(root)
+    kept = next((need for folder, need in (
+        (source_corrections.receipt_root(root), receipts.KEPT), (source_imports.receipt_root(root), receipts.KEPT),
+        (reviews, review_reasons.KEPT), (state / pointer_write.STORE, pointer_records.KEPT),
+        (state / pointer_write.OPERATIONS, pointer_records.KEPT),
+    ) if file.path.is_relative_to(folder)), None)
+    return kept if kept is not None and paths.only_names(_parsed(file.path)) else None
 
 
 def _carries_plan(path: Path) -> bool:
+    return recap_journals.carries_plan(_parsed(path))
+
+
+def _parsed(path: Path) -> Any:
+    """What a JSON file holds; its text where it does not parse."""
     try:
-        return _has_key(json.loads(path.read_text("utf-8")), "plan_id")
+        text = path.read_text("utf-8")
     except (OSError, ValueError):
-        return False
-
-
-def _has_key(value: Any, key: str) -> bool:
-    if isinstance(value, dict):
-        return key in value or any(_has_key(item, key) for item in value.values())
-    return isinstance(value, list) and any(_has_key(item, key) for item in value)
+        return None
+    try:
+        return json.loads(text)
+    except ValueError:
+        return text
 
 
 def _held(file: folders.File, wordings: Wordings, *, whole: bool = False) -> bool | None:

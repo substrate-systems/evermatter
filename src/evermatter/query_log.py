@@ -39,11 +39,14 @@ import json
 import logging
 import os
 import re
-from collections.abc import Iterator, Mapping
+import shutil
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
+
+from filelock import FileLock, Timeout
 
 from . import read_door
 from .logging_config import resolve_log_dir
@@ -83,6 +86,12 @@ _DEFAULT_JSONL_MAX_MB = 64.0
 _STAT_RESYNC_EVERY = 100
 _size_cache: dict[str, int] = {}
 _append_counts: dict[str, int] = {}
+#: How long a writer waits for another one of the same file; each holds it for one line or one rename.
+_LOCK_SECONDS = 10.0
+#: The library looks again only every 50 ms, which a search that ends beside another one would wait.
+_LOCK_POLL_SECONDS = 0.002
+#: How often a file is read again because it was rotated while its lines were checked.
+_KEEP_TRIES = 5
 
 
 def current_log_dir() -> Path:
@@ -153,17 +162,82 @@ def _rotate_if_needed(path: Path) -> None:
     _size_cache[key] = 0
 
 
+def _writing(path: Path) -> FileLock:
+    """The lock that every process holds while it adds a line to `path`, rotates it or replaces it."""
+    return FileLock(f"{path}.lock", timeout=_LOCK_SECONDS, poll_interval=_LOCK_POLL_SECONDS)
+
+
 def _append(path: Path, obj: dict) -> None:
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        _rotate_if_needed(path)
         line = json.dumps(obj, ensure_ascii=False) + "\n"
-        with path.open("a", encoding="utf-8") as f:
-            f.write(line)
-        key = str(path)
-        _size_cache[key] = _size_cache.get(key, 0) + len(line.encode("utf-8"))
+        with _writing(path):
+            _rotate_if_needed(path)
+            with path.open("a", encoding="utf-8") as f:
+                f.write(line)
+            key = str(path)
+            _size_cache[key] = _size_cache.get(key, 0) + len(line.encode("utf-8"))
     except Exception as e:  # noqa: BLE001 — logging must never raise
         log.debug("query_log append to %s failed: %s", path.name, e)
+
+
+def past_search_files() -> tuple[Path, Path]:
+    """The file that takes the next search, and the one before it."""
+    current = _target(QUERIES_PATH, "queries.jsonl")
+    return current, current.with_name(current.name + ".1")
+
+
+def keep_past_searches(stays: Callable[[str], bool]) -> bool:
+    """Delete each past search whose line `stays` refuses, in the current file and in the one before it.
+
+    False when a file could not be replaced, and then it holds every line it held. The current file goes first: when
+    it is rotated meanwhile, its lines are in the other one, which is read after it.
+    """
+    files = past_search_files()
+    return all([_keep_lines(path, files[0], stays) for path in files])
+
+
+def _keep_lines(path: Path, current: Path, stays: Callable[[str], bool]) -> bool:
+    """Replace `path` whole by its lines that stay. Only the lines added meanwhile are read under the writers' lock."""
+    beside = path.with_name(path.name + ".kept")
+    for _attempt in range(_KEEP_TRIES):
+        dropped = 0
+        try:
+            with path.open("rb") as source, beside.open("wb") as kept:
+                shutil.copymode(path, beside)
+
+                def keep(line: bytes) -> int:
+                    if stays(line.decode("utf-8", errors="replace")):
+                        kept.write(line)  # noqa: B023 - called within this pass only
+                        return 0
+                    return 1
+
+                read = 0
+                for line in source:
+                    if not line.endswith(b"\n"):
+                        break  # A writer is adding it at this moment.
+                    dropped += keep(line)
+                    read += len(line)
+                with _writing(current):
+                    if not os.path.samestat(os.fstat(source.fileno()), path.stat()):
+                        continue
+                    source.seek(read)
+                    dropped += sum(keep(line) for line in source)
+                    if dropped:
+                        kept.flush()
+                        os.fsync(kept.fileno())
+                        kept.close()
+                        source.close()
+                        os.replace(beside, path)
+                        _size_cache.pop(str(path), None)
+                    return True
+        except FileNotFoundError:
+            return True
+        except (OSError, Timeout):
+            return False
+        finally:
+            beside.unlink(missing_ok=True)
+    return False
 
 
 def _now_iso() -> str:

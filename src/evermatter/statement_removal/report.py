@@ -21,6 +21,7 @@ LOST_ORIGINAL = "proof of the imported original"
 LOST_CORRECTION = "number in a correction receipt"
 LOST_GRANT = "number in a release grant"
 LOST_ORIGIN_NOTES = "origin notes that bind this source"
+LOST_POINTER_UNDO = "undo of a pointer correction"
 LOST_OUTSIDE_LINKS = "links from outside to the old name"
 
 #: Why a place stays as it was.

@@ -799,9 +799,14 @@ def draft_token_hash(value: object) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
 
+def review_root(vault_root: Path) -> Path:
+    """The folder of the creation receipts, with the decisions of each page below it."""
+    return Path(managed_root(Path(vault_root)), *REVIEW_FOLDER)
+
+
 def review_artifact_path(vault_root: Path, page_identity: str) -> Path:
     identity = _canonical_id(page_identity, code="RELATION_REVIEW_INVALID_ID")
-    return Path(managed_root(Path(vault_root)), *REVIEW_FOLDER) / f"{identity}.json"
+    return review_root(vault_root) / f"{identity}.json"
 
 
 def _lifecycle_reference(page_identity: str, name: str) -> str:
@@ -1580,8 +1585,8 @@ class _LifecycleTrashSidecar:
     guard: vault.PathGuard
 
 
-def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
-    """The identities whose lifecycle directory holds a slot, listed from the store of a store-mode
+def _stored_lifecycle_identities(root: Path) -> tuple[tuple[str, tuple[str, ...]], ...] | None:
+    """The identities with a lifecycle directory and the names in it, listed from the store of a store-mode
     vault; None when the store does not serve the review folder, and the caller lists the disk.
 
     A slot that the projector has not written yet is listed, and one that a commit deleted is not,
@@ -1594,7 +1599,7 @@ def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
     folder = managed_join(f"{'/'.join(REVIEW_FOLDER)}/lifecycle")
     if not read.serves(root, f"{folder}/prepared.json"):
         return None
-    identities: list[str] = []
+    identities: list[tuple[str, tuple[str, ...]]] = []
     with read.snapshot(root) as view:
         children = list(islice(view.children(folder), _LIFECYCLE_MAX_IDENTITIES + 1))
         if len(children) > _LIFECYCLE_MAX_IDENTITIES:
@@ -1616,18 +1621,22 @@ def _stored_lifecycle_identities(root: Path) -> tuple[str, ...] | None:
                     "lifecycle identity directory is unsafe",
                 )
             names, _ = _stored_slot_names(view, f"{folder}/{identity}", None)
-            if "prepared.json" in names:
-                identities.append(identity)
+            identities.append((identity, tuple(names)))
     return tuple(identities)
 
 
 def list_lifecycle_prepared_identities(vault_root: Path) -> tuple[str, ...]:
-    """Enumerate bounded lifecycle UUID directories, then direct-load each slot."""
+    """The identities whose lifecycle directory holds a slot."""
+    return tuple(identity for identity, names in list_lifecycle_identities(vault_root) if "prepared.json" in names)
+
+
+def list_lifecycle_identities(vault_root: Path) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Enumerate bounded lifecycle UUID directories with the names of the slot and decisions in each."""
     root = Path(vault_root).absolute()
     stored = _stored_lifecycle_identities(root)
     if stored is not None:
         return stored
-    identities: list[str] = []
+    identities: list[tuple[str, tuple[str, ...]]] = []
     with _open_review_directory(
         root,
         nested=("lifecycle",),
@@ -1664,8 +1673,7 @@ def list_lifecycle_prepared_identities(vault_root: Path) -> tuple[str, ...]:
                     "lifecycle identity directory is unsafe",
                 )
             _, names, _ = _inspect_lifecycle_identity(root, identity)
-            if "prepared.json" in names:
-                identities.append(identity)
+            identities.append((identity, names))
     return tuple(identities)
 
 

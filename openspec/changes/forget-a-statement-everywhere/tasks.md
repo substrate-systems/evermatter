@@ -44,10 +44,10 @@
 
 ## 4. Piece 3: logs, receipts, journals, past searches and restore
 
-- [ ] 4.1 Write failing tests for the activity log, its archives, the index files, correction and import receipts, pointer-write records with their operation maps, and review decision reasons.
-- [ ] 4.2 Clean those places so that only the words change. For the reason of a review decision, write its new numbers and those of the prepared slot in one batch, and prove an edit of the page afterwards.
-- [ ] 4.3 Cut recap journals, compute their numbers again and refuse the next step of a recap in progress.
-- [ ] 4.4 Delete past-search lines that hold the words.
+- [x] 4.1 Write failing tests for the activity log, its archives, the index files, correction and import receipts, pointer-write records with their operation maps, and review decision reasons.
+- [x] 4.2 Clean those places so that only the words change. For the reason of a review decision, write its new numbers and those of the prepared slot in one batch, and prove an edit of the page afterwards.
+- [x] 4.3 Cut recap journals, compute their numbers again and refuse the next step of a recap in progress.
+- [x] 4.4 Delete past-search lines that hold the words.
 - [ ] 4.5 Say after a restore which removals may be back.
 - [ ] 4.6 Run the acceptance points again, add the user note and get two independent reviews.
 - [ ] 4.7 Sync the deltas into the current specs and archive this change.

@@ -29,12 +29,14 @@ WORDS = "Mira swims daily"
 SENTENCE = f"{WORDS} before work."
 OBSERVATION = "## Observations\n\n- [operating constraint] Keep retries bounded #reliability"
 OUTSIDER = RequestPrincipal(audience_id="external", surface="mcp", resolved=True)
-#: What other pieces of the same change clean: the listings and the activity log, by title and reason,
-#: and the free pages of the store file, whose pages and journal ``_tables_holding`` reads as rows.
-OTHER_PIECES = frozenset({
-    "Knowledge Base/index.md", "Knowledge Base/Sources/index.md", "Knowledge Base/log.md",
+#: The free pages of the store file have a cleaner of their own; ``_tables_holding`` reads its pages and journal as rows.
+STORE_FILES = frozenset({
     "Knowledge Base/_Collections/collections.sqlite", "Knowledge Base/_Collections/collections.sqlite-wal",
 })
+#: What the removal of a page leaves to the cleaners of the listings and the activity log as well.
+OTHER_PIECES = STORE_FILES | {
+    "Knowledge Base/index.md", "Knowledge Base/Sources/index.md", "Knowledge Base/log.md",
+}
 
 stored, writer, served = read_write.stored, read_write.writer, write_path.served
 
@@ -157,24 +159,24 @@ class Memory:
         assert shows is not None
         return {rel for rel in stored_memory.pages(self.root) if shows(rel)}
 
-    def holding(self, *words: str) -> list[str]:
-        """Every file and store table of the memory in which one of ``words`` stands in any form."""
+    def holding(self, *words: str, others: frozenset[str] = OTHER_PIECES) -> list[str]:
+        """Every file and store table of the memory in which one of ``words`` stands in any form, without ``others``."""
         found = []
         for path in sorted(self.root.rglob("*")):
             rel = path.relative_to(self.root).as_posix()
-            if rel in OTHER_PIECES:
+            if rel in others:
                 continue
             if holds(rel.encode(), words) or path.is_file() and holds(path.read_bytes(), words):
                 found.append(rel)
         if self.stored:
-            found += self._tables_holding(words)
+            found += self._tables_holding(words, others)
         return found
 
-    def _tables_holding(self, words: tuple[str, ...]) -> list[str]:
+    def _tables_holding(self, words: tuple[str, ...], others: frozenset[str]) -> list[str]:
         with read.snapshot(self.root) as view:
             pages_held = [
                 f"store:{page.path}" for page in view.pages()
-                if page.path not in OTHER_PIECES
+                if page.path not in others
                 and (holds(page.path.encode(), words) or holds(view.page(page.path).body, words))
             ]
         with closing(connection.open_reader(connection.store_path(self.root))) as reader:

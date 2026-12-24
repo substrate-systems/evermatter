@@ -342,6 +342,24 @@ def pending_file_commit_witness(path: Path) -> Path:
     return path.with_suffix(_PENDING_COMMIT_WITNESS_SUFFIX)
 
 
+def rebind_commit_witnesses(vault_root: Path, before: str, after: str) -> None:
+    """Let each witness of the receipt with number `before` prove the same receipt once its number is `after`."""
+    from .state_paths import vault_state_dir
+
+    store = vault_state_dir(vault_root) / SOURCE_STORE_DIRNAME
+    for path in sorted(store.glob(f"*{_COMMIT_WITNESS_SUFFIX}")):
+        try:
+            proves = json.loads(path.read_text(encoding="utf-8")) == {"receipt_sha256": before}
+        except (OSError, ValueError):
+            continue
+        if proves:
+            with private_state.stage_record(
+                store, path.stem, {"receipt_sha256": after}, temp_suffix=".tmp", durable=True,
+            ) as temporary:
+                os.replace(temporary, path)
+            private_state.sync_directory(store)
+
+
 def _capsule_hex(value: str) -> bool:
     """The capsule half of a gateway's composite secret: lowercase hex that re-encodes to itself (D2)."""
     try:

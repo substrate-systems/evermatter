@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
@@ -134,6 +134,41 @@ def _apply_event(state: Mapping[str, Any], event: Mapping[str, Any]) -> dict[str
             raise _error("EPISODE_TRANSITION_INVALID", "accepted outcome differs from command")
         return model.reconcile_leaf(state, outcome)
     return model.attest_postcommit(state, args["input_revision"], args["leaf_ids"])
+
+
+def _chained(journal: Mapping[str, Any]) -> dict[str, Any]:
+    """`journal` with its root hash and the hashes that chain its events computed from what it holds."""
+    result = model._copy(journal)
+    digest = result["root_hash"] = model._hash(
+        f"exomem-episode-journal-v{result['version']}",
+        {key: value for key, value in result.items() if key not in {"transitions", "root_hash"}},
+    )
+    for event in result["transitions"]:
+        event["previous_hash"] = digest
+        digest = event["hash"] = model._hash(
+            "exomem-episode-event-v1", {key: value for key, value in event.items() if key != "hash"}
+        )
+    return result
+
+
+def stored(vault_root: Path) -> Iterator[tuple[EpisodeStore, str, dict[str, Any]]]:
+    """Every journal that reads as one, of each owner, with its store and its episode id."""
+    root = EpisodeStore(vault_root).root
+    for path in sorted(root.rglob("*.json")):
+        found = at_path(vault_root, path)
+        if found is not None:
+            yield found
+
+
+def at_path(vault_root: Path, path: Path) -> tuple[EpisodeStore, str, dict[str, Any]] | None:
+    """The journal in one file with its store and its episode id; None for a file that is no valid journal."""
+    try:
+        store = EpisodeStore(vault_root)
+        store = EpisodeStore(vault_root, owner_audience_id=store.curation._read_json(path).get("owner_audience_id"))
+        journal, _current = store._load(path.stem)
+        return (store, path.stem, journal) if store.path(path.stem) == path else None
+    except (curation.CurationError, model.EpisodeError, AttributeError):
+        return None
 
 
 class EpisodeStore:
@@ -304,6 +339,22 @@ class EpisodeStore:
             raise _error(
                 "EPISODE_STORE_WRITE_FAILED", "episode history write was refused"
             ) from error
+
+    def rewrite(self, identity: str, change: Callable[[dict[str, Any]], dict[str, Any]]) -> bool:
+        """Put `change` of a journal in its place, chained anew. False when nothing changed.
+
+        The result replays under every rule of a journal, or nothing is written. Its digest is another one, so a
+        session that is writing this episode has its next step refused until it reads the journal again.
+        """
+        with self._guard():
+            prior, _current = self._load(identity)
+            journal = change(prior)
+            if journal == prior:
+                return False
+            journal = _chained(journal)
+            self._reconstruct(identity, journal)
+            self._write(identity, journal, curation._digest(prior))
+            return True
 
     def create(self, key: str, input_evidence: Mapping[str, Any]) -> dict[str, Any]:
         """Retain already-authorized minimal evidence without resetting an episode."""

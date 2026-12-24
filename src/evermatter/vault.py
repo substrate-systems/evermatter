@@ -13088,6 +13088,11 @@ def _find_log_separator(log_text: str) -> tuple[int, str]:
     return -1, "\n---\n"
 
 
+def operation_line(provenance: dict[str, Any]) -> str:
+    """The operation record of a log entry, as the one line that stands inside its fence."""
+    return json.dumps(provenance, ensure_ascii=False, sort_keys=True).replace("`", "\\u0060")
+
+
 def prepend_log_entry(
     log_text: str,
     *,
@@ -13114,7 +13119,7 @@ def prepend_log_entry(
     new_entry = f"## [{date_iso}] {op} | {title}\n\n{rendered_body}\n"
     if provenance is not None:
         # The fixed fence token versions the operation-log protocol, not vocabulary.
-        encoded = json.dumps(provenance, ensure_ascii=False, sort_keys=True).replace("`", "\\u0060")
+        encoded = operation_line(provenance)
         # Keeps its bytes: stored or signed data derives from it, so the rename never changes it.
         new_entry += f"\n```exomem-operation-v1\n{encoded}\n```\n"
     new_entry = with_newline(new_entry, newline)

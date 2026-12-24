@@ -540,6 +540,8 @@ def require_preview(
 
 #: The stem suffix of a record written before its commit and not yet published.
 _PENDING = ".pending"
+#: The field of a record that a removal took words from (`without_undo`).
+_CUT = "cut"
 
 
 def new_record_id() -> str:
@@ -711,8 +713,35 @@ def _read_record(path: Path) -> dict[str, Any] | None:
     return loaded if isinstance(loaded, dict) else None
 
 
+def stored_records(vault_root: Path, dirname: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Each readable record of `STORE` or map of `OPERATIONS` with its stem, the pending ones included."""
+    from .state_paths import vault_state_dir
+
+    for path in sorted((vault_state_dir(vault_root) / dirname).glob("*.json")):
+        if (loaded := _read_record(path)) is not None:
+            yield path.stem, loaded
+
+
+def replace_record(vault_root: Path, dirname: str, stem: str, document: Mapping[str, Any]) -> None:
+    """Put `document` in the place of a stored record or map, whole and durably."""
+    store = private_state.store(vault_root, dirname)
+    private_state.write_record(store, stem, dict(document), temp_suffix=".tmp", durable=True)
+    private_state.sync_directory(store)
+
+
+def without_undo(loaded: Mapping[str, Any]) -> dict[str, Any]:
+    """A record from which a removal took words. It keeps its check numbers and can restore nothing."""
+    return {**loaded, _CUT: True}
+
+
 def reverted_text(loaded: Mapping[str, Any], current: str) -> str:
     """The page's recorded before bytes, rebuilt from `current`, which must hold the after hash."""
+    if loaded.get(_CUT):
+        raise PointerWriteError(
+            "POINTER_RECORD_CUT",
+            "words were removed on request from the record of this pointer write, so it can no longer be "
+            "reverted. Nothing was changed; make a new correction instead",
+        )
     if vault.content_hash(current) != loaded.get("after_hash"):
         raise PointerWriteError(
             "POINTER_REVERT_STALE",
