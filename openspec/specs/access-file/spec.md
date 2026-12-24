@@ -48,7 +48,7 @@ A file that exists and cannot be opened, a link whose target is gone included, S
 - **THEN** every page is excluded, and the owner's refusals say why
 
 ### Requirement: The owner hears that the access file has a fault
-While `_access.yaml` has a fault or cannot be opened, each result object and each refusal that the owner's assistant receives over MCP, and each successful REST result object, SHALL have an `access_warning` that names the fault and the rules that apply, and `evermatter doctor` SHALL fail with the same text. The text SHALL quote nothing from the file. No other caller SHALL receive the field.
+While `_access.yaml` has a fault or cannot be opened, each result object and each refusal that the owner's assistant receives over MCP, a media reply excepted, and each successful REST result object, SHALL have an `access_warning` that names the fault and the rules that apply, and `evermatter doctor` SHALL report the same text as a failure that stops no upgrade or restart. The text SHALL quote nothing from the file. No other caller SHALL receive the field.
 
 #### Scenario: The owner searches beside a file with a fault
 - **WHEN** the owner's assistant searches while the file does not parse

@@ -758,7 +758,9 @@ def _check_access_file(vault_root: Path | None) -> list[DoctorCheck]:
         return []  # `vault.layout` reports it; without a layout nothing says where the file is.
     if fault is None:
         return []
-    return [_check("vault.access_file", "fail", fault, f"Correct `{access.ACCESS_FILENAME}` in the managed folder.")]
+    # The rules in force go on while the service runs, and only a running service can tell the owner.
+    return [_check("vault.access_file", "fail", fault, f"Correct `{access.ACCESS_FILENAME}` in the managed folder.",
+                   blocks_start=False)]
 
 
 def _check_filename_style(vault_root: Path | None) -> list[DoctorCheck]:

@@ -39,7 +39,7 @@ from pathlib import Path
 
 import yaml
 
-from .kbdir import Layout, kb_dirname, managed_root, managed_split, managed_split_parts
+from .kbdir import Layout, managed_root, managed_root_rel, managed_split, managed_split_parts
 
 log = logging.getLogger(__name__)
 
@@ -441,7 +441,7 @@ def _entry_fault(entry: yaml.Node, *, alone: bool) -> str | None:
         return "reads as one folder name; write each folder on its own line after a dash"
     if "*" in entry.value:
         return "holds a `*`, which matches nothing; name the folder alone"
-    if _slashes(entry.value).casefold() == kb_dirname().casefold():
+    if _slashes(entry.value).casefold() == managed_root_rel(layout=Layout.NESTED).casefold():
         return "names the whole managed folder; name a folder inside it"
     return None
 

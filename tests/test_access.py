@@ -560,9 +560,25 @@ def test_rules_beside_a_fault_outlast_the_next_slip(
 
 @pytest.mark.skipif(os.name == "nt", reason="a link needs a privilege there")
 def test_a_link_to_a_missing_file_is_a_file_that_cannot_be_opened(vault: Path) -> None:
+    from evermatter import read_engine_client
+    from evermatter.relayout import disclosure
+
+    assert read_engine_client._access_frame(vault)["harmless"] is None
     (vault / "Knowledge Base" / "_access.yaml").symlink_to(vault / "gone.yaml")
     assert access.access_tier(vault, "Knowledge Base/Notes/open.md") == access.TIER_EXCLUDED
     assert "cannot be opened" in access.unread_rules(vault)
+    # To the Rust engine a missing file is None, so a None here would let it serve a page that Python hides.
+    assert read_engine_client._access_frame(vault)["harmless"] is not None
+    assert disclosure._load_access(vault)[0] == disclosure.STATE_UNKNOWN
+
+
+def test_a_fault_in_the_access_file_stops_no_upgrade(vault: Path) -> None:
+    """Catches a doctor row that fails the preflight of an upgrade, which has stopped the service by then."""
+    from evermatter import doctor
+
+    _write_cfg(vault, "version: 1\nexcluded: [Private]\n")
+    (check,) = doctor._check_access_file(vault)
+    assert check.status == "fail" and not check.blocks_start
 
 
 def test_the_owner_hears_that_the_file_cannot_be_opened(vault: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -329,9 +329,12 @@ def _translated_policy(
 def _load_access(root: Path) -> tuple[str, dict[str, list[str]], str, str | None]:
     """The `_access.yaml` tiers, read from the bytes on disk, with their state."""
     nothing: dict[str, list[str]] = {"readonly": [], "excluded": []}
+    path = access.access_config_path(root)
     try:
-        raw = access.access_config_path(root).read_bytes()
+        raw = path.read_bytes()
     except FileNotFoundError:
+        if path.is_symlink():
+            return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} is a link to a file that is gone", None
         return STATE_NONE, nothing, f"no {access.ACCESS_FILENAME}", None
     except OSError as error:
         return STATE_UNKNOWN, nothing, f"{access.ACCESS_FILENAME} could not be read: {type(error).__name__}", None
