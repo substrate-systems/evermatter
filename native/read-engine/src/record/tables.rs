@@ -9,7 +9,7 @@ use rusqlite::{params, Connection};
 
 use crate::cells::MASK_BITS;
 use crate::json::J;
-use crate::note::{back, require};
+use crate::note::require;
 use crate::protocol::Reason::ArgsUnported;
 use crate::records::Kind;
 use crate::save::Refusal;
@@ -28,24 +28,25 @@ pub fn plan() -> String {
     .canonical()
 }
 
-/// The name of the codec that keeps a field of a type which one value can give (`native_layout`).
-fn codec(kind: Kind) -> Option<&'static str> {
+/// The name of the codec that keeps a field (`native_layout.Codec`).
+fn codec(kind: Kind) -> &'static str {
     match kind {
-        Kind::String => Some("text-v1"),
-        Kind::Number => Some("number-key-v1"),
-        Kind::Boolean => Some("boolean-v1"),
-        Kind::Date => Some("date-delta-v1"),
-        _ => None,
+        Kind::String | Kind::Link => "text-v1",
+        Kind::Integer | Kind::Number => "number-key-v1",
+        Kind::Boolean => "boolean-v1",
+        Kind::Date => "date-delta-v1",
+        Kind::Datetime => "instant-delta-v1",
+        Kind::Enum => "enum-json-id-v1",
+        Kind::Array | Kind::Object => "json-v1",
     }
 }
 
 /// Make the tables of the collection `id` and publish them. `basis` names the state that a page of a query goes on from.
 pub fn create(tx: &Connection, id: &str, fields: &[(&str, Kind)], basis: &str) -> Result<(), Refusal> {
-    // One mask holds the absent fields of the few that a row can declare.
-    require((1..=MASK_BITS.min(62)).contains(&fields.len()), ArgsUnported)?;
+    require(!fields.is_empty(), ArgsUnported)?;
     let mut fields = fields.to_vec();
     fields.sort_unstable_by_key(|(name, _)| *name);
-    let codecs = fields.iter().map(|(_, kind)| codec(*kind).map(J::str)).collect::<Option<Vec<_>>>();
+    let codecs = fields.iter().map(|(_, kind)| J::str(codec(*kind))).collect();
     let unread = J::Obj(
         fields.iter().map(|(name, _)| ((*name).to_owned(), J::Arr(vec![J::Arr(vec![J::str(*name)]), J::Int(0)]))).collect(),
     );
@@ -54,7 +55,7 @@ pub fn create(tx: &Connection, id: &str, fields: &[(&str, Kind)], basis: &str) -
         params![id, basis, unread.canonical()],
     )?;
     let layout = J::obj([
-        ("codecs", J::Arr(codecs.ok_or_else(|| back(ArgsUnported))?)),
+        ("codecs", J::Arr(codecs)),
         ("escape", J::str("json-escape-v1")),
         ("extent", J::str("canonical-values-bytes-v1")),
         ("fields", J::Arr(fields.iter().map(|(name, _)| J::str(*name)).collect())),
@@ -84,11 +85,20 @@ pub fn create(tx: &Connection, id: &str, fields: &[(&str, Kind)], basis: &str) -
 fn statements(id: &str, count: usize) -> Vec<String> {
     let plain = id.replace('-', "");
     let (versions, current) = (format!("tv_{plain}_{PAYLOAD}"), format!("cq_{plain}_{CURRENT}"));
-    let mut columns = vec!["values_bytes INTEGER NOT NULL".to_owned(), "m0 INTEGER NOT NULL".to_owned()];
+    let mut columns = vec!["values_bytes INTEGER NOT NULL".to_owned()];
+    // Each mask holds which of its fields are absent.
+    let masks = count.div_ceil(MASK_BITS);
+    columns.extend((0..masks).map(|at| format!("m{at} INTEGER NOT NULL")));
     columns.extend((0..count).map(|at| format!("v{at} ANY")));
     columns.push("r TEXT".to_owned());
-    let mut checks = vec!["CHECK (values_bytes >= 2)".to_owned(), format!("CHECK (m0 BETWEEN 0 AND {})", (1_i64 << count) - 1)];
-    checks.extend((0..count).map(|at| format!("CHECK ((m0 & {}) = 0 OR v{at} IS NULL)", 1_i64 << at)));
+    let mut checks = vec!["CHECK (values_bytes >= 2)".to_owned()];
+    checks.extend((0..masks).map(|at| {
+        let width = MASK_BITS.min(count - at * MASK_BITS);
+        format!("CHECK (m{at} BETWEEN 0 AND {})", (1_u64 << width) - 1)
+    }));
+    checks.extend((0..count).map(|at| {
+        format!("CHECK ((m{} & {}) = 0 OR v{at} IS NULL)", at / MASK_BITS, 1_u64 << (at % MASK_BITS))
+    }));
     checks.push("CHECK (r IS NULL OR json_valid(r) = 1 AND json_type(r) = 'object')".to_owned());
 
     let table = |name: &str, first: &[&str], key: &str, last: &[&str], options: &str| {

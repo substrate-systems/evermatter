@@ -12,8 +12,10 @@ mod change;
 mod cited;
 mod create;
 mod dates;
+mod declared;
 mod edit;
 mod fields;
+mod founded;
 mod governance;
 mod held;
 mod keys;
@@ -139,6 +141,9 @@ pub fn edit_record(request: &Request, store: &Connection) -> Result<Decision, Re
 }
 
 pub fn add_plan_item(request: &Request, store: &Connection) -> Result<Decision, Refusal> {
+    if request.args.get("operation").is_some() {
+        return change_records(request, store);
+    }
     decide(append::plan, request, store)
 }
 

@@ -4,18 +4,17 @@
 //! row. The append is the ordinary one, on the collection as the turn just stored it. The commit also leaves the intent
 //! that names the marker to come, and Python publishes the collection after it (`save_follow_create.py`).
 
-use std::path::{Path, PathBuf};
-
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::Connection;
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
 
+use super::founded::{Facts, Founding, Names, Page};
 use super::{
-    append, chain, is_plain, is_reason, object, planned, revise, stated, tables, timeline, transition, values, verify, Asker,
-    Rules, MAX_ROWS,
+    append, is_plain, is_reason, object, planned, revise, stated, timeline, transition, values, Asker, Profile, Rules,
+    MAX_ROWS,
 };
 use crate::calendar;
-use crate::derive::pyjson::{dumps, COMPACT, COMPACT_SORTED, DEFAULT, UNICODE};
+use crate::derive::pyjson::{dumps, UNICODE};
 use crate::derive::unicode::{casefold, class, is_alnum, is_mark, is_space, nfkc, split_space, strip, Class};
 use crate::derive::value::{load, Loaded, V};
 use crate::fold::{title_key, Unicode};
@@ -23,90 +22,16 @@ use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape, NameUnresolved, RegistrySkew, StoreClosed, StoreError};
 use crate::read::canonical_uuid;
-use crate::records::{from_value, header_text, Kind, Spec, State, PENDING_CREATE};
+use crate::records::{from_value, header_text, Kind, Spec, State};
 use crate::save::plan::{Plan, Turn};
 use crate::save::terminal::dashed;
 use crate::save::{Decision, Refusal, Request};
-use crate::sha256::hex_digest;
 use crate::yaml::{self, Y};
 
 /// The most columns of a line that PyYAML writes without a break.
 const WIDTH: usize = 80;
 /// The longest name of a field here. Python takes a longer one.
 const MAX_NAME: usize = 64;
-const SECOND: i64 = 1_000_000_000;
-
-/// `state.create` of the frame (`save_state_create.py`). None where only Python can make the collection.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Facts {
-    /// Whether the owner lets an agent start a collection unasked.
-    is_silent: bool,
-    /// When the activity log says that a collection of files was started so.
-    made: Vec<String>,
-    bounds: Bounds,
-    names: Names,
-    /// The path of a manifest, before and after the name of its folder.
-    path: (String, String),
-    /// The manifest and the page that shows it: before the id, up to the title, and up to the natural key.
-    text: [String; 3],
-    view: [String; 3],
-    /// The field of a page that says which version of which store it shows.
-    stamp: String,
-    /// The type of the new collection, and every type that ships, as the store must hold it.
-    #[serde(rename = "type")]
-    of: Type,
-    types: Vec<Shipped>,
-    marker: Marker,
-    /// The manifest and the rows' place of each collection that is kept in files.
-    files: Vec<(String, String)>,
-    /// The key of `store_meta` that says that the replica cannot be published.
-    held: String,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Bounds {
-    fields: usize,
-    creates: i64,
-    window_seconds: i64,
-    entries: usize,
-}
-
-/// What `vault.sanitize_title_filename` goes by.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Names {
-    reserved: String,
-    devices: Vec<String>,
-    max_length: usize,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Type {
-    name: String,
-    version: i64,
-}
-
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Shipped {
-    name: String,
-    version: i64,
-    text_hash: String,
-    declaration_hash: String,
-}
-
-/// The file that names the collections of the store, and what it will hold beside the new one.
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Marker {
-    path: String,
-    text: String,
-    target: Value,
-    entry: Value,
-}
 
 #[derive(Deserialize)]
 struct Call {
@@ -162,12 +87,12 @@ pub fn record(request: &Request, store: &Connection) -> Result<Decision, Refusal
     require(facts.is_silent, ArgsUnported)?;
     let draft = Draft::of(request, call, title, facts, rules)?;
     draft.is_free(store)?;
-    draft.has_room(store, request.given.at_ns)?;
+    draft.founding.has_room(store, request.given.at_ns)?;
     Ok(Decision::Commit(Box::new(draft.plan(request))))
 }
 
 /// Tell the door which collection the call made, or none: Python logs no write of a call that declares one.
-fn made(plan: &mut Plan, id: J) {
+pub(super) fn made(plan: &mut Plan, id: J) {
     if let Some(J::Obj(saved)) = plan.intents.last_mut() {
         saved.push(("collection_made".to_owned(), id));
     }
@@ -238,24 +163,8 @@ fn plain(request: &Request, args: &Value, made: Option<(&str, &str, Vec<String>)
 
 /// The collection as the row declares it.
 struct Draft {
-    facts: Facts,
-    vault: PathBuf,
-    id: String,
+    founding: Founding,
     title: String,
-    /// The folder of the collection, its manifest and the place of its rows.
-    folder: String,
-    manifest: String,
-    source: String,
-    natural_key: Vec<String>,
-    fields: Vec<(String, Kind)>,
-    text: String,
-    hash: String,
-    why: String,
-    request_id: String,
-    actor: String,
-    transition: String,
-    basis: String,
-    token: String,
     append: Request,
 }
 
@@ -310,119 +219,53 @@ impl Draft {
         let own = own_part(&natural_key, &fields).ok_or_else(|| back(ArgsUnported))?;
         let [before, between, after] = &facts.text;
         let text = format!("{before}{id}{between}{line}{after}{own}---\n");
+        let source = format!("{folder}/{}", source(after).ok_or_else(|| back(CollectionShape))?);
+        let page = {
+            let title = shown(&title).ok_or_else(|| back(ArgsUnported))?;
+            let [before, between, after] = &facts.view;
+            Page { head: format!("{before}{id}{between}{title}{after}{own}"), tail: "---\n".to_owned() }
+        };
+        let none = || J::Arr(Vec::new());
         Ok(Draft {
             append: plain(request, &request.args, Some((&id, &manifest, left)))?,
-            source: format!("{folder}/{}", source(after).ok_or_else(|| back(CollectionShape))?),
-            hash: hex_digest(text.as_bytes()),
-            vault: rules.vault,
-            why: call.why,
-            request_id: format!("{}:create", request.given.request_id),
-            actor: request.given.audience.clone(),
-            facts, id, title, folder, manifest, natural_key, fields, text, transition, basis, token,
+            title,
+            founding: Founding {
+                vault: rules.vault,
+                profile: Profile::Records,
+                pages: vec![format!("{source}/_summary.md")],
+                schema: object(vec![
+                    ("natural_key", J::Arr(natural_key.iter().map(J::str).collect())), ("fields", schema(&natural_key, &fields)),
+                ]).canonical(),
+                governance: J::obj([("classes", none()), ("projects", none()), ("tags", none())]).canonical(),
+                page,
+                references: Vec::new(),
+                heirs: Vec::new(),
+                is_dated: false,
+                is_scaffolded: true,
+                is_automatic: true,
+                warnings: Vec::new(),
+                arguments: J::obj([
+                    ("manifest_text", J::str(&text)), ("why", J::str(&call.why)), ("scaffold", J::Bool(true)),
+                    ("automatic", J::Bool(true)),
+                ]),
+                why: call.why,
+                request_id: format!("{}:create", request.given.request_id),
+                actor: request.given.audience.clone(),
+                facts, id, folder, manifest, source, natural_key, fields, text, transition, basis, token,
+            },
         })
     }
 
-    /// Whether nothing in the store or in the vault stands against the collection (`writer._create_collection`,
-    /// `admission._prepare_new`).
+    /// Whether nothing stands against the collection. Python answers a row that was served before.
     fn is_free(&self, conn: &Connection) -> Result<(), Refusal> {
-        let has = |query: &str, bound: &[&str]| -> Result<bool, Refusal> {
-            Ok(conn.query_row(&format!("SELECT EXISTS({query})"), rusqlite::params_from_iter(bound), |row| row.get(0))?)
-        };
-        require(!has(PENDING_CREATE, &[])?, StoreClosed)?;
-        require(!has("SELECT 1 FROM store_meta WHERE key=?", &[&self.facts.held])?, StoreClosed)?;
-        // Python answers a call that was served before.
-        let row = &self.append.given.request_id;
-        require(!has("SELECT 1 FROM txns WHERE request_id IN (?,?)", &[&self.request_id, row])?, ArgsUnported)?;
-        for shipped in &self.facts.types {
-            let held = conn.query_row(
-                "SELECT t.current_version,t.builtin,v.declaration_hash,v.declaration_json FROM collection_types t \
-                 JOIN collection_type_versions v ON v.name=t.name AND v.version=t.current_version WHERE t.name=?",
-                [&shipped.name],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            );
-            let held: Option<(i64, i64, String, String)> = held.optional()?;
-            let is_shipped = held.is_some_and(|(version, builtin, text, declaration)| {
-                version == shipped.version && builtin == 1 && text == shipped.text_hash
-                    && hex_digest(declaration.as_bytes()) == shipped.declaration_hash
-            });
-            require(is_shipped, CollectionShape)?;
-        }
-        let marker = std::fs::read(self.vault.join(&self.facts.marker.path)).map_err(|_| back(StoreClosed))?;
-        require(marker == self.facts.marker.text.as_bytes(), StoreClosed)?;
-        let store: String = conn.query_row("SELECT value FROM store_meta WHERE key='store_id'", [], |row| row.get(0))?;
-        require(self.facts.marker.target.get("store_id").and_then(Value::as_str) == Some(&store), StoreClosed)?;
-        self.is_apart(conn)?;
-        self.is_absent()
-    }
-
-    /// Whether no collection has its pages or its rows where the new one will have them.
-    fn is_apart(&self, conn: &Connection) -> Result<(), Refusal> {
-        let ours = folded(&self.folder);
-        let within = |path: &str, folder: &str| path.strip_prefix(folder).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
-        let mut held = conn.prepare("SELECT manifest_path FROM collections UNION SELECT source_path FROM collections")?;
-        let mut held = held.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<Vec<String>>>()?;
-        let named = self.facts.marker.target.get("collections").and_then(Value::as_array).ok_or_else(|| back(StoreClosed))?;
-        held.extend(named.iter().filter_map(|entry| entry.get("manifest_path")?.as_str().map(str::to_owned)));
-        for path in &held {
-            if within(&folded(path), &ours) {
-                return Err(if within(path, &self.folder) { Refusal::PathHeld } else { Refusal::CaseTwin });
-            }
-        }
-        let queued = "SELECT EXISTS(SELECT 1 FROM projection_state WHERE path>=?1||'/' AND path<?1||'0')";
-        let is_queued: bool = conn.query_row(queued, [&self.folder], |row| row.get(0))?;
-        let is_shared = self.facts.files.iter().any(|(manifest, source)| {
-            let (manifest, source) = (folded(manifest), folded(source));
-            within(&manifest, &ours) || within(&source, &ours) || within(&ours, &source)
-        });
-        if is_queued || is_shared { Err(Refusal::PathHeld) } else { Ok(()) }
-    }
-
-    /// Whether the folder of the collection is still to be made, and no other name on its path differs from it only by
-    /// its spelling (`records._assert_portable_absent`).
-    fn is_absent(&self) -> Result<(), Refusal> {
-        let mut at = self.vault.clone();
-        let mut parts = self.folder.split('/').peekable();
-        while let Some(part) = parts.next() {
-            let is_folder = |at: &Path| at.symlink_metadata().is_ok_and(|found| found.is_dir());
-            if !is_folder(&at) {
-                return Err(Refusal::PathFailed);
-            }
-            let wanted = folded(part);
-            let (mut is_there, mut has_twin) = (false, false);
-            for (seen, entry) in std::fs::read_dir(&at).map_err(|_| Refusal::PathFailed)?.enumerate() {
-                let entry = entry.map_err(|_| Refusal::PathFailed)?.file_name();
-                let name = entry.to_str().ok_or(Refusal::PathFailed)?;
-                if seen >= self.facts.bounds.entries {
-                    return Err(Refusal::PathFailed);
-                }
-                is_there |= name == part;
-                has_twin |= name != part && folded(name) == wanted;
-            }
-            match (is_there, has_twin) {
-                (_, true) => return Err(Refusal::CaseTwin),
-                (false, false) => return Ok(()),
-                (true, false) if parts.peek().is_none() => return Err(Refusal::PathHeld),
-                (true, false) => at.push(part),
-            }
-        }
-        Err(Refusal::PathHeld)
-    }
-
-    /// `automatic_collection.require_daily_room`.
-    fn has_room(&self, conn: &Connection, at_ns: i64) -> Result<(), Refusal> {
-        let since = timeline::written(at_ns - self.facts.bounds.window_seconds * SECOND);
-        let made: i64 = conn.query_row(
-            "SELECT COUNT(*) FROM collections c JOIN txns t ON t.txn_id=c.created_txn WHERE t.committed_at>=? \
-             AND (CASE WHEN json_valid(t.receipt_json) THEN json_extract(t.receipt_json,'$.automatic')=1 END)",
-            [&since],
-            |row| row.get(0),
-        )?;
-        let logged = self.facts.made.iter().filter(|at| **at >= since).count() as i64;
-        require(made + logged < self.facts.bounds.creates, ArgsUnported)
+        self.founding.is_free(conn)?;
+        let served = "SELECT EXISTS(SELECT 1 FROM txns WHERE request_id=?)";
+        let is_served: bool = conn.query_row(served, [&self.append.given.request_id], |row| row.get(0))?;
+        require(!is_served, ArgsUnported)
     }
 
     fn plan(self, request: &Request) -> Plan {
-        let (manifest, id) = (self.manifest.clone(), J::str(&self.id));
+        let (manifest, id) = (self.founding.manifest.clone(), J::str(&self.founding.id));
         let mut plan = planned(request, "append", &manifest, true, Box::new(move |tx, turn| self.commit(tx, turn)));
         made(&mut plan, id);
         plan
@@ -430,7 +273,7 @@ impl Draft {
 
     /// Store the collection, its first row and the intent, and give the answer of the call (`_created_reply`).
     fn commit(self, tx: &Connection, turn: &Turn) -> Result<J, Refusal> {
-        self.is_free(tx).and_then(|()| self.has_room(tx, turn.at_ns)).map_err(|_| Refusal::Conflict)?;
+        self.is_free(tx).and_then(|()| self.founding.has_room(tx, turn.at_ns)).map_err(|_| Refusal::Conflict)?;
         let taken = "SELECT m.manifest_text FROM collections c JOIN collection_manifests m \
                      ON m.collection_id=c.collection_id AND m.manifest_version=c.manifest_version LIMIT ?";
         let mut held = tx.prepare(taken)?;
@@ -440,206 +283,35 @@ impl Draft {
         if held.iter().any(|manifest| title(manifest) == key) {
             return Err(Refusal::Conflict);
         }
-        let (txn, request_hash) = self.store(tx, &timeline::written(turn.at_ns))?;
+        let founded = self.founding.store(tx, &timeline::written(turn.at_ns))?;
         let row = append::record(&self.append, tx)?.commit(tx, turn, &Asker::of(&self.append))?;
-        // No row can be added to a store that still has this.
-        tx.execute(
-            "INSERT INTO store_meta(key,value) VALUES('pending_collection_create',?)", [self.intent(txn, &request_hash)],
-        )?;
+        self.founding.leave(tx, &founded)?;
         let J::Obj(mut reply) = row else { return Err(back(StoreError)) };
         // The pages of a collection that is not served yet are no news.
         reply.retain(|(name, _)| name != "warnings");
         let list = |names: Vec<&str>| J::Arr(names.into_iter().map(J::str).collect());
         reply.push(("automatic".to_owned(), J::Bool(true)));
         reply.push(("created_collection".to_owned(), J::obj([
-            ("collection_id", J::str(&self.id)),
+            ("collection_id", J::str(&self.founding.id)),
             ("title", J::str(&self.title)),
-            ("manifest_path", J::str(&self.manifest)),
-            ("natural_key", list(self.natural_key.iter().map(String::as_str).collect())),
-            ("fields", list(self.fields.iter().map(|(name, _)| name.as_str()).collect())),
+            ("manifest_path", J::str(&self.founding.manifest)),
+            ("natural_key", list(self.founding.natural_key.iter().map(String::as_str).collect())),
+            ("fields", list(self.founding.fields.iter().map(|(name, _)| name.as_str()).collect())),
         ])));
         Ok(J::Obj(reply))
     }
 
-    /// The transaction `create`: its number, and the hash of its request.
-    fn store(&self, tx: &Connection, at: &str) -> Result<(i64, String), Refusal> {
-        let last: Option<(i64, String)> = tx
-            .query_row("SELECT commit_seq,store_head_hash FROM txns ORDER BY commit_seq DESC LIMIT 1", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
-            .optional()?;
-        let (seq, head) = last.ok_or_else(|| back(StoreError))?;
-        let meta = |key: &str| tx.query_row("SELECT value FROM store_meta WHERE key=?", [key], |row| row.get::<_, String>(0));
-        require(meta("commit_seq")? == seq.to_string() && meta("store_head_hash")? == head, StoreError)?;
-        let txn: i64 = tx.query_row("SELECT COALESCE(MAX(txn_id),0)+1 FROM txns", [], |row| row.get(0))?;
-        let request_hash = chain::request("create", &self.manifest, J::obj([
-            ("manifest_text", J::str(&self.text)), ("why", J::str(&self.why)), ("scaffold", J::Bool(true)),
-            ("automatic", J::Bool(true)),
-        ]));
-        let event = J::obj([
-            ("transition_id", J::str(&self.transition)),
-            ("collection_id", J::str(&self.id)),
-            ("operation", J::str("create")),
-            ("generation_before", J::Int(0)),
-            ("generation_after", J::Int(1)),
-            ("manifest_version_before", J::Null),
-            ("manifest_version_after", J::Int(1)),
-            ("manifest_hash", J::str(&self.hash)),
-            ("prev_event_hash", J::Null),
-            ("committed_at", J::str(at)),
-            ("why", J::str(&self.why)),
-            ("request_hash", J::str(&request_hash)),
-            ("effects", J::Null),
-        ]);
-        let event = hex_digest(format!("exomem-collection-event:v1\0{}", event.canonical()).as_bytes());
-        let next = hex_digest(format!("exomem-store-head:v1\0{head}\0{}\0{event}", seq + 1).as_bytes());
+}
 
-        tx.execute(
-            "INSERT INTO collections(collection_id,type_name,type_version,manifest_path,source_path,layout,manifest_version,\
-             generation,audit_head,audit_reader_version,created_txn,updated_txn,verified_through_txn,query_plan_hash,\
-             encoding,view_mode,derived,item_key_scheme) \
-             VALUES(?1,?2,?3,?4,?5,'markdown-items',1,1,?6,1,?7,?7,NULL,?8,'typed-v2','summary',0,'hashed-v1')",
-            params![
-                self.id, self.facts.of.name, self.facts.of.version, self.manifest, self.source, event, txn,
-                hex_digest(tables::plan().as_bytes()),
-            ],
-        )?;
-        let kinds: Vec<(&str, Kind)> = self.fields.iter().map(|(name, kind)| (name.as_str(), *kind)).collect();
-        let none = || J::Arr(Vec::new());
-        let governance = J::obj([("classes", none()), ("projects", none()), ("tags", none())]).canonical();
-        let key = J::Arr(self.natural_key.iter().map(J::str).collect());
-        let schema = J::obj([("fields", self.schema()), ("natural_key", key.clone())]);
-        tx.execute(
-            "INSERT INTO collection_manifests(collection_id,manifest_version,manifest_text,manifest_hash,schema_json,\
-             natural_key_json,txn_id,governance_json) VALUES(?,1,?,?,?,?,?,?)",
-            params![self.id, self.text, self.hash, schema.canonical(), key.canonical(), txn, governance],
-        )?;
-        tables::create(tx, &self.id, &kinds, &self.basis)?;
-        self.queue(tx, &governance)?;
-        // Which links and which page name the rows, for the rules of who may see them (`sensitivity_lineage`).
-        let has_rules = "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name='sensitivity_owed')";
-        if tx.query_row(has_rules, [], |row| row.get(0))? {
-            let links = dumps(&J::Arr(vec![none(), J::str(&self.manifest)]), DEFAULT);
-            tx.execute(
-                "INSERT INTO store_meta(key,value) VALUES(?,?)",
-                [format!("sensitivity_links:{}", self.id), format!("1:{}", hex_digest(links.as_bytes()))],
-            )?;
+/// `item_schema.fields` as the store keeps it.
+fn schema(natural_key: &[String], fields: &[(String, Kind)]) -> J {
+    J::Obj(fields.iter().map(|(name, kind)| {
+        let mut spec = vec![("type", J::str(type_name(*kind).unwrap_or_default()))];
+        if natural_key.contains(name) {
+            spec.push(("required", J::Bool(true)));
         }
-        let affected = [self.manifest.clone(), self.summary(), self.source.clone()];
-        let receipt = object(vec![
-            ("_record_receipt", J::str("exomem.records-mutation")),
-            ("receipt_version", J::Int(1)),
-            ("operation", J::str("create")),
-            ("collection_id", J::str(&self.id)),
-            ("item_key", J::Null),
-            ("before_item_hash", J::Null),
-            ("after_item_hash", J::Null),
-            ("before_container_hash", J::Null),
-            ("after_container_hash", J::Str(chain::container(&self.id, 1, &event))),
-            ("affected_paths", J::Arr(affected.into_iter().map(J::Str).collect())),
-            ("payload_hash", J::Null),
-            ("outcome", J::str("committed")),
-            ("audit_correlation", J::str(&self.transition)),
-            ("automatic", J::Bool(true)),
-        ]);
-        tx.execute(
-            "INSERT INTO txns(txn_id,transition_id,collection_id,operation,generation_before,generation_after,\
-             manifest_version_before,manifest_version_after,actor,why,request_id,request_hash,receipt_json,committed_at,\
-             prev_event_hash,event_hash,commit_seq,store_head_hash,timeline_version,profile_operation,event_version) \
-             VALUES(?,?,?,'create',0,1,NULL,1,?,?,?,?,?,?,NULL,?,?,?,NULL,NULL,1)",
-            params![
-                txn, self.transition, self.id, self.actor, self.why, self.request_id, request_hash, receipt.canonical(), at,
-                event, seq + 1, next,
-            ],
-        )?;
-        verify::manifest(tx, &self.id)?;
-        Ok((txn, request_hash))
-    }
-
-    /// `item_schema.fields` as the store keeps it.
-    fn schema(&self) -> J {
-        J::Obj(self.fields.iter().map(|(name, kind)| {
-            let mut spec = vec![("type", J::str(type_name(*kind).unwrap_or_default()))];
-            if self.natural_key.contains(name) {
-                spec.push(("required", J::Bool(true)));
-            }
-            (name.clone(), object(spec))
-        }).collect())
-    }
-
-    fn summary(&self) -> String {
-        format!("{}/_summary.md", self.source)
-    }
-
-    /// Queue the page of the manifest as it will be rendered, and the page of the rows (`writer._pending`).
-    fn queue(&self, tx: &Connection, governance: &str) -> Result<(), Refusal> {
-        let sha256 = hex_digest(self.view(tx)?.as_bytes());
-        let none = || J::Arr(Vec::new());
-        let install = J::obj([
-            ("token", J::str(&self.token)),
-            ("source_pairs", none()),
-            ("previous_published", J::Null),
-            ("previous_pending", J::Null),
-            ("preserved", none()),
-            ("source_contexts", none()),
-            ("render_context", J::obj([
-                ("path", J::str(&self.manifest)),
-                ("collection_id", J::str(&self.id)),
-                ("kind", J::str("manifest")),
-                ("row_id", J::Null),
-                ("row_version", J::Int(1)),
-                ("sha256", J::str(&sha256)),
-                ("governance_json", J::str(governance)),
-            ])),
-        ]);
-        let queue = "INSERT INTO projection_state(path,collection_id,row_id,kind,pending_row_version,pending_sha256,state,\
-                     install_json) VALUES(?,?,NULL,?,1,?,'pending',?)";
-        tx.execute(queue, params![self.manifest, self.id, "manifest", sha256, dumps(&install, COMPACT)])?;
-        tx.execute(queue, params![self.summary(), self.id, "summary", None::<String>, None::<String>])?;
-        Ok(())
-    }
-
-    /// `views.manifest_view`: the page that shows the manifest.
-    fn view(&self, tx: &Connection) -> Result<String, Refusal> {
-        let meta = |key: &str| tx.query_row("SELECT value FROM store_meta WHERE key=?", [key], |row| row.get::<_, String>(0));
-        let (store, instance) = (meta("store_id")?, meta("instance_id")?);
-        let written = |text: &str| scalar(text, 0).ok_or_else(|| back(ArgsUnported));
-        let [before, between, after] = &self.facts.view;
-        let (id, title) = (&self.id, shown(&self.title).ok_or_else(|| back(ArgsUnported))?);
-        let own = own_part(&self.natural_key, &self.fields).ok_or_else(|| back(ArgsUnported))?;
-        let (stamp, hash) = (&self.facts.stamp, self.hash.get(..12).ok_or_else(|| back(StoreError))?);
-        let (store, instance, hash) = (written(&store)?, written(&instance)?, written(hash)?);
-        Ok(format!(
-            "{before}{id}{between}{title}{after}{own}{stamp}:\n  s: {store}\n  i: {instance}\n  v: 1\n  h: {hash}\n---\n"
-        ))
-    }
-
-    /// `store_meta.pending_collection_create`: the create that Python finishes, with the marker that names it then
-    /// (`admission._CreateAdmission.record`).
-    fn intent(&self, txn: i64, request_hash: &str) -> String {
-        let marker = &self.facts.marker;
-        let mut entry = marker.entry.clone();
-        for (name, value) in [("collection_id", &self.id), ("manifest_path", &self.manifest), ("source_path", &self.source)] {
-            entry[name] = json!(value);
-        }
-        let mut target = marker.target.clone();
-        if let Some(entries) = target.get_mut("collections").and_then(Value::as_array_mut) {
-            entries.push(entry);
-        }
-        let target = from_value(&target).map_or_else(String::new, |target| dumps(&target, COMPACT_SORTED));
-        let intent = J::obj([
-            ("version", J::Int(1)),
-            ("request_id", J::str(&self.request_id)),
-            ("request_hash", J::str(request_hash)),
-            ("collection_id", J::str(&self.id)),
-            ("manifest_path", J::str(&self.manifest)),
-            ("source_path", J::str(&self.source)),
-            ("txn_id", J::Int(txn)),
-            ("expected_marker", J::str(&marker.text)),
-            ("target_marker", J::Str(target)),
-        ]);
-        dumps(&intent, COMPACT_SORTED)
-    }
+        (name.clone(), object(spec))
+    }).collect())
 }
 
 /// `automatic_collection._field_type`, for a value that says its type.
@@ -691,10 +363,6 @@ fn source(after: &str) -> Option<&str> {
     after.lines().find_map(|line| line.strip_prefix("  source: "))
 }
 
-fn folded(path: &str) -> String {
-    casefold(&nfkc(path))
-}
-
 /// Whether Python and this engine agree on what a character is: no control, no format and no space but the plain one.
 fn is_known(letter: char) -> bool {
     let is_mark_of_text = |letter| {
@@ -735,7 +403,7 @@ impl Names {
 
 /// A text as `yaml.safe_dump` with `allow_unicode` writes it after `before` columns: plain or in single quotes, on one
 /// line. None for a text that needs another form.
-fn scalar(text: &str, before: usize) -> Option<String> {
+pub(super) fn scalar(text: &str, before: usize) -> Option<String> {
     let letters: Vec<char> = text.chars().collect();
     let is_edged = letters.first().is_none_or(|first| *first == ' ') || letters.last() == Some(&' ');
     if is_edged || !letters.iter().all(|letter| is_known(*letter)) {
@@ -771,6 +439,8 @@ fn shown(text: &str) -> Option<String> {
 /// `native/test_record_saves.py` does, and gives the titles whose forms it compares.
 #[cfg(test)]
 mod proof {
+    use std::path::{Path, PathBuf};
+
     use super::*;
     use crate::derive::pyjson::UNICODE_COMPACT;
     use crate::save::plan::Committed;

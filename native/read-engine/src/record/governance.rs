@@ -115,7 +115,7 @@ pub fn row_metadata(
 }
 
 /// The distinct texts in lower case, by code point.
-fn lowered(unicode: Unicode, texts: &[J]) -> Result<Vec<String>, Refusal> {
+pub(super) fn lowered(unicode: Unicode, texts: &[J]) -> Result<Vec<String>, Refusal> {
     let lower = |text: &J| match text {
         J::Str(text) if text.is_ascii() => Some(text.to_ascii_lowercase()),
         J::Str(text) => {
