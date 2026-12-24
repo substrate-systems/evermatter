@@ -128,26 +128,51 @@ removes an existing Evermatter MCP entry, directory plugin or `install-hook --cl
 registration, so Codex holds one connection and runs each hook once. `install-hook --client codex`
 also skips its own hooks while this plugin is enabled in Codex's `config.toml`.
 
-The Antigravity edition, `generated/antigravity`, is named `evermatter` and installs from the
-`evermatter-antigravity.zip` release asset with `agy plugin install <folder>`, or by copying the
-unpacked folder into `~/.gemini/config/plugins/` in the App. It holds `plugin.json`,
-`mcp_config.json` with the Cloud server and every published tool marked `eager`, the skills,
-`rules/AGENTS.md` and `hooks.json`. The rule is the level-neutral activation text that
-`MCP_ACTIVATION_RULE` holds in the retrieve hook script; the build copies it, so the text
-lives once. `hooks.json` registers a tool-result hook for `mcp_evermatter_.*` and a Stop hook.
-Both run from `scripts/` with `--client antigravity`, keep state in `~/.gemini/evermatter-hooks`,
-and key it on `rootConversationId`, so a subagent's tool results count toward the root
-conversation. The Stop hook reads the common field `lastUserInput`, so a turn that a client's own message
-started does not count as typed. It acts only where `conversationId` equals `rootConversationId`, and only
-when `terminationReason` is `NO_TOOL_CALL`, `fullyIdle` is true and no continuation is active.
-Antigravity CLI 1.5.22 and App 2.38 are the first releases that send the root key. Older clients
-get the rule as `~/.gemini/config/rules/evermatter.md` with `trigger: always_on` in its front
-matter, without the plugin.
+The Antigravity edition, `generated/antigravity`, is named `evermatter`. The CLI installs it from the repository:
 
-Below `maximal`, the Antigravity and Grok Build hooks ask for nothing. A lower level asks only after a
-commit, a push or a file handed over, and neither client documents transcript rows that would show one.
-Saving then rests on the skill, the rule and the server's instructions. At `maximal`, Antigravity gets only
-the episode ask, because its Stop payload carries no reply text.
+```bash
+agy plugin install https://github.com/substrate-systems/evermatter/tree/v<version>/plugins/cloud/generated/antigravity
+```
+
+This needs `git`. The same line with a newer release is the update: the client replaces the plugin and keeps
+the sign-in, the settings and the hook state. Without `git`, and for the App, the `evermatter-antigravity.zip`
+release asset holds the same folder, for `agy plugin install <folder>` or a copy into `~/.gemini/config/plugins/`.
+
+The folder holds `plugin.json`, `mcp_config.json` with the Cloud server and every published tool marked `eager`,
+the skills, `rules/AGENTS.md` and `hooks.json`. The rule is the level-neutral activation text that
+`MCP_ACTIVATION_RULE` holds in the retrieve hook script; the build copies it, so the text
+lives once. `hooks.json` registers three hooks, all from `scripts/` with `--client antigravity`:
+
+- `PreInvocation` runs before each model call. It adds the saved level, a reminder that waited for the next
+  message and the notice about an old plugin, each only when it is new in the conversation.
+- `PostToolUse`, for `mcp_evermatter_.*` and `call_mcp_tool`, learns the level, the saves that landed and the
+  server's release.
+- `Stop` runs the capture check, which reads the client's own log of the conversation.
+
+They keep state in `~/.gemini/evermatter-hooks`, in a folder for each connection, and key it on `rootConversationId`, so a subagent's tool results
+count toward the root conversation. The message and Stop hooks act only where `conversationId` equals
+`rootConversationId`. The Stop hook acts only when `terminationReason` is `NO_TOOL_CALL` and no continuation is
+active. A command that still runs does not silence it. Antigravity CLI 1.5.22 and App 2.38 are the first releases
+that send the root key. Older clients get the rule as `~/.gemini/config/rules/evermatter.md` with
+`trigger: always_on` in its front matter, without the plugin.
+
+After the client shortened a conversation, no hook runs before the next model call. The hooks add their text again
+before the one after it. The assistant guide says what this means for a person.
+
+The client's log is not a documented interface. `tests/test_antigravity_client.py` therefore runs the real `agy`
+against a stand-in for the model and the server, with no outside network, and is skipped where `agy` or `unshare` is
+missing. Run it before a release that changes these hooks, and name the client version in the pull request. The
+hooks were tested on Antigravity CLI 1.6.3 and not yet in the App.
+
+The self-hosted edition, `antigravity-server`, is a template in the Python package at
+`src/evermatter/_plugins/antigravity-server.zip`. `evermatter install-hook --client antigravity` fills in the
+connection, the skills and the installed release, and gives the folder to `agy plugin install`. Its hooks
+also add the session context and the whole profile. It has the same plugin name, so it replaces the Cloud edition and
+is replaced by it. The template holds no key, and the command refuses a connection that needs one.
+
+Below `maximal`, the Grok Build hooks ask for nothing. A lower level asks only after a
+commit, a push or a file handed over, and that client documents no transcript rows that would show one.
+Saving then rests on the skill and the server's instructions.
 
 Every hook of an edition that holds the Cloud address, and of the connector edition, runs with
 `--account-level`. Such a hook takes the level from the environment or from an Evermatter tool result of the

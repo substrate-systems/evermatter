@@ -13,5 +13,6 @@
 - [x] 3.2 In a real Claude Code session, a landing turn shows the check as feedback and no error line.
 - [x] 3.3 On a real model in Claude Code, compare the old and new feedback with a landing that has nothing to save. The check fired in every draw of that case. The agent commented after the check and saved nothing with either version.
   - The companion case, `landing-with-an-agreed-rule-in-passing`, verified ordinary capture. The agent saved the rule during the commit turn, so the check did not run. The case description predicts that the check runs. The trace shows that it stayed quiet. Whether the new feedback recovers a rule that was still unsaved at Stop remains unverified.
+- [x] 3.6 A headless run gets no text, also when it lands work and names a file. The variable turns the checks on, and the benchmark runner sets it.
 - [ ] 3.4 After the release, on an installed client with one registration of the hooks, read back one capture check, shown as feedback.
 - [ ] 3.5 One week after the release, compare the share of checked turns that a save follows with the week before. Count a turn once, however many copies checked it. Report a drop.

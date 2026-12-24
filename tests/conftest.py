@@ -1366,6 +1366,8 @@ def _disable_embeddings(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None
         # An operator's exported dreamer setting would start a background
         # worker in every runtime fixture; dreamer tests set it themselves.
         "EVERMATTER_DREAMER",
+        # A session that runs the tests says here how it was started; a headless one switches the Stop hook off.
+        "CLAUDE_CODE_ENTRYPOINT",
     ):
         monkeypatch.delenv(_var, raising=False)
     monkeypatch.setenv("EVERMATTER_DISABLE_RELEVANCE_CHECK", "1")

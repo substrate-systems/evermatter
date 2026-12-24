@@ -170,6 +170,7 @@ LINEAGE_NO_PAGE: dict[str, str] = {
     "schema_memory:resolve": "the resolution protocol",
     "schema_memory:resolve-entity-type": "the core entity vocabulary",
     "schema_memory:validate": "the findings of a registry",
+    "session_profile": "no profile: the sample vault holds no domain's profile page",
     "suggest_links": "no suggestion: the sample's page links nothing that a suggestion could add",
     "transfer_artifact:download": "a binary artifact's error",
     "transfer_artifact:status": "that the transfer was not found",
