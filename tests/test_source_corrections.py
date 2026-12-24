@@ -148,6 +148,22 @@ def test_following_a_refused_delete_leaves_the_part_in_no_field_of_the_later_tex
     assert "odile" not in (vault / later["path"]).read_text(encoding="utf-8").lower()
 
 
+def test_a_refused_delete_of_an_older_page_without_kept_fields_names_none(vault, source_schema):
+    page = add.add(vault, source_schema, source_type="session", title="Lessons", content="Odile sings.")
+    text = (vault / page.path).read_text(encoding="utf-8")
+    (vault / page.path).write_text(
+        "".join(line for line in text.splitlines(keepends=True) if not line.startswith(("source_type:", "domain:", "tags:"))),
+        encoding="utf-8",
+    )
+    assert not add.correction_carry((vault / page.path).read_text(encoding="utf-8"))
+
+    with pytest.raises(delete_file.DeleteFileError) as caught:
+        delete_file.delete_file(vault, path=page.path, confirm=True)
+
+    assert "unless you pass them" not in caught.value.reason
+    assert "}. The earlier text then leaves" in caught.value.reason
+
+
 def test_a_refused_delete_reads_no_kept_recording(vault, monkeypatch):
     """A kept file can be larger than the memory of the machine, and only a page can be corrected."""
     path = "Knowledge Base/Evidence/claim/lesson.mp4"

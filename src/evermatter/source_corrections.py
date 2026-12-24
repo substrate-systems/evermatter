@@ -140,14 +140,17 @@ def leave_out_route(root: Path, rel_path: str) -> str | None:
     # The same reading that the correction itself makes, so a field that it learns to keep is named here too.
     names = {"source_type": "source_kind", "why_captured": "why"}
     kept = [names.get(name, name) for name, value in add.correction_carry(text).items() if value is not True]
+    fields = (
+        f"The new text keeps these fields of this page unless you pass them: {', '.join(kept)}. Pass each one that "
+        'holds the part, without it: "" or [] clears a field, but source_kind and domain need another value. '
+        if kept else ""
+    )
     return (
         "To take a part of it out of what later chats are given, call save_source with no files, a title and the "
         "whole text as content without that part, and "
         f'options.correction = {{"supersedes": "{reference}", "expected_hash": "<its content_hash from read_page>", '
         '"reason": "<why, without naming the part>"}. '
-        f"The new text keeps these fields of this page unless you pass them: {', '.join(kept)}. Pass each one that "
-        'holds the part, without it: "" or [] clears a field, but source_kind and domain need another value. '
-        "The earlier text then leaves recall and search but stays stored: tell the person that."
+        f"{fields}The earlier text then leaves recall and search but stays stored: tell the person that."
     )
 
 
