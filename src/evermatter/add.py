@@ -525,6 +525,18 @@ def prepare_source_metadata(
                                   episode_lines, filename_slug, slug_warnings)
 
 
+def plan_projects(vault_root: Path, projects: Sequence[str] | None) -> tuple[list[str], project_keys.ProjectKeyPlan]:
+    """The project keys of a Source, each once, and the plan that registers the new ones.
+
+    The save and the step that issues its upload both ask here, so no file is sent for a key that the save refuses.
+    """
+    keys = list(dict.fromkeys(projects or ()))
+    try:
+        return keys, project_keys.plan_project_keys(vault_root, keys)
+    except project_keys.InvalidProjectKeyError as error:
+        raise AddError(code="INVALID_SOURCE", missing=["projects"], reason=str(error)) from error
+
+
 def add(
     vault_root: Path,
     source_schema: schema.SourceSchema,
@@ -858,8 +870,7 @@ def add(
             missing=["domain"],
             reason="domain vocabulary changed while the capture resolved it; retry the capture",
         )
-    project_keys_clean = list(dict.fromkeys(projects or ()))
-    project_plan = project_keys.plan_project_keys(vault_root, project_keys_clean)
+    project_keys_clean, project_plan = plan_projects(vault_root, projects)
     try:
         form_plan = document_forms.plan(vault_root, document_form)
     except vocabulary_registry.RegistryError as error:

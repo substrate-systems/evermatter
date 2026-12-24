@@ -385,8 +385,16 @@ def _paired_artifact(
     whose stem happens to have no sibling file is not a pair. ``page_held`` says
     whether a page exists; a store-mode vault answers it from the store, where a
     page may have no file yet. An evicted original that the caller may not see is
-    no pair either: it stays in the store, and its page moves alone.
+    no pair either: it stays in the store, and its page moves alone. Nor is the access
+    file: it holds rules, so a page that is named after it never takes it along.
     """
+    pair = _named_pair(vault_root, rel, page_held)
+    return None if pair is None or access.holds_access_rules(vault_root, pair[1]) else pair
+
+
+def _named_pair(
+    vault_root: Path, rel: str, page_held: Callable[[str], bool] | None
+) -> tuple[str, str] | None:
     from .governance.raw_protection import marked
 
     if marked(rel):

@@ -303,11 +303,14 @@ def _delete_file_local(
     append_only = in_append_only_tree(rel_path)
     # A fold is the only caller past this refusal: it proves identical bytes remain held elsewhere.
     if append_only and _fold is None:
+        from . import source_corrections
+
+        route = source_corrections.leave_out_route(vault_root, rel_path)
         raise DeleteFileError(
             code="APPEND_ONLY",
             reason=(
                 f"{rel_path} is in {append_only}/ which is append-only "
-                f"(SKILL.md rule 2). Deletions are forbidden — supersede instead."
+                f"(SKILL.md rule 2). Deletions are forbidden{f'. {route}' if route else ' — supersede instead.'}"
             ),
         )
 

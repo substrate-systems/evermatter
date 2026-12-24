@@ -217,6 +217,28 @@ def test_a_slow_target_read_leaves_the_kept_row_without_its_key_within_the_bound
                             (keeping.intake_id,)).fetchall() == [("kept", None)]
 
 
+def test_a_kept_write_waits_for_a_held_store_no_longer_than_its_bound(vault: Path, monkeypatch) -> None:
+    """Defect: the wait for the write lock began anew after a slow opening, so a kept write took up to twice its bound."""
+    assert kept.keep(vault, _owner_attempt(title="First")).intake_id is not None
+    bound, spent = 2.0, 1.5
+    opened = write_intake._open  # noqa: SLF001
+
+    def slow_open(*args, **kwargs):
+        conn = opened(*args, **kwargs)
+        time.sleep(spent)
+        return conn
+
+    monkeypatch.setattr(write_intake, "_open", slow_open)
+    with contextlib.closing(sqlite3.connect(write_intake.store_path(vault))) as holder:
+        holder.execute("BEGIN IMMEDIATE")
+        started = time.monotonic()
+        keeping = kept.keep(vault, _owner_attempt(title="Second"), bound=bound)
+        took = time.monotonic() - started
+
+    assert keeping.not_kept == "unavailable"
+    assert took < bound + spent / 2, took
+
+
 def test_a_save_too_large_to_keep_says_so_and_counts_the_miss(vault: Path, monkeypatch) -> None:
     """Defect: an input over the argument limit was dropped with no count, and the reply did not
     say that its size was the reason."""
