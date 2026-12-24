@@ -40,7 +40,12 @@ impl Part for Index {
         }
         let map = map(&recall.world, spelling, graph, held, stale, described - reserve, |row| recall.state(row))?;
         for (row, state) in &map.lines {
-            recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
+            // The caller holds the lines of an unchanged map already. That they still hold is what the reply says.
+            if map.unchanged {
+                recall.holds(row, state.as_ref())?;
+            } else {
+                recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
+            }
         }
         draft.used += map.chars;
         draft.prose += map.chars;
@@ -89,10 +94,12 @@ impl State {
     }
 }
 
-/// The map block, the lines that it serves, and the characters that they take.
+/// The map block, the lines that it stands for, and the characters that it takes.
 struct Map {
     block: Vec<(String, J)>,
     lines: Vec<(Arc<Row>, Option<State>)>,
+    /// Whether the caller holds these lines already, so that the block has none of them.
+    unchanged: bool,
     chars: i64,
 }
 
@@ -138,7 +145,7 @@ fn map(
     ];
     if unchanged {
         block.push(("unchanged".to_owned(), J::Bool(true)));
-        return Ok(Map { block, lines: Vec::new(), chars: length(description) });
+        return Ok(Map { block, lines, unchanged, chars: length(description) });
     }
     if !overflow.is_empty() {
         block.push(("overflow".to_owned(), J::Str(overflow)));
@@ -146,7 +153,7 @@ fn map(
     if world.empty {
         block.push(("reason".to_owned(), J::str("empty")));
     }
-    Ok(Map { block, lines, chars })
+    Ok(Map { block, lines, unchanged, chars })
 }
 
 impl Spelling {

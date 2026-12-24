@@ -70,7 +70,17 @@ pub struct Row {
     pub class: Option<String>,
     pub activity: String,
     pub collection_profile: String,
+    /// The page that the activity is from, where it is not the row's own.
+    pub lender: String,
     recency: Option<Moment>,
+}
+
+/// An activity, and the page that it is from (`context_views._Date`).
+#[derive(Clone, Default)]
+struct Date {
+    recency: Option<Moment>,
+    activity: String,
+    lender: String,
 }
 
 /// What the owner may see: every entry with its topics, and the newest activity below each topic.
@@ -349,6 +359,7 @@ fn entries(conn: &Connection) -> Result<Vec<(Entry, Vec<String>)>, Reason> {
                 class: row.get(8).map_err(lost)?,
                 recency: Moment::parse(&activity)?,
                 activity,
+                lender: String::new(),
                 collection_profile: text(12)?,
                 id: id.clone(),
             },
@@ -394,10 +405,10 @@ fn build(
             own.extend(topics);
         }
     }
-    let mut newest: HashMap<String, (Option<Moment>, String)> = HashMap::new();
+    let mut newest: HashMap<String, Date> = HashMap::new();
     for (entry, _) in &entries {
         for key in &entry.projects {
-            later(newest.entry(key.clone()).or_default(), entry.row.recency, &entry.row.activity);
+            newest.entry(key.clone()).or_default().take_later(&entry.row.date());
         }
     }
     let mut heads: HashMap<String, usize> = HashMap::new();
@@ -423,19 +434,17 @@ fn build(
     }
     served.extend(threads);
     let empty = served.is_empty();
-    let mut below: HashMap<String, (Option<Moment>, String)> = HashMap::new();
+    let mut below: HashMap<String, Date> = HashMap::new();
     let mut rows = Vec::new();
     for Entry { mut row, projects, .. } in served {
         if row.activity.is_empty() {
-            let mut best = (None, String::new());
-            for (recency, activity) in projects.iter().filter_map(|key| newest.get(key)) {
-                later(&mut best, *recency, activity);
-            }
-            (row.recency, row.activity) = best;
+            let mut best = Date::default();
+            projects.iter().filter_map(|key| newest.get(key)).for_each(|date| best.take_later(date));
+            Date { recency: row.recency, activity: row.activity, lender: row.lender } = best;
         }
         row.topics = own.remove(&row.id).unwrap_or_default().into_iter().collect();
         for key in &row.topics {
-            later(below.entry(key.clone()).or_default(), row.recency, &row.activity);
+            below.entry(key.clone()).or_default().take_later(&row.date());
         }
         rows.push(Arc::new(row));
     }
@@ -450,8 +459,8 @@ fn build(
             && row.class.as_ref().is_some_and(|class| placement.carryable.contains(class))
     });
     let mut map = Vec::with_capacity(below.len() + rows.len());
-    for (key, (recency, activity)) in below {
-        map.push(Arc::new(placement.topic_row(&key, recency, activity)?));
+    for (key, date) in below {
+        map.push(Arc::new(placement.topic_row(&key, date)?));
     }
     order(&mut map);
     order(&mut rows);
@@ -479,10 +488,19 @@ fn revisions<'e>(entries: impl Iterator<Item = &'e Entry>) -> HashMap<String, St
     older.map(|(path, head)| (path.to_owned(), head.to_owned())).collect()
 }
 
-/// `_newest`: the later of the two, and the one already held when neither is.
-fn later(held: &mut (Option<Moment>, String), recency: Option<Moment>, activity: &str) {
-    if recency > held.0 {
-        *held = (recency, activity.to_owned());
+impl Date {
+    /// `context_views._later`: the later of the two, and the one already held when neither is.
+    fn take_later(&mut self, other: &Date) {
+        if other.recency > self.recency {
+            self.clone_from(other);
+        }
+    }
+}
+
+impl Row {
+    fn date(&self) -> Date {
+        let lender = if self.lender.is_empty() { &self.path } else { &self.lender };
+        Date { recency: self.recency, activity: self.activity.clone(), lender: lender.clone() }
     }
 }
 
@@ -547,7 +565,7 @@ impl Placement {
         folder.split('/').map(|part| fold::casefold(part).ok_or(Reason::PageUnported)).collect()
     }
 
-    fn topic_row(&self, key: &str, recency: Option<Moment>, activity: String) -> Result<Row, Reason> {
+    fn topic_row(&self, key: &str, Date { recency, activity, lender }: Date) -> Result<Row, Reason> {
         let (title, description, origin) = self.topic_rows.get(key).ok_or(Reason::BadFrame)?;
         Ok(Row {
             id: format!("{TOPIC}:{key}"),
@@ -562,6 +580,7 @@ impl Placement {
             class: None,
             activity,
             collection_profile: String::new(),
+            lender,
             recency,
         })
     }
@@ -642,6 +661,59 @@ mod tests {
         assert_eq!(title(&catalogue("Ivory oil", 40), 1), "Sable oil", "control: nothing tells these two states apart");
         assert_eq!(title(&catalogue("Ivory oil", 41), 1), "Ivory oil", "put back into the same file");
         assert_eq!(title(&catalogue("Amber oil", 41), 2), "Amber oil", "another file at the same path");
+    }
+
+    /// A project and a topic show the date of another page. Once that page is gone, nothing else tells whose it was.
+    #[test]
+    fn a_borrowed_date_names_the_page_that_it_is_from() {
+        let entry = |id: &str, path: &str, activity: &str, topics: &[&str]| {
+            let row = Row {
+                id: id.into(),
+                kind: ANCHOR.into(),
+                anchor_kind: String::new(),
+                title: id.into(),
+                description: String::new(),
+                origin: String::new(),
+                reference: id.into(),
+                path: path.into(),
+                topics: Vec::new(),
+                class: None,
+                activity: activity.into(),
+                collection_profile: String::new(),
+                lender: String::new(),
+                recency: Moment::parse(activity).unwrap(),
+            };
+            let entry = Entry {
+                row,
+                status: String::new(),
+                skill: String::new(),
+                skill_mode: String::new(),
+                skill_when: String::new(),
+                thread_key: String::new(),
+                thread_order: String::new(),
+                projects: vec!["pier".into()],
+                tags: Vec::new(),
+            };
+            (entry, topics.iter().map(|topic| (*topic).to_owned()).collect())
+        };
+        let tides = || "tides".to_owned();
+        let placement = Placement {
+            topics: HashMap::from([(tides(), tides())]),
+            topic_rows: HashMap::from([(tides(), Default::default())]),
+            ..placement()
+        };
+        let entries = vec![
+            entry("first", "first.md", "2031-05-01", &["tides"]),
+            entry("newest", "newest.md", "2031-05-03", &[]),
+            entry("as new", "as new.md", "2031-05-03", &[]),
+            entry("project:pier", "", "", &["tides"]),
+        ];
+        let world = build(entries, &HashMap::new(), &placement).unwrap();
+        let date = |row: &Row| (row.activity.clone(), row.lender.clone());
+        let lent = ("2031-05-03".to_owned(), "newest.md".to_owned());
+        assert_eq!(date(&world.named["project:pier"]), lent, "of two pages with one date, the first");
+        assert_eq!(date(&world.map[0]), lent, "a topic has it from the project, and the project from the page");
+        assert_eq!(date(&world.named["first"]), ("2031-05-01".to_owned(), String::new()), "its own date");
     }
 
     /// A recall that misses one of these serves the rows of before a save as the ones of now.

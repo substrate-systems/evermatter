@@ -73,13 +73,19 @@ A recall MAY be answered while the activation index or the catalogue has not fol
 
 ### Requirement: The core leaves a recall that a later save can touch
 
-Before the core answers from older rows, it MUST find by the store's change log every page that changed since. It MUST refuse the recall when it cannot name them all, when the index or the catalogue records a state newer than the store's, or when one of them can touch the recall: a page that every recall reads, one whose old or new name has a word of the caller's, one that the recall reached or leads to, or one that the reply shows or quotes.
+Before the core answers from older rows, it MUST find by the store's change log every page that changed since. It MUST refuse the recall when it cannot name them all, when the index or the catalogue records a state that this store never had, or when one of them can touch the recall: a page that every recall reads, one whose old or new name has a word of the caller's, one that the recall reached or leads to, or one that the reply shows or quotes.
 
 #### Scenario: The turn names a page that was just saved
 
 - **GIVEN** a new page about a person, which neither the index nor the catalogue has
 - **WHEN** a recall names that person
 - **THEN** the core refuses it with `index_behind`, or with `catalogue_behind` once the index has the page
+
+#### Scenario: The store was put back from a copy
+
+- **GIVEN** a store that was put back from a copy older than the index, and written to until its revision is past the one that the index records
+- **WHEN** a recall comes before the index follows
+- **THEN** the core refuses it, because the change log has another entry at that revision
 
 #### Scenario: A page that every recall reads has changed
 
@@ -89,13 +95,31 @@ Before the core answers from older rows, it MUST find by the store's change log 
 
 ### Requirement: The core shows no row that the store has moved past
 
-A row of a page, a collection or a plan item that the reply shows MUST be compared with the store. The core MUST NOT show one that has moved, also where Python would show it in its new form. Rows of topics and projects come from registries and are not compared.
+A row of a page, a collection or a plan item that the reply shows MUST be compared with the store. The core MUST NOT show one that has moved, also where Python would show it in its new form. No reply of either process shows the date of a deleted page on a topic or a project, nor a project that has left the registry. Those rows bear the newest date of the pages below them.
 
 #### Scenario: A shown page is gone
 
 - **GIVEN** a page on the map that was deleted, moved or excluded after the catalogue was built
 - **WHEN** a recall comes before the catalogue follows
 - **THEN** no reply of the core names that page
+
+#### Scenario: The newest page about a topic is gone
+
+- **GIVEN** a topic on the map whose newest page was deleted after the catalogue was built
+- **WHEN** a recall comes before the catalogue follows
+- **THEN** the core refuses it, and Python shows the topic with the newest date of the pages that are left, or not at all
+
+#### Scenario: A project left the registry
+
+- **GIVEN** a project that was removed or renamed after the index and the catalogue were built
+- **WHEN** a recall comes before both follow
+- **THEN** the core refuses it, and Python shows no removed project and no name of before
+
+#### Scenario: The caller holds the map already
+
+- **GIVEN** a caller that holds the map, and a page on it that was changed since
+- **WHEN** that caller's next recall comes before the catalogue follows
+- **THEN** the core does not say that the map is unchanged
 
 #### Scenario: A page was closed after the catalogue was built
 
