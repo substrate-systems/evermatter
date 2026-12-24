@@ -279,6 +279,7 @@ impl List {
             unit: reference.to_owned(),
             revision: page.revision,
             fragment: String::new(),
+            whole: false,
         }));
     }
 
