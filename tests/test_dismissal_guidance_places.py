@@ -474,6 +474,14 @@ def test_a_block_that_cannot_be_read_leaves_a_new_failure_named(
     assert 'Earlier, "Fresh notes" was not saved.' in reply["save_notice"]
 
 
+def test_a_packet_whose_block_no_delivery_read_keeps_it(vault: Path) -> None:
+    packet = fits._packet(unsettled_writes=dict(write_intake._UNKNOWN_UNSETTLED))  # noqa: SLF001
+
+    notices, released = write_intake_recall.read(vault, packet, notice=False)
+
+    assert notices.block is None and released == packet
+
+
 def test_an_unreadable_intake_shows_as_unknown_in_both_fields(
     server, vault: Path, managers, drainer, signed_logins,  # noqa: F811
 ) -> None:

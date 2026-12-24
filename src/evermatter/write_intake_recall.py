@@ -107,23 +107,21 @@ def read(vault_root: Path, released: dict[str, Any], *, notice: bool) -> tuple[R
     block = None
     if checked and delivery.unsettled is not None:
         block = delivery.pending_unsettled()
-    elif isinstance(sent := released.get("unsettled_writes"), Mapping):
-        block = delivery.unsettled_read if delivery is not None else None
-        if sent.get("state") == "unknown":
-            block = dict(sent)
-        elif block is None and (scopes := write_intake._unsettled_scopes(who)):  # noqa: SLF001
-            # Another process released this packet, so its counts are read here once more.
-            block = write_intake._pending_unsettled(Path(vault_root), scopes)  # noqa: SLF001
+    elif delivery is not None and "unsettled_writes" in released:
+        block = delivery.unsettled_read  # `write_intake.with_unsettled_writes` left it here when it put it in the packet
     counts = write_intake_notice.caller_counts(vault_root, who) if notice else None
     return RecallNotices(block, counts, checked), _without(released, block)
 
 
 def _without(released: dict[str, Any], block: Mapping[str, Any] | None) -> dict[str, Any]:
-    """`released` as it was before `render_unsettled_writes` put `block` and its words in it."""
-    if "unsettled_writes" not in released:
+    """`released` as it was before `render_unsettled_writes` put `block` and its words in it.
+
+    A packet whose block was not read for this delivery stays as it is, so no save that it reports is lost.
+    """
+    if block is None or "unsettled_writes" not in released:
         return released
     bare = {key: value for key, value in released.items() if key != "unsettled_writes"}
-    spoken = (block or {}).get(write_intake._SPOKEN, (block or {}).get("summary"))  # noqa: SLF001
+    spoken = block.get(write_intake._SPOKEN, block.get("summary"))  # noqa: SLF001
     said = bare.get("user_summary")
     if spoken and isinstance(said, str) and said.endswith(f" {spoken}"):
         said = said.removesuffix(f" {spoken}")
