@@ -255,6 +255,8 @@ def a_word_that_too_many_rows_hold_is_named_and_never_denied(world, _patch, aske
 def a_word_that_too_many_rows_hold_is_named_beside_what_was_found(world, _patch):
     packet, _cuts = recalled(world, CABLE + " or a bracket")
     assert names_unshown(packet, ("bracket",)) and packet["user_summary"].startswith("Memory found rows in Workshop gear")
+    # Everything was searched, so the summary names the word and does not say that something was not searched.
+    assert '. Records hold "bracket" in rows that' in packet["user_summary"] and "could not search" not in packet["user_summary"]
     # A served row that holds the word is an answer to it.
     paired = recalled(world, "where is the quandrel? acme quandrel")[0]
     assert "record_words_unshown" not in paired["generation"], paired["generation"]
@@ -416,6 +418,46 @@ def a_recall_that_ran_out_of_time_says_so_and_not_that_it_found_nothing(world, _
     assert "found no lead" not in say
 
 
+@pytest.mark.parametrize("words", [False, True])
+def test_no_limit_on_what_was_not_looked_up_is_dropped_without_a_word(words):
+    """`limits` holds four sentences. Every combination of causes is tried, with the lookup and without it."""
+    item = {"title": "Tool loans", "collection_profile": "records", "kind": "collection"}
+    plan = {"title": "Garden plan", "collection_profile": "planning", "kind": "collection"}
+    causes = {
+        "out_of_time": (recall_summary._LIMIT_OUT_OF_TIME, {"request_budget": {"skipped": ["working_set.positions"], "truncated": []}}),
+        "unavailable": ("Part of memory could not be read", {"positions": {"state": "unavailable"}}),
+        "rules_off": (recall_summary._LIMIT_RULES_OFF,
+                      {"standing_rules": {"state": "unavailable", "reason": sorted(recall_summary._RULES_OFF)[0]}}),
+        "profiles_unread": (recall_summary._LIMIT_PROFILES_UNREAD, {"domain_profiles": {"state": "ready", "selection": "none"}}),
+        "collections_unavailable": (recall_summary._LIMIT_COLLECTIONS_UNAVAILABLE, {"skills": {"state": "unavailable"}}),
+        "stale": (recall_summary._LIMIT_STALE, {"map": {"stale": True}}),
+        "collections_reached": ("Records were not searched", {}), "planning_reached": ("Planning items were not read for Garden plan", {}),
+        "words_unshown": ("Records hold", {}), "words_unchecked": ("Words inside some Records were not checked", {}),
+    }
+    if not words:
+        del causes["words_unshown"], causes["words_unchecked"]
+    dropped = 0
+    for chosen in range(2 ** len(causes)):
+        names = [name for at, name in enumerate(causes) if chosen >> at & 1]
+        packet = {"turn_slice": {"items": [item] * ("collections_reached" in names) + [plan] * ("planning_reached" in names)},
+                  "generation": {}}
+        for name in names:
+            packet |= causes[name][1]
+        if words:
+            packet["generation"]["record_words"] = (
+                record_word_recall.INCOMPLETE if "words_unchecked" in names else record_word_recall.COMPLETE)
+        if "words_unshown" in names:
+            packet["generation"]["record_words_unshown"] = ["bracket"]
+        with request_scope(owner_principal()):
+            fired, limits = recall_summary._limits(packet)
+        assert (fired - {"incomplete_records"}, len(limits) <= recall_summary._LIMIT_CAP) == (set(names), True)
+        unsaid = {name for name in names if not any(causes[name][0] in limit for limit in limits)}
+        dropped += bool(unsaid)
+        assert "words_unchecked" not in unsaid and "words_unshown" not in unsaid, names
+        assert bool(unsaid and words) == any(recall_summary._ALSO_UNCHECKED in limit for limit in limits), names
+    assert dropped, "no combination reached the cap"
+
+
 def test_an_unfinished_move_does_not_deny_the_rows():
     packet = {"budget": {"limit_chars": 6000, "used_chars": 0}}
     with request_scope(owner_principal()):
@@ -453,9 +495,11 @@ LABEL_WORDS = 4
 
 def random_lists(pick: random.Random) -> dict[str, dict]:
     """Lists of invented names: some words stand in one row, some in many rows or lists, and some in remarks only."""
+    # Most lists use few of the names, so that many a name stands in no more lists than the bound allows.
+    odds = (*[0] * pick.choice((2, 8)), 1, 6)
     lists = {}
     for at in range(8):
-        weights = [pick.choice((0, 0, 0, 1, 1, 6)) for _ in NAMES[:-1]] + [0]
+        weights = [pick.choice(odds) for _ in NAMES[:-1]] + [0]
         weights[pick.randrange(len(NAMES) - 1)] += 1
         rows = []
         for number in range(pick.choice((1, 2, 6, 40, 70))):

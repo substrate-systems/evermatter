@@ -796,6 +796,7 @@ def test_a_process_that_dies_in_a_pass_leaves_whole_collections_only(world, tmp_
 
 
 def test_two_processes_that_pass_at_once_leave_the_index_of_one(world, tmp_path):
+    """The file stays whole. This proves nothing about the writer lease, whose check these processes replace."""
     for name in ("gear", "tea", "tools"):
         fill(world, declare(world, name), [{"title": f"Kelvo strap {n}", "code": n} for n in range(200)])
     asked, looks = words("strap 7 kelvo"), 0

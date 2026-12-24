@@ -61,6 +61,9 @@ _LIMIT_INCOMPLETE_RECORDS = "Recall serves only the newest rows of the Records c
 #: For a caller whose words recall also looks up inside rows, so that not only the newest are served.
 _LIMIT_INCOMPLETE_RECORDS_WORDS = _LIMIT_INCOMPLETE_RECORDS.replace("only the newest rows", "only some rows")
 _LIMIT_WORDS_UNCHECKED = "Words inside some Records were not checked: use query_records before saying that something is not recorded."
+#: What the last limit adds when the lookup of words ran and the cap leaves out a limit on what was not looked up.
+_ALSO_WORDS_UNCHECKED = " Words inside some Records were not checked."
+_ALSO_UNCHECKED = " This list has no room for everything that was not checked."
 _LIMIT_WORDS_UNSHOWN = "Records hold <words> in rows that this reply does not show: use query_records with <that> before saying that something is not recorded."
 _LIMIT_INCOMPLETE_BEYOND_RECORDS = "This reply holds every row of <names>. The rest of this recall was incomplete: check query_records before saying what the person has, bought or planned beyond those rows."
 _LIMIT_COLLECTIONS_UNAVAILABLE = "The list of Records collections could not be loaded; query_records lists them."
@@ -526,7 +529,13 @@ def _limits(packet: Mapping[str, Any], *, empty_turn: bool = False) -> tuple[fro
         else:
             break
         kept.append(cause)
-    return frozenset(cause for cause in fired if fired[cause]), [sentences[cause] for cause in kept]
+    causes = frozenset(cause for cause in fired if fired[cause])
+    # `incomplete_records` only repeats that one of the others fired.
+    if looked_up and (dropped := causes.difference(kept, ("incomplete_records",))):
+        # A reply that is cut to its size drops the sentences of these two causes, so the addition stands with another.
+        last = next(cause for cause in reversed(kept) if cause not in ("did_not_fit", "incomplete_records"))
+        sentences[last] += _ALSO_WORDS_UNCHECKED * ("words_unchecked" in dropped) + _ALSO_UNCHECKED * bool(dropped - {"words_unchecked"})
+    return causes, [sentences[cause] for cause in kept]
 
 
 def _abstained(packet: Mapping[str, Any]) -> bool:
@@ -576,7 +585,11 @@ def _user_summary(
         summary = _SUMMARY_RECORDS_WITHOUT_ROOM
     else:
         summary = _SUMMARY_NONE
-    if limits:
+    if fired == {"words_unshown"}:
+        # Everything was searched. Only rows with these words are not shown.
+        unshown = _about_unshown(packet, _SUMMARY_WORDS_UNSHOWN)
+        summary += f" {unshown}" if summary != unshown else ""
+    elif limits:
         summary += " " + _SUMMARY_INCOMPLETE
     return summary + _agenda_line(packet)
 

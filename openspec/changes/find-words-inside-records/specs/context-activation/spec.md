@@ -276,7 +276,7 @@ When a word that is uncommon on pages stands in a name or a value of a few words
 
 ### Requirement: The summary does not deny a word that rows hold
 
-When recall found nothing else, `user_summary` SHALL name the words that `limits` names, and SHALL NOT say that nothing in memory matches. It has two exceptions, and in both `limits` SHALL still name the words. When a block is unchanged since the caller got it, `user_summary` SHALL say that. When the time ran out, it SHALL say that memory did not finish searching.
+When recall found nothing else, `user_summary` SHALL name the words that `limits` names, and SHALL NOT say that nothing in memory matches. It has two exceptions, and in both `limits` SHALL still name the words. When a block is unchanged since the caller got it, `user_summary` SHALL say that first. When the time ran out, it SHALL say that memory did not finish searching.
 
 #### Scenario: Only rows that are not shown hold a word
 
@@ -287,6 +287,20 @@ When recall found nothing else, `user_summary` SHALL name the words that `limits
 
 - **WHEN** the same recall did not finish
 - **THEN** `user_summary` says so, and `limits` names the word
+
+#### Scenario: Everything was searched
+
+- **WHEN** a word in rows that are not shown is all that `limits` holds
+- **THEN** `user_summary` names it, also beside something found, and does not say that memory could not search everything
+
+### Requirement: A gap in the lookup is never dropped from the limits
+
+`limits` holds at most four sentences. When the word lookup ran and `limits` has no room for a sentence about something that was not looked up, one of the sentences kept SHALL say so. When that sentence is the one on words inside Records, the sentence kept SHALL say that such words were not checked. Without the lookup, `limits` SHALL stay as it was.
+
+#### Scenario: More gaps than limits
+
+- **WHEN** the list of Records collections could not be loaded, the turn reached a collection and a plan that were not read, rows that are not shown hold a word, and the word lookup did not finish
+- **THEN** `limits` holds four sentences, and one of them says that words inside some Records were not checked
 
 ### Requirement: The word lookup tells a restricted caller nothing
 
