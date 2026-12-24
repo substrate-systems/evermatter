@@ -733,10 +733,14 @@ def bound_companion(
 ) -> tuple[str, dict[str, object], bytes] | None:
     """Return the first companion candidate whose pointer fields all name this original.
 
-    A malformed candidate raises UnicodeError or FrontmatterError; each caller decides what it means.
+    A malformed candidate raises UnicodeError or FrontmatterError; each caller decides what it means. The access
+    file has no companion: a page that names it must not let a job replace, move or erase the rules.
     """
+    from . import access
     from .vault import parse_frontmatter
 
+    if access.holds_access_rules(vault, relative):
+        return None
     for companion, data in companion_candidates(vault, relative, companions=companions):
         fields, _body, marker = parse_frontmatter(data.decode("utf-8"), custody=True)
         if marker is not None and bound_path(fields) == relative:
@@ -780,7 +784,7 @@ def original_state(
     ``archive`` for all its bindings, so it reads the store binding and the pool marker once.
     Strict companion readers refuse a malformed binding even when the original is resident.
     """
-    from . import access, reserved_paths
+    from . import reserved_paths
     from .vault import FrontmatterError
     from .vault_store import read as store_read
 
@@ -840,9 +844,8 @@ def original_state(
         reference, hashlib.sha256(data).hexdigest(),
         # Datasets stay on the volume with notes (design D1); `data_file` is their closed pointer field. So does a
         # suffix-less original of a pooled archive, whose evicted bytes could otherwise turn pool-only (`may_share_bytes`).
-        # The access file stays because its rules hold only while it is there, whatever page describes it.
         offloadable=not is_note_path(relative) and "data_file" not in fields
-        and not resident_suffixless(vault, relative, archive) and not access.holds_access_rules(vault, relative),
+        and not resident_suffixless(vault, relative, archive),
         local_path=local_path,
         replicas=replica_references(fields.get(REPLICAS)),
     )

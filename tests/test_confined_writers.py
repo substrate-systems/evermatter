@@ -28,7 +28,21 @@ from test_connector_boundary import (
 
 from granted_writer import grant_writer
 
-from evermatter import cli_ops, commands, delete_file, find, lexstore, originals, pointer_write, recover_from_trash, state_migration, writer_lease
+from evermatter import (
+    artifact_lifecycle,
+    cli_ops,
+    commands,
+    delete_file,
+    find,
+    lexstore,
+    original_conversion,
+    original_fixity,
+    originals,
+    pointer_write,
+    recover_from_trash,
+    state_migration,
+    writer_lease,
+)
 from evermatter import schema as schema_module
 from evermatter.governance import connector_boundary, egress, membership, policy, principal
 
@@ -612,14 +626,50 @@ def test_a_page_named_after_the_access_file_moves_alone(ruled, vault, who):
     assert not (vault / "Knowledge Base/Notes/moved.yaml").exists()
 
 
-@pytest.mark.parametrize(("name", "leaves"), [(ACCESS_FILE, False), ("Knowledge Base/Notes/spare.yaml", True)])
-def test_the_access_file_never_leaves_the_disk_for_a_media_store(ruled, vault, name, leaves):
-    raw = (vault / name).read_bytes()
+def _describe(vault, name, raw):
+    """A page that names the file as its original, with the hash and the size of `raw`."""
     (vault / f"{name}.md").write_text(
         f"---\ntype: source\nevidence_file: {name}\nbinary_sha256: {hashlib.sha256(raw).hexdigest()}\n"
         f"binary_size: {len(raw)}\n---\nText.\n", encoding="utf-8")
 
+
+@pytest.mark.parametrize(("name", "leaves"), [(ACCESS_FILE, False), ("Knowledge Base/Notes/spare.yaml", True)])
+def test_the_access_file_never_leaves_the_disk_for_a_media_store(ruled, vault, name, leaves):
+    _describe(vault, name, (vault / name).read_bytes())
+
     assert originals.original_state(vault, vault / name).offloadable is leaves
+
+
+@pytest.mark.parametrize("name", [ACCESS_FILE, "Knowledge Base/Notes/other.yaml"])
+def test_the_check_of_the_originals_never_replaces_the_access_file(ruled, vault, tmp_path, monkeypatch, name):
+    """The check restores a damaged original from a file with the recorded hash. The access file is no original."""
+    monkeypatch.delenv("EVERMATTER_DISABLE_ORIGINAL_FIXITY", raising=False)
+    monkeypatch.setattr("evermatter.machine_paths.journal_home", lambda _name: tmp_path / "user-state")
+    copy = "Knowledge Base/Notes/spare.yaml"
+    recorded = (vault / copy).read_bytes()
+    if name != ACCESS_FILE:
+        (vault / name).write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+    before = (vault / name).read_bytes()
+    _describe(vault, copy, recorded)
+    _describe(vault, name, recorded)
+
+    for _ in range(2):  # The first pass can only find the damage.
+        original_fixity.walk(vault)
+        original_fixity.run_pass(vault)
+
+    assert (vault / name).read_bytes() == (before if name == ACCESS_FILE else recorded)
+
+
+@pytest.mark.parametrize(("name", "stays"), [(ACCESS_FILE, True), ("Knowledge Base/Notes/spare.yaml", False)])
+def test_the_conversion_to_shared_originals_leaves_the_access_file(ruled, vault, monkeypatch, name, stays):
+    monkeypatch.setattr(artifact_lifecycle, "_supported", frozenset(artifact_lifecycle.LIFECYCLE_IDS))
+    _describe(vault, name, (vault / name).read_bytes())
+
+    with principal.library_scope():
+        plan = original_conversion.convert(vault)
+        original_conversion.convert(vault, dry_run=False, plan_id=plan["plan_id"])
+
+    assert (vault / name).exists() is stays
 
 
 @pytest.mark.parametrize(("folder", "allowed"), [
