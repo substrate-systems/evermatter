@@ -169,25 +169,23 @@ pub enum Iso {
 }
 
 /// `date.fromisoformat`, then `datetime.fromisoformat`. The compact and week forms that Python also reads are
-/// refused rather than ported.
+/// refused rather than ported, and so is a day with anything behind it that `clock` does not read: Python takes any
+/// one character between the day and the time, and any one before the offset.
 pub fn read_iso(text: &str) -> Derived<Option<Iso>> {
-    if !text.is_ascii() || !text.starts_with(|c: char| c.is_ascii_digit()) {
+    let b = text.as_bytes();
+    if b.len() < 7 || !b[..4].iter().all(u8::is_ascii_digit) {
         return Ok(None);
     }
-    let b = text.as_bytes();
-    if b.len() >= 7 && b[..4].iter().all(u8::is_ascii_digit) {
-        let compact = b[4..].iter().take(4).filter(|b| b.is_ascii_digit()).count() == 4 && b.len() >= 8;
-        if b[4] == b'W' || (b[4] == b'-' && b[5] == b'W') || compact {
-            return Err(Refusal("compact iso date"));
-        }
+    let compact = b[4..].iter().take(4).filter(|b| b.is_ascii_digit()).count() == 4 && b.len() >= 8;
+    if b[4] == b'W' || (b[4] == b'-' && b[5] == b'W') || compact {
+        return Err(Refusal("compact iso date"));
     }
     if let Some(date) = Date::parse(text) {
         return Ok(Some(Iso::Day(date)));
     }
-    let (Some(day), Some(rest)) = (text.get(..10).and_then(Date::parse), text.get(11..)) else {
-        return Ok(None);
-    };
-    Ok(clock(day, rest)?.map(Iso::Instant))
+    let Some(day) = text.get(..10).and_then(Date::parse) else { return Ok(None) };
+    let moment = text.get(11..).map(|rest| clock(day, rest)).transpose()?.flatten();
+    moment.map(|moment| Some(Iso::Instant(moment))).ok_or(Refusal("iso time"))
 }
 
 /// The time part of `datetime.fromisoformat`: `HH[:MM[:SS[.ffffff]]]` and a `Z` or `+HH:MM[:SS]` offset.
@@ -241,4 +239,35 @@ fn hours(text: &str) -> Derived<Option<(u32, u32)>> {
         return Ok(None);
     }
     Ok(Some((hour * 3600 + minute * 60 + second, micros)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Catches a time that stays the text which a person wrote, where Python reads a moment.
+    #[test]
+    fn a_day_with_something_unread_behind_it_goes_back_to_python() {
+        for unread in [
+            "2026-10-24 09:30:05 +0200",
+            "2026-10-24 09:30:05+0200",
+            "2026-10-24 09:30 +02:00",
+            "2026-10-24T09:30x+02:00",
+            "2026-10-24T09:30é+02:00",
+            "2026-10-24é09:30",
+            "2026-10-24T09:30:05+02:00:00.000001",
+            "2026-10-24 noon",
+            "2026-10-24x",
+            "20261024é09",
+        ] {
+            assert!(read_iso(unread).is_err(), "{unread}");
+        }
+        for text in ["", "noon", "24 October 2026", "2026-10", "2026-2-3", "2026-02-30 09:30", "über Nacht"] {
+            assert!(matches!(read_iso(text), Ok(None)), "{text}");
+        }
+        assert!(matches!(read_iso("2026-10-24"), Ok(Some(Iso::Day(_)))));
+        for moment in ["2026-10-24 09:30:05+02:00", "2026-10-24T09:30Z", "2026-10-24x09:30-02:00"] {
+            assert!(matches!(read_iso(moment), Ok(Some(Iso::Instant(_)))), "{moment}");
+        }
+    }
 }

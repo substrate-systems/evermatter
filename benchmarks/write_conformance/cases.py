@@ -521,6 +521,15 @@ CASES: tuple[Case, ...] = (
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"]),
         _episode("Bell repair", "Mended the invented bell", worked_on=["Filed the clapper"], episode=_reply(0, "episode")),
     )),
+    # Python leaves out the name of a client that is no label, and saves the recap as one without a name.
+    Case("save_episode/client_without_a_label", (
+        _episode("Bell frame", "Oiled the frame", worked_on=["Took the bell down"], client="Harbor desk"), _shown(0),
+        _episode("Bell frame", "Oiled the frame", worked_on=["Took the bell down"], episode=_reply(0, "episode")),
+        _episode("Bell frame", "Oiled it again", worked_on=["Hung the bell"], episode=_reply(0, "episode"), client="harbor-desk"),
+        _shown(3),
+        _episode("Bell frame", "Oiled it at last", worked_on=["Rang the bell"], episode=_reply(0, "episode"), client="Harbor-desk"),
+        _shown(5),
+    )),
     Case("save_episode/new_key", (  # Python takes a key that nobody has used for a new episode of that key
         _episode("Bell repair", "Mended a bell", worked_on=["Filed the rim"], episode="ep-00000000000000000000000000000000"),
     )),
@@ -876,16 +885,19 @@ from .cases_create import CASES as _CREATES  # noqa: E402
 from .cases_entity_links import CASES as _ENTITY_LINKS  # noqa: E402
 from .cases_fields import CASES as _FIELDS  # noqa: E402
 from .cases_fields import FIRST as _FIRST  # noqa: E402
+from .cases_leftovers import CASES as _LEFTOVERS  # noqa: E402
 from .cases_links import CASES as _LINKED  # noqa: E402
 from .cases_named_pages import CASES as _NAMED_PAGES  # noqa: E402
 from .cases_note_fields import CASES as _NOTE_FIELDS  # noqa: E402
 from .cases_revert import CASES as _REVERT  # noqa: E402
 from .cases_sensitivity import CASES as _SENSITIVITY  # noqa: E402
 from .cases_small_edits import CASES as _SMALL_EDITS  # noqa: E402
+from .cases_spellings import CASES as _SPELLINGS  # noqa: E402
 from .cases_supersede import CASES as _SUPERSEDE  # noqa: E402
 from .cases_totals import CASES as _TOTALS  # noqa: E402
 from .cases_typed_notes import CASES as _TYPED_NOTES  # noqa: E402
 
 CASES = (_FIRST, _FIRST_APPENDED, *CASES, *_CHANGES, *_CREATES, *_FIELDS, *_LINKED, *_TOTALS, *_SUPERSEDE, *_NOTE_FIELDS, *_SMALL_EDITS,
-         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_APPENDED)
+         *_TYPED_NOTES, *_ENTITY_LINKS, *_SENSITIVITY, *_REVERT, *_NAMED_PAGES, *_SPELLINGS, *_LEFTOVERS,
+         *_APPENDED)
 BY_ID = {case.id: case for case in CASES}

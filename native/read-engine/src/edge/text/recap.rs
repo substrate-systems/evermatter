@@ -146,9 +146,13 @@ pub fn captured(body: &str) -> Option<&str> {
 }
 
 /// `vault.yaml_scalar`: the text as it stands where YAML reads it back as itself, and in quotes otherwise.
-pub(super) fn scalar(text: &str) -> Option<String> {
+///
+/// Python reads a text with a tab by a parser of its own, for which no plain text goes on behind one. A text that starts
+/// with the mark of a tag, an anchor or an alias never reads back whole.
+pub fn scalar(text: &str) -> Option<String> {
     let is_plain = strip(text) == text
-        && !text.contains([':', '#', '[', ']', '{', '}', ',', '\n', '\r'])
+        && !text.starts_with(['!', '&', '*'])
+        && !text.contains([':', '#', '[', ']', '{', '}', ',', '\n', '\r', '\t'])
         && matches!(load(text).ok()?, Loaded::Value { value: V::Str(read), .. } if read == text);
     Some(if is_plain { text.to_owned() } else { pyjson::dumps(&J::str(text), pyjson::UNICODE) })
 }
@@ -189,6 +193,21 @@ mod tests {
         let silent = Shown { client: None, ..SHOWN };
         let made = revised(&silent, &page("client: web"), false).unwrap();
         assert!(!made.contains("client"), "{made}");
+    }
+
+    /// Catches a text that Python writes in quotes and this engine without them, and the reverse.
+    #[test]
+    fn a_text_stands_without_quotes_only_where_python_leaves_them_out() {
+        for plain in ["Rope store", "a-b", "a & b!", "2026-10-24 so", "?a", "1.2.3", "Hafen – Süd"] {
+            assert_eq!(scalar(plain).as_deref(), Some(plain));
+        }
+        for quoted in [
+            "Rope\tstore", "\tRope", "true", "7", "2026-10-24", "2026-02-30", "0b_", "!", "!!int ", "!!int x", "!local x", "&a b", "*a",
+            " a", "a: b", "- a", "",
+        ] {
+            let written = pyjson::dumps(&J::str(quoted), pyjson::UNICODE);
+            assert_eq!(scalar(quoted), Some(written), "{quoted:?}");
+        }
     }
 
     #[test]

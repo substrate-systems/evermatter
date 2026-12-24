@@ -10,6 +10,7 @@ use super::links::Links;
 use super::{governance, Target};
 use crate::calendar::{self, iso_date};
 use crate::cells::{Codec, MASK_BITS};
+use crate::edge::text::recap::scalar;
 use crate::json::J;
 use crate::note::{back, require};
 use crate::protocol::Reason::{ArgsUnported, CollectionShape};
@@ -40,16 +41,19 @@ pub fn accepted(
             *value = links.canonical(store, name, spec, value, given.contains(name), key.contains(name))?;
         }
     }
-    checked(fields, sent)
+    checked(fields, sent, target.is_filed)
 }
 
-/// The values, once each is of its declared type and one that YAML gives back as it is.
-pub fn checked(fields: &[(String, Spec)], values: Vec<(String, J)>) -> Result<Vec<(String, J)>, Refusal> {
-    require(values.iter().all(|(name, _)| fields.iter().any(|(field, _)| field == name)), ArgsUnported)?;
+/// The values, once each is of its declared type and one that YAML gives back as it is. Python takes a list or a name of
+/// a field that the header of a file would not give back, except in a collection that `is_filed`.
+pub fn checked(fields: &[(String, Spec)], values: Vec<(String, J)>, is_filed: bool) -> Result<Vec<(String, J)>, Refusal> {
+    let is_known = |name: &str| fields.iter().any(|(field, _)| field == name) && (!is_filed || is_key(name));
+    require(values.iter().all(|(name, _)| is_known(name)), ArgsUnported)?;
     for (name, spec) in fields {
         let value = values.iter().find(|(sent, _)| sent == name).map(|(_, value)| value);
         require(!spec.required || value.is_some_and(|value| *value != J::Null), ArgsUnported)?;
-        require(value.is_none_or(|value| spec.admits(value) && complete(spec, value) && plain(value)), ArgsUnported)?;
+        let is_given_back = |value| plain(value) && (!is_filed || stands_on_a_line(value));
+        require(value.is_none_or(|value| spec.admits(value) && complete(spec, value) && is_given_back(value)), ArgsUnported)?;
     }
     let values = J::Obj(values);
     require(values.canonical().len() <= MAX_BYTES, ArgsUnported)?;
@@ -82,6 +86,20 @@ fn plain(value: &J) -> bool {
         J::Arr(items) => items.iter().all(plain),
         J::Obj(entries) => entries.iter().all(|(name, value)| plain(&J::str(name)) && plain(value)),
     }
+}
+
+/// Whether the line of a field gives its value back (`vault._format_yaml_line`). A list that holds neither a list nor an
+/// object stands on that line, each of its items as a text, so a number, a truth or nothing comes back as a text. An item
+/// that starts with a question mark comes back as a key.
+fn stands_on_a_line(value: &J) -> bool {
+    let J::Arr(items) = value else { return true };
+    items.iter().any(|item| matches!(item, J::Arr(_) | J::Obj(_)))
+        || items.iter().all(|item| matches!(item, J::Str(text) if !text.starts_with('?')))
+}
+
+/// Whether the name of a field, which Python writes without quotes, comes back as itself: `on` comes back as a truth.
+fn is_key(name: &str) -> bool {
+    plain(&J::str(name)) && scalar(name).is_some_and(|written| written == name)
 }
 
 /// Encode the values as the cells of `layout`: the size of the values, the masks of absent fields, a cell for each
@@ -215,4 +233,54 @@ fn spelling(text: &str) -> Option<String> {
         ("separator", J::str("T")),
     ]);
     (is_offset && is_clock).then(|| spelling.canonical())
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    /// Whether a row with `value` in a field called `name` is one that this engine stores in a filed collection, once it
+    /// has shown that it stores it in every other one.
+    fn is_stored(name: &str, spec: serde_json::Value, value: serde_json::Value) -> bool {
+        let value: J = serde_json::from_value(value).expect("a value");
+        let is_checked = |is_filed| {
+            let spec: Spec = serde_json::from_value(spec.clone()).expect("a type of a field");
+            checked(&[(name.to_owned(), spec)], vec![(name.to_owned(), value.clone())], is_filed).is_ok()
+        };
+        assert!(is_checked(false) || !plain(&value), "{name}");
+        is_checked(true)
+    }
+
+    /// Catches a row that Python refuses, since its text gives another value back than the caller sent.
+    #[test]
+    fn a_list_on_the_line_of_its_field_holds_texts_only() {
+        let list = |of: &str| json!({"type": "array", "items": {"type": of}});
+        for (of, value, expected) in [
+            ("string", json!([]), true),
+            ("string", json!(["a", "7", "true", "a?", "a\tb"]), false),
+            ("string", json!(["a", "7", "true", "a?"]), true),
+            ("string", json!(["?a"]), false),
+            ("string", json!(["a", null]), false),
+            ("integer", json!([1, 2]), false),
+            ("number", json!([1.5]), false),
+            ("boolean", json!([true]), false),
+            ("object", json!([{"a": 1}, {"b": [1, null, "?a"]}]), true),
+        ] {
+            assert_eq!(is_stored("berths", list(of), value.clone()), expected, "{value}");
+        }
+        assert!(is_stored("mast", json!({"type": "object"}), json!({"berths": [1, true, null]})));
+    }
+
+    /// Catches a row whose text names another field than the caller did.
+    #[test]
+    fn a_field_is_called_what_yaml_reads_as_a_text() {
+        for name in ["berth", "due date", "on time", "a-b", "?a"] {
+            assert!(is_stored(name, json!({"type": "string"}), json!("x")), "{name}");
+        }
+        for name in ["on", "No", "null", "7", "1.5", "2026-10-24", "a: b", "a #b", " a", "a\u{2028}b"] {
+            assert!(!is_stored(name, json!({"type": "string"}), json!("x")), "{name}");
+        }
+    }
 }

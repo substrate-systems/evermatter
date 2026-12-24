@@ -21,13 +21,16 @@ _ROW = f"    bird: {{type: string, required: true}}\n    journal: {{type: link}}
 _AGREED = {"kind": "outcome", "status": "active", "commitment": "committed", "horizon": "quarter"}
 
 
-def _made(title: str, number: str, *, more: str = "", is_plan: bool = False) -> tuple[Step, Step, Step]:
-    """A new collection, once a read has said where this vault keeps its pages, and the first read of it."""
-    family, key, fields = ("plans", "title", _PLAN) if is_plan else ("records", "bird", _ROW)
+def _made(
+    title: str, number: str, *, more: str = "", is_plan: bool = False, fields: str = "", strategy: str = "sqlite",
+) -> tuple[Step, Step, Step]:
+    """A new collection, once a read has said where this vault keeps its pages, and the first read of it. Its rows have the
+    usual fields, and ``fields`` beside them."""
+    family, key, usual = ("plans", "title", _PLAN) if is_plan else ("records", "bird", _ROW)
     text = (f"---\ntype: collection\nexomem_id: 00000000-0000-4000-8000-0000000000{number}\ntitle: {title}\n"
             f"semantic_profile: {'planning' if is_plan else 'records'}\ncollection_version: 1\nschema_version: 1\n"
-            f"lifecycle: active\nstorage: {{strategy: sqlite, source: Items, format_version: 1}}\n{more}"
-            f"item_schema:\n  natural_key: [{key}]\n  fields:\n{fields}---\n")
+            f"lifecycle: active\nstorage: {{strategy: {strategy}, source: Items, format_version: 1}}\n{more}"
+            f"item_schema:\n  natural_key: [{key}]\n  fields:\n{usual}{fields}---\n")
 
     def create(replies: Replies) -> dict[str, Any]:
         above = replies[0]["path"].partition("Insights/")[0].removesuffix("Notes/")
@@ -41,7 +44,7 @@ def _made(title: str, number: str, *, more: str = "", is_plan: bool = False) -> 
     return _read(TIDE), Step("manage_memory", create, READ), Step(query, {"collection": title}, READ)
 
 
-def _call(tool: str, title: str, part: str, given: dict[str, Any], **more: Any) -> Step:
+def _call(tool: str, title: str, part: str, given: dict[str, Any], expect: str = SAVED, **more: Any) -> Step:
     """A save whose values may be functions of the earlier replies."""
     def filled(value: Any, replies: Replies) -> Any:
         if isinstance(value, list):
@@ -51,7 +54,7 @@ def _call(tool: str, title: str, part: str, given: dict[str, Any], **more: Any) 
     return Step(tool, lambda replies: {
         "collection": title, "why": _WHY, part: {name: filled(value, replies) for name, value in given.items()},
         **{name: filled(value, replies) for name, value in more.items()},
-    }, SAVED)
+    }, expect)
 
 
 _PAGE: Callable[[Replies], Any] = _reply(0, "ref")

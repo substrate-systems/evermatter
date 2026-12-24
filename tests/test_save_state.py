@@ -25,6 +25,7 @@ from evermatter import (
     access,
     due_state,
     due_state_queue,
+    held_fs,
     indexes,
     relation_registry,
     review_state,
@@ -366,6 +367,17 @@ def test_an_empty_folder_of_sources_is_listed_while_the_disk_has_it(door):
 
     folder.rmdir()
     assert folder.name not in door.now("source")["on_disk"]
+
+
+def test_only_a_folder_that_python_lists_is_a_folder_of_sources(door):
+    """Catches a row in the index of sources for a scratch folder, or for an empty folder that is named like a page."""
+    names = ("Burrow drawings", ".left", "_left", ".exomem-batch-left", f"{held_fs.PROBE_ENTRY_PREFIX}{'0f' * 16}", "Old burrows.md")
+    sources = kb_root(door.root) / "Sources"
+    for name in names:
+        (sources / name).mkdir(parents=True)
+    found = set(indexes._count_sources(sources, vault_root=door.root))
+    assert {name for name in names if name in found} == {"Burrow drawings", ".left"}
+    assert set(door.now("source")["on_disk"]) & {*names} == found & {*names}
 
 
 def test_a_remark_reads_no_index_page_after_another_save(door, monkeypatch):
