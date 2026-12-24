@@ -483,6 +483,7 @@ def test_a_stopped_service_starts_no_pass(starts, monkeypatch):
 
 def test_the_service_starts_a_pass_at_its_start_and_ends_the_passes_at_its_stop(starts, monkeypatch):
     """Without the service's start, no commit starts a pass either, and the index would never be built."""
+    monkeypatch.setenv("EVERMATTER_RECALL_RECORD_WORDS", "on")
     activation = server_runtime.LocalRuntimeActivation(starts.root)
     monkeypatch.setattr(activation, "_start_component",
                         lambda label, starter: starter(starts.root) if label == "Records word index" else None)
@@ -496,6 +497,18 @@ def test_the_service_starts_a_pass_at_its_start_and_ends_the_passes_at_its_stop(
         assert not index.request_pass(starts.root)
     finally:
         readiness.reset()
+
+
+@pytest.mark.parametrize("value", [None, "off", "", "1"])
+def test_a_service_with_the_setting_off_starts_no_pass_and_follows_no_commit(starts, monkeypatch, value):
+    """The setting is off by default, so a service writes no index that nobody reads."""
+    if value is None:
+        monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS", raising=False)
+    else:
+        monkeypatch.setenv("EVERMATTER_RECALL_RECORD_WORDS", value)
+    monkeypatch.setattr(runtime, "_FOLLOWERS", [])
+    server_runtime.LocalRuntimeActivation(starts.root)._start_record_word_index(starts.root)
+    assert not index.request_pass(starts.root) and runtime._FOLLOWERS == []
 
 
 def test_a_process_without_the_lease_writes_nothing(world, monkeypatch):

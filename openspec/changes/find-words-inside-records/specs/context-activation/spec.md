@@ -80,6 +80,21 @@ The `records_query` move's `tool` and `args` SHALL hold the surface's full Recor
 
 ## ADDED Requirements
 
+### Requirement: Words inside rows are looked up only while a setting is on
+
+The setting `EVERMATTER_RECALL_RECORD_WORDS` SHALL switch the lookup of a turn's words inside Records rows and the index that it needs. It SHALL be off by default, and only the value `on` SHALL switch it on. While it is off, no word SHALL reach a collection or a row, recall SHALL read no word index, and the service SHALL write none. Every requirement on rows that words found applies only while it is on.
+
+#### Scenario: The setting is not set
+
+- **WHEN** the owner's turn holds a word that stands only in a row, and the setting is absent or `off`
+- **THEN** the reply is the one that recall gives without the lookup, and says nothing about words inside Records
+- **AND** the service starts no pass over Records rows, also after a commit
+
+#### Scenario: The setting is switched on
+
+- **WHEN** the service starts with the setting `on`
+- **THEN** a pass brings the index to the store, and recall serves the rows that the turn's words find
+
 ### Requirement: Recall reaches a collection by words inside its rows
 
 For the unrestricted owner, `recall_context` SHALL compare the turn's words with the text values of rows in store-held Records collections. A collection SHALL be reached when a value that names the row, or a value of a few words, holds a distinctive word of the turn, or when a short value holds two of its words that few rows hold together. Whether a word is distinctive SHALL follow from how many rows, collections and pages hold it, never from a word list.

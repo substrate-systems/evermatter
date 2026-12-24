@@ -151,6 +151,8 @@ def _index_words(vault: Path) -> dict | None:
         return None
     from evermatter.collection_store import runtime
 
+    # The lookup is off by default, and this arm measures it.
+    os.environ["EVERMATTER_RECALL_RECORD_WORDS"] = "on"
     # This process holds the store by its own writer, not by a service lease.
     runtime.admitted = lambda _root: True
     seconds = []

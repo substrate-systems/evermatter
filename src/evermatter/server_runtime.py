@@ -915,9 +915,10 @@ class LocalRuntimeActivation:
 
     def _start_record_word_index(self, vault_root: Path) -> None:
         """Bring the word index over Records rows to the store. The pass runs only while this process holds the lease."""
-        from . import record_word_index
+        from . import record_word_index, record_word_recall
 
-        record_word_index.start(vault_root)
+        if record_word_recall.enabled():
+            record_word_index.start(vault_root)
 
     def _recover_maintenance_jobs(self, vault_root: Path) -> None:
         """Record the jobs that a previous process left running as interrupted."""

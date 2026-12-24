@@ -9,6 +9,7 @@ full. It reads no row value for the reply: `records_rows.read_matching` does, th
 from __future__ import annotations
 
 import logging
+import os
 import time
 from collections.abc import Collection, Sequence
 from dataclasses import dataclass, field
@@ -45,9 +46,17 @@ class Found:
     state: str = COMPLETE
 
 
+def enabled() -> bool:
+    """Whether recall looks for the words of a turn inside Records rows, and the service keeps the index that it needs.
+
+    Off by default: this process then starts no index pass, and recall neither reads that index nor counts pages for it.
+    """
+    return os.environ.get("EVERMATTER_RECALL_RECORD_WORDS", "off").strip().casefold() == "on"
+
+
 def applies(root: Path) -> bool:
     """Whether this caller gets the lookup: what is distinctive depends on counts over rows that others may not read."""
-    return records_rows.edits_whole(root)
+    return enabled() and records_rows.edits_whole(root)
 
 
 def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, seconds: float) -> Found:

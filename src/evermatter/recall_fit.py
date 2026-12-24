@@ -79,7 +79,8 @@ _LIMIT_ROWS = "Records rows were left out, and search_memory finds no rows: chec
 #: What a recall that was incomplete says of its rows: where `_LIMIT_ROWS` says more, these go.
 _INCOMPLETE_ROWS = tuple(
     sentence.partition("<names>")[0]
-    for sentence in (recall_summary._LIMIT_INCOMPLETE_RECORDS, recall_summary._LIMIT_INCOMPLETE_BEYOND_RECORDS)  # noqa: SLF001
+    for sentence in (recall_summary._LIMIT_INCOMPLETE_RECORDS, recall_summary._LIMIT_INCOMPLETE_RECORDS_WORDS,  # noqa: SLF001
+                     recall_summary._LIMIT_INCOMPLETE_BEYOND_RECORDS)  # noqa: SLF001
 )
 #: What every form of the status says when a rule that the packet held was cut, or when the block's own text no longer says
 #: that rules may exist beyond it. A cut block that was checked and is empty has the same name in `omitted`.

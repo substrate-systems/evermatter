@@ -12,6 +12,8 @@ A person asks about something by its name, and the only place that holds the nam
 - The index is a separate file that can be deleted and rebuilt. No save waits for it. A short pass after a commit keeps it current, and recall only reads it.
 - When the index is behind, the reply says that words inside some Records were not checked and names the call that checks.
 
+- The setting `EVERMATTER_RECALL_RECORD_WORDS` switches all of this. It is `off` by default, and recall then answers as before and builds no index. Switching it on is a later step.
+
 ## Capabilities
 
 ### Modified Capabilities
@@ -21,9 +23,9 @@ A person asks about something by its name, and the only place that holds the nam
 
 ## Impact
 
-The change adds one module for the index. It changes how `records_digest` chooses collections and rows, what `recall_summary` counts as found, and adds a read by row id to `records_rows`. The Rust engine needs the same change in the same delivery. No stored row, manifest or tool schema changes. An older release ignores the index file.
+The change adds one module for the index. It changes how `records_digest` chooses collections and rows, what `recall_summary` counts as found, and adds a read by row id to `records_rows`. The Rust engine needs the same change before the setting is switched on by default. No stored row, manifest or tool schema changes. An older release ignores the index file.
 
-Only the unrestricted owner gets the lookup. Every other caller gets today's reply.
+Only the unrestricted owner gets the lookup, and only while the setting is on. Every other caller gets today's reply.
 
 Out of scope, each a possible next step:
 

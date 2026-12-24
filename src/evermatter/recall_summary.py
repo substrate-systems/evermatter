@@ -302,7 +302,9 @@ def _rows_unread(packet: Mapping[str, Any]) -> bool:
 
 
 def _records_without_room(packet: Mapping[str, Any]) -> bool:
-    """Whether recall reached Records collections and this reply has no room to name any of them."""
+    """Whether recall looked for words in Records, reached collections, and this reply has no room to name any of them."""
+    if not (packet.get("generation") or {}).get("record_words"):
+        return False
     block = packet.get("records")
     if not isinstance(block, Mapping):
         return {"role": "records", "reason": "budget"} in (packet.get("missing") or [])

@@ -266,6 +266,29 @@ def a_restricted_caller_gets_the_reply_without_the_lookup(world, monkeypatch):
     assert "matched" not in entry_of(named, "loans") and "generation" not in named
 
 
+@check((CABLE,), ("tool loans", reached("loans")))
+def the_setting_off_gives_the_reply_without_the_lookup(world, monkeypatch, asked):
+    # Nothing is read for the words either: no index, no count of pages, no list of the file collections.
+    monkeypatch.delenv("EVERMATTER_RECALL_RECORD_WORDS")
+    for module, name in ((record_word_recall, "find"), (record_word_recall, "keeps_file_collections"),
+                         (record_word_index, "offered"), (records_rows, "read_matching")):
+        monkeypatch.setattr(module, name, lambda *_args, _name=name, **_kwargs: pytest.fail(f"{_name} was called"))
+    packet, _cuts = recalled(world, *asked)
+    assert "generation" not in packet and "words of this message" not in str(packet)
+    assert all("matched" not in entry for entry in packet.get("records", {}).get("entries", []))
+
+
+@pytest.mark.parametrize("generation, said", [
+    ({}, recall_summary._SUMMARY_NONE),
+    ({"record_words": record_word_recall.COMPLETE}, recall_summary._SUMMARY_RECORDS_WITHOUT_ROOM)])
+def test_records_without_room_change_the_summary_only_after_the_lookup(generation, said):
+    packet = {"budget": {"limit_chars": 6000, "used_chars": 0}, "missing": [{"role": "records", "reason": "budget"}],
+              "generation": generation}
+    with request_scope(owner_principal()):
+        recall_summary.attach(packet)
+    assert packet["user_summary"].startswith(said)
+
+
 @check()
 def an_empty_turn_looks_nothing_up(world, monkeypatch):
     monkeypatch.setattr(record_word_index, "offered", lambda *_args, **_kwargs: pytest.fail("the index was read"))

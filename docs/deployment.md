@@ -1830,6 +1830,22 @@ only remove the line, for the reason given for the turn slice. A value other tha
 `on` or `off` logs one warning,
 `invalid EVERMATTER_ACTIVATION_RELEASED_CORPUS_TASKS; using off`.
 
+### Words inside Records rows
+
+Recall reaches a Records collection by its title, an alias or a link. It can also find
+rows by the words inside them, for the unrestricted owner of a vault whose Records are in
+the collection store. This is off by default. To switch it on, add this line to the
+service environment and restart the service as described for the turn slice:
+
+```bash
+EVERMATTER_RECALL_RECORD_WORDS=on
+```
+
+The service then builds a derived index of those words in its state directory and keeps it
+in step with each write. An entry that words found has `reached_by` set to `words`. Any
+value other than `on` leaves the lookup off. With it off, the service builds no index and
+recall reads none. An index from an earlier period stays in the state directory unread.
+
 ### Optional context-fit interpretation
 
 Interpretation is disabled unless the process environment names an operator-owned

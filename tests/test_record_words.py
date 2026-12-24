@@ -60,6 +60,7 @@ def rows_of(spec: dict) -> list[dict]:
 def world(store, monkeypatch):  # noqa: F811
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)
     monkeypatch.setenv("EVERMATTER_DISABLE_EMBEDDINGS", "1")
+    monkeypatch.setenv("EVERMATTER_RECALL_RECORD_WORDS", "on")
     # The cases are about which rows are served. A loaded machine must not turn one into a question of time.
     settings = records_digest.settings_for
     monkeypatch.setattr(records_digest, "settings_for", lambda root: replace(settings(root), deadline_s=60.0))

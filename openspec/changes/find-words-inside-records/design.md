@@ -89,9 +89,17 @@ The rules are code: `src/evermatter/record_words.py`, pure functions without a s
 
 17. **Pages are counted last.** Counting the pages that hold a stem costs more than the rest of the lookup, so only the stems that some indexed row holds are counted. A message that no row shares a word with costs no count.
 
+### The setting
+
+18. **Off until it is switched on.** `EVERMATTER_RECALL_RECORD_WORDS` switches the whole lookup. Its default is `off`, only `on` switches it on, and `record_word_recall.enabled` is the one place that reads it. A change takes effect when the service restarts.
+    - With the setting off, the service starts no pass and follows no commit, so it writes no index file. Recall reads no index and counts no pages for it, and every reply is the one that recall gave before this change.
+    - The file's name stays reserved while the setting is off, because an index that was built earlier can still stand in the state directory. Such a file is not read and not deleted. The next pass after the setting is switched on compares its states with the store, as after any stop.
+    - The shipped skill does not describe the entries while the setting is off, because an agent would then look for something that no reply holds. Each entry says in its own summary what it is, so a trial with the setting on works without that text.
+    - Switching on is a later step with its own delivery. It changes the default, adds the skill text and the user note, and needs the Rust side where the Rust engine serves recall.
+
 ## Two engines
 
-The Rust engine will serve recall too. Both sides of this change merge together, so that the two never answer differently. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
+The Rust engine will serve recall too. The setting is not switched on by default before both sides have the lookup, so that the two never answer differently. The file, the bounds and every tie-break above are engine-neutral. The Rust side only reads. The cases are data (collections, rows, a turn and the expected rows), and both engines run the same files.
 
 ## Scale
 

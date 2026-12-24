@@ -161,7 +161,7 @@ resolution:
 # any category the vocabulary marks `standing`) recorded on the pages the turn reached (0..8000); a rule is served
 # whole with the earlier rule it replaced when both fit, and the rest are listed as references or counted within the
 # same bound; 0 turns the block off, and recall says the check is off. The `records` block serves the newest rows of the Records collections that
-# a turn names or routes to, and rows that hold a distinctive word of the turn: `records_max_chars` caps it (0..8000), `records_max_collections` is how many
+# a turn names or routes to: `records_max_chars` caps it (0..8000), `records_max_collections` is how many
 # collections it reads rows for, the rest getting a header and the call (0..6; 0 turns the block off),
 # `records_rows` is how many newest rows each entry shows (1..10), `records_deadline_ms` bounds the
 # wall-clock time of the whole read (50..2000), and `records_scan_rows` is the largest collection it reads
