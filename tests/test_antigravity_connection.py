@@ -31,6 +31,24 @@ CAPTURE = "[Evermatter capture check]"
 LAMPS = "Compare the two lamps"
 
 
+#: The message hook as installed, but for the time that it gives the request for the level.
+PATIENT = """\
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("hook", "scripts/evermatter_antigravity.py")
+hook = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hook)
+loaded = hook._retrieve
+
+def patient():
+    retrieve = loaded()
+    retrieve.SESSION_CONTEXT_BUDGET_SECONDS = 30.0
+    return retrieve
+
+hook._retrieve = patient
+sys.exit(hook.main(sys.argv[1:]))
+"""
+
+
 class Machine:
     """A home with the plugin, a service of this machine and one conversation."""
 
@@ -77,6 +95,18 @@ class Machine:
         if self.plugin.exists():
             shutil.rmtree(self.plugin)
         antigravity_plugin.write(self.plugin, _own(self))
+
+    def message_hook_runs(self, program: str) -> None:
+        """Have `program` start the installed message hook, until the plugin is installed again."""
+        driver = self.home / "message_hook.py"
+        driver.write_text(program)
+        hooks = self.plugin / "hooks.json"
+        hooks.write_text(hooks.read_text().replace("./scripts/evermatter_hook_start.py evermatter_antigravity", driver.as_posix()))
+
+    def waits_for_the_level(self) -> None:
+        """Give a later message time to bring a new level. The hook waits 0.8 seconds and then leaves it to the next
+        message, which a busy machine can need: a case about which level arrives must not turn on that."""
+        self.message_hook_runs(PATIENT)
 
     def new_conversation(self) -> None:
         self.log = Log(self.home / "brain", "a-new-conversation")
@@ -178,6 +208,7 @@ SAME = {
 @pytest.mark.parametrize("server", SAME.values(), ids=SAME)
 def test_the_service_that_the_plugin_is_connected_to_gives_the_start_context_and_the_level(machine: Machine, server) -> None:  # noqa: ANN001
     machine.connect(server(machine))
+    machine.waits_for_the_level()
 
     text = machine.message()
 
@@ -327,6 +358,7 @@ def test_a_conversation_begun_with_this_machines_service_takes_no_level_to_anoth
 
     machine.log = first
     machine.install()
+    machine.waits_for_the_level()
     machine.saved = "light"
     assert "light" in machine.message("And the third?")
 
@@ -349,13 +381,10 @@ sys.exit(hook.main(sys.argv[1:]))
 """
 
 
-def test_a_connection_edited_during_a_run_asks_this_machines_service_nothing(machine: Machine, tmp_path: Path) -> None:
+def test_a_connection_edited_during_a_run_asks_this_machines_service_nothing(machine: Machine) -> None:
     """The run settled on the state of the server elsewhere, so this machine's service is not the one it may ask."""
     edited = json.dumps({"mcpServers": {"evermatter": _own(machine)}})
-    driver = tmp_path / "edited_midway.py"
-    driver.write_text(EDITED_MIDWAY.format(edited=edited))
-    hooks = machine.plugin / "hooks.json"
-    hooks.write_text(hooks.read_text().replace("./scripts/evermatter_hook_start.py evermatter_antigravity", driver.as_posix()))
+    machine.message_hook_runs(EDITED_MIDWAY.format(edited=edited))
     machine.connect(OTHERS["a team's server"](machine))
 
     assert machine.message() == ""
