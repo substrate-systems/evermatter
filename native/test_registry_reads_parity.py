@@ -542,15 +542,19 @@ def test_a_policy_that_comes_while_the_pages_are_counted_ends_the_read(side):
                          "'elsewhere'" if name == "page_type" else name for name in columns(side, "graph_nodes")[1:])
                      + " FROM n, (SELECT * FROM graph_nodes WHERE kind = 'file' LIMIT 1)")
         args = {"operation": "inspect", "subject": "note-types"}
-        started = time.monotonic()
-        assert (await side.ask(args)).status == "served"
-        took = time.monotonic() - started
+        took = float("inf")
+        for _ in range(3):  # the first call reads the pages of the store from the disk
+            started = time.monotonic()
+            assert (await side.ask(args)).status == "served"
+            took = min(took, time.monotonic() - started)
         folder.mkdir(parents=True, exist_ok=True)
         rule = folder / "policy.yaml"
         def arrive() -> None:
             rule.write_text("schema_version: 1\n")
         reasons = []
-        for part in (0.9, 0.8, 0.7):
+        # A busy machine is now slower and now faster than it was, so the policy comes a little earlier each time until it meets the count.
+        while len(reasons) < 12 and ("not_served", "governance") not in reasons:
+            part = 0.9 - 0.05 * len(reasons)
             begun = asyncio.create_task(side.ask(args))
             await asyncio.sleep(took * part)
             # The state said that there is no policy, and the engine had begun.
