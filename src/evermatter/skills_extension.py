@@ -37,6 +37,7 @@ from mcp_types import INVALID_PARAMS, PaginatedRequestParams, RequestParams
 from . import (
     context_catalogue,
     context_views,
+    find,
     reserved_paths,
     served_context,
     skill_block,
@@ -51,7 +52,7 @@ from .governance import connector_boundary, egress, lifecycle, principal
 from .governance import policy as policy_module
 from .vault_store import mode as store_mode
 from .vault_store import read as store_read
-from .working_set_runtime import READY, name_lookup_stamp
+from .working_set_runtime import DISABLED, READY, WARMING, name_lookup_stamp
 
 IDENTIFIER = "io.modelcontextprotocol/skills"
 #: The base protocol revision the extension is defined for; an older connection never lists skills.
@@ -161,12 +162,52 @@ def _offered(
         return _catalogue_offer(root, who)
 
 
-def _ready_catalogue(root: Path) -> Any:
-    """The context catalogue, or None while it is not ready. The one that takes it closes it."""
+#: A retry sooner than this would meet the same build of the skill list, which reads every page.
+_SKILL_LIST_RETRY_MS = 5000
+#: A list still not ready this long after an address first asked for it is no longer promised to a retry.
+NOT_READY_SECONDS = 600.0
+#: When an address first found each vault's list not ready.
+_NOT_READY: dict[str, float] = {}
+
+
+class SkillListWarming(find.RetrievalIndexWarming):
+    """A `skill://` address read before the list of skills is built. Every address gets it, so it names no skill."""
+
+    # Declared again: the terminal filter reads each class's own declaration, not an inherited one.
+    fixed_terminal = True
+    MESSAGE = "The skill list is not ready yet; retry shortly. Nothing was read."
+    REMEDIATION = "Retry the call shortly, or read the file by its vault path."
+
+    def __init__(self) -> None:
+        super().__init__(site="skill_list", retry_after_ms=_SKILL_LIST_RETRY_MS)
+
+
+def _catalogue(root: Path) -> tuple[str, Any]:
+    """The context catalogue's state, and the catalogue while it is ready. The one that takes it closes it."""
     # Without the current store stamp, even a held offer walks the whole catalogue on each unmanaged read.
     stamp = name_lookup_stamp(store_read.recall_checkpoint(root, "kb")) if store_mode.store_mode_for_reads(root) else ""
     state, catalogue, _stale = context_catalogue.ensure(root, freshness_stamp=stamp)
-    return catalogue if state == READY else None
+    return state, catalogue if state == READY else None
+
+
+def _address_catalogue(root: Path) -> Any:
+    """The catalogue to look a `skill://` address up in, or None while skills are switched off.
+
+    While the list is being built every address is refused alike. A list that cannot be read, or stays unready for
+    `NOT_READY_SECONDS`, is not promised to a retry: a build that keeps failing would answer warming for good.
+    """
+    if not vault_skills.enabled():
+        return None
+    state, catalogue = _catalogue(root)
+    if state in (READY, DISABLED):
+        _NOT_READY.pop(str(root), None)
+        return catalogue
+    if state == WARMING and _now() - _NOT_READY.setdefault(str(root), _now()) < NOT_READY_SECONDS:
+        raise SkillListWarming()
+    raise ValueError(
+        "SKILL_LIST_UNAVAILABLE: the list of skills cannot be built on this server now, so no skill address opens. "
+        "Read the file by its vault path. Nothing was read."
+    )
 
 
 def _offerable(root: Path, view: context_views.CallerView, entries: list[Any]) -> dict[str, _Skill]:
@@ -195,11 +236,11 @@ def file_path(root: Path, address: str) -> str:
     skill's page. The skill is looked up in the caller's own view and the read of the returned path takes its own release
     decision, so a caller this extension does not serve reads what that path gives it. A withheld, switched-off or
     unknown skill or file is the same NOT_FOUND as any other address that names none. A file that is no UTF-8 text is
-    UNREADABLE.
+    UNREADABLE. Before the skill list is ready, the answer is one for every address (`_address_catalogue`).
     """
     name, _, path = address.removeprefix(SCHEME).partition("/")
     path = unquote(path) or vault_skills.SKILL_FILE
-    catalogue = _ready_catalogue(root) if vault_skills.enabled() else None
+    catalogue = _address_catalogue(root)
     if catalogue is not None:
         view = context_views.CallerView.current(root)
         try:
@@ -228,7 +269,7 @@ def file_path(root: Path, address: str) -> str:
 
 def _catalogue_offer(root: Path, who: principal.RequestPrincipal) -> tuple[_Offer, context_views.CallerView] | None:
     view = context_views.CallerView.current(root)
-    catalogue = _ready_catalogue(root)
+    _state, catalogue = _catalogue(root)
     if catalogue is None:
         return None
     key = (str(root), who.audience_id, view.purpose)

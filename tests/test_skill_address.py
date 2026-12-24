@@ -15,9 +15,9 @@ from fastmcp import Client
 from test_governance_egress import _external
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import commands, context_catalogue, page_names, server, skills_extension
+from evermatter import cli_ops, commands, context_catalogue, page_names, server, skills_extension
 from evermatter.governance import principal
-from evermatter.working_set_runtime import WARMING
+from evermatter.working_set_runtime import DISABLED, UNAVAILABLE, WARMING
 from evermatter.writer_lease import invoke_command
 
 FOLDER = "Knowledge Base/Skills/plan-a-trip"
@@ -118,9 +118,73 @@ def test_an_address_never_waits_for_page_titles(trip: Path, monkeypatch: pytest.
     assert _refusal(trip, UNKNOWN[0]).startswith("NOT_FOUND: ")
 
 
-def test_a_skills_list_that_is_not_ready_reads_like_an_unknown_file(trip: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def _not_ready(monkeypatch: pytest.MonkeyPatch, state: str) -> None:
+    monkeypatch.setattr(context_catalogue, "ensure", lambda *_args, **_kwargs: (state, None, False))
+
+
+def _answer(vault: Path, page: str, caller: Any = None) -> dict[str, Any]:
+    """The public error block of a refused read."""
+    with pytest.raises(Exception) as refused:
+        _read(vault, page, caller)
+    return cli_ops.public_refusal(refused.value)
+
+
+def test_every_address_gets_one_retryable_answer_while_the_skill_list_is_not_ready(
+    trip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def cold(*_args: Any, **_kwargs: Any) -> None:
+        raise page_names.PageTitlesWarming()
+
+    monkeypatch.setattr(page_names, "_default_resolver", cold)
+    _not_ready(monkeypatch, WARMING)
+
+    answers = [_answer(trip, address) for address in (REFERENCE, *UNKNOWN)]
+    answers.append(_answer(trip, REFERENCE, _external()))
+
+    assert all(answer == answers[0] for answer in answers), answers
+    assert answers[0]["code"] == "RETRIEVAL_INDEX_WARMING"
+    assert answers[0]["message"] == "The skill list is not ready yet; retry shortly. Nothing was read."
+    assert (answers[0]["site"], answers[0]["status"], answers[0]["retry_after_ms"]) == ("skill_list", "warming", 5000)
+    # The vault path needs no skill list.
+    assert "passport" in _read(trip, CHECKLIST)["body"]
+
+
+def test_a_skill_list_that_stays_unready_is_no_longer_promised_to_a_retry(
+    trip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    clock = [1000.0]
+    monkeypatch.setattr(skills_extension, "_now", lambda: clock[0])
+    ready = context_catalogue.ensure
+
+    _not_ready(monkeypatch, WARMING)
+    assert _answer(trip, REFERENCE)["code"] == "RETRIEVAL_INDEX_WARMING"
+    clock[0] += skills_extension.NOT_READY_SECONDS
+    late = _answer(trip, REFERENCE)
+    assert late["code"] == "SKILL_LIST_UNAVAILABLE"
+    assert "vault path" in late["message"] and "retry" not in late["message"].casefold()
+    assert late == _answer(trip, UNKNOWN[1])
+
+    # A list that got ready starts the next wait afresh.
+    monkeypatch.setattr(context_catalogue, "ensure", ready)
+    assert "passport" in _read(trip, REFERENCE)["body"]
+    _not_ready(monkeypatch, WARMING)
+    assert _answer(trip, REFERENCE)["code"] == "RETRIEVAL_INDEX_WARMING"
+
+
+def test_a_skill_list_that_cannot_be_read_is_not_promised_to_a_retry(
+    trip: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _not_ready(monkeypatch, UNAVAILABLE)
+
+    answer = _answer(trip, REFERENCE)
+
+    assert answer["code"] == "SKILL_LIST_UNAVAILABLE"
+    assert answer == _answer(trip, UNKNOWN[1])
+
+
+def test_a_switched_off_skill_list_reads_like_an_unknown_file(trip: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     unknown = _refusal(trip, UNKNOWN[0])
-    monkeypatch.setattr(context_catalogue, "ensure", lambda *_args, **_kwargs: (WARMING, None, False))
+    _not_ready(monkeypatch, DISABLED)
 
     assert _refusal(trip, REFERENCE) == unknown
 
@@ -128,6 +192,7 @@ def test_a_skills_list_that_is_not_ready_reads_like_an_unknown_file(trip: Path, 
 def test_turning_vault_skills_off_leaves_an_address_naming_nothing(trip: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     unknown = _refusal(trip, UNKNOWN[0])
     monkeypatch.setenv("EVERMATTER_ACTIVATION_SKILLS", "off")
+    _not_ready(monkeypatch, WARMING)
 
     assert _refusal(trip, REFERENCE) == unknown
 
