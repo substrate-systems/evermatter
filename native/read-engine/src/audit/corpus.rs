@@ -85,7 +85,6 @@ pub struct Name {
 struct Held {
     pages: Vec<Page>,
     names: Vec<Name>,
-    revisions: HashMap<String, i64>,
     /// The place in `pages` of the page at a path.
     places: HashMap<String, usize>,
     /// The pages in whose text a carriage return stands alone, which Python reads in two ways.
@@ -192,26 +191,6 @@ impl<'a> Corpus<'a> {
     /// Whether Python reads the text of this page alike with and without its own line ends.
     pub fn single_ends(&self, path: &str) -> Result<bool, Reason> {
         Ok(!self.held()?.odd.contains(path))
-    }
-
-    /// The revision of the page at `path`, zero for a file that the store does not hold.
-    pub fn revision(&self, path: &str) -> Result<i64, Reason> {
-        if let Some(page) = self.held.get().and_then(|held| Some(&held.pages[*held.places.get(path)?])) {
-            return Ok(page.revision);
-        }
-        if let Some(revision) = self.held.get().and_then(|held| held.revisions.get(path)) {
-            return Ok(*revision);
-        }
-        let mut row = self
-            .reader
-            .conn
-            .prepare_cached("SELECT revision FROM store_pages WHERE path = ?")
-            .map_err(self.reader.fail(Reason::StoreError))?;
-        let mut rows = row.query([path]).map_err(self.reader.fail(Reason::StoreError))?;
-        match rows.next().map_err(self.reader.fail(Reason::StoreError))? {
-            Some(row) => row.get(0).map_err(self.reader.fail(Reason::StoreError)),
-            None => Ok(0),
-        }
     }
 
     pub fn live(&self) -> Result<(), Reason> {
@@ -480,7 +459,6 @@ impl<'a> Corpus<'a> {
                 (text, odd)
             }
         };
-        held.revisions.insert(path.clone(), revision);
         let Some(text) = text else {
             // A file that is no text keeps its name.
             if taken.name {

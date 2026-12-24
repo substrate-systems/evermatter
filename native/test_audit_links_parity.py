@@ -471,7 +471,8 @@ def test_a_replaced_source_answers_a_link_and_is_not_reported(side):
             after = await side.both(*LINKS)
             assert not faults(after, "Old lathe.md")
             assert faults(after, "New lathe.md") == [("forward_reference", "Lathe twin")]
-            assert side.path("Sources/Notes/Old lathe.md") not in side.records
+            # The reply leaves out what the replaced page would owe, so it stands on that page too.
+            assert side.path("Sources/Notes/Old lathe.md") in side.records
 
     asyncio.run(scenario())
     assert side.told["served"] == 8

@@ -200,7 +200,7 @@ def test_a_call_that_the_engine_does_not_know_goes_back(side):
         async with serving():
             await side.found("index_drift")
             for args in (
-                {}, {"categories": None}, {"categories": []}, {"categories": ["orphan_entity"]},
+                {}, {"categories": None}, {"categories": []}, {"categories": ["name_drift"]},
                 {"categories": ["index_drift", "stale_review"]}, {"categories": ["Index_drift"]}, {"categories": "index_drift"},
                 {"categories": ["index_drift"], "detail": "whole"}, {"categories": ["index_drift"], "detail": None},
                 {"categories": ["index_drift"], "legacy_sample_limit": 51}, {"categories": ["index_drift"], "legacy_sample_limit": -1},
@@ -346,11 +346,12 @@ def test_an_index_page_that_is_not_there_or_cannot_be_counted(side):
             await side.left("vault_layout", DRIFT)
             folder.unlink()
             kept.rename(folder)
-            closed = folder / ".closed"
-            closed.mkdir()
-            closed.chmod(0)
-            await side.left("vault_layout", DRIFT)
-            closed.chmod(0o755)
+            if os.geteuid():  # root reads every folder
+                closed = folder / ".closed"
+                closed.mkdir()
+                closed.chmod(0)
+                await side.left("vault_layout", DRIFT)
+                closed.chmod(0o755)
             os.mkdir(os.fsencode(folder) + b"/.\xff")
             await side.left("name_unresolved", DRIFT)
 
@@ -766,8 +767,8 @@ def test_the_chain_of_another_machine_and_a_lost_sidecar(side, chain, monkeypatc
             sidecar = index_paths.governance_sidecar_path(side.root)
             real = side.frame
 
-            def without() -> dict:
-                frame = real()
+            def without(categories: object = None) -> dict:
+                frame = real(categories)
                 frame["store"]["files"].pop(sidecar.name, None)
                 return frame
 
@@ -961,8 +962,8 @@ def test_the_pages_that_the_vectors_miss(side, monkeypatch):
             await side.left("store_error", VECTORS)
             real = side.frame
 
-            def without() -> dict:
-                frame = real()
+            def without(categories: object = None) -> dict:
+                frame = real(categories)
                 frame["store"]["files"].pop(sidecar.name, None)
                 return frame
 
@@ -1301,8 +1302,8 @@ def test_what_the_owner_can_change_about_the_skills(side, monkeypatch):
             side.sql("UPDATE catalogue_meta SET value = ? WHERE key = 'built'", built, file=catalogue)
             real = side.frame
 
-            def without() -> dict:
-                frame = real()
+            def without(categories: object = None) -> dict:
+                frame = real(categories)
                 frame["store"]["files"].pop(catalogue.name, None)
                 return frame
 
@@ -1424,8 +1425,8 @@ def test_a_census_that_only_python_can_finish(side, monkeypatch):
             clip.with_name("pictures.sqlite").rename(clip)
             real = side.frame
 
-            def without() -> dict:
-                frame = real()
+            def without(categories: object = None) -> dict:
+                frame = real(categories)
                 frame["store"]["files"].pop(clip.name, None)
                 return frame
 

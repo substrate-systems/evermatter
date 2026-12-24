@@ -673,7 +673,9 @@ def held_at(folder: Path, process: subprocess.Popen):
         ready, _, _ = select.select([watch], [], [], 60)
         process.send_signal(signal.SIGSTOP)
         assert ready, "the engine did not list the folder"
-        while Path(f"/proc/{process.pid}/stat").read_text().rpartition(")")[2].split()[0] != "T":
+        until = time.monotonic() + 30
+        while (state := Path(f"/proc/{process.pid}/stat").read_text().rpartition(")")[2].split()[0]) != "T":
+            assert state != "Z" and time.monotonic() < until, f"the engine does not stand still but has the state {state}"
             time.sleep(0.001)
         events, masks = os.read(watch, 65536), 0
         while events:

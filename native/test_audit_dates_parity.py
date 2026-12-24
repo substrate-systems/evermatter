@@ -353,19 +353,22 @@ def test_a_header_that_only_python_reads_leaves_the_audit_to_python(side):
         "no colon": header("type: experiment\njust words"), "anchor": header("type: experiment\na: &x 1\nb: *x"),
         "tab": header("type:\texperiment"), "twice": header("type: insight\ntype: experiment"), "list": header("- a\n- b"),
         "open": header("type: 'experiment"), "member": over.replace("title:", "container_member: x\ntitle:"),
-        "title": over.replace("Glue trial", "1.5"), "origin": over.replace("title: Glue trial\n", "") + "<!-- exomem-origin tool:x -->\n",
+        "origin": over.replace("title: Glue trial\n", "") + "<!-- exomem-origin tool:x -->\n",
     }
 
     async def scenario():
         async with serving():
             await side.write({"Notes/Over.md": over, "Notes/Listed.md": over.replace("title:", "tags:\n\n  - oak\n\n  - ash\ntitle:")})
             assert await side.found(EXPERIMENTS) == ["Notes/Listed.md", "Notes/Over.md"]
+            # A title that is a number is the text that Python writes for it.
+            await side.write({"Notes/Odd.md": over.replace("Glue trial", "1.5")})
+            assert await side.found(EXPERIMENTS) == ["Notes/Listed.md", "Notes/Odd.md", "Notes/Over.md"]
             for text in odd.values():
                 await side.write({"Notes/Odd.md": text})
                 await side.refused({"categories": [EXPERIMENTS]}, "page_unported")
 
     asyncio.run(scenario())
-    assert side.told == {"served": 2, "page_unported": len(odd)}
+    assert side.told == {"served": 4, "page_unported": len(odd)}
 
 
 def test_a_replaced_source_and_a_part_of_one_owe_nothing(side):
@@ -421,7 +424,7 @@ def test_every_other_audit_and_caller_stays_with_python(side):
             for args in (asked, {**asked, "legacy_sample_limit": 0}, {**asked, "legacy_sample_limit": 50, "detail": "actionable"},
                          {"categories": [EXPERIMENTS] * 2, "detail": "full"}):
                 await side.same(args)
-            for args in ({}, {"categories": None}, {"categories": []}, {"categories": [EXPERIMENTS, "orphan_entity"]}, {"categories": ["no such"]},
+            for args in ({}, {"categories": None}, {"categories": []}, {"categories": [EXPERIMENTS, "name_drift"]}, {"categories": ["no such"]},
                          {"categories": EXPERIMENTS}, {"categories": [7]}, {**asked, "detail": "short"}, {**asked, "detail": None},
                          {**asked, "legacy_sample_limit": 51}, {**asked, "legacy_sample_limit": -1}, {**asked, "legacy_sample_limit": True},
                          {**asked, "legacy_sample_limit": 2.0}, {**asked, "legacy_sample_limit": None}, {**asked, "unknown": 1}):

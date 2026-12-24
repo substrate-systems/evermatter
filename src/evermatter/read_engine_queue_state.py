@@ -96,6 +96,7 @@ def _breadth() -> dict[str, Any]:
 
 def _backlog(root: Path) -> dict[str, Any]:
     from . import (
+        lifecycle_statuses,
         note_types,
         read_engine_suggest_state,
         source_corrections,
@@ -113,8 +114,8 @@ def _backlog(root: Path) -> dict[str, Any]:
         "live": "live",
         # `source_coverage._reason` of a page of each class.
         "reasons": {
-            name: source_coverage.PENDING if name == "pending" else source_coverage.RETIRED
-            for name in ("pending", "superseded", "retired", "abandoned")
+            name: source_coverage._reason(name, True)  # noqa: SLF001
+            for name in sorted(lifecycle_statuses.CLASSES - {"live"})
         },
         "missing": source_coverage.MISSING,
         "unclaimed": source_coverage.CLAIM_UNRESOLVED,

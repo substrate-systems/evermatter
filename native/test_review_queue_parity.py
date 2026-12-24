@@ -624,9 +624,9 @@ def test_a_page_that_names_the_registry_of_its_status_stays_with_python(side, as
             await side.opened(client)
             make, name = (source, "Sources/Notes/Slip.md") if asked is BACKLOG else (page, "Shelf/Slip.md")
             days = {"captured": days_ago(50), "updated": days_ago(500)}
-            await side.write({name: make("Slip", registry_scope="quay", **days)})
+            await side.write({name: make("Slip", "The kiln cools slowly.", registry_scope="quay", **days)})
             await side.same(asked)
-            await side.write({name: make("Slip", registry_scope="quay", status="laid-up", **days)})
+            await side.write({name: make("Slip", "The kiln cools slowly.", registry_scope="quay", status="laid-up", **days)})
             await side.refused(asked, "page_unported")
 
     asyncio.run(scenario())
