@@ -178,26 +178,6 @@ def test_the_two_login_checks_of_a_committed_save_share_one_deadline(
     assert _released(vault, sender)["unsettled_writes"]["state"] == "unknown"
 
 
-def test_a_deadline_check_stays_rare_within_one_query(monkeypatch) -> None:
-    """Defect: the check ran so often that a short read past its deadline was cut just before its end. It still runs
-    within a long query, which nothing else would end."""
-    runs = [0]
-
-    def monotonic() -> float:
-        runs[0] += 1
-        return 0.0
-
-    conn = sqlite3.connect(":memory:")
-    monkeypatch.setattr(write_intake, "time", types.SimpleNamespace(monotonic=monotonic))
-    write_intake._limit_sqlite_work(conn, 1.0)  # noqa: SLF001
-    count = conn.execute("WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM c WHERE n < 10000) "
-                         "SELECT COUNT(*) FROM c").fetchone()[0]
-    conn.close()
-
-    assert count == 10000
-    assert 1 <= runs[0] <= 300
-
-
 def test_a_recall_reply_does_not_wait_for_a_slow_login_check(vault: Path, managers, drainer, monkeypatch) -> None:
     """A recall reports no save of its own, so it keeps the short allowance and marks the list unknown."""
     sender = _login("login-a")

@@ -316,18 +316,9 @@ def connect(
                 return _open(root, path, retained, mode, deadline=deadline)
 
 
-#: SQLite steps between two checks of a query's deadline. A bounded read runs many short statements,
-#: and a check inside each cut a read that was late only because other threads kept the interpreter.
-#: No short statement reaches this count, so such a read ends late instead: the deadline then bounds
-#: the waits for locks and each long query, not the read's total time. A long query on an idle host
-#: still ends within a millisecond of its deadline.
-_DEADLINE_CHECK_STEPS = 1000
-
-
 def _limit_sqlite_work(conn: sqlite3.Connection, deadline: float | None) -> None:
     if deadline is not None:
-        conn.set_progress_handler(
-            lambda: int(time.monotonic() >= deadline), _DEADLINE_CHECK_STEPS)
+        conn.set_progress_handler(lambda: int(time.monotonic() >= deadline), 100)
 
 
 def _store_contention(error: BaseException) -> bool:
