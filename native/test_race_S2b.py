@@ -676,6 +676,7 @@ def test_the_door_lets_one_save_into_the_engine_at_a_time(raced, layout: str) ->
 def test_the_store_after_the_races_passes_the_audit_and_the_rebuild(raced, layout: str) -> None:
     found = raced[layout]
     assert found["proofs"]["integrity"] == ["ok"]
+    assert found["audit"]["state"] == "checked_pages_equal", found["audit"]
     assert found["audit"]["chain"]["chain"] == "proved"
     saves = sum(found["audit"]["saves"].values())
     runs = found["runs"]

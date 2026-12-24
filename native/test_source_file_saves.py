@@ -70,7 +70,7 @@ def test_a_kept_file_is_stored_and_answered_as_python_does(
     assert made.pop("core") > 0
     assert {name.removeprefix("Python: save_source ") for name in made} == KEPT_BY_PYTHON[case]
     for audit in board["audits"].values():
-        assert (audit["saves_unread"], audit["python"]["rows"]["different"]) == ({}, 0), audit
+        assert (audit["state"], audit["saves_unread"], audit["python"]["rows"]["different"]) == ("checked_pages_equal", {}, 0), audit
         assert audit["examples"] == [], audit
 
 
