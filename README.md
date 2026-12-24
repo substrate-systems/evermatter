@@ -290,6 +290,7 @@ uv run evermatter demo
 | claude.ai or hosted chat | Remote MCP/connector - see [docs/remote-quickstart.md](docs/remote-quickstart.md) and [docs/ai-assistant-guide.md#hosted-chat-clients](docs/ai-assistant-guide.md#hosted-chat-clients) |
 | Gemini CLI (Evermatter Cloud) | The extension: the Cloud server and the skills - see "Evermatter Cloud in Gemini CLI" below |
 | Google Antigravity (Evermatter Cloud) | The `antigravity` plugin: the Cloud server, the skills, an always-on rule for recall and hooks that ask for saves - see "Evermatter Cloud in Antigravity" below |
+| Grok Build (Evermatter Cloud) | The `grok` plugin: the Cloud server, the skills and, at the `maximal` level, hooks that ask for saves - see "Evermatter Cloud in Grok Build" below |
 | Any MCP client | Generic stdio config - see below and [docs/ai-assistant-guide.md#generic-stdio-mcp-clients](docs/ai-assistant-guide.md#generic-stdio-mcp-clients); call `read_instructions()` first |
 | Docker (no Python) | One `docker run` line — see below and [docs/docker.md](docs/docker.md) |
 
@@ -374,6 +375,26 @@ An older client does not send the root conversation key that the hooks need. For
   }
 }
 ```
+
+</details>
+
+<details>
+<summary>Evermatter Cloud in Grok Build</summary>
+
+The `grok` plugin connects Grok Build to your Evermatter account. It adds the Cloud MCP server, the Evermatter skills and hooks. Grok Build lets no hook add context before a turn, so recall rests on the skill and the server's own instructions. At the `maximal` level the hooks ask for a missing save or an episode record. Below `maximal` they ask for nothing, because they cannot see a commit, a push or a file handed over; saving then rests on the skill and the server's instructions. Grok Bot and bots built on the plain xAI API do not load plugins and reach Evermatter only through its MCP server.
+
+1. Remove any older Evermatter entry from your Grok Build MCP settings, so Grok Build holds one connection.
+2. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+3. Replace `<version>` with the newest release on [GitHub](https://github.com/substrate-systems/evermatter/releases), then run the command below.
+
+```bash
+grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust
+```
+
+4. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
+5. Sign in to your Evermatter account when Grok Build asks. Check the account on the sign-in page.
+
+To update, run the same command with the newest release and check in `/plugins` that the plugin is still enabled.
 
 </details>
 

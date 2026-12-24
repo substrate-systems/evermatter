@@ -371,6 +371,7 @@ content-read smoke-tested before their new digest is marked verified.
 | Claude Code | Local MCP via setup or manual config | Evermatter skill, optional hooks |
 | Codex CLI | `codex mcp add ...` | `AGENTS.md`, optional hooks, `read_instructions()` fallback |
 | Antigravity | The `antigravity` plugin for Evermatter Cloud, `evermatter install-hook --client antigravity` for your own server | An always-on rule, skills and hooks that ask for saves |
+| Grok Build with Evermatter Cloud | The `grok` plugin | Skills and server instructions; at `maximal`, hooks that ask for saves |
 | ChatGPT or hosted chat clients | Remote MCP/connector when supported | Custom instructions plus `read_instructions()` |
 | claude.ai web/mobile | Remote connector | Custom instructions plus `read_instructions()` |
 | Cursor, Windsurf, Gemini, generic MCP clients | Stdio or remote MCP config | `read_instructions()` at session start |
@@ -593,6 +594,30 @@ The hooks keep bounded state in `~/.gemini/evermatter-hooks`, in a folder for ea
 macOS, Linux or WSL. On an older client, create `~/.gemini/config/rules/evermatter.md` with
 `trigger: always_on` in its front matter, put the text of `rules/AGENTS.md` from the archive under it and do not
 install the plugin.
+
+## Grok Build with Evermatter Cloud
+
+For an Evermatter Cloud account, install the `grok` plugin. It carries the Cloud MCP server, the skills
+and hooks. Recall rests on the skill and on the server's own instructions, which name the
+`read_instructions` call; Grok Build lets no hook add context before a turn. Grok Bot and bots on the
+plain xAI API do not load plugins and
+reach Evermatter only through its MCP server.
+
+1. If you ran `evermatter install-hook` for Claude Code, run `evermatter install-hook --client claude --uninstall`, or set `hooks = false` under `[compat.claude]` in `~/.grok/config.toml`. Grok Build runs the Claude Code hooks too, so each check would run twice.
+2. Replace `<version>` with the newest release, then run the command below.
+3. Open your project in Grok Build and trust the folder with `/hooks-trust`. Grok Build runs a plugin's hooks only in a folder that you trust. `/plugins` shows whether `evermatter` is on.
+4. Sign in to the `evermatter` server when Grok Build asks.
+
+```bash
+grok plugin install substrate-systems/evermatter@v<version>#plugins/cloud/generated/grok --trust
+```
+
+A prompt hook notes that you typed a turn. A tool-result hook learns your saved level and records which
+saves landed. A Stop hook acts only when a turn ends with `reason` `end_turn` and no hook is already
+continuing it. At `maximal` it asks for a missing save after a substantial reply, or for an episode record
+after a few turns without one. Below `maximal` the hooks ask for nothing, because they cannot see a commit,
+a push or a file handed over; saving then rests on the skill and the server's instructions. The hooks keep bounded state
+in the plugin's data folder. To update, run the same command with the newest release.
 
 ## Generic stdio MCP clients
 
