@@ -61,6 +61,8 @@ ISSUER = "https://memory.example.test"
 RULE_ID = "01ARZ3NDEKTSV4RRFFQ69G5FB0"
 FIXED_MTIME = 1_780_000_000
 PRINCIPAL_AUDIENCE = "principal:" + "ab" * 32
+#: The access file hides a page from the owner too, so what the owner still sees or writes needs a rule.
+BY_RULE = pytest.mark.parametrize("hidden_by", ["rule"], indirect=True)
 AUDIENCES = ("external", PRINCIPAL_AUDIENCE)
 ONE_AUDIENCE = (PRINCIPAL_AUDIENCE,)
 # (audience, response detail). The leaf decides for the audience and never receives the detail, which only
@@ -463,7 +465,7 @@ _CONTEXT_SURFACES: dict[str, dict[str, Any]] = {
 
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_context_reads_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     base, withheld = _inbound_linker()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -481,9 +483,10 @@ def test_restricted_context_reads_as_if_the_withheld_page_were_absent(
         assert _text(answers["A"][label]) == _text(answers["B"][label]), label
         assert _text(answers["C"][label]) == _text(answers["B"][label]), label
     assert answers["A"]["context-withheld-path"]["message"].startswith("NOT_FOUND")
-    # The owner still receives the withheld page as a neighbour of beta.
-    owner = _call(vaults["A"], None, "connect_memory", operation="context", path=f"{NOTES}/beta.md")
-    assert f"{WITHHELD_DIR}/linker.md" in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        # The owner still receives the withheld page as a neighbour of beta.
+        owner = _call(vaults["A"], None, "connect_memory", operation="context", path=f"{NOTES}/beta.md")
+        assert f"{WITHHELD_DIR}/linker.md" in _text(owner)
 
 
 # ---------------------------------------------------------------------------
@@ -516,7 +519,7 @@ _QUEUE_FIELDS = ("groups", "shown", "pages_shown", "filtered", "items_truncated"
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
 def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     base, withheld = _shared_source()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -539,15 +542,16 @@ def test_relation_proposals_read_as_if_the_withheld_page_were_absent(
     assert not _names_withheld(answers["A"])
     assert _text(answers["A"]) == _text(answers["B"])
     assert _text(answers["C"]) == _text(answers["B"])
-    owner = _call(
-        vaults["A"], None, "connect_memory", operation="suggest-relations", path=f"{NOTES}/alpha.md"
-    )
-    assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        owner = _call(
+            vaults["A"], None, "connect_memory", operation="suggest-relations", path=f"{NOTES}/alpha.md"
+        )
+        assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     """Defect: resolve-relation counts a relation label that only a withheld page uses, and names that page
     as its example, to a caller the page is withheld from."""
@@ -570,8 +574,9 @@ def test_relation_recurrence_reads_as_if_the_withheld_page_were_absent(
 
     assert not _names_withheld(answers["A"])
     assert _text(answers["A"]) == _text(answers["B"]) == _text(answers["C"])
-    owner = _call(vaults["A"], None, "connect_memory", **resolve)
-    assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        owner = _call(vaults["A"], None, "connect_memory", **resolve)
+        assert f"{WITHHELD_DIR}/merger-memo.md" in _text(owner)
 
 
 @pytest.mark.parametrize("audience", ONE_AUDIENCE)
@@ -657,7 +662,7 @@ _EVOLUTION_SURFACES: dict[str, dict[str, Any]] = {
     ],
 )
 def test_restricted_evolution_reads_as_if_the_withheld_page_were_absent(
-    tmp_path: Path, audience: str, scenario: str
+    tmp_path: Path, audience: str, scenario: str, hidden_by: str
 ) -> None:
     base, withheld = _supersede() if scenario == "supersedes-visible" else _visible_pointer()
     vaults = _twins(tmp_path, base, withheld, audience)
@@ -676,8 +681,9 @@ def test_restricted_evolution_reads_as_if_the_withheld_page_were_absent(
     for label in _EVOLUTION_SURFACES:
         assert _text(answers["A"][label]) == _text(answers["B"][label]), label
         assert _text(answers["C"][label]) == _text(answers["B"][label]), label
-    owner = _call(vaults["A"], None, "review_memory", mode="evolution", query="beta rollout")
-    assert f"{WITHHELD_DIR}/newer.md" in _text(owner["timelines"]), owner
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        owner = _call(vaults["A"], None, "review_memory", mode="evolution", query="beta rollout")
+        assert f"{WITHHELD_DIR}/newer.md" in _text(owner["timelines"]), owner
 
 
 # ---------------------------------------------------------------------------
@@ -1087,6 +1093,7 @@ def test_a_restricted_moves_review_carry_reads_over_its_view(
     assert signature(vaults["A"], None) != signature(vaults["B"], None)
 
 
+@BY_RULE
 def test_the_owner_still_judges_a_draft_by_every_page(tmp_path: Path) -> None:
     base, withheld = _drafted_fixture()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, "external")
@@ -1327,7 +1334,7 @@ _BROWSE_SURFACES: dict[str, dict[str, Any]] = {
 
 @pytest.mark.parametrize("audience", AUDIENCES)
 def test_restricted_browsing_reads_as_if_the_withheld_folder_were_absent(
-    tmp_path: Path, audience: str
+    tmp_path: Path, audience: str, hidden_by: str
 ) -> None:
     base, withheld = _inbound_linker()
     vaults = {
@@ -1350,8 +1357,9 @@ def test_restricted_browsing_reads_as_if_the_withheld_folder_were_absent(
     )
     for label in _BROWSE_SURFACES:
         assert _text(answers["A"][label]) == _text(answers["B"][label]), label
-    owner = _call(vaults["A"], None, "browse_memory", mode="list", path=NOTES)
-    assert WITHHELD_DIR in _text(owner)
+    if hidden_by == "rule":  # The access file hides the page from the owner too.
+        owner = _call(vaults["A"], None, "browse_memory", mode="list", path=NOTES)
+        assert WITHHELD_DIR in _text(owner)
 
 
 # ---------------------------------------------------------------------------
@@ -2109,6 +2117,7 @@ def test_a_restricted_file_delete_counts_the_links_it_may_see(
 
 
 @pytest.mark.parametrize(("linker", "rewritten"), [("non-compliant", True), ("sources", False)])
+@BY_RULE
 def test_the_owner_gets_no_skip_for_a_withheld_linker(
     tmp_path: Path, linker: str, rewritten: bool
 ) -> None:
@@ -2141,6 +2150,7 @@ def test_the_owner_gets_no_skip_for_a_withheld_linker(
         assert page_bytes(vault, hidden).decode() == text
 
 
+@BY_RULE
 def test_the_owner_still_writes_to_a_page_withheld_from_others(tmp_path: Path) -> None:
     base, withheld = _write_door_fixture()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, "external", scope=_WRITE_SCOPE)
@@ -2152,6 +2162,7 @@ def test_the_owner_still_writes_to_a_page_withheld_from_others(tmp_path: Path) -
     assert "More text." in page_bytes(vault, _WITHHELD_TARGET).decode()
 
 
+@BY_RULE
 def test_an_unbound_call_needs_explicit_library_authority_to_write(tmp_path: Path) -> None:
     """An unbound call keeps read filters neutral but needs library authority to write."""
     base, withheld = _write_door_fixture()
@@ -3498,6 +3509,7 @@ def test_the_owner_still_reviews_relations_under_a_governed_policy(tmp_path: Pat
     assert "__error__" not in suggested and "available" not in suggested, suggested
 
 
+@BY_RULE
 def test_the_owner_still_resolves_links_over_every_page(tmp_path: Path) -> None:
     base, withheld = _stem_collision()
     vault = _materialize(tmp_path / "vault", {**base, **withheld}, "external")
@@ -3791,6 +3803,7 @@ def test_a_restricted_reclassification_and_revert_answer_as_if_no_withheld_page_
 
 @pytest.mark.usefixtures("granted_writer")
 @pytest.mark.parametrize("audience", AUDIENCES)
+@BY_RULE
 def test_a_restricted_revert_leaves_a_withheld_repointed_page_resolving_and_answers_alike(
     tmp_path: Path, audience: str
 ) -> None:
