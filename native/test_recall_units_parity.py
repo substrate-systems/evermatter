@@ -401,7 +401,7 @@ def test_a_goal_whose_category_the_engine_leaves_to_python_is_in_the_reply(
     """A category for one kind of page alone is read by Python. The recall goes back whole, with the same larger budget."""
     kept = f"{PROFILES}/more-games.md"
     [text] = profile("more-games", "games", *(f"[goal] Pack tactical board {number} {CREW}last" for number in range(3)),
-                     f"[house_aim] Seat two people {CREW * 4}and never four.").values()
+                     f"[house_aim] Seat two people {CREW * 2}and never four.").values()
     files = WHOLE_VOCABULARY | DOMAINS | {kept: text, f"{SCHEMA}/semantic-language-registry.yaml": (
         "schema_version: 1\ncategories:\n  house_aim:\n    description: What the house wants.\n"
         "    scope: {page_types: [profile]}\n")}

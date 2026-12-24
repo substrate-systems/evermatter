@@ -16,7 +16,15 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, NamedTuple
 
-from . import agenda, capabilities, connector_profiles, prominence, read_next_action, recall_summary, vault_skills
+from . import (
+    agenda,
+    capabilities,
+    connector_profiles,
+    prominence,
+    read_next_action,
+    recall_summary,
+    vault_skills,
+)
 
 #: The reply's field that names each block the fit cut, in part or whole.
 OMITTED = "omitted"
