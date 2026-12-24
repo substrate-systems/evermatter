@@ -308,23 +308,27 @@ class DoorUpstream:
     async def _ask(self, command: str, request: httpx.Request) -> tuple[None, DoorReply] | tuple[str, None]:
         """The door's reply within its budget, or why there is none. The door learns when this stops waiting.
 
+        A process that stood still finds that wait over before it has read what came by then, and the door has written that
+        reply down. So it looks once more, for as long as a reply may take to come.
+
         A door that is silent past a time of the command's own is late for that command alone, which then rests."""
         seconds = (read_door.budget_ms(command) + read_door.silence_ms(command)) / 1000
         request.headers[read_door.UNTIL_HEADER.decode("ascii")] = f"{time.monotonic() + seconds:.4f}"
+        asking = asyncio.create_task(self._whole(request))
         try:
-            async with asyncio.timeout(seconds):
-                response = await self._client.send(request, stream=True)
-                try:
-                    content = b"".join([chunk async for chunk in response.aiter_raw()])
-                finally:
-                    await response.aclose()
-        except TimeoutError:
-            if command not in read_door.SILENCES_MS:
-                self.routes = None
-            return "door_silent", None
+            for wait in (seconds, read_door.SEND_MS / 1000):
+                if (await asyncio.wait({asking}, timeout=wait))[0]:
+                    break
+            else:
+                if command not in read_door.SILENCES_MS:
+                    self.routes = None
+                return "door_silent", None
+            response, content = asking.result()
         except httpx.HTTPError:
             self.routes = None
             return "door_unreachable", None
+        finally:
+            asking.cancel()
         outcome = b"".join(value for name, value in response.headers.raw if name.lower() == read_door.OUTCOME_HEADER)
         if outcome != read_door.SERVED:
             return read_door.pass_reason(outcome) or "door_protocol", None
@@ -332,6 +336,13 @@ class DoorUpstream:
         return None, DoorReply(
             response.status_code, [pair for pair in response.headers.raw if pair[0].lower() not in ours], content,
             b"".join(value for name, value in response.headers.raw if name.lower() == read_door.SAMPLE_HEADER))
+
+    async def _whole(self, request: httpx.Request) -> tuple[httpx.Response, bytes]:
+        response = await self._client.send(request, stream=True)
+        try:
+            return response, b"".join([chunk async for chunk in response.aiter_raw()])
+        finally:
+            await response.aclose()
 
     def _count_handed_back(self, copy: Copy, reason: str) -> None:
         """Count a read that the door passed, with the worker's time for it, once the worker let its caller in."""
