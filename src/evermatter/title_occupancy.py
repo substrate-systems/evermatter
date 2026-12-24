@@ -19,6 +19,7 @@ from .held_fs import vault_name_key
 from .vault import (
     WikilinkResolver,
     derives_title_name,
+    fit_filename,
     in_excluded_scan_dir,
     prior_stem_pages,
     title_filename,
@@ -128,7 +129,7 @@ def page_index_source(vault_root: Path) -> Callable[[], WikilinkResolver] | None
 
 
 def restricted_name_suffix(vault_root: Path, identity: str) -> str:
-    """The name suffix a restricted caller's page takes in a `root` vault, from the page's own identity.
+    """The name suffix a restricted caller's page takes, from the page's own identity.
 
     A restricted caller cannot see every page, so a ` (2)` it was given would say that a withheld page
     holds the name. Its page takes a suffix that no other page decides instead; anyone else takes none.
@@ -149,7 +150,9 @@ class TitleCheck:
     the name is the title-shaped safe name that `move_file` gives an existing page, which links already
     reach: titles count whatever the vault's style, and the name is unique across the vault in every
     layout, over every page that a bare link resolves over, owned or not (`name_held`), so that no bare
-    link that reaches another page reaches this one or becomes ambiguous.
+    link that reaches another page reaches this one or becomes ambiguous. `planned` says that an import
+    plan freezes the name with the page's identity: a restricted caller's name then takes its suffix in every
+    layout and style, so the plan shows no number that a withheld file of the folder decides.
 
     The answer comes from the first source that has one, and never from a new vault scan:
     1. `resolver`, a callable for the writer snapshot that this write builds anyway for its own links.
@@ -178,6 +181,7 @@ class TitleCheck:
         title: str | None = None,
         rename: bool = False,
         identity: str | None = None,
+        planned: bool = False,
     ) -> None:
         self._root = Path(vault_root)
         # A name derived under `title` style. `title` says whether it gave a file name: a title with none
@@ -186,6 +190,7 @@ class TitleCheck:
         self._rename = rename
         self._applies = not frozen and derived
         self._derived = derived and (title is None or title_filename(title) is not None)
+        self._planned = planned
         # Kept when frozen: an import plan fixed this page's identity beside its name, so the leaf that applies the plan
         # derives the same restricted suffix from it. A leaf that dropped it would land off the planned name.
         self._identity = identity
@@ -273,7 +278,7 @@ class TitleCheck:
     @functools.cached_property
     def restricted_name_suffix(self) -> str:
         """Use the new identity so a withheld page cannot choose the writer's suffix."""
-        if self._identity is None or not self.vault_wide:
+        if self._identity is None or not (self.vault_wide or self._planned):
             return ""
         return restricted_name_suffix(self._root, self._identity)
 
@@ -306,6 +311,9 @@ class TitleCheck:
                 name_held=functools.partial(self.name_held, excluding=excluding),
                 title_held=title_held,
             )
+        if tail := self.restricted_name_suffix:
+            fitted = fit_filename(stem, extension=tail + suffix)
+            stem = f"{fitted[0] if fitted else stem}{tail}"
         return unique_path(
             directory, stem, suffix, vault_root=self._root, title_held=title_held, excluding=excluding
         )

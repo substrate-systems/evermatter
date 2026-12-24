@@ -2597,7 +2597,7 @@ def plan(
 
         items = draft["items"]
         adoption_plan.resolve_links(
-            items, index, collection=collection["label"], whole_scan=_whole_scan(root, run)
+            root, items, index, collection=collection["label"], whole_scan=_whole_scan(root, run)
         )
         skipped = list(draft["skipped"])
         for planned in items:
@@ -2627,7 +2627,7 @@ def plan(
             "items": items,
             "skipped": skipped,
             "warnings": adoption_plan.root_warnings(
-                index, collection=collection["label"], collection_root=collection["root"]
+                root, index, collection=collection["label"], collection_root=collection["root"]
             ),
             "total_bytes": adoption_plan.plan_total_bytes(items),
             "notes": {
@@ -2738,7 +2738,7 @@ def _earlier_with_same_bytes(
     root: Path, index: list[adoption_plan.EarlierImport], label: str | None, planned: dict
 ) -> adoption_plan.EarlierImport | None:
     earlier = adoption_plan.earlier_with_same_bytes(
-        index, collection=label, collection_path=planned["collection_path"],
+        root, index, collection=label, collection_path=planned["collection_path"],
         original_path=planned["original_path"], sha256=planned["original_sha256"],
     )
     if earlier is not None and planned["form"] == "artifact":

@@ -921,7 +921,7 @@ def plan_import_items(
         if text is not None:
             texts[rel] = text
 
-    adoption_plan.resolve_links(planned, index, collection=None)
+    adoption_plan.resolve_links(root, planned, index, collection=None)
     items: list[ImportItem] = []
     for item in planned:
         if item["action"] != "copy-as-source":

@@ -7,7 +7,9 @@ pages and the plan of an import; this file covers collection rows, stored propos
 from __future__ import annotations
 
 import ast
+import datetime as dt
 import json
+import re
 from dataclasses import replace
 from pathlib import Path
 from unittest.mock import Mock
@@ -208,6 +210,92 @@ def test_a_restricted_caller_still_retries_an_import_that_they_read_whole(journa
 
     with request_scope(RESTRICTED_WRITER):
         assert _apply_journal(journal_vault, run_id, planned["plan"]["plan_id"])["outcomes"]
+
+
+def _import_old_notes(vault: Path, day: dt.date) -> tuple[dict, dict]:
+    """The plan and the outcomes of an import of `Old Notes`, each file as a Source and a note."""
+    find.clear_cache()
+    run_id = adoption_run.start(vault, path="Old Notes", today=day)["run_id"]
+    adoption_run.select(
+        vault, run_id=run_id, include=[{"path": "Old Notes", "adopt_as": "note", "note_type": "insight"}]
+    )
+    planned = adoption_run.plan(vault, run_id=run_id, today=day)
+    while planned.get("continuation"):
+        planned = adoption_run.plan(vault, run_id=run_id, continuation=planned["continuation"], today=day)
+    plan = planned["plan"]
+    applied = adoption_run.apply(vault, run_id=run_id, plan_id=plan["plan_id"], today=day)
+    while applied.get("continuation"):
+        applied = adoption_run.apply(
+            vault, run_id=run_id, plan_id=plan["plan_id"], continuation=applied["continuation"], today=day
+        )
+    return plan, applied["outcomes"]
+
+
+def _import_answers(vault: Path, day: dt.date) -> list:
+    """What an import tells a restricted caller about each file, with the random suffix of a new name left out."""
+    with request_scope(RESTRICTED_WRITER):
+        plan, outcomes = _import_old_notes(vault, day)
+    rows = [
+        [
+            {key: item.get(key) for key in ("action", "target_path", "previous_import", "existing_note", "previous_note")},
+            {key: (item.get("note") or {}).get(key) for key in ("target_path", "name_number")},
+            item["links"],
+            outcomes[item["original_path"]]["status"],
+            outcomes[item["original_path"]]["target_path"],
+        ]
+        for item in plan["items"]
+    ]
+    return json.loads(re.sub(r" \([0-9a-f]{16}\)", "", json.dumps([*rows, plan["warnings"], plan["skipped"]])))
+
+
+@pytest.mark.parametrize("changed", [False, True], ids=["same-bytes", "changed-bytes"])
+def test_an_import_that_a_withheld_page_records_never_happened_for_a_restricted_caller(
+    tmp_path: Path, changed: bool
+) -> None:
+    """The earlier Source and its note carry the original's path, so `already-imported` would tell of a withheld page."""
+
+    def answers(held: str) -> list:
+        legacy = _legacy_vault(tmp_path / held)
+        (legacy / "Old Notes/b.md").write_text("# B\n\nSee [[a]] and [[c]].\n", encoding="utf-8")
+        gone = legacy / "Old Notes/c.md"
+        gone.write_text("# C\n\nThird imported note about gauges.\n", encoding="utf-8")
+        with library_scope():
+            _plan, outcomes = _import_old_notes(legacy, ADOPTION_DAY)
+        made = [path for row in outcomes.values() for path in (row["target_path"], row["note"]["target_path"])]
+        _withhold_from_external(legacy, *(path.removeprefix("Knowledge Base/") for path in made))
+        # The third file was imported once and is no longer in the folder, so only its import could still answer a link.
+        gone.unlink()
+        if changed:
+            (legacy / "Old Notes/a.md").write_text("# A\n\nThe same note, edited since.\n", encoding="utf-8")
+        if held == "absent":
+            for path in made:
+                (legacy / path).unlink()
+        return _import_answers(legacy, ADOPTION_DAY + dt.timedelta(days=1))
+
+    withheld = answers("withheld")
+    assert withheld == answers("absent")
+    assert [row[0]["action"] for row in withheld[:2]] == ["copy-as-source"] * 2
+
+
+def test_an_import_plan_shows_a_restricted_caller_no_number_that_a_withheld_file_decides(tmp_path: Path) -> None:
+    """The plan names a Source and a note beside files of the folder that the caller may not see."""
+    holders = ("Sources/Imported/2026-07-14-a.md", "Notes/Insights/A.md")
+
+    def answers(held: str) -> list:
+        legacy = _legacy_vault(tmp_path / held)
+        for holder in holders:
+            page = legacy / "Knowledge Base" / holder
+            page.parent.mkdir(parents=True, exist_ok=True)
+            if held == "withheld":
+                page.write_text("---\ntype: insight\ntitle: Harbour\n---\n# Harbour\n\nText.\n", encoding="utf-8")
+        _withhold_from_external(legacy, *holders)
+        return _import_answers(legacy, ADOPTION_DAY)
+
+    withheld = answers("withheld")
+    assert withheld == answers("absent")
+    row, note_plan = withheld[0][:2]
+    assert row["target_path"] == "Knowledge Base/Sources/Imported/2026-07-14-a.md"
+    assert note_plan == {"target_path": "Knowledge Base/Notes/Insights/A.md", "name_number": None}
 
 
 def test_a_restricted_caller_resumes_no_run_that_would_make_a_hidden_name(root_vault: Path, monkeypatch) -> None:
@@ -718,3 +806,24 @@ def test_a_place_can_have_a_space_in_its_folder_or_no_folder() -> None:
     for place in ("Harbour Works/Plan of the quay.md", "Plan of the quay.md"):
         assert egress._names_a_file(place) is None
         assert egress._names_a_file(place, place=True) == place
+
+
+def test_a_save_of_a_page_that_a_note_links_answers_alike_beside_a_withheld_page_of_its_name(tmp_path: Path) -> None:
+    """The visible note's link connects the new page. A withheld namesake made it ambiguous, so the save was refused."""
+
+    def answer(held: str) -> tuple[str, list[str]]:
+        legacy = _legacy_vault(tmp_path / held)
+        notes = legacy / "Knowledge Base/Notes"
+        text = "---\ntype: insight\ntitle: {0}\nstatus: active\n---\n\n# {0}\n\n" + UNIT
+        for page, body in (("Insights/a.md", text.format("Tide log") + "\n## Relations\n\n- supports [[guess]]\n"),
+                           ("Patterns/guess.md", text.format("Quarry"))):
+            if held == "withheld" or page != "Patterns/guess.md":
+                (notes / page).parent.mkdir(exist_ok=True)
+                (notes / page).write_text(body, encoding="utf-8")
+        _withhold_from_external(legacy, "Notes/Patterns/guess.md")
+        find.clear_cache()
+        with request_scope(RESTRICTED_WRITER):
+            preview = note.note(legacy, validate_only=True, content=UNIT, note_type="insight", title="Guess", slug="guess")
+        return preview.destination, [finding.code for finding in preview.contract_result.findings]
+
+    assert answer("withheld") == answer("absent")

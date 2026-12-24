@@ -2359,6 +2359,7 @@ def note(
         resolver=link_snapshot if has_links else None,
         title=title,
         identity=identity,
+        planned=_path_date is not None and draft_id is not None,
     )
     if token_value is None:
         note_path = _resolve_path(
