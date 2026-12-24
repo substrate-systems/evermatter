@@ -21,6 +21,7 @@ NO_EXACT_ROW = "no_exact_row"  # the word index holds no row for the page, or th
 UNREADABLE = "unreadable"  # the page's file could not be read
 
 FIRST_HOUR, SECOND_HOUR = "after_first_hour", "after_second_hour"
+TIME_SHORT = "when_the_time_ran_out"  # the last reading of an observation that the deadline cut short
 MEMORY_KINDS = ("anon", "file", "kernel", "slab", "sock", "shmem")  # the kernel's own keys in memory.stat
 LISTED_PAGES = 50  # late pages that one reading lists in the report; the diagnostics hold all of them
 

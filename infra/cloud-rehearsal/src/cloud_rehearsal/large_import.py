@@ -65,11 +65,12 @@ APP_LOG_TAIL_BYTES = 20 << 20  # kept per file of the cell's app log; the pod's 
 TRANSIENT_ATTEMPTS = 8
 MUTATION_BUSY = "MUTATION_BUSY"  # a write that the vault's write boundary refused; the call may be repeated
 BUSY_RETRIES = 30  # refusals of one call before the run calls it a livelock and fails it
-# What is bounded, against the workflow's 265-minute step and the deadline default of 240 minutes:
+# What is bounded, against the workflow's 350-minute step and the deadline default of 325 minutes. GitHub ends a job after
+# 360 minutes. The observation and the reading after it take 130, so a runner may use 195 for all that comes before:
 # - While the stage runs, a tool call is cancelled at the deadline, and so is a kubectl call (`timeout` ends kubectl in the
 #   node's container, `infra.K3s.kubectl`). Far from the deadline a kubectl call ends at `shell.DEFAULT_TIMEOUT_SECONDS`.
 # - Once the stage has ended its work, its evidence reads each take at most WRAP_UP_READ_SECONDS and all of them
-#   WRAP_UP_SECONDS. The stage ends at minute 250 at the latest. These limits stop with the stage.
+#   WRAP_UP_SECONDS. The stage ends at minute 335 at the latest. These limits stop with the stage.
 # - `__main__` then writes the report and copies the logs the stage kept, before the post checks read the cluster.
 #   `scenarios.snapshot_logs` fails on its first read that takes over WRAP_UP_READ_SECONDS, and the diagnostics
 #   (`__main__._collect_diagnostics`) take five reads of one minute at most: about nine minutes are left for teardown.
@@ -1817,19 +1818,25 @@ async def run_folder(ctx: Context, agent: Agent, plan: LargeImportPlan, out: dic
 
 
 async def observe(plan: LargeImportPlan, out: dict, sampler: Sampler, watch: Watch) -> None:
-    """Watch the cell until two hours after the last `file` call, with a reading at the end of each hour."""
+    """Watch the cell until two hours after the last `file` call, with a reading at the end of each hour.
+
+    When the deadline comes first, the cell is watched for as long as one more reading still fits. The run then fails, and
+    its report holds every reading up to that point."""
     if watch.last_call_ended is None:
         raise StepFailure("no `file` call ended, so there is nothing to observe")
-    needed = watch.last_call_ended + 2 * watch.hour + LAST_READING_SECONDS - time.monotonic()
-    if plan.remaining() < needed:
-        raise StepFailure(f"the observation needs {needed / 60:.0f} minutes, until {2 * watch.hour // 60} minutes after the last `file` call "
-                          f"and one more reading, and the run's deadline leaves {max(0.0, plan.remaining()) / 60:.0f} minutes")
+    last_start = time.monotonic() + plan.remaining() - LAST_READING_SECONDS
+    points = [(watch.last_call_ended + hours * watch.hour, point) for hours, point in ((1, search.FIRST_HOUR), (2, search.SECOND_HOUR))]
+    in_time = [(due, point) for due, point in points if due <= last_start]
+    short = len(in_time) < len(points)
     with phase_of(out, sampler, "cell.observe"):
-        for hours, point in ((1, search.FIRST_HOUR), (2, search.SECOND_HOUR)):
-            await watch.pause_until(watch.last_call_ended + hours * watch.hour)
+        for due, point in [*in_time, *([(last_start, search.TIME_SHORT)] if short else [])]:
+            await watch.pause_until(due)
             await watch.take_reading(point)
         watch.queues_at_the_end = await read_queues(watch.ctx)
         await watch.look_at_pod(final=True)
+    if short:
+        raise StepFailure(f"the run's deadline came before the end of the observation: the last reading began {max(0.0, last_start - watch.last_call_ended) / 60:.0f} "
+                          f"of {2 * watch.hour // 60} minutes after the last `file` call, so the report holds the readings and no verdict on the whole time")
 
 
 async def volume_state(ctx: Context) -> dict[str, Any]:

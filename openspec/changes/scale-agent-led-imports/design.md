@@ -110,7 +110,7 @@ The Sources index and the log therefore lag the Sources by up to one call while 
 
 The rehearsal required empty index queues one hour after each folder. That rule says nothing about a person who searches meanwhile, and a queue length counts work that arrived as well as work that is left: the semantic queue fills only as the derived worker reaches a page. So the run now measures what the person gets.
 
-**Order.** File the first folder, then the second, then observe the cell for two hours. The two hours replace the two one-hour waits, so the job, its runner and its deadline stay. Each folder has a **settle point**, 300 seconds after its last `file` call ended. At that point every text page of the folder was filed at least 300 seconds ago. The run waits for it before the discard, because the discard and the next upload stop the cell on purpose.
+**Order.** File the first folder, then the second, then observe the cell for two hours. The two hours replace the two one-hour waits. Hosted runners differ much in speed, so the job may use the longest time that GitHub allows, and its deadline leaves more than three hours for all that comes before the observation. An observation that the deadline still cuts short ends with one more reading: the run fails, and its report keeps what it read. Each folder has a **settle point**, 300 seconds after its last `file` call ended. At that point every text page of the folder was filed at least 300 seconds ago. The run waits for it before the discard, because the discard and the next upload stop the cell on purpose.
 
 **Pass rule.** All of these hold:
 

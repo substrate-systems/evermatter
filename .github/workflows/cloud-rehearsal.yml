@@ -202,7 +202,7 @@ jobs:
     needs: checks
     if: github.event_name == 'workflow_dispatch' && inputs.mode == 'large-import'
     runs-on: ubuntu-24.04
-    timeout-minutes: 275
+    timeout-minutes: 360
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
         with:
@@ -231,7 +231,7 @@ jobs:
       # finding, 2 a harness failure. Loop devices and the device-mapper module need sudo.
       - name: Run the large import
         working-directory: infra/cloud-rehearsal
-        timeout-minutes: 265
+        timeout-minutes: 350
         env:
           PYTHONUNBUFFERED: "1"
           REHEARSAL_DIAGNOSTICS_DIR: ${{ runner.temp }}/large-import-diagnostics

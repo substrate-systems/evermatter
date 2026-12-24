@@ -451,7 +451,7 @@ def clock(monkeypatch):
     return clock
 
 
-def _plan(clock, minutes=240, **changes):
+def _plan(clock, minutes=325, **changes):
     return large_import.LargeImportPlan(sizing=None, ceiling=1, reserve=1, cli_image="x", deadline=clock.now + minutes * 60,
                                         free_bytes=0, **changes)
 
@@ -646,19 +646,28 @@ def test_the_observation_reads_at_one_and_at_two_hours_after_the_last_file_call(
     assert watch.report()["meaning"]["projected_finish_hours"] == round(20 / 30 * hour / 3600, 2)
 
 
-def test_an_observation_that_does_not_fit_the_deadline_fails_before_it_starts_and_says_so(clock, monkeypatch):
-    watch = _watch(clock, monkeypatch, lambda *_: _state(), minutes=125)
-    watch.last_call_ended = clock.now
-    before = clock.now
+@pytest.mark.parametrize("minutes, points", [
+    (129, {search.FIRST_HOUR: 60, search.TIME_SHORT: 119}),
+    (69, {search.TIME_SHORT: 59}),
+    (5, {search.TIME_SHORT: 0}),
+])
+def test_an_observation_that_the_deadline_cuts_short_reads_as_long_as_it_can_and_says_so(clock, monkeypatch, minutes, points):
+    """Catches a run that filed everything, saw that the time was two minutes short, and watched the cell for none of it."""
+    watch = _watch(clock, monkeypatch, lambda script, _: _state(judged=5) if script == large_import.STATE_SCRIPT else {"status": 7}, minutes=minutes)
+    ended = watch.last_call_ended = clock.now
+    watch.run_ids = ["r1"]
 
-    with pytest.raises(StepFailure, match="130 minutes.*125 minutes"):
+    with pytest.raises(StepFailure, match=f"{points[search.TIME_SHORT]} of 120 minutes"):
         asyncio.run(large_import.observe(watch.plan, {"phases": {}}, SimpleNamespace(label=""), watch))
-    assert clock.now == before and watch.readings == []
+
+    report = watch.report()
+    assert {reading["point"]: round((reading["at_seconds"] + watch.started - ended) / 60) for reading in report["readings"]} == points
+    assert report["index_queues_at_the_end"] == {"status": 7} and not report["criteria"]["meaning_search"]["passed"]
 
 
-def test_the_default_deadline_holds_the_observation_after_an_hour_and_a_half_of_filing(clock, monkeypatch):
+def test_the_default_deadline_holds_the_observation_after_three_hours_of_filing(clock, monkeypatch):
     watch = _watch(clock, monkeypatch, lambda *_: _state(judged=5))
-    clock.now += 90 * 60
+    clock.now += 195 * 60
     watch.last_call_ended = clock.now
 
     asyncio.run(large_import.observe(watch.plan, {"phases": {}}, SimpleNamespace(label=""), watch))
