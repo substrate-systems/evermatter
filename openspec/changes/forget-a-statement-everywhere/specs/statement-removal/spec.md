@@ -194,13 +194,47 @@ While a folder is closed to assistants, find SHALL show a stored text, title or 
 
 ### Requirement: What a closed folder hides can still be removed
 
-A place that find names without its text because of a closed folder SHALL be deleted whole when the call marks it after the person was told that it was not shown. This is the one exception to the rules that a thing or a save is shown in full before it is deleted or dropped.
+A save, or another thing that a removal may delete whole, SHALL go when the call marks it although a closed folder hid its text, after the person was told so. This is the one exception to the rules that such a thing is shown in full first. Any other place that a closed folder hides, a version, a row or a log entry among them, SHALL NOT be deleted whole.
 
 #### Scenario: A failed save in a closed folder
 
 - **GIVEN** find named a failed save without its text because its folder is closed
 - **WHEN** the person is told so and the call marks the save
 - **THEN** the reply hands over the existing confirmation without the text
+
+#### Scenario: A log entry of a closed folder
+
+- **WHEN** find named a log entry without its text because of a closed folder and the call marks it whole
+- **THEN** the removal is refused and nothing changes
+
+### Requirement: The ways out of a hidden text are told
+
+When a closed folder hides the text of found places, the reply of find SHALL say how many they are, that no sentence in them can be cut while they are hidden, and the two ways out: the owner opens the folder and finds again, or marks whole what may go whole. It SHALL say that an open folder can be read and searched by every assistant that uses the memory.
+
+#### Scenario: A page in a closed folder
+
+- **WHEN** a page in a closed folder holds a wording
+- **THEN** the reply counts it among the places that were not shown and tells both ways out and what opening means
+
+#### Scenario: Nothing is hidden
+
+- **WHEN** no found place is hidden by a closed folder
+- **THEN** the reply says nothing of closed folders
+
+### Requirement: A protected folder is not written
+
+A file in a folder that the owner has closed or protected against writing SHALL stay as it is, with its earlier versions and its rows. The reply before the yes SHALL name each found file of that kind, or its folder alone where that is closed, and SHALL say that the owner lifts the protection first and then finds again. The answer after the removal SHALL name it as a place that can still hold the words.
+
+#### Scenario: A page in a folder protected against writing
+
+- **WHEN** a found page stands in a folder that is protected against writing and the call marks a sentence on it
+- **THEN** the reply before the yes names the page and how to lift the protection
+- **AND** the page and its earlier versions are unchanged after the removal
+
+#### Scenario: A folder protected after the yes was asked for
+
+- **WHEN** the owner protects a folder between the reply before the yes and the yes
+- **THEN** no file in it changes and the answer names what stayed
 
 ### Requirement: What cannot be rebuilt is read first
 
@@ -227,13 +261,18 @@ Find SHALL read pages, versions, record stores, saves, stored replies and logs f
 
 ### Requirement: A secret is compared and never shown
 
-Find SHALL compare a kept sign-in, key or token like any other text, name the place by location and kind only, also when the call names it, and a removal SHALL leave it. The owning part of the program SHALL declare the field, or the file when it holds nothing else; text beside such a field is shown and cleaned as usual. The same SHALL hold for a file in the memory folder, no page and cleaned by no requirement here, that reading refuses or whose path from there has a part that starts with a dot.
+Find SHALL compare a kept sign-in, key or token by whole words only, name it by location and kind only, and say that longer words there can be missing. A removal SHALL leave it. The part of the program that owns it SHALL declare the field, or the file when it holds nothing else; text beside it is shown and cleaned as usual. The same SHALL hold for a file in the memory folder, no page and cleaned by no requirement here, that reading refuses or whose path there has a part that starts with a dot.
 
 #### Scenario: A wording that occurs in a sign-in
 
 - **GIVEN** the program's folder holds a sign-in with a refresh token
 - **WHEN** find runs with a word that stands in it, and again with that file as a known page
 - **THEN** both replies name the place and its kind, and neither holds any text of it
+
+#### Scenario: A token is guessed letter by letter
+
+- **WHEN** find runs with the first letters of a kept token, and again with one letter more
+- **THEN** no reply differs from one for letters that stand nowhere
 
 #### Scenario: A secret beside the words
 
@@ -254,7 +293,7 @@ Find SHALL compare a kept sign-in, key or token like any other text, name the pl
 
 ### Requirement: Another memory's words are not shown
 
-In a log or a store of replies that several memories share, an entry that names another memory SHALL be listed by place and kind only, and a removal SHALL leave it. One that names none SHALL count as this memory's own when neither the state folders nor the shared folder show another memory; otherwise it SHALL be listed by place and kind, marked as shared, and cleaned only when the call marks it, past-search lines aside. Other state folders SHALL be counted as not searched, without their names.
+In a log or a store of replies that several memories share, an entry that names another memory SHALL be compared by whole words and listed by place and kind only, and a removal SHALL leave it. One that names none SHALL count as this memory's own when neither the state folders nor the shared folder show another; otherwise it SHALL be listed that way, marked as shared, and cleaned only when the call marks it, past-search lines aside. Other state folders SHALL be counted as not searched, unnamed.
 
 #### Scenario: One memory on the computer
 
@@ -321,7 +360,7 @@ When the call marks a number, a date, a choice or another value that is no text,
 
 ### Requirement: A removal without a current list is refused
 
-The server SHALL refuse a removal that names no find list, and a removal when a marked text, or the page or record that holds it, has changed since the list was made, other than by this removal. New lines in a log SHALL NOT cause a refusal. A refused removal SHALL change nothing. The server cannot check that the person said yes; that stays with the assistant.
+The server SHALL refuse a removal that names no find list, and one when a marked text, or the page or record that holds it, has changed since the list was made, other than by this removal. New lines in a log SHALL NOT cause a refusal. A refused removal SHALL change nothing. The server cannot check that the person said yes; that stays with the assistant.
 
 #### Scenario: No list
 
@@ -338,6 +377,15 @@ The server SHALL refuse a removal that names no find list, and a removal when a 
 
 - **WHEN** a listed log gained lines after the list was made and no marked text, page or record changed
 - **THEN** the removal is not refused
+
+### Requirement: A list lasts until the removal is done
+
+From the yes until the removal is done, its marks and check numbers SHALL be kept, so that a program that starts again can go on. A list that is lost before the yes SHALL be refused with the word to find again.
+
+#### Scenario: The program starts again
+
+- **WHEN** the program starts again before the yes, and in another run after it
+- **THEN** the first removal is refused with the word to find again, and the second goes on where it stopped
 
 ### Requirement: Only the owner with full access finds or removes
 
@@ -552,7 +600,7 @@ A copy of an original in a separate store SHALL follow the original. When the pe
 
 ### Requirement: Places that cannot be cleaned are named
 
-The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. Any other uncleaned place listed without its text SHALL be named as one that can hold the words or only their letters. Each SHALL stay unchanged.
+The answer SHALL name as still holding the words every place that holds them and is not cleaned: records of clean-up runs and recap journals that carry a run's plan; store copies set aside after a conflict; collections that still keep rows as files; permission receipts whose path holds them; and any other place the running release cannot clean. An uncleaned place that a closed folder hides SHALL be named as one that can hold the words or only their letters. Each SHALL stay unchanged.
 
 #### Scenario: A clean-up record and a permission receipt
 
@@ -578,8 +626,8 @@ The answer SHALL name as still holding the words every place that holds them and
 
 #### Scenario: A place whose text is not shown
 
-- **WHEN** a hidden file holds a wording as whole words, and another holds it only inside a longer word
-- **THEN** the answer names both and says the same of each: it can hold the words or only their letters
+- **WHEN** a page in a closed folder holds a wording as whole words, and one in another closed folder holds it only inside a longer word
+- **THEN** the answer names both folders and says the same of each: it can hold the words or only their letters
 
 ### Requirement: Faces, voices and declared names stay and are named
 
@@ -608,7 +656,7 @@ Faces and voice profiles SHALL stay unchanged. The answer SHALL name each whose 
 
 ### Requirement: The answer claims only what was done
 
-A removal answer SHALL say at most that the words are gone wherever they were found as whole words, and that texts with no link to a found page, and the rest of a long file shown by entry, were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exported files, copies the program may not delete, another program's history of the folder, the chat in the assistant's app, other devices' copies and state folders not searched.
+A removal answer SHALL say at most that the words are gone from the places that were marked and, as whole words, from those that the program cleans itself, and that texts with no link to a found page, and the rest of a long file shown by entry, were not read. It SHALL NOT say that all is gone. It SHALL name what is not removed: backups, exports, copies the program may not delete, another program's history of the folder, the chat in the app, other devices' copies and state folders not searched.
 
 #### Scenario: The answer after a removal
 
@@ -625,6 +673,16 @@ A removal answer SHALL say at most that the words are gone wherever they were fo
 
 - **WHEN** other computers sync the memory folder
 - **THEN** the answer says only that they take the change over when they are next on
+
+### Requirement: A found place left unmarked is named
+
+The answer SHALL name each place that find listed, that the call did not mark and that still holds the words, and SHALL say that it was left as it is. That SHALL NOT make a removal unfinished.
+
+#### Scenario: A page about someone else and a forgotten one
+
+- **GIVEN** find listed the page `Mira Lopez` and a second page that says that Mira swims
+- **WHEN** a removal completes that marked neither
+- **THEN** the answer names both as places that still hold the words
 
 ### Requirement: Removal leaves no new copy
 
@@ -721,17 +779,13 @@ In the record store a removal SHALL be an event in the collection's chain. For e
 
 ### Requirement: What rests on a removal alone is said
 
-Once words of an event are replaced, nobody can make its own number again. The checker SHALL then prove that it is one complete event of its kind that fits the rows and events around it. That it was the same event before rests on the removal. An inspection of a collection SHALL say how many of its events and descriptions stand on a removal, and say nothing of it where no removal is.
+Once words of an event are replaced, nobody can make its own number again. The checker SHALL then prove that it is one complete event of its kind that fits the rows and events around it. That it was the same event before rests on the removal. An inspection of a collection SHALL say in a sentence for how many changes and descriptions the history no longer proves that they are as first saved, and nothing of it where no removal is.
 
 #### Scenario: A collection is inspected after a removal
 
 - **WHEN** a removal cut two events and one description of a collection and the owner inspects the collection
-- **THEN** the reply says that two events and one description stand on a removal, and holds none of the words
-
-#### Scenario: A named event is rewritten whole
-
-- **WHEN** somebody who can write the store file takes out all that a named event wrote and stores another complete event in its place, with a removal that names it
-- **THEN** the checker can accept the history, and the inspection counts that event among those that stand on a removal
+- **THEN** the reply says that the history can be read and checked, but for two changes and one description no longer proves that they are as first saved
+- **AND** it holds none of the words
 
 ### Requirement: Stored numbers stay so that neighbour events verify
 
@@ -811,11 +865,11 @@ History rows refuse changes by trigger. Inside the transaction of the cut, remov
 
 ### Requirement: Files are rewritten after a cut
 
-After words are cut from the record store, a search file or the table of media results, the program SHALL compact that file and empty its journal. The store's copy in the memory folder SHALL be written again from the cleaned store and SHALL replace the old one.
+After a removal took words from a database of the program, the record store, a search file, the saves, the stored replies and the media results among them, the program SHALL compact that file and empty its journal. The store's copy in the memory folder SHALL be written again from the cleaned store and SHALL replace the old one.
 
 #### Scenario: No old bytes stay
 
-- **WHEN** a removal completes and the store file, its journal, its copy in the memory folder and the search files are searched as raw bytes
+- **WHEN** a removal completes and every database that it took words from, its journal and the store's copy in the memory folder are searched as raw bytes
 - **THEN** a wording is found only in what the answer named as not cleaned
 
 ### Requirement: The checker ships one release before any removal
@@ -839,7 +893,7 @@ A release that checks removal events, marked as a step of the record store's ver
 
 ### Requirement: Old numbers stay true or are named as lost
 
-The check numbers of a cut page's versions SHALL be computed again, in order. For affected pages only, a link proof SHALL read `unverified`, a recap SHALL no longer show the exact earlier text, a skill page SHALL need approval again without showing what changed, and an imported file SHALL read as not proven exact, which stops a clean-up step relying on it. A correction receipt and a release grant SHALL keep the old number, which no longer matches. The answer SHALL name the losses that apply.
+The check numbers of a cut page's versions SHALL be computed again, in order. For affected pages only, a link proof SHALL read `unverified`, a recap SHALL no longer show the exact earlier text, a skill page SHALL need approval again without showing what changed, and an imported file SHALL read as not proven exact, which stops a clean-up step relying on it. A correction receipt and a release grant SHALL keep the old number, which no longer matches.
 
 #### Scenario: Page history still reads
 
@@ -868,6 +922,15 @@ The check numbers of a cut page's versions SHALL be computed again, in order. Fo
 - **WHEN** words are cut from a replaced Source that a correction receipt names
 - **THEN** the receipt's number of the old text is unchanged and no longer matches
 - **AND** the answer names that as lost
+
+### Requirement: Losses are named before the yes
+
+The reply before the yes SHALL name each loss that the removal will cause, and the answer after it each that it caused: the old numbers above that no longer match, and for each collection with a cut event or description that its history no longer proves that these are as first saved.
+
+#### Scenario: A row whose history is cut
+
+- **WHEN** the call marks a sentence in an earlier version of a row
+- **THEN** the reply before the yes says that the history of that collection can be read and checked afterwards, but no longer proves that the changed entries are as first saved
 
 ### Requirement: Origin notes of a cut Source are named as lost
 

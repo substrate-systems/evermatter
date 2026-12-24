@@ -21,7 +21,8 @@
 - [x] 2.9 Let the owner module declare a field or file whose text is not for a reply, and prove one invented secret for each such store beside words that are shown, the settings of a version control tool, a `.env` file, a page version that is shown and one whose page is closed, a shared store with one memory, with two, and with two state roots, and a moved memory folder.
 - [x] 2.10 Compare each row by its decoded values, for every field type and row form, and count a store's own keys as read.
 - [x] 2.11 Look over all files once more before a search ends, judge every text by the present place of its page or collection, and let no stored file end a search.
-- [ ] 2.12 Get two independent reviews.
+- [ ] 2.12 Compare by whole words what no reply ever shows, prove that a token cannot be guessed letter by letter, tell the ways out of a text that a closed folder hides, claim after a removal only the marked places, and say in the inspection what a history no longer proves.
+- [ ] 2.13 Get two independent reviews.
 
 ## 3. Piece 2: remove
 
@@ -37,6 +38,7 @@
 - [ ] 3.10 Change the sentence that teaches assistants never to rewrite or delete raw material, so that they do not refuse a removal that the person asks for. Name every place that is not cleaned, faces and voices with their commands among them, and everything that is not removed, and keep the answer within its allowed claim.
 - [ ] 3.11 Continue a cut-off removal, and prove the same end state after a stop at every step.
 - [ ] 3.12 Measure the search and the compacting on the large generated memory.
+- [ ] 3.12a Leave the files of a closed or write-protected folder as they are and name them before the yes; refuse to delete whole what may not go whole, also where a closed folder hides it; name each found place left unmarked, and each loss before the yes; keep the marks of a removal until it is done; compact every database that it took words from.
 - [ ] 3.13 Run the acceptance points (every line of the table in `design.md`) on the forget cases, the invented family and the large memory, in each storage kind still in use.
 - [ ] 3.14 In the pull request that takes over the store cleaning, replace the sentence of `erase-captured-source-in-store` that forbids compacting and mark there the tasks that moved here.
 - [ ] 3.15 Check the write-back: run the twenty forget cases to the end with an assistant and count the replies, recaps and notes that write the words back. State the models, the runs and the cost before the run. If any case writes them back, change the reply text and run again before release.
