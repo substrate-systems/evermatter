@@ -167,6 +167,7 @@ def _wrong_read(vaults: dict[str, Path], audience: str, label: str, command: str
     for answer in answers.values():
         if isinstance(answer, dict):
             answer.pop("served_context_id", None)  # A new one for each call.
+            (answer.get("projection") or {}).pop("oldest_queued_age_seconds", None)  # The time since the vault was built.
             (answer.get("seed") or {}).pop("query", None)  # The caller's own words.
             for item in answer.get("items") or ():
                 item.pop("first_surfaced_at", None)  # The time of this call.

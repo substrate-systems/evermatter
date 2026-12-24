@@ -8,45 +8,55 @@ The reviews of this change found the same fault more than once, each time in ano
 
 ## Goals and non-goals
 
-The goal is one place per kind of question, so that a caller of these functions cannot forget the exclusion, and tests that hold for both ways to hide a page.
+The goal is that for a restricted caller an excluded page is a withheld page, decided where withholding is decided, so that no reader or door has to remember it. The tests must hold for both ways to hide a page.
 
-Three things are not part of it:
+Two things are not part of it:
 
 - **What the owner reads.** An owner's answer can still name an excluded page.
-- **The writes of the owner** in a protected folder.
-- **`restricted_release_filter`**, which decides the candidates of a search, a listing and a context. A second engine builds the same decision in SQL, so both must change together. The catalogue holds no excluded page, so a search has none to offer.
+- **The owner's writes** in a protected folder.
 
 ## Decisions
 
-### D1. The functions that decide about one page ask about the exclusion themselves
+### D1. The exclusion is judged where withholding is decided
 
-| Question | Function | Answer for an excluded path |
+| Decision | Function | Who builds on it |
 | --- | --- | --- |
-| Does a visible page answer this reference in a text? | `_permits` of the reference gate | No, so the text shows the marker, as for an absent page |
-| Must a door answer as if this existing file were absent? | `write_target_withheld` | Yes, for a restricted caller, if a file is there |
-| May this path stand in a structured answer (a name, a title, a count of links, a timeline)? | `page_filter_over`, and so `visible_page_filter` | No, whether or not a page is there |
-| May a hit name this successor? | `_refused_successors` | No |
+| Is this page withheld from the caller? | `release_walk_filter`, for a restricted caller only | `restricted_release_filter`, `visible_page_filter`, `write_target_withheld`, and so every listing, name, title, count of links, timeline and write door |
+| Which stored pages does the caller see? | `page_cut` in `vault_store/read.py`, for a restricted caller only | each reader that takes a set of paths instead of a decision for each page |
+| Does a visible page answer this reference in a text? | `_permits` of the reference gate | the marked text of every answer |
+| May a hit name this successor? | `_refused_successors` | search results |
 
-The callers of these functions do not ask again. The media doors needed a check of their own in an earlier draft. With D1 they need none, because they already ask `write_target_withheld`.
+The first two are one rule in two forms, a decision for each path and a set, and must agree. The last two have their own check because they do not go through the filter in every case: the gate decides a collection's file from its path, and a search decides its hits before the filter exists.
 
-Two alternatives were rejected. A check in each caller is what failed. One check in the dispatcher, over the finished answer, comes too late: a title, a count and an error code no longer show which page they came from.
+An earlier draft put the check into the doors and readers one by one. Tests that hide a page by exclusion then found the next place without it, the history of a page, which follows a link with `restricted_release_filter`. About sixty places use that filter.
 
-### D2. The gate asks when it judges references, not when a policy exists
+One check in the dispatcher, over the finished answer, was rejected. A title, a count and an error code no longer show which page they came from.
 
-`judges_view()` says whether the gate marks references for this request. The exclusion is asked under exactly that condition. A vault without rules has no restricted reading, so its answers stay as they are, apart from the case in the risks below.
+### D2. The answer is the one that a withheld page already gives
 
-### D3. The exclusion is asked first
+Every reader and door already answers for a withheld page like for an absent one, and this change tests that. An excluded page takes the same path, so it needs no answer of its own.
 
-The exclusion is a comparison of strings, from one read of `_access.yaml` for each gate or filter. The gate therefore asks it before it reads the page. A vault that excludes nothing skips it.
+### D3. No verdict survives a change of `_access.yaml`
 
-### D4. Every test of this change runs for both ways to hide a page
+Verdicts are kept between requests under a key that names all that they depend on besides the page. The key now also names the state of `_access.yaml` when it excludes something. A verdict for an excluded path is never kept, because the page does not decide it. The digest of a page cut names its paths, so a cut without the excluded pages gets a key of its own.
 
-The tests build the same vault with and without the hidden pages and compare the answers. A fixture now runs each of them twice: once with a rule that withholds the folder, and once with `_access.yaml` that excludes it. A new read, door or argument that is added to those lists is then tested for both.
+### D4. The exclusion is asked early and costs nothing without a rule
+
+It compares strings, from one read of `_access.yaml` for each filter, cut or gate, before the page is read. A vault that excludes nothing keeps its keys, its cuts and its cost.
+
+### D5. Every test of this change runs for both ways to hide a page
+
+The tests build the same vault with and without the hidden pages and compare the answers. A fixture now runs each of them twice: once with a rule that withholds the folder, and once with `_access.yaml` that excludes it. A new read, door or argument that is added to those lists is then tested for both, on a vault of files and on a vault with a store.
+
+### D6. The gate asks only when it judges references
+
+`judges_view()` says whether the gate marks references for this request, and the exclusion is asked under exactly that condition. Without it, a vault whose rules were removed but that remembers a deletion judged some references and not others.
 
 ## Risks
 
-- **A vault whose rules were removed but that remembers a deletion.** The gate exists there and judges no reference. An excluded page and an absent one must still read the same, which a test of its own checks.
-- **A place that decides about a page without these functions.** D4 finds it only when a test asks that place. The functions of D1 are the ones that the reads and doors in the tests go through.
-- **A caller that relied on seeing an excluded path.** A restricted caller loses the name, the title and the count of links of such a page. That is the purpose.
+- **The filter and the cut disagree.** Both take the exclusion from `access.indexable_filter`, and the double tests on a vault with a store use both.
+- **A place that decides about a page with neither of them.** D5 finds it only when a test asks that place.
+- **A second engine answers some reads.** It serves the owner alone and hands every other caller to this code.
+- **A caller that relied on seeing an excluded path** loses it. That is the purpose.
 
-Undo: revert the change. Nothing is stored.
+Undo: revert the change. Nothing is stored that an older version reads wrongly: the kept verdicts get other keys.

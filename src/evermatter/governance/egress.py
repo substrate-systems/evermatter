@@ -12591,8 +12591,17 @@ def release_walk_filter(
     folder from collapsing, so the scoped-probe refusal only ever fired for a
     markdown-ONLY folder. `_decide_path` now decides a binary from its path
     without parsing it.
+
+    For a restricted caller a path that `_access.yaml` excludes is withheld, like one that a rule withholds.
     """
     policy = policy_module.load(Path(vault_root))
+    access_fingerprint, indexable = "", None
+    if caller_restricted(vault_root, principal=principal):
+        access_fingerprint, indexable = access.indexable_filter(Path(vault_root))
+
+    def within(keep: Callable[[str], bool]) -> Callable[[str], bool]:
+        return keep if indexable is None else lambda rel_path: indexable(rel_path) and keep(rel_path)
+
     # A filter over supplied bytes or a handed-in tombstone set decides otherwise than its caller's own release.
     whole_release = read_page is None and tombstones is None
     if tombstones is None:
@@ -12601,7 +12610,7 @@ def release_walk_filter(
         who = principal if principal is not None else effective_principal()
         if unrestricted_content_access(vault_root, who):
             return None
-        return content_permits_filter(vault_root, who, read_page=read_page, on_unavailable=on_unavailable)
+        return within(content_permits_filter(vault_root, who, read_page=read_page, on_unavailable=on_unavailable))
 
     vault_root = Path(vault_root)
     who = principal if principal is not None else effective_principal()
@@ -12636,6 +12645,8 @@ def release_walk_filter(
         # walk runs, and re-proving it per path stats every tombstone and event file.
         if lifecycle.is_tombstoned_in(tombstones, rel_path):
             return False, True
+        if indexable is not None and not indexable(rel_path):
+            return False, False  # The rules decide it, not the page, so nothing keeps it.
         if fail_closed:
             _record_blocked_outcome(who.audience_id)
             return False, False
@@ -12683,21 +12694,28 @@ def release_walk_filter(
             vault_root, rel_path, withheld=not allowed
         )
 
+    def under_access(named: tuple | None) -> tuple | None:
+        # A verdict kept before a folder was excluded must not answer after it.
+        return named if named is None or indexable is None else (*named, access_fingerprint)
+
     def identity() -> tuple | None:
-        return _release_admission_identity(
+        return under_access(_release_admission_identity(
             vault_root, policy, who, declared_purpose, grants_hash, tombstones,
-        )
+        ))
 
     def request_identity() -> tuple | None:
-        return _release_admission_identity(
+        return under_access(_release_admission_identity(
             vault_root, policy, who, declared_purpose, grants_hash, tombstones, within_request=True,
-        )
+        ))
 
     def judge_many(paths: list[str], publish: bool) -> dict[str, tuple[bool, bool]]:
+        # The store decides pages by the policy alone, so an excluded one never reaches it.
+        shut = {} if indexable is None else {path: (False, False) for path in paths if not indexable(path)}
+        paths = [path for path in paths if path not in shut]
         if not paths:
-            return {}
+            return shut
         with release_decision_context(vault_root):
-            return _stored_admission_many(
+            return shut | _stored_admission_many(
                 vault_root, paths, publish, policy=policy, who=who, purpose=declared_purpose,
                 tombstones=tombstones, identity=identity, scalar=judge, record_outcomes=True,
                 within_request=request_identity,
@@ -12735,10 +12753,10 @@ def release_walk_filter(
         # Disjoint files keep the empty-policy answer. Collection paths join the
         # enclosing consumer's canonical ownership proof before their per-path decision.
         if unrestricted_content_access(vault_root, who):
-            return lambda rel_path: keep(rel_path) if owned(rel_path) else True
-        return lambda rel_path: (
+            return within(lambda rel_path: keep(rel_path) if owned(rel_path) else True)
+        return within(lambda rel_path: (
             keep(rel_path) if owned(rel_path) else content_ok(rel_path)
-        )
+        ))
     return keep
 
 
@@ -13333,17 +13351,11 @@ def write_target_withheld(
     # withholds nothing from the owner.
     if not caller_restricted(vault_root, principal=principal, purpose=purpose):
         return False
-    from ..vault_store import read as store_read
-
-    rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
-    if rel and access.refuse_if_excluded(Path(vault_root), rel):
-        try:
-            return store_read.holds_file(Path(vault_root), rel)
-        except OSError:
-            return True
     keep = restricted_release_filter(vault_root, principal=principal, purpose=purpose)
     if keep is None:
         return False
+    rel = str(rel_path or "").replace("\\", "/").strip().lstrip("/")
+    from ..vault_store import read as store_read
 
     try:
         # A stored page exists while the store holds it, whatever its projection shows.
@@ -13440,8 +13452,6 @@ def page_filter_over(
     from ..vault_store import read as store_read
 
     root = Path(vault_root)
-    # An excluded path is refused whether or not a page is there, so its answer tells nothing.
-    indexable = access.indexable_filter(root)[1]
     offered = admission_of(keep)
     # Read as the filter is built: the pin's own filter is built before the set exists, and decides what it holds.
     held = _proven_withheld() if withheld is None else withheld
@@ -13453,8 +13463,6 @@ def page_filter_over(
         rel = str(rel_path or "").strip()
         if not rel:
             return True, False
-        if indexable is not None and not indexable(rel):
-            return False, False
         # A page that left is no page to the check below, which would keep it.
         if rel in held:
             return False, False
