@@ -272,7 +272,8 @@ FILE, BESIDE = GAMMA.removesuffix(".md") + ".csv", GAMMA.removesuffix(".md") + "
 def _filed(stored, writer, *others: str, journal: str | None = None) -> str:  # noqa: F811
     """One save of the core that places ``FILE`` with its page, and ``others`` with none."""
     write.commit(writer, write.StoreChange(
-        write.Origin.GOVERNED, "save_source", puts=(write.PagePut(BESIDE, body("A log", "The tide table.")),),
+        write.Origin.GOVERNED, "save_source",
+        puts=(write.PagePut(BESIDE, body("A log", "The tide table.").replace(b"---\n", f"---\nevidence_file: {FILE}\n".encode(), 1)),),
         binaries=(write.BinaryRecord(FILE, "a" * 64, 9), *(write.BinaryRecord(other, "b" * 64, 9) for other in others))))
     (revision,), = rows(stored, "SELECT max(revision) FROM store_audit")
     token = save_protocol.new_token()
@@ -313,6 +314,20 @@ def test_a_file_that_is_lost_after_its_first_audit_is_reported(stored, writer, c
     spoil(writer, (statement, (FILE,)))
     clock.ahead += 86_400
     assert [(example["page"], example["classes"]) for example in night(stored)["examples"]] == [(FILE, [found])]
+
+
+def test_a_file_that_the_trail_lost_too_is_reported(stored, writer, clock):  # noqa: F811
+    """Catches a nightly look that finds a file only by the rows whose loss it is there to see, and one that blames a save
+    which edited the page beside a file for a file that it did not place."""
+    token = _filed(stored, writer, journal="a" * 64)
+    spoil(writer, ("DELETE FROM store_binaries WHERE path = ?", (FILE,)))
+    spoil(writer, ("DELETE FROM store_audit WHERE path = ?", (FILE,)))
+    clock.ahead += 86_400
+    assert [(example["page"], example["classes"]) for example in night(stored)["examples"]] == [(FILE, ["store_audit:missing"])]
+    (raw,), = rows(stored, "SELECT CAST(value AS TEXT) FROM store_meta WHERE key = ?", save_settle.RESULT + token)
+    result = json.loads(raw)
+    set_result(writer, token, json.dumps({**result, "intents": [{"wrote": [BESIDE], "created": []}]}))
+    assert night(stored)["examples"] == []
 
 
 @pytest.mark.parametrize("change", [

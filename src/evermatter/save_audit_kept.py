@@ -3,6 +3,9 @@
 A page that was sound on the night after its save can be lost or spoiled later, and a store that an older copy replaced
 is sound in itself. It runs in the audit's own process, on the private copy, and reads the store's own trail
 (`store_audit`, `audit_effects`), so a later change by Python, by a person or by a removal counts as what it is.
+
+The store keeps the hash of a file and not its bytes, and the audit has no way to the vault. So a file that is damaged
+on the disk looks sound here, and one that the disk lost looks removed (`save_audit.NOT_COMPARED`).
 """
 
 from __future__ import annotations
@@ -14,6 +17,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator
 from typing import Any
 
+from .originals import bound_path
 from .save_audit import AGE_FIRST, AGE_FOLLOWS, AGE_OTHER, AGE_PUT_BACK, Order
 from .save_audit_saves import Save, command_of
 from .vault_store.write import BEGINS_A_LIFE, ENDS_A_LIFE, RESETS_EVERY_LIFE
@@ -125,7 +129,7 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
 
 def _files(conn: sqlite3.Connection, saves: list[Save]) -> dict[str, set[str]]:
     """The files that each save placed, by its token. Its result names only the page beside a file, so the trail and the
-    stored files say which they are."""
+    stored files say which they are. Where both have lost a file, the page that the save made for it still names it."""
     by_revision = {save.revision: save for save in saves if save.revision is not None and not save.is_row}
     files: defaultdict[str, set[str]] = defaultdict(set)
     if by_revision:
@@ -134,6 +138,14 @@ def _files(conn: sqlite3.Connection, saves: list[Save]) -> dict[str, set[str]]:
             save = by_revision.get(revision)
             if save is not None and path not in save.wrote and f"{path}.md" in save.wrote:
                 files[save.token].add(path)
+    for save in by_revision.values():
+        for page in save.created:
+            beside = page.removesuffix(".md")
+            held = conn.execute("SELECT frontmatter_json FROM store_pages WHERE path = ?", (page,)).fetchone()
+            if beside not in save.wrote and held is not None and held[0]:
+                header = json.loads(held[0])
+                if isinstance(header, dict) and bound_path(header) == beside:
+                    files[save.token].add(beside)
     return files
 
 
