@@ -2386,6 +2386,31 @@ def _all_source_files_failed(claim: _Claim, result: Any) -> bool:
             and all(isinstance(file, Mapping) and file.get("outcome") == "failed" for file in files))
 
 
+def _awaits_vocabulary_decision(result: Any) -> dict[str, Any] | None:
+    """The refusal of a save that asked for a vocabulary decision and wrote nothing, else None.
+
+    A direct caller reads the question in the reply. A queued save has no reader, so settling it `applied` would report a
+    save that never happened and drop its text.
+    """
+    if not isinstance(result, Mapping) or result.get("mutated") is not False or "vocabulary_preparation" not in result:
+        return None
+    preparation = result["vocabulary_preparation"]
+    requested = preparation.get("requested") if isinstance(preparation, Mapping) else None
+    family = preparation.get("family") if isinstance(preparation, Mapping) else None
+    term = f"the {family} {requested!r}" if family and requested else "a new term"
+    deferred = result.get("vocabulary_decision") == "deferred"  # its answer holds no candidates and no fingerprint
+    return {
+        "code": "VOCABULARY_DECISION_REQUIRED",
+        "message": f"nothing was saved: {term} " + ("was put off" if deferred else "is new and close to existing ones"),
+        "remediation": "Send the save again with an existing term, or without `vocabulary_decision` to get the choices."
+                       if deferred else
+                       "Send the save again with an existing term from `vocabulary_preparation.candidates`, or answer with "
+                       "`vocabulary_decision` and its `evidence_fingerprint`.",
+        "committed": False,
+        "vocabulary_preparation": preparation,
+    }
+
+
 def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = None) -> tuple[Any, ...]:
     """Run one replay and return its outcome, including any proved rollback.
 
@@ -2439,6 +2464,8 @@ def _replay(vault_root: Path, claim: _Claim, *, stop: threading.Event | None = N
             mutation_request_id=str(uuid.uuid5(_REQUEST_NAMESPACE, f"{claim.id}:{claim.attempts}")),
             **claim.arguments,
         )
+        if (undecided := _awaits_vocabulary_decision(result)) is not None:
+            return (FAILED, undecided["code"], undecided)
         if _all_source_files_failed(claim, result):
             from .write_intake_inputs import compact_source_outcome
 
