@@ -17,6 +17,7 @@ from evermatter import (
     commands,
     context_refs,
     context_views,
+    curation,
     epistemic_graph,
     find,
     held_operation,
@@ -1447,6 +1448,111 @@ def test_a_fenced_connector_gets_the_answer_for_a_repeated_link(tide, tmp_path, 
     monkeypatch.setenv("EVERMATTER_CONNECTOR_BOUNDARY_CONFIG", str(config))
     _assert_already_linked(edit("link_observation", **link))
     assert state() == held
+
+
+def _correction(root, anchor="log", content="Read the log."):
+    """A curation plan with one correction of an observation on the page."""
+    [unit] = [unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
+              if unit.anchor == anchor]
+    _, guard = vault_module.read_guarded_text(root, root / _TIDE)
+    return {"version": 1, "title": "Correct the log", "steps": [{
+        "step_id": "correct", "kind": "observe-unit", "args": {"path": _TIDE, "why": "Check the log.", "observation": {
+            "unit_ref": unit.unit_ref, "expected_fingerprint": unit.fingerprint,
+            "expected_hash": guard.expected_content_hash, "kind": unit.kind, "category": unit.category,
+            "content": content}}}]}
+
+
+def _apply(root, sealed):
+    return curation.apply(root, run_id=sealed["run_id"], plan_id=sealed["plan_id"],
+                          expected_plan_fingerprint=sealed["plan_fingerprint"], why="Approved.")
+
+
+@pytest.fixture(params=["file", "store"])
+def owner_tide(request):
+    """The page for direct calls by its owner, on the store's thread in store mode: `(root, page bytes)`."""
+    from evermatter.governance import principal
+
+    store = request.param == "store"
+    root = request.getfixturevalue("served" if store else "vault")
+    pages = {**_TIDE_PAGES, _TIDE: _TIDE_PAGES[_TIDE].replace(
+        "# Tide\n\n", "# Tide\n\nIt follows [[Knowledge Base/Notes/Observations/Harbour]].\n\n")}
+    if store:
+        write.commit(request.getfixturevalue("writer"), write.StoreChange(
+            write.Origin.GOVERNED, "Record the pages.",
+            puts=tuple(write.PagePut(rel, text.encode()) for rel, text in pages.items()),
+        ))
+    else:
+        for rel, text in pages.items():
+            (root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (root / rel).write_bytes(text.encode())
+    with principal.request_scope(principal.owner_principal(surface="mcp")):
+        # In file mode a repeated text changes nothing only on a page that an observation call already dated today.
+        dated = _correction(root, "check", "Check the high tide.")["steps"][0]["args"]
+        commands.op_observe_memory(root, path=_TIDE, operation="update", reason="Date it.", **dated["observation"])
+        yield root, lambda: stored_body(root, _TIDE) if store else (root / _TIDE).read_bytes()
+
+
+def test_a_curation_step_that_changes_nothing_is_refused_when_it_is_prepared(owner_tide):
+    """Defect: the plan was sealed, and its run then ended blocked with an uncertain outcome."""
+    root, state = owner_tide
+    held = state()
+    with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE"):
+        curation.propose(root, _correction(root), allow_records=True)
+    assert state() == held
+
+
+def test_a_sealed_curation_step_with_nothing_left_to_change_fails_and_does_not_block(owner_tide, monkeypatch):
+    root, state = owner_tide
+    with monkeypatch.context() as earlier:
+        earlier.setattr(curation, "_require_change", lambda _validation: None, raising=False)
+        sealed = curation.propose(root, _correction(root), allow_records=True)
+    held = state()
+    for attempt in (lambda: _apply(root, sealed),
+                    lambda: curation.resume(root, run_id=sealed["run_id"], plan_id=sealed["plan_id"])):
+        with pytest.raises(curation.CurationError, match="CURATION_NOTHING_TO_CHANGE"):
+            attempt()
+        now = curation.CurationStore(root).reconstruct(sealed["run_id"])
+        assert now["committed_steps"] == [] and now["receipts"][0]["outcome"] == "failed", now
+        assert now["receipts"][0]["error_code"] == "CURATION_NOTHING_TO_CHANGE"
+    assert state() == held
+
+
+def test_a_curation_step_whose_change_landed_before_a_stop_is_done_on_resume(owner_tide, monkeypatch):
+    """The page already holds the new text then, which must not read as a step with nothing to change."""
+    root, state = owner_tide
+    sealed = curation.propose(root, _correction(root, content="Read the tide log."), allow_records=True)
+
+    def stop(name):
+        if name == "after-leaf-witness":
+            raise curation.CurationFault(name)
+
+    with monkeypatch.context() as crash:
+        crash.setattr(curation, "_fault_barrier", stop)
+        with pytest.raises(curation.CurationFault, match="after-leaf-witness"):
+            _apply(root, sealed)
+    held = state()
+    monkeypatch.setattr(curation, "_dispatch_step", lambda *_, **__: pytest.fail("ran the step twice"))
+    curation.resume(root, run_id=sealed["run_id"], plan_id=sealed["plan_id"])
+    assert curation.CurationStore(root).reconstruct(sealed["run_id"])["committed_steps"] == ["correct"]
+    assert state() == held
+
+
+@pytest.mark.parametrize("tide", ["store"], indirect=True)
+@pytest.mark.parametrize("text", ["Close it at every tide.", "Close it at each tide."], ids=["same text", "new text"])
+def test_an_edit_that_names_no_links_says_which_supersession_stays(tide, text):
+    """Defect: the caller asked for no links, and heard only that the observation already says this."""
+    root, edit, _ = tide
+    first = edit("supersede_observation", unit="pier", text="Close it at every tide.", unlinked_reason="No note fits.")
+    assert "error" not in first, first
+    [successor] = [unit for unit in semantic_index.selected_parent_index_state(root, _TIDE).document.units
+                   if unit.content == "Close it at every tide."]
+    reply = edit("edit_observation", observation=observe_memory.unit_id(successor), text=text, links=[],
+                 kind=successor.kind, unlinked_reason="No note fits.")
+    assert "error" not in reply, reply
+    assert reply["user_summary"].startswith("Updated") is (text != "Close it at every tide."), reply
+    said = " ".join([reply["user_summary"], *reply.get("warnings", [])])
+    assert said.count("supersedes") == 1 and "#pier" in said and "stays" in said, reply
+    assert rows(root, "SELECT relation_type FROM store_relationships") == [("supersedes",)]
 
 
 def test_a_previewed_repeated_link_is_refused_when_the_page_changed_in_between(tide):

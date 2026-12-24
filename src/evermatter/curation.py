@@ -2377,6 +2377,7 @@ def _prepare_step(
             validation = commands.op_observe_memory(
                 vault_root, path=path, operation="validate", reason=args["why"], **observation,
             )
+            _require_change(validation)
             semantic = dict(validation.get("semantic") or {})
             prepared = {"transition_token": semantic.get("transition_token")}
             after_hash = validation["after_hash"]
@@ -4379,10 +4380,14 @@ def _dispatch_step(
 
         return promotion_revert.remove_relation(vault_root, **args)
     if kind == OBSERVE_UNIT_STEP_KIND:
-        return commands.op_observe_memory(
+        result = commands.op_observe_memory(
             vault_root, path=args["path"], operation="update", reason=args["why"],
             transition_token=prepared["transition_token"], **args["observation"],
         )
+        if result.get("mutated") is False:
+            # The writer ended before its commit, so no witness follows: a definite failure, not an uncertain one.
+            raise _nothing_to_change()
+        return result
     if kind == "supersede":
         relation = {
             key: prepared[key]
@@ -4528,6 +4533,16 @@ def _dispatch_step(
         return result.as_dict()
     assert kind == "recover"
     return commands.op_manage_memory_file(vault_root, operation="recover", **args)
+
+
+def _nothing_to_change() -> CurationError:
+    return _error("CURATION_NOTHING_TO_CHANGE", "the observation already says this, so nothing had to change")
+
+
+def _require_change(validation: Mapping[str, Any]) -> None:
+    """Refuse a step whose write would change neither the page nor a stored link: it could never commit."""
+    if validation.get("nothing_to_change"):
+        raise _nothing_to_change()
 
 
 def _runtime_execution_binding(

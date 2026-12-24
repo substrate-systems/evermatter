@@ -1028,6 +1028,8 @@ def observe_memory(
             )
         except OpError as error:
             raise ObserveMemoryError(error.code, error.message, error.remediation) from error
+    kept_links = relationship_plan.kept if replace_stored and relationship_plan is not None else ()
+    link_warnings.extend(f"The link {kind} -> {target} stays: an edit does not remove it." for kind, target in kept_links)
     after_source = (
         editable.raw_text
         if (relationship_plan is not None or unchanged_unit) and after_body == body
@@ -1198,10 +1200,10 @@ def observe_memory(
                 warnings=link_warnings,
             )
             if previewing:
-                return unchanged
+                return {**unchanged, "nothing_to_change": True} if nothing_changed else unchanged
             # No commit wraps a write that changed nothing, so the reply states that itself and keeps the
             # write's own record apart.
-            return _nothing_changed_reply(unchanged, links=requested_links)
+            return _nothing_changed_reply(unchanged, links=requested_links, kept=bool(kept_links))
 
         if stored_page is not None:
             from .vault_store.write import Expect
@@ -3675,9 +3677,14 @@ def _unrecorded_review_warnings(preflight: semantic_writes.ExistingPreflight) ->
     return warnings
 
 
-def _nothing_changed_reply(result: dict[str, Any], *, links: int) -> dict[str, Any]:
-    """The reply to a call that changed nothing, naming the `links` it asked for: one outcome line first."""
-    if links:
+def _nothing_changed_reply(result: dict[str, Any], *, links: int, kept: bool) -> dict[str, Any]:
+    """The reply to a call that changed nothing, naming the `links` it asked for: one outcome line first.
+
+    With `kept`, a stored link is no part of what the call asked for; the reply's warnings name it.
+    """
+    if kept:
+        summary = "The observation keeps a link that this call left out"
+    elif links:
         summary = "The link is already recorded" if links == 1 else "The links are already recorded"
     else:
         summary = "The observation already says this"
