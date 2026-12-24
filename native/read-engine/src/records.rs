@@ -1172,7 +1172,7 @@ fn slot(name: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// `tokens._digest`.
-fn token(parts: &[&str]) -> String {
+pub(crate) fn token(parts: &[&str]) -> String {
     sha256::hex_digest(parts.join("\0").as_bytes())
 }
 

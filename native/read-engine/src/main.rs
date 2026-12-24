@@ -11,6 +11,7 @@ mod calendar;
 mod cells;
 mod citations;
 mod classes;
+mod collection;
 mod connect;
 mod dataset;
 mod derive;

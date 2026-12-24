@@ -13,14 +13,14 @@ use crate::sha256;
 /// A stored layout descriptor. A key that this build does not know makes it another layout.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Descriptor {
-    version: i64,
-    fields: Vec<String>,
-    codecs: Vec<Codec>,
-    identity: String,
-    escape: String,
-    metadata: String,
-    extent: String,
+pub(crate) struct Descriptor {
+    pub(crate) version: i64,
+    pub(crate) fields: Vec<String>,
+    pub(crate) codecs: Vec<Codec>,
+    pub(crate) identity: String,
+    pub(crate) escape: String,
+    pub(crate) metadata: String,
+    pub(crate) extent: String,
 }
 
 /// What a published query relation says about the payload it holds.
@@ -161,7 +161,7 @@ impl Cells<'_> {
 
 const DOCUMENT: &str = "i.values_json";
 
-fn document(row: &Row, at: usize, max_bytes: usize) -> Result<J, Fault> {
+pub(crate) fn document(row: &Row, at: usize, max_bytes: usize) -> Result<J, Fault> {
     match row.get_ref(at)? {
         ValueRef::Text(text) => match cells::canonical_json(text, max_bytes)? {
             values @ J::Obj(_) => Ok(values),
@@ -172,12 +172,12 @@ fn document(row: &Row, at: usize, max_bytes: usize) -> Result<J, Fault> {
 }
 
 pub struct Layout {
-    collection_id: String,
-    generation: i64,
+    pub(crate) collection_id: String,
+    pub(crate) generation: i64,
     /// The table that holds the current rows, `cq_<collection>_<generation>`.
-    table: String,
-    fields: Vec<String>,
-    codecs: Vec<Codec>,
+    pub(crate) table: String,
+    pub(crate) fields: Vec<String>,
+    pub(crate) codecs: Vec<Codec>,
 }
 
 impl Layout {
@@ -259,7 +259,7 @@ impl Layout {
     }
 
     /// A whole row's columns: its extent, its masks, a cell for each field and the residual.
-    fn row_columns(&self) -> String {
+    pub(crate) fn row_columns(&self) -> String {
         let masks = (0..self.masks()).map(|at| format!("q.m{at}"));
         let cells = (0..self.fields.len()).map(|at| format!("q.v{at}"));
         let mut columns = vec!["q.values_bytes".to_owned()];
@@ -331,7 +331,7 @@ impl Layout {
 
     /// Every value of a row, read from the `row_columns` that start at `first`. The measured extent must match,
     /// so a damaged row is never a shorter one.
-    fn row(
+    pub(crate) fn row(
         &self, conn: &Connection, memo: &Memo, row: &Row, first: usize, max_bytes: usize,
     ) -> Result<Vec<(String, J)>, Fault> {
         let extent = match row.get_ref(first)? {

@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 
 use crate::ask::{self, Asked, Asks, Client};
 use crate::browse;
+use crate::collection;
 use crate::connect;
 use crate::dataset;
 use crate::drift;
@@ -276,6 +277,7 @@ impl Engine {
 /// An operation whose decisions before any store work are taken.
 enum Admitted {
     Browse(Box<browse::Admitted>),
+    Collection(Box<collection::Admitted>),
     Connect(Box<connect::Admitted>),
     Drift(Box<drift::Admitted>),
     Read(Box<read::Admitted>),
@@ -294,6 +296,7 @@ enum Admitted {
 fn admit(request: &Request, deadline: Instant, resident: &Arc<Resident>) -> Result<Admitted, Reason> {
     match request.op {
         Op::Browse => browse::admit(request).map(|admitted| Admitted::Browse(Box::new(admitted))),
+        Op::Collection => collection::admit(request).map(|admitted| Admitted::Collection(Box::new(admitted))),
         Op::Connect => connect::admit(request, deadline).map(|admitted| Admitted::Connect(Box::new(admitted))),
         Op::Drift => drift::admit(request).map(|admitted| Admitted::Drift(Box::new(admitted))),
         Op::Read => read::admit(request, deadline).map(|admitted| Admitted::Read(Box::new(admitted))),
@@ -319,6 +322,7 @@ fn run(
     window.check()?;
     match admitted {
         Admitted::Browse(admitted) => browse::serve(request, admitted, window),
+        Admitted::Collection(admitted) => collection::serve(request, admitted, window),
         Admitted::Connect(admitted) => connect::serve(request, admitted, window),
         Admitted::Drift(admitted) => drift::serve(request, admitted, window),
         Admitted::Read(admitted) => read::serve(request, admitted, window),
