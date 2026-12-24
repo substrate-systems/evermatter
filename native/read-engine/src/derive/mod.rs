@@ -28,7 +28,7 @@ mod readings;
 pub(crate) mod regions;
 pub(crate) mod resolve;
 pub(crate) mod rows;
-mod rows_lexical;
+pub(crate) mod rows_lexical;
 mod rows_page;
 pub(crate) mod scopes;
 pub mod standing;

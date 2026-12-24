@@ -1,4 +1,4 @@
-"""What the audit looks at again each night: the store's age, and every page and row that a kept save of the core names.
+"""What the audit looks at again each night: the store's age, and every page, file and row of a kept save of the core.
 
 A page that was sound on the night after its save can be lost or spoiled later, and a store that an older copy replaced
 is sound in itself. It runs in the audit's own process, on the private copy, and reads the store's own trail
@@ -58,8 +58,10 @@ def age(conn: sqlite3.Connection, order: Order) -> dict[str, Any]:
 # --- the pages ----------------------------------------------------------------------------------
 
 
-def _page(conn: sqlite3.Connection, path: str) -> tuple[list[str], str | None]:
-    """How the page at ``path`` differs from its newest history, or why it cannot be judged."""
+def _page(conn: sqlite3.Connection, path: str, table: str = "store_pages") -> tuple[list[str], str | None]:
+    """How the page at ``path`` differs from its newest history, or why it cannot be judged. The store keeps no body of a
+    file, whose row stands in ``store_binaries``."""
+    columns = "revision, sha256, size, body" if table == "store_pages" else "revision, sha256"
     for _move in range(_MOVES):
         newest = conn.execute(
             f"SELECT seq, revision, sha256, operation, {BEGINS_A_LIFE} FROM store_audit "  # noqa: S608 - closed rules
@@ -67,11 +69,11 @@ def _page(conn: sqlite3.Connection, path: str) -> tuple[list[str], str | None]:
         if newest is None:
             return ["store_audit:missing"], None
         seq, revision, sha256, operation, is_there = newest
-        page = conn.execute("SELECT revision, sha256, size, body FROM store_pages WHERE path = ?", (path,)).fetchone()
+        page = conn.execute(f"SELECT {columns} FROM {table} WHERE path = ?", (path,)).fetchone()  # noqa: S608 - closed names
         if is_there:
             break
         if page is not None:
-            return ["store_pages:extra"], None
+            return [f"{table}:extra"], None
         # Both rows of a move stand side by side, and the second one names the path that the first one left.
         moved = operation == "move" and conn.execute(
             "SELECT path FROM store_audit WHERE seq = ? AND from_path = ?", (seq + 1, path)).fetchone()
@@ -81,13 +83,13 @@ def _page(conn: sqlite3.Connection, path: str) -> tuple[list[str], str | None]:
     else:
         return [], "moved_too_often"
     if page is None:
-        return ["store_pages:missing"], None
+        return [f"{table}:missing"], None
     classes = []
     if page[0] != revision:
-        classes.append("store_pages.revision:value")
+        classes.append(f"{table}.revision:value")
     if page[1] != sha256:
-        classes.append("store_pages.sha256:value")
-    if hashlib.sha256(page[3]).hexdigest() != sha256 or len(page[3]) != page[2]:
+        classes.append(f"{table}.sha256:value")
+    if table == "store_pages" and (hashlib.sha256(page[3]).hexdigest() != sha256 or len(page[3]) != page[2]):
         classes.append("store_pages.body:value")
     (times,) = conn.execute(
         f"SELECT count(*) FROM store_audit WHERE path = ? AND revision = ? AND {BEGINS_A_LIFE}",  # noqa: S608
@@ -101,6 +103,7 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
     """Each page that a save of the core changed and did not name. The service follows a save by the pages that it names.
 
     A commit has a revision of its own, so a page or a row of the trail at a core save's revision is that save's.
+    A save that places a file names the page beside it, which has the file's name and ``.md``.
     """
     named: defaultdict[int, set[str]] = defaultdict(set)
     tokens: dict[int, Save] = {}
@@ -114,10 +117,24 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
     found: set[tuple[int, str]] = set()
     for source in ("SELECT revision, path FROM store_audit WHERE path IS NOT NULL", "SELECT revision, path FROM store_pages"):
         found.update((revision, path) for revision, path in conn.execute(source)
-                     if revision in tokens and path not in named[revision])
+                     if revision in tokens and named[revision].isdisjoint({path, f"{path}.md"}))
     for revision, path in sorted(found):
         save = tokens[revision]
         yield {"text": command_of(order, save.token), "token": save.token, "page": path, "classes": ["unnamed"]}
+
+
+def _files(conn: sqlite3.Connection, saves: list[Save]) -> dict[str, set[str]]:
+    """The files that each save placed, by its token. Its result names only the page beside a file, so the trail and the
+    stored files say which they are."""
+    by_revision = {save.revision: save for save in saves if save.revision is not None and not save.is_row}
+    files: defaultdict[str, set[str]] = defaultdict(set)
+    if by_revision:
+        for revision, path in conn.execute(
+                "SELECT revision, path FROM store_audit WHERE path IS NOT NULL UNION SELECT revision, path FROM store_binaries"):
+            save = by_revision.get(revision)
+            if save is not None and path not in save.wrote and f"{path}.md" in save.wrote:
+                files[save.token].add(path)
+    return files
 
 
 def again(
@@ -126,8 +143,9 @@ def again(
 ) -> Iterator[dict[str, Any]]:
     """Judge what each kept save names by its newest history, whoever wrote that. ``judged`` are the saves of rows that this
     audit judges anyway. The newest saves come first, after those that the last audit did not reach."""
-    newest: dict[str, str] = {path: save.token for save in saves for path in save.wrote}
-    items = [(save, path) for save in reversed(saves) for path in sorted(save.wrote) or [None]
+    files = _files(conn, saves)
+    newest: dict[str, str] = {path: save.token for save in saves for path in save.wrote | files.get(save.token, set())}
+    items = [(save, path) for save in reversed(saves) for path in sorted(save.wrote | files.get(save.token, set())) or [None]
              if path is not None or save.token not in judged]
     if order.kept_from:
         items.sort(key=lambda item: item[0].token > order.kept_from)
@@ -144,7 +162,8 @@ def again(
         if save.revision is not None and save.revision < reset:
             yield {**line, "unchecked": "migrated_since"}  # the vault was in file mode since, where the store kept no page
             continue
-        classes, reason = _page(conn, path) if newest[path] == save.token else ([], None)
+        table = "store_binaries" if path in files.get(save.token, ()) else "store_pages"
+        classes, reason = _page(conn, path, table) if newest[path] == save.token else ([], None)
         if save.revision is not None and conn.execute(
                 "SELECT 1 FROM store_audit WHERE path = ? AND revision = ?", (path, save.revision)).fetchone() is None:
             classes = sorted({*classes, "store_audit:missing"})

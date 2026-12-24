@@ -56,7 +56,7 @@ pub fn check(store: &Connection, tags: &[String], new: &New, words: &Words) -> R
 
 /// The spellings of the tags that have another form, and the pages that may hold one of them. Nothing where every tag
 /// has one form.
-fn others(
+pub(crate) fn others(
     store: &Connection, tags: &[(&String, String)], words: &Words,
 ) -> Result<(BTreeSet<String>, BTreeSet<Arc<str>>), Refusal> {
     let mut held = HELD.lock().unwrap_or_else(PoisonError::into_inner);

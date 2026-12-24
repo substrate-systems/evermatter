@@ -14,6 +14,7 @@ mod journal;
 pub mod lease;
 mod lineage;
 mod names;
+mod original;
 pub mod plan;
 #[cfg(test)]
 mod proof;
@@ -102,15 +103,15 @@ fn decider(command: Command) -> Option<Decide> {
         Command::EditNote => Some(crate::note::edit_note),
         Command::SupersedeNote => Some(crate::note::supersede_note),
         Command::SaveEpisode => Some(crate::source::save_episode),
+        Command::SaveSource => Some(crate::source::save_source),
+        Command::SaveEvidence => Some(crate::source::save_evidence),
         Command::AddRecord => Some(crate::record::add_record),
         Command::EditRecord => Some(crate::record::edit_record),
         Command::AddPlanItem => Some(crate::record::add_plan_item),
         Command::EditPlanItem => Some(crate::record::edit_plan_item),
         Command::ChangeRecords => Some(crate::record::change_records),
         Command::ManageMemoryFile => Some(crate::note::manage_memory_file),
-        Command::SaveSource
-        | Command::SaveEvidence
-        | Command::DecideReviewItem
+        Command::DecideReviewItem
         | Command::DismissSaves
         | Command::MemorySettings
         | Command::ConfigureMemory

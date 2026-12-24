@@ -43,6 +43,8 @@ class Save:
     revision: int | None
     #: The revision and the hash of each page that it replaced, as the journal kept them.
     replaced: dict[str, tuple[int, str]] = field(default_factory=dict)
+    #: The hash of each file that it placed and that is no page, as the journal has it.
+    originals: dict[str, str] = field(default_factory=dict)
 
     @property
     def is_row(self) -> bool:
@@ -104,7 +106,9 @@ def _with_journal(order: Order, save: Save, unread: list[tuple[str, str]]) -> Sa
     try:
         request, *pages = _lines(order, save.token)
         return Save(save.token, str(request["command"]), save.path, save.said, save.leaf, save.wrote, save.revision, {
-            line["path"]: (int(line["revision"]), hashlib.sha256(line["body"].encode()).hexdigest()) for line in pages})
+            line["path"]: (int(line["revision"]), hashlib.sha256(line["body"].encode()).hexdigest())
+            for line in pages if "original" not in line
+        }, {str(line["original"]): str(line["sha256"]) for line in pages if "original" in line})
     except FileNotFoundError:
         unread.append(("journal_missing", save.token))
     except (OSError, *_DAMAGED):
@@ -188,7 +192,7 @@ def unanswered(order: Order, found: Found, revision: int) -> tuple[list[str], li
 
     def ahead(token: str) -> bool:
         try:
-            return any(line["revision"] > revision for line in _lines(order, token)[1:])
+            return any(line["revision"] > revision for line in _lines(order, token)[1:] if "original" not in line)
         except (OSError, *_DAMAGED):
             return False
 

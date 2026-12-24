@@ -15,6 +15,8 @@ pub struct Rules {
     pub is_sound: bool,
     /// Whether the editor opens the managed folder as its root, although the vault is above it.
     pub is_inside: bool,
+    /// The Markdown files that an editor lists besides the pages. Empty where a link is a whole path.
+    pub others: Vec<String>,
     /// The file that says the vault is installed.
     pub manifest: String,
     /// The kind of source that a recap is.

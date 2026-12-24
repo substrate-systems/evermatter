@@ -291,6 +291,7 @@ def test_non_private_signer_keeps_legacy_transfer_for_the_owner(vault, monkeypat
         monkeypatch.delenv("EVERMATTER_JWT_SIGNING_KEY")
     else:
         monkeypatch.setenv("EVERMATTER_JWT_SIGNING_KEY", signing_root)
+    client = _client()  # before the save, whose graph work runs in the background of the process that serves it
     local = principal_module.owner_principal(surface="library")
     with principal_module.request_scope(local):
         saved = commands.op_preserve_evidence(
@@ -303,7 +304,6 @@ def test_non_private_signer_keeps_legacy_transfer_for_the_owner(vault, monkeypat
     assert handoff["preserves_ingress_principal"] is False
     assert "raw_transfer_unavailable_reason" not in handoff
     assert upload_tokens.bound_audience(handoff["token"], SECRET) == "owner"
-    client = _client()
     assert _download(client, RELEASED, handoff["token"]).content == (vault / RELEASED).read_bytes()
     assert _download(client, saved["path"], handoff["token"]).content == b"exact local original\n"
     forged = upload_tokens.mint_principal(SECRET, local)

@@ -146,6 +146,36 @@ fn is_listed(path: &str) -> bool {
     is_markdown(path) && !path.split('/').any(|part| part.starts_with('.'))
 }
 
+/// `obsidian_links.link_form`: the shortest end of `path` that names none of `others`.
+fn shortest<'a>(path: &str, others: impl Iterator<Item = &'a String>) -> String {
+    let folded = |path: &str| format!("/{}", name_key(without_suffix(path)));
+    let (own, named) = (folded(path), format!("/{}", basename(path)));
+    let others = others.filter(|other| *other != path).map(|other| folded(other));
+    let rivals: Vec<String> = others.filter(|other| other.ends_with(&named)).collect();
+    // Without its last `.md`, a name that still ends so would name another file.
+    let stem = without_suffix(path);
+    let text = format!("/{}", if is_markdown(stem) { path } else { stem });
+    let ends = |text: &str| text.rmatch_indices('/').map(|(at, _)| at).collect::<Vec<_>>();
+    let mut tails = ends(&text).into_iter().zip(ends(&own));
+    let unique = tails.find(|&(_, at)| !rivals.iter().any(|rival| rival.ends_with(&own[at..])));
+    text[unique.map_or(0, |(at, _)| at) + 1..].to_owned()
+}
+
+/// The text of a link to the page at `path`, which a save is about to add (`indexes._landing_resolver`). `others`
+/// are the files besides the pages with rows that Python counts. None while a page of the same name still waits for its
+/// rows: it can be on its way in or out.
+pub fn landing(store: &Connection, path: &str, others: &[String]) -> Derived<Option<String>> {
+    let key = basename(path);
+    let mut waiting = store.prepare("SELECT path FROM store_derivation_queue").map_err(unanswered)?;
+    let waiting: Vec<String> =
+        waiting.query_map([], |row| row.get(0)).and_then(Iterator::collect).map_err(unanswered)?;
+    if waiting.iter().any(|page| page != path && basename(page) == key) {
+        return Ok(None);
+    }
+    let listing = Listing::of(store).map_err(unanswered)?;
+    Ok(Some(shortest(path, group(&listing.basenames, &key).iter().chain(others))))
+}
+
 fn basename(path: &str) -> String {
     name_key(last(without_suffix(path)))
 }
@@ -472,21 +502,9 @@ impl<'s> Names<'s> {
     /// `WikilinkResolver.short_link`: the shortest end of the path that names only the page at `path` among the pages
     /// and `others`, the files that an editor lists besides them. None for a page that the editor does not list.
     pub fn short(&self, path: &str, others: &[String]) -> Derived<Option<String>> {
-        let folded = |path: &str| format!("/{}", name_key(without_suffix(path)));
-        let (own, key) = (folded(path), basename(path));
-        let pages: Vec<&String> = self.based(&key)?.collect();
-        if !pages.iter().any(|page| *page == path) {
-            return Ok(None);
-        }
-        let is_rival = |other: &&String| *other != path && folded(other).ends_with(&format!("/{key}"));
-        let rivals: Vec<String> = pages.into_iter().chain(others).filter(is_rival).map(|other| folded(other)).collect();
-        // Without its last `.md`, a name that still ends so would name another file.
-        let stem = without_suffix(path);
-        let text = format!("/{}", if is_markdown(stem) { path } else { stem });
-        let ends = |text: &str| text.rmatch_indices('/').map(|(at, _)| at).collect::<Vec<_>>();
-        let mut tails = ends(&text).into_iter().zip(ends(&own));
-        let unique = tails.find(|&(_, at)| !rivals.iter().any(|rival| rival.ends_with(&own[at..])));
-        Ok(Some(text[unique.map_or(0, |(at, _)| at) + 1..].to_owned()))
+        let pages: Vec<&String> = self.based(&basename(path))?.collect();
+        let is_held = pages.iter().any(|page| *page == path);
+        Ok(is_held.then(|| shortest(path, pages.into_iter().chain(others))))
     }
 
     /// `_link_candidates`: whether any page answers to the target by path, file name, title or the end of its path.
