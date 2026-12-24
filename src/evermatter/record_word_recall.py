@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -48,6 +48,8 @@ class Found:
     #: (`record_words.Selection`).
     left_out: tuple[str, ...] = ()
     telling: frozenset[str] = frozenset()
+    left_in: Mapping[str, Mapping[str, int]] = field(default_factory=dict)
+    open_ended: frozenset[str] = frozenset()
     #: The collections that the index may hold otherwise than the store. The lookup is then incomplete.
     behind: frozenset[str] = frozenset()
 
@@ -95,7 +97,8 @@ def find(root: Path, texts: Sequence[str], *, named: Collection[str], store, sec
     else:
         # A collection with no field to index has nothing that words could find.
         state = UNCOVERED if set(offer.uncovered.values()) - {record_word_index.NO_FIELD} else COMPLETE
-    return Found(chosen.matches, offer.words, chosen.omitted, state, chosen.left_out, chosen.telling, frozenset(offer.behind))
+    return Found(chosen.matches, offer.words, chosen.omitted, state, chosen.left_out, chosen.telling, chosen.left_in,
+                 chosen.open_ended, frozenset(offer.behind))
 
 
 def _uncommon(root: Path, stems: Sequence[str], seconds: float) -> frozenset[str] | None:

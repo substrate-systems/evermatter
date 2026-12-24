@@ -592,6 +592,7 @@
         }
       ],
       "left_out": ["zorblex", "kelvo", "hose"],
+      "left_in": {"zorblex": {"a": 26}, "kelvo": {"b": 26}, "hose": {"c": 26}},
       "expect": {}
     },
     {
@@ -627,6 +628,7 @@
         {"in": "c", "id": 1, "name": "Zorblex"}
       ],
       "left_out": ["zorblex"],
+      "left_in": {"zorblex": {"a": 1, "b": 1, "c": 1}},
       "expect": {}
     },
     {
@@ -703,6 +705,7 @@
         {"in": "a", "id": 1, "name": "Mirdan"}
       ],
       "left_out": ["zorblex"],
+      "left_in": {"zorblex": {"c": 1}},
       "expect": {"a": [ 1 ], "b": [ 1 ]}
     },
     {

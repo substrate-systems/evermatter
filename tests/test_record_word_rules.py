@@ -80,7 +80,11 @@ def test_the_rules_alone():
         shown = {name: [match.row.row_id for match in matches] for name, matches in got.matches.items()}
         said = {name: {str(match.row.row_id): list(match.words) for match in matches} for name, matches in got.matches.items()}
         want = list(case["expect"].items()), case.get("omitted", 0), case.get("cut", False), case.get("left_out", [])
-        if (list(shown.items()), got.omitted, cut, list(got.left_out)) != want or said != case.get("words", said):
+        # Each word that is left out names the lists that hold it, those with the most rows first.
+        left_in = [(word, list(lists.items())) for word, lists in got.left_in.items()]
+        lists_ok = [*got.left_in] == [*got.left_out] and all(got.left_in.values()) and (
+            "left_in" not in case or left_in == [(word, list(lists.items())) for word, lists in case["left_in"].items()])
+        if (list(shown.items()), got.omitted, cut, list(got.left_out)) != want or said != case.get("words", said) or not lists_ok:
             faults[case["id"]] = (shown, got.omitted, cut, got.left_out, said if "words" in case else None)
     assert not faults
 

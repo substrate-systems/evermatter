@@ -6,6 +6,7 @@ Which rows are found is the matter of `test_record_word_rules` and `test_record_
 from __future__ import annotations
 
 import ast
+import itertools
 import json
 import random
 import re
@@ -31,6 +32,7 @@ from evermatter import (
 )
 from evermatter.collection_store.preview import preview_store
 from evermatter.governance.principal import owner_principal, request_scope
+from evermatter.query_engine import runtime
 from evermatter.query_engine.errors import QueryError
 
 CABLE = "do i already own a zorblex cable?"
@@ -170,6 +172,8 @@ def a_row_is_shown_beside_sums_that_stand_above(world, monkeypatch):
     entry = entry_of(named, "gear")
     assert entry["matched"]["rows"] == 3 and not cuts, "the sums above answer for the collection"
     assert "Its sums are served in subject_records above." in entry["summary"]
+    # The sums counted every row, whichever way the turn reached the list.
+    assert all("were not read or counted" not in each["summary"] for each in (entry, entry_of(packet, "gear"))), (entry, packet)
 
 
 @check()
@@ -232,10 +236,70 @@ COMMON = {("bracket",): "do i have a bracket?", ("coupling", "hose"): "is there 
 
 def names_unshown(packet: dict, words: tuple[str, ...]) -> bool:
     """Whether `limits` names these words, and no others, of rows that the reply does not show, with the query."""
-    said = " and ".join(f'"{word}"' for word in words)
-    return packet["generation"].get("record_words_unshown") == list(words) and sum(
-        f"Records hold {said} in rows that this reply does not show: use query_records with " in limit
-        for limit in packet.get("limits", ())) == 1
+    limits = [limit for limit in packet.get("limits", ()) if limit.startswith("Records hold ")]
+    return packet["generation"].get("record_words_unshown") == list(words) and len(limits) == 1 and (
+        tuple(re.findall('"([^"]+)"', limits[0])) == words
+        and "in rows that this reply does not show: before saying that something is not recorded, use query_records on " in limits[0])
+
+
+def says(packet: dict, sentence: str) -> bool:
+    """Whether the summary and `limits` both say it, up to the call."""
+    return sentence in packet["user_summary"] and any(limit.startswith(sentence) for limit in packet["limits"])
+
+
+@check()
+def a_word_is_named_with_its_own_list_and_the_query_finds_its_rows(world, _patch):
+    one = recalled(world, "do i have a bracket?")[0]
+    assert says(one, 'Records hold "bracket" in Workshop gear and perhaps more lists, in rows that this reply'), one
+    # The words stand in different lists, so each has its own.
+    two = recalled(world, "a bracket for the coupling")[0]
+    assert says(two, 'Records hold "bracket" in Workshop gear and perhaps more lists, and "coupling" in Hose drawer and '
+                     'perhaps more lists, in rows that this reply'), two
+    left_out = recalled(world, "zorblex halvard, harbor, and the tile cutter of quillon")[0]
+    limit = next(limit for limit in left_out["limits"] if limit.startswith("Records hold"))
+    assert limit.startswith('Records hold "harbor" in Books, in rows') and "use query_records on that list" in limit, limit
+    # The call that the sentence describes, for the list by its name, with the filter on a field that no index declares.
+    assert "op icontains, value the word or its start" in limit
+    with request_scope(owner_principal()), preview_store(world, SERVED["handle"]):
+        found = commands.op_record_memory(world, action="query", collection="Books",
+                                          filters=[{"column": "title", "op": "icontains", "value": "harbor"}])["rows"]
+    assert [row["title"] for row in found] == ["The Glass Harbor"], found
+
+
+@check()
+def a_list_that_the_reader_may_not_see_is_never_named(world, monkeypatch):
+    turn, manifest = "zorblex halvard, harbor, and the tile cutter of quillon", runtime.ReadSession._manifest
+
+    def refusing(session, collection_id, **kwargs):
+        if collection_id == identity("books"):
+            raise QueryError("COLLECTION_NOT_FOUND")
+        return manifest(session, collection_id, **kwargs)
+
+    monkeypatch.setattr(runtime.ReadSession, "_manifest", refusing)
+    packet, _cuts = recalled(world, turn)
+    assert "Books" not in json.dumps(packet) and names_unshown(packet, ("harbor",)), packet
+    assert "use query_records on the list that may hold it" in " ".join(packet["limits"])
+
+
+@check()
+def a_list_that_cannot_be_named_leaves_the_word(world, monkeypatch):
+    def late(*_args, **_kwargs):
+        raise QueryError("QUERY_TIMEOUT", "the time is up")
+
+    monkeypatch.setattr(runtime.ReadSession, "admit_lookup", late)
+    assert names_unshown(recalled(world, "do i have a bracket?")[0], ("bracket",))
+    monkeypatch.undo()
+    monkeypatch.setattr(records_digest, "LIST_CHARACTERS", 5)
+    packet, _cuts = recalled(world, "do i have a bracket?")
+    assert says(packet, 'Records hold "bracket" in rows that this reply does not show'), packet
+
+
+@check()
+def a_packet_of_an_unexpected_shape_never_raises(world, monkeypatch):
+    packet, _cuts = recalled(world, "do i have a bracket?", generation=None)
+    assert names_unshown(packet, ("bracket",)) and packet["generation"]["record_words"] in ("complete", "uncovered")
+    monkeypatch.setattr(records_digest, "_nameable", lambda _words: 1 / 0)
+    assert recalled(world, "do i have a bracket?")[0]["user_summary"]
 
 
 @check(*COMMON.items())
@@ -256,7 +320,7 @@ def a_word_that_too_many_rows_hold_is_named_beside_what_was_found(world, _patch)
     packet, _cuts = recalled(world, CABLE + " or a bracket")
     assert names_unshown(packet, ("bracket",)) and packet["user_summary"].startswith("Memory found rows in Workshop gear")
     # Everything was searched, so the summary names the word and does not say that something was not searched.
-    assert '. Records hold "bracket" in rows that' in packet["user_summary"] and "could not search" not in packet["user_summary"]
+    assert '. Records hold "bracket" in Workshop gear and perhaps more lists, in rows that' in packet["user_summary"] and "could not search" not in packet["user_summary"]
     # A served row that holds the word is an answer to it.
     paired = recalled(world, "where is the quandrel? acme quandrel")[0]
     assert "record_words_unshown" not in paired["generation"], paired["generation"]
@@ -306,8 +370,9 @@ def a_word_of_a_list_that_was_left_out_is_named(world, _patch):
 def more_words_than_a_limit_names_are_said_to_exist(world, monkeypatch):
     turn = "is there a bracket, a coupling or a hose?"
     for sentence in (recalled(world, turn)[0]["user_summary"], " ".join(recalled(world, turn)[0]["limits"])):
-        assert 'Records hold "bracket", "coupling" and more words of this message in rows that this reply does not show' in sentence
-        assert re.search("query_records with each word", sentence)
+        assert ('Records hold "bracket" in Workshop gear and perhaps more lists, "coupling" in Hose drawer and perhaps more lists, '
+                'and more words of this message, in rows that this reply does not show') in sentence, sentence
+        assert re.search("query_records on each list", sentence)
     # A word too long to name takes no room, and is still said to exist.
     monkeypatch.setattr(records_digest, "NAMED_CHARACTERS", 6)
     packet = recalled(world, "do i have a bracket?")[0]
@@ -499,6 +564,9 @@ def test_every_statement_about_the_reply(world, store, monkeypatch):  # noqa: F8
     assert not faults, f"{len(faults)} of {len(CHECKS)} statements:\n" + "\n".join(faults)
 
 
+#: What the random turns must have reached at least once: words, lists and rows that are named, counted or cut.
+KINDS = ("and more words", "Records hold", '"matched"', recall_fit._LIMIT_ROWS, "and more lists", "perhaps more lists",
+         "query_records on that list", "query_records on the list that may hold it")
 NAMES = [f"{start}{end}" for start in ("kelv", "zorm", "haldr", "mirt") for end in ("ono", "adan", "esk", "ulix")]
 #: A value of more words than this is a remark. Its words find no row alone, which the design lists as a known limit.
 LABEL_WORDS = 4
@@ -541,6 +609,11 @@ def unsaid_or_false(reply: dict, lists: dict[str, dict], asked: list[str], uncom
     faults = [f"{word} is held and not said" for word in asked if word in labelled & uncommon and not (
         more or word in named | entry_words or holding[word] & shown)]
     faults += [f"{word} is named and every row with it is shown, or none holds it" for word in named if holding.get(word, set()) <= shown]
+    for limit in limits:
+        for words, titles in re.findall(r'((?:"[^"]+"(?: and )?)+) in ((?:Random list \d+(?:, | and )?)+)', limit):
+            for word, title in itertools.product(re.findall('"([^"]+)"', words), re.findall(r"Random list \d+", titles)):
+                if not {place for place in holding[word] if place[0] == title} - shown:
+                    faults.append(f"{word} is named in {title}, which holds no row of it that is not shown")
     for entry in entries:
         for word in entry.get("matched", {}).get("words", ()):
             if not any(title == entry["collection"]["title"] for title, _item in holding[word]):
@@ -578,14 +651,28 @@ def test_every_word_that_rows_hold_is_shown_named_or_counted(store, monkeypatch,
             packet, _cuts = recalled(root, " ".join(asked), *(
                 reached(name, *pick.choice(((), ("partial", ("lexical_partial",)))), collections=lists) for name in named))
             with request_scope(owner_principal()):
-                cut = recall_fit.fit(packet, {}, pick.choice((1200, 2000, 3500)))
+                room = pick.choice((1200, 2000, 3500))
+                cut = recall_fit.fit(packet, {}, room)
+                bare = json.loads(json.dumps(packet))
+                bare["generation"].pop("record_words_unshown_in", None)
+                recall_summary.attach(bare)
+                fits_without_lists = recall_fit.fit(bare, {}, room) is not None
+
         for reply in (packet, *((cut.reply,) if cut else ())):
             found = unsaid_or_false(reply, lists, asked, uncommon)
             faults += [f"- seed {seed} turn {number} ({' '.join(asked)}): {fault}" for fault in found]
             said = json.dumps(reply)
-            kinds |= {kind for kind in ("and more words", "Records hold", '"matched"', recall_fit._LIMIT_ROWS) if kind in said}
+            kinds |= {kind for kind in KINDS if kind in said}
+            # A reply that is cut to its size drops the names of the lists before it drops a word.
+            if cut and reply is cut.reply and recall_fit.text_chars(reply) > room:
+                faults.append(f"- seed {seed} turn {number}: the reply does not fit its room")
+            if packet["generation"].get("record_words_unshown") is not None and not any(
+                    limit.startswith("Records hold") for limit in reply["limits"]):
+                faults.append(f"- seed {seed} turn {number}: the limit is dropped")
+        if fits_without_lists and not cut:
+            faults.append(f"- seed {seed} turn {number}: the reply fits only without the names of the lists")
     assert not faults, f"{len(faults)} faults:\n" + "\n".join(faults[:12])
-    assert len(kinds) == 4, f"the turns reached only {kinds}"
+    assert len(kinds) == len(KINDS), f"the turns reached only {kinds}"
 
 
 def test_the_call_names_as_many_rows_as_fit_and_says_when_some_are_left_out(world):  # noqa: F811
@@ -640,3 +727,18 @@ def test_a_text_field_that_refers_to_another_row_is_not_indexed():
     manifest = SimpleNamespace(schema=SimpleNamespace(natural_key=("item",), fields=fields),
                                item_presentation=None, title_lookup=None)
     assert record_word_index.indexable_fields(manifest) == [("item", True)]
+
+
+def test_a_value_that_the_index_does_not_cover_is_not_found(store, monkeypatch):  # noqa: F811
+    """The design lists these under "Not found". When one of them is found, that text and the requirement must change."""
+    lists = {"odd": {"title": "Odd things", "key": ["item"],
+                     "fields": {"item": "string", "place": "link", "marks": "array, items: {type: string}",
+                                "mood": "enum:wrenly,plain", "code": "string", "brand": "string", "size": "number"},
+                     "rows": [{"item": "Tarvik", "place": "[[Quorvex]]", "marks": ["zindle"], "mood": "wrenly",
+                               "code": "4711", "brand": "wi-fi", "size": 8265}]}}
+    root = filled(store, monkeypatch, lists)
+    assert recalled(root, "where is the tarvik?")[0]["records"]["entries"], "a name in a text field is found"
+    for asked in ("quorvex", "zindle", "wrenly", "4711", "wi-fi", "8265"):
+        packet, _cuts = recalled(root, f"where is the {asked}?")
+        assert "records" not in packet and "record_words_unshown" not in packet["generation"], (asked, packet)
+        assert packet["user_summary"].startswith(recall_summary._SUMMARY_NONE), (asked, packet)

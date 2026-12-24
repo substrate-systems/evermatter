@@ -179,12 +179,17 @@ When the `records` block serves a row that matched by words, `user_summary` SHAL
 
 ### Requirement: An entry reached by words is not the whole list
 
-A collection that words and no other strong route reached SHALL get matching rows only. Its entry SHALL lead with the count of these rows, give the call that reads them, and say last that any other rows of the list were not read or counted. Words SHALL give no entry when no matching row passes release. The entry SHALL be a header without rows when its rows may not be shown, when the time ended before they were read, or when the reply lacks room for them.
+A collection that words and no other strong route reached SHALL get matching rows only. Its entry SHALL lead with their count, give the call that reads them, and say after the sentences on the matching rows that any other rows of the list were not read or counted, unless the reply serves the list's sums. Words SHALL give no entry when no matching row passes release. The entry SHALL be a header without rows when its rows may not be shown, were not read in time, or lack room in the reply.
 
 #### Scenario: Every matching row is shown
 
 - **WHEN** only words reached a collection, and the entry shows all its matching rows
-- **THEN** the entry's lead says that any other rows of the list were not read or counted
+- **THEN** the entry says, after the sentences on the matching rows, that any other rows of the list were not read or counted
+
+#### Scenario: The sums of the list stand in the reply
+
+- **WHEN** words found rows of a collection whose sums the same reply serves
+- **THEN** the entry says where the sums stand, and does not say that other rows were not counted
 
 #### Scenario: The rows may not be shown
 
@@ -237,17 +242,17 @@ When the lookup was not done in full for a readable collection that the index co
 
 ### Requirement: Words alone bring at most two collections
 
-Of the collections that words and no other strong route reached, the reply SHALL serve at most two. The one whose best row holds more words of the turn SHALL come first, then the one whose best row changed later. The reply SHALL count the others in the block's `omitted`, and a word that only their rows hold SHALL be said as a word of rows that the reply does not show.
+Of the collections that words and no other strong route reached, the reply SHALL serve at most two. The one whose best row holds more words of the turn SHALL come first, then the one whose best row changed later. The reply SHALL count the others in the block's `omitted`, and a word that only their rows hold SHALL be said, with its collection, as a word of rows that the reply does not show.
 
 #### Scenario: The words reach three collections
 
 - **WHEN** three words of the turn each stand in one row of another collection
 - **THEN** the reply serves two of the collections and counts the third as omitted
-- **AND** `limits` names the word of the third with the Records query
+- **AND** `limits` names the word of the third and its collection, with the Records query
 
 ### Requirement: A word that rows hold is never kept silent
 
-When a word that is uncommon on pages stands in a name or a value of a few words in a row, and the lookup was done in full, the reply SHALL show a row with it, name it in an entry, or say in `limits` that Records hold it in rows that the reply does not show, with the Records query. `limits` SHALL name at most two such words and say when there are more. It SHALL name no word whose rows are all shown, or whose rows no longer hold it.
+This covers the values that the word index holds: names, and values of a few words, in text fields that refer to no other row. When such a value holds a word that is uncommon on pages, and the lookup was done in full, the reply SHALL show a row with it, name it in an entry, or say in `limits` that rows not shown hold it. `limits` SHALL name at most two such words and say when there are more. It SHALL name no word whose rows are all shown, or whose rows no longer hold it.
 
 #### Scenario: Too many rows hold the word
 
@@ -264,6 +269,11 @@ When a word that is uncommon on pages stands in a name or a value of a few words
 - **WHEN** three such words of the turn stand only in rows that the reply does not show
 - **THEN** `limits` names two of them and says that Records hold more words of the message
 
+#### Scenario: The word stands in a value that the index does not hold
+
+- **WHEN** a word of the turn stands only in a link, a list or an enum value, or is a name of digits only
+- **THEN** the reply does not have to say so
+
 #### Scenario: The rows of an entry were not read
 
 - **WHEN** words found rows, and the time ended before they were read
@@ -274,9 +284,33 @@ When a word that is uncommon on pages stands in a name or a value of a few words
 - **WHEN** the word stands in more rows than the bound, and a served row holds it together with another word of the turn
 - **THEN** `limits` does not name it
 
+### Requirement: A word that is not shown is named with its lists
+
+For each word that `limits` names, it SHALL name at most two lists whose rows hold it, and say when more do or may. It SHALL say how to read the rows: the Records query on the list, with a filter on a text field. Two words SHALL share a list only when it holds both. A list that the caller may not see SHALL never be named or hinted at. When no list can be named, `limits` SHALL still name the word.
+
+#### Scenario: One list holds the word
+
+- **WHEN** a further collection, which the reply does not serve, holds the word
+- **THEN** `limits` names the word and that collection's title, and the query that it describes returns the row
+
+#### Scenario: Two words stand in different lists
+
+- **WHEN** two such words stand in rows of two different lists
+- **THEN** `limits` names each word with its own list
+
+#### Scenario: The caller may not see the list
+
+- **WHEN** the only list that holds the word is withheld from the caller when its name is read
+- **THEN** `limits` names the word and no list
+
+#### Scenario: The names have no room
+
+- **WHEN** the reply is cut to a size that has no room for the names of the lists
+- **THEN** `limits` still names the words and the Records query
+
 ### Requirement: The summary does not deny a word that rows hold
 
-When recall found nothing else, `user_summary` SHALL name the words that `limits` names, and SHALL NOT say that nothing in memory matches. It has two exceptions, and in both `limits` SHALL still name the words. When a block is unchanged since the caller got it, `user_summary` SHALL say that first. When the time ran out, it SHALL say that memory did not finish searching.
+When recall found nothing else, `user_summary` SHALL name the words that `limits` names, and SHALL NOT say that nothing in memory matches. It has two exceptions, and in both `limits` SHALL still name the words. When a block is unchanged since the caller got it, `user_summary` SHALL say that first. When the time ran out or a part of memory could not be read, it SHALL say that memory did not finish searching.
 
 #### Scenario: Only rows that are not shown hold a word
 

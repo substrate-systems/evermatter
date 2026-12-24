@@ -7,9 +7,11 @@ list: what is common comes from counts of rows, collections and pages, and from 
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections import Counter
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from itertools import combinations, groupby
+from types import MappingProxyType
 from typing import NamedTuple
 
 from . import bm25, text_scripts, working_set_index
@@ -77,13 +79,17 @@ class Selection(NamedTuple):
 
     ``left_out`` holds the words, uncommon on pages, that no row of `matches` holds although rows do: more rows or
     collections than the bound hold the word, or its rows stand in a further collection. ``telling`` holds the words of
-    `matches` that are uncommon on pages. Nothing may say that memory has nothing for a word of either.
+    `matches` that are uncommon on pages. Nothing may say that memory has nothing for a word of either. ``left_in`` gives,
+    for each word of ``left_out``, the collections whose rows hold it, those with the most of the known rows first, and
+    ``open_ended`` holds the words that more rows hold than were read, so that further collections may hold them.
     """
 
     matches: dict[str, tuple[Match, ...]]
     omitted: int
     left_out: tuple[str, ...] = ()
     telling: frozenset[str] = frozenset()
+    left_in: Mapping[str, Mapping[str, int]] = MappingProxyType({})
+    open_ended: frozenset[str] = frozenset()
 
 
 def page_cap(pages: int) -> int:
@@ -303,13 +309,18 @@ def select(words: Sequence[Word], rows: Iterable[Row], *, uncommon: Collection[s
     unshown = {stem for stem in few & places.keys() if any(rows[number].collection not in doubted for number in of_stem[stem])}
     unshown &= unshown - distinctive | stems_in(name for name in by_words[REACHED_BY_WORDS:] if name not in doubted)
     unshown -= stems_in(served)
-    left_out: list[str] = []
+    left_in: dict[str, dict[str, int]] = {}
+    open_ended: set[str] = set()
     for word in words:
         if stems := [stem for stem in word.stems if stem in unshown]:
             # Of an unspaced run only one stem is named: the rows were counted by stem, so perhaps no row holds the rest.
-            left_out.append(stems[0] if word.run else word.text)
+            said = stems[0] if word.run else word.text
+            known = Counter(name for number in of_stem[stems[0]] if (name := rows[number].collection) not in doubted)
+            left_in[said] = dict(sorted(known.items(), key=lambda held_in: (-held_in[1], held_in[0])))
+            if len(of_stem[stems[0]]) > WORD_ROWS:
+                open_ended.add(said)
             unshown -= {*stems}
     telling = {matched_text(words[at], stems) for name in served for number in grouped[name]
                for at, stems in found[number][1].items() if stems & few}
     return Selection({name: tuple(match(number) for number in grouped[name]) for name in served},
-                     len(by_words[REACHED_BY_WORDS:]), tuple(left_out), frozenset(telling))
+                     len(by_words[REACHED_BY_WORDS:]), tuple(left_in), frozenset(telling), left_in, frozenset(open_ended))
