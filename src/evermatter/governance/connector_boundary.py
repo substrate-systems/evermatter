@@ -8,7 +8,7 @@ import os
 import stat
 import threading
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
@@ -856,6 +856,17 @@ def _require_target(
 def require_create(root: Path, path: str, *, replace_existing: bool = False, directory: bool = False) -> None:
     """Decide destination eligibility before revealing existence or allocating names."""
     _require_target(root, path, existing=replace_existing, directory=directory)
+
+
+def require_no_rules(root: Path, paths: Iterable[str]) -> None:
+    """Refuse a restricted writer when one of `paths` is a place of the rules that confine it.
+
+    A folder that lands whole asks it for each file and folder inside, because its own admission names the folder alone.
+    """
+    from .principal import effective_principal
+
+    if write_ceiling(root, effective_principal()) is not None and any(_is_policy_storage(root, path) for path in paths):
+        raise target_unavailable()
 
 
 def effect_admission(root: Path) -> Callable[[str | Path], bool]:

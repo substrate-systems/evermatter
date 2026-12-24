@@ -10,7 +10,7 @@ The rules of `_access.yaml` hold only while the file at that place is the one th
 
 Two kinds of caller ask it:
 
-- **The write doors**, through `connector_boundary._is_policy_storage`. It stands beside the policy tree and the activation manifest, in the admission of a target and in the last check before the write.
+- **The write doors**, through `connector_boundary._is_policy_storage`. It stands beside the policy tree and the activation manifest, in the admission of a target and in the last check before the write. A folder that comes back from the trash asks for each file and folder inside it (`connector_boundary.require_no_rules`), because its own admission names the folder alone. It is the only folder that a restricted writer can put in place whole.
 - **The jobs that treat a page as the companion of an original**: `originals.bound_companion`, the paired file of a move, the inventory of the conversion, and both loops of `evicted_members`. A page names its original freely, so these jobs would otherwise move, replace or export the access file on behalf of the page's author. They run as the owner, so the write doors do not stop them.
 
 The list of jobs comes from a search for every place that opens, moves, replaces or exports a file because a page names it. Each such place asks `bound_companion` or the rule itself, or it accepts only files that cannot be the access file: a Markdown page, a file in the page's own source folder, a file in the storage folder of a collection, or a name that Evermatter makes.
@@ -50,6 +50,7 @@ For most paths the rule reads three file records at most: the path, the access f
 ## Proof
 
 - `tests/test_confined_writers.py` asks the rule for each kind of spelling, creates files and folders at and through the empty place and the missing target of a link, and gives the file a second name on the disk. It also checks that a page of the store is not looked for on the disk, which `tests/test_vault_store_read_surface.py` proves for every read of a store vault. It runs the check of the originals and the conversion with a page that names the file.
+- `tests/test_recover_access_rules.py` restores a folder over the missing target of a link, in a vault of files and in a store vault.
 - `tests/test_media_store.py` covers both loops of the export.
 - `tests/test_windows_path_alias_guard.py` asks a real NTFS disk for the short names of the file and of the managed folder. The native Windows job runs it.
 - These parts of the rule were taken out one at a time, and a test failed each time: each step, the disk's answer for the file, the comparison by letters, the folder, both ways to compare the folder, the place that a link leads to, and the question whether the store serves the path.

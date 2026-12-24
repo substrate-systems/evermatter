@@ -11,6 +11,10 @@ No writable scope or inbox SHALL admit `_access.yaml` as the target of a restric
 - **WHEN** the vault has no access file, and a restricted writer creates a file or a folder with its name, or anything at a path that leads through that name
 - **THEN** the write is refused, and nothing has that name
 
+#### Scenario: A folder from the trash holds a file for that place
+- **WHEN** a restricted writer restores a folder, and a file or folder inside would land in the place of the access file or where its link leads
+- **THEN** the restore is refused, and nothing is restored
+
 #### Scenario: A folder outside the writer's inbox
 - **WHEN** a restricted writer creates a folder where it may not create a page
 - **THEN** the write is refused, and no folder is made
