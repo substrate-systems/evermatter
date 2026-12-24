@@ -54,10 +54,10 @@ mod tests {
     fn the_keys_keep_their_order() {
         let list = V::Seq(vec![V::str("on"), V::str("a chisel")]);
         let row = map(&[("label", V::str("Chisel")), ("aliases", list), ("fine", map(&[])), ("bare", V::Seq(Vec::new()))]);
-        let deep = map(&[("z", map(&[("b", V::str("1")), ("a", V::Null)]))]);
+        let deep = map(&[("zinc", map(&[("b", V::str("1")), ("a", V::Null)]))]);
         let document = vec![(V::str("tools"), map(&[("rasp", row), ("awl", deep)])), (V::str("count"), V::Int(1))];
         let text = "tools:\n  rasp:\n    label: Chisel\n    aliases:\n    - 'on'\n    - a chisel\n    fine: {}\n    \
-                    bare: []\n  awl:\n    z:\n      b: '1'\n      a: null\ncount: 1\n";
+                    bare: []\n  awl:\n    zinc:\n      b: '1'\n      a: null\ncount: 1\n";
         assert_eq!(rendered(&document).ok().as_deref(), Some(text));
     }
 

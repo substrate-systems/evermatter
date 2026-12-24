@@ -23,7 +23,7 @@ use crate::records::{Kind, Spec, State};
 use crate::save::plan::{Plan, Turn};
 use crate::save::terminal::dashed;
 use crate::save::{Refusal, Request};
-use crate::yaml::{self, Mode, Y};
+use crate::yaml::{self, Y};
 
 /// `structured_collections._MAX_MANIFEST_BYTES`, `_MAX_SCHEMA_FIELDS`, `_MAX_SCHEMA_DEPTH`, and the most bytes of a name,
 /// choices of a field and fields of a natural key.
@@ -293,7 +293,7 @@ fn folder(path: &str, said: &Said, unicode: Unicode) -> Result<String, Refusal> 
 fn header(text: &str) -> Result<Vec<(String, Y)>, Refusal> {
     require(text.len() <= MAX_MANIFEST_BYTES && !text.contains(['\r', '\0', '\u{feff}']), CollectionShape)?;
     let (header, _) = split_frontmatter(text).ok_or_else(|| back(CollectionShape))?;
-    match yaml::parse(header, Mode::Frontmatter) {
+    match yaml::parse(header) {
         Ok(Y::Map(entries)) => Ok(entries),
         _ => Err(back(CollectionShape)),
     }
@@ -616,7 +616,7 @@ mod tests {
     const FIELDS: &str = "a: {type: string}, day: {type: date}, l: {type: link}, n: {type: number}";
 
     fn field(text: &str) -> bool {
-        let Ok(Y::Map(entries)) = yaml::parse(&format!("f: {text}\nall: {{{FIELDS}}}"), Mode::Frontmatter) else { return false };
+        let Ok(Y::Map(entries)) = yaml::parse(&format!("f: {text}\nall: {{{FIELDS}}}")) else { return false };
         let (Some(field), Some(Y::Map(declared))) = (at(&entries, "f"), at(&entries, "all")) else { return false };
         let kind = |name: &str| (name == "a" || name == "f").then_some(Kind::String).or((name == "l").then_some(Kind::Link));
         is_field(field, 0, declared).is_ok() && refers("f", field, &kind).is_ok()
