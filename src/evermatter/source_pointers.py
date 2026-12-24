@@ -141,11 +141,9 @@ def withheld_filter(vault_root: Path) -> Callable[[str], bool] | None:
     """
     from .governance import egress
 
-    indexable = access.indexable_filter(vault_root)[1]
     keep = egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
-    if indexable is None and keep is None:
-        return None
-    return lambda rel: not ((indexable is None or indexable(rel)) and (keep is None or keep(rel)))
+    shown = access.outside_excluded(vault_root, keep)
+    return None if shown is None else lambda rel: not shown(rel)
 
 
 def locate(vault_root: Path, rel: str, withheld: Callable[[str], bool] | None) -> Located:

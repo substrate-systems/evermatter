@@ -12138,20 +12138,23 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     """The pages a writer's own links may resolve to, or `None` for every page.
 
     `None` for the owner and on an ungoverned vault, so their writes resolve
-    exactly as before. For any other writer under a policy, a link resolves
+    exactly as before, unless `_access.yaml` excludes a folder: no writer's link
+    leads there. For any other writer under a policy, a link resolves
     only over the pages that writer may see: a stem, title or path that
     matches only withheld pages resolves as it would if those pages were
     absent, and an ambiguity names only visible pages.
     """
+    from . import access
     from .governance import egress
     from .governance.principal import effective_principal
 
     # A bound store hands every caller a release filter, the owner's too; "restricted" is the question this answers.
     # The explicit principal keeps a caller that no surface bound restricted: without it, no armed connector
     # boundary reads that caller as unrestricted.
-    if not egress.caller_restricted(vault_root, principal=effective_principal()):
-        return None
-    return egress.visible_page_filter(vault_root)
+    restricted = egress.caller_restricted(vault_root, principal=effective_principal())
+    return access.outside_excluded(
+        vault_root, egress.visible_page_filter(vault_root) if restricted else None
+    )
 
 
 def normalize_wikilink(

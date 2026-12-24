@@ -671,6 +671,20 @@ def indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], bool] | Non
     return fingerprint, lambda rel_path: not _excluded_under(cfg, fail_closed, rel_path)
 
 
+def outside_excluded(
+    vault_root: Path, visible: Callable[[str], bool] | None
+) -> Callable[[str], bool] | None:
+    """`visible` without the pages in an `excluded` folder, or None when neither leaves a page out.
+
+    For a filter that a name or a link resolves over: such a page is no page for any caller, the
+    owner too. No name leads to it, and it never makes the name of an open page ambiguous.
+    """
+    indexable = indexable_filter(vault_root)[1]
+    if indexable is None or visible is None:
+        return indexable or visible
+    return lambda path: indexable(path) and visible(path)
+
+
 def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:
     """True when `rel_path` is `excluded` and a read surface must refuse it.
 

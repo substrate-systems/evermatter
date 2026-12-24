@@ -241,15 +241,8 @@ def path_spellings(raw: str) -> tuple[str, ...]:
 
 
 def _nameable(root: Path) -> Callable[[str], bool] | None:
-    """Whether a name may mean a page for this caller, None when every page counts.
-
-    A page in an `excluded` folder of `_access.yaml` is no page for any caller, the owner too: no name leads to it,
-    and it never makes the name of an open page ambiguous.
-    """
-    visible, indexable = egress.visible_page_filter(root), access.indexable_filter(root)[1]
-    if indexable is None:
-        return visible
-    return lambda path: indexable(path) and (visible is None or visible(path))
+    """Whether a name may mean a page for this caller, None when every page counts."""
+    return access.outside_excluded(root, egress.visible_page_filter(root))
 
 
 def _named_file(root: Path, raw: str, visible: Callable[[str], bool] | None) -> str | None:

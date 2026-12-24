@@ -45,9 +45,6 @@ from types import MappingProxyType
 from typing import Any
 
 from . import (
-    audit as audit_module,
-)
-from . import (
     access,
     capabilities,
     corpus_aware,
@@ -69,6 +66,9 @@ from . import (
     temporal,
     title_occupancy,
     vocabulary_resolution,
+)
+from . import (
+    audit as audit_module,
 )
 from . import (
     find as find_module,
