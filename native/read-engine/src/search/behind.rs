@@ -15,9 +15,6 @@ use crate::loose::{self, Title};
 use crate::protocol::Reason;
 use crate::read::Reader;
 
-use super::links::name_of;
-use super::query::space;
-
 #[derive(Default)]
 pub struct Behind {
     paths: BTreeSet<String>,
@@ -85,18 +82,16 @@ impl Behind {
             }
         };
         let leaf = key.rsplit('/').next().unwrap_or(key);
-        // The last step of a link drops one more ending than the others (`Links::resolve`).
-        let name = name_of(key.trim_matches(space));
-        let (Some(names), Some(stem), Some(name), Some(title)) = (names, fold::name_key(leaf), name, fold::title_key(key)) else {
+        let (Some(names), Some(stem), Some(title)) = (names, fold::name_key(leaf), fold::title_key(key)) else {
             return Ok(true);
         };
-        Ok([stem, name].iter().any(|name| names.stems.contains(name)) || names.titles.contains(&title))
+        Ok(names.stems.contains(&stem) || names.titles.contains(&title))
     }
 
     fn names(&self, reader: &Reader) -> Result<Option<Names>, Reason> {
         let mut names = Names::default();
         for path in &self.paths {
-            let Some(stem) = name_of(path) else { return Ok(None) };
+            let Some(stem) = fold::name_key(loose::stem_of(path)) else { return Ok(None) };
             names.stems.insert(stem);
             let row: Option<Option<String>> = reader
                 .conn

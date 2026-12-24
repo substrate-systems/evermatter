@@ -337,18 +337,16 @@ def _omitted(recall: dict[str, Any]) -> list[str]:
     return recall.get(OMITTED) or []
 
 
-def _in_both(mine: Any, its: Any, *, entry: bool = False, whole: bool = False) -> tuple[Any, Any]:
+def _in_both(mine: Any, its: Any, *, entry: bool = False) -> tuple[Any, Any]:
     """What both replies state of each entry that both hold. No cut explains a difference in that: it takes an entry away
-    and never makes it say something else. A pointer to a picture counts ``whole``: its page alone decides what it says."""
+    and never makes it say something else."""
     if isinstance(mine, dict) and isinstance(its, dict):
-        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key])
-                 else _in_both(value, its[key], whole=key == "pictures")
+        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key]) else _in_both(value, its[key])
                  for key, value in mine.items() if key in its}
         return {key: ours for key, (ours, _) in pairs.items()}, {key: theirs for key, (_, theirs) in pairs.items()}
     if isinstance(mine, list) and isinstance(its, list):
         held = {name: one for one in its if (name := _entry(one)) is not None}
-        found = [(one, held[name]) if whole else _in_both(one, held[name], entry=True)
-                 for one in mine if (name := _entry(one)) in held]
+        found = [_in_both(one, held[name], entry=True) for one in mine if (name := _entry(one)) in held]
         return [ours for ours, _ in found], [theirs for _, theirs in found]
     return None, None
 
@@ -434,19 +432,6 @@ def handed_back(worker: bytes, left: list[str] | None, kept_back: dict[str, str]
     return _unavailable(Answer.read(worker)) or Compared(ONLY_THE_DOOR, tuple(dict.fromkeys(alone))) if alone else None
 
 
-def notices(mine: Any, its: Any) -> str | None:
-    """How two replies tell of failed saves differently, if they do. Each process looks them up for itself, at its own
-    moment and within its own time."""
-    if not (isinstance(mine, dict) and isinstance(its, dict)) or mine.get(NOTICE_KEY) == its.get(NOTICE_KEY):
-        return None
-    return NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
-
-
-def told_of_saves(worker: bytes, door: bytes | None) -> str | None:
-    """``notices`` for two MCP replies. Without one of the door's nobody knows."""
-    return NOTICE_UNKNOWN if door is None else notices(Answer.read(worker).result, Answer.read(door).result)
-
-
 def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | None = None,
             kept_back: dict[str, str] | None = None, *, recall: bool = False,
             lets_go: Callable[[str], bool] | None = None) -> Compared:
@@ -471,7 +456,10 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
     left, kept = (sorted(mark for mark in found if not mark.startswith(_NO_RECORD)) for found in marks or ([], []))
     cold, led, short, behind = (both and read_door.mark({"kind": kind}) in left for kind in _REASONS)
     left = [mark for mark in left if not mark.startswith(tuple(f"{kind}:" for kind in _REASONS))]
-    if (notice := notices(mine, its)) is not None:
+    # Each process looks up the failed saves for itself, at its own moment and within its own time.
+    notice = None
+    if both and mine.get(NOTICE_KEY) != its.get(NOTICE_KEY):
+        notice = NOTICE_UNKNOWN if agree(mine.get(NOTICE_KEY), its.get(NOTICE_KEY)) is None else NOTICE_DIFFERED
         mine, its = ({name: value for name, value in reply.items() if name != NOTICE_KEY} for reply in (mine, its))
     apart, uneven, more = [], False, []
     if both and recall:
@@ -538,7 +526,7 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
 
 def settled(compared: Compared, *, moved: bool, marked: bool, again: bool) -> Compared:
     """What one read counts as: whether the store ``moved`` between the two reads, whether what both leave to record was
-    compared (``marked``), and whether both processes were asked for this ``again``.
+    compared (``marked``), and whether this is the read asked ``again``.
 
     A difference that something else explains is no comparison, unless the caller may not see what the engine sent. After a
     change of the store both read once more, also when the worker's map was an earlier one. Two notices of failed saves that
