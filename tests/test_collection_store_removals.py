@@ -591,7 +591,7 @@ def forgotten(store):
 
 
 @pytest.mark.parametrize("profile,tool", [("records", "record_memory"), ("planning", "plan_memory")])
-def test_who_inspects_a_collection_is_told_how_much_of_its_history_stands_on_a_removal(store, profile, tool):
+def test_who_inspects_a_collection_is_told_what_its_history_no_longer_proves(store, profile, tool):
     create(store, profile=profile)
     add(store, WORDS)
     change(store, "Quiet")
@@ -602,16 +602,21 @@ def test_who_inspects_a_collection_is_told_how_much_of_its_history_stands_on_a_r
 
     assert inspected() == {"status": "ok", "gaps": []}
     forget(store)
-    assert inspected() == {"status": "ok", "gaps": [], "removed": {"events": 1, "descriptions": 0}}
+    assert inspected() == {"status": "ok", "gaps": [], "words_removed": {
+        "changes": 1, "descriptions": 0,
+        "meaning": "Words were removed on request from 1 change in this history. It can still be read and checked, "
+                   "but it no longer proves that these are as they were first saved."}}
 
 
-def test_no_other_count_passes_for_a_removal():
-    audit = {"status": "ok", "gaps": [], "removed": {"events": 1, "descriptions": 0}}
+def test_no_other_words_pass_for_what_a_history_no_longer_proves():
+    said = record_governance.words_removed(2, 1)
+    assert "2 changes and 1 description" in said["meaning"]
+    audit = {"status": "ok", "gaps": [], "words_removed": said}
     assert planning._valid_inspection_audit(audit)
-    for wrong in ({"events": 1}, {"events": "1", "descriptions": 0}, {"events": True, "descriptions": 0},
-                  {"events": -1, "descriptions": 0}, {"events": 1, "descriptions": 0, "words": 1}, None):
-        assert not planning._valid_inspection_audit({**audit, "removed": wrong})
-        assert not record_governance.valid_removed_counts(wrong)
+    for wrong in ({"changes": 2}, {**said, "changes": "2"}, {**said, "changes": True}, {**said, "changes": 3}, {**said, "changes": -1},
+                  {**said, "meaning": WORDS}, {**said, "words": 1}, {**said, "changes": 0, "descriptions": 0}, None):
+        assert not planning._valid_inspection_audit({**audit, "words_removed": wrong})
+        assert not record_governance.valid_words_removed(wrong)
 
 
 @pytest.mark.parametrize("table,statement", [

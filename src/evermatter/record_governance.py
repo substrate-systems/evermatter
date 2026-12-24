@@ -192,10 +192,22 @@ def _inspection_path(value: Any) -> str | None:
     return path
 
 
-def valid_removed_counts(value: Any) -> bool:
-    """How many events and descriptions of a history stand on a removal's number (``collection_store.history.audit``)."""
-    return (isinstance(value, Mapping) and set(value) == {"events", "descriptions"}
-            and all(type(count) is int and count >= 0 for count in value.values()))
+def words_removed(events: int, descriptions: int) -> dict[str, Any]:
+    """What an inspection says of a history in which a removal replaced words (``collection_store.history.audit``)."""
+    named = [f"{number} {noun}{'' if number == 1 else 's'}"
+             for number, noun in ((events, "change"), (descriptions, "description")) if number]
+    return {
+        "changes": events, "descriptions": descriptions,
+        "meaning": f"Words were removed on request from {' and '.join(named)} in this history. It can still be read and "
+                   "checked, but it no longer proves that these are as they were first saved.",
+    }
+
+
+def valid_words_removed(value: Any) -> bool:
+    if not isinstance(value, Mapping):
+        return False
+    counts = value.get("changes"), value.get("descriptions")
+    return all(type(count) is int and count >= 0 for count in counts) and any(counts) and value == words_removed(*counts)
 
 
 def _inspection_hash(value: Any) -> str | None:

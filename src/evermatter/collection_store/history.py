@@ -716,14 +716,13 @@ def audit(writer, row, *, complete=True):
 
 
 def _standing_on_removals(writer, cid):
-    """How many events and descriptions a removal's number proves, and no longer their own.
+    """What the history no longer proves: that the events and descriptions which a removal names are as first saved."""
+    from .. import record_governance
 
-    That each of them was the same event before rests on the removal alone, so whoever inspects the history is told.
-    """
     removed, _parts = _load_removals(writer.connection, writer.handle.release_cache.history.removals.get(cid, ()))
     if not removed.events and not removed.descriptions:
         return {}
-    return {"removed": {"events": len(removed.events), "descriptions": len(removed.descriptions)}}
+    return {"words_removed": record_governance.words_removed(len(removed.events), len(removed.descriptions))}
 
 
 def event_paths(txn):
