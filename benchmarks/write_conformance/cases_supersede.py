@@ -163,10 +163,12 @@ CASES: tuple[Case, ...] = (
         _old("Spent bell"),
     )),
     Case("supersede_note/names_a_successor", (
-        _other_hand("Named bell", 0xEA, 'superseded_by: ["[[Dockside memo]]"]'), _replaced("Named bell"), _old("Named bell"),
+        _other_hand("Named bell", 0xEA, 'superseded_by: ["[[Dockside memo]]"]'), _older("Named gong"), _replaced("Named bell"),
+        _old("Named bell"),
     )),
-    Case("supersede_note/of_a_class", (
-        _other_hand("Sick bell", 0xEB, "sensitivity: health"), _replaced("Sick bell"), _old("Sick bell"), _new("Sick bell"),
+    Case("supersede_note/of_a_class", (  # the new note keeps the class, or a person's private words would lose it
+        _other_hand("Sick bell", 0xEB, "sensitivity: health"), _older("Sick gong"), _replaced("Sick bell"),
+        _old("Sick bell"), _new("Sick bell"),
     )),
     Case("supersede_note/entity", (_replaced("Guild bell", note="Marlowe Tide Cooperative"), _new("Guild bell")), python=_PYTHONS),
     Case("supersede_note/source", (_letter_of("Maker bell"), _replaced("Maker bell", "INVALID_REPLACE", note=_reply(0, "path"))), python=_REFUSED),
