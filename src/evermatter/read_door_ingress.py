@@ -283,9 +283,11 @@ class DoorUpstream:
         return header, Copy(body, command, reason, self._count_handed_back)
 
     async def _ask(self, command: str, request: httpx.Request) -> tuple[None, DoorReply] | tuple[str, None]:
-        """The door's reply within its budget, or why there is none."""
+        """The door's reply within its budget, or why there is none. The door learns when this stops waiting."""
+        seconds = (read_door.budget_ms(command) + read_door.SILENCE_MS) / 1000
+        request.headers[read_door.UNTIL_HEADER.decode("ascii")] = f"{time.monotonic() + seconds:.4f}"
         try:
-            async with asyncio.timeout((read_door.budget_ms(command) + read_door.SILENCE_MS) / 1000):
+            async with asyncio.timeout(seconds):
                 response = await self._client.send(request, stream=True)
                 try:
                     content = b"".join([chunk async for chunk in response.aiter_raw()])
