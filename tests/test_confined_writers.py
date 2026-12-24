@@ -524,6 +524,66 @@ def test_every_write_door_answers_a_read_only_page_as_a_hidden_or_absent_one(con
     assert {path: (vault / path).read_bytes() for path in snapshot} == snapshot
 
 
+ACCESS_FILE = "Knowledge Base/_access.yaml"
+_ACCESS_FILE_DOORS = {
+    "delete": {"operation": "delete", "path": ACCESS_FILE, "confirm": True},
+    "delete under another case": {"operation": "delete", "path": "Knowledge Base/_ACCESS.yaml", "confirm": True},
+    "delete through a link": {"operation": "delete", "path": "Knowledge Base/Notes/link.yaml", "confirm": True},
+    "append": {"operation": "append", "path": ACCESS_FILE, "content": "note: more"},
+    "overwrite": {"operation": "create", "path": ACCESS_FILE, "content": "excluded: []\n", "overwrite": True},
+    "move away": {"operation": "move", "old_path": ACCESS_FILE, "new_path": "Knowledge Base/Notes/rules.yaml"},
+    "move onto": {"operation": "move", "old_path": "Knowledge Base/Notes/spare.yaml", "new_path": ACCESS_FILE},
+}
+
+
+@pytest.fixture
+def ruled(vault, tmp_path, monkeypatch):
+    """A vault whose access file excludes a folder, and a writer whose scope covers the whole knowledge base."""
+    (vault / "Knowledge Base/Notes/Closed").mkdir(parents=True)
+    (vault / "Knowledge Base/Notes/Closed/hidden.md").write_text("# Hidden\n\nhidden text\n", encoding="utf-8")
+    (vault / "Knowledge Base/Notes/spare.yaml").write_text("excluded: []\n", encoding="utf-8")
+    (vault / ACCESS_FILE).write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+    writer = grant_writer(vault, tmp_path, monkeypatch, writable_paths=["**"], capture_paths=["Knowledge Base"])
+    # The boundary is not armed over a folder that holds a link, so the link comes after it.
+    (vault / "Knowledge Base/Notes/link.yaml").symlink_to(vault / ACCESS_FILE)
+    return writer("external")
+
+
+@pytest.mark.parametrize("door", _ACCESS_FILE_DOORS)
+def test_a_restricted_writer_cannot_change_the_access_file(ruled, vault, door):
+    """The access file limits the writer, so no writable scope admits it, whatever the operation or the spelling."""
+    before = (vault / ACCESS_FILE).read_bytes()
+
+    answer = _call(vault, ruled, "manage_memory_file", **_ACCESS_FILE_DOORS[door])
+
+    assert (vault / ACCESS_FILE).read_bytes() == before
+    assert _refused(answer), answer
+
+
+def test_no_stand_in_for_an_absent_access_file_is_written_by_a_restricted_writer(ruled, vault):
+    (vault / ACCESS_FILE).unlink()
+
+    answer = _call(vault, ruled, "manage_memory_file", operation="create", path=ACCESS_FILE, content="excluded: []\n")
+
+    assert _refused(answer), answer
+    assert not (vault / ACCESS_FILE).exists()
+
+
+def test_the_same_writer_still_writes_beside_the_access_file(ruled, vault):
+    answer = _call(vault, ruled, "manage_memory_file", operation="append", path="Knowledge Base/Notes/spare.yaml",
+                   content="note: more")
+
+    assert not _refused(answer), answer
+    assert "note: more" in (vault / "Knowledge Base/Notes/spare.yaml").read_text(encoding="utf-8")
+
+
+def test_the_owner_still_changes_the_access_file(ruled, vault):
+    answer = _call(vault, principal.owner_principal(surface="mcp"), "manage_memory_file", operation="append",
+                   path=ACCESS_FILE, content="# note")
+
+    assert "# note" in (vault / ACCESS_FILE).read_text(encoding="utf-8"), answer
+
+
 def test_an_adoption_run_is_a_write_only_the_unrestricted_may_start(confined, vault):
     """`start` saves a run record in the Knowledge Base; a restricted writer's save is refused, so no run opens."""
     _, authenticate = confined

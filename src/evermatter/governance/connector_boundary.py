@@ -12,7 +12,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path, PurePosixPath
 
-from .. import activation_manifest, find_corpus, reserved_paths, state_migration, state_paths
+from .. import (
+    access,
+    activation_manifest,
+    find_corpus,
+    reserved_paths,
+    state_migration,
+    state_paths,
+)
 from .. import structured_collections as collections
 from ..cli_ops import target_unavailable
 from ..kbdir import managed_join, managed_split
@@ -800,8 +807,21 @@ def _is_writable_page(root: Path, path: str, ceiling: WriteCeiling, *, missing_a
     return bool(sets) and all(_writable(ceiling, scopes) for scopes in sets)
 
 
+def _is_policy_storage(root: Path, path: str) -> bool:
+    """Whether `path` holds rules about what a caller may do: the policy tree, the manifest or the access file.
+
+    No writable scope admits it, because these files confine the writer. The access file is compared under
+    any portable spelling, because some disks open it under another case.
+    """
+    return (
+        policy.is_governance_path(path)
+        or Path(root) / path == activation_manifest.manifest_path(root)
+        or collections._portable_path_key(path) == collections._portable_path_key(managed_join(access.ACCESS_FILENAME))
+    )
+
+
 def _target_admitted(root: Path, path: str, ceiling: WriteCeiling, *, existing: bool, directory: bool = False) -> bool:
-    if Path(root) / path == activation_manifest.manifest_path(root) or policy.is_governance_path(path):
+    if _is_policy_storage(root, path):
         return False
     inbox = _in_inbox(root, path, ceiling, directory=directory)
     if inbox and (not existing or directory or not ceiling.compiled.class_scope_ids):
@@ -1033,8 +1053,7 @@ def require_write(
         raise refused
     if ceiling is not None and policy.is_workflow_state_path(path):
         return
-    if ceiling is not None and (policy.is_governance_path(path)
-                                or Path(root) / path == activation_manifest.manifest_path(root)):
+    if ceiling is not None and _is_policy_storage(root, path):
         raise refused
     scope_exempt = ceiling is not None and granted
     if ceiling is not None and not scope_exempt and not _target_admitted(root, path, ceiling, existing=True):
