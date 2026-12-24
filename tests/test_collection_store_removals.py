@@ -10,25 +10,36 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 import sqlite3
 from contextlib import closing
 
 import pytest
+from test_collection_store_edit_back import passes
 from test_collection_store_export import migrated_and_written, preview_id, run_export
 from test_collection_store_history import _import_history
 from test_collection_store_legacy_import import CONTEXT, _capture, _items
 from test_collection_store_migration import WORK, env, printed, stop_writer  # noqa: F401
 from test_collection_store_service import call
 from test_collection_store_summary import summary_text
-from test_collection_store_writer import CID, KEY, OTHER, manifest_path, manifest_text
+from test_collection_store_writer import (
+    CID,
+    KEY,
+    OTHER,
+    log_manifest_text,
+    manifest_path,
+    manifest_text,
+)
 from test_collection_store_writer import store as store
 from test_record_timeline_schema import LAMPS, equipment_manifest
 
 from evermatter import mutation_terminal
 from evermatter.collection_store import (
+    capability,
     chain,
     connection,
+    edit_back,
     history,
     legacy_import,
     legacy_originals,
@@ -215,7 +226,7 @@ def verified_everywhere(store, tmp_path, cid=CID, item=None):
     """Prove the history cold, warm, by inspection, in a store copy and after a restart that then writes."""
     cold(store.connection, cid)
     assert history.verify(store.connection, cid, proofs=store.handle.release_cache.history)
-    assert store.inspect_collection(cid)["audit"]["status"] in ("ok", "gap")
+    assert store.inspect_collection(cid)["audit"]["status"] in ("ok", "gap", "acknowledged_gap")
     published = tmp_path / "published.sqlite"
     with closing(sqlite3.connect(published)) as target:
         store.connection.backup(target)
@@ -762,7 +773,10 @@ def test_a_removal_does_not_free_what_an_event_wrote_by_giving_it_another_form(
 
 
 def test_a_version_moved_under_the_import_is_not_free(store, tmp_path):
-    """The number of an import covers none of its versions, so what is moved under it would be proven by nothing."""
+    """The number of an import covers none of its versions, so what is moved under it would be proven by nothing.
+
+    A removal that names both leaves an append without its row, and that is not the form of an append.
+    """
     conn = wrote(store, tmp_path, "legacy_import")
     add(store, "Paid 100", key="6f1c2f0e-3f43-4a0c-9d52-1f3a0f6f7b11")
     txn = dict(next(history._rows(conn.execute("SELECT * FROM txns WHERE operation='append'"))))
@@ -785,9 +799,7 @@ def test_a_version_moved_under_the_import_is_not_free(store, tmp_path):
     forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {removals.EVENTS: [
         f"{txn['event_hash']}:{history.removed_event_number(conn, txn)}",
         f"{old}:{history.removed_event_number(conn, imported)}"]}})
-    cold(conn)
-    lifted(conn, "item_versions", "UPDATE item_versions SET values_json=replace(values_json,'100','999')")
-    with pytest.raises(chain.StoreChainError, match="differs from what its removal left"):
+    with pytest.raises(chain.StoreChainError, match="other effects than an event of its form"):
         cold(conn)
 
 
@@ -861,6 +873,364 @@ def test_a_removal_cannot_name_an_event_that_follows_it(store):
     named = removals.Removed(descriptions={1: removals.Named(later, number, before=1, commit_seq=1)})
     with pytest.raises(chain.StoreChainError, match="names no earlier description"):
         history._verify_removed(conn, CID, named)
+
+
+# --- every kind of event ----------------------------------------------------------------------------------------
+
+
+#: Where a collection can start, and the kinds of event that `lived` then writes: the operation, and whether the event
+#: brings a description.
+KINDS = {
+    "json": {("create", True), ("append", False), ("update", False), ("bulk_upsert", False), ("view_edit", False),
+             ("view_edit", True), ("revise", True)},
+    "summary": {("create", True), ("append", False), ("update", False), ("bulk_upsert", False), ("retract", False)},
+    "planning": {("create", True), ("append", False), ("revise", True), ("view_move", False), ("update", False),
+                 ("triage", False)},
+    "log": {("create", True), ("append", False), ("view_frame_edit", False), ("view_edit", False)},
+    "imported": {("legacy_import", False), ("legacy_import", True), ("rebaseline", False), ("append", False),
+                 ("update", False), ("bulk_upsert", False)},
+}
+KINDS[typed_storage.TYPED_V1] = KINDS[typed_storage.TYPED_V2] = KINDS["json"]
+EARLIER = "Mira paints"  # In versions that a later one replaces.
+
+
+def lived(store, tmp_path, start):
+    """Let a collection live through every operation that `start` can have, `WORDS` in each reason; yields after each."""
+    if start == "imported":
+        _import_history(tmp_path, store)
+        yield
+        seen = store.inspect_collection(CID)
+        store.rebaseline_collection(CID, **seen["lifecycle_guards"], acknowledged_gap_codes=seen["audit"]["gaps"], why=WORDS)
+        yield
+        yield from _rows_written(store)
+    elif start == "planning":
+        items = "Knowledge Base/Planning/Work/Items"
+        create(store, profile="planning")
+        yield
+        add(store, "First", body=f"{EARLIER}. See [[{items}/{KEY}]].\n", why=WORDS)
+        yield
+        revise(store, "storage:\n", "item_filename:\n  version: 1\n  fields: [title]\nstorage:\n")
+        store.reconcile_views()
+        yield
+        plan = store.preview_filenames(CID)
+        store.apply_filenames(CID, plan_id=plan["plan_id"], source_snapshot=plan["source_snapshot"], why=WORDS)
+        yield
+        container, version = store.current_guards(CID, KEY)
+        store.update_record(CID, item_key=KEY, changes={"priority": "high"}, body="Quiet.\n", operation="triage", why=WORDS,
+                            expected_container_hash=container, expected_item_version=version)
+        yield
+    elif start == "log":
+        store.create_collection(manifest_path(), log_manifest_text(), why="capture", scaffold=False)
+        yield
+        written = store.append_record(CID, item={"title": EARLIER, "details": []}, item_key=KEY, why=WORDS)
+        path = store.root / written["affected_paths"][0]
+        store.reconcile_views()
+        yield
+        path.write_bytes(b"Written by hand.\n" + path.read_bytes().replace(EARLIER.encode(), b"Quiet"))
+        passes(store, 0.0, edit_back.SETTLE_SECONDS)
+        yield
+    else:
+        create(store, start)
+        yield
+        yield from _rows_written(store)
+        add(store, "First", why=WORDS)
+        yield
+        if start == "summary":
+            while store.migrate_typed_encoding(CID) != "ready":
+                pass
+            for back in (True, False):
+                retract(store)
+                yield
+                if back:
+                    add(store, "First", why=WORDS)
+                    yield
+            return
+        row = store.root / store.connection.execute("SELECT view_path FROM items WHERE item_key=?", (KEY,)).fetchone()[0]
+        for path, old, new in ((row, "title: First", "title: By hand"),
+                               (store.root / manifest_path(), "title: Work", "title: Work by hand")):
+            store.reconcile_views()
+            path.write_text(path.read_text().replace(old, new))
+            passes(store, 0.0, edit_back.SETTLE_SECONDS)
+            yield
+        revise(store, "title: Work by hand", "title: Work")
+        yield
+
+
+def _rows_written(store):
+    """The writes of rows that every collection of records has, with sources and stated times."""
+    folder = store.root / "Knowledge Base/Sources"
+    folder.mkdir(parents=True, exist_ok=True)
+    for number, named in enumerate(("count", "names")):
+        (folder / f"{named}.md").write_text(
+            f"---\ntype: source\nexomem_id: 0c9a3f1e-1111-4222-8333-94445555666{number}\n---\n\nText.\n")
+    sources = tuple(f"Knowledge Base/Sources/{named}.md" for named in ("count", "names"))
+    key = add(store, "Second", None, body=f"{EARLIER}.\n", why=WORDS, sources=sources, effective_at="2026-03-02")["item_key"]
+    yield
+    for count, at in ((5, "2026-03-05"), (3, "2026-03-03")):  # The last one states what was true before.
+        container, version = store.current_guards(CID, key)
+        store.update_record(CID, item_key=key, changes={"count": count}, body="Quiet.\n", why=WORDS, effective_at=at,
+                            expected_container_hash=container, expected_item_version=version)
+        yield
+    written = store.bulk_upsert_records(CID, rows=[{"item": {"title": "Second", "count": 2}}, {"item": {"title": "Third"}}],
+                                        why=WORDS, source=sources[0], expected_container_hash=store.current_guards(CID)[0])
+    assert written["committed"], written["rows"]
+    yield
+
+
+def kinds(conn):
+    return {(operation, bool(described)) for operation, described in conn.execute(
+        "SELECT operation,manifest_version_before IS NOT manifest_version_after FROM txns WHERE operation<>?",
+        (removals.OPERATION,))} - {(operation, False) for operation in mutation_terminal.CONTROL_OPERATIONS}
+
+
+@pytest.fixture
+def views_released(monkeypatch):
+    monkeypatch.setattr(capability, "RELEASED", capability.RELEASED | {capability.COLLECTION_VIEWS_V1})
+
+
+def test_every_kind_of_event_has_a_form():
+    """An event of a kind that is not listed is refused once a removal names it."""
+    assert {(operation, False) for operation in mutation_terminal.CONTROL_OPERATIONS}.union(*KINDS.values()) == set(history._FORMS)
+
+
+@pytest.mark.parametrize("start", KINDS)
+def test_an_honest_removal_over_every_operation_verifies(store, tmp_path, views_released, start):
+    """The check runs at every start of a memory, so a wrong refusal would lock the person out of it."""
+    conn = store.connection
+    for _ in lived(store, tmp_path, start):
+        forget(store)
+        name(store, *([f"{old}:{new}" for old, new in now.items()] for now in numbers(conn, CID)))
+        cold(conn)
+    for operation in sorted(mutation_terminal.CONTROL_OPERATIONS - {removals.OPERATION}):
+        store.record_control_transition(operation, {CID: {"counts": {}, "ids": {}}}, why=WORDS)
+    forget(store)
+    events, _ = forget(store, old=EARLIER)
+    assert start == "imported" or events
+    name(store, *([f"{old}:{new}" for old, new in now.items()] for now in numbers(conn, CID)))
+    assert kinds(conn) == KINDS[start]
+    assert not {words for words in (WORDS, EARLIER) if words in held(conn)}
+    verified_everywhere(store, tmp_path, item={"title": "A later row", "details": []} if start == "log" else None)
+
+
+#: Read by the check, but not a part of any event.
+SETTINGS = {"collections", "json_each", "store_meta", "typed_encoding_mappings"}
+#: The words, times and sources that a removal replaces.
+REPLACED = {
+    "collection_manifests": "manifest_hash manifest_text",
+    "item_sources": "source_ref",
+    "item_versions": "body values_json",
+    "timeline_points": "effective_at value_json",
+    "txns": "why",
+    "typed versions": "body value",
+    "version_effective": "effective_at",
+    "version_source_bindings": "canonical_ref",
+}
+#: What only the first number of an event proved. Nobody can make that number again once a removal has replaced a word
+#: that it was made of, so the removal takes this from the store as it is, and proves it from there on.
+FIRST_NUMBER = {
+    "audit_effects": "dependency_current_complete dependency_prior_complete",
+    "item_rows": "item_key",
+    "item_sources": "add drop row_id row_version",
+    "timeline_points": "corrects_txn drop field_path placement txn_id",
+    "txns": "committed_at request_hash",
+    "version_source_bindings": "add auth_txn_id dep_epoch dep_operation drop",
+}
+#: What the check accepts changed in a store without a removal too.
+UNPROVEN = {
+    "audit_effects": "dependency_current_complete dependency_prior_complete effect_label source_ref",
+    "collection_manifests": "governance_json natural_key_json schema_json",
+    "item_rows": "body created_txn encoding governance_json natural_key updated_txn values_json view_path",
+    "item_sources": "ordinal",
+    "item_versions": "add payload_hash txn_id",
+    "txns": "actor profile_operation receipt_json request_hash request_id",
+    "typed versions": "add",
+    "version_identity": "encoding payload_generation",
+}
+
+
+def other(value):
+    """Another value of the same kind: its first letter or digit is a different one."""
+    if value is None:
+        return 1
+    if not isinstance(value, str):
+        return value + 1 if isinstance(value, int) else value + b"x"
+    at = next((found.start() for found in re.finditer("[0-9a-z]", value)), len(value))
+    return value[:at] + ("1" if value[at:at + 1] == "0" else "0") + value[at + 1:]
+
+
+def rows_of_each_kind(conn, table):
+    """One row of the table for each kind of event that it can belong to."""
+    names = [column[1] for column in conn.execute(f"PRAGMA table_info({table})")]
+    event = next((f"x.{named}" for named in ("auth_txn_id", "txn_id") if named in names),
+                 "(SELECT v.txn_id FROM version_identity v WHERE v.row_id=x.row_id AND v.row_version=x.row_version)")
+    if table == "item_rows":
+        event = f"coalesce(x.retracted_txn,{event})"
+    found = {}
+    for *kind, row in ((*row[:3], row[3:]) for row in conn.execute(
+            "SELECT t.operation,t.event_version,t.manifest_version_before IS t.manifest_version_after,x.* "
+            f"FROM {table} x JOIN txns t ON t.txn_id={event} WHERE t.operation<>?", (removals.OPERATION,))):
+        found.setdefault(tuple(kind), dict(zip(names, row, strict=True)))
+    return list(found.values())
+
+
+def edits(conn, table):
+    """Each single change of one row of each kind of event: what it changes, the statement and its parameters."""
+    columns = conn.execute(f"PRAGMA table_info({table})").fetchall()
+    keys = [column[1] for column in columns if column[5]]
+    unique = [keys, *([part[2] for part in conn.execute(f"PRAGMA index_info({index[1]!r})")]
+                      for index in conn.execute(f"PRAGMA index_list({table})").fetchall() if index[2])]
+    events = [row["txn_id"] for row in rows_of_each_kind(conn, "txns")]
+    where = " AND ".join(f"{key}=?" for key in keys)
+    for row in rows_of_each_kind(conn, table):
+        at = [row[key] for key in keys]
+        yield "drop", f"DELETE FROM {table} WHERE {where}", at
+        added = dict(row)
+        for names in unique:
+            if None not in names and all(added[named] == row[named] for named in names):
+                last = names[-1]
+                added[last] = other(row[last]) if isinstance(row[last], str) else conn.execute(
+                    f"SELECT max({last})+1 FROM {table}").fetchone()[0]
+        yield "add", f"INSERT INTO {table} VALUES ({','.join('?' * len(row))})", list(added.values())
+        for column, value in row.items():
+            values = {other(value), None, *([0] if isinstance(value, int) else []),
+                      *(events if column in ("txn_id", "auth_txn_id") else [])}
+            for changed in values - {value}:
+                yield column, f"UPDATE {table} SET {column}=? WHERE {where}", [changed, *at]
+
+
+def accepted(conn):
+    try:
+        cold(conn)
+    except (chain.StoreChainError, typed_storage.TypedStorageError):
+        return False
+    return True
+
+
+def forged_removal(conn, txns, descriptions=()):
+    """A removal by a person who holds the file and a checker of their own: it names these events as they are now."""
+    with pytest.MonkeyPatch.context() as trusting:
+        trusting.setattr(history, "_fail", lambda *_: None)
+        forged(conn, removals.OPERATION, {"counts": {"format": removals.FORMAT}, "ids": {
+            removals.EVENTS: [f"{txn['event_hash']}:{history.removed_event_number(conn, txn)}" for txn in txns],
+            removals.DESCRIPTIONS: [f"{version}:{stored}:{history.removed_description_number(conn, CID, version)}"
+                                    for version, stored in descriptions]}})
+
+
+def everything(conn):
+    forged_removal(conn, list(history.transactions(conn, CID)), conn.execute(
+        "SELECT manifest_version,manifest_hash FROM collection_manifests WHERE collection_id=?", (CID,)).fetchall())
+
+
+def unguarded(conn):
+    for trigger, *_ in triggers(conn):
+        conn.execute(f'DROP TRIGGER "{trigger}"')
+    conn.execute("PRAGMA foreign_keys=OFF")
+    conn.execute("PRAGMA ignore_check_constraints=ON")
+    conn.execute("SAVEPOINT whole")
+
+
+@pytest.mark.parametrize("start", ["json", typed_storage.TYPED_V2, "summary", "planning", "log", "imported"])
+def test_a_removal_frees_nothing_but_what_it_replaces(store, tmp_path, views_released, start):
+    """Every table and column that the check reads, beside a removal that names every event and description.
+
+    The columns come from the schema, so a later one that no number covers fails here until somebody says what it is.
+    """
+    conn = store.connection
+    for _ in lived(store, tmp_path, start):
+        pass
+    unguarded(conn)
+    everything(conn)
+    read = set()
+    conn.set_authorizer(lambda action, table, *_: (
+        action == sqlite3.SQLITE_READ and table != "sqlite_master" and read.add(table)) or sqlite3.SQLITE_OK)
+    cold(conn)
+    conn.set_authorizer(None)
+    assert read <= {*UNPROVEN, *FIRST_NUMBER, *REPLACED, *SETTINGS} | {table for table in read if table.startswith("tv_")}
+
+    def tried(edit, before=lambda conn: None, after=lambda conn: None):
+        """Whether the check accepts the edit; the database, or a number that nobody can make, refuses it as well."""
+        conn.execute("ROLLBACK TO whole")
+        before(conn)
+        try:
+            conn.execute(*edit)
+            after(conn)
+        except (sqlite3.IntegrityError, typed_storage.TypedStorageError, TypeError, ValueError):
+            return False
+        return accepted(conn)
+
+    conn.execute("ROLLBACK TO whole")
+    unproven, freed, taken = set(), set(), set()
+    for table in read - SETTINGS:
+        for what, *edit in list(edits(conn, table)):
+            place = ("typed versions", re.sub("^v[0-9]+$", "value", what)) if table.startswith("tv_") else (table, what)
+            first, later = tried(edit, before=everything), tried(edit, after=everything)
+            if (first or later) and tried(edit):
+                unproven.add(place)
+            elif first:
+                freed.add(place)
+            elif later:
+                taken.add(place)
+
+    def listed(*lists):
+        return {(table, what) for known in lists for table, names in known.items() for what in names.split()}
+
+    unlisted = unproven - listed(UNPROVEN) | taken - listed(REPLACED, FIRST_NUMBER)
+    assert (freed, unlisted) == (set(), set())
+
+
+@pytest.mark.parametrize("operation", ["append", "bulk_upsert"])
+@pytest.mark.parametrize("row,reason", [("kept", "a stored row is without its versions"),
+                                        ("gone", "other effects than an event of its form")])
+def test_a_removal_does_not_empty_an_event(store, tmp_path, operation, row, reason):
+    """The number of what is left fits an event that has lost its rows, so its form must say that it wrote some."""
+    conn = wrote(store, tmp_path, operation)
+    txn = dict(next(history._rows(conn.execute("SELECT * FROM txns WHERE operation=?", (operation,)))))
+    unguarded(conn)
+    for table in ("version_source_bindings", "item_sources", "item_versions", "version_identity", *(["item_rows"] if row == "gone" else [])):
+        conn.execute(f"DELETE FROM {table} WHERE row_id IN (SELECT row_id FROM audit_effects WHERE txn_id=?)", (txn["txn_id"],))
+    conn.execute("DELETE FROM audit_effects WHERE txn_id=?", (txn["txn_id"],))
+    forged_removal(conn, [txn])
+    with pytest.raises(chain.StoreChainError, match=reason):
+        cold(conn)
+
+
+@pytest.mark.parametrize("statement,reason", [
+    ("UPDATE txns SET event_version=3 WHERE operation='append'", "another version than its effects"),
+    ("UPDATE audit_effects SET ordinal=7", "other effects than an event of its form"),
+])
+def test_what_no_number_covers_is_compared_in_a_named_event(store, statement, reason):
+    create(store)
+    add(store, "First")
+    conn = store.connection
+    unguarded(conn)
+    conn.execute(statement)
+    everything(conn)
+    with pytest.raises(chain.StoreChainError, match=reason):
+        cold(conn)
+
+
+@pytest.mark.parametrize("written,edit", [
+    ("update", "UPDATE audit_effects SET version_before=1 WHERE txn_id=?"),
+    ("update", "DELETE FROM audit_effects WHERE txn_id=?"),
+    ("append", "DELETE FROM version_source_bindings WHERE auth_txn_id=?"),
+])
+def test_an_event_given_any_other_operation_frees_no_effect_and_no_source(store, tmp_path, written, edit):
+    """An operation whose number reads no effects would leave them to anybody who holds the file."""
+    conn = wrote(store, tmp_path, written)
+    if written == "update":
+        change(store, "Paid 300")
+    unguarded(conn)
+    for operation, form in history._FORMS.items():
+        conn.execute("ROLLBACK TO whole")
+        txn = dict(next(history._rows(conn.execute("SELECT * FROM txns ORDER BY txn_id DESC LIMIT 1"))))
+        receipt = {**dict.fromkeys(("counts", "ids", "acknowledged_gap_codes", "gap_fingerprint", "checkpoint_snapshot_hash"), {}),
+                   **txn, "imported_at": txn["committed_at"], **json.loads(txn["receipt_json"]), "operation": form.receipts[0],
+                   "affected_paths": ["a", "b"]}
+        txn |= {"operation": operation[0], "receipt_json": json.dumps(receipt)}
+        conn.execute("UPDATE txns SET operation=:operation,receipt_json=:receipt_json WHERE txn_id=:txn_id", txn)
+        forged_removal(conn, [txn])
+        assert conn.execute(edit, (txn["txn_id"],)).rowcount
+        assert not accepted(conn), operation
 
 
 # --- the fixed list ---------------------------------------------------------------------------------------------

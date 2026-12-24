@@ -148,8 +148,47 @@ def _retract_material(conn, txn):
     return {"key": key, "retracted_version": version, "payload_hash": digest}
 
 
-#: The operations beside the control ones whose own number reads no stored version; `effects` says what it reads.
-_READ_NO_VERSION = ("retract", "rebaseline", "view_move")
+@dataclass(frozen=True)
+class _Form:
+    """What an event of one kind writes. A named event must hold each part of it, and nothing beside it.
+
+    ``receipts`` are the names that its receipt can give the write, ``effects`` the kinds that its effects can have.
+    An event with effects has exactly one, or with ``many`` one for each row that its receipt lists. With ``versions``
+    each effect stores a version, and only such an event can bind sources and state time facts. An event is ``first``
+    when no description stands before it, a ``control`` event leaves the collection's generation as it is, and an event
+    from an older history keeps its ``original`` text.
+    """
+
+    receipts: tuple[str | None, ...]
+    effects: tuple[str, ...] = ()
+    many: bool = False
+    versions: bool = False
+    first: bool = False
+    control: bool = False
+    original: bool = False
+
+
+#: Every kind of event that a store can hold, by its operation and by whether it brings a collection description.
+#: An event that a removal names and that is not listed here is refused, so a new kind of event joins this list.
+_FORMS = {
+    ("create", True): _Form(("create",), first=True),
+    ("revise", True): _Form(("revise",)),
+    ("append", False): _Form(("append", "add"), ("insert", "resume"), versions=True),
+    ("update", False): _Form(("update",), ("update", "resume"), versions=True),
+    ("triage", False): _Form(("triage",), ("update", "resume"), versions=True),
+    ("bulk_upsert", False): _Form(("bulk_upsert",), ("insert", "update"), many=True, versions=True),
+    # An edited view changes a row, or the description when it is the view of that.
+    ("view_edit", False): _Form(("update", "triage"), ("update", "resume"), versions=True),
+    ("view_edit", True): _Form(("revise",)),
+    ("retract", False): _Form(("retract",), ("retract",)),
+    ("view_move", False): _Form(("update",), ("update",)),
+    ("view_frame_edit", False): _Form(("view_frame_edit",)),
+    ("rebaseline", False): _Form(("rebaseline",)),
+    # An import brings each event of the older history, then the checkpoint that wrote the rows without an effect.
+    ("legacy_import", False): _Form((None,), first=True, original=True),
+    ("legacy_import", True): _Form((None,), first=True),
+    **{(operation, False): _Form((operation,), control=True) for operation in mutation_terminal.CONTROL_OPERATIONS},
+}
 
 
 def effects(conn, txn, *, removed=False, check=None):
@@ -325,60 +364,140 @@ def _verify_description(conn, txn, version):
         _fail(txn, "a collection description differs from its stored number")
 
 
-#: What a named event may have written, and the rows of it that no event's number reads. Each takes the collection, the
-#: transaction that is not stored yet, the operations that read no version, and the numbers of the named events.
-_UNREAD = {
-    "a stored version": (
+#: The other side of `_FORMS`: each stored part has the event and the row that it belongs to. A statement finds a part
+#: without them. It takes the collection, the transaction that is not stored yet, the numbers of the named events, and
+#: the operations of which no form has an effect or a version.
+_LOOSE = {
+    "a stored row is without its versions": (
+        "SELECT 1 FROM item_rows i WHERE i.collection_id=:cid AND (NOT EXISTS (SELECT 1 FROM version_identity v "
+        "WHERE v.row_id=i.row_id AND v.row_version=i.row_version AND v.payload_hash=i.payload_hash "
+        "AND v.schema_version=i.schema_version) OR EXISTS (SELECT 1 FROM version_identity v WHERE v.row_id=i.row_id "
+        "AND (v.row_version>i.row_version OR v.schema_version<>i.schema_version))) LIMIT 1"),
+    # CROSS JOIN reads the versions once: no index finds them by their event.
+    "a stored version is without its row": (
+        "SELECT 1 FROM version_identity v CROSS JOIN txns t ON t.txn_id=v.txn_id WHERE t.collection_id=:cid "
+        "AND NOT EXISTS (SELECT 1 FROM item_rows i WHERE i.row_id=v.row_id AND i.collection_id=:cid) LIMIT 1"),
+    "a stored version does not follow the one before it": (
+        "SELECT 1 FROM item_rows i JOIN version_identity v ON v.row_id=i.row_id WHERE i.collection_id=:cid "
+        "AND v.row_version>1 AND NOT EXISTS (SELECT 1 FROM version_identity p WHERE p.row_id=v.row_id "
+        "AND p.row_version=v.row_version-1 AND p.txn_id<v.txn_id) LIMIT 1"),
+    # The own number of an import covers none of the versions that it wrote, so only a removal's number can.
+    "no event's number reads a stored version": (
         "SELECT 1 FROM item_rows i JOIN version_identity v ON v.row_id=i.row_id "
         "LEFT JOIN txns t ON t.txn_id=v.txn_id AND t.collection_id=i.collection_id "
         "LEFT JOIN audit_effects e ON e.txn_id=v.txn_id AND e.row_id=v.row_id AND e.version_after=v.row_version "
         "WHERE i.collection_id=:cid AND v.txn_id IS NOT :unstored AND NOT CASE WHEN t.operation IS NULL THEN 0 "
-        "WHEN t.operation='legacy_import' THEN t.legacy_event_json IS NULL "
+        "WHEN t.operation='legacy_import' THEN t.legacy_event_json IS NULL AND v.row_version=1 "
         "AND t.event_hash IN (SELECT value FROM json_each(:named)) "
-        "ELSE e.txn_id IS NOT NULL AND t.operation NOT IN (SELECT value FROM json_each(:blind)) END LIMIT 1"),
-    "a stored description": (
+        "ELSE e.txn_id IS NOT NULL AND t.operation NOT IN (SELECT value FROM json_each(:versionless)) END LIMIT 1"),
+    "no event's number reads a stored description": (
         "SELECT 1 FROM collection_manifests m LEFT JOIN txns t ON t.txn_id=m.txn_id AND t.collection_id=m.collection_id "
-        "WHERE m.collection_id=:cid AND m.txn_id IS NOT :unstored "
-        "AND t.manifest_version_after IS NOT m.manifest_version LIMIT 1"),
-    "a stored source": (
+        "WHERE m.collection_id=:cid AND m.txn_id IS NOT :unstored AND (t.manifest_version_after IS NOT m.manifest_version "
+        "OR t.manifest_version_before IS t.manifest_version_after) LIMIT 1"),
+    # A source that a write bound outside a wider operation names that write, so it cannot stand under another one.
+    "no event's number reads a stored source": (
         "SELECT 1 FROM item_rows i JOIN version_source_bindings b ON b.row_id=i.row_id "
         "LEFT JOIN txns t ON t.txn_id=b.auth_txn_id AND t.collection_id=i.collection_id "
-        "WHERE i.collection_id=:cid AND b.auth_txn_id IS NOT :unstored AND t.event_version IS NOT 2 LIMIT 1"),
-    # A row that is away names the event that took it out, and one that came back names the version that was out.
-    "a retraction": (
-        "SELECT 1 FROM item_rows i WHERE i.collection_id=:cid AND i.retracted_txn IS NOT NULL "
-        "AND i.retracted_txn IS NOT :unstored AND NOT EXISTS (SELECT 1 FROM txns t JOIN audit_effects e "
-        "ON e.txn_id=t.txn_id AND e.row_id=i.row_id WHERE t.txn_id=i.retracted_txn AND t.operation='retract') "
+        "WHERE i.collection_id=:cid AND b.auth_txn_id IS NOT :unstored AND (t.event_version IS NOT 2 "
+        "OR t.operation='legacy_import' OR EXISTS (SELECT 1 FROM txns o WHERE o.transition_id=b.dep_operation "
+        "AND o.txn_id<>b.auth_txn_id)) UNION ALL SELECT 1 FROM txns t JOIN version_source_bindings b "
+        "ON b.auth_txn_id=t.txn_id WHERE t.collection_id=:cid "
+        "AND (t.event_version IS NOT 2 OR t.operation='legacy_import') LIMIT 1"),
+    # A row is away exactly while the event that took it out names its newest version, and one that came back names the
+    # version that was out.
+    "no event's number reads a retraction": (
+        "SELECT 1 FROM item_rows i WHERE i.collection_id=:cid "
+        "AND (i.retracted_txn IS NULL OR i.retracted_txn IS NOT :unstored) "
+        "AND i.retracted_txn IS NOT (SELECT t.txn_id FROM audit_effects e JOIN txns t ON t.txn_id=e.txn_id "
+        "WHERE e.row_id=i.row_id AND e.version_before=i.row_version AND t.operation='retract') "
         "UNION ALL SELECT 1 FROM item_rows i JOIN audit_effects e ON e.row_id=i.row_id "
         "WHERE i.collection_id=:cid AND e.effect='insert' AND e.version_before IS NOT NULL AND NOT EXISTS ("
         "SELECT 1 FROM audit_effects b JOIN txns t ON t.txn_id=b.txn_id WHERE b.row_id=e.row_id "
         "AND b.txn_id<e.txn_id AND b.version_before=e.version_before AND t.operation='retract') LIMIT 1"),
-    "a stored effect": (
+    "no event's number reads a stored effect": (
         "SELECT 1 FROM txns t JOIN audit_effects e ON e.txn_id=t.txn_id WHERE t.collection_id=:cid "
-        "AND t.operation NOT IN ('retract','view_move') AND t.operation IN (SELECT value FROM json_each(:blind)) LIMIT 1"),
+        "AND t.operation IN (SELECT value FROM json_each(:effectless)) UNION ALL SELECT 1 FROM item_rows i "
+        "JOIN audit_effects e ON e.row_id=i.row_id LEFT JOIN txns t ON t.txn_id=e.txn_id "
+        "AND t.collection_id=i.collection_id WHERE i.collection_id=:cid AND e.txn_id IS NOT :unstored "
+        "AND t.txn_id IS NULL LIMIT 1"),
 }
 
 
-def _verify_read(conn, cid, commit_seq, named, pending=None):
-    """Prove that an event's number reads each version, description and source that the collection holds.
+def _operations_without(part):
+    """The operations of which no form in `_FORMS` has ``part``, for a statement of `_LOOSE`."""
+    having = {operation for (operation, _), form in _FORMS.items() if getattr(form, part)}
+    return json.dumps(sorted({operation for operation, _ in _FORMS} - having))
 
-    A named event is proven in the form it has now. One that was given another operation, lost an effect or stands
-    under an earlier description would still fit a number made for that form, and what it wrote would be free.
-    The own number of an import does not cover the versions that it wrote, so a removal in an imported collection
-    has to name the import too: its new number covers them, and a version moved under the import is not free.
-    What the ``pending`` transaction writes is read here only once that transaction is stored.
+
+def _verify_belongs(conn, cid, commit_seq, named, pending=None):
+    """Prove that every part of the collection's history has its event and its row, once a removal stands in it.
+
+    Without a removal the own number of each event proves that. A named event is proven in the form that it has now.
+    If it was given another operation, or lost an effect or a whole row, it would still fit a number made for that form,
+    and what it wrote would be free. What the ``pending`` transaction writes is read here only once that is stored.
     """
-    blind = json.dumps(sorted((*mutation_terminal.CONTROL_OPERATIONS, *_READ_NO_VERSION)))
-    for what, statement in _UNREAD.items():
-        if conn.execute(statement, {"cid": cid, "unstored": None if pending is None else pending["txn_id"],
-                                    "blind": blind, "named": json.dumps(sorted(named))}).fetchone() is not None:
-            raise chain.StoreChainError(commit_seq, f"no event's number reads {what}")
+    known = {"cid": cid, "unstored": None if pending is None else pending["txn_id"], "named": json.dumps(sorted(named)),
+             "effectless": _operations_without("effects"), "versionless": _operations_without("versions")}
+    for reason, statement in _LOOSE.items():
+        if conn.execute(statement, known).fetchone() is not None:
+            raise chain.StoreChainError(commit_seq, reason)
+
+
+def _verify_form(conn, txn):
+    """Prove that a named event has written exactly what `_FORMS` says of its kind.
+
+    A removal's number is made over what the event holds now, so it cannot show that a part is gone or was added.
+    An event that was rewritten whole into another complete kind still passes: only its first number proved the kind,
+    and nobody can make that number again once a removal has replaced a word of the event.
+    """
+    before, after = txn["manifest_version_before"], txn["manifest_version_after"]
+    describes = before != after
+    form = _FORMS.get((txn["operation"], describes))
+    if form is None or (txn["legacy_event_json"] is not None) != form.original:
+        _fail(txn, "a removal names an event of no known form")
+    previous = conn.execute(
+        "SELECT manifest_version_after FROM txns WHERE collection_id=? AND txn_id<? ORDER BY txn_id DESC LIMIT 1",
+        (txn["collection_id"], txn["txn_id"])).fetchone()
+    if (before != (None if previous is None else previous[0]) or (before is None) != form.first
+            or describes and after != (before or 0) + 1
+            or txn["generation_after"] != txn["generation_before"] + (not form.control)):
+        _fail(txn, "an event does not follow the one before it")
+    if describes and conn.execute(
+            "SELECT txn_id FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+            (txn["collection_id"], after)).fetchone() != (txn["txn_id"],):
+        _fail(txn, "an event is without the description that it brought")
+    effects = conn.execute(
+        "SELECT ordinal,item_key,effect,dependency_current_complete IS NOT NULL,dependency_prior_complete IS NOT NULL "
+        "FROM audit_effects WHERE txn_id=? ORDER BY ordinal", (txn["txn_id"],)).fetchall()
+    if len(effects) > 1 and not form.many:
+        _fail(txn, "an event that changes one row has several effects")
+    if (bool(effects) != bool(form.effects) or [ordinal for ordinal, *_ in effects] != list(range(len(effects)))
+            or any(effect not in form.effects for _, _, effect, *_ in effects)):
+        _fail(txn, "an event has other effects than an event of its form")
+    receipt = json.loads(txn["receipt_json"])
+    if (receipt.get("operation") not in form.receipts or not (form.many or txn["operation"] == "legacy_import")
+            and receipt.get("audit_correlation", receipt.get("transition_id")) != txn["transition_id"]):
+        _fail(txn, "an event has another form than its receipt")
+    if form.many:
+        listed = [row["item_key"] for row in receipt["rows"] if row.get("transition_id") == txn["transition_id"]]
+    else:
+        listed = [receipt.get("item_key", receipt.get("plan_id"))] if form.effects else []
+    if sorted(listed) != sorted(key for _, key, *_ in effects):
+        _fail(txn, "an event has other rows than its receipt")
+    version = txn.get("event_version", 1)
+    if (version not in (1, 2) or version == 2 and not form.versions
+            or any(flag != (version == 2) for *_, current, prior in effects for flag in (current, prior))):
+        _fail(txn, "an event has another version than its effects")
+    marker = txn.get("timeline_version")
+    if marker is not None and (marker != timeline.EVENT_VERSION or not form.versions
+                               or not timeline.stored_member(conn, txn)):
+        _fail(txn, "an event is without the time facts that it marks")
 
 
 def _verify_removed(conn, cid, removed, *, pending=None, check=None):
     """Prove every event and description that a complete removal names against its newest number."""
     if removed.events or removed.descriptions:
-        _verify_read(conn, cid, max(
+        _verify_belongs(conn, cid, max(
             named.commit_seq for named in (*removed.events.values(), *removed.descriptions.values())), removed.events, pending)
     if removed.events:
         found = {}
@@ -396,6 +515,8 @@ def _verify_removed(conn, cid, removed, *, pending=None, check=None):
                 raise chain.StoreChainError(named.commit_seq, "a removal names no earlier event of its collection")
             if txn["operation"] == removals.OPERATION:
                 raise chain.StoreChainError(named.commit_seq, "a removal names a removal")
+            with _material(txn):
+                _verify_form(conn, txn)
             if removed_event_number(conn, txn) != named.new:
                 _fail(txn, "event differs from what its removal left")
     if removed.descriptions:
