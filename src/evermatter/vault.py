@@ -8664,6 +8664,21 @@ def not_a_file(vault_root: Path, rel: str) -> VaultPathError:
     return VaultPathError(code="NOT_A_FILE", reason=f"path is not a regular file: {rel}")
 
 
+def excluded_path(vault_root: Path, path: str) -> bool:
+    """Whether `_access.yaml` excludes the place that `path` names, as spelled or as a link leads to it."""
+    from . import access
+
+    indexable = access.indexable_filter(vault_root)[1]
+    if indexable is None:
+        return False
+    try:
+        place = resolve_under_vault(vault_root, path, return_details=True)
+    except VaultPathError:
+        return False
+    assert isinstance(place, VaultPathResolution)
+    return not (indexable(place.relative) and indexable(place.resolved_relative))
+
+
 def missing_path_reason(path: str) -> str:
     """The NOT_FOUND text for a vault path that does not exist.
 
@@ -8743,7 +8758,8 @@ def resolve_under_vault(
     first, from scope sets alone, so a withheld, an absent and a read-only target
     raise the same `WRITE_REFUSED`. For any other caller, with `must_exist`, an
     existing file it may not see (`egress.write_target_withheld`) raises exactly
-    the NOT_FOUND an absent path raises.
+    the NOT_FOUND an absent path raises; for every caller, so does any path in an
+    `excluded` folder of `_access.yaml`.
 
     Raises VaultPathError with code in {INVALID_PATH, NOT_FOUND,
     NOT_A_FILE, NOT_A_DIR}.
@@ -8824,8 +8840,14 @@ def resolve_under_vault(
             )
         raise VaultPathError(code="INVALID_PATH", reason=reason)
 
+    excluded = False
     if refuse_withheld:
+        from . import access
+
         admit_write_target(vault_root, rel, resolved)
+        excluded = any(
+            access.refuse_if_excluded(vault_root, form) for form in (rel, resolved.relative_to(vault_resolved).as_posix())
+        )
     if stored and (must_exist or must_be_file or must_be_dir):
         key = resolved.relative_to(vault_resolved).as_posix()
         with store_read.snapshot(vault_root) as view:
@@ -8835,7 +8857,7 @@ def resolve_under_vault(
         exists = is_file or is_dir
     if must_exist and (
         not (exists if stored else _path_exists(candidate))
-        or (refuse_withheld and _write_target_withheld(vault_root, resolved, vault_resolved))
+        or (refuse_withheld and (excluded or _write_target_withheld(vault_root, resolved, vault_resolved)))
     ):
         raise VaultPathError(code="NOT_FOUND", reason=missing_path_reason(rel))
     if must_be_file and (exists if stored else _path_exists(candidate)) and not (
@@ -10906,7 +10928,7 @@ def find_inbound_wikilinks(
 
     `visible` is a reader's view (see `egress.visible_page_filter`; `None`
     for the owner): uniqueness is then counted over the pages it admits, as
-    in a vault without the others. Only a basename that is shared is decided.
+    in a vault without the others.
 
     `target_has_no_file` says the target is a page that the vault holds but has no file yet (a
     store page that the projector has not written): the basename count includes it, so a bare
@@ -11183,7 +11205,7 @@ def _select_inbound_wikilinks(
     )
 
     stem_count = data.stem_counts.get(target_basename, 0)
-    if visible is not None and stem_count > 1:
+    if visible is not None and stem_count:
         stem_count = sum(
             1
             for rel in data.stem_paths.get(target_basename, ())
@@ -12123,20 +12145,23 @@ def writer_link_visibility(vault_root: Path) -> Callable[[str], bool] | None:
     """The pages a writer's own links may resolve to, or `None` for every page.
 
     `None` for the owner and on an ungoverned vault, so their writes resolve
-    exactly as before. For any other writer under a policy, a link resolves
+    exactly as before, unless `_access.yaml` excludes a folder: no writer's link
+    leads there. For any other writer under a policy, a link resolves
     only over the pages that writer may see: a stem, title or path that
     matches only withheld pages resolves as it would if those pages were
     absent, and an ambiguity names only visible pages.
     """
+    from . import access
     from .governance import egress
     from .governance.principal import effective_principal
 
     # A bound store hands every caller a release filter, the owner's too; "restricted" is the question this answers.
     # The explicit principal keeps a caller that no surface bound restricted: without it, no armed connector
     # boundary reads that caller as unrestricted.
-    if not egress.caller_restricted(vault_root, principal=effective_principal()):
-        return None
-    return egress.visible_page_filter(vault_root)
+    restricted = egress.caller_restricted(vault_root, principal=effective_principal())
+    return access.outside_excluded(
+        vault_root, egress.visible_page_filter(vault_root) if restricted else None
+    )
 
 
 def normalize_wikilink(

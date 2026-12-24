@@ -21,7 +21,7 @@ import uuid
 from collections.abc import Callable, Collection, Mapping, Sequence
 from contextlib import closing
 from dataclasses import dataclass, replace
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from . import cloud_cell, held_fs, media_brakes, media_engines, reserved_paths, speech_tracks
@@ -29,7 +29,7 @@ from .asr_facts import AsrFacts
 from .asr_runtime import COMPUTE_RUNTIME_MARKERS, is_compute_runtime_failure
 from .capture_metadata import CaptureFacts
 from .ocr_facts import MAX_EXTRACTION_ENGINE_BYTES, OcrFacts, OcrWords
-from .vault import parse_frontmatter
+from .vault import excluded_path, parse_frontmatter
 
 PENDING = "pending"
 RUNNING = "running"
@@ -4149,7 +4149,27 @@ MACHINE_STATUS_FIELDS = (
 
 
 def tool_status(vault_root: Path | None, *, path: str | None = None) -> dict[str, Any]:
-    """The `process_media status` view of `status`, without operator detail."""
+    """The `process_media status` view of `status`, without operator detail.
+
+    An original in an `excluded` folder of `_access.yaml` answers as a name that nothing holds: every part is asked
+    for such a name, and the answer carries the name that the caller gave.
+    """
+    if vault_root is not None and path is not None and excluded_path(vault_root, path):
+        unheld = PurePosixPath(path).with_stem(uuid.uuid4().hex).as_posix()
+        return _renamed(_tool_status(vault_root, unheld), unheld, path)
+    return _tool_status(vault_root, path)
+
+
+def _renamed(value: Any, old: str, new: str) -> Any:
+    """`value` with `old` replaced by `new` in every text it holds."""
+    if isinstance(value, dict):
+        return {key: _renamed(item, old, new) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_renamed(item, old, new) for item in value]
+    return value.replace(old, new) if isinstance(value, str) else value
+
+
+def _tool_status(vault_root: Path | None, path: str | None) -> dict[str, Any]:
     full = status(vault_root, path=path)
     fields = TOOL_STATUS_FIELDS if cloud_cell.cloud_mode_enabled() else TOOL_STATUS_FIELDS + MACHINE_STATUS_FIELDS
     result = {field: full[field] for field in fields}

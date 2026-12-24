@@ -1089,6 +1089,8 @@ def _validate_artifact_delivery(
 
     evidence_page = str(delivery["evidence_page"])
     try:
+        if vault.excluded_path(root, evidence_page):
+            raise vault.VaultPathError("NOT_FOUND", vault.missing_path_reason(evidence_page))
         page_path, page_rel = vault.resolve_under_vault(
             root, evidence_page, must_exist=True, must_be_file=True
         )

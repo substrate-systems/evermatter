@@ -171,6 +171,8 @@ def _companion(root: Path, path: str) -> tuple[str, dict]:
     if found is None:
         raise reserved_paths.ReservedPathLeafError("MISSING")
     companion, frontmatter, _data = found
+    if access.refuse_if_excluded(root, companion):  # The rules may name the page alone; its file then has no record.
+        raise reserved_paths.ReservedPathLeafError("MISSING")
     return companion, frontmatter
 
 

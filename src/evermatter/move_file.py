@@ -30,6 +30,7 @@ from types import MappingProxyType
 from typing import Any
 
 from . import (
+    access,
     activation_manifest,
     call_spans,
     capabilities,
@@ -227,6 +228,8 @@ def _admit_destination(vault_root: Path, rel: str) -> None:
     """
     from .governance import connector_boundary
 
+    if (protected := access.writable_reason(vault_root, rel)) is not None:
+        raise MoveFileError("READONLY_PROTECTED", protected)
     try:
         connector_boundary.require_create(vault_root, rel)
     except ValueError:
@@ -1364,6 +1367,9 @@ def _move_file_local(
         new_abs, new_rel = resolve_under_vault(vault_root, new_path)
     except VaultPathError as e:
         raise MoveFileError(code=e.code, reason=e.reason) from e
+    # Before every answer about what the destination holds.
+    if (protected := access.writable_reason_among(vault_root, (old_rel, new_rel))) is not None:
+        raise MoveFileError("READONLY_PROTECTED", protected)
     destination = PurePosixPath(new_rel)
     if new_rel != old_rel and reserved_paths.kept_as_written(destination.name):
         # Such a name is refused below; a refusal that a retry under the safe name would meet answers first.
@@ -1469,6 +1475,8 @@ def _move_file_local(
     )
     if pair is not None:
         page_rel, binary_rel = pair
+        if (protected := access.writable_reason_among(vault_root, pair)) is not None:
+            raise MoveFileError("READONLY_PROTECTED", protected)
         if originals.is_note_path(binary_rel):
             # Neither entry point may move a sibling withheld from this caller.
             sibling = page_rel if old_rel == binary_rel else binary_rel

@@ -31,7 +31,7 @@ import hashlib
 import json
 import logging
 import posixpath
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
@@ -469,7 +469,19 @@ def _entry(value: str) -> str:
     path = posixpath.normpath(_slashes(value))
     path = "" if path == "." else path
     inside = managed_split(path, key=str.casefold, layout=Layout.NESTED)
-    return path if inside is None else inside
+    return _one_spelling(path if inside is None else inside)
+
+
+def _one_spelling(path: str) -> str:
+    """`path` with each name as a door looks it up, so a rule holds for a file however its name is spelled.
+
+    An accent can be one character or two, and a letter can have a full-width form. A door finds the file under each.
+    """
+    if path.isascii():
+        return path
+    from .reserved_paths import name_key  # reserved_paths imports modules that import access.
+
+    return "/".join(map(name_key, path.split("/")))
 
 
 def _slashes(value: str) -> str:
@@ -480,8 +492,8 @@ def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
     """The identity of these bytes as they are read now.
 
     Up to v0.259 an entry with the managed folder in front, one name in place of a list and a name that YAML types
-    matched no page. An index of that time counts as current while the identity stays, so such bytes get a new one.
-    Every other file keeps the hash of its bytes, and its indexes.
+    matched no page. A name outside ASCII matched one spelling of a file. An index of that time counts as current while
+    the identity stays, so such bytes get a new one. Every other file keeps the hash of its bytes, and its indexes.
     """
     plain = hashlib.sha256(raw).hexdigest()
     try:
@@ -491,7 +503,7 @@ def _identity(raw: bytes, tiers: dict[str, list[str]]) -> str:
     before = before if isinstance(before, dict) else {}
     lists = {name: before.get(name) or [] for name in tiers}
     if all(isinstance(lists[name], (list, dict)) and [_slashes(str(x)) for x in lists[name]] == tiers[name]
-           for name in tiers):
+           and all(map(str.isascii, tiers[name])) for name in tiers):
         return plain
     return hashlib.sha256(f"{plain}\0{json.dumps(tiers, sort_keys=True)}".encode()).hexdigest()
 
@@ -562,14 +574,15 @@ def _kb_relative(rel_path: str, translated_for: Layout | None = None) -> str:
     """Strip a leading `<managed root>/` so config entries are KB-relative.
 
     Callers pass either form (``<managed root>/Reference/x.md`` or
-    ``Reference/x.md``); both normalize to the same KB-relative key.
+    ``Reference/x.md``); both normalize to the same KB-relative key, and so does each spelling of a name.
     """
     rel = rel_path.replace("\\", "/").strip("/")
+    if "//" in rel or "/." in rel or rel.startswith("."):
+        # A door opens `a/../b` and `./b` as `b`, so the rules judge the place that is opened.
+        rel = posixpath.normpath(rel)
     parts = rel.split("/")
     below = managed_split_parts(parts, key=str.casefold, layout=translated_for)
-    if below is not None:
-        return "/".join(below)
-    return rel
+    return _one_spelling(rel if below is None else "/".join(below))
 
 
 def _under(prefix: str, kb_rel: str) -> bool:
@@ -683,6 +696,20 @@ def request_indexable_filter(vault_root: Path) -> tuple[str, Callable[[str], boo
     )
 
 
+def outside_excluded(
+    vault_root: Path, visible: Callable[[str], bool] | None
+) -> Callable[[str], bool] | None:
+    """`visible` without the pages in an `excluded` folder, or None when neither leaves a page out.
+
+    For a filter that a name or a link resolves over: such a page is no page for any caller, the
+    owner too. No name leads to it, and it never makes the name of an open page ambiguous.
+    """
+    indexable = indexable_filter(vault_root)[1]
+    if indexable is None or visible is None:
+        return indexable or visible
+    return lambda path: indexable(path) and visible(path)
+
+
 def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:
     """True when `rel_path` is `excluded` and a read surface must refuse it.
 
@@ -695,6 +722,25 @@ def refuse_if_excluded(vault_root: Path, rel_path: str) -> bool:
     return access_tier(vault_root, rel_path) == TIER_EXCLUDED
 
 
+def writable_reason_among(vault_root: Path, rel_paths: Iterable[str]) -> str | None:
+    """The first refusal that `writable_reason` gives for one of the paths, from one read of the policy."""
+    _fingerprint, cfg, fail_closed = _policy_state(vault_root)
+    if not fail_closed and not cfg["excluded"] and not cfg["readonly"]:
+        return None
+    tiers = (TIER_EXCLUDED if fail_closed else tier_in(cfg, rel_path) for rel_path in rel_paths)
+    return next((reason for tier in tiers if (reason := _tier_refusal(tier)) is not None), None)
+
+
+def protects_below(vault_root: Path, folder: str) -> bool:
+    """Whether the policy names a protected path below `folder`.
+
+    The rules alone decide it, so the answer tells nothing about what an excluded folder holds.
+    """
+    _fingerprint, cfg, fail_closed = _policy_state(vault_root)
+    form = folder.replace("\\", "/").strip("/") + "/"
+    return fail_closed or any(matches_below(cfg[tier], form) is not False for tier in ("excluded", "readonly"))
+
+
 def writable_reason(vault_root: Path, rel_path: str) -> str | None:
     """None if the path accepts ordinary writes; else a refusal reason.
 
@@ -702,7 +748,10 @@ def writable_reason(vault_root: Path, rel_path: str) -> str | None:
     is refused here too — those trees are written via `add`/`preserve`, not the
     general write tools — mirroring the existing append-only guard.
     """
-    tier = access_tier(vault_root, rel_path)
+    return _tier_refusal(access_tier(vault_root, rel_path))
+
+
+def _tier_refusal(tier: str) -> str | None:
     if tier == TIER_EXCLUDED:
         return "path is in an `excluded` tree (_access.yaml): not writable and not indexed"
     if tier == TIER_READONLY:
