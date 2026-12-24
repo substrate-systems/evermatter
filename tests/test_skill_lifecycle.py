@@ -466,3 +466,24 @@ def test_a_skill_page_is_titled_and_found_by_its_name_and_listed_as_a_skill(vaul
     assert _tool(mcp, "read_page", {"page": SKILL})["title"] == "tasting-notes"
     assert by_title["path"] == SKILL, by_title
     assert vault_module.normalize_wikilink("tasting-notes", vault)[0] == SKILL.removesuffix(".md")
+
+
+def test_a_skill_sent_with_a_subject_and_tags_is_saved_and_says_they_were_not_kept(vault, mcp):
+    """Agents label a skill like any note; refusing the labels cost a failed save on every new skill."""
+    saved = _tool(mcp, "create_note", {
+        "title": "Tasting notes", "type": "skill", "content": "1. Taste.\n", "domain": "coffee", "tags": ["taste"],
+        "fields": {"summary": "Use when the person tastes a coffee."},
+    })
+
+    assert "error" not in saved, saved
+    assert any("tags or topics" in warning and "not kept" in warning for warning in saved["warnings"]), saved
+    assert set(_frontmatter(vault, SKILL)) & {"tags", "topics", "domain"} == set()
+
+
+def test_a_skill_with_two_faults_is_told_both_in_one_refusal(vault, mcp):
+    refused = _tool(mcp, "create_note", {
+        "title": "Tasting notes", "type": "skill", "content": "1. Taste.\n", "fields": {"projects": ["cellar"]},
+    })["error"]["message"]
+
+    assert "needs its description" in refused and "remove what does not apply to it: " in refused and "projects" in refused
+    assert "missing: ['fields.summary']" in refused, refused
