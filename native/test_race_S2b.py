@@ -418,7 +418,7 @@ async def _races(arguments: argparse.Namespace) -> dict[str, Any]:
                             break
         audit, rebuilt = await asyncio.gather(
             asyncio.to_thread(_whole_audit, vault, journals), asyncio.to_thread(_rebuilt, vault))
-        return {"runs": runs, "proofs": child._proofs(store), "audit": audit, "rebuilt": rebuilt}
+        return {"runs": runs, "proofs": child._proofs(store, whole=True), "audit": audit, "rebuilt": rebuilt}
 
 
 def _whole_audit(vault: Path, journals: Path) -> dict[str, Any]:
