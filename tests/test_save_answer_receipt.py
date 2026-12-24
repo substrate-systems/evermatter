@@ -143,12 +143,21 @@ def test_a_request_past_the_ceiling_is_receipted_while_the_issuer_cannot_confirm
     assert titles(root, CID) == ["Canonical", "Receipted row"]
 
 
+@pytest.mark.parametrize("earlier", ["no-send", "an-unknown-send"])
 def test_a_late_uncommitted_refusal_leaves_the_receipt_to_the_drainers_replay(
-    service, monkeypatch: pytest.MonkeyPatch,
+    service, monkeypatch: pytest.MonkeyPatch, earlier: str,
 ) -> None:
-    """The request's own refusal settles nothing and keeps nothing: the replay under the same identity ends the row."""
+    """The request's own refusal settles nothing and keeps nothing: the replay under the same identity ends the row.
+
+    Realistic failure: the request had replaced the unknown claim of an earlier send. If that claim stands again, the
+    replay only reads it, and the save ends as not confirmed instead of with its refusal."""
     root = service.root
     write_intake.start(root)
+    if earlier == "an-unknown-send":
+        assert "queued_write" not in _slow_save(root, "refused-late")
+        with writer_lease.get_manager().idempotency._connect() as claims:
+            assert claims.execute("UPDATE mutations SET result = ? WHERE state = 'completed'",
+                                  (writer_lease._OUTCOME_UNKNOWN_PAYLOAD,)).rowcount
     refused = OpError("ITEM_NOT_ALLOWED", "the row is refused for this test", details={"committed": False})
 
     def refuse(*_args, **_kwargs):
@@ -166,7 +175,7 @@ def test_a_late_uncommitted_refusal_leaves_the_receipt_to_the_drainers_replay(
 
     (row,) = _rows(root)
     assert row["has_arguments"] == 1 and row["kept_custody"] == 0 and '"committed":false' in row["error"].replace(" ", "")
-    assert titles(root, CID) == ["Canonical"]
+    assert titles(root, CID) == ["Canonical", *(["Receipted row"] if earlier == "an-unknown-send" else [])]
 
 
 def test_a_late_coded_refusal_ends_the_receipt_failed_with_its_own_code(
