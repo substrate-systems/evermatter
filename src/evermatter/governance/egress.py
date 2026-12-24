@@ -10613,6 +10613,11 @@ class _ArtifactReferenceGate:
         # The path that the answer prints beside each memory reference (`name_owners`).
         self._owners: dict[str, set[str]] = {}
 
+    @functools.cached_property
+    def _indexable(self) -> Callable[[str], bool] | None:
+        """Which pages `_access.yaml` leaves readable, from one read of it, or None where it excludes none."""
+        return access.indexable_filter(self.vault_root)[1]
+
     def judges_view(self) -> bool:
         """Whether this gate blocks each reference that no visible artifact answers. An ungoverned vault never does."""
         return self._by_view and not self._policy_empty()
@@ -10973,11 +10978,12 @@ class _ArtifactReferenceGate:
     def _stored_collections(self, memory_ids: tuple[str, ...]) -> list[tuple[str, str]]:
         """The identity and the manifest's path of each collection of the store among `memory_ids`.
 
-        A collection that was created in the store has no page row, so only its own row says whose identity it is.
+        A collection that was created in the store has no page row, so only its own row says whose identity it is. The
+        owner's gate does not ask: it keeps a reference that it cannot place.
         """
         from ..vault_store import read
 
-        if not memory_ids or not self._store_mode():
+        if not memory_ids or not self._by_view or not self._store_mode():
             return []
         with read.snapshot(self.vault_root) as view:
             return view.connection.execute(
@@ -11055,6 +11061,8 @@ class _ArtifactReferenceGate:
             return False
         if not content_permits(self.vault_root, rel_path, self.who):
             return False
+        if self._by_view and self._indexable is not None and not self._indexable(rel_path):
+            return False  # An excluded page is absent for every reader, so a reference to it reads like one to no page.
         cached = self.verdicts.get(rel_path)
         if cached is not None:
             return cached

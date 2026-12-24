@@ -175,6 +175,20 @@ def test_every_form_reads_as_the_marker_through_every_read(tmp_path: Path, audie
 
 
 @pytest.mark.parametrize("audience", AUDIENCES)
+def test_a_reference_to_an_excluded_page_reads_like_one_to_no_page(tmp_path: Path, audience: str) -> None:
+    """Catches a gate that asks the policy alone: a page that `_access.yaml` excludes and no rule withholds kept its links."""
+    base = {**_filler(), PROBE: _probe(), "Knowledge Base/_access.yaml": "excluded:\n  - Notes/Withheld\n"}
+    vaults = _twins(tmp_path, base, WITHHELD, audience, scope="Notes/Sealed/**")
+
+    wrong = {}
+    _ask(vaults, audience, "activate_context", turn="What does the probe page cite?")  # Builds the index of names.
+    for label, (command, kwargs) in _READS.items():
+        if error := _wrong_read(vaults, audience, label, command, kwargs):
+            wrong[label] = error
+    assert wrong == {}
+
+
+@pytest.mark.parametrize("audience", AUDIENCES)
 def test_an_excerpt_cut_inside_a_reference_shows_no_part_of_it(tmp_path: Path, audience: str) -> None:
     """Two searches that cut one reference at its two ends must not give its two halves."""
     name = "cobalt-heron-ledger-for-the-northern-harbour"
