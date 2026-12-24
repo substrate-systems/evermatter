@@ -21,8 +21,9 @@ use crate::units::{python_str, status_class};
 use crate::yaml::Y;
 
 use super::super::corpus::{Corpus, Page};
+use super::super::dump;
 use super::super::finding::Finding;
-use super::{days, info, python_time, truthy, typed, State};
+use super::{days, info, truthy, typed, State};
 
 pub const CATEGORY: &str = "uncompiled_episode";
 
@@ -195,7 +196,7 @@ impl Rules {
         };
         let captured = match live.front.get("captured").filter(|captured| truthy(captured)) {
             None => None,
-            Some(Y::Time(at)) => Some(python_time(at)),
+            Some(Y::Time(at)) => Some(dump::time(at)),
             Some(other) => Some(python_str(other)?.ok_or(Reason::PageUnported)?),
         };
         let day = match &captured {

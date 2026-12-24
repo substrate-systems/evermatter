@@ -4,13 +4,16 @@
 //! worker's own constants in the frame's `state.audit`. Each group of checks has one file; this one joins their
 //! findings in the order in which `audit.audit` runs its stages.
 
+mod contradictions;
 mod corpus;
 mod dates;
+mod dump;
 mod finding;
 mod indexes;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::Arc;
 
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
@@ -19,8 +22,10 @@ use serde_json::Value;
 use crate::json::J;
 use crate::protocol::{Reason, Record, Reply, Request};
 use crate::read::{self, Reader};
+use crate::resident::Resident;
 use crate::review::page::{self, Loader, Walk};
 use crate::review::request::{admit_vault, served, DOORS};
+use crate::search;
 use crate::silence::Silence;
 use crate::store::{Window, STORE_FILE};
 
@@ -37,6 +42,8 @@ pub struct State {
     dates: Option<dates::State>,
     #[serde(default)]
     indexes: Option<indexes::State>,
+    #[serde(default)]
+    contradictions: Option<contradictions::State>,
 }
 
 /// What every group of checks reads.
@@ -69,7 +76,7 @@ const fn stage(names: &'static [&'static str]) -> Stage {
 }
 
 /// The stages in the order in which `audit.audit` runs them.
-const STAGES: [Stage; 18] = [
+const STAGES: [Stage; 19] = [
     stage(&["uncompiled_episode"]),
     stage(&["index_drift"]),
     stage(&["embedding_drift"]),
@@ -78,6 +85,7 @@ const STAGES: [Stage; 18] = [
     stage(&["unfinished_experiments"]),
     stage(&["prediction_window"]),
     stage(&["question_aging"]),
+    stage(&[contradictions::CATEGORY]),
     stage(&["governance_receipts"]),
     stage(&["bridge_review"]),
     stage(&["duplicated_sidecar"]),
@@ -93,12 +101,15 @@ const STAGES: [Stage; 18] = [
 type Serves = fn(&str) -> bool;
 type Check = fn(&Corpus, &State, &BTreeSet<String>) -> Result<Vec<(&'static str, Outcome)>, Reason>;
 
-/// Each group of checks: whether it answers a category, and its answer to those of a call.
+/// Each group of checks that reads no vector and no graph: whether it answers a category, and its answer to those of a
+/// call.
 const GROUPS: [(Serves, Check); 2] = [(dates::serves, dates::check), (indexes::serves, indexes::check)];
 
 pub struct Admitted {
     read: read::State,
     state: State,
+    /// What the vectors and the graph are read by. None for a call that reads neither.
+    search: Option<search::State>,
     wanted: BTreeSet<String>,
     full: bool,
     samples: i64,
@@ -114,7 +125,8 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
         return Err(Reason::ArgsUnported);
     }
     let served = |name: &str| {
-        STAGES.iter().any(|stage| stage.names.contains(&name)) && GROUPS.iter().any(|(serves, _)| serves(name))
+        let grouped = GROUPS.iter().any(|(serves, _)| serves(name)) || name == contradictions::CATEGORY;
+        grouped && STAGES.iter().any(|stage| stage.names.contains(&name))
     };
     let wanted = args.get("categories").and_then(Value::as_array).ok_or(Reason::ArgsUnported)?.iter();
     let wanted = wanted.map(|name| name.as_str().filter(|name| served(name)).map(str::to_owned));
@@ -135,13 +147,25 @@ pub fn admit(request: &Request) -> Result<Admitted, Reason> {
     if !(0..=state.common.most_samples).contains(&samples) {
         return Err(Reason::ArgsUnported);
     }
-    Ok(Admitted { read, state, wanted, full, samples })
+    let mut search = None;
+    if wanted.contains(contradictions::CATEGORY) {
+        let (_, opened) = search::open(request, &DOORS)?;
+        state.contradictions.as_ref().ok_or(Reason::BadFrame)?.admit(&state.common.today, &opened)?;
+        search = Some(opened);
+    }
+    Ok(Admitted { read, state, search, wanted, full, samples })
 }
 
-pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Result<Reply, Reason> {
+pub fn serve(
+    request: &Request, admitted: &Admitted, window: &mut Window, resident: &Arc<Resident>,
+) -> Result<Reply, Reason> {
     let (read, state) = (&admitted.read, &admitted.state);
     let control = window.control();
     read::custody_known(window, read, &control)?;
+    let swept = state.contradictions.as_ref().zip(admitted.search.as_ref());
+    if let Some((rules, search)) = swept {
+        rules.open(window, search)?;
+    }
     window.read(Path::new(STORE_FILE))?;
     for name in state.indexes.iter().flat_map(|indexes| indexes::files(indexes, &admitted.wanted)) {
         if window.granted(Path::new(name)) {
@@ -157,6 +181,13 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
         if admitted.wanted.iter().any(|name| serves(name)) {
             found.extend(check(&corpus, state, &admitted.wanted)?);
         }
+    }
+    if let Some((rules, search)) = swept {
+        search::whole(&reader, search)?;
+        let vectors = rules.vectors(request, window, search, resident, &control)?;
+        let pages = search.pages(&reader);
+        let lanes = contradictions::Lanes { search, pages: &pages, vectors };
+        found.insert(contradictions::CATEGORY, contradictions::check(&corpus, rules, &lanes)?);
     }
     let mut report = Report::default();
     for stage in &STAGES {
@@ -179,8 +210,11 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     if let Some(dates) = state.dates.as_ref().filter(|_| admitted.wanted.iter().any(|name| dates::serves(name))) {
         dates::inert(dates)?;
     }
+    if let Some((rules, _)) = swept {
+        rules.inert()?;
+    }
     read::governance_inert(&read.vault)?;
-    Ok(served(request, reply, records, window.revision))
+    Ok(served(request, reply, records, window.commit_seq))
 }
 
 /// One record for each page that a finding names or was decided by. A file that is no stored page has no revision.

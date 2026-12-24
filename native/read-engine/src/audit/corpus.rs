@@ -19,7 +19,7 @@ use crate::store::{Control, Window};
 use crate::units::python_str;
 use crate::yaml::{self, Y};
 
-use super::Common;
+use super::{dump, Common};
 
 /// Which pages the corpus takes beside the names that the walk takes.
 #[derive(Debug, Deserialize)]
@@ -27,7 +27,7 @@ use super::Common;
 pub struct Rules {
     /// `extraction_parts._PART_PREFIX`: the start of the name of a page that holds a part of a Source's text.
     part_prefix: String,
-    /// The front matter keys by which another page decides whether this one may be read.
+    /// The front matter keys by which another page decides whether this one may be read, or another registry what it says.
     withheld: Vec<String>,
     /// The end of the name of a folder whose pages a container holds (`document_containers`).
     payload: String,
@@ -43,6 +43,13 @@ pub struct Page {
     #[allow(dead_code)]
     pub title: String,
     pub revision: i64,
+}
+
+impl Page {
+    /// `audit._page_signal_version`.
+    pub fn signal_version(&self) -> String {
+        dump::short(&format!("{}\n{}", dump::dump(&self.front), self.body))
+    }
 }
 
 pub struct Corpus<'a> {

@@ -332,7 +332,7 @@ fn run(
         Admitted::Suggest(admitted) => suggest::serve(request, admitted, window, resident),
         Admitted::Address(admitted) => crate::address::serve(request, admitted, window),
         Admitted::Review(admitted) => review::serve(request, admitted, window, resident),
-        Admitted::Audit(admitted) => crate::audit::serve(request, admitted, window),
+        Admitted::Audit(admitted) => crate::audit::serve(request, admitted, window, resident),
     }
 }
 

@@ -3,7 +3,7 @@
 ``common`` is what every audit reads: the worker's day, which pages the corpus takes, and how the report presents its
 findings. Each group of checks in ``native/read-engine/src/audit/`` has a part and a module of its own here, and a frame
 carries the parts of the groups that its call names. Each value comes from the registry, constant or function that
-Python's own check uses. An audit also reads ``state.read``.
+Python's own check uses. An audit also reads ``state.read``, and one of contradictions ``state.search``.
 """
 
 from __future__ import annotations
@@ -19,6 +19,7 @@ def audit_frame_state(vault_root: Path | str, categories: Collection[Any] | None
 
     A save changes the registries and a switch of the process can change, so a caller builds it for each request.
     """
+    from . import read_engine_audit_contradictions_state as contradictions
     from . import read_engine_audit_dates_state as dates
     from . import read_engine_audit_indexes_state as indexes
 
@@ -29,6 +30,9 @@ def audit_frame_state(vault_root: Path | str, categories: Collection[Any] | None
         state["dates"] = dates.dates_state(root, named)
     if named is None or named & indexes.CATEGORIES:
         state["indexes"] = indexes.indexes_state(root)
+    if named is None or named & contradictions.CATEGORIES:
+        today = datetime.date.fromisoformat(state["common"]["today"])
+        state["contradictions"] = contradictions.contradictions_state(root, today)
     return state
 
 
@@ -49,7 +53,8 @@ def common_state() -> dict[str, Any]:
         "walk": _walk(),
         "corpus": {
             "part_prefix": extraction_parts._PART_PREFIX,  # noqa: SLF001
-            "withheld": list(read_engine_client.UNPORTED_HEADER_KEYS),
+            # A page that selects a registry of its own has its status judged by that one.
+            "withheld": [*read_engine_client.UNPORTED_HEADER_KEYS, "registry_scope"],
             "payload": document_containers._PAYLOAD_FOLDER_SUFFIX,  # noqa: SLF001
             "former": kbdir.bound().former,
         },

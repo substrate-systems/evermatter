@@ -199,7 +199,7 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
     ]);
     control.stop_reason().map_or(Ok(()), Err)?;
     let records = pages.named.into_iter().map(|(path, revision)| page::record(&path, revision)).collect();
-    let revision = window.revision;
+    let revision = window.commit_seq;
     // A rule that came while the rows were read can hide one of their pages.
     read::governance_inert(&state.vault)?;
     Ok(served(request, reply, records, revision))

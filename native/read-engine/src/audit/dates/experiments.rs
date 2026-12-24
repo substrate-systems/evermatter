@@ -14,7 +14,7 @@ use crate::yaml::Y;
 
 use super::super::corpus::Corpus;
 use super::super::finding::Finding;
-use super::{days, info, signal_version, since, standing, truthy, typed, State};
+use super::{days, info, since, standing, truthy, typed, State};
 
 pub const CATEGORY: &str = "unfinished_experiments";
 
@@ -56,7 +56,7 @@ pub fn check(corpus: &Corpus, state: &State, today: Day) -> Result<Vec<Finding>,
             _ => J::Null,
         };
         let meta = J::obj([
-            ("signal_version", J::Str(signal_version(page)?)),
+            ("signal_version", J::Str(page.signal_version())),
             ("started", J::Str(started)),
             ("duration_days", J::Int(duration)),
             ("elapsed_days", J::Int(elapsed)),

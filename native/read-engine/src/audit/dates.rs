@@ -1,7 +1,6 @@
 //! The checks that ask whether a date that an author wrote has passed.
 
 mod days;
-mod dump;
 mod episodes;
 mod experiments;
 mod statements;
@@ -16,7 +15,6 @@ use crate::fold;
 use crate::json::J;
 use crate::protocol::Reason;
 use crate::read;
-use crate::sha256;
 use crate::units::{python_str, status_class};
 use crate::yaml::Y;
 
@@ -113,17 +111,6 @@ fn stored(corpus: &Corpus, path: &str) -> Result<Option<String>, Reason> {
         .prepare_cached("SELECT sha256 FROM store_pages WHERE path = ?")
         .and_then(|mut statement| statement.query_row([path], |row| row.get(0)).optional())
         .map_err(corpus.reader.fail(Reason::StoreError))
-}
-
-/// `audit._page_signal_version`.
-fn signal_version(page: &Page) -> Result<String, Reason> {
-    let text = format!("{}\n{}", dump::safe_dump(&page.front)?, page.body);
-    Ok(sha256::hex_digest(text.as_bytes())[..16].to_owned())
-}
-
-/// Python's `str` of a day or a time from a header.
-fn python_time(written: &str) -> String {
-    written.replace('T', " ").replace('Z', "+00:00")
 }
 
 /// Whole days from `then` to `today`.
