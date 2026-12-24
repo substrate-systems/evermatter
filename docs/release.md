@@ -619,8 +619,8 @@ with the next try or upgrade.
    wrong reply.
 
    A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
-   has stopped serving it, or serves nothing yet. The status names the command under `withdrawn_unkept` as long as that
-   lasts. Repeat the call until it succeeds.
+   has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
+   still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
 3. *On again.* Post the name alone: `-d 'read_memory'`.
 4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
 5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the words and paths of

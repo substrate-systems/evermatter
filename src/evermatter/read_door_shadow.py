@@ -337,16 +337,18 @@ def _omitted(recall: dict[str, Any]) -> list[str]:
     return recall.get(OMITTED) or []
 
 
-def _in_both(mine: Any, its: Any, *, entry: bool = False) -> tuple[Any, Any]:
+def _in_both(mine: Any, its: Any, *, entry: bool = False, whole: bool = False) -> tuple[Any, Any]:
     """What both replies state of each entry that both hold. No cut explains a difference in that: it takes an entry away
-    and never makes it say something else."""
+    and never makes it say something else. A pointer to a picture counts ``whole``: its page alone decides what it says."""
     if isinstance(mine, dict) and isinstance(its, dict):
-        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key]) else _in_both(value, its[key])
+        pairs = {key: (value, its[key]) if entry and _stated(key, value) and _stated(key, its[key])
+                 else _in_both(value, its[key], whole=key == "pictures")
                  for key, value in mine.items() if key in its}
         return {key: ours for key, (ours, _) in pairs.items()}, {key: theirs for key, (_, theirs) in pairs.items()}
     if isinstance(mine, list) and isinstance(its, list):
         held = {name: one for one in its if (name := _entry(one)) is not None}
-        found = [_in_both(one, held[name], entry=True) for one in mine if (name := _entry(one)) in held]
+        found = [(one, held[name]) if whole else _in_both(one, held[name], entry=True)
+                 for one in mine if (name := _entry(one)) in held]
         return [ours for ours, _ in found], [theirs for _, theirs in found]
     return None, None
 

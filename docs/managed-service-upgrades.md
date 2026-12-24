@@ -250,7 +250,8 @@ plain `scripts/upgrade.sh` does, and stops nothing.
 
 `--refresh-launcher` skips the trigger check and always refreshes. It refreshes the launcher
 only and stages no release. Add `--package-version VERSION` to stage and hand off that
-release after the refresh. The refresh needs a serving worker that proves its placement.
+release after the refresh. Finish an interrupted refresh with the scripts that began it, and
+update them afterwards. The refresh needs a serving worker that proves its placement.
 While the worker predates stop reservation, `--refresh-launcher` changes nothing and names
 `bash scripts/upgrade.sh --unattended` as the next step. Keep the current launcher when it
 guards a predecessor that predates placement proof.
