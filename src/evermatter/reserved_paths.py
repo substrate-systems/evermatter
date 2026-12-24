@@ -110,6 +110,8 @@ _OWNERSHIP_TEMP_RE = re.compile(r"^\.\.ownership-rotation\.json\.[a-z0-9_]{8}\.t
 _APP_UPDATE_NOTICES_TEMP_RE = re.compile(
     r"^\.\.app-update-notices\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII
 )
+#: The atomic-replace temp name of the kept access rules: a closed file-name format.
+_ACCESS_RULES_TEMP_RE = re.compile(r"^\.\.access-rules\.json\.[a-z0-9_]{8}\.tmp$", re.ASCII)
 _LEXICAL_REBUILD_PREFIX, _LEXICAL_REBUILD_SUFFIX = ".lexical.sqlite.rebuild-", ".tmp"
 _LEXICAL_STAGED_PREFIX, _LEXICAL_STAGED_SUFFIX = ".lexical-staged-", ".sqlite"
 _LEXICAL_REBUILD_RE = re.compile(  # nosemgrep: ep-word-search -- SQLite rebuild files have fixed sidecar suffixes.
@@ -1042,6 +1044,16 @@ _REGISTRY = (
         exact=(".app-update-notices.json", "..app-update-notices.json.lock"),
         rebuildable=True,
         patterns=(_APP_UPDATE_NOTICES_TEMP_RE,),
+    ),
+    # Born in the external state root, so it has nothing to migrate from the vault. While `_access.yaml` has a fault,
+    # these rules are the only record of which folders were closed before it.
+    InternalStateDescriptor(
+        "access-rules",
+        "access",
+        StatePlacement.EXTERNAL_STATE,
+        exact=(".access-rules.json",),
+        patterns=(_ACCESS_RULES_TEMP_RE,),
+        rebuildable=False,
     ),
     InternalStateDescriptor(
         "lexical-rebuild",

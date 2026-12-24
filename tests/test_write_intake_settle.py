@@ -976,3 +976,74 @@ def test_a_shared_link_opens_on_an_intake_store_without_the_later_save_column(va
     preview = write_intake_settle.preview(vault, _link(prepared), details=True)
     assert [save["later_save"] for save in prepared["prepared"]["saves"]] == [True, False]
     assert [save["later_save"] for save in preview["saves"]] == [True, False]
+
+
+@pytest.mark.parametrize("ended", ["the target's own bound", "the caller's deadline", "both"])
+def test_a_target_that_is_not_read_within_its_bound_is_shown_as_unknown(vault, monkeypatch, ended):
+    """Defect: a target read that ran out of its bound ended the whole preview, because it is no ordinary exception."""
+    from time import sleep
+
+    from evermatter import request_budget, write_intake_target
+
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    ref, _call = _unknown_records_edit(vault, local_owner_principal(surface="mcp"), versioned=True)
+    link = _link(_prepare(vault, ref, "settle", "not_landed"))
+    callers = request_budget.RequestBudget(seconds=60.0 if ended == "the target's own bound" else 0.05)
+    reads = []
+
+    def slow(*_args, **_kwargs):
+        reads.append(True)
+        if ended == "both":
+            sleep(kept.WRITE_BOUND_SECONDS + 0.05)
+        while True:
+            request_budget.checkpoint()
+            sleep(0.005)
+
+    with monkeypatch.context() as patient:  # this read must end, however slow the machine is
+        patient.setattr(kept, "WRITE_BOUND_SECONDS", 30.0)
+        assert write_intake_settle.preview(vault, link, details=True)["target"] is not None
+    monkeypatch.setattr(write_intake_target, "find_row", slow)
+    with request_budget.checking(request_budget.ReadCheckpoint(callers)):
+        if ended == "the target's own bound":
+            shown = write_intake_settle.preview(vault, link, details=True)
+            assert shown["target"] is None and shown["command"] == "record_memory"
+        else:
+            with pytest.raises(request_budget.ReadBudgetExhausted):
+                write_intake_settle.preview(vault, link, details=True)
+    assert reads == [True]
+
+
+def test_a_target_that_a_busy_receipt_lock_keeps_out_is_shown_as_unknown(vault, monkeypatch):
+    """Defect: a read that another write's receipt lock refused at once ended the whole preview, because the target's
+    own bound was not spent yet."""
+    from contextlib import closing
+
+    from evermatter import request_budget, write_intake_target
+    from evermatter.governance import receipts, store
+
+    monkeypatch.setenv("EVERMATTER_BASE_URL", _SERVICE)
+    ref, _call = _unknown_records_edit(vault, local_owner_principal(surface="mcp"), versioned=True)
+    link = _link(_prepare(vault, ref, "settle", "not_landed"))
+    with monkeypatch.context() as patient:  # this read must end, however slow the machine is
+        patient.setattr(kept, "WRITE_BOUND_SECONDS", 30.0)
+        assert write_intake_settle.preview(vault, link, details=True)["target"] is not None
+    store.open_connection(vault).close()
+    find_row, refused = write_intake_target.find_row, []
+
+    def signs_a_label(root, *args):
+        try:
+            receipts.label_digest(root, "a withheld title")
+        except store.GovernanceStoreBusy:
+            refused.append(request_budget.current_checkpoint().budget.remaining())
+            raise
+        return find_row(root, *args)
+
+    monkeypatch.setattr(write_intake_target, "find_row", signs_a_label)
+    callers = request_budget.ReadCheckpoint(request_budget.RequestBudget(seconds=60.0), bound_disclosure=True)
+    with closing(sqlite3.connect(store.sidecar_path(vault), isolation_level=None)) as another_write:
+        another_write.execute("BEGIN IMMEDIATE")
+        with request_budget.checking(callers):
+            shown = write_intake_settle.preview(vault, link, details=True)
+
+    assert shown["target"] is None and shown["command"] == "record_memory"
+    assert len(refused) == 1 and refused[0] > 0

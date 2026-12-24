@@ -36,10 +36,10 @@ from test_read_page_parity import (  # noqa: F401
 
 from evermatter import freshness, read_engine_client, semantic_contract
 from evermatter import server as server_module
-from evermatter.collection_store import capability, reference_index
+from evermatter.collection_store import reference_index
 from evermatter.governance import egress
 from evermatter.governance.principal import library_scope
-from evermatter.vault_store import derivation
+from evermatter.vault_store import derivation, projector, write
 
 pytestmark = pytest.mark.timeout(400)
 
@@ -68,12 +68,17 @@ item_schema:
 ---
 """
 PLAN = "Knowledge Base/Planning/Delivery/_collection.md"
+TIDE_TABLE = "Knowledge Base/Records/Tides/_collection.md"
+
+
+def index(root, *files: str) -> None:
+    """Index files that the store does not hold, as the file watcher does: this server runs without one."""
+    change = write.StoreChange(write.Origin.OUTSIDE_EDITOR, "a new file", refresh=files)
+    projector.store_thread_runner(root, operation="test_index")(lambda writer: write.commit(writer, change))
 
 
 def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root, engine, monkeypatch, corpus_cache_on):  # noqa: F811
     """A lost, doubled or misordered citation, a label that spells a value another way, or a cursor that Python rejects."""
-    monkeypatch.setattr(
-        capability, "RELEASED", capability.RELEASED | {capability.RECORDS_SUMMARY_V1, capability.COLLECTION_VIEWS_V1})
     _, socket_path = engine
     engine_client = read_engine_client.ReadEngineClient(socket_path, **PATIENT)
     engine_client.reopen_store(1)
@@ -113,7 +118,7 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
                 oracle, served = await both("Quay")
                 assert oracle["cited_by"] == {"state": "warming"}
                 assert (served.status, served.reason) == ("not_served", "citations")
-            await collection(client, "Knowledge Base/Records/Tides/_collection.md", TIDES, [
+            await collection(client, TIDE_TABLE, TIDES, [
                 {"hour": 6, "metres": 1.50, "spring": True, "mark": "low", "höhe_quay": ref(SPIT)},
                 {"hour": 7, "metres": 2, "spring": False, "höhe_quay": ref(SPIT)},
                 {"hour": 8, "metres": 1e21, "spring": False, "mark": "", "höhe_quay": ref(SPIT)},
@@ -145,6 +150,30 @@ def test_a_cited_page_shows_the_rows_and_plan_items_that_python_shows(vault_root
             with library_scope():
                 levels = {record["path"]: egress.release_level_for(vault_root, record["path"]) for record in records}
             assert set(levels.values()) == {egress.LEVEL_FULL}, levels
+
+            # A manifest is read from its file, by its path and by its id, and nothing else in its folder is.
+            manifest_ref = ref("00000000-0000-4000-8000-000000000009")
+            # Before the watcher has indexed the file, nothing says yet that no other file has its id.
+            early = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": TIDE_TABLE})
+            assert (early.status, early.reason) == ("not_served", "page_unported")
+            await asyncio.to_thread(index, vault_root, WORKS, PILOTS, TIDE_TABLE, PLAN)
+            async with asyncio.timeout(60):
+                while any([await asyncio.to_thread(underived, vault_root, page) for page in (WORKS, PILOTS, TIDE_TABLE, PLAN)]):
+                    await asyncio.sleep(0.05)
+            for page in (WORKS, PILOTS, TIDE_TABLE, PLAN, manifest_ref):
+                for option in (None, "frontmatter_only", "include_raw"):
+                    args = {"page": page, **({"options": {option: True}} if option else {})}
+                    oracle = await python_read(client, args)
+                    served = await asyncio.to_thread(engine_read, engine_client, vault_root, args)
+                    same_reply(oracle, served, f"{page} {option}")
+            # The store holds no units of a manifest, and Python reads them from its text.
+            units = await asyncio.to_thread(engine_read, engine_client, vault_root, {"page": TIDE_TABLE, "part": "units"})
+            assert (units.status, units.reason) == ("not_served", "page_unported")
+            beside = vault_root / TIDE_TABLE.replace("_collection", "tide")
+            await asyncio.to_thread(beside.write_text, "# Tide table\n")
+            stray = await asyncio.to_thread(
+                engine_read, engine_client, vault_root, {"page": beside.relative_to(vault_root).as_posix()})
+            assert (stray.status, stray.reason) == ("not_served", "name_unresolved")
 
             # An edit that the store has not derived yet changes the page and not who cites it.
             with monkeypatch.context() as parked:

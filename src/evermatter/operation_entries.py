@@ -103,6 +103,8 @@ class Custody:
     deletes: str | None = None
     #: The argument that names the save to a person, where neither a `title` nor the target does.
     names_itself: str | None = None
+    #: Whether the save can find an earlier copy of what it sends and write nothing: that copy can lack part of the input.
+    finds_copies: bool = False
 
     def __post_init__(self) -> None:
         if not self.target:
@@ -191,9 +193,9 @@ def custody_problems(label: str, custody: Custody | None) -> list[str]:
 
 def _custody(effect: EffectKind, *target: str, guard: tuple[GuardPath, ...] = (), profile: str | None = None,
              values: str | None = None, binding: TargetBinding | None = None, pins: tuple[str, ...] = (),
-             deletes: str | None = None, names_itself: str | None = None) -> Custody:
+             deletes: str | None = None, names_itself: str | None = None, finds_copies: bool = False) -> Custody:
     return Custody(effect, tuple(_path(field) for field in target), guard, profile, values, binding,
-                   tuple(_path(field) for field in pins), deletes, names_itself)
+                   tuple(_path(field) for field in pins), deletes, names_itself, finds_copies)
 
 
 def _guard(path: str, reading: GuardReading, *, replaces: tuple[str, ...] = (), required: bool = False,
@@ -1210,15 +1212,22 @@ SINGLETON_CUSTODY: Mapping[str, tuple[CustodyRow, ...]] = MappingProxyType({  # 
     "replace_memory": (CustodyRow((_SAVES_NOW,), _custody(
         "update", "old_path", binding="predecessor", guard=(_guard("old_path", "checked"),),
     )),),
-    # A correction replaces the Source it names, under the hash its caller read; any other capture adds one.
+    # A correction replaces the Source it names, under the hash its caller read; any other capture adds one. An owner-only
+    # capture finds an earlier copy only by a key that it carries (`client_artifacts._earlier_source`).
     "capture_source": (
-        CustodyRow((_literal("correction", None, True),), _custody("create", "title", "url", "source_identity")),
+        CustodyRow((
+            _literal("correction", None, True), _literal("raw_protection", True), _literal("adoption", None, True),
+            _literal("import_identity", None, True), _literal("derivative", None, True),
+            _literal("source_identity", None, True),
+        ), _custody("create", "title", "url", "source_identity")),
+        CustodyRow((_literal("correction", None, True),), _custody(
+            "create", "title", "url", "source_identity", finds_copies=True)),
         CustodyRow((), _custody("update", "correction.supersedes", binding="source_correction", guard=(
             _guard("correction.expected_hash", "as_sent", required=True),
         ))),
     ),
-    "preserve_evidence": (CustodyRow((), _custody("create", "scope", "category", "filename")),),
-    "preserve_artifacts": (CustodyRow((), _custody("create", "scope", "category")),),
+    "preserve_evidence": (CustodyRow((), _custody("create", "scope", "category", "filename", finds_copies=True)),),
+    "preserve_artifacts": (CustodyRow((), _custody("create", "scope", "category", finds_copies=True)),),
 })
 
 

@@ -188,6 +188,25 @@ def test_unrelated_owner_mode_does_not_block_private_claim_or_replay(tmp_path: P
         assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0
 
 
+@pytest.mark.parametrize("left_out", [
+    {"transcription": {"state": "not_recorded"}},
+    {"files": [{"transcription": {"state": "not_recorded"}}]},
+    {"fields_not_applied": [{"field": "title"}]},
+])
+def test_a_landed_save_that_left_input_out_is_not_called_saved(tmp_path: Path, left_out: dict) -> None:
+    """A resend that meets a busy store was told "Saved", without the text that its stored file does not hold."""
+    store = IdempotencyStore(tmp_path / "state" / "idempotency.sqlite")
+    for key, leaf in (("whole", {"files": [{}]}), ("part", left_out)):
+        store.run(key, "digest", lambda leaf=leaf: committed_terminal(
+            leaf, request_id="r", receipt_id="c", idempotency_key=None))
+
+    def says(key):
+        return store.claim_state(writer_lease_module.ReplayOrigin("intake", key, "digest", 3600.0))
+
+    assert says("whole") is writer_lease_module.ClaimState.SAVED
+    assert says("part") is writer_lease_module.ClaimState.COMMITTED
+
+
 @pytest.mark.skipif(os.name == "nt", reason="POSIX unlink of a locked file")
 def test_a_store_start_removes_dead_owner_files_and_keeps_live_and_fresh_ones(tmp_path: Path) -> None:
     """Every exited process left its owner file behind, so the directory grew without bound."""
@@ -911,6 +930,34 @@ def test_single_host_coordination_refuses_origins_that_cannot_prove_locality(url
             "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
             "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
         })
+
+
+_CREDENTIALS = ("EVERMATTER_WRITER_LEASE_TOKEN", "EVERMATTER_LEASE_COORDINATOR_OPERATOR_TOKEN")
+
+
+@pytest.mark.parametrize("setting", _CREDENTIALS)
+@pytest.mark.parametrize("control", ["\r", "\n", "\t", "\0", "\x7f", "\x85"])
+def test_a_lease_credential_with_a_control_character_is_refused_by_the_name_of_its_setting(setting, control) -> None:
+    from evermatter.writer_lease import configured_schema_fence_operator_client
+
+    given = {
+        "EVERMATTER_WRITER_LEASE_TOPOLOGY": "single-host",
+        "EVERMATTER_WRITER_LEASE_URL": "http://127.0.0.1:8766",
+        "EVERMATTER_WRITER_LEASE_VAULT_ID": "main",
+        "EVERMATTER_WRITER_LEASE_REPLICA_ID": "local",
+        **{name: f"{name[-14:]}-first second" for name in _CREDENTIALS},
+    }
+    assert configured_schema_fence_operator_client(given) is not None
+    given[setting] = given[setting].replace(" ", control)
+    with pytest.raises(ValueError) as refused:
+        configured_schema_fence_operator_client(given)
+    assert str(refused.value) == f"WRITER_LEASE_CONFIG: {setting} must hold no control character"
+
+
+def test_a_lease_configuration_shows_no_credential() -> None:
+    config = LeaseConfig.from_env({"EVERMATTER_WRITER_LEASE_TOKEN": " invented\n"})
+    assert config.token == "invented"
+    assert "invented" not in repr(config) and "token" not in repr(config)
 
 
 def test_collection_recovery_explains_a_retired_lease_instead_of_raising(tmp_path, monkeypatch, capsys):

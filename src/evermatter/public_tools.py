@@ -1407,13 +1407,19 @@ class EditPlanItem(Wire):
 
 
 def _edit_plan_item(wire: dict[str, Any], ctx: Context) -> Translated:
-    if (wire.get("status") is None) == (wire.get("changes") is None and wire.get("body") is None):
-        raise Refusal("INVALID_ARGUMENT", "edit_plan_item takes `status`, or `changes` and `body`, not both and not neither.")
+    status, changes, body = wire.get("status"), wire.get("changes"), wire.get("body")
+    if status is None and changes is None and body is None:
+        raise Refusal("INVALID_ARGUMENT", "edit_plan_item needs `status`, `changes` or `body`.")
     common = _given({"collection": wire["collection"], "item_id": wire["plan_item"], "why": wire["why"],
                      "response_detail": wire.get("detail")})
-    if wire.get("status") is not None:
-        return "plan_memory", {"action": "triage", **common, "transition": {"status": wire["status"]}}
-    return "plan_memory", {"action": "update", **common, **_given({"changes": wire.get("changes"), "body": wire.get("body")})}
+    if status is not None and changes is None and body is None:
+        return "plan_memory", {"action": "triage", **common, "transition": {"status": status}}
+    if status is not None:
+        # A status beside other changes is one of them: a move that needs a commitment and a horizon names all three.
+        if changes is not None and changes.get("status", status) != status:
+            raise Refusal("INVALID_ARGUMENT", "`status` and `changes.status` name two statuses; give one.")
+        changes = {**(changes or {}), "status": status}
+    return "plan_memory", {"action": "update", **common, **_given({"changes": changes, "body": body})}
 
 
 #: The leaf fields of one status move; the server derives the rest.

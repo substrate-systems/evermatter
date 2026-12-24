@@ -105,13 +105,15 @@ The `area` and `parent` fields take `evermatter://plan/<collection-uuid>/<plan-u
 collection for `collection_id` and `plan_id` before you write those fields. Display titles do not identify
 relationship targets.
 
-`edit_plan_item` takes `status` for a status move, or `changes` and `body` for a field edit, never both and never
-neither. An explicit intent change is a status move with the same guards and an audit `why`. An explicitly
+`edit_plan_item` takes `status` for a status move, and `changes` and `body` for other fields, in one call when both
+move. An explicit intent change is a status move with the same guards and an audit `why`. An explicitly
 completed outcome is `edit_plan_item(collection=..., plan_item=..., status="completed", why=...)`. A candidate
 becomes planned only with considering or committed intent and a non-inbox horizon. Set `status`, `commitment` and
-`horizon` together in one `changes` call, for example
+`horizon` together in one call, for example
 `changes={"status": "planned", "commitment": "considering", "horizon": "quarter"}`. Completion requires
-committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. Inspect the
+committed, non-inbox intent. Committed work-items and initiatives also need their declared parent. An inbox item
+with no parent that the person reports done takes one call:
+`status="completed", changes={"commitment": "committed", "horizon": "week", "lifecycle": "archived"}`. Inspect the
 collection contract before you choose fields. A Records outcome alone never changes Planning. Never infer a
 completion or a horizon change from elapsed time: a stated outcome is evidence, and the clock is not.
 
