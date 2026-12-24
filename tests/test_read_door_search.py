@@ -13,7 +13,12 @@ import os
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
-from test_read_door_serve import OTHER, PAGE, ask  # noqa: F401 - the fixture is used by name
+from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
+    OTHER,
+    PAGE,
+    ask,
+    replaces_a_source,
+)
 from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtures are used by name
 
 from evermatter import (
@@ -155,6 +160,13 @@ def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
     assert search(reply=found, hits=[PAGE], beside=[OTHER])[0] == "served"
 
 
+def test_a_source_that_is_replaced_during_a_search_keeps_the_search_back(search, vault):
+    """Catches a hit, or a line quoted in one, of a Source that was replaced after the engine had read which ones are."""
+    assert search()[0] == "served"
+    assert search(meanwhile=lambda: replaces_a_source(vault))[::2] == ("corrections_moved", [])
+    assert search()[0] == "served", "control: the receipt itself does not hold this search back"
+
+
 def test_values_of_a_dataset_leave_only_where_the_whole_file_may(search, vault, monkeypatch):
     """Catches rows of a file that its reader may only be shown an excerpt of."""
     _deny_unrelated_folder_to_owner(vault)
@@ -217,9 +229,10 @@ def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, va
     way, reply, receipts = asked()
     assert (way, reply, len(receipts)) == ("served", own, 1)
     assert "deep" not in ask.frames[-1]["args"], "the engine is asked for the hits alone"
-    for saved in ((2, 1), (1, 2)):
+    # The third look is the one after the pack was made.
+    for looks in (((2, 1),), ((1, 2),), ((1, 1), (2, 1)), ((1, 1), (1, 2))):
         with monkeypatch.context() as patch:
-            seen = iter(((1, 1), saved))
+            seen = iter(((1, 1), *looks))
             patch.setattr(read_door_search, "commits", lambda _root, seen=seen: next(seen))
             assert asked()[::2] == ("store_moved", [])
     assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])

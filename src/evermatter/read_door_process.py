@@ -19,6 +19,7 @@ import dataclasses
 import json
 import logging
 import os
+import re
 import signal
 import subprocess
 import sys
@@ -62,6 +63,8 @@ LOCK_SECONDS = 0.2
 BUSY_SECONDS = 30.0
 
 
+#: What a reply says somewhere when it is an error. Text of a page holds these quotes only behind a backslash.
+_ERROR = re.compile(rb'"isError"\s*:\s*true|"error"\s*:')  # nosemgrep: ep-word-regex -- the protocol's own member names
 #: How many replies wait for the worker's answer at most: the copies of recalls that the ingress sends at a time, and one
 #: sample.
 HELD_REPLIES = 9
@@ -442,7 +445,7 @@ class Gate:
             attempt.served, attempt.reason = False, "error"
         finally:
             read_door.ATTEMPT.reset(token)
-        if attempt.served and (not reply or reply[0].get("status") != 200):
+        if attempt.served and (not reply or reply[0].get("status") != 200 or self._refusal(self._body(reply))):
             attempt.served, attempt.reason = False, "reply_failed"
         if attempt.served and sum(len(message.get("body", b"")) for message in reply) > read_door.REPLY_BYTES:
             # Close to the limit only, so with a receipt that over-reports: `read_door_serve` passes before it writes one.
@@ -529,7 +532,10 @@ class Gate:
                         if again:
                             compared = dataclasses.replace(compared, notice=read_door_shadow.told_of_saves(
                                 worker.body, self._body(newer) if later.served else None))
-                    compared = read_door_shadow.settled(compared, moved=moved, marked=marks is not None, again=again)
+                    # Nobody got this reply, so a second read may decide whether a change explains a page too many.
+                    at_once = sampled or first is not None or not let_in
+                    compared = read_door_shadow.settled(
+                        compared, moved=moved, marked=marks is not None, again=again, at_once=at_once)
             wrong = [] if compared is None or not sampled else read_door_shadow.forbidding(
                 compared.verdict, compared.classes)
             confirmed = first is not None and attempt.served and bool(wrong) and not moved
@@ -584,6 +590,19 @@ class Gate:
             read_door.pass_header(read_door.AGAIN, took) if repeat
             else (read_door.OUTCOME_HEADER, read_door.SERVED) if attempt.served
             else read_door.pass_header(attempt.reason, took)])
+
+    @staticmethod
+    def _refusal(body: bytes) -> bool:
+        """Whether the reply says an error, which MCP sends with the status 200. The flow never releases one, so something
+        failed after the release: the tool's own wrapper, or the server that puts the reply into its frame."""
+        if not _ERROR.search(body):
+            return False
+        from .read_door_shadow import Answer
+
+        try:
+            return Answer.read(body).refused is not None
+        except ValueError:
+            return True
 
     @staticmethod
     def _body(reply: list[dict[str, Any]]) -> bytes:

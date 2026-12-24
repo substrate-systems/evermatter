@@ -19,6 +19,7 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
+from fastmcp import FastMCP
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
 from test_service_ingress import _scope
 
@@ -185,6 +186,39 @@ def test_three_deadlines_in_a_row_or_short_memory_begin_a_rest(ends, rests):
     for end in ends:
         rest.ended(end)
     assert (rest.reason, rest.lasts(), rest.lets_in()) == (rests, rests is not None, rests is None)
+
+
+@pytest.mark.parametrize("breaks", [False, True])
+def test_a_tool_that_fails_after_the_release_leaves_the_read_to_the_worker(breaks):
+    """Catches an error that the caller gets as the answer. The flow has said by then that it served the read, and MCP sends
+    the error with the status 200."""
+    tools, claims = FastMCP("a service"), []
+
+    @tools.tool
+    def read_page(page: str) -> dict:
+        attempt = read_door.ATTEMPT.get()
+        attempt.served = True
+        attempt.taken.append(lambda: claims.append("given back"))
+        if breaks:
+            raise RuntimeError("no room for the notice")
+        return {**REPLY, "path": page, "error_count": 0, "body": 'It says {"isError": true, "error": {}}.'}
+
+    async def scenario():
+        app = tools.http_app(stateless_http=True, json_response=True)
+        body = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": "read_page", "arguments": {"page": PAGE}}}).encode()
+        scope = _scope(target="/mcp", headers=[
+            (b"host", b"localhost"), (b"content-type", b"application/json"),
+            (b"accept", b"application/json, text/event-stream"), (b"content-length", str(len(body)).encode())])
+        attempt = read_door.Attempt(started=time.monotonic() + 60)
+        async with app.router.lifespan_context(app):
+            reply = await Gate(app)._attempt(attempt, scope, body, asyncio.Event().wait)
+        return attempt, reply
+
+    attempt, reply = asyncio.run(scenario())
+    assert reply[0]["status"] == 200, "control: the status alone does not tell"
+    assert (attempt.served, attempt.reason) == ((False, "reply_failed") if breaks else (True, attempt.reason))
+    assert claims == (["given back"] if breaks else [])
 
 
 def test_a_read_waits_for_an_engine_that_is_out_of_time_three_times_and_then_not_again(on, monkeypatch):

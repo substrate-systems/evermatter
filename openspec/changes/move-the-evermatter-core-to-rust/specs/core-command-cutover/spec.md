@@ -215,14 +215,20 @@ The shadow's status SHALL name every reason that forbids a command's switch, and
 
 ### Requirement: A commit between two reads is no difference
 
-When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. A change of the person's settings, or of the rules of what a caller may see, SHALL count as a change of the store. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see.
+When the two replies differ and the store changed between the two reads, both SHALL read once more, and the read SHALL count once, by the second result. A change of the person's settings, or of the rules of what a caller may see, SHALL count as a change of the store. The same holds when they tell of a failed save differently. A second read of Python's SHALL leave its receipt and no other record of the caller's use. No change of the store SHALL excuse a difference in what a caller may see, in a reply that the caller got or in a second read.
 
 #### Scenario: The store changes between the two reads
 
 - **WHEN** the two replies differ and a commit came between the two reads
 - **THEN** both read once more, and the read counts once, by the second result
 - **AND** a read whose store changed again counts as not compared
-- **AND** a difference in what a caller may see counts in either case
+- **AND** a difference in what a caller may see counts by the second result, also when the store changed again
+
+#### Scenario: A rule closes a page while a shadow compares
+
+- **GIVEN** a read that Python answered its caller, and that the core answers for the comparison alone
+- **WHEN** the person closes a page between the two reads, and only one of the two replies names it
+- **THEN** both read once more, and the pair counts as not compared when no second answer of the core comes
 
 #### Scenario: The person changes the level between the two reads
 
@@ -334,7 +340,7 @@ When the release step keeps back a part of the core's reply, and Python did not 
 
 ### Requirement: A reply of the core leaves after its receipt
 
-While a read command is `on`, the core's reply SHALL leave only after the gate still names the writer that the read began under, and after its receipt has committed. The core SHALL NOT serve a reply that its shadow could not compare.
+While a read command is `on`, the core's reply SHALL leave only after the gate still names the writer that the read began under, and after its receipt has committed. The core SHALL NOT serve a reply that its shadow could not compare. The release step SHALL decide each page that the core records for a recall; that every page which a recall shows has such a record is checked by the comparison, and not while the core serves.
 
 #### Scenario: The core serves a read
 
@@ -346,6 +352,16 @@ While a read command is `on`, the core's reply SHALL leave only after the gate s
 
 - **WHEN** another writer takes the store over between the core's read and its receipt
 - **THEN** the core writes no receipt and passes, and Python answers
+
+#### Scenario: A Source is replaced during a read
+
+- **WHEN** a correction replaces a Source between the start of the core's read and its receipt
+- **THEN** the core writes no receipt and passes, and Python answers without that Source
+
+#### Scenario: The reply fails after its release
+
+- **WHEN** the core's reply was released, and an error comes up while the reply is put together for the caller
+- **THEN** the caller gets Python's answer and not that error
 
 ### Requirement: Python answers when the core does not
 
@@ -413,12 +429,23 @@ The core SHALL name each page and file that a search reply shows, a hit or besid
 
 ### Requirement: A search that Python cut short is no measure of the core
 
-When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. What both replies say of a hit that both hold SHALL still be compared. A difference in what a caller may see SHALL count in that case too.
+When Python tells its caller that a search is incomplete, the shadow SHALL count that search as not compared, by a reason of its own. What both replies say of a hit that both hold SHALL still be compared. A recall that Python cut short SHALL count as not compared when the two replies differ, unless the core states the same gap of its own reply. A difference in what a caller may see SHALL count in every case.
 
 #### Scenario: The service has just started
 
 - **WHEN** Python answers a search before its index is ready, and says so, and the core finds more
 - **THEN** the search counts as not compared, and neither as equal nor as different
+
+#### Scenario: Python ran out of time during a recall
+
+- **WHEN** Python cut a recall short because its time was over or a part of its search failed, and the core names a lead that Python's reply lacks
+- **THEN** the recall counts as not compared
+- **AND** an equal reply counts as equal
+
+#### Scenario: A recall that was cut short beside a page that is closed
+
+- **WHEN** Python cut a recall short, and the core's reply shows a page or a line that Python's release or the release step kept back
+- **THEN** the recall counts as a difference in what a caller may see
 
 #### Scenario: A hit that both found has another status
 
