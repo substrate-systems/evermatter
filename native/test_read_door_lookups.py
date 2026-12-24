@@ -22,7 +22,6 @@ from test_read_door_service import (
 from test_read_page_parity import built_engine  # noqa: F401 - the fixture is used by name
 
 from evermatter import access, kbdir, read_door, reply_judge
-from evermatter.vault_store.read import _REBUILDING_NOTICE
 
 pytestmark = pytest.mark.timeout(1500, method="signal")
 
@@ -103,7 +102,9 @@ def lookups(service) -> dict:
             "query_dataset", "served", lookup(service, "dataset.query", path=service.table, aggregate="sum:level")),
         "the columns of a dataset": (
             "query_dataset", "served", lookup(service, "dataset.query", path=service.table, aggregate="profile")),
-        "a dataset under raw protection": ("query_dataset", "served", lookup(service, "dataset.query", path=service.protected)),
+        # A protected file's name begins as Evermatter's own names do, and only Python decides on those.
+        "a dataset under raw protection": (
+            "query_dataset", "name_unresolved", lookup(service, "dataset.query", path=service.protected)),
         "no such dataset": ("query_dataset", "args_unported", lookup(service, "dataset.query", path=f"{notes}/none.csv")),
         "what links a page": ("connect_memory", "served", lookup(service, "connections.inbound_links", target="Retry policy")),
         "what links a page by its path": (
@@ -120,8 +121,9 @@ def lookups(service) -> dict:
             "connect_memory", "served", lookup(service, "connections.graph_context", path=service.page["path"])),
         "the context of a page": (
             "connect_memory", "served", lookup(service, "connections.context", path=service.page["path"])),
+        # The relation queue can hold reviews of a compiled note, and Python adds those to the reply.
         "relations to suggest": (
-            "connect_memory", "served", lookup(service, "connections.suggest_relations", path=service.linked["path"])),
+            "connect_memory", "not_ported", lookup(service, "connections.suggest_relations", path=service.linked["path"])),
         "relations for a draft": ("connect_memory", "served", lookup(
             service, "connections.suggest_relations", draft_title="Waiting", draft_body="Wait as in [[Retry policy]].")),
         "files": ("manage_memory_file", "served", lookup(service, "files.list", path=notes)),
@@ -131,7 +133,7 @@ def lookups(service) -> dict:
         "held files": ("review_memory", "served", lookup(service, "review.held")),
         "a registry": ("schema_memory", "served", lookup(service, "schema.inspect", subject="relations")),
         "the versions of a registry": ("schema_memory", "served", lookup(service, "schema.history", subject="relations")),
-        "a contract": ("schema_memory", "args_unported", lookup(service, "schema.inspect", name="none")),
+        "what queries can ask": ("schema_memory", "args_unported", lookup(service, "schema.inspect", subject="query-engine")),
         "the map": ("viewer_map", "served", lookup(service, "graph.map")),
         "an address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url=URL)),
         "no such address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url="https://tools.example/saws")),
@@ -191,11 +193,11 @@ def test_a_shadowed_lookup_gets_the_workers_reply_and_is_compared(service):
 
 
 def keys(part) -> Iterator[str]:
-    """Each field of a reply. A dataset's rows, and the values that are made of them, have the owner's own columns, and the
-    tags of a page have the owner's own keys."""
+    """Each field of a reply. A dataset's rows, and the values that are made of them, have the owner's own columns, the
+    tags of a page have the owner's own keys, and what is told of each page can stand under the page's path."""
     if isinstance(part, dict):
         for key, value in part.items():
-            yield key
+            yield from () if "/" in key else (key,)
             yield from () if key in ("rows", "aggregate", "tags", "summary") else keys(value)
     elif isinstance(part, list):
         for value in part:
@@ -205,9 +207,9 @@ def keys(part) -> Iterator[str]:
 def test_the_status_can_name_every_field_of_a_lookup(service):
     """Catches a judge that shows a difference in a lookup as an unknown field, so that nobody can say which it is."""
     service.running(**SHADOW)
-    unnamed = {name: [key for key in keys(said(call())) if reply_judge.name(key) == "*"]
-               for name, (way, call) in ways(service).items() if way == "served"}
-    assert unnamed == dict.fromkeys(unnamed, []) and unnamed
+    replies = {name: said(call()) for name, (way, call) in ways(service).items() if way == "served"}
+    unnamed = {name: sorted({key for key in keys(reply) if reply_judge.name(key) == "*"}) for name, reply in replies.items()}
+    assert replies and not (found := {name: some for name, some in unnamed.items() if some}), json.dumps(found)
 
 
 def test_a_lookup_that_the_engine_gives_wrongly_twice_is_a_difference_with_a_name(service):
@@ -294,10 +296,11 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
             found, way = pages.in_time(service, ways(service)[name][1])
             assert way != "served", name
             if name in linked:
-                # Python's own rows of links follow a change of access only later, and its reply says so until then.
-                assert way == "governance" and (word not in found.text or _REBUILDING_NOTICE in found.text), found.text
+                assert way == "governance", name
             else:
                 assert word not in found.text, name
+        # Python's own rows of links follow a change of access only later.
+        service.until(lambda: not any(shown[name] in ways(service)[name][1]().text for name in linked), 120)
     finally:
         rules.unlink()
 

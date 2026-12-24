@@ -127,6 +127,8 @@ _LOOKUP_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own close
     "eligible_edges", "observed_nodes", "observed_edges", "drawn_nodes", "drawn_edges", "ranking_complete", "stage",
     "limit", "notice", "lag", "degraded",
     "key", "max_comments", "omitted_candidate_count", "reporting_detail", "vault_id",
+    "arguments", "authored", "canonical", "category_key", "category_raw", "form", "immediate_replacement", "inverse", "match",
+    "object", "occurrence_key", "parent_generation", "predecessors", "requested_relation", "terms",
 })
 
 
@@ -144,6 +146,7 @@ def _names() -> frozenset[str]:
         record_page,
         retrieval_models,
     )
+    from .vocabulary import registry_specs
 
     declared = (commands.GetResponse, retrieval_models.FindEnvelope, retrieval_models.PageHit)
     # A packet has no type; its projection keeps these.
@@ -154,6 +157,8 @@ def _names() -> frozenset[str]:
             query_data.ColumnProfile)
     return (TRUTH_FIELDS | _FIELDS | _LOOKUP_FIELDS).union(
         *packet,
+        # What a registry can say of its entries, as each registry declares it.
+        *(spec.attributes for spec in registry_specs().values()),
         *(shape.__annotations__ for shape in declared),
         (field.name for shape in made for field in fields(shape)))
 
