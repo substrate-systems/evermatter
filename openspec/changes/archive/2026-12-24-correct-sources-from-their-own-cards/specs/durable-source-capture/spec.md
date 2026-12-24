@@ -15,7 +15,7 @@ A page at such a name SHALL count as an ordinary page only when it declares no M
 
 When a card of the predecessor is damaged, is a link or does not match its original, the correction SHALL refuse with `SOURCE_CARD_OUTDATED` and name the card.
 It SHALL advise a new path only when the original stands there with the recorded bytes and the caller may read it.
-A caller who may not read the card, or the original's recorded path, SHALL get the answer for an unknown Source, whether or not the original is stored.
+An unrestricted caller SHALL get this answer under every policy, also when nothing is stored at a name.
 
 #### Scenario: The Source's own card names an earlier folder
 
@@ -27,6 +27,21 @@ A caller who may not read the card, or the original's recorded path, SHALL get t
 - **WHEN** a card names a path where its original is not stored, and no file with the recorded bytes stands beside the card
 - **THEN** no refusal advises to change the path in the card
 
+#### Scenario: Only the card is at the wrong name
+
+- **WHEN** the original is intact at the path that its card records, and the card's own folder or name is wrong
+- **THEN** the refusal names the path to which the owner moves the card
+
+#### Scenario: The owner has a policy that selects by project or tag
+
+- **WHEN** the owner corrects a Source whose card is outdated or a link, or whose original is gone
+- **THEN** the refusal names the card, as in a vault without a policy
+
+### Requirement: A refusal about a card tells a restricted caller nothing withheld
+
+A restricted caller SHALL hear about a card only when the card and the path that it records each hold a file that is released to them.
+Otherwise the correction SHALL answer as for an unknown Source.
+
 #### Scenario: The original is withheld
 
 - **WHEN** a caller may read a card but not its Markdown original, which has changed or is gone
@@ -34,19 +49,26 @@ A caller who may not read the card, or the original's recorded path, SHALL get t
 
 ### Requirement: An unfinished check of a correction says so
 
-When the check of a predecessor cannot finish, the correction SHALL refuse with `SOURCE_LOOKUP_INCOMPLETE` and say to send it again.
+When a page or the index of identities fails during the check of a predecessor, the correction SHALL refuse with `SOURCE_LOOKUP_INCOMPLETE` and say to send it again.
+A busy store or an index that lags SHALL answer with its own code.
 A link at a card's name, or a name too long to have a card, SHALL NOT give that answer.
 
 #### Scenario: The identity index fails
 
-- **WHEN** the index of identities is busy or cannot be read during a correction
+- **WHEN** the index of identities cannot be read during a correction
 - **THEN** the correction refuses with `SOURCE_LOOKUP_INCOMPLETE` and writes nothing
+
+#### Scenario: The store is busy
+
+- **WHEN** the store refuses the lookup with `COLLECTION_STORE_BUSY`
+- **THEN** the correction answers with that code and writes nothing
 
 ### Requirement: A second holder of the identity refuses a correction
 
 When another canonical raw page claims the predecessor's identity, the correction SHALL refuse with `SOURCE_ID_SHARED` and name one that the caller may read.
 When the caller may read none, it SHALL answer as for an unknown Source.
-A page whose bytes a card records as its original SHALL NOT be a holder, also when that card still names an earlier path.
+A page whose bytes a card records as its original SHALL NOT be a holder, also when that card names an earlier path.
+An archived copy SHALL NOT be a holder while the index names the predecessor, so it is not looked for.
 
 #### Scenario: Two pages hold one identity
 
@@ -57,13 +79,25 @@ A page whose bytes a card records as its original SHALL NOT be a holder, also wh
 
 When the receipt's path no longer holds the successor, the resolver SHALL find it by its identity.
 When the identity index names no holder, it SHALL also look in the folders of the raw lanes that the scan rule excludes, such as `_archive`.
-It SHALL read no page outside those folders for this, and none of them when the index names a holder.
+It SHALL read no page outside those folders for this.
+The audit SHALL look the same way, once for all receipts, before it reports that a replacement is gone.
 
 #### Scenario: The successor was archived
 
 - **WHEN** a person moves a successor into an `_archive` folder and a client then reads the replaced Source or saves a note that cites it
 - **THEN** the archived successor answers, and the note keeps its source
 - **AND** the archived successor can itself be corrected by its path
+- **AND** the audit reports no missing replacement
+
+### Requirement: The look into archives tells nothing of a withheld page
+
+An unrestricted caller SHALL cause no look into archive folders when the index names a holder.
+For a restricted caller the look SHALL always run, once for each lookup by identity, and its result SHALL be dropped when the index named a holder.
+
+#### Scenario: The successor is withheld
+
+- **WHEN** a restricted caller reads a replaced Source whose successor they may not read
+- **THEN** the answer and the look are the same whether the successor is live, archived or gone
 
 ### Requirement: The successor of a metadata-only correction keeps what the call omits
 
@@ -92,7 +126,7 @@ A correction SHALL NOT be answered with an earlier Source that holds the same by
 ### Requirement: A metadata-only correction reuses the predecessor's original
 
 `capture_source` SHALL accept a correction without `files`, `content` or `passages` when the predecessor has a stored original.
-It SHALL read that original and refuse with `SOURCE_ORIGINAL_CHANGED` when its SHA-256 differs from the predecessor's recorded hash.
+It SHALL read that original and refuse with `SOURCE_ORIGINAL_CHANGED` when a binary original's SHA-256 differs from the recorded hash.
 It SHALL store those bytes as the successor's original under the predecessor's original filename and content type.
 The predecessor page and its original SHALL remain byte-identical, and every existing correction guard SHALL apply.
 
@@ -118,6 +152,11 @@ The predecessor page and its original SHALL remain byte-identical, and every exi
 
 - **WHEN** the predecessor's binary original differs from its recorded SHA-256
 - **THEN** the correction refuses with `SOURCE_ORIGINAL_CHANGED` and writes nothing
+
+#### Scenario: The stored original is withheld from the caller
+
+- **WHEN** a caller may read the predecessor but not its intact binary original
+- **THEN** the correction gives the same answer as for an original that cannot be read, and copies nothing
 
 #### Scenario: The stored Markdown original no longer matches
 
