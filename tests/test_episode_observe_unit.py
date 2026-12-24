@@ -1,5 +1,7 @@
 """Episode unit corrections reuse observation guards and same-batch witnesses."""
 
+import datetime as dt
+import re
 from pathlib import Path
 
 import pytest
@@ -162,3 +164,34 @@ def test_cross_page_target_drift_aborts_the_correction_and_its_history(
             )
         assert page.read_bytes() == before
         assert compiled_history.read(tmp_path, path=PAGE)["returned"] == 0
+
+
+@pytest.mark.parametrize("sealed", [False, True], ids=["refused when prepared", "sealed by an older version"])
+def test_an_episode_correction_that_changes_nothing_fails_and_does_not_block(vault, monkeypatch, sealed) -> None:
+    """Defect: the unchanged write left no witness, so the leaf ended `blocked` with an uncertain outcome."""
+    monkeypatch.setenv(episode_workflow.ENABLE_ENV, "1")
+    if sealed:
+        monkeypatch.setattr(curation, "_require_change", lambda validation: None, raising=False)
+    # The write also dates the page, so in file mode only a page of today stays as it is.
+    source = _page_source("## Claim\n- category: rule\n- id: stable\n\nFirst wording.")
+    _write_page(vault, source=re.sub(r"(?m)^updated: .*$", f"updated: {dt.date.today()}", source))
+    with request_scope(owner_principal(surface="mcp")):
+        unit = semantic_index.current_parent_index_state(vault, PAGE).document.units[0]
+        _record(vault)
+        proposal = _proposal("semantic_unit", [{
+            "leaf_key": "correct", "effect_revision": 1, "kind": "observe-unit",
+            "args": {"path": PAGE, "why": "Say the same again.", "observation": {
+                "unit_ref": unit.unit_ref, "expected_fingerprint": unit.fingerprint,
+                "expected_hash": _page_hash(vault / PAGE), "kind": "claim", "category": "rule",
+                "content": "First wording."}},
+        }], target=PAGE)
+        if not sealed:
+            with pytest.raises(Exception, match="CURATION_NOTHING_TO_CHANGE"):
+                _workflow(vault, action="prepare", candidate="correction", proposal=proposal)
+            return
+        _workflow(vault, action="prepare", candidate="correction", proposal=proposal)
+        _workflow(vault, action="disposition", candidate="correction", disposition="routed", reason="Say it.")
+        resumed = _workflow(vault, action="resume", input_revision=1, journal_digest=_reviewed(vault))
+    [leaf] = _candidate(resumed, "correction")["leaves"]
+    assert leaf["outcome"] not in {"blocked", "committed"}, leaf
+    assert "CURATION_OUTCOME_UNCERTAIN" not in str(resumed)
