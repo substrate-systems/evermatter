@@ -162,14 +162,18 @@ def rewrite_wikilinks_for_move(
     old_stripped = managed_relative(old_full)
     new_stripped = managed_relative(new_full)
     old_basename = old_no_ext.rsplit("/", 1)[-1]
-    if not any(form in text for name in (old_basename, *spellings) for form in header_links.written_forms(name)):
-        # Each target this move rewrites ends in the old basename, so a text without it holds none.
+    quoting = header_links.LinkQuoting(text)
+    if not (
+        any(form in text for name in (old_basename, *spellings) for form in header_links.written_forms(name))
+        or quoting.holds_escape()
+    ):
+        # Each target this move rewrites ends in the old basename, so a text without it holds none, unless
+        # the header spells it with an escape (`Caf\u00e9`).
         # A batch asks this of every referring page for every move, and the link grammar below
         # costs more than this check.
         return text, 0
     new_basename = new_text.rsplit("/", 1)[-1]
     renamed = obsidian_links.without_suffix(new_rel).rsplit("/", 1)[-1] != old_basename
-    quoting = header_links.LinkQuoting(text)
     edits: list[tuple[int, int, str]] = []
     for start, end in vault.rewritable_link_ranges(text):
         # A link's target holds no `|`, so the first one starts its alias.

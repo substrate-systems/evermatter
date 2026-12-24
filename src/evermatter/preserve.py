@@ -50,6 +50,7 @@ from . import (
     capture_metadata,
     document_identity,
     evidence_title,
+    header_links,
     indexes,
     media_capacity,
     memory_refs,
@@ -2522,7 +2523,7 @@ def set_prior_extractions(content: str, links: Sequence[str]) -> str:
     """
     if not links:
         return content
-    listed = ", ".join(json.dumps(f"[[{link}]]", ensure_ascii=False) for link in links)
+    listed = ", ".join(map(header_links.link_value, links))
     return _set_frontmatter_field(content, "prior_extractions", f"[{listed}]")
 
 

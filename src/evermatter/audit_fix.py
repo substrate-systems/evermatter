@@ -64,6 +64,7 @@ from . import (
     access,
     find_corpus,
     foreground_priority,
+    header_links,
     indexes,
     note_types,
     semantic_units,
@@ -153,13 +154,15 @@ _YAML_WIKILINK = re.compile(r"\[\[([^\]\|\n]+?)(\|[^\]\n]*)?\]\]")
 def _normalize_frontmatter_wikilinks(
     fm_text: str, vault_root: Path, resolver: WikilinkResolver
 ) -> tuple[str, list[str]]:
-    """Rewrite every wikilink inside a YAML frontmatter block to canonical form."""
+    """Rewrite every wikilink inside a YAML frontmatter block to canonical form, by its value's quoting."""
     warnings: list[str] = []
-    new_text = fm_text
-    matches = list(_YAML_WIKILINK.finditer(fm_text))
-    for m in reversed(matches):
-        target = m.group(1).strip()
-        alias = (m.group(2) or "").strip()
+    quoting = header_links.LinkQuoting(fm_text, span=(0, len(fm_text)))
+    edits: list[tuple[int, int, str]] = []
+    for m in reversed(list(_YAML_WIKILINK.finditer(fm_text))):
+        start, end = m.start() + 2, m.end() - 2
+        written = quoting.read(m.start(), fm_text[start:end])
+        target, bar, label = written.partition("|")
+        target, alias = target.strip(), (bar + label).strip()
         canonical, warning = normalize_wikilink(
             target, vault_root, resolver=resolver, strict=False
         )
@@ -169,10 +172,9 @@ def _normalize_frontmatter_wikilinks(
         rendered = render_wikilink_target(canonical, vault_root, resolver=resolver)
         if rendered == target and not alias:
             continue
-        replacement = f"[[{rendered}{alias}]]" if alias else f"[[{rendered}]]"
-        if replacement != m.group(0):
-            new_text = new_text[: m.start()] + replacement + new_text[m.end():]
-    return new_text, warnings
+        if rendered + alias != written:
+            edits.append((start, end, rendered + alias))
+    return (quoting.splice(edits[::-1]) if edits else fm_text), warnings
 
 
 def _walk_compiled_pages(vault_root: Path, kb: Path):

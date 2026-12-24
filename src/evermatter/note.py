@@ -50,6 +50,7 @@ from . import (
 from . import (
     capabilities,
     corpus_aware,
+    header_links,
     indexes,
     layout,
     memory_refs,
@@ -1710,7 +1711,7 @@ def _render_note(
     if sources:
         lines.append("sources:")
         for s in sources:
-            lines.append(f'  - "[[{s}]]"')
+            lines.append(f"  - {header_links.link_value(s)}")
     else:
         lines.append("sources: []")
 
@@ -2469,7 +2470,7 @@ def note(
         verbatim_body=_verbatim_body,
     )
     if _supersedes_target is not None:
-        marker = f'supersedes: "[[{_supersedes_target}]]"'
+        marker = f"supersedes: {header_links.link_value(_supersedes_target)}"
         if marker not in source:
             boundary = source.find("\n---\n", 4)
             if boundary == -1:

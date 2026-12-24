@@ -1,8 +1,9 @@
 """How a wikilink stands in a page's header: read through its value's YAML quoting, and written so that it reads back.
 
 A link's bytes are its text in the body. In the header they are YAML first: `'[[Anna''s page]]'` names
-`Anna's page`. The reader and every writer of a header link go through `LinkQuoting`, so the index, a rewrite and
-the pointer-write proof agree on what one link says.
+`Anna's page`. A reader or a rewrite of the page's text goes through `LinkQuoting`, so the index, a move and the
+pointer-write proof agree on what one link says. A writer that adds a header line takes its value from `link_value`;
+one that sets a parsed field leaves the quoting to the YAML writer.
 """
 
 from __future__ import annotations
@@ -43,6 +44,11 @@ def _single_quoted(text: str) -> str:
     return "'" + escaped("'", text) + "'"
 
 
+def link_value(target: str) -> str:
+    """A new header value that reads as the link to `target`."""
+    return '"' + escaped('"', f"[[{target}]]") + '"'
+
+
 def written_forms(name: str) -> tuple[str, ...]:
     """`name` and its other spellings inside a quoted header value."""
     return tuple(dict.fromkeys((name, escaped("'", name), escaped('"', name))))
@@ -60,15 +66,28 @@ class Value:
 
 
 class LinkQuoting:
-    """The quoting of each link in `text`. A page without a header that YAML reads has none."""
+    """The quoting of each link in `text`. A page without a header that YAML reads has none.
 
-    def __init__(self, text: str) -> None:
-        from .vault import _FM_PATTERN
+    `span` is where the header stands in `text`; without it the header is looked for when a link first asks.
+    """
 
+    def __init__(self, text: str, *, span: tuple[int, int] | None = None) -> None:
         self._text = text
-        header = _FM_PATTERN.match(text)
-        self._span = (0, 0) if header is None else header.span(1)
+        self._found = span
         self._values: list[Value] | None = None
+
+    @property
+    def _span(self) -> tuple[int, int]:
+        if self._found is None:
+            from .vault import _FM_PATTERN
+
+            header = _FM_PATTERN.match(self._text)
+            self._found = (0, 0) if header is None else header.span(1)
+        return self._found
+
+    def holds_escape(self) -> bool:
+        """Whether the header holds a backslash, so that a double-quoted name in it can be spelled in many ways."""
+        return "\\" in self._text and self._text.find("\\", *self._span) >= 0
 
     def value_at(self, at: int) -> Value | None:
         """The header value whose quoting a link at `at` stands in; None in the body, a comment or a block value."""

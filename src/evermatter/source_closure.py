@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from . import find as find_module
-from . import memory_refs, note_types, source_corrections, vault
+from . import header_links, memory_refs, note_types, source_corrections, vault
 from .kbdir import managed_relative
 
 PUBLIC_UNRESOLVED_LIMIT = 8
@@ -288,7 +288,9 @@ def inspect_source_closure(
 
 
 def _remove_backref(source: str, wikilink: str) -> str:
-    escaped = re.escape(wikilink)
+    # An appended item stands in double quotes, so a name with a quote mark is escaped there.
+    written = header_links.written_forms(wikilink)
+    escaped = "(?:" + "|".join(map(re.escape, written)) + ")"
     updated = re.sub(
         rf'(?m)^\s*-\s*["\']?{escaped}["\']?\s*\n?',
         "",
@@ -298,7 +300,7 @@ def _remove_backref(source: str, wikilink: str) -> str:
     if inline is None:
         return updated
     entries = [item.strip() for item in inline.group(2).split(",") if item.strip()]
-    retained = [item for item in entries if item.strip("\"'") != wikilink]
+    retained = [item for item in entries if item.strip("\"'") not in written]
     replacement = inline.group(1) + "[" + ", ".join(retained) + "]"
     return updated[: inline.start()] + replacement + updated[inline.end() :]
 

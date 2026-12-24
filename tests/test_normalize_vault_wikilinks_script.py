@@ -5,7 +5,6 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-
 SCRIPT = Path(__file__).parents[1] / "scripts" / "normalize_vault_wikilinks.py"
 
 
@@ -41,3 +40,16 @@ def test_walk_only_returns_writable_compiled_markdown(vault: Path) -> None:
 
     assert writable in walked
     assert walked.isdisjoint(protected)
+
+def test_a_header_link_is_written_by_its_quoting(vault: Path) -> None:
+    """Defect: the canonical path of a name with an apostrophe ends a single-quoted value early."""
+    page = vault / "Knowledge Base/Notes/Insights/Anna's page.md"
+    page.write_text("---\ntitle: Anna's page\n---\n# Anna's page\n", encoding="utf-8")
+    linker = page.with_name("linker.md")
+    linker.write_text("---\ntitle: Linker\nrelated: '[[Anna''s page]]'\n---\n# Linker\n", encoding="utf-8")
+
+    text, _warnings = normalize_script.normalize_file(linker, vault, normalize_script.WikilinkResolver(vault))
+
+    assert text is not None
+    header = normalize_script.parse_frontmatter(text)[0]
+    assert header["related"] == "[[Knowledge Base/Notes/Insights/Anna's page]]"

@@ -6,6 +6,7 @@ writes the new name by the quoting of its value, and finds an old name that stan
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -25,12 +26,17 @@ from test_move_follows_links_in_other_letter_case import (  # noqa: F401  (the t
 )
 
 from evermatter import (
+    audit_fix,
     duplicate_fold,
     header_links,
     move_file,
     pointer_write,
+    preserve,
+    prior_extraction,
+    replace,
     repoint_links,
     semantic_writes,
+    source_closure,
     structured_files,
 )
 from evermatter import vault as vault_module
@@ -237,3 +243,84 @@ def test_a_page_without_a_header_link_costs_no_parse(monkeypatch: pytest.MonkeyP
     text = _page("'[[Other]]'", body=f"{LINK} and [[Anna''s \\ page]]")
     vault_module._scan_wikilinks(text)
     assert semantic_writes.rewrite_wikilinks_for_move(text, OLD, _renamed("Anna's"))[1] == 1
+
+
+def _header(text: str) -> dict:
+    match = vault_module._FM_PATTERN.match(text)
+    assert match is not None
+    return yaml.safe_load(match.group(1))
+
+
+@pytest.mark.parametrize("escape", [r"\u00e9", r"\xe9", r"\U000000e9"])
+def test_a_move_follows_a_name_that_the_header_spells_with_an_escape(root: Path, escape: str) -> None:  # noqa: F811
+    """Defect: the inbound scan names the page, and the move then leaves its link as it is without a report."""
+    old, linker = _renamed("Caf\u00e9"), KINDS["note"]
+    cases._save(root, {old: BUTTER.replace("Butter", "Caf\u00e9"), linker: _page(f'"[[Notes/Food/Caf{escape}]]"')})
+    assert [path for path, _raw in cases._links(root, old)] == [linker]
+
+    _preview, result = cases._move(root, old, _renamed("Bar"))
+
+    assert _related(cases._bytes(root, linker)) == "[[Notes/Food/Bar]]"
+    assert result["wikilinks_updated"] == 1
+
+
+MARKED = ['A "b" c', "Anna's", "A, B", "It's \"so\""]
+
+
+@pytest.mark.parametrize("name", MARKED)
+def test_every_writer_of_a_new_header_link_writes_one_that_reads_back(tmp_path: Path, name: str) -> None:
+    """Defect: a name with a double quote mark ends the value early, and no reader parses the header."""
+    link, page = f"[[{NOTES}/{name}]]", "---\ntitle: Old\nstatus: active\n---\n# Old\n"
+    target = link[2:-2]
+
+    marked = _header(replace._mark_superseded(page, target, "2026-01-01"))
+    assert (marked["status"], marked["superseded_by"]) == ("superseded", [link])
+    twice = _header(replace._mark_superseded(replace._mark_superseded(page, "First", "2026-01-01"), target, "2026-01-01"))
+    assert twice["superseded_by"] == ["[[First]]", link]
+    assert _header(replace._inject_supersedes(page, target))["supersedes"] == link
+    kept = prior_extraction.render(
+        "---\ntype: source\n---\n# Talk\n", artifact_name="talk.mp3", sidecar_link=target, ordinal=1,
+        date_iso="2026-01-01", text="words",
+    )
+    assert _header(kept)["superseded_by"] == [link]
+    listed = preserve.set_prior_extractions(page, [target, "Other"])
+    assert _header(listed)["prior_extractions"] == [link, "[[Other]]"]
+
+
+@pytest.mark.parametrize("name", MARKED)
+@pytest.mark.parametrize("shape", ["'{}'", '"{}"', "{}"])
+def test_the_fix_pass_writes_a_canonical_header_link_by_its_quoting(tmp_path: Path, name: str, shape: str) -> None:
+    page = tmp_path / _renamed(name)
+    page.parent.mkdir(parents=True)
+    page.write_text(f"---\ntitle: {json.dumps(name)}\n---\n# Page\n")
+    style = shape[0] if shape != "{}" else ""
+    written = shape.format(header_links.escaped(style, f"[[{name}|{name}]]"))
+    header = f"related: {written}\nnote: \"It's\""
+
+    fixed, warnings = audit_fix._normalize_frontmatter_wikilinks(
+        header, tmp_path, vault_module.WikilinkResolver(tmp_path)
+    )
+
+    assert not warnings and fixed != header
+    read = yaml.safe_load(fixed)
+    assert read["related"] in (f"[[{NOTES}/Food/{name}|{name}]]", [[f"{NOTES}/Food/{name}|{name}"]])
+    assert read["note"] == "It's"
+
+
+@pytest.mark.parametrize("name", MARKED)
+def test_a_source_loses_the_back_reference_that_the_fold_in_wrote(name: str) -> None:
+    link = f"[[{NOTES}/{name}]]"
+    for text in ("---\ntitle: S\ningested_into: []\n---\n# S\n", "---\ntitle: S\ningested_into:\n- '[[Other]]'\n---\n# S\n"):
+        before = _header(text)["ingested_into"]
+        added = vault_module.append_frontmatter_list_item(text, "ingested_into", link)
+        assert _header(added)["ingested_into"] == [*before, link]
+        if name != "A, B":  # the flow form is split at commas
+            assert _header(source_closure._remove_backref(added, link))["ingested_into"] == before
+
+
+def test_a_scan_without_an_escape_never_looks_for_the_header(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Defect: the inbound scan of every page pays for a header pattern that only an escaped link needs."""
+    text = _page(f"'{LINK}'", body=f"{LINK} and more")
+    monkeypatch.setattr(header_links.LinkQuoting, "_span", property(lambda self: pytest.fail("the header was looked for")))
+    assert len(vault_module._scan_wikilinks(text)) == 2
+    assert semantic_writes.rewrite_wikilinks_for_move(text, _renamed("Other"), _renamed("New")) == (text, 0)

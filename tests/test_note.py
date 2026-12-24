@@ -10,6 +10,7 @@ import pytest
 
 from evermatter import note as note_module
 from evermatter import relation_review
+from evermatter import vault as vault_module
 
 TODAY = dt.date(2026, 5, 18)
 
@@ -85,6 +86,22 @@ def test_note_renders_links_for_kb_rooted_obsidian_vault(vault: Path) -> None:
     assert "[[Knowledge Base/" not in written
     source_text = (vault / f"{source}.md").read_text(encoding="utf-8")
     assert f"[[Notes/Insights/{Path(result.path).stem}]]" in source_text
+
+
+def test_a_source_name_with_a_quote_mark_leaves_the_new_note_readable(vault: Path) -> None:
+    """Defect: the quote mark ends the value early, so no reader parses the new note's header."""
+    known = "Knowledge Base/Sources/Articles/2026-05-04-best-egcg-supplements"
+    source = 'Knowledge Base/Sources/Articles/The "best" supplements'
+    (vault / f"{source}.md").write_bytes((vault / f"{known}.md").read_bytes())
+
+    result = note_module.note(
+        vault, content="## Claim\n\nIt works.\n", note_type="insight", title="Quoted source", sources=[source],
+        status="draft", today=TODAY, _supersedes_target='Notes/The "old" one',
+    )
+
+    written = vault_module.parse_frontmatter((vault / result.path).read_text(encoding="utf-8"), strict=True)[0]
+    assert written["sources"] == [f"[[{source}]]"]
+    assert written["supersedes"] == '[[Notes/The "old" one]]'
 
 
 def test_note_body_with_no_h1_gets_canonical_title(vault: Path) -> None:

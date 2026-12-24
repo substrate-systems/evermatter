@@ -41,21 +41,23 @@ SRC = HERE.parent / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from evermatter import access  # noqa: E402
+from evermatter import (  # noqa: E402
+    access,
+    indexes,
+)
 from evermatter import audit as audit_module  # noqa: E402
-from evermatter import indexes  # noqa: E402
+from evermatter.audit_fix import (  # noqa: E402
+    _normalize_frontmatter_wikilinks as normalize_frontmatter_wikilinks,
+)
 from evermatter.vault import (  # noqa: E402
     PlannedWrite,
     WikilinkResolver,
     batch_atomic_write,
     kb_root,
     normalize_body_wikilinks,
-    normalize_wikilink,
     parse_frontmatter,
-    render_wikilink_target,
     resolve_vault,
 )
-
 
 # Skip append-only and infrastructure subtrees entirely. Per-vault readonly and
 # excluded policy is checked separately through ``access_tier`` below.
@@ -97,44 +99,6 @@ def _walk(dir_: Path, vault_root: Path):
             and _is_writable_tree(vault_root, child)
         ):
             yield child
-
-
-# Wikilink value inside YAML: `"[[<target>]]"` or `'[[<target>]]'` or bare.
-_YAML_WIKILINK = re.compile(r'\[\[([^\]\|\n]+?)(\|[^\]\n]*)?\]\]')
-
-
-def normalize_frontmatter_wikilinks(
-    fm_text: str, vault_root: Path, resolver: WikilinkResolver
-) -> tuple[str, list[str]]:
-    """Rewrite every wikilink inside a YAML frontmatter block.
-
-    Frontmatter wikilinks live in fields like `sources:`, `related:`,
-    `supersedes:`, `superseded_by:`, `ingested_into:`. We use a simple text
-    rewrite — any `[[...]]` is canonicalized in place. The YAML alias
-    syntax doesn't conflict because `[[...]]` is not standard YAML.
-    """
-    warnings: list[str] = []
-    new_text = fm_text
-    matches = list(_YAML_WIKILINK.finditer(fm_text))
-    for m in reversed(matches):
-        target = m.group(1).strip()
-        alias = (m.group(2) or "").strip()
-        canonical, warning = normalize_wikilink(
-            target, vault_root, resolver=resolver, strict=False
-        )
-        if warning:
-            warnings.append(warning)
-            continue
-        rendered = render_wikilink_target(canonical, vault_root)
-        if rendered == target and not alias:
-            continue
-        if alias:
-            replacement = f"[[{rendered}{alias}]]"
-        else:
-            replacement = f"[[{rendered}]]"
-        if replacement != m.group(0):
-            new_text = new_text[: m.start()] + replacement + new_text[m.end():]
-    return new_text, warnings
 
 
 def normalize_file(
