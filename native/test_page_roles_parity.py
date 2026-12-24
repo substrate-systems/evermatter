@@ -41,6 +41,7 @@ from evermatter import (
     read_door_serve,
     read_engine_client,
     reserved_paths,
+    skill_block,
     skill_files,
     source_corrections,
 )
@@ -621,6 +622,8 @@ def test_a_page_with_a_mount_in_its_way_is_left_to_python(request):
             oracle, served = await both(page)
             same_reply(oracle, served, "before a mount")
             assert [file["path"] for file in oracle["skill"]["files"]] == ["private/letter.txt"]
+            unlisted = {name: value for name, value in oracle["skill"].items() if name != "files"}
+            unlisted["files_unchecked"] = skill_block.FILES_UNCHECKED
             for place in (f"{TIDE}/private", letter, TIDE, SKILLS, LEDGERS):
                 at = root / place
                 await asyncio.to_thread(subprocess.run, ["mount", "--bind", at, at], check=True)
@@ -633,7 +636,7 @@ def test_a_page_with_a_mount_in_its_way_is_left_to_python(request):
                 if place == LEDGERS:
                     assert oracle["approval"] == "unapproved", "Python says so of a ledger that it cannot open"
                 else:
-                    assert "files" not in oracle.get("skill", {}), place
+                    assert oracle["skill"] == unlisted, place
             reserved_paths.invalidate_identity_catalogue(root)
             same_reply(*await both(page), "after the last mount")
 

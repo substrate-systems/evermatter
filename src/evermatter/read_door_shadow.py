@@ -88,11 +88,13 @@ STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN, MARKS_UNKNOWN = (
     "store_moved", "notice_differed", "notice_unknown", "marks_unknown")
 #: Those of them after which both read once more.
 _ASKED_AGAIN = (STORE_MOVED, NOTICE_DIFFERED, NOTICE_UNKNOWN)
-#: The verdict on a read whose worker could not count yet what cites the page: a start of the worker, no fault of the
-#: engine, and no comparison either.
+#: The verdict on a read whose worker could not count yet what cites the page, or not list a skill's files: a start of
+#: the worker, no fault of the engine, and no comparison either.
 WORKER_WARMING = "worker_warming"
 #: What such a worker says in place of the list. No other key stands beside the state.
 _NOT_COUNTED = ({"state": "unavailable"}, {"state": "warming"})
+#: The fields of a skill's block that such a worker has no answer for.
+_FILES = ("files", "files_omitted", "files_omitted_exact", "files_unchecked")  # nosemgrep: ep-word-set -- the block's own fields
 #: Stands in the place of a reason in the row of a reply that the door served. No share of the answered reads counts it.
 SAMPLED = read_door.SERVED.decode("ascii")
 #: The class of two replies that tell of failed saves differently, also when both are asked twice.
@@ -214,6 +216,14 @@ def _uncounted(mine: Any, its: Any) -> bool:
     return isinstance(block := its.get("cited_by"), dict) and block.get("state") == "ready"
 
 
+def _unlisted(mine: Any, its: Any) -> bool:
+    """Whether only the engine could list the files of the skill that the page is. An engine that says the same of itself
+    is not excused, and neither is one without a block."""
+    ours, theirs = (reply.get("skill") if isinstance(reply, dict) else None for reply in (mine, its))
+    return (isinstance(ours, dict) and isinstance(theirs, dict)
+            and "files_unchecked" in ours and "files_unchecked" not in theirs)
+
+
 @dataclass(frozen=True)
 class Compared:
     verdict: str
@@ -270,8 +280,14 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
         left = [mark for mark in left if mark != cold]
         if isinstance(mine, dict) and isinstance(its, dict):
             mine, excused = _warm(mine, its)
-    if uncounted := _uncounted(mine, its):
+    warming = []
+    if _uncounted(mine, its):
+        warming.append("$.reply.cited_by")
         mine, its = ({name: value for name, value in reply.items() if name != "cited_by"} for reply in (mine, its))
+    if _unlisted(mine, its):
+        warming.append("$.reply.skill.files")
+        mine, its = ({**reply, "skill": {name: value for name, value in reply["skill"].items() if name not in _FILES}}
+                     for reply in (mine, its))
     diffs = reply_judge.classify(
         {"reply": mine, "intents": {"marks": left}}, {"reply": its, "intents": {"marks": kept}}, reply_judge.name)
     if ours.refused != theirs.refused:
@@ -281,9 +297,9 @@ def compare(worker: bytes, door: bytes, marks: tuple[list[str], list[str]] | Non
             {"reply": ours.around, "intents": {}}, {"reply": theirs.around, "intents": {}}, reply_judge.name)
     classes = [diff.cls for diff in diffs]
     classes += _alone(kept_back or {}, None if marks is None else marks[0])
-    if uncounted and not classes:
-        return Compared(WORKER_WARMING, ("$.reply.cited_by", *excused), notice)
-    if uncounted:
+    if warming and not classes:
+        return Compared(WORKER_WARMING, (*warming, *excused), notice)
+    if warming:
         classes.append(WORKER_WARMING)
     if excused and not classes:
         return Compared(read_door.COLD_TITLES, tuple(excused), notice)

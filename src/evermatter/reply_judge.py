@@ -67,7 +67,8 @@ UNNAMED = "*"
 _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter's own closed schemas
     "_meta", "annotations", "id", "isError", "jsonrpc", "result", "structuredContent", "type",
     "intents", "marks", "repeats", "reply",
-    "collections", "epistemic_status", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref",
+    "collections", "epistemic_status", "files", "files_unchecked", "follow", "hash", "incomplete", "message", "pictures",
+    "pictures_unchecked", "ref", "skill", "skills",
 })
 
 
