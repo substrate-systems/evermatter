@@ -286,7 +286,7 @@ This covers the values that the word index holds: names, and values of a few wor
 
 ### Requirement: A word that is not shown is named with its lists
 
-For each word that `limits` names, it SHALL name at most two lists that hold it in a row that the reply does not show. The named lists are examples: whenever `limits` or `user_summary` names one, it SHALL say that further lists may hold the word, and it SHALL NOT say or suggest that the named lists are all. A word without a named list SHALL stand apart from the words that have one. It SHALL say how to read the rows: the Records query on every list that may hold the word, with a filter on a text field. A list that the caller may not see SHALL never be named. When no list can be named, `limits` SHALL still name the word.
+For each word that `limits` names, it SHALL name at most two lists that hold it in a row that is not shown, as examples: whenever a list is named, the reply SHALL say that further lists may hold the word. A word without a named list SHALL stand apart. `limits` SHALL describe the Records query, on every list that may hold the word, with a filter on a text field. A list that the caller may not see SHALL never be named. When no list can be named, `limits` SHALL still name the word.
 
 #### Scenario: One list holds the word
 
