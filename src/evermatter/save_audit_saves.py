@@ -64,6 +64,8 @@ class Found:
     results: set[str] = field(default_factory=set)
     #: How many saves of the window Python made after the core had been asked for them (`save_settle.turn`).
     by_python: int = 0
+    #: How many saves of the window lost their reply to a removal (`save_clean`), so nothing says what they wrote.
+    cleaned: int = 0
 
 
 def made_ms(token: str) -> int:
@@ -144,6 +146,9 @@ def read(conn: sqlite3.Connection, order: Order) -> Found:
             continue
         if raw == save_settle.BY_PYTHON.encode():
             found.by_python += is_due
+            continue
+        if raw == save_settle.CLEANED.encode():
+            found.cleaned += is_due
             continue
         try:
             save = _read_result(token, raw)
