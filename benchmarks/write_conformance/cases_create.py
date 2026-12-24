@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from .cases import _ALONE, _DELIVERIES, READ, SAVED, Case, Row, Step, _page
+from .cases import _ALONE, _DELIVERIES, _REFUSED, READ, SAVED, Case, Row, Step, _page
 
 
 def _first(title: str, key: list[str], item: dict[str, Any], *, expect: str = SAVED, meanwhile: Any = (),
@@ -49,7 +49,7 @@ CASES: tuple[Case, ...] = (
     Case("add_record/new_collection_reserved_names", (
         _first("Pier types", ["buoy"], {"buoy": "north", "type": "wooden"}, expect="RESERVED_RECORD_FIELD"),
         _first("Pier versions", ["buoy"], {"buoy": "north", "schema_version": 3}, expect="RESERVED_RECORD_FIELD"),
-    )),
+    ), python=_REFUSED),
     Case("add_record/new_collection_meanwhile_page", (
         _first("Anchor yards", ["yard"], {"yard": "east"}, meanwhile=(_page("Anchor yard notes", 0xE2),)), _rows("Anchor yards"),
     )),

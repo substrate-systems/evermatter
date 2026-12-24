@@ -381,7 +381,7 @@ def _request(monkeypatch, manager: Asked, who: RequestPrincipal, policy: list[st
     monkeypatch.setattr(read_engine_client, "governance_digest", lambda _root: policy[-1])
     monkeypatch.setattr(read_engine_client, "principal_frame", lambda *_a: {})
     with request_scope(who):
-        return save_route._request(manager, Path("/invented vault"), "add_observation", T, key="key", public_key="key")
+        return save_route._request(manager, Path("/invented vault"), "add_observation", T, {}, key="key", public_key="key")
 
 
 def test_the_core_hears_the_policy_from_before_its_state_was_read(monkeypatch):
@@ -603,7 +603,7 @@ class Worker:
         put(save_route, "is_on", lambda _command: self.switched)
         put(save_route, "BUDGET_MS", 90)
         put(save_route, "_REST_SECONDS", 0.05)
-        put(save_route, "_state", lambda *_a: {})
+        put(save_route, "_state", lambda *_a, **_k: {})
         put(save_route.Route, "_keep_fresh", lambda _route: None)
         put(save_protocol, "SaveClient", partial(save_protocol.SaveClient, hard_bound_ms=60, retry_after=0.0))
         put(save_settle, "CORE_HOLD_SECONDS", 0.15)

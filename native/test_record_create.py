@@ -354,8 +354,10 @@ def test_only_a_served_store_states_a_create(vault_root):  # noqa: F811
 FAULT = """
 import os
 from pathlib import Path
+from evermatter import save_route
 from evermatter.collection_store import admission, connection
 
+save_route._OPEN = tuple(save_route.commands())  # the commands that a release still keeps in the service too
 publish = admission._publish_current_epoch
 
 def publishing(session, writer, token, **options):

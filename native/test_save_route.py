@@ -441,10 +441,14 @@ def test_what_changes_beside_the_store_in_a_save_gives_the_row_to_python(
 
     def refused() -> bool:
         """Whether the row met the change. A core that gives it back earlier, for a page of the collection that is not
-        written yet, leaves the fault for the next row."""
+        written yet, leaves the fault for the next row.
+
+        The service puts the path of a collection for its title before the save, so a title that is taken later changes
+        nothing for such a row. A row that may start its collection keeps the title until the save."""
         before, field = _made(service, "add_record"), f"mast_{len(saved)}"
         fault.write_text(point)
-        reply = moor({field: 2}, options={"new_fields": [field]}) if point == "involvement" else moor()
+        reply = moor({field: 2}, options={"new_fields": [field]}) if point == "involvement" else moor(
+            new_collection={"natural_key": ["buoy"]})
         if "error" not in reply:
             assert fault.exists(), (f"saved over the change of the {point}", reply, _made(service, "add_record") - before)
             time.sleep(1)
