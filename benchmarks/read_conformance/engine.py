@@ -246,27 +246,31 @@ class Engine:
                 raise SystemExit("the engine read no recall's index in time")
             await asyncio.sleep(0.2)
 
-    async def ask(self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]]) -> Answer:
-        """The engine's answer to the owner, the only caller whose reads the door gives to an engine.
+    async def ask(
+        self, op: str, leaf: dict[str, Any], call: Callable[[], Awaitable[Any]], *, view: str | None = None,
+    ) -> Answer:
+        """The engine's answer to the owner, the only caller whose reads the door gives to an engine, under the read
+        view that the case selects, if any.
 
-        A recall, and a search whose hits the door packs, are asked through ``call``, the server's own call of the tool.
+        A recall, and a search whose hits the door packs, are asked through ``call``, the server's own call of the tool,
+        which carries the case's view in its meta.
         """
         if op != "recall" and not leaf.get("deep"):
-            return self._asked(op, leaf)
+            return self._asked(op, leaf, view=view)
         try:
             answer, reply = await _called(self._client, op, call)
         except read_door_serve.Pass as passed:
             return Answer("fallback", passed.reason, None, [], [], None, {})
         return _answered(answer, reply)
 
-    def _asked(self, op: str, leaf: dict[str, Any]) -> Answer:
+    def _asked(self, op: str, leaf: dict[str, Any], *, view: str | None = None) -> Answer:
         asking = threading.get_ident()
 
         def client() -> read_engine_client.ReadEngineClient | None:
             """The engine for this thread alone: the store's own thread would grant it the store under another epoch."""
             return self._client if threading.get_ident() == asking else None
 
-        with (principal.request_scope(principal.owner_principal(surface="mcp")),
+        with (principal.request_scope(principal.owner_principal(surface="mcp").with_read_view(view)),
               capabilities.active_surface(_PUBLIC),
               command_surface.rendering_scope(read_door_serve._tool(_COMMANDS[op].name)),  # noqa: SLF001
               mock.patch.object(read_engine_client, "client", client)):

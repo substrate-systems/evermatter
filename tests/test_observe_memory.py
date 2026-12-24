@@ -2121,6 +2121,26 @@ def test_supersede_accepts_the_returned_unit_ref_and_refuses_another_notes_ref(
     assert "Opens at ten." in page.read_text(encoding="utf-8")
 
 
+def test_supersede_accepts_the_path_unit_ref_of_a_note_without_an_id(tmp_path: Path) -> None:
+    """A note without an id returns a path `unit_ref`; an agent passes it back unchanged."""
+    source = _page_source("# Observe\n\n## Observations\n\n- [rule] Opens at nine. ^opening\n")
+    page = _write_page(tmp_path, source=source.replace(f"exomem_id: {PAGE_ID}\n", ""))
+    unit_ref = commands.op_read_memory(tmp_path, path=PAGE, units=True)["units"][0]["unit_ref"]
+    assert memory_refs.parse_memory_ref(unit_ref.partition("#")[0]) is None
+    call = dict(
+        path=PAGE, operation="supersede", content="Opens at ten.", reason="The hours changed.",
+    )
+    # Another page can use the same anchor; its path reference must not land here.
+    elsewhere = unit_ref.replace("observe.md#", "other.md#")
+    with pytest.raises(ValueError, match="belongs to another note"):
+        commands.op_observe_memory(tmp_path, unit=elsewhere, **call)
+
+    result = commands.op_observe_memory(tmp_path, unit=unit_ref, **call)
+
+    assert result["mutated"]
+    assert "Opens at ten." in page.read_text(encoding="utf-8")
+
+
 def test_the_no_match_refusal_lists_the_forms_a_unit_may_be_named_by(tmp_path: Path) -> None:
     _write_page(
         tmp_path, source=_page_source("# Observe\n\n## Observations\n\n- [rule] Opens. ^opening\n"),

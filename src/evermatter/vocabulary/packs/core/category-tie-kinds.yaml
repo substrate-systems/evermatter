@@ -1,0 +1,14 @@
+# Tie kinds say how a widened search follows a category tie. They ship with Evermatter: a vault adds none.
+# `direction` and `reach` are closed values that code implements; the schema accepts only the two pairs below.
+# The label opens the reason a related hit carries, followed by the asked category.
+schema_version: 1
+registry: category-tie-kinds
+entries:
+  kind_of:
+    label: a kind of
+    description: The tie's from category is a narrower kind of its to category. A widened search for the broader category adds the narrower ones, to any depth; a search for the narrower one adds nothing broader.
+    attributes: {direction: directed, reach: transitive}
+  related:
+    label: related to
+    description: The two categories are related. A widened search for either adds the other, one step only.
+    attributes: {direction: symmetric, reach: one_step}

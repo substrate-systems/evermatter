@@ -783,7 +783,8 @@ def test_a_search_that_asks_for_no_group_returns_no_group_fields(tmp_path: Path)
         {"$or": [{"unit.dimension": {"$eq": "currency"}}, {"unit.kind": {"$eq": "claim"}}]},
     ):
         reply = _search(vault, filters, deep=True)
-        assert sorted(reply) == ["hits", "pack", "user_summary"], filters
+        # A unit filter search's complete list adds its `total` and `total_exact`, which are not group fields.
+        assert sorted(set(reply) - {"total", "total_exact"}) == ["hits", "pack", "user_summary"], filters
         assert reply["user_summary"] == f"Found {len(reply['hits'])} matches.", filters
         assert "groups" not in reply["pack"], filters
         for hit in reply["hits"]:

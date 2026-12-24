@@ -19,6 +19,7 @@ from urllib.parse import unquote
 from . import (
     access,
     capabilities,
+    context_refs,
     edit,
     find,
     markdown_regions,
@@ -1421,10 +1422,19 @@ def _unit_id_of_own_reference(document: Any, unit: str) -> str:
     if not memory_refs.names_reference(unit):
         return unit
     parent, separator, fragment = unit.rpartition("#")
-    named = memory_refs.parse_memory_ref(parent) if separator else None
-    if named is None or not document.parent_ref:
+    if not separator or not document.parent_ref:
         return unit
-    if named != memory_refs.parse_memory_ref(document.parent_ref):
+    named = memory_refs.parse_memory_ref(parent)
+    own_id = memory_refs.parse_memory_ref(document.parent_ref)
+    if named is None and own_id is not None:
+        # A path reference to a note that has an id now: leave it to the id or anchor lookup.
+        return unit
+    # A note without an id issues a path reference; compare it in the stored scheme, as ids are.
+    if named is not None:
+        own = named == own_id
+    else:
+        own = context_refs.stored(parent) == context_refs.stored(document.parent_ref)
+    if not own:
         raise ObserveMemoryError(
             "UNIT_NOT_FOUND",
             f"unit {unit} belongs to another note ({parent}); "

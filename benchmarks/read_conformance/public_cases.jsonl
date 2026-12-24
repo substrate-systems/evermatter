@@ -76,6 +76,18 @@
 {"args": {"query": "Old tide chart"}, "fixture": "open", "id": "search-trashed-title", "op": "search", "principal": "owner"}
 {"args": {"query": "mooring checklist"}, "fixture": "governed", "id": "search-withheld-page", "op": "search", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "governed", "id": "search-in-governed-vault", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-first-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"page": 2}, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-continued-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"built": true}, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-changed", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-first-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"page": 2}, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-continued-page", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["findng"]}}, "fixture": "signals", "id": "search-near-categories", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true}}, "fixture": "signals", "id": "search-list-categories", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-tiers", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": "ul1.notminted", "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-continuation-not-minted", "op": "search", "principal": "owner"}
+{"args": {"more": "rp1.notminted", "query": "harbor"}, "fixture": "signals", "id": "search-ranked-continuation-not-minted", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"of": {"limit": 2, "options": {"categories": ["finding"]}}, "page": 2}, "options": {"categories": ["sighting"]}}, "fixture": "signals", "id": "search-continuation-of-another-search", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "list_categories": true, "widen_categories": true}}, "fixture": "signals", "id": "search-widen-with-list-categories", "op": "search", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": [{"column": "item", "op": "eq", "value": "anchor"}]}, "fixture": "open", "id": "records-filter-no-match", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": [{"column": "no_such_column", "op": "eq", "value": "x"}]}, "fixture": "open", "id": "records-filter-unknown-column", "op": "records", "principal": "owner"}
 {"args": {"collection": "Harbor deliveries", "filters": {"item": "rope"}}, "fixture": "open", "id": "records-filter-wrong-shape", "op": "records", "principal": "owner"}
@@ -117,3 +129,46 @@
 {"args": {"collection": "Harbor deliveries"}, "fixture": "file", "id": "file-mode-records", "op": "records", "principal": "owner"}
 {"args": {"query": "harbor tide"}, "fixture": "file", "id": "file-mode-search", "op": "search", "principal": "owner"}
 {"args": {"turn": "What do we know about the harbor tides?"}, "fixture": "file", "id": "file-mode-recall", "op": "recall", "principal": "owner"}
+{"args": {"limit": 5, "more": {"page": 2}, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-last-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"built": true}, "query": "harbor"}, "fixture": "signals", "id": "search-ranked-changed", "op": "search", "principal": "owner"}
+{"args": {"limit": 50, "more": {"page": 2}, "options": {"result_level": "unit"}, "query": "gull"}, "fixture": "signals", "id": "search-ranked-pool-end", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["sighting"]}}, "fixture": "signals", "id": "search-unit-list-whole", "op": "search", "principal": "owner"}
+{"args": {"limit": 4, "more": {"built": true}, "options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-changed-last-page", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-first-page-cut", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": {"page": 4}, "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-related-page", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "widen_categories": true}, "query": "harbor"}, "fixture": "signals", "id": "search-widened-ranked-by-text", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "result_level": "page", "widen_categories": true}}, "fixture": "signals", "id": "search-widened-page-search", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "mode": "keyword", "widen_categories": true}, "query": "harbor"}, "fixture": "signals", "id": "search-widened-keyword-no-match", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "mode": "keyword", "widen_categories": true}, "query": "terns"}, "fixture": "signals", "id": "search-widened-keyword-query", "op": "search", "principal": "owner"}
+{"args": {"options": {"widen_categories": true}}, "fixture": "signals", "id": "search-widen-without-categories", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "result_level": "passage", "widen_categories": true}}, "fixture": "signals", "id": "search-widen-passage", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"]}, "projects": ["quay"]}, "fixture": "signals", "id": "search-near-categories-tie-first", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "mode": "keyword"}, "query": "terns"}, "fixture": "signals", "id": "search-near-categories-not-counted", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["sighting", "finding"], "list_categories": true}}, "fixture": "signals", "id": "search-list-categories-named", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["7"], "list_categories": true}}, "fixture": "signals", "id": "search-list-categories-invalid-category", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true}, "query": "harbor"}, "fixture": "signals", "id": "search-list-categories-with-query", "op": "search", "principal": "owner"}
+{"args": {"more": "ul1.notminted", "options": {"list_categories": true}}, "fixture": "signals", "id": "search-list-categories-with-more", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true, "result_level": "page"}}, "fixture": "signals", "id": "search-list-categories-not-countable", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "relations": ["part_of"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-relation-check", "op": "search", "principal": "owner"}
+{"args": {"filters": {"unit.dimension": {"$eq": "order"}}, "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-dimension-check", "op": "search", "principal": "owner"}
+{"args": {"limit": 100, "options": {"result_level": "unit"}, "query": "gull"}, "fixture": "signals", "id": "search-ranked-first-page-at-pool-depth", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"]}, "projects": ["nowhere"]}, "fixture": "signals", "id": "search-unit-list-empty", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"]}}, "fixture": "signals", "id": "search-unit-list-whole-without-near", "op": "search", "principal": "owner"}
+{"args": {"more": "ul1.pmrgcir2ebntalbaeizdamrwfuydcljqgercyibcjfxhg2lhnb2hgl3yfzwwiirmeayf2lbaejtseoraeiydambqgaydambqgaydambqgaycelbaejyceoragewcaitsei5cairvgi4wkmbrgrrtiyzyg4zdooldeiwcaitwei5caml5", "query": "harbor"}, "fixture": "signals", "id": "search-continuation-this-search-cannot-continue", "op": "search", "principal": "owner"}
+{"args": {"limit": 1, "more": {"page": 2}, "query": "terns"}, "fixture": "signals", "id": "search-ranked-continued-empty", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "options": {"categories": ["tally"]}}, "fixture": "signals", "id": "search-unit-list-first-page-total-not-exact", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true}, "projects": ["nowhere"]}, "fixture": "signals", "id": "search-list-categories-none-in-use", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": [""], "list_categories": true}}, "fixture": "signals", "id": "search-list-categories-no-category-name", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["c000", "c001", "c002", "c003", "c004", "c005", "c006", "c007", "c008", "c009", "c010", "c011", "c012", "c013", "c014", "c015", "c016", "c017", "c018", "c019", "c020", "c021", "c022", "c023", "c024", "c025", "c026", "c027", "c028", "c029", "c030", "c031", "c032", "c033", "c034", "c035", "c036", "c037", "c038", "c039", "c040", "c041", "c042", "c043", "c044", "c045", "c046", "c047", "c048", "c049", "c050", "c051", "c052", "c053", "c054", "c055", "c056", "c057", "c058", "c059", "c060", "c061", "c062", "c063", "c064"], "list_categories": true}}, "fixture": "signals", "id": "search-list-categories-too-many", "op": "search", "principal": "owner"}
+{"args": {"limit": 5, "more": "rp1.pmrgcir2earcelbaejtceoraeircyibcoarduibqfqqce4rchiqceyrsgmzggyjqme2tembrhe4gmyrcfqqce4zchiqceirmearhmir2eayx2", "query": "terns"}, "fixture": "signals", "id": "search-ranked-page-without-seen-hits-last", "op": "search", "principal": "owner"}
+{"args": {"limit": 5, "more": "rp1.pmrgcir2earcelbaejtceoraeircyibcoarduibqfqqce4rchiqcenrrg42wmzjqmnqtemjuhe4dayrcfqqce4zchiqceirmearhmir2eayx2", "query": "zzqx"}, "fixture": "signals", "id": "search-ranked-page-without-seen-hits-empty", "op": "search", "principal": "owner"}
+{"args": {"limit": 50, "more": "rp1.pmrgcir2earcelbaejtceoraeiydambqgaydambqgaydambqgaycelbaejyceorageydambmearheir2eargizrxgzrgcztcga2tknzvmuzwmirmearhgir2earcelbaej3ceoragf6q", "options": {"result_level": "unit"}, "query": "gull"}, "fixture": "signals", "id": "search-ranked-continued-empty-pool-end", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": "ul1.pmrgcir2ebntsojzfqqceirmearcelbagbosyibcm4rduibcgaydambqgaydambqgaydambqgarcyibcoarduibsfqqce4rchiqceztgguygkojugq3wkyjyhe4tiyzcfqqce5rchiqdc7i", "options": {"categories": ["tally"]}}, "fixture": "signals", "id": "search-unit-list-continued-empty", "op": "search", "principal": "owner"}
+{"args": {"limit": 2, "more": "rp1.pmrgcir2earcelbaejtceoraeircyibcoarduibqfqqce4rchiqcenjsgm3wmzdcgeztimbsg5tgknrcfqqce4zchiqceirmearhmir2eayx2", "options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "signals", "id": "search-widened-no-complete-list", "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "many-categories", "id": "search-widened-ties-left-out", "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true}}, "fixture": "many-categories", "id": "search-list-categories-beyond-pool", "op": "search", "principal": "owner"}
+{"args": {"limit": 1, "query": "gull"}, "fixture": "many-categories", "id": "search-cut-page-with-picture", "op": "search", "principal": "owner"}
+{"args": {"limit": 1, "more": "rp1.x", "query": "gull"}, "fixture": "many-categories", "id": "search-read-view-more", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
+{"args": {"deep": true, "query": "gull"}, "fixture": "many-categories", "id": "search-read-view-deep", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
+{"args": {"options": {"categories": ["finding"], "widen_categories": true}}, "fixture": "many-categories", "id": "search-read-view-widened", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}
+{"args": {"options": {"list_categories": true}}, "fixture": "many-categories", "id": "search-read-view-list-categories", "meta": {"io.exomem/read_view": "owner_memory"}, "op": "search", "principal": "owner"}

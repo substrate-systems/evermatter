@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import time
 from collections.abc import Callable, Iterator, Mapping, Sequence
@@ -431,6 +432,19 @@ def raw_registry_refusal(
         lambda: _raw_registry_refusal(vault_root, spec, who),
     )
     return None if answer is None else dict(answer)
+
+
+def _authoring_refusal(vault_root: Path, spec: RegistrySpec) -> dict[str, Any] | None:
+    """A propose or save refusal; a raw refusal names the step its adapter declares, if any.
+
+    The step depends on the table alone, never on the caller or the rows, so it says nothing that
+    the bare refusal does not.
+    """
+    refusal = raw_registry_refusal(vault_root, spec)
+    if refusal is None:
+        return admission_refusal(vault_root, spec)
+    step = getattr(spec.adapter, "refusal_remediation", None)
+    return {**refusal, "remediation": step} if isinstance(step, str) else refusal
 
 
 def _raw_registry_refusal(vault_root: Path, spec: RegistrySpec, who: RequestPrincipal) -> dict[str, Any] | None:
@@ -846,7 +860,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
     """
     if spec.binding_revision is None:
         spec = instances.select(vault_root, spec, authoring=True)
-    refusal = raw_registry_refusal(vault_root, spec) or admission_refusal(vault_root, spec)
+    refusal = _authoring_refusal(vault_root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, vault_root)
@@ -892,6 +906,11 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
                 "inherited": _inherited(spec, snapshot, entry, candidate),
             }
         )
+    # A registry whose entries change what a search returns says what this delta would bring.
+    reply_extra = getattr(spec.adapter, "reply_extra", None)
+    extra = {} if reply_extra is None or blocking else reply_extra(
+        vault_root, spec, candidate, {key: entry for key, entry in touched.items() if key not in removal}
+    )
     return {
         **out,
         "valid": not blocking,
@@ -902,6 +921,7 @@ def propose(vault_root: Path, spec: RegistrySpec, delta: object) -> dict[str, An
         "findings": [*blocking, *notices],
         "save": save_contract(spec),
         **({"removal": removal} if removal else {}),
+        **extra,
     }
 
 
@@ -1161,7 +1181,7 @@ def save(
     reason = queues_for_owner(root)
     if spec.binding_revision is None:
         spec = instances.select(root, spec, authoring=True)
-    refusal = raw_registry_refusal(root, spec) or admission_refusal(root, spec)
+    refusal = _authoring_refusal(root, spec)
     if refusal is not None:
         return refusal
     snapshot = registry.load(spec, root)
@@ -1211,6 +1231,14 @@ def save(
     )
     _mark_committed()
     after = registry._build(spec, rendered)
+    reply_extra = getattr(spec.adapter, "reply_extra", None)
+    try:
+        extra = {} if reply_extra is None else reply_extra(
+            root, spec, candidate, {key: entry for key, entry in touched.items() if key not in removal}
+        )
+    except Exception:  # noqa: BLE001 - the save went through, so its reply never reports an error
+        logging.getLogger(__name__).debug("registry save: reply extra unavailable", exc_info=True)
+        extra = {}
     return {
         "subject": spec.name,
         "valid": True,
@@ -1227,6 +1255,7 @@ def save(
             "effective_digest": after.effective_digest,
             "history": history,
         },
+        **extra,
     }
 
 

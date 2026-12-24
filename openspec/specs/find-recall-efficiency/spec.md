@@ -772,7 +772,7 @@ Committed or shared real-vault performance evidence SHALL use synthetic category
 
 ### Requirement: Limited Exact Unit Recall Bounds Parent Work
 
-For an empty-query semantic-unit request with a finite limit and a complete exact category/kind plan that requires no canonical structured post-filter, the system SHALL retrieve candidates in stable catalog order through a leading prefix bounded initially by a function of the requested limit. It SHALL apply canonical access policy and selected-parent validation, geometrically expand and recompute the complete prefix when a leading candidate is rejected, and stop after the requested number of eligible hits or catalog exhaustion. Expansion MUST NOT use a moving offset across separate catalog transactions. When leading candidates are eligible, the number of parents opened MUST be independent of total matching-category cardinality. Catalog readiness, exact DNF correlation, scope, and final ordering MUST remain unchanged.
+For an empty-query semantic-unit request with a finite limit and a complete exact category/kind plan that needs no structured post-filter, the system SHALL read candidates in stable catalog order through a leading prefix bounded by a function of the limit, apply access policy and selected-parent validation, and open a number of parents independent of matching-category cardinality while leading candidates are eligible. A continued page of a complete list SHALL take the same bounded prefix after its cursor's catalog key.
 
 #### Scenario: Broad category opens only a bounded leading window
 
@@ -781,12 +781,25 @@ For an empty-query semantic-unit request with a finite limit and a complete exac
 - **AND** no more than eight candidate parents are validated or hydrated
 - **AND** no Markdown scope walk occurs
 
+#### Scenario: A continued page opens only a bounded window after its cursor
+
+- **WHEN** a complete list of a broad exact category continues from a `more` value deep in the list
+- **THEN** the page's units are the ones that follow the cursor in the established order
+- **AND** the parents opened are bounded by the page size, not by the units before the cursor or the category's size
+
 #### Scenario: Inaccessible leading candidates do not false-empty
 
 - **WHEN** the newest exact category candidates are excluded by canonical access policy and a later candidate is accessible
 - **AND** an ordinary catalog writer deletes or reorders a leading row between prefix reads
 - **THEN** ordered retrieval recomputes a complete expanded prefix until the accessible candidate is returned or the catalog is exhausted
 - **AND** excluded content is never returned
+
+#### Scenario: Expansion recomputes the prefix instead of paging by offset
+
+- **WHEN** canonical checks reject leading candidates of a bounded prefix
+- **THEN** the prefix grows geometrically and is read again whole, never through a moving offset across separate catalog transactions
+- **AND** the read stops after the requested number of eligible hits or at catalog exhaustion
+- **AND** catalog readiness, exact DNF correlation, scope and final ordering are unchanged
 
 #### Scenario: Page post-filter remains correctness-first
 
@@ -1164,3 +1177,13 @@ through the same release projection as before.
 
 - **WHEN** a page hit's best chunk is a heading line and the page has no keyword excerpt
 - **THEN** the hit's excerpt is that chunk
+
+### Requirement: A Complete Unit List Counts Without Opening Parents
+
+The total of a complete list read through the bounded exact unit read SHALL come from one count statement over the same candidate predicate and the caller's released parents, inside the same transaction as the page's rows. It SHALL open no parent, and its cost SHALL NOT include interpreting or validating any candidate.
+
+#### Scenario: The count opens no parent
+
+- **WHEN** a complete list of a broad exact category returns its first page
+- **THEN** the total is counted in the catalogue on the page's snapshot
+- **AND** the parents opened are only those of the page's bounded prefix

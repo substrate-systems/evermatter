@@ -1,0 +1,6 @@
+# Category ties say which categories a widened search adds to an asked one.
+# Evermatter ships none, and this pack stays empty: a vault keeps its ties in `_Schema/category-ties.yaml`,
+# one entry per tie, with `attributes: {tie_kind: <tie kind>, from: <category>, to: <category>, review: proposed|accepted}`.
+schema_version: 1
+registry: category-ties
+entries: {}
