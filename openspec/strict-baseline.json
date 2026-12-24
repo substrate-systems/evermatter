@@ -1114,7 +1114,6 @@
     "too-long spec/durable-personal-baseline-capture :: Durable personal baseline eligibility",
     "too-long spec/durable-source-capture :: A capture may declare passages with caller keys",
     "too-long spec/durable-source-capture :: A capture whose payload is already stored reuses the earlier Source",
-    "too-long spec/durable-source-capture :: A metadata-only correction reuses the predecessor's original",
     "too-long spec/durable-source-capture :: A shared URL with different text is surfaced and never blocks",
     "too-long spec/durable-source-capture :: An agent reaches a correction from what it reads",
     "too-long spec/durable-source-capture :: Canonical Sources decide identity uniqueness",
