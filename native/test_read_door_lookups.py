@@ -1,4 +1,5 @@
-"""The rare reads through the read door: folders, datasets, connections and Sources by address, in a real managed service.
+"""The rare reads through the read door, in a real managed service: folders, datasets, connections, Sources by address,
+reviews of tags and of a page's history, and notes prepared from their Sources.
 
 Run it as the page-read parity test: ``PYTHONPATH=tests pytest -p conftest native/test_read_door_lookups.py``.
 """
@@ -32,14 +33,15 @@ URL = "https://tools.example/gauges?page=2"
 
 @pytest.fixture(scope="module")
 def service(tmp_path_factory, built_engine):  # noqa: F811
-    """A service that holds two linked notes, an entity, a dataset, one under raw protection, and a Source with an address."""
+    """A service that holds two linked notes, one with a tag, an entity, a dataset, one under raw protection, and a Source
+    with an address."""
     with store_mode_service(tmp_path_factory.mktemp("door-lookups"), built_engine) as found:
         found.running(**SHADOW)
         found.owner = found.token()
         found.mcp("manage_memory", {"operation": "connections.create_entity", "arguments": {
             "entity_type": "organization", "name": MAKER, "summary": "An invented workshop that makes gauges."}}, found.owner)
         found.page = pages.created(found, "Retry policy", "Keep retries bounded #reliability")
-        found.linked = pages.created(found, "Backoff policy", "Cap the wait as in [[Retry policy]] #reliability")
+        found.linked = pages.created(found, "Backoff policy", "Cap the wait as in [[Retry policy]] #reliability\n\nAgreed. <!-- team:quay -->")
         found.table = uploaded(found, "levels.csv", "station,level,read_on\nHeron gauge,4.2,2026-01-04\nGrebe gauge,3.1,2026-02-11\n")
         found.protected = uploaded(found, "depths.json", '[{"station": "Plover marker", "depth": 5.1}]', raw_protection="1")
         found.mcp("save_source", {
@@ -104,9 +106,22 @@ def lookups(service) -> dict:
         "a relation": (
             "connect_memory", "served", lookup(service, "connections.resolve_relation", requested_relation="part_of")),
         "links to suggest": (
-            "connect_memory", "args_unported", lookup(service, "connections.suggest_links", path=service.page["path"])),
+            "connect_memory", "served", lookup(service, "connections.suggest_links", path=service.page["path"])),
+        "links for a draft": ("connect_memory", "served", lookup(
+            service, "connections.suggest_links", draft_title="Waiting", draft_body="Cap the wait before each retry.")),
+        "the graph of a page": (
+            "connect_memory", "args_unported", lookup(service, "connections.graph_context", path=service.page["path"])),
         "an address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url=URL)),
         "no such address": ("inspect_source_url", "served", lookup(service, "sources.by_url", url="https://tools.example/saws")),
+        "tags": ("review_memory", "served", lookup(service, "review.provenance", key="team")),
+        "the tags of a page": (
+            "review_memory", "served", lookup(service, "review.provenance", path=service.linked["path"])),
+        "no such tag": ("review_memory", "served", lookup(service, "review.provenance", key="harbor")),
+        "a history": ("review_memory", "served", lookup(service, "review.evolution", path=service.page["path"])),
+        "a history by its words": ("review_memory", "served", lookup(service, "review.evolution", query="retry policy")),
+        "a list for review": ("review_memory", "args_unported", lambda: service.post_mcp(
+            "list_review_items", {"queue": "stale"}, service.owner)),
+        "a note to prepare": ("compile_source", "served", lookup(service, "sources.compile", sources=[service.source])),
         "a stranger": ("browse_memory", "not_owner", lookup(service, "files.folders", path=notes, stranger=True)),
     }
 
@@ -154,11 +169,12 @@ def test_a_shadowed_lookup_gets_the_workers_reply_and_is_compared(service):
 
 
 def keys(part) -> Iterator[str]:
-    """Each field of a reply. A dataset's rows, and the values that are made of them, have the owner's own columns."""
+    """Each field of a reply. A dataset's rows, and the values that are made of them, have the owner's own columns, and the
+    tags of a page have the owner's own keys."""
     if isinstance(part, dict):
         for key, value in part.items():
             yield key
-            yield from () if key in ("rows", "aggregate") else keys(value)
+            yield from () if key in ("rows", "aggregate", "tags", "summary") else keys(value)
     elif isinstance(part, list):
         for value in part:
             yield from keys(value)
@@ -202,13 +218,16 @@ def test_a_lookup_through_the_door_is_the_workers_reply(service):
     assert "Heron gauge" in told["a dataset"][2] and "Grebe gauge" not in told["rows of a dataset"][2]
     assert "Plover marker" in told["a dataset under raw protection"][2]
     assert service.linked["path"] in told["what links a page"][2] and MAKER in told["an entity"][2]
-    assert service.source in told["an address"][2]
+    assert service.source in told["an address"][2] and service.source.removesuffix(".md") in told["a note to prepare"][2]
+    assert service.linked["path"] in told["tags"][2] and service.linked["path"] not in told["no such tag"][2]
+    assert service.linked["path"] in told["links for a draft"][2]
     service.running(**ON)
     receipts = pages.receipt_count(service)
     for name, (way, call) in ways(service).items():
         assert pages.in_time(service, call)[1] == way, name
     assert pages.receipt_count(service) - receipts == left, "the door leaves the receipts that the worker leaves"
-    for name in ("a folder of files", "a dataset", "what links a page", "an address"):
+    for name in ("a folder of files", "a dataset", "what links a page", "an address", "links for a draft", "tags",
+                 "a note to prepare"):
         command, _, call = lookups(service)[name]
         found = compared(service, command, call, "same", "differs")["this_release"]
         assert found["sampled"] >= 1 and found["differs"]["count"] == 0, ("a served lookup and the worker's own", name, found)
@@ -223,6 +242,9 @@ def test_what_the_owner_closes_leaves_every_lookup_at_once(service):
         "a dataset": "Heron gauge",
         "what links a page": service.linked["path"],
         "an address": service.source,
+        "links for a draft": service.linked["path"],
+        "tags": service.linked["path"],
+        "a note to prepare": "Read the gauge at the lower edge",
     }
     before = {}
     for name, word in shown.items():

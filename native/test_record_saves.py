@@ -42,6 +42,7 @@ from test_save_protocol import client, grant  # noqa: F401
 from evermatter import (
     __version__,
     capabilities,
+    mutation_terminal,
     public_surface,
     read_engine_client,
     save_protocol,
@@ -550,7 +551,7 @@ def compared(kept: dict[str, Any], case: Case, held: Path) -> str:
     *advice, saved = made["intents"]
     # Python gives no advice about a row that is taken back.
     is_advised = kept["terminal"]["leaf_result"]["operation"] != "retract"
-    assert advice == [{"advice_skipped": ["related_pages", "due_state", "recurrence", "capture_sweep"]}] * is_advised
+    assert advice == [{"advice_skipped": ["related_pages", "due_state", "recurrence"]}] * is_advised
     assert saved["row_saved"].endswith("/_collection.md")
     python, ours = kept["terminal"], made["terminal"]
     assert ours.pop("_worker_advice_unavailable", None) == ("advice_skipped" if is_advised else None)
@@ -713,6 +714,9 @@ FAULTS = {
     "version": ("versions", "body='Another text.'", THE_VERSION),
     "row": ("item_rows", f"payload_hash={WRONG}", f"updated_txn={NEW}"),
     "head": ("store_meta", f"value={WRONG}", "key='store_head_hash'"),
+    # The heads are right, and only the transaction's own hash is not, or the number of the transactions.
+    "own_hash": ("txns", f"event_hash={WRONG}", f"txn_id={NEW}"),
+    "count": ("store_meta", "value='1'", "key='commit_seq'"),
     "collection": ("collections", f"audit_head={WRONG}", f"updated_txn={NEW}"),
     "effect": ("audit_effects", f"hash_before={WRONG}", f"txn_id={NEW}"),
     "point": ("timeline_points", "value_json='9'", f"txn_id={NEW}"),
@@ -722,11 +726,17 @@ FAULTS = {
 }
 #: The same for a row that is taken back, which has no version of its own.
 FAULTS_OF_A_RETRACTION = {
-    **{name: FAULTS[name] for name in ("event", "link", "head", "collection", "effect")},
+    **{name: FAULTS[name] for name in ("event", "link", "head", "own_hash", "count", "collection", "effect")},
     "kept_key": ("item_rows", "natural_key='Heron'", f"retracted_txn={NEW}"),
     "still_there": ("item_rows", "retracted_txn=NULL", f"retracted_txn={NEW}"),
     "another_version": ("item_rows", "row_version=row_version+1", f"retracted_txn={NEW}"),
 }
+
+
+def versions(conn: sqlite3.Connection) -> str:
+    """The table that keeps the versions of the store's one collection."""
+    ((name,),) = conn.execute("SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'tv~_%' ESCAPE '~'")
+    return name
 
 
 @contextmanager
@@ -735,9 +745,7 @@ def wrong(path: Path, fault: tuple[str, str, str]) -> Iterator[None]:
     fault would leave it."""
     table, change, where = fault
     with closing(sqlite3.connect(path, isolation_level=None)) as conn:
-        (versions,) = [name for (name,) in conn.execute(
-            "SELECT name FROM sqlite_schema WHERE type='table' AND name LIKE 'tv~_%' ESCAPE '~'")]
-        table = versions if table == "versions" else table
+        table = versions(conn) if table == "versions" else table
         conn.execute(f"DROP TRIGGER IF EXISTS {table}_append_only_update")
         conn.execute("CREATE TRIGGER fault AFTER INSERT ON store_meta WHEN NEW.key='store_head_hash' "
                      f"BEGIN UPDATE {table} SET {change} WHERE {where}; END")  # noqa: S608
@@ -841,5 +849,94 @@ def test_python_goes_on_from_a_row_that_the_engine_saved(vault_root, store, clie
                 {"status": "waiting"}, {"status": "cancelled"}, {"changes": {"priority": "low"}}, {"changes": {"priority": "high"}}])
             (item,) = (await call(server, "query_plan_items", {"collection": "Harbor plan"}))["rows"]
             assert (item["status"], item["priority"]) == ("cancelled", "high")
+
+    asyncio.run(run())
+
+
+#: The event that names the older events whose text a removal cut. This release's Python does not write it yet.
+REMOVAL = "statement_remove"
+
+
+def cut(path: Path, event: str) -> None:
+    """Take the words out of an older event and out of the version that it wrote, and leave every number as it was."""
+    with closing(sqlite3.connect(path, isolation_level=None)) as conn:
+        ((txn,),) = conn.execute("SELECT txn_id FROM txns WHERE event_hash=?", (event,))
+        for table, change in (("txns", "why='[removed]'"), (versions(conn), "body='[removed]'")):
+            ((name, trigger),) = conn.execute(
+                "SELECT name,sql FROM sqlite_schema WHERE type='trigger' AND name=?", (f"{table}_append_only_update",))
+            where = "txn_id=?1" if table == "txns" else (
+                "(row_id,row_version) IN (SELECT row_id,row_version FROM version_identity WHERE txn_id=?1)")
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(f"DROP TRIGGER {name}")
+            assert conn.execute(f"UPDATE {table} SET {change} WHERE {where}", (txn,)).rowcount == 1  # noqa: S608
+            conn.execute(trigger)
+            conn.execute("COMMIT")
+
+
+def test_a_history_that_a_removal_cut_stops_no_later_save(vault_root, store, client, grant, tmp_path, monkeypatch):  # noqa: F811
+    """Catches a save that takes its place after a removal which Python has not proven yet, and an engine that hands back
+    every later save of a collection, because it computes the hash of an older event anew: the removal cut the words of
+    that event and kept its number. Python takes part here as the release does that knows such an event."""
+    owed: list[str] = []
+    gone: set[str] = set()
+    insert, proven = writer.CollectionWriter._insert_txn, history.verify_event  # noqa: SLF001
+
+    def inserted(self: writer.CollectionWriter, txn: dict[str, Any], receipt: dict[str, Any], **named: Any) -> None:
+        insert(self, txn, receipt, **named)
+        if owed:
+            entries = {"removed_events": [f"{owed.pop()}:{'0' * 64}"]}
+            self.record_control_transition(
+                REMOVAL, {txn["collection_id"]: {"counts": {"format": 1}, "ids": entries}}, why="A statement was removed.")
+
+    monkeypatch.setattr(mutation_terminal, "CONTROL_OPERATIONS", mutation_terminal.CONTROL_OPERATIONS | {REMOVAL})
+    monkeypatch.setitem(mutation_terminal.CONTROL_ID_PATTERNS, "removed_events", re.compile(r"[0-9a-f]{64}:[0-9a-f]{64}"))
+    monkeypatch.setattr(writer.CollectionWriter, "_insert_txn", inserted)
+    monkeypatch.setattr(history, "verify_event", lambda conn, txn, **named: (
+        None if txn["event_hash"] in gone else proven(conn, txn, **named)))
+    (tmp_path / "journal").mkdir()
+
+    def sql(statement: str) -> list[tuple]:
+        with closing(sqlite3.connect(store[0])) as conn, conn:
+            return conn.execute(statement).fetchall()
+
+    def older_event_fits() -> None:
+        with closing(sqlite3.connect(store[0])) as conn:
+            (older,) = [txn for txn in history.transactions(conn, CID) if txn["event_hash"] in gone]
+            proven(conn, older)
+
+    async def run() -> None:
+        async with Client(server_module.build_server(require_auth=False)) as server:
+            async def change(crew: int) -> dict[str, Any]:
+                return {"collection": "Harbor works", "why": HARBOR_WHY, "changes": {"crew": crew},
+                        "record": await row_id(server, "Harbor works", "Heron")}
+
+            async def by_the_engine(crew: int) -> tuple[str, str | None]:
+                reply = await asyncio.to_thread(asked, vault_root, client, store, "edit_record", await change(crew))
+                return reply.status, reply.reason
+
+            await collection(server, WORKS, VESSELS, [{"vessel": "Heron", "crew": 1}])
+            assert await asyncio.to_thread(grant) is None
+            ((event,),) = sql("SELECT event_hash FROM txns ORDER BY txn_id DESC LIMIT 1")
+            owed.append(event)
+            await call(server, "edit_record", await change(2))
+            assert sql("SELECT operation FROM txns ORDER BY txn_id DESC LIMIT 1") == [(REMOVAL,)]
+            gone.add(event)
+            older_event_fits()
+            cut(store[0], event)
+            with pytest.raises(chain.StoreChainError):
+                older_event_fits()
+
+            # The mark stands at the removal, or before it, where a release leaves it that still has to prove the cut.
+            for last in ("txn_id", "txn_id-1"):
+                sql(f"UPDATE collections SET verified_through_txn=(SELECT MAX({last}) FROM txns)")  # noqa: S608
+                assert await by_the_engine(3) == (save_protocol.REFUSED, "collection_shape"), last
+            await call(server, "edit_record", await change(3))
+            for crew in (4, 5):
+                assert (await by_the_engine(crew))[0] == save_protocol.SAVED
+            # Python verifies what the engine saved after the removal, and goes on from it.
+            await call(server, "edit_record", await change(6))
+            rows = (await call(server, "query_records", {"collection": "Harbor works"}))["rows"]
+            assert [(row["vessel"], row["crew"]) for row in rows] == [("Heron", 6)]
+            assert sql("SELECT COUNT(*),MAX(generation_after) FROM txns") == [(8, 7)]
 
     asyncio.run(run())

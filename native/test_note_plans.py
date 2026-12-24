@@ -15,9 +15,11 @@ import difflib
 import functools
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from collections.abc import Callable
+from contextlib import closing
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +29,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "benchmarks"))
 
 from write_conformance import planned  # noqa: E402
+
+from evermatter.sensitivity_classes import UNKNOWN  # noqa: E402
 
 ADD, CREATE, EDIT = "add_observation", "create_note", "edit_note"
 DRIVER = "note::proof::plan_the_captures"
@@ -197,6 +201,8 @@ def shown(step: int, field: str = "id") -> dict[str, Any]:
 
 
 def letter(title: str) -> Step:
+    """A source. The cases of a tool share one vault, and a second letter with the title of a replaced one is a page of
+    its own: a case that replaces its letter gives it a title that no other case has."""
     return "save_source", {"title": title, "source_kind": "letter", "content": f"{title}, and the lamp is lit.\n"}, None
 
 
@@ -411,6 +417,12 @@ claims:
         add("Quay rules", "Ring at night", "args_unported", review=shown(3, "review_token")),
         add("Quay rules", "Ring at noon", review=shown(3, "review_token")),
     ],
+    # A name is taken by a block, too. Python keeps a NUL that it would refuse in a new note, so that call comes last.
+    "taken_by_a_block": [
+        note("Crane pier", "Seen from the pier.", "\n\n## Decision\n- id: quay\n\nPaint it red. ^crane"),
+        add("Crane pier", "The crane is green", "page_unported", anchor="crane"),
+        add("Crane pier", "The crane\0 is green", "args_unported"),
+    ],
 }
 CALLS[CREATE] = {
     # The kinds of page that people write, with the fields that each one takes.
@@ -427,6 +439,10 @@ CALLS[CREATE] = {
         # Python may tell the caller of the form that more pages use.
         page("Outer rail", tags=["harbors"], back="args_unported"),
         page("Inner rail", tags=["harbor", "harbor_watch"]),
+        # Nobody reviews the links of a broad page. The log takes the brackets from a tag.
+        page("Broad pier", tags=["harbor", "Hub"], back="page_unported"),
+        page("Pier as it was", tags=["#snapshot"], back="page_unported"),
+        page("Bracketed pier", tags=["[[tide]]"], back="args_unported"),
     ],
     # A title is stored as it is given. The file name leaves out what a file or a link cannot hold.
     "titles": [
@@ -475,12 +491,18 @@ CALLS[CREATE] = {
         page("Carriage pier", "Line one\r\nline two", back="args_unported"),
         page("Unitless pier", units="", back="page_unported"),
         page("Doubled pier", units=UNIT + " ^one\n- [finding] Two bells ^one", back="page_unported"),
+        page("Cut pier", "Seen\0 from the pier.", back="args_unported"),
+        # A unit may name its block as itself, but not as another unit.
+        page("Crane pier", "The crane stands here.", units="\n\n## Decision\n- id: quay\n\nPaint it red. ^quay"),
+        page("Green crane", units=UNIT + " ^crane\n\n## Decision\n- id: quay\n\nPaint it red. ^crane", back="page_unported"),
     ],
     # A link to a page connects the note, and one that leads nowhere is told to the caller.
     "links": [
         page("Tide and rota", f"Compares [[{TIDE.lower()}]] with [[{FOG}|the watch]].", why=None),
         page("Has reason and link", f"See [[{TIDE}]]."),
-        page("Lost pier", "See [[No such page]] and [[Lost pier]]."),
+        page("Lost pier", "See [[No such page]] and [[lost bell]]."),
+        # Python asks whether the note's own title deserves a page, because none has it before the save.
+        page("Found pier", f"See [[{TIDE}]] and [[found pier]].", back="name_unresolved"),
         page("Only itself", "See [[Only itself]].", why=None, back="page_unported"),
         page("No reason", why=None, back="page_unported"),
         page("Names a cooperative", "Of [[Marlowe Co-op]] and [[Marlowe Tide Cooperative]]."),
@@ -531,6 +553,12 @@ CALLS[CREATE] = {
         page("As a link", f"Seen.\n\n## Relations\n- links_to [[{TIDE}]]", back="args_unported"),
         page("As a mention", f"Seen.\n\n## Relations\n- mentions [[{TIDE}]]", back="args_unported"),
         page("As an answer", f"Seen.\n\n## Relations\n- answers [[{TIDE}]]"),
+    ],
+    # A row of relations in which one of them lacks its colon or its target says nothing, and Python refuses the page.
+    "broken_rows": [
+        page(f"Row {number}", back="page_unported", units="\n\n## Decision\n- category: requirement\n"
+             f"- relations:{row}\n\nKeep the quay lit")
+        for number, row in enumerate((f" supports [[{TIDE}]]", "", f" supports: [[{TIDE}]], refines [[{FOG}]]", " supports:"))
     ],
     # A page that a collection claims as a whole gets a proposal to file it, which Python words.
     "routes": [
@@ -608,15 +636,23 @@ CALLS[EDIT] = {
     ],
     # No caller reads the title of a source that a correction replaced, so a link to it reads as it is stored.
     "replaced_source": [
-        letter("First letter"),
-        note("Informed pier", "Seen from the pier, says [[First letter]]."),
-        reworded("Informed pier", "says [[First letter]]", "writes [[First letter]]"),
-        looked_at("First letter"),
+        letter("Stormy letter"),
+        note("Informed pier", "Seen from the pier, says [[Stormy letter]]."),
+        reworded("Informed pier", "says [[Stormy letter]]", "writes [[Stormy letter]]"),
+        looked_at("Stormy letter"),
         ("save_source", {"title": "Better letter", "source_kind": "letter", "content": "The lamp is out.\n", "options": {
             "correction": {"supersedes": shown(3, "ref"), "expected_hash": shown(3, "content_hash"), "reason": "It is out."},
         }}, None),
-        reworded("Informed pier", "writes [[First letter]]", "writes nobody", "args_unported"),
+        reworded("Informed pier", "writes [[Stormy letter]]", "writes nobody", "args_unported"),
         reworded("Informed pier", "Seen from the pier, writes", "Heard on the pier, writes"),
+        # Python takes the letter again, because the replaced one is no copy of it. Two pages then have the title, and it
+        # refuses a claim that cites the title, as the core does. The path still names one of them.
+        letter("Stormy letter"),
+        note("Twice told pier", "Seen from the pier.", UNIT + " ^one\n- [finding] Two bells"),
+        claimed("Twice told pier", "one", "No bell rings", "name_unresolved", unlinked_reason=None, as_of="2026-02-01",
+                links=[{"relation": "cites", "page": "Stormy letter"}]),
+        claimed("Twice told pier", "one", "No bell rings", unlinked_reason=None, as_of="2026-02-01",
+                links=[{"relation": "cites", "page": shown(7, "path")}]),
     ],
     # The reason of a note that stood alone lapses once a connection comes and goes, and holds as long as none comes.
     "lapsed": [
@@ -695,6 +731,13 @@ CALLS[EDIT] = {
         claimed("Belled pier", None, "A bell", "name_unresolved", span="Seen from the pier"),
         claimed("Belled pier", "kept", "A bell", "args_unported", preview=True),
         reworded("Belled pier", "Seen from", "Heard from"),
+    ],
+    "broken_rows": [
+        note("Racked pier", "Seen from the pier.", "\n\n## Decision\n- category: requirement\n"
+             f"- relations: supports: [[{TIDE}]]\n\nKeep the quay lit"),
+        reworded("Racked pier", "supports:", "supports", "page_unported"),
+        reworded("Racked pier", f" supports: [[{TIDE}]]", "", "page_unported"),
+        reworded("Racked pier", "Seen", "Heard"),
     ],
     # Of equal lines only those without a name are counted, to tell one from another. The place of the last one changes
     # when the one before it gets a name.
@@ -918,6 +961,13 @@ claims:
         # The page is reviewed from this save on.
         change("Quays of the harbor", "set_tags", "page_unported", tags=["harbor"]),
     ],
+    # As in a new note. Python keeps a NUL that it would refuse there, so that call comes last.
+    "names_and_marks": [
+        note("Crane pier", "Seen from the pier.", UNIT + " ^crane\n\n## Decision\n- id: quay\n\nPaint it red."),
+        reworded("Crane pier", "Paint it red.", "Paint it red. ^crane", "page_unported"),
+        change("Crane pier", "set_tags", "args_unported", tags=["[[tide]]"]),
+        reworded("Crane pier", "Paint it red.", "Paint\0 it red.", "args_unported"),
+    ],
 }
 for tool, calls in CALLS.items():
     STEPS[tool] |= {case: {at: back for at, (used, _, back) in enumerate(steps) if used == tool}
@@ -986,6 +1036,10 @@ def recorded(binary: str, tmp_path_factory, layout: str, tool: str) -> dict[tupl
         ran([*child, "--layout", layout], environment)
         record = [sys.executable, str(HERE / "note_captures.py"), "--work", str(work), "--out", str(work / "twin.pickle")]
         ran([*record, *served], {**environment, "NOTE_CAPTURES": str(held)})
+    for path in held.glob("*.sqlite"):  # a row of Records whose class cannot be read is no page and keeps no note back
+        with closing(sqlite3.connect(path)) as store, store:
+            store.execute("INSERT INTO sensitivity_items(item_id, key) VALUES (0, '/row/0')")
+            store.execute("INSERT INTO sensitivity_support(item_id, class, basis) VALUES (0, ?, 'own')", (UNKNOWN,))
     asked = [binary, "--exact", DRIVER, "--ignored", "--nocapture"]
     ran(asked, {**environment, "EVERMATTER_NOTE_CAPTURES": str(held)})
     calls = {}
@@ -1078,9 +1132,22 @@ def test_the_stored_result_is_pythons_apart_from_its_advice(captures, layout, to
     same(call["route"], route)
     skipped = {name for intent in call["made"]["intents"] for name in intent.get("advice_skipped", ())}
     asked = set(call["advice"]) & {"entity_candidate", "undeclared_referents"}
-    assert set(call["advice"]) - asked <= skipped
+    assert set(call["advice"]) - asked - {"capture_sweep"} <= skipped  # the door gives the reminder after a pause
     before = [intent["named_before"] for intent in call["made"]["intents"] if "named_before" in intent]
     assert before == [call["named_before"]] or not (before or asked)
+
+
+#: The advice that Python finds by the vectors of a text, for each kind of save that it compares with the other pages.
+COMPARED = {None: set(), "edit": {"overlap"}, "remember": {"near_duplicate", "overlap"}}
+
+
+@pytest.mark.parametrize(("layout", "tool", "case", "step"), PLANNED)
+def test_a_save_names_the_comparison_that_python_would_make(captures, layout, tool, case, step):
+    """Catches a new text of a note that no longer compares itself with the others while nothing says so, and a save that
+    names a comparison which Python does not make. These runs have no vectors, so no answer of Python's shows it."""
+    call = captures(layout, tool)[case, step]
+    skipped = {name for intent in call["made"]["intents"] for name in intent.get("advice_skipped", ())}
+    assert skipped & COMPARED["remember"] == COMPARED[call["compared"]]
 
 
 @pytest.mark.parametrize("step", [step for step, back in STEPS[CREATE]["cited"].items() if back is None])

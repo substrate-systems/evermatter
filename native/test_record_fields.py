@@ -348,7 +348,16 @@ MOVED = {
     **OVERTAKEN,
     "page": "UPDATE projection_state SET state='pending' WHERE kind='manifest'",
     "another_page": "UPDATE projection_state SET install_json='{}' WHERE kind='manifest'",
+    # None of these moves a counter by which the engine learns that its plan is old. Python judges a kept row by the new
+    # field and may refuse the field for it, and then refuses every later one too.
+    "a_kept_row": "INSERT INTO held_candidates(held_id,collection_id,kind) "
+                  "SELECT 'refused '||collection_id,collection_id,'write-refusal' FROM collections",
+    "other_links": "UPDATE store_meta SET value='0:'||value WHERE key LIKE 'sensitivity_links:%'",
+    "another_head": "UPDATE store_meta SET value='0' WHERE key='store_head_hash'",
+    "unproven": "UPDATE collections SET verified_through_txn=created_txn",
 }
+#: What the engine says of a change in `MOVED`, where that is not "conflict".
+TOLD = {"other_links": "store_error", "another_head": "store_error", "unproven": "collection_shape"}
 
 
 def test_a_save_that_adds_fields_stores_what_python_stores(served, binary):  # noqa: F811
@@ -380,7 +389,7 @@ def test_a_save_that_adds_fields_stores_what_python_stores(served, binary):  # n
     found = {case.name: compared(calls[case.name], case, served) for case in CASES}
     assert not any(found.values()), "\n\n".join(f"{name}\n{text}" for name, text in found.items() if text)
     for name in MOVED:
-        assert _made(served, f"moved_{name}") == {"refused": "conflict"}, name
+        assert _made(served, f"moved_{name}") == {"refused": TOLD.get(name, "conflict")}, name
         assert tables(served / f"moved_{name}.sqlite") == before[name], name
     for name in ("asked_first", "written_page", "no_order", "another_order"):
         assert _made(served, name) == {"refused": "args_unported"}, name

@@ -52,7 +52,7 @@ from test_save_commit import (  # noqa: E402, F401
 from test_save_commit import ROSTER as TIDE  # noqa: E402
 from test_store_second_writer import coordinator  # noqa: E402
 
-from evermatter import save_protocol, save_route, state_paths  # noqa: E402
+from evermatter import save_protocol, save_route, save_settle, state_paths  # noqa: E402
 from evermatter.collection_store import connection  # noqa: E402
 from evermatter.mutation_lock import VaultMutationCoordinator  # noqa: E402
 
@@ -205,7 +205,7 @@ STANDS_IN_THE_WAY: dict[str, tuple[str, list[Statement], str]] = {
     "the linked page's file does": ("unit", [_moving(LINKED)], "move_pending"),
     "the linked page is another one now": ("unit", [("UPDATE store_pages SET revision = 6 WHERE path = ?", LINKED)], "conflict"),
     "the store is one of two that went apart": ("note", [_meta("replica_divergence", "{}")], "store_diverged"),
-    "a newer release changed the store's form": ("note", [_meta("schema_version", "26")], "store_schema"),
+    "a newer release changed the store's form": ("note", [_meta("schema_version", "27")], "store_schema"),
     "a newer release changed the catalogue's form": (
         "note", [("UPDATE meta SET value = '24' WHERE key = 'schema_version'",)], "store_schema"),
     "the store was restored from a copy": ("note", [_meta("instance_id", "another one")], "identity_mismatch"),
@@ -238,6 +238,26 @@ def test_a_save_that_the_store_does_not_allow_leaves_no_row(saves: dict[str, Pla
     assert saves[name].save() == {"refused": refusal}
     assert saves[name].tables() == before
     assert list(saves[name].journal.iterdir()) == []
+
+
+def test_a_store_that_only_took_the_next_number_takes_the_same_rows(saves: dict[str, Planned]) -> None:
+    """Every save of a person would go to Python, because the release that raised the store's number to 26, and changed
+    nothing else in it, came before the engine that knows the number."""
+    save, token, kept = saves["note"], save_protocol.new_token(), []
+    for number in ("25", "26"):
+        save.fresh(_meta("schema_version", number))
+        assert "revision" in save.save(token=token), number
+        assert save.meta("schema_version") == number
+        save.sql(*_meta("schema_version", "any"))
+        kept.append(_unminted(save.tables()))
+    assert kept[0] == kept[1]
+
+
+def _unminted(tables: dict[str, list[str]]) -> dict[str, list[str]]:
+    """The rows without what the store itself draws at random in each save (`stored_rows.DECLARED`)."""
+    drawn = ("('revision_token', ", "('frequency_revision', ")
+    rows = {name: [row for row in tables[name] if not row.startswith(drawn)] for name in ("store_meta", "meta")}
+    return {**tables, **rows, "unit_revisions": [row.rsplit(", ", 1)[0] for row in tables["unit_revisions"]]}
 
 
 def _entity(frame: dict[str, Any]) -> None:
@@ -340,6 +360,20 @@ def test_a_save_keeps_what_the_rows_of_its_pages_said_before(saves: dict[str, Pl
     for table in ("sensitivity_owed", "store_unit_referrer_reviews", "store_unit_anchor_requests"):
         assert unit.sql(f"SELECT * FROM {table}") == [], table  # noqa: S608
     assert len(unit.sql("SELECT DISTINCT value FROM graph_meta WHERE key IN ('generation', 'unit_links_generation')")) == 1
+
+
+def test_a_save_keeps_the_outcomes_that_a_claim_can_still_ask_for(saves: dict[str, Planned]) -> None:
+    """A save drops the outcomes and the replies of saves that are more than seven days old. One that drops them earlier
+    takes the only proof that a call was saved, and a client that sends the call again after a night has it saved twice."""
+    note, day = saves["note"], 86_400_000
+    keys = {age: [f"{kind}{TURN_NS // 10**6 - age * day:012x}7abc8def012345678901" for kind in (save_settle.OUTCOME, save_settle.RESULT)]
+            for age in (1, 6, 8)}
+    note.fresh(*(("INSERT INTO store_meta(key, value) VALUES (?, 'saved')", key) for of_age in keys.values() for key in of_age),
+               # Many later rows, for the newest outcomes stay whatever their age.
+               ("INSERT INTO store_meta(rowid, key, value) SELECT max(rowid) + 9000, 'invented_filler', '' FROM store_meta",))
+    assert "revision" in note.save()
+    kept = {key for (key,) in note.sql("SELECT key FROM store_meta")}
+    assert {age: [key in kept for key in of_age] for age, of_age in keys.items()} == {1: [True] * 2, 6: [True] * 2, 8: [False] * 2}
 
 
 def test_a_save_derives_the_pages_that_rest_on_it(saves: dict[str, Planned]) -> None:

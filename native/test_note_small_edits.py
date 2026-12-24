@@ -155,8 +155,8 @@ CALLS: dict[str, list[Step]] = {
     "removed_equal": [
         note("Paired pier", "Seen from the pier.", UNIT + " ^one" + UNIT[17:] * 3 + "\n- [decision] The last one ^last"),
         listed("Paired pier"),
-        removed("Paired pier", shown(1, "unnamed_id"), "name_unresolved"),  # the engine also counts the line with a name
-        removed("Paired pier", shown(1, "named_id_0"), "page_unported"),  # the others get other numbers
+        removed("Paired pier", shown(1, "unnamed_id"), "page_unported"),  # the others without a name get other numbers
+        removed("Paired pier", shown(1, "named_id_0")),  # no number counts the line with a name
     ],
     "removed_back": [
         note("Cited pier", "Seen from the pier.", LINES),

@@ -99,6 +99,10 @@ OVERTAKEN = {
     "a_pending_create": "INSERT INTO store_meta(key,value) VALUES('pending_collection_create','{}')",
     "a_shipped_type": "UPDATE collection_types SET builtin=0",
     "the_same_title": "DROP TRIGGER collection_manifests_append_only_update; UPDATE collection_manifests SET manifest_text=replace(manifest_text,'title: Harbor works','title: buoy checks')",
+    # The service had room for one more collection in this day, and another call has just started one.
+    "a_full_day": "DROP TRIGGER txns_append_only_update; UPDATE txns SET committed_at='2999-01-01T00:00:00Z',"
+                  "receipt_json=json_set(receipt_json,'$.automatic',json('true')) WHERE txn_id=(SELECT min(created_txn) FROM collections)",
+    "another_head": "UPDATE store_meta SET value='0' WHERE key='store_head_hash'",
 }
 #: One stored value of the new collection that is not what its transaction says, before the transaction of its row. The
 #: row is right, so only a check of the first transaction finds it.
@@ -270,7 +274,10 @@ def test_a_create_stores_what_python_stores(served, binary):  # noqa: F811
     Catches a first transaction that Python's verifier refuses for ever."""
     between = {**OVERTAKEN, **MARRED}
     for name, change in between.items():
-        _again(served, name, "every_type", between=change)
+        kept = _again(served, name, "every_type", between=change)
+        if name == "a_full_day":
+            kept["state"]["create"]["bounds"]["creates"] = 1
+            (served / f"{name}.json").write_text(json.dumps(kept, ensure_ascii=False), encoding="utf-8")
     folder = served / "a_folder.files" / RECORDS / "Buoy checks"
     _again(served, "a_folder", "every_type", folder_between=str(folder))
     unchanged = {name: (served / f"{name}.sqlite").with_suffix(".was") for name in (*between, "a_folder")}
@@ -286,7 +293,8 @@ def test_a_create_stores_what_python_stores(served, binary):  # noqa: F811
         conn.execute("DROP TRIGGER collection_manifests_append_only_update")
         conn.execute("UPDATE collection_manifests SET manifest_text=replace(manifest_text,'Buoy checks','Another title')")
         assert conn.execute("SELECT count(*) FROM txns WHERE request_id=?", (kept["given"]["request_id"],)).fetchone() == (1,)
-    refusals = {**dict.fromkeys(unchanged, "conflict"), **dict.fromkeys(MARRED, "store_error"), "sent_again": "args_unported"}
+    refusals = {**dict.fromkeys(unchanged, "conflict"), **dict.fromkeys((*MARRED, "another_head"), "store_error"),
+                "sent_again": "args_unported"}
     facts = lambda state: state["create"]  # noqa: E731
     for name, reason, change in (
         ("no_order", "args_unported", lambda state: state.pop("fields_in_order")),

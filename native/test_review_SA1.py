@@ -527,7 +527,7 @@ def proofs(store: Path) -> dict[str, Any]:
     """SQLite's own check, and Python's verifier over the chain of the records, which raises for a broken one."""
     from write_conformance.child import _proofs
 
-    return _proofs(store)
+    return _proofs(store, whole=True)
 
 
 # --- the generator ------------------------------------------------------------------------------
@@ -646,7 +646,7 @@ class Generator:
         assert lost == [], "a page whose last audit row is not about its bytes"
         ((made, kept),) = rig.rows(
             "SELECT (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'core.commits'), "
-            "(SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%')")
+            "(SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%' AND json_extract(value, '$.by') IS NULL)")
         assert (made or 0) == kept, "the core's count of its commits is not that of its stored answers"
         for key, (call, mark, end) in self.heard.items():
             self._stands(call, mark, key, end, None)
@@ -722,7 +722,7 @@ def ready(rig: Rig) -> tuple[int, int]:
 
 
 def by_the_core(rig: Rig) -> int:
-    ((kept,),) = rig.rows("SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%'")
+    ((kept,),) = rig.rows("SELECT count(*) FROM store_meta WHERE key LIKE 'core.result.%' AND json_extract(value, '$.by') IS NULL")
     return kept
 
 
@@ -772,8 +772,8 @@ def cut(rig: Rig, fault: str, call: tuple[str, dict[str, Any]], key: str, *actio
      "UPDATE store_meta SET value = rtrim(value, 'x') WHERE key = 'instance_id'", "identity_mismatch"),
     ("UPDATE store_meta SET value = value || 'x' WHERE key = 'store_id'",
      "UPDATE store_meta SET value = rtrim(value, 'x') WHERE key = 'store_id'", "identity_mismatch"),
-    ("UPDATE store_meta SET value = '26' WHERE key = 'schema_version'",
-     "UPDATE store_meta SET value = '25' WHERE key = 'schema_version'", "store_schema"),
+    ("UPDATE store_meta SET value = value || '0' WHERE key = 'schema_version'",
+     "UPDATE store_meta SET value = substr(value, 1, 2) WHERE key = 'schema_version'", "store_schema"),
 ], ids=["diverged", "left the store", "another copy", "another store", "newer schema"])
 @unhurried
 def test_a_store_that_became_another_one_before_the_commit_gets_no_save_of_the_core(shared, mark, back, reason):
@@ -884,7 +884,9 @@ def test_the_journal_holds_the_text_that_the_commit_replaced_and_not_the_one_tha
     _reply, noted = cut(shared, "between", call, f"journal {number}", ["edit", PAGES[0], f"Another hand {number}."])
     assert (noted[0], noted[-1]) == ("between", ["saved", None]), noted
     assert by_the_core(shared) == before + 1
-    ((newest,),) = shared.rows("SELECT max(key) FROM store_meta WHERE key LIKE 'core.result.%'")
+    # Python's own row for a save of the clock test is two hours ahead of every other, and no journal stands beside it.
+    ((newest,),) = shared.rows(
+        "SELECT max(key) FROM store_meta WHERE key LIKE 'core.result.%' AND json_extract(value, '$.by') IS NULL")
     lines = [json.loads(line) for line in (shared.store.with_name("save-core") / f"{newest.removeprefix(RESULT)}.jsonl")
              .read_text(encoding="utf-8").splitlines()]
     last = max(at for at, line in enumerate(lines) if "command" in line)
@@ -991,6 +993,10 @@ def test_a_commit_that_the_disk_has_no_room_for_is_settled_before_python_saves(s
         shared.engine.wait()
         time.sleep(0.5)
     warm(shared, PAGES[0])
+    # The daily audit reads that journal too. A sound save must not cost it its `equal` for as long as the text stays.
+    assert shared.ask("settle") is True
+    report = shared.ask("audit", seconds=300)
+    assert report["saves_by_python"] >= 1 and "result_missing" not in report["saves_unread"], report["saves_unread"]
 
 
 def test_two_writers_with_kills_stops_and_resends_save_each_remark_once(nested):
