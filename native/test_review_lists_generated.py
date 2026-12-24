@@ -5,7 +5,7 @@ states, pages and calls from a fixed seed, in both layouts of a vault, and passe
 file, or refuses and leaves the file alone.
 
 Run it with ``PYTHONPATH=src:tests:benchmarks:native pytest -p conftest native/test_review_lists_generated.py``. It builds the engine's
-test binary with cargo, or uses the one that ``EVERMATTER_SAVE_TEST_BINARY`` names.
+test binary with cargo, or uses the one that ``EVERMATTER_SAVE_TEST_BINARY`` names. ``EVERMATTER_REVIEW_SEED`` draws from another seed.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import collections
 import contextlib
 import datetime as dt
 import json
+import os
 import random
 import sys
 import threading
@@ -40,7 +41,7 @@ from evermatter.vault_store import read, write
 pytestmark = [pytest.mark.usefixtures("_isolate_state_root"), pytest.mark.timeout(170), pytest.mark.skipif(sys.platform != "linux", reason="Python holds files on Linux only")]
 
 ITEM, NEXT, FIRST, SECOND, THIRD = fam.ITEM, fam.NEXT, fam.FIRST, fam.SECOND, fam.THIRD
-STATES, PAGES, SEED = 400, 60, 20260710
+STATES, PAGES, SEED = 400, 60, int(os.environ.get("EVERMATTER_REVIEW_SEED", "20260710"))
 FAMILIES = ["overlap", review_state.EPISODE_BACKLOG, "entity_recurrence", "near-duplicate", "stale_review"]
 
 
@@ -126,6 +127,50 @@ def test_a_named_claim_does_not_count_among_its_unnamed_twins(binary, tmp_path):
         common = due.given(world)
         answers = due.Engine(binary, world, [(case.name, due.place(store), due.call(common, case)) for case, store in zip(cases, stores, strict=True)]).ended()
         assert ["reply" in answer for answer in answers] == stands
+
+
+def decided_by_python(world: due.World, before: bytes | None, case: due.Case) -> tuple[bytes | None, str]:
+    """The state and the reply after the call on the state `before`, or that state and the code that Python raises."""
+    live = review_state.state_path(world.root)
+    live.unlink(missing_ok=True)
+    if before is not None:
+        live.write_bytes(before)
+        live.chmod(0o600)
+    try:
+        said = json.dumps(due.triage(world, case.item, case.action, case.until, case.why, case.now), ensure_ascii=False)
+    except ValueError as error:
+        said = str(error).partition(":")[0]
+    after = live.read_bytes() if live.exists() else None
+    live.unlink(missing_ok=True)
+    return after, said
+
+
+#: Days of a put-off. Python reads the first ones.
+SOUND_DAYS: list[Any] = ["2026-08-01", "2020-01-01", 20260801, "2026-W40-3"]
+DAMAGED_DAYS: list[Any] = [None, "", "soon", ["2026-08-01"], [], {}, True, 0, 5, 1.5, "2026-08-01T10:00:00Z"]
+
+
+def test_a_put_off_anywhere_in_the_category_of_the_page_is_read(binary, tmp_path):  # noqa: F811
+    """Python reads the put-off of each item of the page and the category, whatever the call decides. A damaged one refuses it."""
+    page = due.text("Harbor pair", due.claim("The bell rope holds."), due.claim("The lamp holds."), due.question("Who rings?"), created="2020-01-02", updated="2020-01-02")
+    with vault(tmp_path, "nested", {"Harbor pair": page}) as world:
+        rows = [row for row in world.rows if row["category"] == due.DATED]
+        [other] = [row for row in world.rows if row["category"] == due.ASKED]
+        assert len(rows) == 2
+        cases = []
+        for number, (held, until, action) in enumerate((held, until, action) for held in (*rows, other) for until in (*SOUND_DAYS, *DAMAGED_DAYS) for action in ("dismiss", "reopen")):
+            state_before = stored(state(records={f"{held['item_id']}:{held['fingerprint']}": record("snooze", until=until)}))
+            cases.append((due.about(str(number), rows[0], action=action, why="handled: seen to"), state_before, held is not other and until in DAMAGED_DAYS))
+        stores, common = [due.state_for(world, before) for _, before, _ in cases], due.given(world)
+        answers = due.Engine(binary, world, [(case.name, due.place(store), due.call(common, case)) for (case, _, _), store in zip(cases, stores, strict=True)]).ended()
+        wrong = []
+        for (case, before, is_damaged), store, answer in zip(cases, stores, answers, strict=True):
+            theirs = decided_by_python(world, before, case)
+            assert (theirs == (before, "INVALID_SNOOZE_DATE")) == is_damaged, (theirs, before)
+            ours = (store.path.read_bytes(), {"snooze_date": "INVALID_SNOOZE_DATE"}.get(answer.get("refused"), answer.get("reply")))
+            if ours != theirs:
+                wrong.append((case.action, before, answer, theirs[1]))
+        assert not wrong, f"{len(wrong)} of {len(cases)} differ:\n" + "\n".join(str(each)[:900] for each in wrong[:4])
 
 
 # --- drawn states -------------------------------------------------------------------------------
@@ -252,6 +297,28 @@ WORDS = ["The north pier holds.", "The lamp fails.", "Der K\u00f6nig z\u00e4hlt.
 NAMES = ["{}", "{}", "{} caf\u00e9", "{} cafe\u0301", "{} it's", "Quay/{}", "{} #1", "{}\u00a0x"]
 
 
+ROPE = "The bell rope holds."
+
+
+def renamed(draw: random.Random, page: str) -> str:
+    """The page after one of its equal claims got a name, or lost one."""
+    parts = page.split("- check_by: 2026-06-30\n")
+    if len(parts) > 1:
+        at = draw.randrange(1, len(parts))
+        named = parts[at].startswith("- id: rope-")
+        parts[at] = parts[at].partition("\n")[2] if named else "- id: rope-new\n" + parts[at]
+    return "- check_by: 2026-06-30\n".join(parts)
+
+
+def drawn_record(draw: random.Random, row: dict[str, Any]) -> tuple[str, Any]:
+    """A decision that the state holds for this row, or for an earlier text of its item."""
+    signal = row["fingerprint"] if draw.random() < 0.9 else FIRST
+    action = draw.choice(["snooze"] * 6 + ["dismiss", "competing", "Snooze", None])
+    until = draw.choice(SOUND_DAYS if draw.random() < 0.6 else DAMAGED_DAYS)
+    held = {**record(), "item_id": row["item_id"], "fingerprint": signal, "action": action, "until": until}
+    return f"{row['item_id']}:{signal}", held if draw.random() < 0.95 else draw.choice([None, [], "snooze"])
+
+
 def drawn_page(draw: random.Random, number: int) -> str:
     share = draw.choice([0.0, 0.0, 0.0, 0.0, 0.5])
 
@@ -266,6 +333,10 @@ def drawn_page(draw: random.Random, number: int) -> str:
                                  "- id: bell-rope", "- tags: a, b", "- unknown key: 1", "") if draw.random() < 0.08]
         draw.shuffle(rows)
         parts.append("\n".join([f"{draw.choice(['##', '##', '###', '#'])} {title}", *rows, "", pick(WORDS)]))
+    if draw.random() < 0.3:  # one claim several times, of which some have a name
+        name = draw.choice(["## Prediction", "## Prediction", "## Open Question"])
+        for each in range(draw.randint(2, 4)):
+            parts.insert(draw.randrange(len(parts) + 1), "\n".join([name, "- check_by: 2026-06-30", *([f"- id: rope-{each}"] if draw.random() < 0.4 else []), "", ROPE]))
     if draw.random() < 0.5:
         parts.append(due.facts(draw.choice([3, 8, 9, 13, 14, 21])))
     if draw.random() < share / 4:
@@ -317,13 +388,13 @@ def compare_pages(program: str, folder: Path, layout: str) -> tuple[collections.
     said, wrong = collections.Counter(), []
     with vault(folder, layout, pages) as world:
         # Then pages are edited, moved and deleted, and the projection does not follow.
-        changed = draw.sample(sorted(pages), 12)
-        puts = {name: pages[name].replace("2026-07-01", "2026-07-02", 1).replace("The lamp", "A lamp", 1) + "\nOne more line.\n" for name in changed[:8]}
-        puts |= {f"{name} moved": pages[name] for name in changed[8:10]}
+        changed = draw.sample(sorted(pages), 24)
+        puts = {name: renamed(draw, pages[name].replace("2026-07-01", "2026-07-02", 1).replace("The lamp", "A lamp", 1)) + "\nOne more line.\n" for name in changed[:20]}
+        puts |= {f"{name} moved": pages[name] for name in changed[20:22]}
         with backend.backend_writer(world.root):
             write.commit(preview.bound_writer(world.root), write.StoreChange(
                 write.Origin.GOVERNED, "later edits", puts=tuple(write.PagePut(due.path(name), page.encode()) for name, page in puts.items())))
-        for name in changed[8:]:
+        for name in changed[20:]:
             backend.delete_page(world.root, due.path(name))
         world.inputs = world.stated()
         doubled = collections.Counter(row["ref"] for row in world.rows)
@@ -336,31 +407,37 @@ def compare_pages(program: str, folder: Path, layout: str) -> tuple[collections.
             cases.append(due.about(str(number), row, now=now, action=action, until=until, wanted=None))
         with read.snapshot(world.root):
             stands = {case.name: due.item_of_python(world, case.row or {}, case.now) for case in cases}
-        common, stores = due.given(world), {case.name: due.state_for(world, None) for case in cases}
+        near = collections.defaultdict(list)
+        for row in world.rows:
+            near[row["path"], row["category"]].append(row)
+        before = {}
+        for case in cases:
+            beside = near[case.row["path"], case.row["category"]]
+            rows = [draw.choice([case.row, *beside, *world.rows[:3]]) for _ in range(draw.choice([0, 0, 1, 2]))]
+            before[case.name] = stored(state(records=dict(drawn_record(draw, row) for row in rows))) if rows else None
+        common, stores = due.given(world), {case.name: due.state_for(world, before[case.name]) for case in cases}
         answers = {answer["name"]: answer for answer in due.Engine(program, world, [(case.name, due.place(stores[case.name]), due.call(common, case)) for case in cases]).ended()}
         for case in cases:
             answer, file = answers[case.name], stores[case.name].path
             how = answer.get("refused", "saved")
             said[f"{layout} {how}"] += 1
+            held = file.read_bytes() if file.exists() else None
             if how != "saved":
-                is_right = not file.exists() and (not stands[case.name] or how in due.HANDS_OVER)
+                is_right = held == before[case.name] and (not stands[case.name] or how in {*due.HANDS_OVER, "snooze_date"})
+                if how == "snooze_date" and decided_by_python(world, before[case.name], case)[1] != "INVALID_SNOOZE_DATE":
+                    said[f"{layout} snooze_date, and Python decides"] += 1
             else:
-                _, after, reply = due.python(world, case) if stands[case.name] else (None, None, "")
-                is_right = (file.read_bytes(), answer["reply"]) == (after, reply)
+                is_right = stands[case.name] and (held, answer["reply"]) == decided_by_python(world, before[case.name], case)
             if not is_right:
                 wrong.append((layout, case, answer, stands[case.name]))
     return said, wrong
 
 
-def test_drawn_calls_end_as_in_python(binary, tmp_path):  # noqa: F811
+@pytest.mark.parametrize("drawn", ["states", "nested", "root"])
+def test_drawn_calls_end_as_in_python(binary, tmp_path, drawn):  # noqa: F811
     """Catches a decision with another byte than Python's, one that Python refuses, and a refusal that wrote something."""
-    said, wrong = compare_states(binary, tmp_path)
-    for layout in ("nested", "root"):
-        (tmp_path / layout).mkdir()
-        more, others = compare_pages(binary, tmp_path / layout, layout)
-        said += more
-        wrong += others
-    print(f"{said.total()} calls: {dict(said.most_common())}")
+    said, wrong = compare_states(binary, tmp_path) if drawn == "states" else compare_pages(binary, tmp_path, drawn)
+    print(f"seed {SEED}, {drawn}: {said.total()} calls: {dict(said.most_common())}")
     assert not wrong, f"{len(wrong)} differ:\n" + "\n".join(str(each)[:900] for each in wrong[:6])
-    assert said["advisory saved"] >= 100 and said["family saved"] >= 100
-    assert said["nested saved"] >= 15 and said["root saved"] >= 15
+    for kind, least in {"advisory saved": 100, "family saved": 100}.items() if drawn == "states" else {f"{drawn} saved": 15, f"{drawn} snooze_date": 1}.items():
+        assert said[kind] >= least, kind
