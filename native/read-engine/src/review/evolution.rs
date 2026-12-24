@@ -229,7 +229,7 @@ struct Chains<'a> {
     /// The page that each link names, as it is written.
     named: RefCell<HashMap<String, Option<Rc<Version>>>>,
     log: OnceCell<Vec<Entry>>,
-    /// The pages that the reply shows something of.
+    /// The pages that the reply shows something of, or counts.
     records: RefCell<BTreeMap<String, i64>>,
 }
 
@@ -386,6 +386,8 @@ impl Chains<'_> {
     }
 
     /// `_resolve_chain` and `_order_chain`: the versions from the oldest to the newest. None for a page alone.
+    /// A page that leads to the chain has a record too, whether it is one of the versions or not: a topic names the page
+    /// that it was found by, and counts the chains that it leaves out.
     fn chain(&self, start: Rc<Version>) -> Result<Option<Vec<Rc<Version>>>, Reason> {
         let mut members = vec![start.clone()];
         let mut paths = HashSet::from([start.path.clone()]);
@@ -401,6 +403,9 @@ impl Chains<'_> {
         }
         if members.len() < 2 {
             return Ok(None);
+        }
+        for member in &members {
+            self.shows(&member.path, member.revision);
         }
         let mut current = members[0].clone();
         for member in &members {
@@ -429,10 +434,13 @@ impl Chains<'_> {
         let mut versions = Vec::new();
         for version in &chain[dropped..] {
             self.control.stop_reason().map_or(Ok(()), Err)?;
-            self.shows(&version.path, version.revision);
             let transition = match self.linked(&version.superseded_by)? {
                 None => J::Null,
-                Some(next) => self.reason(&next)?,
+                Some(next) => {
+                    // The last version can be replaced by a page that the chain does not reach.
+                    self.shows(&next.path, next.revision);
+                    self.reason(&next)?
+                }
             };
             let below = self.below(&version.path);
             let claims = self.review.claims.claims(below, &version.title, version.page_type.as_deref(), &version.body)?;
@@ -447,10 +455,6 @@ impl Chains<'_> {
         }
         let head = &chain[chain.len() - 1];
         let dates = || chain.iter().map(|version| version.updated.as_str()).filter(|date| !date.is_empty());
-        // The span states the dates of versions that are not shown, and the head names the chain.
-        for version in chain {
-            self.shows(&version.path, version.revision);
-        }
         let timeline = J::obj([
             ("chain_id", J::str(&head.path)),
             ("topic_anchor", J::str(anchor)),

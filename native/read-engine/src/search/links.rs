@@ -11,6 +11,7 @@ use rusqlite::OptionalExtension;
 use crate::fold;
 use crate::protocol::Reason;
 use crate::read::Reader;
+use crate::shown::without_suffix;
 use crate::silence::Silence;
 
 use super::behind::Behind;
@@ -186,8 +187,9 @@ impl<'a> Links<'a> {
         if moved {
             return Ok(Found::Unsure(claimed));
         }
-        // Obsidian's own rule comes last, however the case of a name is written.
-        let near = self.alike(key.rsplit('/').next().unwrap_or(key))?;
+        // Obsidian's own rule comes last, however the case of a name is written. It takes one more `.md` for the ending.
+        let name = without_suffix(key.trim_matches(space));
+        let near = self.alike(name.rsplit('/').next().unwrap_or(name))?;
         if near.is_empty() {
             return Ok(if slashed { Found::Unsure(near) } else { Found::Nothing });
         }
@@ -195,7 +197,7 @@ impl<'a> Links<'a> {
         if slashed && self.retired(key)? {
             return Ok(Found::Unsure(near));
         }
-        Ok(match ending(&near, key) {
+        Ok(match ending(&near, name) {
             None => Found::Unsure(near),
             Some(named) => match named.as_slice() {
                 [path] => Found::One(self.titled((*path).clone())?),
@@ -215,17 +217,18 @@ impl<'a> Links<'a> {
     }
 
     /// The pages whose name is `leaf` but for its case (`held_fs.vault_name_key`), and those whose name this build cannot
-    /// fold, which only a leaf that is not ASCII may name.
+    /// fold, which only a leaf that is not ASCII may name. The key of a file that ends in `.MD` still holds its ending.
     fn alike(&self, leaf: &str) -> Result<Vec<String>, Reason> {
         let leaf = fold::name_key(leaf).ok_or(Reason::PageUnported)?;
         let mut near = match leaf.is_ascii() {
             true => self.paths(
                 "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
-                 WHERE lower(k.stem_key) = ? AND p.in_vault = 1",
+                 WHERE lower(k.stem_key) IN (?1, ?1 || '.md') AND p.in_vault = 1",
                 &[&leaf],
             )?,
             false => Vec::new(),
         };
+        near.retain(|path| name_of(path).as_ref() == Some(&leaf));
         let named = |name: &Option<String>| name.as_ref().map_or(!leaf.is_ascii(), |name| *name == leaf);
         near.extend(self.wide()?.iter().filter(|(_, name)| named(name)).map(|(path, _)| path.clone()));
         Ok(near)
@@ -236,12 +239,16 @@ impl<'a> Links<'a> {
         if let Some(held) = self.wide.get() {
             return Ok(held);
         }
-        let read = |row: &rusqlite::Row| Ok((row.get(0)?, fold::name_key(&row.get::<_, String>(1)?)));
+        let read = |row: &rusqlite::Row| {
+            let path: String = row.get(0)?;
+            let name = name_of(&path);
+            Ok((path, name))
+        };
         let held = self
             .reader
             .conn
             .prepare_cached(
-                "SELECT k.path, k.stem_key FROM wikilink_keys k JOIN pages p ON p.path = k.path \
+                "SELECT k.path FROM wikilink_keys k JOIN pages p ON p.path = k.path \
                  WHERE k.stem_key GLOB '*[^' || char(1) || '-' || char(127) || ']*' AND p.in_vault = 1",
             )
             .and_then(|mut statement| statement.query_map([], read)?.collect())
@@ -285,8 +292,14 @@ impl<'a> Links<'a> {
     }
 }
 
+/// The folded name of the file at `path` without its ending (`obsidian_links.basename_key`).
+pub fn name_of(path: &str) -> Option<String> {
+    let whole = without_suffix(path);
+    fold::name_key(whole.rsplit('/').next().unwrap_or(whole))
+}
+
 /// The file at the path `key`, or else each file whose path ends with it (`obsidian_links.IndexResolver.resolve`). None
-/// where this build may fold a name otherwise.
+/// where this build may fold a name otherwise, and for a file that ends in `.MD`, whose path Python writes in two ways.
 fn ending<'p>(near: &'p [String], key: &str) -> Option<Vec<&'p String>> {
     let wanted = fold::name_key(key).filter(|wanted| !wanted.ends_with(".md"))?;
     let (mut whole, mut tails) = (Vec::new(), Vec::new());
@@ -346,6 +359,14 @@ mod tests {
         assert_eq!(named("_collection").map(|paths| paths.len()), Some(3));
         assert_eq!(named("Stock/a.md"), None);
         assert_eq!(ending(&["Base/.trash/Rope/_collection.md".to_owned()], "Rope/_collection"), Some(vec![]));
+    }
+
+    /// A name loses one ending, in whatever letters it is written, and no second one.
+    #[test]
+    fn a_file_is_named_without_its_ending() {
+        let named = |path: &str| name_of(path).unwrap();
+        assert_eq!(["Rope/Kettle.md", "Kettle.MD", "Rope/Kettle.md.Md", "Kettle"].map(named), ["kettle", "kettle", "kettle.md", "kettle"]);
+        assert_eq!(ending(&["Rope/Kettle.MD".to_owned()], "rope/kettle"), None);
     }
 
     /// A leaf or a folder in another case, or decomposed, names its file as in the worker.

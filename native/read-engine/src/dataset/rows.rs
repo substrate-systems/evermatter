@@ -584,8 +584,8 @@ mod tests {
     /// Python writes the first two with a last digit of 2, and the others as Rust does.
     #[test]
     fn a_number_with_two_nearest_texts_is_seen() {
-        for value in [692_861_481_143_426.25, -692_861_481_143_426.25] {
-            assert!(!spelled(value), "{value}");
+        for text in ["692861481143426.25", "-692861481143426.25"] {
+            assert!(!spelled(text.parse().unwrap()), "{text}");
         }
         for value in [0.0, -0.0, 0.1, 2.5, 1e16, 1e22, 5e-324, 1.7976931348623157e308, 692_861_481_143_426.4] {
             assert!(spelled(value), "{value}");

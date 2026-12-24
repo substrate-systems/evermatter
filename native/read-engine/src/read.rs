@@ -1846,8 +1846,9 @@ pub fn serve(request: &Request, admitted: &Admitted, window: &mut Window) -> Res
             fields.push(("history".to_owned(), history::logged(&reader, rules, &page.path)?));
         }
         fields.extend(content);
-        fields.extend(evidence_version(&page).filter(|_| raw));
-        // Python shows the versions only of a page that has a ref (`egress.postfilter`).
+        // Python takes the versions out of the reply for a page without a ref, and then the version of its text too
+        // (`egress.postfilter`).
+        fields.extend(evidence_version(&page).filter(|_| raw && (rules.is_none() || memory_ref.is_some())));
         if let (Some(rules), Some(memory_ref)) = (rules, &memory_ref) {
             fields.push(("revision_history".to_owned(), history::kept(&reader, rules, memory_ref)?));
         }

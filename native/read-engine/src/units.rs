@@ -390,6 +390,10 @@ struct Words {
     category: (String, String),
 }
 
+/// What a read shows of one unit: its fields, whether the unit was found and its page is current, and the pages that its
+/// links lead to.
+pub type One = (Vec<(String, J)>, bool, Vec<Record>);
+
 /// A page's units, each proved against the page's text.
 pub struct Units<'a> {
     source: Source<'a>,
@@ -607,11 +611,8 @@ impl<'a> Units<'a> {
         gone.filter(hex).map_or(Found::Nothing, |fingerprint| Found::Gone(fingerprint.to_owned()))
     }
 
-    /// `SemanticUnitReadResponse.as_dict`: the unit at an address, its page and the text around it. The second value
-    /// says whether the unit was found and its page is current, and the third names the pages that its links lead to.
-    pub fn one(
-        &self, reader: &Reader, asked: &str, frontmatter: &Y,
-    ) -> Result<(Vec<(String, J)>, bool, Vec<Record>), Reason> {
+    /// `SemanticUnitReadResponse.as_dict`: the unit at an address, its page and the text around it.
+    pub fn one(&self, reader: &Reader, asked: &str, frontmatter: &Y) -> Result<One, Reason> {
         let mut fields = vec![("unit_ref", J::str(asked)), ("parent", self.parent(frontmatter)?)];
         let mut records = Vec::new();
         let status = match self.found(asked) {
@@ -641,9 +642,9 @@ impl<'a> Units<'a> {
         Ok((fields.into_iter().map(|(name, value)| (name.to_owned(), value)).collect(), status == "found", records))
     }
 
-    /// The first links that the store holds of a unit, as each read of that unit shows them, with the pages that they name
-    /// (`commands._unasked_stored_relationships`). None for a unit that has no link to show. Where Python says that it
-    /// could not check them, this refuses.
+    /// The first links that the store holds of a unit, as each read of that unit shows them
+    /// (`commands._unasked_stored_relationships`), with the pages that all its links name, because the reply counts them.
+    /// None for a unit that has no link to show. Where Python says that it could not check them, this refuses.
     fn linked(&self, reader: &Reader, unit: &Shown) -> Result<Option<(J, Vec<Record>)>, Reason> {
         if !reader.has_table("store_relationships")? {
             return Err(Reason::UnitLinks);
@@ -679,6 +680,7 @@ impl<'a> Units<'a> {
         let mut ends: HashMap<&str, Option<End>> = HashMap::new();
         let mut items = Vec::new();
         let mut records: Vec<Record> = Vec::new();
+        let mut counted = HashSet::new();
         let (mut total, mut last) = (0, J::Null);
         for link in &links {
             reader.control.stop_reason().map_or(Ok(()), Err)?;
@@ -694,6 +696,10 @@ impl<'a> Units<'a> {
                 continue;
             }
             total += 1;
+            if counted.insert(path) {
+                let (unit, path) = (path.to_owned(), path.to_owned());
+                records.push(Record { path, unit, revision: end.revision, fragment: String::new(), whole: false });
+            }
             if total > SHOWN_LINKS {
                 continue;
             }
@@ -706,10 +712,6 @@ impl<'a> Units<'a> {
             ];
             item.extend(dates.iter().cloned());
             items.push(J::Obj(item));
-            if !records.iter().any(|record| record.path == path) {
-                let (unit, path) = (path.to_owned(), path.to_owned());
-                records.push(Record { path, unit, revision: end.revision, fragment: String::new(), whole: false });
-            }
         }
         if total == 0 {
             return Ok(None);

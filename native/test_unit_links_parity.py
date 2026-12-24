@@ -113,8 +113,10 @@ def test_a_unit_shows_the_links_that_only_the_store_holds(vault_root, engine, mo
                 oracle, served = await python(name), await rust(name)
                 same_reply(oracle, served, name)
                 links = oracle.get("stored_relationships")
-                # The door decides the release of each page that the reply names.
+                # The door decides the release of each page that the reply names or counts.
                 shown = {item["target_path"] for item in links["items"]} if links else set()
+                if links and links["next_after"]:
+                    shown |= {path for _, path, *_ in LINKS[name][0]}
                 assert [record["path"] for record in served.records][0] == LIGHTS, name
                 assert {record["path"] for record in served.records} == {LIGHTS, *shown}, name
                 return links
