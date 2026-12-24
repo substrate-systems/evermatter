@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 
 use super::row::Present;
 use super::{
-    chain, edit, is_reason, object, planned, spans, timeline, totals, transition, verify, views, Asker, Named, Profile,
+    bulk, chain, edit, is_reason, object, planned, spans, timeline, totals, transition, verify, views, Asker, Named, Profile,
     Target,
 };
 use crate::json::J;
@@ -50,6 +50,7 @@ pub fn decide(request: &Request, store: &Connection) -> Result<Plan, Refusal> {
     require(call.other.values().all(Value::is_null), ArgsUnported)?;
     match call.operation.as_str() {
         "records.retract" => retract(request, store, read(&call.arguments)?),
+        "records.bulk_upsert" => bulk::upsert(request, store, read(&call.arguments)?),
         _ => Err(back(ArgsUnported)),
     }
 }
@@ -122,7 +123,8 @@ impl Retraction {
                 ("key", J::str(&row.key)), ("retracted_version", J::Int(row.version)), ("payload_hash", J::str(&row.payload)),
             ]),
             complete: Vec::new(),
-            timeline: None,
+            bindings: Vec::new(),
+            timeline: Vec::new(),
         };
         let link = entry.link(tx)?;
         row.retract(tx, target, link.id)?;

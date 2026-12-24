@@ -13,7 +13,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::Save;
+use super::Target;
 use crate::derive::inputs::{is_markdown, Layout};
 use crate::derive::resolve::{Found, Names};
 use crate::derive::unicode::{require_assigned, strip, Version};
@@ -46,6 +46,11 @@ pub fn stored_values(value: &J) -> J {
         J::Obj(entries) => J::Obj(entries.iter().map(|(name, value)| (name.clone(), stored_values(value))).collect()),
         value => value.clone(),
     }
+}
+
+/// The reference of the page with the id `id`, as a store keeps it.
+pub fn of_page(id: &str) -> String {
+    format!("{}{}{id}", SCHEMES[0], PAGE.0)
 }
 
 /// The id of the page that a reference names, for a reference that has only one spelling in its scheme.
@@ -247,7 +252,7 @@ impl Links {
                 let page = PageRef::new(path.clone()).ok_or_else(|| back(CollectionShape))?;
                 let file = fs::read(self.vault.join(path)).map_err(|_| back(NameUnresolved))?;
                 require(claim(&page, &file).is_ok_and(|held| held == id), NameUnresolved)?;
-                Ok(Named::Page(format!("{}{}{id}", SCHEMES[0], PAGE.0)))
+                Ok(Named::Page(of_page(&id)))
             }
             _ => Ok(Named::Several(found)),
         }
@@ -272,6 +277,11 @@ impl Links {
             require(page.get(3)? && title.is_some_and(|title| now == Title::Key(title)), DerivationBehind)?;
         }
         Ok(())
+    }
+
+    /// Whether a removed page may still be there, which no caller sees.
+    pub fn has_tombstones(&self) -> bool {
+        self.rules.has_tombstones
     }
 
     /// Whether each title and path still names what it named for the decision.
@@ -323,18 +333,18 @@ fn identity(store: &Connection, path: &str) -> Result<Option<String>, Refusal> {
 
 /// `reference_index.maintain`: the entries of one row, in place of those that it had. A row that the index has not come
 /// to yet gets none, and the pass that builds the index adds them.
-pub fn maintain(tx: &Connection, save: &Save, row: i64) -> Result<(), Refusal> {
+pub fn maintain(tx: &Connection, target: &Target, values: &[(String, J)], row: i64) -> Result<(), Refusal> {
     fn of<'v>(values: &'v [(String, J)], name: &str) -> Option<&'v J> {
         values.iter().find(|(field, _)| field == name).map(|(_, value)| value)
     }
-    let id = &save.target.found.id;
-    for (name, spec) in &save.target.found.fields {
+    let id = &target.found.id;
+    for (name, spec) in &target.found.fields {
         // A field that names other rows has no value here, so it may have no entry that would have to go.
         require(!refers(spec) || !holds(tx, row, name)?, CollectionShape)?;
         if !is_link(spec) {
             continue;
         }
-        let value = of(&save.values, name);
+        let value = of(values, name);
         tx.execute("DELETE FROM item_references WHERE row_id=? AND field_path=?", params![row, name])?;
         let state = "SELECT target_id='',ready OR built_through>=?3 FROM item_reference_state \
                      WHERE collection_id=?1 AND field_path=?2";

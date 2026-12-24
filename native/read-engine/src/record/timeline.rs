@@ -1,6 +1,7 @@
 //! When the values of a write took effect, and which of its values are then current (`collection_store.timeline`).
 
 use std::cmp::Ordering;
+use std::collections::BTreeSet;
 
 use rusqlite::{params, Connection};
 
@@ -162,6 +163,31 @@ pub fn place(
     // A time that dates no field is no fact (`timeline.Write.place`).
     let stated = effective.filter(|_| !placements.is_empty()).map(|effective| effective.text);
     Ok(Write { stated, placements, points, corrects: None })
+}
+
+/// Whether Python takes the time that a caller gives a write of `now`, if it gives one.
+pub fn check(stated: Option<&str>, now: i64) -> Result<(), Refusal> {
+    Effective::given(stated, now).map(|_| ())
+}
+
+/// `timeline.late_fields` of one row: each field that a write of `stated` would change before the latest value that the
+/// field has, with the time of that value. A write that states no time is never late.
+pub fn late(
+    values: &[(String, J)], stated: Option<&str>, now: i64, before: &Before,
+) -> Result<Vec<(String, String)>, Refusal> {
+    let Some(effective) = Effective::given(stated, now)? else { return Ok(Vec::new()) };
+    let versions = versions(before)?;
+    let held = versions.iter().flat_map(|version| &version.values);
+    let names: BTreeSet<&String> = values.iter().chain(held).map(|(name, _)| name).collect();
+    let mut late = Vec::new();
+    for name in names {
+        let live = live(&versions, name)?;
+        let last = live.last().ok_or_else(|| back(CollectionShape))?;
+        if last.value != text_of(values, name) && effective.compare(&last.effective) == Ordering::Less {
+            late.push((name.clone(), last.effective.text.clone()));
+        }
+    }
+    Ok(late)
 }
 
 /// The field `name` of an edit keeps the value that the row has.

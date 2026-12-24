@@ -27,6 +27,10 @@ pub struct Version<'a> {
     pub before: Option<&'a Before>,
     /// Whether the version is what a refused row became.
     pub is_resumed: bool,
+    /// The place of the version among the effects of its transaction.
+    pub ordinal: i64,
+    /// The page that the version cites, and whether that page has a reference.
+    pub source: Option<(&'a str, bool)>,
 }
 
 /// A present row of a collection, without what it says.
@@ -82,13 +86,22 @@ pub struct Before {
     governance: String,
     /// Whether every source that the version cites is known. The save that wrote it counted them.
     is_complete: bool,
+    /// Whether the version cites a source by its reference.
+    pub cites: bool,
     /// Whether the row was taken back. The write that names its key brings it back (`writer._revived`).
     pub is_retracted: bool,
 }
 
 impl Before {
-    /// The last version of the row `key`, if there ever was one. A version that cites a source is Python's to go on from.
+    /// `Before::cited` for a write that cites no source. A version that cites one is Python's to go on from.
     pub fn read(conn: &Connection, target: &Target, key: &str) -> Result<Option<Before>, Refusal> {
+        let before = Before::cited(conn, target, key)?;
+        require(before.as_ref().is_none_or(|before| !before.cites), CollectionShape)?;
+        Ok(before)
+    }
+
+    /// The last version of the row `key`, if there ever was one.
+    pub fn cited(conn: &Connection, target: &Target, key: &str) -> Result<Option<Before>, Refusal> {
         let Stored::Native(layout) = &target.found.stored else { return Err(back(CollectionShape)) };
         let found = conn.query_row(
             "SELECT i.row_id,i.row_version,i.payload_hash,i.governance_json,COALESCE(e.dependency_current_complete,0),\
@@ -104,8 +117,9 @@ impl Before {
         let Some((row, version, payload, governance, is_complete, cites, is_retracted)) = found else { return Ok(None) };
         let (values, body) =
             read(conn, &target.found.stored, layout, &Memo::default(), row, version)?.ok_or_else(|| back(CollectionShape))?;
-        require(!cites && super::is_plain(&body), CollectionShape)?;
-        Ok(Some(Before { row, key: key.to_owned(), version, payload, values, body, governance, is_complete, is_retracted }))
+        require(super::is_plain(&body), CollectionShape)?;
+        let key = key.to_owned();
+        Ok(Some(Before { row, key, version, payload, values, body, governance, is_complete, cites, is_retracted }))
     }
 }
 
@@ -121,7 +135,7 @@ impl Version<'_> {
 
     /// Whether what cites this version, and what cited the one before it, is known in full.
     pub fn complete(&self) -> (bool, bool) {
-        (true, self.before.is_none_or(|before| before.is_complete))
+        (self.source.is_none_or(|(_, is_known)| is_known), self.before.is_none_or(|before| before.is_complete))
     }
 
     /// Store the version in transaction `txn`, and what the audit says of it. Gives the id of its row.
@@ -164,6 +178,10 @@ impl Version<'_> {
             }
         };
         self.payload(tx, layout, row, txn)?;
+        if let Some((source, _)) = self.source {
+            let cites = "INSERT INTO item_sources(row_id,row_version,ordinal,source_ref) VALUES(?,?,0,?)";
+            tx.execute(cites, params![row, self.number(), source])?;
+        }
         count(tx, id, self.values, self.replaced().map(|before| before.values.as_slice()))?;
         let (current, prior) = self.complete();
         let (effect, label) = if self.replaced().is_some() { ("update", Some("correction")) } else { ("insert", None) };
@@ -175,9 +193,9 @@ impl Version<'_> {
         tx.execute(
             "INSERT INTO audit_effects(txn_id,ordinal,row_id,item_key,effect,effect_label,version_before,version_after,\
              hash_before,hash_after,dependency_current_complete,dependency_prior_complete) \
-             VALUES(?,0,?,?,?,?,?,?,?,?,?,?)",
+             VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             params![
-                txn, row, self.key, effect, label, self.before.map(|before| before.version), self.number(),
+                txn, self.ordinal, row, self.key, effect, label, self.before.map(|before| before.version), self.number(),
                 self.before.map(|before| &before.payload), self.payload, current, prior,
             ],
         )?;

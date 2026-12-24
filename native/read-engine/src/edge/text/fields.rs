@@ -9,7 +9,7 @@ use crate::save::Refusal;
 
 /// Keys that bind a page to the bytes of an original (`originals.SCALAR_POINTERS` and `NESTED_POINTERS`) or say that it
 /// was transcribed from one. Python then writes the custody of that original too.
-const CUSTODY: [&str; 5] =
+pub(crate) const CUSTODY: [&str; 5] =
     ["evidence_file", "data_file", "raw_protection", "governance_companion", "transcription"];
 
 #[derive(Debug, PartialEq)]

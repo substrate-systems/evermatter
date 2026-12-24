@@ -315,7 +315,8 @@ impl Revision {
         let at = timeline::written(at_ns);
         let entry = chain::Entry {
             target, operation: OPERATION, transition: &self.transition, at: &at, asker, why: &self.why,
-            request_hash: &self.request_hash, effects: J::Null, complete: Vec::new(), timeline: None,
+            request_hash: &self.request_hash, effects: J::Null, complete: Vec::new(), bindings: Vec::new(),
+            timeline: Vec::new(),
         };
         // It proves the heads that the transaction goes on from. The event of a revision has a form of its own.
         let mut link = entry.link(tx)?;

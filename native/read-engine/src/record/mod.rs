@@ -6,8 +6,10 @@
 
 mod accumulator;
 mod append;
+mod bulk;
 mod chain;
 mod change;
+mod cited;
 mod create;
 mod dates;
 mod edit;
@@ -99,6 +101,8 @@ struct Rules {
     unicode: String,
     /// Which changes since leave the registries and the manifests in files as Python read them for this state.
     trail: Trail,
+    /// What a call with many rows is held to.
+    bulk: bulk::Rules,
     /// `state.plans`, for a save of a plan item: what Planning rules on.
     #[serde(skip)]
     plans: Option<plan::Rules>,
@@ -387,6 +391,8 @@ impl Save {
             payload,
             before: self.before.as_ref(),
             is_resumed: self.held.is_some(),
+            ordinal: 0,
+            source: None,
         };
         let entry = chain::Entry {
             target,
@@ -400,13 +406,14 @@ impl Save {
                 ("key", J::str(&self.key)), ("payload_hash", J::str(payload)), ("sources", J::Arr(Vec::new())),
             ]),
             complete: vec![version.complete()],
-            timeline: self.time.member(&self.key),
+            bindings: Vec::new(),
+            timeline: self.time.member(&self.key).into_iter().collect(),
         };
         let link = entry.link(tx)?;
         let row = version.store(tx, link.id)?;
         let previous = version.replaced().map(|before| before.values.as_slice());
         totals::maintain(tx, target, Moved { row, key: version.key, values: Some(version.values), previous })?;
-        links::maintain(tx, &self, row)?;
+        links::maintain(tx, target, &self.values, row)?;
         self.time.store(tx, link.id, row, version.number())?;
         target.dates.as_ref().map_or(Ok(()), |dates| dates.maintain(tx, id, &target.found.fields, row, &self.values))?;
         self.held.as_ref().map_or(Ok(()), |(held, token)| held.release(tx, token))?;

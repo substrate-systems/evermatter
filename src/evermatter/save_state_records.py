@@ -22,14 +22,16 @@ from . import (
     planning,
     read_engine_client,
     record_governance,
+    records,
     save_state_create,
     save_state_fields,
     save_state_links,
     save_state_rows,
+    source_custody,
     vault,
 )
 from . import structured_collections as collections
-from .collection_store import ownership
+from .collection_store import ownership, writer
 from .governance import artifact_census
 from .planning_values import PlanningValues
 from .vault_store import read
@@ -47,12 +49,21 @@ def state(vault_root: Path, *, plans: bool, call: Mapping[str, Any] | None = Non
     return {
         "records": read_engine_client.records_frame_state(vault_root, {}, flat=True, pending_saves=0),
         "record": {"vault": str(vault_root), "excluded": sorted(excluded),
-                   "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after)},
+                   "unicode": unicodedata.unidata_version, "trail": save_state_rows.trail(vault_root, after),
+                   "bulk": _bulk(vault_root)},
         "fields": save_state_fields.state(),
         "links": save_state_links.state(vault_root),
         **({"plans": _plans(vault_root)} if plans else {}),
         **_declaring(vault_root, call or {}),
     }
+
+
+def _bulk(vault_root: Path) -> dict[str, object]:
+    """What a call with many rows is held to: its size, the folders that it may cite, and the folder of what Python keeps
+    beside a source. A source that has a file there is cited in commits of its own, which the core does not make."""
+    return {"most_rows": writer.BULK_UPSERT_MAX_ROWS,
+            "lanes": [kbdir.managed_join(f"{lane}/") for lane in records._BULK_SOURCE_LANES],  # noqa: SLF001
+            "custody": source_custody.manifest_root(vault_root).relative_to(vault_root).as_posix()}
 
 
 def watch(vault_root: Path) -> Callable[[], bool]:

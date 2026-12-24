@@ -15,7 +15,7 @@ const CLASSES: &str = "classes";
 const SENSITIVITY: &str = "sensitivity";
 const PROJECTS: &str = "projects";
 /// The stamp of a file's view, which no row of the store may have.
-const VIEW: &str = "exomem_view";
+pub const VIEW: &str = "exomem_view";
 
 fn is_list_of_text(spec: &Spec) -> bool {
     spec.kind == Kind::Array && spec.items.as_deref().is_some_and(|spec| spec.kind == Kind::String)

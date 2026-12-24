@@ -14,6 +14,9 @@ use crate::protocol::Reason::{CollectionShape, StoreError};
 use crate::save::Refusal;
 use crate::sha256::hex_digest;
 
+/// The one operation whose transaction changes many rows. Its event has a list of effects.
+pub const BULK: &str = "bulk_upsert";
+
 /// `tokens._digest`.
 fn token(domain: &str, parts: &[&str]) -> String {
     hex_digest(format!("{domain}\0{}", parts.join("\0")).as_bytes())
@@ -70,11 +73,15 @@ pub struct Entry<'a> {
     pub request_hash: &'a str,
     /// `effects` of the event.
     pub effects: J,
+    /// `source_bindings` of the event: each page that a version cites by its reference, in the order of
+    /// `version_sources.material`.
+    pub bindings: Vec<J>,
     /// Whether what cites the version, and what cited the one before it, is known in full. One pair for each effect. A
     /// write that makes no version has none, and an event of the older form.
     pub complete: Vec<(bool, bool)>,
-    /// What the write states of the time of one row, for a write that does (`timeline.Write.member`).
-    pub timeline: Option<J>,
+    /// What the write states of the time of each row, by the key of the row (`timeline.event_member`). None for a write
+    /// that states nothing.
+    pub timeline: Vec<J>,
 }
 
 /// The number and the links of a transaction whose row is still to be written.
@@ -149,11 +156,13 @@ impl Entry<'_> {
             });
             event.extend([
                 ("store_id", J::Str(store)),
-                ("source_bindings", J::Arr(Vec::new())),
+                ("source_bindings", J::Arr(self.bindings.clone())),
                 ("source_completeness", J::Arr(complete.collect())),
             ]);
         }
-        event.extend(self.timeline.clone().map(|member| ("timeline", J::Arr(vec![member]))));
+        if !self.timeline.is_empty() {
+            event.push(("timeline", J::Arr(self.timeline.clone())));
+        }
         Ok(token(&format!("exomem-collection-event:v{}", self.form()), &[&object(event).canonical()]))
     }
 
@@ -210,7 +219,7 @@ impl Entry<'_> {
                 link.id, self.transition, held.found.id, self.operation, held.found.revision, held.found.revision + 1,
                 held.manifest_version, held.manifest_version, self.asker.audience, self.why, self.asker.request_id,
                 self.request_hash, receipt.canonical(), self.at, held.audit_head, link.event, link.seq, link.head,
-                self.timeline.as_ref().map(|_| 1),
+                (!self.timeline.is_empty()).then_some(1),
                 (held.profile == Profile::Planning).then(|| format!("plan_{}", plan::operation(self.operation))),
                 self.form(),
             ],

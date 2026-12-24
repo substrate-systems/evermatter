@@ -14,7 +14,7 @@
 use rusqlite::types::ValueRef;
 use rusqlite::{params, Connection, OptionalExtension, Params};
 
-use super::{row, Target};
+use super::{chain, row, Target};
 use crate::cells::Memo;
 use crate::fold::Unicode;
 use crate::json::J;
@@ -46,6 +46,20 @@ const NEWEST: &str = "SELECT t.*,m.manifest_hash,\
     AND b.txn_id<t.txn_id AND b.generation_after!=b.generation_before) \
     WHERE c.collection_id=?";
 
+/// The pages that the versions of a transaction cite, and whether each entry belongs to an effect of it
+/// (`version_sources.reconstruct`). No save of this engine adds a page to a version that is there already.
+const BINDINGS: &str = "SELECT b.auth_effect_ordinal AS effect_ordinal,e.item_key,b.row_version,v.payload_hash,\
+    t.transition_id AS creation_transition,b.canonical_ref,b.dep_epoch,b.dep_operation,\
+    e.row_id IS b.row_id AND e.version_after IS b.row_version AND v.txn_id IS t.txn_id AS is_bound \
+    FROM version_source_bindings b JOIN txns t ON t.txn_id=b.auth_txn_id \
+    LEFT JOIN audit_effects e ON e.txn_id=b.auth_txn_id AND e.ordinal=b.auth_effect_ordinal \
+    LEFT JOIN version_identity v ON v.row_id=b.row_id AND v.row_version=b.row_version WHERE b.auth_txn_id=? \
+    ORDER BY b.auth_effect_ordinal,e.item_key,b.row_version,b.canonical_ref";
+const BINDING: [&str; 8] = [
+    "effect_ordinal", "item_key", "row_version", "payload_hash", "creation_transition", "canonical_ref", "dep_epoch",
+    "dep_operation",
+];
+
 /// The effects of a transaction, and whether each is bound to its row and to the versions that it names
 /// (`history._refuse_unbound_effects`).
 const EFFECTS: &str = "SELECT e.ordinal,e.row_id,e.item_key,e.version_after,e.hash_after,v.schema_version,\
@@ -55,7 +69,8 @@ const EFFECTS: &str = "SELECT e.ordinal,e.row_id,e.item_key,e.version_after,e.ha
     AND e.version_after IS COALESCE(e.version_before+1,1) AND p.payload_hash IS e.hash_before AS is_bound \
     FROM audit_effects e JOIN txns t ON t.txn_id=e.txn_id LEFT JOIN item_rows i ON i.row_id=e.row_id \
     LEFT JOIN version_identity v ON v.row_id=e.row_id AND v.row_version=e.version_after \
-    LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before WHERE e.txn_id=?";
+    LEFT JOIN version_identity p ON p.row_id=e.row_id AND p.row_version=e.version_before WHERE e.txn_id=? \
+    ORDER BY e.ordinal";
 
 /// The row that a transaction took back, the version that it ended, and whether the effect is bound to both
 /// (`history._retract_material`).
@@ -132,31 +147,47 @@ fn retracted(tx: &Connection, txn: &J, number: i64) -> Result<Vec<(String, J)>, 
     Ok(vec![("effects".to_owned(), J::Obj(picked(effect, &["key", "retracted_version", "payload_hash"])))])
 }
 
-/// What the event of a transaction says that wrote the version of a row.
+/// What the event of a transaction says that wrote the version of a row, or of each of many.
 fn written(tx: &Connection, target: &Target, txn: &J, number: i64) -> Result<Vec<(String, J)>, Refusal> {
+    let is_bulk = txn.get("operation") == Some(&J::str(chain::BULK));
     let found = rows(tx, EFFECTS, [number])?;
-    let [effect] = found.as_slice() else { return Err(back(StoreError)) };
-    let (row, version) = (whole(effect, "row_id")?, whole(effect, "version_after")?);
-    let payload = payload(tx, target, effect, row, version)?;
-    require(effect.get("is_bound") == Some(&J::Int(1)) && effect.get("hash_after") == Some(&payload), StoreError)?;
-    let cites = "SELECT EXISTS(SELECT 1 FROM version_source_bindings WHERE auth_txn_id=?)";
-    require(!tx.query_row(cites, [number], |row| row.get::<_, bool>(0))?, StoreError)?;
-    let sources = rows(tx, "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? ORDER BY ordinal", [row, version])?;
-
-    let mut said = vec![
-        ("effects".to_owned(), J::obj([
+    require(if is_bulk { !found.is_empty() } else { found.len() == 1 }, StoreError)?;
+    let (mut effects, mut complete, mut timeline, mut points) = (Vec::new(), Vec::new(), Vec::new(), 0);
+    for (at, effect) in found.iter().enumerate() {
+        let (row, version) = (whole(effect, "row_id")?, whole(effect, "version_after")?);
+        let payload = payload(tx, target, effect, row, version)?;
+        require(effect.get("is_bound") == Some(&J::Int(1)) && effect.get("hash_after") == Some(&payload), StoreError)?;
+        require(part(effect, "ordinal") == J::Int(at as i64), StoreError)?;
+        let sources = "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? ORDER BY ordinal";
+        let sources = rows(tx, sources, [row, version])?;
+        effects.push(J::obj([
             ("key", part(effect, "item_key")),
             ("payload_hash", payload),
             ("sources", J::Arr(sources.iter().map(|source| part(source, "source_ref")).collect())),
-        ])),
-        ("store_id".to_owned(), part(txn, "store_id")),
-        ("source_bindings".to_owned(), J::Arr(Vec::new())),
-        ("source_completeness".to_owned(), J::Arr(vec![J::obj([
+        ]));
+        complete.push(J::obj([
             ("effect_ordinal", part(effect, "ordinal")), ("current", flag(effect, "current")), ("prior", flag(effect, "prior")),
-        ])])),
+        ]));
+        let (member, stated) = self::timeline(tx, number, effect, row, version)?;
+        timeline.extend(member);
+        points += stated;
+    }
+    // A fact of a row that the transaction did not write would be in no entry.
+    let stated: i64 = tx.query_row("SELECT COUNT(*) FROM timeline_points WHERE txn_id=?", [number], |row| row.get(0))?;
+    require(stated == points, StoreError)?;
+    let bindings = rows(tx, BINDINGS, [number])?;
+    let is_bound = |binding: &J| is_bulk && binding.get("is_bound") == Some(&J::Int(1));
+    require(bindings.iter().all(is_bound), StoreError)?;
+
+    let mut said = vec![
+        ("effects".to_owned(), if is_bulk { J::Arr(effects) } else { effects.remove(0) }),
+        ("store_id".to_owned(), part(txn, "store_id")),
+        ("source_bindings".to_owned(), J::Arr(bindings.iter().map(|binding| J::Obj(picked(binding, &BINDING))).collect())),
+        ("source_completeness".to_owned(), J::Arr(complete)),
     ];
-    let timeline = timeline(tx, number, effect, row, version)?;
     if part(txn, "timeline_version") != J::Null {
+        // `timeline.event_member` has the rows by their keys.
+        timeline.sort_by_key(|member| part(member, "key").canonical());
         said.push(("timeline".to_owned(), J::Arr(timeline)));
     } else {
         require(timeline.is_empty(), StoreError)?;
@@ -186,26 +217,28 @@ fn normalized(unicode: Unicode, value: J) -> J {
     }
 }
 
-/// What the stored facts say of the time of the row (`timeline.stored_member`). A fact must belong to its version.
-fn timeline(tx: &Connection, txn: i64, effect: &J, row: i64, version: i64) -> Result<Vec<J>, Refusal> {
+/// What the stored facts say of the time of the row (`timeline.stored_member`), and how many values they date. A fact must
+/// belong to its version.
+fn timeline(tx: &Connection, txn: i64, effect: &J, row: i64, version: i64) -> Result<(Option<J>, i64), Refusal> {
     let stated = "SELECT effective_at FROM version_effective WHERE row_id=? AND row_version=?";
     let stated = rows(tx, stated, [row, version])?;
     let points = rows(
         tx,
         "SELECT p.field_path AS field,p.placement,p.effective_at,p.value_json,c.transition_id AS corrects,\
-         p.row_id=?2 AND p.row_version=?3 AND (p.corrects_txn IS NULL)=(c.txn_id IS NULL) AS is_bound \
-         FROM timeline_points p LEFT JOIN txns c ON c.txn_id=p.corrects_txn WHERE p.txn_id=?1 ORDER BY p.field_path",
+         p.row_version=?3 AND (p.corrects_txn IS NULL)=(c.txn_id IS NULL) AS is_bound \
+         FROM timeline_points p LEFT JOIN txns c ON c.txn_id=p.corrects_txn WHERE p.txn_id=?1 AND p.row_id=?2 ORDER BY p.field_path",
         [txn, row, version],
     )?;
     require(points.iter().all(|point| point.get("is_bound") == Some(&J::Int(1))), StoreError)?;
     if stated.is_empty() && points.is_empty() {
-        return Ok(Vec::new());
+        return Ok((None, 0));
     }
-    Ok(vec![J::obj([
+    let member = J::obj([
         ("key", part(effect, "item_key")),
         ("effective_at", stated.first().map_or(J::Null, |stated| part(stated, "effective_at"))),
         ("points", J::Arr(points.iter().map(|point| J::Obj(picked(point, &POINT))).collect())),
-    ])])
+    ]);
+    Ok((Some(member), points.len() as i64))
 }
 
 /// `tokens._digest`, of parts that are joined already.
