@@ -586,8 +586,9 @@ def mounted(request: pytest.FixtureRequest) -> bool:
     """Whether this process may mount a folder. When not, run the test that asks in a process that may."""
     if os.environ.get("EVERMATTER_TEST_MOUNTS"):
         return True
-    if subprocess.run(["unshare", "-Urm", "true"], capture_output=True).returncode:
-        pytest.skip("this machine gives a user no mounts of their own")
+    if (tried := subprocess.run(["unshare", "-Urm", "true"], capture_output=True, text=True)).returncode:
+        # The job that runs this test lifts the kernel's limit first, so there a skip would hide the test.
+        (pytest.fail if os.environ.get("CI") else pytest.skip)(f"no mounts of a user's own here: {tried.stderr.strip()}")
     env = {name: value for name, value in os.environ.items() if not name.startswith("PYTEST")}
     ran = subprocess.run(
         ["unshare", "-Urm", sys.executable, "-m", "pytest", "-q", "-p", "conftest", "-p", "no:cacheprovider",

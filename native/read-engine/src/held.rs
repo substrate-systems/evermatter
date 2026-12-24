@@ -38,9 +38,20 @@ impl Root {
         }
     }
 
+    /// Find what is at `path` without opening it for reading: its metadata, or the same errors as `file`.
+    #[cfg(target_os = "linux")]
+    pub fn look(&self, path: &str) -> io::Result<fs::Metadata> {
+        self.file(path, libc::O_PATH)?.metadata()
+    }
+
     /// Python has no held files on the other systems.
     #[cfg(not(target_os = "linux"))]
     pub fn file(&self, _path: &str, _flags: libc::c_int) -> io::Result<File> {
+        Err(io::ErrorKind::Unsupported.into())
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn look(&self, _path: &str) -> io::Result<fs::Metadata> {
         Err(io::ErrorKind::Unsupported.into())
     }
 
@@ -59,10 +70,10 @@ mod tests {
     /// `/proc` is a mount on each Linux system, so this needs no right to make one.
     #[test]
     fn no_file_opens_across_a_mount_or_a_link() {
-        let code = |found: io::Result<File>| found.err().and_then(|error| error.raw_os_error());
+        let code = |found: io::Result<fs::Metadata>| found.err().and_then(|error| error.raw_os_error());
         let root = Root::open(Path::new("/")).unwrap();
         for path in ["proc", "proc/version"] {
-            assert_eq!(code(root.file(path, libc::O_PATH)), Some(libc::EXDEV), "{path}");
+            assert_eq!(code(root.look(path)), Some(libc::EXDEV), "{path}");
         }
         assert_eq!(root.list("proc").err().and_then(|error| error.raw_os_error()), Some(libc::EXDEV));
 
@@ -72,9 +83,9 @@ mod tests {
         std::os::unix::fs::symlink("kit", folder.join("link")).unwrap();
         let root = Root::open(&folder).unwrap();
         assert_eq!(root.file("kit/a.txt", libc::O_NONBLOCK).unwrap().metadata().unwrap().len(), 1);
-        assert_eq!(code(root.file("link/a.txt", libc::O_PATH)), Some(libc::ELOOP));
-        assert_eq!(code(root.file("../a.txt", libc::O_PATH)), Some(libc::EXDEV), "outside the root");
-        assert_eq!(root.file("gone", libc::O_PATH).unwrap_err().kind(), io::ErrorKind::NotFound);
+        assert_eq!(code(root.look("link/a.txt")), Some(libc::ELOOP));
+        assert_eq!(code(root.look("../a.txt")), Some(libc::EXDEV), "outside the root");
+        assert_eq!(root.look("gone").unwrap_err().kind(), io::ErrorKind::NotFound);
         let mut names: Vec<_> = root.list("kit").unwrap().map(|entry| entry.unwrap().file_name()).collect();
         names.sort();
         assert_eq!(names, ["a.txt", "inner"]);

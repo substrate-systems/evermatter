@@ -86,8 +86,7 @@ impl Walk<'_> {
             let name = entry.file_name();
             let name = name.to_str().ok_or(Reason::PageUnported)?;
             // Python opens each entry, and lists no file at all when one is a mount.
-            let found = self.vault.file(&format!("{here}/{name}"), libc::O_PATH).and_then(|entry| entry.metadata());
-            let found = found.map_err(|_| Reason::VaultLayout)?;
+            let found = self.vault.look(&format!("{here}/{name}")).map_err(|_| Reason::VaultLayout)?;
             let lower = name.to_ascii_lowercase();
             if lower.strip_suffix(self.relations).is_some_and(|page| page.len() > 3 && page.ends_with(".md")) {
                 continue;
