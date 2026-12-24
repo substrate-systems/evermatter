@@ -1,8 +1,8 @@
 """Hunt in the engine's list of procedure approvals: what differs from Python today, and a search for more.
 
-Python is the oracle. The first three tests each hold one difference that a run has shown, on the smallest vault that
-shows it, and fail until the engine answers as Python does or refuses. The generator asks both sides about random
-vaults, in both layouts, and passes.
+Python is the oracle. The first three tests each hold one difference that a run once showed, on the smallest vault that
+showed it: the engine now answers as Python does or refuses. The generator asks both sides about random vaults, in both
+layouts.
 
 ``PYTHONPATH=tests:native pytest -p conftest native/test_approval_list_generated.py`` as an ordinary user. A longer search:
 ``HUNT_SEED=7 HUNT_SECONDS=300`` before the same command, with ``-k random``.
