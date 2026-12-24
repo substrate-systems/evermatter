@@ -65,7 +65,9 @@ from evermatter import (  # noqa: E402
     held_uploads,
     media_processing,
     save_route,
+    save_state_evidence,
     save_state_files,
+    source_taxonomy,
     write_intake_inputs,
     write_intake_pins,
 )
@@ -190,6 +192,18 @@ def test_a_file_that_a_worker_reads_is_stated_where_there_is_one(root: Path, mon
         assert filed.state is None
     with _hold(root, _call(_upload(root))) as filed:
         assert filed.state is not None, "no worker reads this one anyway"
+
+
+def test_a_kind_with_a_class_is_no_plain_one(root: Path) -> None:
+    """The core gives the page of a file no class. The registries say of its kind whether it needs one, not the held file:
+    that is stated first, and a class that someone gives the kind in between would be lost."""
+    with _hold(root, _call(_upload(root))) as filed:
+        kind = filed.state["kind"]
+    assert kind in save_state_evidence.state(root)["plain_kinds"]
+    overlay = source_taxonomy.registry_path(root)
+    overlay.parent.mkdir(parents=True, exist_ok=True)
+    overlay.write_text(f"schema_version: 1\nsource_kinds:\n  {kind}:\n    sensitivity: [health]\n", "utf-8")
+    assert kind not in save_state_evidence.state(root)["plain_kinds"]
 
 
 def test_a_file_above_the_bound_is_not_stated(root: Path, monkeypatch: pytest.MonkeyPatch) -> None:

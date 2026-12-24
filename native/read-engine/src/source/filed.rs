@@ -302,7 +302,7 @@ mod tests {
         let tree = json!({
             "is_sound": true, "vault": "/none", "stage": "/none", "floor": null, "credits": "/none/credits", "tree": "Kept",
             "tree_name": "Kept", "label": "Kept", "tag": "kept", "kind": "other", "title_mark": ["a", "b"], "endings": {},
-            "domains": [], "devices": [], "basis": "none", "disclosure": [],
+            "domains": [], "plain_kinds": [], "devices": [], "basis": "none", "disclosure": [],
         });
         let mut stated = json!({
             "path": "/none/a", "size": 3, "sha256": "00ff", "content_type": "text/csv", "file_id": "held-1",
