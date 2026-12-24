@@ -320,6 +320,7 @@ def test_a_file_that_the_trail_lost_too_is_reported(stored, writer, clock):  # n
     """Catches a nightly look that finds a file only by the rows whose loss it is there to see, and one that blames a save
     which edited the page beside a file for a file that it did not place."""
     token = _filed(stored, writer, journal="a" * 64)
+    assert night(stored)["examples"] == []
     spoil(writer, ("DELETE FROM store_binaries WHERE path = ?", (FILE,)))
     spoil(writer, ("DELETE FROM store_audit WHERE path = ?", (FILE,)))
     clock.ahead += 86_400
@@ -328,6 +329,18 @@ def test_a_file_that_the_trail_lost_too_is_reported(stored, writer, clock):  # n
     result = json.loads(raw)
     set_result(writer, token, json.dumps({**result, "intents": [{"wrote": [BESIDE], "created": []}]}))
     assert night(stored)["examples"] == []
+
+
+@pytest.mark.parametrize("header", ["{", "[]", "[" * 100_000, b"\xff"], ids=["cut", "a list", "deep", "no text"])
+def test_a_spoiled_header_does_not_end_the_audit(stored, writer, clock, header):  # noqa: F811
+    """Catches a nightly look that one damaged row of the store stops before it judged anything, each night of a week."""
+    _filed(stored, writer, journal="a" * 64)
+    assert night(stored)["examples"] == []
+    spoil(writer, ("UPDATE store_pages SET frontmatter_json = CAST(? AS TEXT) WHERE path = ?", (header, BESIDE)))
+    spoil(writer, ("DELETE FROM store_binaries WHERE path = ?", (FILE,)))
+    clock.ahead += 86_400
+    assert [(example["page"], example["classes"]) for example in night(stored)["examples"]] == [
+        (FILE, ["store_binaries:missing"])]
 
 
 @pytest.mark.parametrize("change", [
