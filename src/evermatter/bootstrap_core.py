@@ -324,6 +324,9 @@ def _due_summary(block: object) -> dict:
     if isinstance(block, dict):
         if "total" in block:
             summary["total"] = block["total"]
+        # The counts may miss a change. The time of the list says it too, and the core has room for one of the two.
+        if partial := next((name for name in ("as_of", "incomplete") if name in block), None):
+            summary[partial] = block[partial]
         visible = block.get("categories")
         visible = visible if isinstance(visible, dict) else {}
         outstanding = block.get("outstanding")

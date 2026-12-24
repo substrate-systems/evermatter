@@ -184,6 +184,33 @@ def test_bootstrap_says_the_due_list_is_unavailable_when_its_read_fails(monkeypa
     assert ("bootstrap.due_state" in truncated) == (over != "nothing")
 
 
+def test_a_start_reply_says_that_the_due_list_is_being_built(monkeypatch) -> None:
+    """A reply before the first finished build looked like a vault with nothing due, or like a failed read."""
+    from evermatter import due_state
+
+    def none_yet(*_args, last_build: bool = False, **_kwargs):
+        assert last_build, "a start reply must not build the list itself"
+        raise due_state.ListBeingBuilt
+
+    monkeypatch.setattr(due_state, "served", none_yet)
+    with request_budget.bound_to(50):
+        reply = _bootstrap(monkeypatch, "balanced", None)
+
+    assert "due_state" not in reply
+    assert reply["due_state_unavailable"] == "being_built"
+    assert "budget" not in reply, "nothing was cut short"
+
+
+@pytest.mark.parametrize("said", [{"as_of": "2026-01-01T08:30Z"}, {"incomplete": "projection_rebuilding"}])
+def test_the_compact_due_counts_say_that_they_may_miss_a_change(said) -> None:
+    counted = {"total": 1, "categories": {"prediction_window": 1}, "top": []}
+
+    summary = bootstrap_core._due_summary({**counted, **said})
+
+    assert {name: summary.get(name) for name in said} == said
+    assert not {"as_of", "incomplete"} & set(bootstrap_core._due_summary(counted))
+
+
 def _root() -> pathlib.Path:
     root = pathlib.Path(tempfile.mkdtemp())
     (root / "Knowledge Base").mkdir()

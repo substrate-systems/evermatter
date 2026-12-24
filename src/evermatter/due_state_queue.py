@@ -435,13 +435,24 @@ def _start_check(root: Path) -> tuple[Points | None, bool]:
             if pin is None or pin.store != now.store or pin.txn != now.txn:
                 # The store's own points, not the stamp's: a stamp ahead of a restored store would
                 # read every later commit as out of order, and each would start a rebuild.
+                log.info(
+                    "the due-state projection of %s is rebuilt: %s", root,
+                    "the last process ended before it held every update" if pin is None
+                    else "it was saved for another state of the store",
+                )
                 return now, True
             changed = view.pages_changed_since(pin.audit)
     except Exception:  # noqa: BLE001 -- a check that cannot run reads as a gap
-        log.debug("due-state start check could not run", exc_info=True)
+        log.info("due-state start check could not run for %s, so the projection is rebuilt", root, exc_info=True)
         return pin, True
     # A row without a path, too many rows or a point past the log: None. A changed page: a gap.
-    return now, changed is None or bool(changed[1])
+    if changed is None or changed[1]:
+        log.info(
+            "the due-state projection of %s is rebuilt: %s changed after its last save",
+            root, "more pages than the log names" if changed is None else f"{len(changed[1])} page(s)",
+        )
+        return now, True
+    return now, False
 
 
 class _Refused(Exception):
@@ -804,22 +815,37 @@ class _Projection:
             from .foreground_activity import background_scope
             from .governance.principal import library_scope
 
-            delay = 1.0
+            delay, tries = 1.0, 0
             try:
                 self._hold_off()
                 while not self.stopping:
+                    tries += 1
+                    began, worked = time.monotonic(), time.thread_time()
+                    log.info("due-state rebuild starts for %s (try %d)", self.root, tries)
+
+                    def spent(began: float = began, worked: float = worked) -> str:
+                        return f"{time.monotonic() - began:.0f} s, {time.thread_time() - worked:.0f} s of it on the processor"
+
                     try:
                         # The audit inside gives way to requests between its units only in a bulk pass.
                         with background_scope(self.root), library_scope(), foreground_priority.bulk():
                             answered = self._rebuild_requested(wait=None)
                         if answered:
+                            log.info("due-state rebuild ended for %s after %s", self.root, spent())
                             return
+                        log.info(
+                            "due-state rebuild for %s took %s and builds again: an update was lost meanwhile",
+                            self.root, spent(),
+                        )
                         self._hold_off()
                         delay = 1.0
                         continue
-                    except _Refused:
+                    except _Refused as error:
                         # The store's own state, so no fault to report.
-                        log.debug("due-state rebuild starts again", exc_info=True)
+                        log.info(
+                            "due-state rebuild for %s starts from nothing again after %s: the store refused a read (%s)",
+                            self.root, spent(), error.__cause__ or error,
+                        )
                     except (Exception, ReadBudgetExhausted):  # noqa: BLE001 -- the mark stays; the rebuild starts again
                         log.warning("due-state rebuild failed for %s", self.root, exc_info=True)
                     # Nothing was handed on. The next try can cost a whole pass, so the wait before it grows.

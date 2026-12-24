@@ -432,9 +432,13 @@ def subject_visible(
     vault_root: Path, kind: str, subject: Mapping[str, Any],
     keep: Callable[[str], bool] | None,
     *,
-    complete_registry_access: dict[str, bool] | None = None,
+    registry_access: dict[tuple[str, str], Any] | None = None,
 ) -> bool:
-    """Admit the original subject before disclosing its stored identity binding."""
+    """Admit the original subject before disclosing its stored identity binding.
+
+    `registry_access` keeps each registry's own answers through one listing, which reads under one
+    policy: many entries name the same registry.
+    """
     from .governance import egress
 
     if kind == "registry":
@@ -442,16 +446,20 @@ def subject_visible(
         from .vocabulary import contract, instances, registry_spec
 
         try:
-            spec = instances.select(
-                vault_root, registry_spec(str(subject["registry"])), subject.get("scope"),
-            )
-            if contract.admission_refusal(vault_root, spec) is not None:
+            access = {} if registry_access is None else registry_access
+            instance = (str(subject["registry"]), repr(subject.get("scope")))
+            if instance not in access:
+                selected = instances.select(vault_root, registry_spec(instance[0]), subject.get("scope"))
+                refused = contract.admission_refusal(vault_root, selected) is not None
+                access[instance] = None if refused else selected
+            spec = access[instance]
+            if spec is None:
                 return False
             if spec.cross_registry:
-                access = {} if complete_registry_access is None else complete_registry_access
-                if spec.name not in access:
-                    access[spec.name] = contract.raw_registry_refusal(vault_root, spec) is None
-                if not access[spec.name]:
+                whole = (spec.name, "whole registry")
+                if whole not in access:
+                    access[whole] = contract.raw_registry_refusal(vault_root, spec) is None
+                if not access[whole]:
                     return False
             if egress.caller_restricted(vault_root):
                 # Recycled storage cannot disclose a prior instance's private key.
@@ -561,20 +569,70 @@ def settle(vault_root: Path, promotion_id: str, why: str) -> None:
         log.debug("promotion not settled", exc_info=True)
 
 
-# A listing reads under one policy, so each registry's raw-access answer is decided once for the whole
-# list, however many kept history files its proofs read. It changes no governance.
-@governance_policy.request_policy_snapshot()
 def served_rows(
     vault_root: Path,
     *,
     principal: Any = None,
     purpose: str | None = None,
     today: dt.date | None = None,
+    holding: frozenset[str] | None = None,
 ) -> list[dict[str, Any]]:
     """The open entries this audience may be told about, new families first.
 
-    The order of operations is the egress contract: drop what this conversation
-    created or already settled, drop a promotion this audience may not see, and
+    `holding` is an earlier `holding_entries` of the same audience. Only its entries are listed, and
+    their proofs are not read again; who created, settled or may see an entry is always decided now.
+    """
+    today = today or dt.datetime.now(dt.UTC).date()
+    rows = [
+        {
+            "category": FAMILY,
+            "ref": promotion_ref(promotion_id),
+            "due_since": str(entry.get("created") or today.isoformat()),
+            "fingerprint": identity_fingerprint(promotion_id),
+            "path": "",
+            **({"new_family": True} if entry.get("new_family") else {}),
+        }
+        for promotion_id, entry in _told(
+            vault_root, principal=principal, purpose=purpose, today=today,
+            me=interactive_session(), holding=holding,
+        )
+    ]
+    rows.sort(key=lambda row: (not row.get("new_family"), row["due_since"], row["ref"]))
+    return rows
+
+
+def holding_entries(
+    vault_root: Path, *, principal: Any = None, purpose: str | None = None, today: dt.date | None = None,
+) -> frozenset[str]:
+    """The ids of the open entries that this audience may see and that still hold, whoever created them.
+
+    The proof of an entry reads the kept history of its registry or its pages, which is most of the time
+    of a listing. A caller off the request path makes the proofs, and `served_rows` lists from them.
+    """
+    return frozenset(
+        promotion_id for promotion_id, _entry in _told(
+            vault_root, principal=principal, purpose=purpose,
+            today=today or dt.datetime.now(dt.UTC).date(), me="", holding=None,
+        )
+    )
+
+
+# A listing reads under one policy, so each registry's raw-access answer is decided once for the whole
+# list, however many kept history files its proofs read. It changes no governance.
+@governance_policy.request_policy_snapshot()
+def _told(
+    vault_root: Path,
+    *,
+    principal: Any,
+    purpose: str | None,
+    today: dt.date,
+    me: str,
+    holding: frozenset[str] | None,
+) -> list[tuple[str, dict[str, Any]]]:
+    """The open entries that this audience may be told about.
+
+    The order of operations is the egress contract: drop what the conversation `me`
+    created or what is already settled, drop a promotion this audience may not see, and
     only then count. A promotion that no longer holds settles for everyone.
     """
     from . import request_budget
@@ -586,11 +644,11 @@ def served_rows(
     if not entries:
         return []
     store = review_state_module.ReviewStateStore(Path(vault_root))
-    today = today or dt.datetime.now(dt.UTC).date()
-    me = interactive_session()
     open_entries: list[tuple[str, dict[str, Any]]] = []
     for promotion_id, entry in entries:
         if me and entry.get("creator") == me:
+            continue
+        if holding is not None and promotion_id not in holding:
             continue
         state, _decision = store.effective_state(
             promotion_id, identity_fingerprint(promotion_id), today=today, payload=payload
@@ -610,34 +668,24 @@ def served_rows(
         log.debug("release filter unavailable; serving no promotions", exc_info=True)
         return []
     resolve = _Resolver(vault_root, bound_wait=request_budget.current_checkpoint() is not None)
-    rows: list[dict[str, Any]] = []
-    complete_registry_access: dict[str, bool] = {}
+    told: list[tuple[str, dict[str, Any]]] = []
+    registry_access: dict[tuple[str, str], Any] = {}
     for promotion_id, entry in open_entries:
         # Each notice reads a registry and its history: stop between two when the caller's time is over.
         request_budget.checkpoint()
         kind = str(entry.get("kind") or "")
         with request_scope((principal or effective_principal()).with_purpose(purpose)):
             visible = [
-                s for s in entry["subjects"] if subject_visible(
-                    vault_root, kind, s, keep, complete_registry_access=complete_registry_access,
-                )
+                s for s in entry["subjects"]
+                if subject_visible(vault_root, kind, s, keep, registry_access=registry_access)
             ]
         if len(visible) != len(entry["subjects"]) or not visible:
             continue
-        holding = [s for s in visible if subject_holds(vault_root, kind, s, resolve)]
-        if not holding:
+        if holding is None and not any(subject_holds(vault_root, kind, s, resolve) for s in visible):
             settle(vault_root, promotion_id, "settled by state: the promotion no longer holds")
             continue
-        rows.append({
-            "category": FAMILY,
-            "ref": promotion_ref(promotion_id),
-            "due_since": str(entry.get("created") or today.isoformat()),
-            "fingerprint": identity_fingerprint(promotion_id),
-            "path": "",
-            **({"new_family": True} if entry.get("new_family") else {}),
-        })
-    rows.sort(key=lambda row: (not row.get("new_family"), row["due_since"], row["ref"]))
-    return rows
+        told.append((promotion_id, entry))
+    return told
 
 
 def settle_delivered(vault_root: Path, delivered: list[Mapping[str, Any]]) -> None:
