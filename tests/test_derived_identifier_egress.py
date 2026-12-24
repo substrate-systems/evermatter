@@ -1661,7 +1661,7 @@ _FOLDERS = {
     ("audience", "recursive"), [(PRINCIPAL_AUDIENCE, True), (PRINCIPAL_AUDIENCE, False), ("external", False)]
 )
 def test_a_restricted_writer_deletes_no_folder(
-    tmp_path: Path, audience: str, recursive: bool
+    tmp_path: Path, audience: str, recursive: bool, hidden_by: str
 ) -> None:
     """One refusal for a folder the writer may see, whatever it holds. A folder
     holding only withheld pages answers as an absent path at the same place does:
@@ -1708,7 +1708,9 @@ def test_a_restricted_writer_deletes_no_folder(
         assert answers["missing"] == answers["missing-withheld"] == refused, answers
     else:
         assert "NOT_FOUND" in answers["missing"], answers
-        assert "WRITE_REFUSED: target is unavailable" in answers["missing-withheld"], answers
+        # A rule closes the place to writes, and an excluded place answers as an absent one.
+        closed = "WRITE_REFUSED: target is unavailable" if hidden_by == "rule" else "NOT_FOUND"
+        assert closed in answers["missing-withheld"], answers
         listed = _call(vault, principal, "browse_memory", mode="list", path=WITHHELD_DIR)
         assert "NOT_FOUND" in _text(listed), listed
     assert sorted(p.name for p in (vault / NOTES / "Mixed").iterdir()) == ["hidden.md", "open.md"]

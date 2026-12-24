@@ -13020,6 +13020,8 @@ def browse_path_concealment(vault_root: Path) -> Callable[[str, bool], bool]:
             basis = release_basis(vault_root)
         if layout.at_former_place(path):
             return caller_restricted(vault_root, principal=basis.who)
+        if _access_withholds(vault_root, path, basis.who):
+            return True
         if basis.withheld or basis.policy.empty:
             return False
         try:
