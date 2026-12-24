@@ -635,10 +635,10 @@ def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_
     assert "Mooring log" in compact(served), served
 
 
-async def answered(engine_client, root: Path, turn: str) -> read_engine_client.EngineReply:
+async def answered(engine_client, root: Path, turn: str, **asked) -> read_engine_client.EngineReply:
     """The engine's word on a turn once it, and Python for its frame, holds what a running service has in memory."""
     for _ in range(300):
-        reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn})
+        reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn, **asked})
         if reply.reason == "citations":
             await asyncio.to_thread(warmed, root)
         elif reply.reason == "due_state_behind":
@@ -798,10 +798,13 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
     from test_collection_store_writer import manifest_path
     from test_recall_hunt import compared  # that module imports this one
 
-    from evermatter import planning
+    from evermatter import context_views, planning
     from evermatter.collection_store import runtime
     from evermatter.governance.principal import owner_local_producer
 
+    # With the usual share the map has no room for the plan's items. The engine is told this one too.
+    monkeypatch.setattr(context_views, "TURN_SLICE_SHARE", 0.25)
+    room = {"max_chars": 8_000}
     engine_client = read_engine_client.ReadEngineClient(engine[1])
     engine_client.reopen_store(1)
     path, builds = manifest_path("planning"), working_set_runtime._schedule_build
@@ -845,7 +848,7 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
             # The service would bring the index up again between two recalls.
             monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
             await asyncio.to_thread(indexed_with, "Sweep the bench", "Oil the runners")
-            before = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
+            before = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
             assert before.status == "served", before
             shown = before.reply["map"]
             assert "Oil the runners" in compact(shown), ([row["title"] for row in shown["items"]], shown.get("overflow"))
@@ -858,17 +861,18 @@ def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, 
             ):
                 await asyncio.to_thread(step)
                 assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the change"
-                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?")
+                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
                 assert (reply.status, reply.reason) == ("not_served", "index_behind"), step
                 await asyncio.to_thread(published, vault_root)
                 await asyncio.to_thread(indexed_with, *titles)
-                assert (await answered(engine_client, vault_root, "How far is it: Oil the runners?")).status == "served"
+                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
+                assert reply.status == "served", (step, reply)
 
             monkeypatch.setattr(working_set_runtime, "_schedule_build", builds)
             for asked in ("How far is it: Wax the runners?", "How far is it: Sweep the bench?"):
                 for _ in range(100):
                     packet, last, _took = await compared(client, engine_client, vault_root, packets,
-                                                         {"turn": asked, "max_chars": 8_000})
+                                                         {"turn": asked, **room})
                     if packet and packet.get("map", {}).get("stale") is False:
                         break
                     await asyncio.sleep(0.2)

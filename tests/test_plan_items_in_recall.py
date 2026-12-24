@@ -9,6 +9,9 @@ the save itself asks for, the index has them too. Invented collections and items
 from __future__ import annotations
 
 import logging
+import os
+import sqlite3
+import sys
 from contextlib import closing
 from typing import NamedTuple
 
@@ -138,7 +141,11 @@ def _add(kept: Collections, strategy: str, title: str) -> None:
 def _change(kept: Collections, strategy: str, title: str, /, **changes: str) -> None:
     rows = kept.run("plan_memory", action="query", collection=_path(kept, strategy))["rows"]
     [row] = [row for row in rows if row["title"] == title]
-    kept.run("plan_memory", action="update", collection=_path(kept, strategy), item_id=row["id"], why="It changed.",
+    # Not by the row's id: that binds the hash of what the caller sees, and where a governance rule exists the writer
+    # refuses it for a plan whose items have pages.
+    guards = kept.run("plan_memory", action="inspect", collection=_path(kept, strategy))["lifecycle_guards"]
+    kept.run("plan_memory", action="update", collection=_path(kept, strategy), plan_id=row["plan_id"], why="It changed.",
+             expected_item_version=row["item_version"], expected_container_hash=guards["expected_container_hash"],
              changes=changes)
 
 
@@ -148,6 +155,62 @@ def _change_all(kept: Collections, strategy: str) -> None:
     _change(kept, strategy, plan.renamed, title=plan.new_name)
     _change(kept, strategy, plan.archived, status="completed", lifecycle="archived")
     _add(kept, strategy, plan.added)
+
+
+def _fill(kept: Collections, monkeypatch, strategy: str, many: int) -> list[str]:
+    """Add this many items of ordinary length, with no pass between their saves."""
+    titles = [f"Renew mooring ring {number} along the east quay" for number in range(1, many + 1)]
+    with monkeypatch.context() as held:
+        _freeze(held)
+        for title in titles:
+            _add(kept, strategy, title)
+        kept.write_files()
+    return titles
+
+
+def _pass(kept: Collections, monkeypatch, strategy: str) -> tuple[set[str], list[list[int]]]:
+    """One pass of the index: the items it has then, and what each read of the store asked of this plan."""
+    path, reads = _path(kept, strategy), []
+    query, read_served = planning.query, runtime.read_served
+
+    def one_read(root, work, **named):
+        reads.append([])
+        return read_served(root, work, **named)
+
+    def queried(root, collection, **asked):
+        if getattr(collection, "path", None) == path:
+            reads[-1].append(asked["limit"])
+        return query(root, collection, **asked)
+
+    with monkeypatch.context() as held, closing(working_set_index.WorkingSetIndex(kept.root)) as index:
+        _freeze(held)
+        held.setattr(runtime, "read_served", one_read)
+        held.setattr(planning, "query", queried)
+        index.update(freshness_stamp=working_set_runtime._live_stamp(kept.root))
+        assert not index.plans_behind()
+        return {anchor.title for anchor in index.anchors() if anchor.kind == "plan"}, [read for read in reads if read]
+
+
+#: What opens or looks at a file, and what opens a store.
+READERS = (open, os.open, os.stat, os.lstat, os.scandir, os.listdir, os.access, os.readlink, sqlite3.connect)
+
+
+def _reads_of(work) -> list[str]:
+    """Each look at a file and each call to a store that `work` makes on this thread."""
+    found: list[str] = []
+
+    def note(_frame, event, function):
+        if event == "c_call" and (function in READERS or isinstance(
+                getattr(function, "__self__", None), (sqlite3.Connection, sqlite3.Cursor))):
+            found.append(function.__qualname__)
+
+    former = sys.getprofile()
+    sys.setprofile(note)
+    try:
+        work()
+    finally:
+        sys.setprofile(former)
+    return found
 
 
 def _listed(packet: dict, kept: Collections, strategy: str) -> dict[str, str | None]:
@@ -291,6 +354,65 @@ def test_only_the_request_of_a_planning_save_asks_for_the_pass(kept, monkeypatch
     assert asked == [], "a commit without a request asked for a pass"
     _recall(kept.root, "")
     assert asked, "the next recall finds the index behind, and asks"
+
+
+@pytest.mark.parametrize("layout", ["nested"], indirect=True)
+def test_asking_for_the_pass_reads_no_file_and_no_store(kept, monkeypatch):
+    """The ask runs on the store's own thread, where every other save would wait for what it reads."""
+    kept.warm()
+    schedule, asks = working_set_runtime.schedule_after_write, []
+    monkeypatch.setattr(working_set_runtime, "schedule_after_write",
+                        lambda root: asks.append(_reads_of(lambda: schedule(root))))
+
+    _add(kept, "sqlite", PLANS["sqlite"].added)
+
+    assert asks == [[]]
+    kept.write_files()
+    working_set_runtime.join_builds(kept.root)
+    with closing(working_set_index.WorkingSetIndex(kept.root)) as index:
+        assert PLANS["sqlite"].added in {anchor.title for anchor in index.anchors()}, "control: that was the ask"
+    assert _reads_of(kept.root.exists), "control: a look at a file is seen"
+    with closing(sqlite3.connect(":memory:")) as held:
+        assert _reads_of(lambda: held.execute("SELECT 1").fetchone()), "control: a read of a store is seen"
+
+
+@pytest.mark.parametrize("layout", ["nested"], indirect=True)
+@pytest.mark.parametrize("strategy", [*PLANS])
+def test_a_plan_too_large_for_one_reply_has_all_its_items_in_recall(kept, monkeypatch, strategy):
+    """One reply holds about eighty items of this length. A plan of more had none in recall."""
+    plan = PLANS[strategy]
+    added = _fill(kept, monkeypatch, strategy, 116)
+
+    titles, reads = _pass(kept, monkeypatch, strategy)
+
+    assert titles == {*added, *(title for one in PLANS.values() for title in one[2:6])}
+    assert reads == [[50], [50], [50]], "the store's own work waits for one page, never for the whole plan"
+    kept.warm()
+    # The pages of the plan are read in the order of their names, and this one is the last.
+    named = _recall(kept.root, f"How far is the work: {plan.finished}?")
+    lead = plan.finished if strategy == "markdown-items" else plan.name
+    assert _said_of(named["turn_slice"], lead), named["turn_slice"]
+
+
+@pytest.mark.parametrize("layout", ["nested"], indirect=True)
+def test_a_plan_over_the_bound_keeps_its_first_items_and_the_log_says_so(kept, monkeypatch, caplog):
+    most, path = working_set_index.MAX_PLAN_ITEMS, _path(kept, "sqlite")
+    added = _fill(kept, monkeypatch, "sqlite", most + 1)
+    ordered, after = [], None
+    while len(ordered) < len(added) + 4:
+        found = kept.run("plan_memory", action="query", collection=path, lifecycle="active", columns=["title"],
+                         limit=100, continuation=after)
+        ordered += [row["title"] for row in found["rows"]]
+        after = found.get("continuation")
+        assert after or len(ordered) == len(added) + 4, "control: the plan has every item"
+    caplog.clear()
+
+    titles, reads = _pass(kept, monkeypatch, "sqlite")
+
+    assert titles - {*PLANS["markdown-items"][2:6]} == {*ordered[:most]}
+    assert reads == [[50]] * (most // 50)
+    said = f"the first {most} of the {len(ordered)} active items of {path}"
+    assert [record for record in caplog.records if record.levelno == logging.WARNING and said in record.getMessage()]
 
 
 @pytest.mark.parametrize("layout", ["nested"], indirect=True)

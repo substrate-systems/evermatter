@@ -188,6 +188,10 @@ MAX_ANCHORS = 2000
 #: vectorless until a later pass, which costs them `vector_band`, not a request.
 INLINE_VECTOR_ENCODE_LIMIT = 64
 MAX_PLAN_ITEMS = 200
+#: Items that one read of a plan asks for. A reply holds 64 KiB, about this many with the fields below.
+PLAN_PAGE_ITEMS = 50
+# nosemgrep: ep-word-set -- the Planning core fields that `_plan_candidate` reads
+PLAN_ANCHOR_FIELDS = ("title", "kind", "tags", "status", "lifecycle")
 #: Changed pages that one request reads again while an index or a map trails the vault. Each costs one page read.
 READ_AGAIN_MAX = 32
 MAX_LINKS_PER_ANCHOR = 40
@@ -1970,11 +1974,11 @@ def _collection_candidates(
             records.append(_collection_candidate(manifest, rel, stored or _source_signature(Path(vault_root) / rel)))
         elif profile == "planning":
             if stored is None:
-                plans.extend(_planning_candidates(vault_root, manifest, rel) or ())
+                plans.extend(_planning_candidates(vault_root, manifest, rel, lambda work: work()) or ())
                 continue
             try:
-                found = store_runtime.read_served(
-                    vault_root, functools.partial(_planning_candidates, vault_root, manifest, rel))
+                found = _planning_candidates(
+                    vault_root, manifest, rel, functools.partial(store_runtime.read_served, vault_root))
                 if found is None:
                     carry.append(rel)
                     failed.append(rel)
@@ -2031,27 +2035,66 @@ def _held_store_manifests(vault_root: Path, paths: Collection[str]) -> tuple[Any
     return found if {str(manifest.path) for manifest in found} == set(paths) else None
 
 
-def _planning_candidates(vault_root: Path, manifest: Any, rel: str) -> list[_Candidate] | None:
-    """The anchors of one Planning collection's active items, or None when they could not be read."""
-    from . import planning, planning_values
+def _planning_candidates(
+    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
+) -> list[_Candidate] | None:
+    """The anchors of one Planning collection's active items, or None when they could not be read.
 
-    try:
-        result = planning.query(
-            Path(vault_root),
-            manifest,
-            lifecycle="active",
-            limit=MAX_PLAN_ITEMS,
-        )
-    except Exception as error:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
-        if getattr(error, "code", "") == "PLAN_RESPONSE_TOO_LARGE":
-            # No later pass reads it either, so it must not count as behind: each recall would ask for a pass.
-            log.warning("activation index: %s has more than one reply holds, so recall names no item of it", rel)
-            return []
-        log.warning("activation index: planning query failed for %s", rel, exc_info=True)
+    `read` runs one short read of the collection. The store's own work waits for each, so no read holds more than a
+    page of the items.
+    """
+    rows = _planning_rows(vault_root, manifest, rel, read)
+    if rows is None:
         return None
-    rows = result.get("rows") if isinstance(result, Mapping) else None
-    if not isinstance(rows, list):
-        return []
+    return read(functools.partial(_plan_candidates, vault_root, manifest, rel, rows))
+
+
+def _planning_rows(
+    vault_root: Path, manifest: Any, rel: str, read: Callable[[Callable[[], Any]], Any],
+) -> list[Any] | None:
+    """The first `MAX_PLAN_ITEMS` active items of a Planning collection, or None when they could not be read.
+
+    A plan that changes between two pages ends the read: its commit asks for the next pass.
+    """
+    from . import planning
+
+    columns = [name for name in PLAN_ANCHOR_FIELDS if name in manifest.schema.fields]
+    rows: list[Any] = []
+    size, after = PLAN_PAGE_ITEMS, None
+
+    def page() -> Any:
+        try:
+            return planning.query(Path(vault_root), manifest, lifecycle="active", columns=columns,
+                                  limit=min(size, MAX_PLAN_ITEMS - len(rows)), continuation=after)
+        except Exception as error:  # noqa: BLE001 - a planning lane that cannot read costs its anchors only
+            return error  # not raised: what `read` raises says that the store is busy, and nothing of the plan
+
+    while len(rows) < MAX_PLAN_ITEMS:
+        found = read(page)
+        if getattr(found, "code", "") == "PLAN_RESPONSE_TOO_LARGE":
+            if size > 1:
+                size //= 2
+                continue
+            # No later pass reads it either, so it must not count as behind: each recall would ask for a pass.
+            log.warning("activation index: an item of %s is more than one reply holds, so recall names neither it "
+                        "nor the items after it", rel)
+            return rows
+        if isinstance(found, Exception):
+            log.warning("activation index: planning query failed for %s", rel, exc_info=found)
+            return None
+        rows.extend(found["rows"])
+        after = found["continuation"]
+        if after is None:
+            return rows
+    log.warning("activation index: recall names the first %d of the %d active items of %s",
+                len(rows), found["total_matched"], rel)
+    return rows
+
+
+def _plan_candidates(vault_root: Path, manifest: Any, rel: str, rows: Iterable[Any]) -> list[_Candidate]:
+    """The anchors of these rows of one Planning collection."""
+    from . import planning_values
+
     item_pages = _planning_item_pages(vault_root, manifest)
     writer = selected_writer(vault_root, manifest)
     signature = manifest.manifest_version.hash if writer is not None else _source_signature(Path(vault_root) / rel)
