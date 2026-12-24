@@ -30,6 +30,8 @@ const UNIT: u64 = 1024;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stand {
     Current,
+    /// They were brought there, and hold about so many bytes now.
+    Moved(u64),
     /// The snapshot is older than what another recall already read.
     Older,
     /// Only a new load can tell.
@@ -57,7 +59,7 @@ impl Load {
     pub fn read(&mut self, conn: &Connection, control: &Control) -> Result<Corpora, Reason> {
         let fail = |_| control.stop_reason().unwrap_or(Reason::StoreError);
         if let Some(read) = &mut self.read {
-            if read.follow(conn, &self.world, &self.rules, control)? != Stand::Current {
+            if matches!(read.follow(conn, &self.world, &self.rules, control)?, Stand::Older | Stand::Lost) {
                 *self = Load::new(self.world.clone(), self.rules.clone());
             }
         }
@@ -167,6 +169,7 @@ impl Corpora {
                 return Ok(Stand::Lost);
             }
         }
+        let moved = !changed.is_empty();
         let mut statement = conn.prepare_cached(TEXT).map_err(fail)?;
         let mut read = Vec::new();
         for path in changed {
@@ -194,7 +197,7 @@ impl Corpora {
             }
         }
         (self.at, self.world) = (now, world.clone());
-        Ok(Stand::Current)
+        Ok(if moved { Stand::Moved(self.bytes()) } else { Stand::Current })
     }
 }
 
