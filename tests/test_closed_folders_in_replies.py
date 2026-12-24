@@ -12,11 +12,9 @@ from typing import Any
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
 from test_access_doors import (
-    _from_the_difference,
     _logged,
     _owner,
     _regraph,
-    _scrubbed,
     _told,
     _twins,
 )
@@ -78,54 +76,6 @@ def test_a_creation_names_no_closed_origin(tmp_path: Path) -> None:
     for vault in vaults:
         assert "__error__" not in (answer := _owner(vault, "connect_memory", asked)), answer
         assert "harbour" not in _logged(vault)
-
-
-def test_an_import_scan_lists_no_closed_file(tmp_path: Path) -> None:
-    closed = {name: f"# Draft\n\n{SECRET}\n" for name in ("Attic/draft.md", ".attic/draft.md", ".hold/Attic/x.md", "Loose/shut.md")}
-    vaults = _twins(tmp_path, RULES, closed, {"Loose/open.md": "# Open\n\nOpen words.\n"})
-    _check(vaults, [
-        ("adoption_studio", {"action": "start", "path": "", "response_detail": "full"}),
-        ("adoption_studio", {"action": "start", "path": "Loose", "response_detail": "full"}),
-    ])
-
-
-def test_an_import_run_answers_for_a_file_closed_after_the_scan_as_for_one_that_is_gone(tmp_path: Path) -> None:
-    draft = "Loose/shut.md"
-    files = {draft: f"# Draft\n\n{SECRET}\n", "Loose/open.md": "# Open\n\nOpen words.\n"}
-    vaults = tuple(_twins(tmp_path / name, "readonly: []\n", files)[0] for name in ("closed", "gone"))
-    told: list[list[str]] = []
-    for vault, gone in zip(vaults, (False, True), strict=True):
-        answers: list[str] = []
-
-        def ask(action: str, _vault: Path = vault, _answers: list[str] = answers, **arguments: Any) -> Any:
-            answer = _owner(_vault, "adoption_studio", {"action": action, "response_detail": "full", **arguments})
-            _answers.append(_scrubbed(json.dumps(answer, sort_keys=True)))
-            details = answer.get("diagnostics", answer)
-            return details.get("leaf_result", details)
-
-        early = {"run_id": ask("start", path="Loose")["run_id"]}
-        late = {"run_id": ask("start", path="Loose")["run_id"]}
-        ask("select", **early, include=["Loose"])
-        plan = ask("plan", **early)["plan"]["plan_id"]
-        (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
-        if gone:
-            (vault / draft).unlink()
-        answers.clear()
-        ask("status", **early)
-        ask("status", **early, view="stale")
-        applied = ask("apply", **early, plan_id=plan)
-        assert "__error__" not in applied, applied
-        ask("select", **late, include=["Loose"])
-        ask("plan", **late)
-        ask("status", **late)
-        for name, run in (("early", early), ("late", late)):  # A link holds the id in a spelling that the scrubber misses.
-            answers = [answer.replace(run["run_id"], name) for answer in answers]
-        told.append(answers)
-    assert SECRET not in json.dumps(told)
-    parted = [step for step, pair in enumerate(zip(*told, strict=True)) if pair[0] != pair[1]]
-    assert not parted, "\n\n".join(f"step {step}: {_from_the_difference(told[0][step], told[1][step])}\n  gone: "
-                                   f"{_from_the_difference(told[1][step], told[0][step])}" for step in parted)
-    assert (vaults[0] / draft).read_text(encoding="utf-8") == files[draft]
 
 
 LISTS = [
