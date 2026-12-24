@@ -12,7 +12,9 @@ are the worker's alone: the engine refuses a recall that may carry one. The voca
 
 from __future__ import annotations
 
+import contextlib
 import functools
+import os
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -47,6 +49,20 @@ def frame_state(root: Path, args: dict[str, Any]) -> tuple[dict[str, Any], list[
 
     recall = read_engine_recall_state.recall_frame_state(root, args)
     return recall, [*recall["files"].values()]
+
+
+def rows(root: Path) -> tuple[tuple[str, int, int], ...]:
+    """The index and the catalogue as files: the name, the time and the size of each, and of its log while that holds a
+    write. A build brings them up after a save, and no commit comes then. A reader leaves an empty log at most."""
+    from . import context_catalogue, working_set_index
+
+    found = []
+    for path in (working_set_index.sidecar_path(root), context_catalogue.sidecar_path(root)):
+        for file in (path, path.with_name(f"{path.name}-wal")):
+            with contextlib.suppress(OSError):
+                if (seen := os.stat(file)).st_size:
+                    found.append((file.name, seen.st_mtime_ns, seen.st_size))
+    return tuple(found)
 
 
 def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:

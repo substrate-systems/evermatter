@@ -429,7 +429,7 @@ class Gate:
         # Only a request the routes name reaches the application, so no write and no other route ever runs here.
         taken = DOOR.takes(
             attempt, scope, body, compares=read_door.header(scope, read_door.COMPARES_HEADER) is not None)
-        before = self._moment() if taken and attempt.sampled else ()
+        before = self._moment(DOOR.routes.command(scope, body)) if taken and attempt.sampled else ()
         try:
             if taken:
                 reply = await self._attempt(attempt, scope, body, receive)
@@ -451,10 +451,13 @@ class Gate:
             DOOR.finished(attempt, taken=taken)
 
     @staticmethod
-    def _moment() -> tuple[Any, ...]:
-        from . import read_door_shadow, vault
+    def _moment(command: str) -> tuple[Any, ...]:
+        """What decides a reply to this command now. A recall is also answered from the index and the catalogue, which
+        follow a save later."""
+        from . import read_door_recall, read_door_shadow, vault
 
-        return read_door_shadow.moment(vault.resolve_vault())
+        root = vault.resolve_vault()
+        return (*read_door_shadow.moment(root), *(read_door_recall.rows(root) if command == read_door.RECALL else ()))
 
     @staticmethod
     def _hold(sample: bytes, attempt: read_door.Attempt, reply: list[dict[str, Any]], before: tuple[Any, ...]) -> bytes:
@@ -520,13 +523,14 @@ class Gate:
         A recall that the worker answered from an earlier map is no wrong reply yet. The worker answers that one again,
         without the map, and the engine's first reply is judged by it: an engine that has caught up meanwhile cannot
         stand in for the one that answered. The notice of failed saves is judged apart. When the first two differed in
-        it, the engine answers once more for that alone, so that both were asked twice. Only a commit since then puts a
-        new reply of the engine's in the place of the first. The ingress makes such a second read wait for its turn
-        (``read_door_ingress.MAP_PAUSE``), and the first reply waits here. When a commit came meanwhile, or this process
-        never had that reply, two equal ones say nothing of it: an engine that was wrong may be right by now. Such a read
-        counts as not compared (``read_door_shadow.FIRST_REPLY_GONE``). Two that differ still count.
+        it, the engine answers once more for that alone, so that both were asked twice. Only a commit since then, or a new
+        build of the index or the catalogue, puts a new reply of the engine's in the place of the first. The ingress makes
+        such a second read wait for its turn (``read_door_ingress.MAP_PAUSE``), and the first reply waits here. When one of
+        them came meanwhile, or this process never had that reply, two equal ones say nothing of it: an engine that was
+        wrong may be right by now. Such a read counts as not compared (``read_door_shadow.FIRST_REPLY_GONE``). Two that
+        differ still count.
         """
-        from . import media_brakes, read_door_serve, read_door_shadow, reply_judge, vault
+        from . import media_brakes, read_door_serve, read_door_shadow, reply_judge
 
         sampled = read_door_shadow.SAMPLED in more
         first = next((word for word in more if word != read_door_shadow.SAMPLED), None)
@@ -538,9 +542,8 @@ class Gate:
         if command is None or DOOR.shadow is None or sampled and first is None and held is None:
             await _reply(send, 503, [read_door.pass_header("door_not_ready", attempt.elapsed_ms())])
             return
-        root = vault.resolve_vault()
         arguments = read_door_shadow.asked(scope, body)
-        before, later, newer = read_door_shadow.moment(root), attempt, []
+        before, later, newer = self._moment(command), attempt, []
         without_a_map = first is not None and held is not None
         if without_a_map and held.before != before:
             held = None
@@ -557,7 +560,7 @@ class Gate:
             attempt, reply, before, took = held.attempt, held.reply, held.before, held.took
         worker = await rest()
         # What decides a release may move as well as the store does.
-        moved = read_door_shadow.moved(before, read_door_shadow.moment(root), worker) or attempt.reason.endswith("_moved")
+        moved = read_door_shadow.moved(before, self._moment(command), worker) or attempt.reason.endswith("_moved")
 
         def settle() -> bool:
             """Keep the result. True when both are to read once more."""
