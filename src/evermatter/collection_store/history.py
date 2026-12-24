@@ -688,8 +688,9 @@ def audit(writer, row, *, complete=True):
     incomplete = {"status": "history_incomplete", "gaps": []}
     if not complete:
         return incomplete
+    standing = _standing_on_removals(writer, row["collection_id"])
     if row["legacy_audit_status"] is None:
-        return {"status": "ok" if row["audit_head"] else "baseline", "gaps": []}
+        return {"status": "ok" if row["audit_head"] else "baseline", "gaps": [], **standing}
     checkpoint = writer.connection.execute("SELECT receipt_json FROM txns WHERE txn_id=?", (row["created_txn"],)).fetchone()
     captured = json.loads(checkpoint[0])
     paths = captured.get("bounded_inspection_paths")
@@ -711,7 +712,18 @@ def audit(writer, row, *, complete=True):
         result["discontinuities"] = [result["discontinuity"]]
     elif result["status"] != row["legacy_audit_status"]:
         return incomplete
-    return result
+    return {**result, **standing}
+
+
+def _standing_on_removals(writer, cid):
+    """How many events and descriptions a removal's number proves, and no longer their own.
+
+    That each of them was the same event before rests on the removal alone, so whoever inspects the history is told.
+    """
+    removed, _parts = _load_removals(writer.connection, writer.handle.release_cache.history.removals.get(cid, ()))
+    if not removed.events and not removed.descriptions:
+        return {}
+    return {"removed": {"events": len(removed.events), "descriptions": len(removed.descriptions)}}
 
 
 def event_paths(txn):

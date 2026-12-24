@@ -192,6 +192,12 @@ def _inspection_path(value: Any) -> str | None:
     return path
 
 
+def valid_removed_counts(value: Any) -> bool:
+    """How many events and descriptions of a history stand on a removal's number (``collection_store.history.audit``)."""
+    return (isinstance(value, Mapping) and set(value) == {"events", "descriptions"}
+            and all(type(count) is int and count >= 0 for count in value.values()))
+
+
 def _inspection_hash(value: Any) -> str | None:
     return value if type(value) is str and re.fullmatch(r"[0-9a-f]{64}", value) else None
 

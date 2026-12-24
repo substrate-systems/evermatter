@@ -34,7 +34,7 @@ from test_collection_store_writer import (
 from test_collection_store_writer import store as store
 from test_record_timeline_schema import LAMPS, equipment_manifest
 
-from evermatter import mutation_terminal
+from evermatter import mutation_terminal, planning, record_governance
 from evermatter.collection_store import (
     capability,
     chain,
@@ -50,6 +50,7 @@ from evermatter.collection_store import (
     typed_storage,
     views,
 )
+from evermatter.collection_store.preview import preview_store
 from evermatter.collection_store.writer import CollectionWriter
 from evermatter.governance.principal import library_scope
 
@@ -587,6 +588,30 @@ def forgotten(store):
     forget(store, old=KEPT)
     cold(store.connection)
     return store
+
+
+@pytest.mark.parametrize("profile,tool", [("records", "record_memory"), ("planning", "plan_memory")])
+def test_who_inspects_a_collection_is_told_how_much_of_its_history_stands_on_a_removal(store, profile, tool):
+    create(store, profile=profile)
+    add(store, WORDS)
+    change(store, "Quiet")
+
+    def inspected():
+        with preview_store(store.root, store.handle):
+            return call(store.root, tool, action="inspect", collection=manifest_path(profile))["audit"]
+
+    assert inspected() == {"status": "ok", "gaps": []}
+    forget(store)
+    assert inspected() == {"status": "ok", "gaps": [], "removed": {"events": 1, "descriptions": 0}}
+
+
+def test_no_other_count_passes_for_a_removal():
+    audit = {"status": "ok", "gaps": [], "removed": {"events": 1, "descriptions": 0}}
+    assert planning._valid_inspection_audit(audit)
+    for wrong in ({"events": 1}, {"events": "1", "descriptions": 0}, {"events": True, "descriptions": 0},
+                  {"events": -1, "descriptions": 0}, {"events": 1, "descriptions": 0, "words": 1}, None):
+        assert not planning._valid_inspection_audit({**audit, "removed": wrong})
+        assert not record_governance.valid_removed_counts(wrong)
 
 
 @pytest.mark.parametrize("table,statement", [
