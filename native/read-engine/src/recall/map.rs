@@ -34,7 +34,8 @@ impl Part for Index {
         let described = spelling.room(packet);
         let reserve = (((packet + draft.reserved) as f64 * recall.frame.slice.share) as i64).min(described.max(0));
         let held = recall.asked.token.map.as_ref();
-        let map = map(&recall.world, spelling, &recall.graph, held, described - reserve, |row| recall.state(row))?;
+        let (graph, stale) = (&recall.graph, recall.trail.is_some());
+        let map = map(&recall.world, spelling, graph, held, stale, described - reserve, |row| recall.state(row))?;
         for (row, state) in &map.lines {
             recall.serves(draft, row, state.as_ref(), spelling.line(row, state.as_ref()))?;
         }
@@ -97,6 +98,7 @@ fn map(
     spelling: &Spelling,
     graph: &str,
     held: Option<&String>,
+    stale: bool,
     max_chars: i64,
     state: impl FnMut(&Row) -> Result<Option<State>, Reason>,
 ) -> Result<Map, Reason> {
@@ -125,7 +127,7 @@ fn map(
         ("ref".to_owned(), J::str(&spelling.reference)),
         ("state".to_owned(), J::str("ready")),
         ("generation".to_owned(), J::Str(generation)),
-        ("stale".to_owned(), J::Bool(false)),
+        ("stale".to_owned(), J::Bool(stale)),
         ("items".to_owned(), J::Arr(items)),
         ("continuation".to_owned(), J::Null),
         ("membership_graph".to_owned(), J::str(graph)),

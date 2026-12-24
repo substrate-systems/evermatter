@@ -184,7 +184,7 @@ class Hunt:
                 if served.reason != "warming":
                     break
                 await asyncio.sleep(0.05)
-            if served.reason in harness.FOLLOWED or served.reason == "due_state_behind":
+            if harness.behind(served) or served.reason == "due_state_behind":
                 await asyncio.sleep(0.3)
                 await asyncio.to_thread(self._follow)
             elif served.status == "served" and harness.unread(packet) - harness.unread(served.reply):

@@ -133,6 +133,16 @@ def test_a_page_withheld_while_the_engine_searched_does_not_leave(ask, search, v
     assert ask.attempts[-1].kept_back == {}
 
 
+def test_a_page_that_only_took_a_place_in_the_ranking_holds_the_search_back_once_it_is_withheld(search, vault):
+    """Catches hits that were ranked beside a page which the caller may no longer see. No record names that page. The page
+    that the search shows may still leave, so only the comparison of the governance can hold the search back."""
+    shown = {"user_summary": "Found 1 match.", "hits": [{"path": OTHER, "title": "Deploy steps"}]}
+    assert search(reply=shown, hits=[OTHER])[0] == "served"
+    deny = lambda: _deny_unrelated_folder_to_owner(vault)  # noqa: E731
+    assert search(reply=shown, hits=[OTHER], meanwhile=deny)[::2] == ("governance_moved", [])
+    assert search(reply=shown, hits=[OTHER])[0] == "served", "control: the page that it shows is not withheld"
+
+
 def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
     """Catches a search that always goes to the worker because a page beside a hit was replaced. The engine leaves such a
     Source out by itself, and shows a link to it as it is stored."""
@@ -248,19 +258,6 @@ def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # n
     late = 500 + read_door.SILENCE_MS + 1000
     assert found["budget_500"] == {"p50": late, "p95": late}, "it is worse than without a door"
     assert found["budget_2000"] == {"p50": 1500, "p95": 1500} and found["budget_250"]["p50"] == 250 + read_door.SILENCE_MS + 1000
-
-
-def test_the_status_says_what_the_hook_would_wait_at_its_own_budget(shadow):  # noqa: F811
-    """Catches a count that shows the wait of the hook with the longer silence of the other commands, or that leaves its
-    own budget out, and a share of late reads that is not by that budget."""
-    shadow.keep([Read(read_door.RECALL_REST, compared=read_door_shadow.Compared("same"), input="a", worker_ms=300,
-                      door_ms=ms) for ms in (200, 5000)], [])
-    found = shadow.summary()[read_door.RECALL_REST]["if_on_ms"]
-    assert found["budget_300"] == {"p50": 300 + 100 + 300, "p95": 300 + 100 + 300} and found["budget_500"]["p95"] == 900
-    assert shadow.summary()[read_door.RECALL_REST]["late_if_on"] == {"count": 1, "share": 0.5}
-    shadow.keep([Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=400)], [])
-    found = shadow.summary()["ask_memory"]
-    assert "budget_300" not in found["if_on_ms"] and found["late_if_on"] == {"count": 0, "share": 0.0}
 
 
 def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, monkeypatch):  # noqa: F811
