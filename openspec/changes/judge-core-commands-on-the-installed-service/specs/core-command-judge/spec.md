@@ -42,7 +42,7 @@ Under one name, the service SHALL judge three kinds of calls apart: those of Pyt
 
 ### Requirement: A state says only what the calls show
 
-The service SHALL give each name one state, with its calls and its slow calls: `slow`, `slow in bursts`, `just under the mark`, `met` or `not known yet`. `met` SHALL need a full block of 60 calls with at most 3 slow ones, so that the p95 of the block is within the bar. A count that is unknown SHALL NOT read as zero, and a command without enough calls SHALL NOT read as `met`.
+The service SHALL give each name one of four states, with its calls and its slow calls: `slow`, `slow in bursts`, `met` or `not known yet`. `met` SHALL need a full block of 60 calls with fewer than 8 slow ones. A count that is unknown SHALL NOT read as zero, and a command without enough calls SHALL NOT read as `met`.
 
 #### Scenario: One call short of a full block
 
@@ -66,120 +66,9 @@ The service SHALL give each name one state, with its calls and its slow calls: `
 - **THEN** the item stays open, and says that new calls are not counted
 - **AND** every other command is `not known yet`, without a count
 
-### Requirement: A full block over the bar says so
-
-A full block with 4 to 7 slow calls of 60 SHALL read `just under the mark`, and the doctor check SHALL warn about it. `not known yet` SHALL stand only where calls are missing or unknown.
-
-#### Scenario: A full block over the bar
-
-- **WHEN** 4 of the 60 calls in a full block are slow
-- **THEN** the state is `just under the mark`, with 4 slow of 60 calls
-- **AND** the doctor check warns and names the command
-
-### Requirement: The fetches of the retrieve hook are judged apart
-
-The service SHALL judge the recalls that the retrieve hook makes over REST at the start of a chat, and those before a prompt, each under a name of its own. Every other recall over REST SHALL have a ledger row and no state.
-
-#### Scenario: Slow fetches beside fast recalls of an agent
-
-- **WHEN** the fetches at the start of a chat are slow in the service, and an agent's own recalls are fast
-- **THEN** the item names the fetch at the start of a chat, and the state of the agent's recall stays `met`
-
-#### Scenario: A recall over REST that is not the hook's
-
-- **WHEN** a program without the hook's header makes slow recalls over REST
-- **THEN** each has a row, and no state changes
-
-### Requirement: The context for a new chat arrives before the hook gives up
-
-In at least 95% of the starts of a chat, and of the prompts, for which the hook gets context, that context SHALL arrive before the hook gives up. The service SHALL judge each share from what the hook saw, with the same blocks and states as the time in the service. A start or prompt that got no context SHALL count as a slow call does, whatever the reason. A miss at the start of a chat SHALL open an item. A miss at prompts SHALL make the doctor check warn and SHALL open no item.
-
-#### Scenario: The hook gave up and the service still answered
-
-- **WHEN** the hook gives up on a fetch at the start of a chat, and the service finishes that fetch later without an error
-- **THEN** the fetch counts as one that did not arrive
-
-#### Scenario: Prompts that the hook gave up on
-
-- **WHEN** the service answers 60 fetches at prompts within its own bar, and the hook gave up on 12 of them, over ten minutes or more
-- **THEN** the doctor check warns, and says that 48 of 60 arrived
-- **AND** the time of these fetches in the service reads `late at the hook` and not `met`, and no item opens
-
-#### Scenario: An answer in time that brings no context
-
-- **WHEN** the hook gave up on a prompt, and its request at the next one brings only the saved involvement level
-- **THEN** both prompts count as ones whose context did not arrive
-
-#### Scenario: Prompts in the hook's pause
-
-- **WHEN** the hook makes no request at some prompts, because the service did not answer the last ones
-- **THEN** each of these prompts counts as one whose context did not arrive
-
-#### Scenario: Contexts that come too late
-
-- **WHEN** the mark held for three blocks, and then 5 of 17 fetches at the start of a chat do not arrive, over ten minutes or more
-- **THEN** one item opens that says how many of them did not arrive before the hook gave up
-
-#### Scenario: No service was there
-
-- **WHEN** a fetch reached no service, so it has no row, and a later request of the hook tells of it
-- **THEN** it counts as one that did not arrive
-
-### Requirement: The share that arrived says what is known
-
-The doctor check SHALL give the share of the known fetches that arrived, and how many are unknown. A fetch whose end no hook told within two days SHALL count as unknown, whatever the others do: never as arrived, and against `met`. Neither the mark nor the time in the service SHALL read `met` while that share is under 95%.
-
-#### Scenario: The mark holds again
-
-- **WHEN** a full block of fetches passes, and the share of the last 14 days is still under 95%
-- **THEN** the state is `recovering`, beside that share
-
-#### Scenario: The hook never told
-
-- **WHEN** 4 of 60 fetches at the start of a chat have no known end after two days, and all others arrived
-- **THEN** the state is `not known yet`, and the doctor check gives 4 as unknown
-
-#### Scenario: A clock that ran ahead
-
-- **WHEN** one fetch without a known end has a time in the future, and others have waited two days
-- **THEN** the others count as unknown
-
-#### Scenario: A hook of an older release
-
-- **WHEN** every fetch comes from a hook that does not name its fetches
-- **THEN** the state is `not known yet`, and the doctor check says that no end is known
-
-### Requirement: Only the owner's hook decides about the marks
-
-The service SHALL take the word of a hook only from the owner, and SHALL ignore that of any other caller without an error.
-
-#### Scenario: Another caller sends the header
-
-- **WHEN** a caller who is not the owner recalls over REST and sends the header of the hook
-- **THEN** the recall is answered as without the header, and no mark counts it
-
-### Requirement: The hook tells how its fetches ended with its next one
-
-The retrieve hook SHALL keep how each of its session fetches ended, and for how long it waited, and tell it with the next fetch of any session that shares its state. A prompt in its pause SHALL have an end too. It SHALL make no request for this and SHALL NOT wait longer for the service because of it. It SHALL tell an end until a service has answered the request that carried it, for one day at most. What it keeps and tells SHALL hold only the kind of the fetch, a random id, the end and times.
-
-#### Scenario: The service was restarting
-
-- **WHEN** two fetches fail while the service restarts, and the next one is answered
-- **THEN** that next request tells both ends, and the one after it tells neither
-
-#### Scenario: Two chats write at the same time
-
-- **WHEN** another chat replaces the hook's file while the hook reads it
-- **THEN** the hook reads it again, and the ends in it are kept
-
-#### Scenario: An older service
-
-- **WHEN** the service does not know the header that carries the ends
-- **THEN** it answers the fetch as before
-
 ### Requirement: Met holds for the implementation that serves the name
 
-`met` SHALL come from a passed block of the implementation that served most of the name's last 60 calls. A name SHALL NOT read `met` while another implementation has an open item, or while one that still serves the name has a miss, a burst or a block just under the mark.
+`met` SHALL come from a passed block of the implementation that served most of the name's last 60 calls. A name SHALL NOT read `met` while another implementation has an open item, or while one that still serves the name has a miss or a burst.
 
 #### Scenario: The core was fast and Python serves now
 
@@ -255,11 +144,11 @@ A command that Python serves SHALL open an item only after three passed blocks o
 
 ### Requirement: Only a full passed block closes an item or counts towards one
 
-A block passes when it has 60 calls and at most 3 slow ones. Only a passed block of the implementation that missed SHALL close its item or count as passed. A miss in the ten minutes after a start SHALL need a passed block of such calls. No item SHALL close for its age. A call that failed or was refused within the bar SHALL NOT count.
+A block passes when it has 60 calls and fewer than 8 slow ones. Only a passed block of the implementation that missed SHALL close its item or count as passed. A miss in the ten minutes after a start SHALL need a passed block of such calls. No item SHALL close for its age. A call that failed or was refused within the bar SHALL NOT count.
 
 #### Scenario: The command recovers
 
-- **WHEN** a full block of 60 calls after a miss has at most 3 slow calls, all served as the slow calls were
+- **WHEN** a full block of 60 calls after a miss has fewer than 8 slow calls, all served as the slow calls were
 - **THEN** the item closes
 
 #### Scenario: People stop using a slow command
@@ -278,7 +167,7 @@ The item for calls that the core refused and Python served SHALL also close when
 
 #### Scenario: The refusals are fixed
 
-- **WHEN** 60 calls that the core served have at most 3 slow ones, with no counted refused call meanwhile
+- **WHEN** 60 calls that the core served have fewer than 8 slow ones, with no counted refused call meanwhile
 - **THEN** the item for its refused calls closes
 
 #### Scenario: The core still refuses some calls

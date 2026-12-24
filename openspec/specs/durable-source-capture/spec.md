@@ -504,7 +504,7 @@ A committed `save_source` reply SHALL carry a `next_action` telling the agent th
 
 ### Requirement: A replaced Source speaks in no reply
 
-A Source that has a correction receipt SHALL supply no word, title or path to a reply, for any caller, the owner included, outside the exact looks and the refusals named below. Its current successor SHALL answer instead, on its own words.
+A Source that has a correction receipt SHALL supply no word, title or path to a reply, for any caller, the owner included, outside the exact looks named below. Its current successor SHALL answer instead, on its own words.
 This covers every read operation: search, related pages, suggestions, graph reads, briefs, review lists, audit findings, and recall's map, leads and recent work.
 The rule SHALL apply before a result limit, so a limit never drops the successor.
 
@@ -524,20 +524,6 @@ The rule SHALL apply before a result limit, so a limit never drops the successor
 - **WHEN** a caller may read a replaced Source but not its successor
 - **THEN** a search returns neither page
 - **AND** a read of the replaced page is refused, and the refusal holds no word of either page
-
-### Requirement: A refusal names a replaced Source that causes it
-
-The refusal to delete a page SHALL name the pages that link to it, and the preview of an edit SHALL name the relations that it does not count. Both SHALL do so for a replaced Source too, because the caller has to learn what stands in the way.
-
-#### Scenario: Only a replaced Source links to the page
-
-- **WHEN** a caller deletes a page to which only a replaced Source links, and does not allow a broken link
-- **THEN** the refusal names the replaced Source by its path
-
-#### Scenario: An edit rests on a relation of a replaced Source
-
-- **WHEN** the preview of an edit does not count a relation whose other end is a replaced Source
-- **THEN** the preview names that relation, the Source and the reason
 
 ### Requirement: The receipt alone decides that a Source is replaced
 

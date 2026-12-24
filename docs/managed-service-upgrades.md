@@ -106,9 +106,9 @@ group-writable config, is reported under `hook_refresh` in the upgrade result
 and surfaced by `evermatter doctor` (`upgrade.hook_refresh`), not raised. Set
 `EVERMATTER_DISABLE_UPGRADE_HOOK_REFRESH` to opt out.
 
-On Linux, every upgrade also fetches the optional read engine, `evermatter-core`, of the same release. It stays off
-until you switch it on. When it cannot be fetched, the upgrade goes on, the service reads through Python, and the
-status names the reason: [The read engine of a service](release.md#the-read-engine-of-a-service).
+The installers do not ask for the optional read engine, `evermatter-core`, yet. Without it the service reads through
+Python. To run its shadow on a Linux service, add the engine by hand after each upgrade:
+[Add the read engine to a service by hand](release.md#add-the-read-engine-to-a-service-by-hand).
 
 The engine reads pages only in a vault of the nested layout so far. A new vault has the root layout unless you chose
 the other one, and Python then answers its page reads. The service status counts each of them under `vault_layout`.
@@ -250,8 +250,7 @@ plain `scripts/upgrade.sh` does, and stops nothing.
 
 `--refresh-launcher` skips the trigger check and always refreshes. It refreshes the launcher
 only and stages no release. Add `--package-version VERSION` to stage and hand off that
-release after the refresh. Finish an interrupted refresh with the scripts that began it, and
-update them afterwards. The refresh needs a serving worker that proves its placement.
+release after the refresh. The refresh needs a serving worker that proves its placement.
 While the worker predates stop reservation, `--refresh-launcher` changes nothing and names
 `bash scripts/upgrade.sh --unattended` as the next step. Keep the current launcher when it
 guards a predecessor that predates placement proof.
@@ -289,10 +288,8 @@ A refresh is due when any one of these holds. The script reads each from its own
 - `supervisor_revision`: the serving release is newer than the launcher's, and the installed
   `service_manager.py`, `service_ingress.py`, `service_upgrade.py`, `local_ingress.py` and
   `artifact_lifecycle.py` differ between the two venvs. The digest also includes
-  `managed_stop.py`, `read_door.py`, `read_door_ingress.py`, `read_door_supervisor.py` and
-  `read_engine_supervisor.py` when the release ships them. The script reads the files without importing
-  them. The refresh installs the release that serves when the run starts, so after an upgrade the
-  launcher stays one release behind until the next one or `--refresh-launcher`. A rollback keeps the newer launcher.
+  `managed_stop.py` when the release ships it. The script reads the files without importing
+  them. A rollback keeps the newer launcher.
 - `launcher_support_unproven`: the worker's `/health/ready` reports `original_storage` held for
   that reason.
 

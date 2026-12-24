@@ -536,103 +536,39 @@ a publish run for the engine alone, so after a failure run
 The plan compares each file on PyPI with the release's copy. When one differs, the `engine-differs` job fails the run
 and names the file, the engine is not published, and the other jobs go on.
 
-#### The read engine of a service
+#### Add the read engine to a service by hand
 
-On Linux, every install and every upgrade, an unattended one too, fetches the engine of the release that it installs
-and puts it into a folder of that release. Nothing is to be done by hand after an upgrade. The step takes a wheel only
-when PyPI names this repository's release workflow as its publisher. It compares the wheel's hash, builds nothing, and
-checks that the program names the same release. It starts nothing and changes no setting. An engine that is there stays until
-another one can take its place, unless it names another release. One step runs at a time.
+The installers do not ask for the engine yet. A Linux service that runs the shadow needs these steps after every
+install and every upgrade, because each release looks in a folder of its own.
 
-When the step fails, the install or upgrade goes on, and Python answers every read. `read_engine` in the service status
-then says `absent` with the reason:
-
-| Reason | Meaning |
-| --- | --- |
-| `no_wheel` | PyPI has no wheel of this release for this processor. The wheels follow the main package, so an upgrade right after a release can come too early, and the service then tries again. |
-| `index_unavailable` | PyPI could not be reached, or gave no usable answer, or the proxy's setting is no valid URL. |
-| `publisher_unproven` | PyPI does not name this repository's release workflow as the publisher of the wheel. Find out who published it before you use it. |
-| `install_failed` | uv could not fetch or unpack the wheel, or its hash differs. The output of the upgrade has uv's message. |
-| `wrong_version` | The program does not start, or it names another release. |
-| `not_installed` | The step did not run to its end. |
-
-The wheels do not go to PyPI before the main package: a build that waits for a runner, or fails, would then hold up the
-release. So a service that has the engine switched on, with its memory grant, and finds none tries again by itself:
-15 minutes after the worker's start, and then three more times within a day. The launcher starts the engine as soon as
-it is there. A service without the engine switched on tries at its next upgrade only. To try at once, set `python` to the interpreter of the running release, which is
-`active.python` in the answer of `evermatter.service_upgrade --status` ([service upgrades](managed-service-upgrades.md)),
-and run the step alone:
-
-```bash
-"$python" -I -m evermatter.read_engine_install
-```
-
-The engine runs only once the service's owner has switched it on. That takes two things, once:
-
-- **The launcher's version.** The launcher starts the engine and the door, and an upgrade with a handoff replaces only
-  the worker. `<launcher-python> -m evermatter --version` must name 0.259.0 or later for `shadow`, and a release after
-  0.259.0 for `on`. The status of a launcher before 0.259.0 has no `read_engine` entry. With a launcher of 0.259.0, a
-  worker of a later release and a command that is `on`, the worker answers every read, and the status says to refresh the
-  launcher. Once the worker serves the release that you need, `bash scripts/upgrade.sh --refresh-launcher` gives the
-  launcher the same one ([refresh the launcher](managed-service-upgrades.md#refresh-the-launcher-unattended)). An upgrade
-  alone leaves the launcher one release behind.
-
-  When both are of 0.259.0, nothing holds `on` back: the engine's replies are served, and nobody compares them. So before
-  you roll the worker back to 0.259.0 under such a launcher, set every command to `shadow` and restart the service.
-- **The settings.** They belong in [the service environment file](managed-service-upgrades.md#the-service-environment-file):
-
-  ```ini
-  EVERMATTER_READ_ENGINE=shadow
-  EVERMATTER_READ_ENGINE_MEMORY_MB=<the memory that the engine may use, in MiB>
-  EVERMATTER_READ_DOOR_READ_MEMORY=shadow
-  EVERMATTER_READ_DOOR_RECORD_MEMORY=shadow
-  EVERMATTER_READ_DOOR_ASK_MEMORY=shadow
-  EVERMATTER_READ_DOOR_ACTIVATE_CONTEXT=shadow
-  EVERMATTER_READ_DOOR_BROWSE_MEMORY=shadow
-  EVERMATTER_READ_DOOR_QUERY_DATASET=shadow
-  EVERMATTER_READ_DOOR_CONNECT_MEMORY=shadow
-  EVERMATTER_READ_DOOR_INSPECT_SOURCE_URL=shadow
-  EVERMATTER_READ_DOOR_REVIEW_MEMORY=shadow
-  EVERMATTER_READ_DOOR_COMPILE_SOURCE=shadow
-  ```
-
-  The last ten are for page reads, records queries, searches, recalls, folders, datasets, the connections of a page, the
-  Sources of a web address, reviews, and notes prepared from their Sources. A command without its line is off. The launcher and the worker must both be of a release
-  that has the command's setting.
-
-  Without the memory grant no engine starts, and the status gives the reason `no_memory_grant`.
-  `EVERMATTER_READ_DOOR_MEMORY_MB` limits the door and has a default.
-
-The launcher reads the settings only when it starts, so restart the service afterwards. Until then the status says
-`decided_at_service_start`. After that, no restart is needed: the launcher starts an engine that comes later, and
-changes to the one of the next release. A launcher of 0.259.0 still looks for an engine only when it starts.
-
-The service runs only the program in that folder and imports nothing from it. A folder that you only delete comes back
-with the next try or upgrade.
-
-**On, and back.** In `shadow` the engine answers nobody, and the status counts how its replies compare with Python's.
-`blocks_a_switch` under `this_release` names what still forbids a switch.
-
-1. *On.* Set the command's own setting to `on` and restart the service. Switch one command at a time.
-2. *Off at once.* If you see a wrong reply, give the command back to Python with one call and no restart:
+1. Set `python` to the interpreter of the running release: `active.python` in the answer of
+   `evermatter.service_upgrade --status` ([service upgrades](managed-service-upgrades.md)). When `active` is empty, use
+   the `--worker-python` argument of the service's unit.
+2. Take the wheel for this machine from the GitHub release, and read the folder that the release looks in:
 
    ```bash
-   curl -fsS --unix-socket "$socket" -d 'withdraw read_memory' http://localhost/internal/read-door
+   repo=substrate-systems/evermatter
+   tag=v$("$python" -I -c 'import evermatter; print(evermatter.__version__)')
+   folder=$("$python" -I -c 'from evermatter import read_engine_client as c; print(c.engine_binary().parents[1])')
+   wheels=$(mktemp -d)
+   gh release download "$tag" --repo "$repo" --pattern "evermatter_core-*_$(uname -m).whl" --dir "$wheels"
    ```
 
-   `$socket` is `read_door.socket` in the answer of `evermatter.service_upgrade --status`. Each other command is the end
-   of its setting's name in small letters, such as `record_memory`. The answer lists the command under `withdrawn`. This
-   holds after a restart too, but only for the running release. The service does the same by itself when it finds and
-   confirms a wrong reply.
+3. Compare the wheel's sha256 with the one that the release shows. Stop when they differ.
 
-   A 503 means that the service did not keep this: a door that starts again would serve the command. The running door
-   has stopped serving it, and the status names the command under `withdrawn_unkept` as long as that lasts. A door that
-   still starts serves nothing yet, and its status names no command. Repeat the call until it succeeds.
-3. *On again.* Post the name alone: `-d 'read_memory'`.
-4. *Off for good.* Set the command to `shadow` or `off`, or remove `EVERMATTER_READ_ENGINE`, and restart the service.
-5. *Delete what the comparison kept.* `.read-door-shadow.sqlite` in the vault's state folder holds the words and paths of
-   requests whose replies differed. Once every command is `off` and the service has restarted, delete it with its `-wal`
-   and `-shm` files. That also clears every withdrawn command and every count.
+   ```bash
+   sha256sum "$wheels"/*.whl
+   gh release view "$tag" --repo "$repo" --json assets --jq '.assets[] | select(.name | startswith("evermatter_core-")) | .digest + "  " + .name'
+   ```
+
+4. Put it into that folder, and restart the service:
+
+   ```bash
+   uv pip install --python "$python" --target "$folder" --no-deps --no-index "$wheels"/*.whl
+   ```
+
+The service runs only the binary in that folder and imports nothing from it. The status of the service then names the
+engine's state. To remove the engine, delete the folder and restart.
 
 The `python-qualification-RUN-ATTEMPT` artifact and job summary identify the tag,
 source, exact producer artifact, wheel and sdist hashes, and qualification time.
