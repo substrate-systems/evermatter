@@ -48,6 +48,8 @@ class Walk(NamedTuple):
     exact: bool
     #: False when the walk deferred the egress pass that drops what the caller may not read (see `release_folders`).
     released: bool
+    #: False when the folder is there and could not be listed, such as one that changed during the walk.
+    listed: bool = True
 
 
 #: How many files the skill block lists. An agent reads a reference when the body calls for it, so a long list costs more than it helps.
@@ -75,14 +77,22 @@ _LOCK = threading.Lock()
 _TEXT: OrderedDict[tuple[str, str], tuple[int, float, bool]] = OrderedDict()
 
 
+class FolderUnread(Exception):
+    """A skill's folder is there, and its files could not be listed."""
+
+
 def list_files(root: Path, skill_path: str, *, limit: int = BLOCK_FILES) -> FolderFiles:
     """The files below a skill page's folder other than the skill page, in path order, the first `limit` of them.
 
     A file that egress withholds from the caller is neither listed nor counted, and the folder's own `SKILL.md` is not a
     file of the folder. A folder below it that holds a `SKILL.md` of its own is another skill, so none of its files is
-    listed. A skill page at the top of the vault has no folder of its own, so it lists none.
+    listed. A skill page at the top of the vault has no folder of its own, so it lists none. A folder whose listing
+    failed is no folder without files: it raises `FolderUnread`.
     """
-    return _files(_walk(root, skill_path, release_pass=True), limit)
+    walk = _walk(root, skill_path, release_pass=True)
+    if not walk.listed:
+        raise FolderUnread(skill_path)
+    return _files(walk, limit)
 
 
 def walk_folders(root: Path, skill_paths: Iterable[str]) -> dict[str, Walk]:
@@ -134,9 +144,9 @@ def _walk(root: Path, skill_path: str, *, release_pass: bool) -> Walk:
         listing = list_directory.list_directory(
             root, path=folder, recursive=True, limit=SCAN_MAX, release_pass=release_pass,
         )
-    except list_directory.ListDirectoryError:
-        # The folder is missing or withheld from this caller, so it holds no file that caller may read.
-        return _NO_WALK
+    except list_directory.ListDirectoryError as error:
+        # A folder that is missing or withheld from this caller holds no file that caller may read.
+        return _NO_WALK._replace(listed=not error.unread)
     prefix = f"{folder}/"
     own = f"{prefix}{vault_skills.SKILL_FILE}"
     return Walk(

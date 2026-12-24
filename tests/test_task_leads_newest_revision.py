@@ -18,6 +18,7 @@ from test_working_set_index import _seed_structure
 from test_working_set_withheld_twins import _withhold
 
 from evermatter import (
+    access,
     commands,
     context_task,
     find,
@@ -319,6 +320,21 @@ def test_a_restricted_caller_gets_no_mark_from_a_pointer_to_a_page_withheld_from
     assert "current" not in lead and "successor_ref" not in lead, lead
     assert lead["reason"] == "Retrieval lead; read the source and its current state before using it."
     assert Path(withheld).stem not in json.dumps(packet)
+
+
+def test_a_successor_that_the_access_rules_exclude_is_not_named_to_the_owner(vault: Path) -> None:
+    """Catches the path of an excluded page, reached through the pointer of the page that it replaced."""
+    _seed_structure(vault)
+    older, newer = _replaced_decision(vault)
+    rules = f"excluded:\n  - {newer.removeprefix('Knowledge Base/')}\n"
+    (vault / "Knowledge Base" / access.ACCESS_FILENAME).write_text(rules, encoding="utf-8")
+    _ready(vault)
+
+    packet = _activate(vault, turn="What is the Brindlewick pricing decision?")
+
+    replaced = _lead(packet, older)
+    assert replaced["current"] is False and "successor_ref" not in replaced
+    assert newer not in _leads(packet) and Path(newer).stem not in replaced["reason"]
 
 
 def _rota_chain(vault: Path, links: int) -> list[str]:

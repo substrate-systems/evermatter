@@ -8,12 +8,12 @@ spine, not `updated:`.
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
 
-from evermatter import commands
-from evermatter import evolution
+from evermatter import access, commands, evolution
 from evermatter import find as find_module
 
 # --- chain 1: widget-cache  A -> B -> C  (A's date is LATER than C's, on purpose) ---
@@ -282,6 +282,26 @@ def test_review_memory_evolution_topic_route_uses_find_hit(chains: Path) -> None
 
     assert result == direct
     assert result["timelines"][0]["topic_anchor"] == C_P
+
+
+@pytest.mark.parametrize("asked", [
+    {"query": "widget cache"}, {"path": C_P, "query": "widget cache"},
+], ids=["topic", "path"])
+def test_a_version_that_the_access_rules_exclude_is_none_for_the_owner_either(chains: Path, asked: dict) -> None:
+    """Catches the title, the claims and the logged reason of an excluded page, reached through the chain of a page that
+    is not excluded. The chain ends before it, so the older version behind it is left out as well."""
+    def told() -> str:
+        return json.dumps(commands.op_review_memory(chains, mode="evolution", **asked))
+
+    hidden = ("widget-cache-v2", "Widget cache (v2)", "A short TTL cuts", "Switched to a TTL")
+    assert all(word in told() for word in hidden)
+    rules = f"excluded:\n  - {B_P.removeprefix('Knowledge Base/')}\n"
+    _write(chains, f"Knowledge Base/{access.ACCESS_FILENAME}", rules)
+
+    found = told()
+
+    assert [word for word in hidden if word in found] == []
+    assert not any(C_P == timeline["chain_id"] for timeline in json.loads(found)["timelines"])
 
 
 def test_review_memory_evolution_rejects_an_unresolvable_path(chains: Path) -> None:
