@@ -118,17 +118,12 @@ impl Note<'_> {
         J::obj([("vault", J::str(&self.rules.vault)), ("registry_hash", J::str(&self.rules.registry))])
     }
 
-    /// What the answer says of a note that no typed relation connects.
-    pub fn untyped(&self) -> J {
-        finding(&self.rules.untyped, &self.side.path)
+    /// What the answer warns of: what is wrong with the registry of the relations, and what the note itself `lacks`.
+    pub fn findings(&self, lacks: Option<&Finding>) -> Vec<J> {
+        ordered(&self.rules.registry_findings, lacks).map(|found| finding(found, &self.side.path)).collect()
     }
 
-    /// What it says of a note that states only relations of no meaning.
-    fn generic(&self) -> J {
-        finding(&self.rules.generic, &self.side.path)
-    }
-
-    /// The first part of `ContractResult.as_dict`, for a note whose only finding is a warning.
+    /// The first part of `ContractResult.as_dict`, for a note whose findings are all warnings.
     pub fn contract(&self, operation: &'static str, findings: J, warnings: J) -> Result<Vec<Field>, Refusal> {
         let (mut kinds, mut categories) = (BTreeMap::new(), BTreeMap::new());
         for unit in self.units {
@@ -349,16 +344,17 @@ impl Saved<'_> {
         Ok(object(semantic))
     }
 
-    /// `semantic_writes._bounded_semantic_feedback` of a contract with nothing to report but the missing relation.
+    /// `semantic_writes._bounded_semantic_feedback` of a contract whose findings are all warnings.
     fn contract(&self) -> Result<J, Refusal> {
         let mut cut = Cut::default();
         let standing = self.standing.map(|(standing, _)| standing);
-        // The same finding stands in two lists, and Python cuts and counts each one.
-        let missing = standing.and_then(|standing| {
+        let rules = self.note.rules;
+        let findings = self.note.findings(standing.and_then(|standing| {
             let is_generic = self.relations.is_generic();
-            is_generic.then(|| self.note.generic()).or_else(|| standing.is_untyped().then(|| self.note.untyped()))
-        });
-        let mut reported = || J::Arr(missing.iter().map(|finding| cut.value(finding)).collect());
+            is_generic.then_some(&rules.generic).or_else(|| standing.is_untyped().then_some(&rules.untyped))
+        }));
+        // The same findings stand in two lists, and Python cuts and counts each one.
+        let mut reported = || J::Arr(findings.iter().take(MAX_ITEMS).map(|finding| cut.value(finding)).collect());
         let mut answer = self.note.contract(self.operation, reported(), reported())?;
         let disposition = standing.map_or(J::Null, |standing| standing.answer(self.relations, &mut cut));
         answer.extend(self.note.feedback()?);
@@ -372,7 +368,7 @@ impl Saved<'_> {
         answer.extend([
             ("relation_disposition", disposition),
             ("actions", standing.map_or_else(none, Standing::actions)),
-            ("omitted_counts", J::Obj(Vec::new())),
+            ("omitted_counts", unlisted(findings.len())),
             ("truncation", bounds),
         ]);
         let answer = object(answer);
@@ -429,6 +425,19 @@ impl Cut {
     }
 }
 
+/// The findings on the whole of one page, as Python lists them.
+fn ordered<'a>(registry: &'a [Finding], lacks: Option<&'a Finding>) -> impl Iterator<Item = &'a Finding> {
+    let mut found: Vec<&Finding> = registry.iter().chain(lacks).collect();
+    found.sort_by(|a, b| a.rank().cmp(&b.rank()));
+    found.into_iter()
+}
+
+/// How many of so many warnings neither of the two lists shows that hold them.
+fn unlisted(warnings: usize) -> J {
+    let count = warnings.saturating_sub(MAX_ITEMS) as i64;
+    J::obj(["findings", "warnings"].into_iter().filter(|_| count > 0).map(|list| (list, J::Int(count))))
+}
+
 /// `ContractFinding.as_dict` of a finding on the whole page.
 fn finding(finding: &Finding, path: &str) -> J {
     J::obj([
@@ -456,4 +465,42 @@ fn fits(answer: &J) -> bool {
         }
     }
     is_short(answer) && dumps(answer, DEFAULT).len() < MAX_ANSWER_BYTES
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(code: &str, relation: &str, detail: &str) -> Finding {
+        Finding {
+            code: code.to_owned(),
+            severity: "warning".to_owned(),
+            detail: detail.to_owned(),
+            remediation: "Look at it.".to_owned(),
+            governed_element_identity: vec!["relations".to_owned(), relation.to_owned()],
+            resolved_rule: vec!["relations".to_owned(), relation.to_owned(), "registry".to_owned()],
+        }
+    }
+
+    /// Catches an answer that lists what the page lacks always last, or the registry's findings as the registry does.
+    #[test]
+    fn the_findings_of_a_page_stand_in_one_order_wherever_they_come_from() {
+        let (oak, pine) = ("vault.oak", "vault.pine");
+        let registry = [found("shadowed", oak, "b"), found("ignored", pine, "a"), found("shadowed", oak, "a")];
+        let lists = |lacks: &Finding| -> Vec<(String, String)> {
+            ordered(&registry, Some(lacks)).map(|each| (each.code.clone(), each.detail.clone())).collect()
+        };
+        let named = |code: &str, detail: &str| (code.to_owned(), detail.to_owned());
+        let those = [named("ignored", "a"), named("shadowed", "a"), named("shadowed", "b")];
+        let (first, last) = (found("generic", "*", "c"), found("untyped", "*", "c"));
+        assert_eq!(lists(&first), [&[named("generic", "c")][..], &those[..]].concat());
+        assert_eq!(lists(&last), [&those[..], &[named("untyped", "c")][..]].concat());
+    }
+
+    /// Catches an answer that leaves warnings out and does not say so.
+    #[test]
+    fn an_answer_counts_the_warnings_that_it_does_not_list() {
+        assert_eq!(dumps(&unlisted(MAX_ITEMS), DEFAULT), "{}");
+        assert_eq!(dumps(&unlisted(MAX_ITEMS + 3), DEFAULT), r#"{"findings": 3, "warnings": 3}"#);
+    }
 }

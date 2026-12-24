@@ -152,6 +152,17 @@ def _own_relations(relations: relation_registry.RelationRegistry) -> list[str]:
     return sorted(label for label in spellings if relations.resolve(label) != shipped.resolve(label))
 
 
+def _lets_the_engine_relate(relations: relation_registry.RelationRegistry, own: list[str]) -> bool:
+    """Whether a save may go to the engine beside what is wrong with the vault's relations.
+
+    Python saves with a warning and says so in its answer (`registry_findings`). It refuses a new note for an error, and
+    an edit then answers in another way. The engine counts the plain links of a text, and reads which note replaces which,
+    without a look at the registry, so the vault may not give the name of such a relation to one of its own.
+    """
+    by_itself = {relations.link_key, *relation_registry.core_registry().keys_with("replaces")}
+    return by_itself.isdisjoint(own) and all(finding["severity"] == "warning" for finding in relations.findings)
+
+
 def missing() -> dict[str, dict[str, object]]:
     """What an answer says of a note that no typed relation connects, in the words of the surface that serves the call."""
     page = SimpleNamespace(path="")
@@ -511,12 +522,12 @@ def _heading(
 def rules(vault_root: Path) -> dict[str, object]:
     """What the registries and the layout say, whatever the store holds."""
     language, relations = semantic_language_registry.load_registry(vault_root), relation_registry.load_registry(vault_root)
-    basis = note_types.Basis(vault_root)
+    own_relations, basis = _own_relations(relations), note_types.Basis(vault_root)
     statuses = registry.load(lifecycle_statuses.SPEC, None).entries
     manifest = activation_manifest.manifest_path(vault_root)
     return {
         "vault": str(vault_root),
-        "is_sound": _reads_as_shipped(language) and not relations.findings
+        "is_sound": _reads_as_shipped(language) and _lets_the_engine_relate(relations, own_relations)
         and vocabulary_authority.VocabularyAuthority(vault_root).runtime_status().mode == "v1",
         "has_contracts": bool(memory_schema.load_saved_contracts(vault_root)),
         "manifest": manifest.relative_to(vault_root).as_posix(),
@@ -530,7 +541,9 @@ def rules(vault_root: Path) -> dict[str, object]:
         "categories": _categories(language),
         "own_categories": sorted({*language.categories, *language.category_aliases}),
         "relations": _relations(relations),
-        "own_relations": _own_relations(relations),
+        "own_relations": own_relations,
+        # An answer names these on every page.
+        "registry_findings": [semantic_contract.registry_finding(found, "").as_dict() for found in relations.findings],
         "entity_ends": save_state_entities.stated(vault_root, relations),
         "registry": f"{relations.core_version}:{relations.extension_hash}",
         "statuses": {key: str(entry.attributes["class"]) for key, entry in statuses.items()},

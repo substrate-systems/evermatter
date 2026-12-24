@@ -354,7 +354,8 @@ impl Saved<'_> {
             ("review_reference", J::Null),
             ("review_renewed", J::Bool(false)),
         ]);
-        let mut contract = self.note.contract(OPERATION, none(), none())?;
+        let findings = J::Arr(self.note.findings(None));
+        let mut contract = self.note.contract(OPERATION, findings.clone(), findings)?;
         contract.extend([("relation_disposition", disposition), ("actions", none())]);
         contract.extend(self.note.feedback()?);
         Ok(object(contract))

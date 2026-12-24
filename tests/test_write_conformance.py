@@ -522,6 +522,30 @@ def test_a_change_that_no_look_saw_is_named_at_the_next_one_of_its_row_or_at_the
         assert checked.end() == [pages["b.md"]]
 
 
+def test_a_row_that_a_timer_writes_by_itself_is_never_called_missed_and_one_of_the_core_is(
+    copy: tuple[Path, Path, Path], tmp_path: Path,
+) -> None:
+    """The store's own thread says between two saves how far the write-ahead log has grown. A run that called this a
+    missed change would fail on each store that is large enough."""
+    vault, state, store = copy
+    log, claim = (Address(STORE, "store_meta", (key,)) for key in ("vault_store_wal", "core.outcome.0"))
+    with closing(sqlite3.connect(store)) as conn:
+        conn.executescript("CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT) WITHOUT ROWID;"
+                           "INSERT INTO store_meta VALUES ('vault_store_wal', 'one'), ('core.outcome.0', 'one');")
+    keep, watch, places = tmp_path / "kept", Watch(), {"vault": vault, "state": state}
+    Undo([vault, state], store, keep)
+    with closing(_writer(store, watch)) as conn:
+        captured = Captured(Camera(places, store), store, watch, kept_copy(keep, [vault, state]))
+        record = Recorded(Camera(places, store))
+        conn.execute("UPDATE store_meta SET value = 'between two looks'")
+        assert record.end() == [claim]
+        captured.ready()
+        conn.execute("UPDATE store_meta SET value = 'three'")
+        moved = captured.look()
+        assert {log, claim} <= set(moved)
+        assert record.add(moved, captured.before)[1] == [claim]
+
+
 def test_a_database_beside_the_store_is_read_by_table_as_a_whole_image_reads_it(tmp_path: Path) -> None:
     file = tmp_path / ".working-set.sqlite"
     with closing(sqlite3.connect(file)) as conn:

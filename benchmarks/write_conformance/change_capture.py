@@ -34,6 +34,7 @@ from evermatter.stored_rows import (
     Keys,
     Row,
     Rows,
+    moves_by_itself,
     reader,
     reports,
     tables,
@@ -198,6 +199,7 @@ class Recorded:
     Each change has to start from the row that the last one of the same row left. With ``images`` it also has to start from a
     whole image that is taken now, and all changes together have to give a second one, which `end` takes. So a change that
     no look saw shows at the next change of its row, or at the end. Only one that was also taken back unseen stays unknown.
+    A row that a timer writes by itself is never called missed: it also moves between two steps, where nobody looks.
     """
 
     def __init__(self, images: Camera | None = None) -> None:
@@ -208,7 +210,8 @@ class Recorded:
     def add(self, moved: dict[Address, Row | None], before: Rows) -> tuple[dict[Address, Row | None], list[Address]]:
         """The change as it is kept (`parts.told`), and the rows of it that were not as they had been recorded."""
         was = {address: self._rows.get(address, before.get(address)) for address in moved}
-        missed = [address for address, row in was.items() if row != before.get(address) or not self._opened_with(address, row)]
+        missed = [address for address, row in was.items()
+                  if (row != before.get(address) or not self._opened_with(address, row)) and not moves_by_itself(address)]
         self._rows.update(moved)
         return told(moved, was), missed
 
@@ -224,7 +227,7 @@ class Recorded:
         self._images.step = 1  # the journal's paths that a step named, whichever it was
         named = {address: (1,) for address in self._rows if address.table == change_journal()}
         rows = {address: row for address, row in {**self._opening, **self._rows, **named}.items() if row is not None}
-        return [*changed(rows, self._images.shoot())]
+        return [address for address in changed(rows, self._images.shoot()) if not moves_by_itself(address)]
 
 
 def _definitions(conn: sqlite3.Connection) -> dict[str, str]:

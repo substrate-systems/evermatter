@@ -884,7 +884,9 @@ def test_the_journal_holds_the_text_that_the_commit_replaced_and_not_the_one_tha
     _reply, noted = cut(shared, "between", call, f"journal {number}", ["edit", PAGES[0], f"Another hand {number}."])
     assert (noted[0], noted[-1]) == ("between", ["saved", None]), noted
     assert by_the_core(shared) == before + 1
-    ((newest,),) = shared.rows("SELECT max(key) FROM store_meta WHERE key LIKE 'core.result.%'")
+    # Python's own row for a save of the clock test is two hours ahead of every other, and no journal stands beside it.
+    ((newest,),) = shared.rows(
+        "SELECT max(key) FROM store_meta WHERE key LIKE 'core.result.%' AND json_extract(value, '$.by') IS NULL")
     lines = [json.loads(line) for line in (shared.store.with_name("save-core") / f"{newest.removeprefix(RESULT)}.jsonl")
              .read_text(encoding="utf-8").splitlines()]
     last = max(at for at, line in enumerate(lines) if "command" in line)

@@ -125,7 +125,7 @@ impl Vault {
         request.agrees(inputs.hold(store)?, "a page that the state was read from changed since")?;
         let mut rules: Rules = request.stated("note")?;
         rules.routing.words.unicode = Some(inputs.versions.unicode);
-        request.agrees(rules.is_sound, "the vault's vocabularies have findings, or kinds, labels or traits of their own")?;
+        request.agrees(rules.is_sound, "the vault's vocabularies have errors, or kinds, labels or traits of their own")?;
         request.agrees(!rules.has_contracts, "the vault has contracts of its own")?;
         request.agrees(rules.routing.fits(store)?, "the store's collections are not the ones of the state")?;
         require(stored(store, &rules.manifest)?.is_some(), VaultLayout)?;
