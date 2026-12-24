@@ -56,6 +56,16 @@ def rows_of(spec: dict) -> list[dict]:
     return rows
 
 
+def assert_same_result(some, whole) -> None:
+    """The rules give the same from the rows that an index offers as from every row.
+
+    Of a word past the bound only some rows are read, so only some of its lists are known, and the result says so.
+    """
+    assert some._replace(left_in={}) == whole._replace(left_in={})
+    for word, lists in some.left_in.items():
+        assert lists == whole.left_in[word] or word in some.open_ended and lists.keys() <= whole.left_in[word].keys()
+
+
 def filled(store, monkeypatch, collections: dict[str, dict]) -> Path:  # noqa: F811
     """A vault whose store holds these collections, with every row indexed and the lookup turned on."""
     monkeypatch.setattr(connection, "store_path", lambda root: store.handle.path)

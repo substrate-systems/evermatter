@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import random
 
-from test_record_words import CASES, COLLECTIONS, DATA, WEAK, rows_of
+from test_record_words import CASES, COLLECTIONS, DATA, WEAK, assert_same_result, rows_of
 
 from evermatter import record_words as rules
 from evermatter import working_set_index
@@ -162,11 +162,7 @@ def test_an_index_that_reads_one_row_past_each_bound_gives_the_same_result():
         named = pick.sample("abcd", pick.randint(0, 2))
         offered = narrowed(rows, words, named)
         cut += sum(any(stem in value.stems for value in row.values for word in words for stem in word.stems) for row in rows) > len(offered)
-        some, whole = (rules.select(words, given, uncommon=rare, named=named) for given in (offered, rows))
-        assert some._replace(left_in={}) == whole._replace(left_in={})
-        for word, lists in some.left_in.items():
-            # Of a word past the bound only some rows are read, so only some of its lists are known, and it says so.
-            assert lists == whole.left_in[word] or word in some.open_ended and lists.keys() <= whole.left_in[word].keys()
+        assert_same_result(*(rules.select(words, given, uncommon=rare, named=named) for given in (offered, rows)))
     # Many worlds must hold rows that the index leaves out, or the property holds over nothing.
     assert cut > 100
 

@@ -27,7 +27,7 @@ from test_collection_store_runtime import _create
 from test_collection_store_runtime import runtime as serving  # noqa: F401
 from test_collection_store_writer import CID, manifest_path, manifest_text
 from test_collection_store_writer import store as store
-from test_record_words import identity, manifest
+from test_record_words import assert_same_result, identity, manifest
 from test_records_bulk_upsert import EVIDENCE, _evidence
 
 from evermatter import (
@@ -647,12 +647,12 @@ def test_what_the_index_offers_gives_the_rules_the_same_result_as_every_row(crow
             stem for stem in dict.fromkeys(stem for word in asked for stem in word.stems) if stem in held]
         assert exact(offer.rows) == narrowed(asked, named, rare) and len(offer.rows) == len(exact(offer.rows))
         want = record_words.select(asked, crowd.rows, uncommon=rare, named=named)
-        assert record_words.select(asked, offer.rows, uncommon=rare, named=named) == want
+        assert_same_result(record_words.select(asked, offer.rows, uncommon=rare, named=named), want)
         if number % 3 == 0:
             # Without page counts every pair is looked up, and the rules get the same rows and more.
             every = index.offered(crowd.root, asked, named)
             assert exact(every.rows) == narrowed(asked, named, None)
-            assert record_words.select(asked, every.rows, uncommon=rare, named=named) == want
+            assert_same_result(record_words.select(asked, every.rows, uncommon=rare, named=named), want)
             paired += len(every.rows) > len(offer.rows)
         stems = {stem for word in asked for stem in word.stems}
         left_out += len(offer.rows) < sum(any(stems & value.stems.union(*value.runs) for value in row.values) for row in crowd.rows)
