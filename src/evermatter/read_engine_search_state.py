@@ -74,6 +74,7 @@ def _statuses(root: Path) -> dict[str, Any]:
 def _referents(root: Path, statuses: dict[str, Any]) -> dict[str, Any]:
     """What asks for a person or a thing, and what makes a page one (`referent_resolution`, `entity_registry`)."""
     from . import (
+        entity_registry,
         entity_types,
         lifecycle_statuses,
         note_types,
@@ -96,10 +97,7 @@ def _referents(root: Path, statuses: dict[str, Any]) -> dict[str, Any]:
             definition.id: {
                 "folder": definition.folder,
                 "family": registry.family_of(definition.id) or definition.id,
-                "fields": [
-                    field for field in definition.optional_frontmatter
-                    if field not in {"relationship", "affiliation"}
-                ],
+                "fields": entity_registry.attribute_fields(definition),
             }
             for definition in registry.active_definitions
         },

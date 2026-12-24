@@ -57,6 +57,7 @@ from evermatter import (  # noqa: E402
     commands,
     context_catalogue,
     context_task,
+    context_views,
     deferred_index,
     due_state,
     embeddings,
@@ -64,6 +65,7 @@ from evermatter import (  # noqa: E402
     find,
     hook_cadence_carrier,
     ranking_config,
+    read_door_recall,
     read_engine_client,
     read_engine_recall_day,
     read_engine_recall_state,
@@ -71,6 +73,7 @@ from evermatter import (  # noqa: E402
     readiness,
     recall_migration,
     records_rows,
+    reply_judge,
     semantic_contract,
     source_corrections,
     state_migration,
@@ -524,6 +527,9 @@ def same_parts(
                         # again.
                         await asyncio.sleep(0.5)
                         await asyncio.to_thread(indexed, vault_root)
+                        # Python keeps a map of before until a pass of its own, and builds one now if it holds none.
+                        with context_views._OWNER_MAPS_LOCK:
+                            context_views._OWNER_MAPS.clear()
                     elif served.reason == "due_state_behind":
                         # The harness writes pages beside the service's saves, which bring what is due with them.
                         await asyncio.to_thread(due_state.reconcile, vault_root)
@@ -540,6 +546,10 @@ def same_parts(
                     refused[turn] = served.reason
                     continue
                 assert served.records or not turn.strip(), (turn, "the reply names no page that the door could decide")
+                # Every name of the packet: one whose page the engine did not record is hidden for all that the door knows.
+                lets_go = read_door_recall.let_go(served)
+                unplaced = [name for name in reply_judge.only_named(served.reply, {}) if not lets_go(name)]
+                assert not unplaced, (turn, unplaced, "beside an earlier map of the worker's, these would count as hidden pages")
                 # The number by which a page read and a search name the store's state as well.
                 assert served.revision == committed(vault_root)
                 reached += len(packet.get("turn_slice", {}).get("items", ()))
@@ -631,10 +641,10 @@ def test_a_collection_that_files_hold_is_left_to_python(vault_root, engine, tmp_
     assert "Mooring log" in compact(served), served
 
 
-async def answered(engine_client, root: Path, turn: str) -> read_engine_client.EngineReply:
+async def answered(engine_client, root: Path, turn: str, **asked) -> read_engine_client.EngineReply:
     """The engine's word on a turn once it, and Python for its frame, holds what a running service has in memory."""
     for _ in range(300):
-        reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn})
+        reply = await asyncio.to_thread(engine_recall, engine_client, root, {"turn": turn, **asked})
         if reply.reason == "citations":
             await asyncio.to_thread(warmed, root)
         elif reply.reason == "due_state_behind":
@@ -756,10 +766,12 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(
             later = await answered(engine_client, vault_root, turn)
             assert later.status == "served", later
             assert "Lantern register" in named(later.reply) and "Beacon ledger" not in named(later.reply), named(later.reply)
-            # The map comes from the catalogue, which a pass of its own brings up.
+            # The map comes from the catalogue, which a pass of its own brings up. The row of an earlier manifest has the
+            # digest of that manifest too. With the digest of now, every pass would take the row for current and leave it.
             with closing(sqlite3.connect(context_catalogue.sidecar_path(vault_root))) as sidecar, sidecar:
                 changed = sidecar.execute(
-                    "UPDATE entries SET source_signature = 'earlier' || source_signature WHERE path = ?", (path,))
+                    "UPDATE entries SET source_signature = 'earlier' || source_signature, entry_digest = 'earlier' "
+                    "WHERE path = ?", (path,))
                 assert changed.rowcount == 1
             reply = await answered(engine_client, vault_root, turn)
             assert (reply.status, reply.reason) == ("not_served", "catalogue_behind")
@@ -777,6 +789,106 @@ def test_a_collection_that_changed_since_the_index_is_left_to_python(
                 found = difference(packet, at_one_time(packet, last.reply))
                 assert not found, (asked, found[:3000])
                 assert path in compact(packet["map"]) and "Beacon ledger" not in named(packet), named(packet)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        readiness.reset()
+
+
+@pytest.mark.parametrize("engine", [1 << 30], indirect=True)
+def test_a_plan_item_that_changed_since_the_index_is_left_to_python(vault_root, engine, monkeypatch, packets):  # noqa: F811
+    """The store's key covers no commit to a plan either. Catches a recall that calls an item by the name of before, or
+    lists one that is finished as open."""
+    from test_agenda import dated_plan
+    from test_collection_store_writer import manifest_path
+    from test_recall_hunt import compared  # that module imports this one
+
+    from evermatter import context_views, planning
+    from evermatter.collection_store import runtime
+    from evermatter.governance.principal import owner_local_producer
+
+    # The largest recall, and most of it for the map: with the usual share the map has no room for the plan's items. The
+    # engine is told this share too.
+    monkeypatch.setattr(context_views, "TURN_SLICE_SHARE", 0.15)
+    room = {"max_chars": 8_000}
+    engine_client = read_engine_client.ReadEngineClient(engine[1])
+    engine_client.reopen_store(1)
+    path, builds = manifest_path("planning"), working_set_runtime._schedule_build
+    [command] = (one for one in commands.PRODUCT_COMMANDS if one.name == "plan_memory")
+
+    def ask(action: str, **args) -> dict:
+        with request_scope(owner_principal(surface="mcp")), library_scope():
+            reply = writer_lease.invoke_command(command, vault_root, action=action, **args)
+        assert not reply.get("error"), reply
+        return reply
+
+    def add(title: str) -> None:
+        ask("add", collection=path, why="An invented plan", item={
+            "title": title, "kind": "outcome", "status": "planned", "commitment": "committed", "horizon": "week"})
+
+    def change(title: str, /, **changes: str) -> None:
+        [row] = [row for row in ask("query", collection=path)["rows"] if row["title"] == title]
+        ask("update", collection=path, item_id=row["id"], why="It changed.", changes=changes)
+
+    def indexed_with(*titles: str) -> None:
+        """One pass of the service, which has to give each of these items its row before the engine is asked."""
+        indexed(vault_root)
+        rows = working_set_index.WorkingSetIndex(vault_root).anchors()
+        if (held := {row.title for row in rows if row.kind == "plan"}) != set(titles):
+            # A pass that cannot read a plan leaves its items out and only logs why. Read the plan as the pass does, so
+            # that the test ends with that error.
+            with owner_local_producer(vault_root, "working_set_index"):
+                read = runtime.read_served(vault_root, lambda: planning.query(vault_root, path, lifecycle="active"))
+            raise AssertionError(f"the index holds {sorted(held)}, the plan {[row['title'] for row in read['rows']]}")
+
+    async def scenario() -> None:
+        async with serving() as client:
+            await settled(vault_root, await asyncio.to_thread(seed, vault_root, LOOSE))
+            await asyncio.to_thread(ask, "create", manifest_path=path, why="An invented plan", manifest_text=dated_plan(
+                ).replace("strategy: markdown-items", "strategy: sqlite"))
+            for title in ("Sweep the bench", "Oil the runners"):
+                await asyncio.to_thread(add, title)
+            await asyncio.to_thread(published, vault_root)
+            # The watcher of a running service gives a manifest its rows after the store wrote its file.
+            await asyncio.to_thread(importer.Importer(vault_root).import_paths, [path])
+            # The service would bring the index up again between two recalls.
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", lambda *_args, **_named: None)
+            await asyncio.to_thread(indexed_with, "Sweep the bench", "Oil the runners")
+            before = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
+            assert before.status == "served", before
+            shown = before.reply["map"]
+            assert "Oil the runners" in compact(shown), ([row["title"] for row in shown["items"]], shown.get("overflow"))
+            held = ("Sweep the bench", "Wax the runners")
+            for step, titles in (
+                (functools.partial(change, "Oil the runners", title="Wax the runners"), held),
+                (functools.partial(change, "Sweep the bench", status="completed"), held),
+                (functools.partial(add, "Mend the harness"), (*held, "Mend the harness")),
+            ):
+                key = await asyncio.to_thread(store_key, vault_root)
+                await asyncio.to_thread(step)
+                assert await asyncio.to_thread(store_key, vault_root) == key, "control: the key does not tell of the change"
+                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
+                assert (reply.status, reply.reason) == ("not_served", "index_behind"), step
+                await asyncio.to_thread(published, vault_root)
+                await asyncio.to_thread(indexed_with, *titles)
+                reply = await answered(engine_client, vault_root, "How far is it: Oil the runners?", **room)
+                assert reply.status == "served", (step, reply)
+
+            monkeypatch.setattr(working_set_runtime, "_schedule_build", builds)
+            for asked in ("How far is it: Wax the runners?", "How far is it: Sweep the bench?"):
+                for _ in range(100):
+                    packet, last, _took = await compared(client, engine_client, vault_root, packets,
+                                                         {"turn": asked, **room})
+                    if packet and packet.get("map", {}).get("stale") is False:
+                        break
+                    await asyncio.sleep(0.2)
+                assert last and last.status == "served", (asked, last)
+                found = difference(packet, at_one_time(packet, last.reply))
+                assert not found, (asked, found[:3000])
+                said = compact(packet["map"])
+                assert "Wax the runners" in said and "Mend the harness" in said, said
+                assert "Oil the runners" not in said and "Sweep the bench" not in said, said
 
     try:
         asyncio.run(scenario())

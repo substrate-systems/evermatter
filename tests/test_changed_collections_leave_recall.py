@@ -7,6 +7,7 @@ before the file follows. So each case is asked in a vault of files, and in a sto
 
 from __future__ import annotations
 
+import time
 import uuid
 from contextlib import closing
 
@@ -61,8 +62,22 @@ class Collections(Served):
     def run(self, name: str, **arguments):
         result = self.invoke(name, **arguments)
         if self.live:
-            projector.store_thread_runner(self.root)(lambda writer: derivation.drain(self.root, writer))
+            self.on_store(lambda writer: derivation.drain(self.root, writer))
         return result
+
+    def on_store(self, work) -> None:
+        """Run `work` with the store's writer, as soon as the service's own work leaves it the vault.
+
+        The runner never waits for that itself: it refuses before anything of `work` ran, and its callers ask again.
+        """
+        run = projector.store_thread_runner(self.root)
+        for left in reversed(range(600)):
+            try:
+                return run(work)
+            except projector.BoundaryBusy:
+                if not left:
+                    raise
+                time.sleep(0.05)
 
     def states_of_files(self):
         """Each state of the collections' files that a recall can meet after a change."""
@@ -73,7 +88,7 @@ class Collections(Served):
 
     def write_files(self) -> None:
         if self.live:
-            projector.store_thread_runner(self.root)(views.drain_pending)
+            self.on_store(views.drain_pending)
 
     def manifest(self, *said, **changed) -> str:
         return _manifest("sqlite" if self.live else "markdown-items", *said, **changed)

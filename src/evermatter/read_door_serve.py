@@ -47,6 +47,10 @@ _OPERATIONS: dict[str, tuple[str, dict[str, Any]]] = {  # nosemgrep: ep-word-set
     "ask_memory": ("search", {"query": "evermatter-door-warm-up"}),
     "activate_context": ("recall", {"turn": "evermatter-door-warm-up"}),
 }
+#: A name that no page has. The engine has to list the vault's folders before it can say so.
+_NO_PAGE = {"path": "evermatter-door-warm-up"}
+#: How many reads of it one start of the door may take. Each goes on where the time of the one before ran out.
+LISTING_READS = 5
 #: What ``invoke_command`` takes for a write's custody. A read has no use for them.
 _DISPATCH_KEYWORDS = ("idempotency_key", "public_idempotency_key", "idempotency_principal_scope",  # nosemgrep: ep-word-set -- the dispatcher's own signature
                       "implicit_idempotency_scope", "mutation_request_id", "absorb_unkeyed")
@@ -225,6 +229,7 @@ def _serve(attempt: read_door.Attempt, window: read_gate.Window, lease: read_gat
             owners.finish()
             if attempt.shadow or attempt.sampled:
                 attempt.kept_back = read_door.filtered(reply, result)
+                attempt.lets_go = read_door_recall.let_go(answer) if recall else None
             if not isinstance(result, dict) or "error" in result:
                 # A refusal is worded, logged and timed by the worker.
                 raise Pass("refused")
@@ -422,7 +427,7 @@ def _ask(attempt: read_door.Attempt, held: _Held, command: Any, root: Path, argu
             "root": str(store.parent), "store_id": held.window.store_id, "instance_id": held.window.instance_id,
             "gate": read_gate.frame_paths(root, runtime_state.worker_directory()), "files": files,
         },
-        digests=digests, state=state, answer=answers,
+        digests=digests, state=state, answer=answers, rehearsal=attempt.rehearsal,
     )
     if answer.status == "fallback":
         raise Pass(answer.reason or "engine_gone")
@@ -593,9 +598,10 @@ def _forget(root: Path) -> None:
 # -- warming ----------------------------------------------------------------------------------------------------
 
 
-def prime() -> None:
+def prime() -> str | None:
     """Rehearse the flow for each command, on a name nothing holds. Raises ``Pass`` while something that
-    every request needs is not there: the lease, the gate or the engine."""
+    every request needs is not there: the lease, the gate or the engine. Gives what became of the engine's folder
+    listing (``_list_folders``), or None without a command that needs one."""
     from . import commands, vault
     from .governance import principal
 
@@ -627,6 +633,31 @@ def prime() -> None:
             rehearse("record_memory", {"action": "inspect"})
         except Exception:  # noqa: BLE001 - only a warm-up; a request that fails so goes to the worker
             log.warning("the read door could not rehearse a list of collections", exc_info=True)
+    if "read_memory" not in warmed:
+        return None
+    return _list_folders(lambda: rehearse("read_memory", _NO_PAGE)[1].reason)
+
+
+def _list_folders(read: Callable[[], str]) -> str | None:
+    """Have the engine list the vault's folders, so that no caller waits for it. ``warmed`` once it keeps them all,
+    ``unfinished`` where the reads ran out first, else what the engine says of its listing. One that keeps none walks
+    for each read, so it gets one at most. None when it could not be asked."""
+    reason = None
+    try:
+        engine = read_engine_client.client()
+        for _ in range(LISTING_READS):
+            if engine.listing() == "walks":
+                break
+            reason = read()
+            if reason != "deadline":
+                break
+        listing = engine.listing()
+    except Exception:  # noqa: BLE001 - only a warm-up; the first read that needs the listing makes it
+        log.warning("the read door could not have the vault's folders listed", exc_info=True)
+        return None
+    if listing != "kept":
+        return listing
+    return "warmed" if reason == "name_unresolved" else "unfinished"
 
 
 def routes() -> read_door.Routes:

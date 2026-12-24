@@ -108,6 +108,8 @@ pub enum Reason {
     Reranker,
     /// A page's file does not hold the store's bytes yet, and Python names a hit by its file.
     ProjectionBehind,
+    /// SQLite would rank by this question for longer than one look at the clock may take (`search::lexical`).
+    QuestionTooLong,
     /// The collection's storage or schema is one the port does not read.
     CollectionShape,
     /// A row that the reply depends on holds a link, whose text Python derives.
@@ -117,8 +119,10 @@ pub enum Reason {
     EpisodeDue,
     /// The due state covers an older commit than the last one that touched a page.
     DueStateBehind,
-    /// The worker did not say in time, or could not say, what is due on the pages that the recall reaches.
+    /// The door did not say in time, or could not say, what is due on the pages that the recall reaches.
     DueRowsLate,
+    /// The store holds a link of the unit that is read, or cannot say whether it does. Python shows those links.
+    UnitLinks,
 }
 
 impl Serialize for Reason {
@@ -179,12 +183,14 @@ impl Reason {
             Reason::CollectionPending => "collection_pending",
             Reason::NameUnresolved => "name_unresolved",
             Reason::Citations => "citations",
+            Reason::QuestionTooLong => "question_too_long",
             Reason::CollectionShape => "collection_shape",
             Reason::ProjectedLinks => "projected_links",
             Reason::UpkeepDue => "upkeep_due",
             Reason::EpisodeDue => "episode_due",
             Reason::DueStateBehind => "due_state_behind",
             Reason::DueRowsLate => "due_rows_late",
+            Reason::UnitLinks => "unit_links",
         }
     }
 
@@ -374,6 +380,8 @@ struct WireRequest {
     state: Map<String, Value>,
     #[serde(default)]
     answers: bool,
+    #[serde(default)]
+    rehearsal: bool,
 }
 
 /// One read request.
@@ -390,6 +398,8 @@ pub struct Request {
     pub state: Map<String, Value>,
     /// Whether the client answers a question that the engine asks before it replies.
     pub answers: bool,
+    /// Whether a door that starts up asks this for nobody. Then it is in no count.
+    pub rehearsal: bool,
 }
 
 /// One unit the reply serves, which the door re-decides before the reply leaves (plan D4).
@@ -470,6 +480,7 @@ impl Request {
             digests: wire.digests,
             state: wire.state,
             answers: wire.answers,
+            rehearsal: wire.rehearsal,
         })
     }
 }

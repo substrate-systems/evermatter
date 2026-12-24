@@ -71,8 +71,9 @@ UNNAMED = "*"
 _FIELDS = frozenset({  # nosemgrep: ep-word-set -- the protocol's and Evermatter's own closed schemas
     "_meta", "annotations", "id", "isError", "jsonrpc", "result", "structuredContent", "type",
     "intents", "marks", "repeats", "reply",
-    "cited_by_count", "cited_by_count_complete", "cited_by_state", "collections", "epistemic_status", "hash", "incomplete",
-    "message", "pictures", "pictures_unchecked", "ref", "referents", "signals",
+    "cited_by_count", "cited_by_count_complete", "cited_by_state", "collections", "epistemic_status", "files",
+    "files_unchecked", "follow", "hash", "incomplete", "message", "pictures", "pictures_unchecked", "ref", "referents",
+    "signals", "skill", "skills",
 })
 
 
@@ -195,19 +196,40 @@ def _strings(value: Any) -> Iterator[str]:
             yield from _strings(item)
 
 
-def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
-    """Every string under a path-bearing key, with its collapsed path: what the egress filter decides on."""
+# What a recall's `generation` says of the vault's state under a key that looks like one for a path: the state's own key,
+# which moves with each save, and whether the roles and the conventions in force are shipped or the vault's own.
+_STATE_FIELDS = frozenset({  # nosemgrep: ep-word-set -- Evermatter's own closed reply schema
+    "conventions_source", "freshness_key", "roles_source",
+})
+
+
+def names_a_page(key: Any) -> bool:
+    """Whether a reply names a page, a unit or a path under this key: one that the egress filter decides on, or the
+    reference by which a recall names each of its leads."""
     from .governance import egress  # the one definition of a path-bearing key
 
+    return key == "ref" or egress._is_identifier_key(key)
+
+
+def _identifiers(value: Any, path: str = "$") -> Iterator[tuple[str, str]]:
+    """Every string under a key that names a page, with its collapsed path. What `generation` says of the vault's state is
+    no name. Anywhere else those keys are fields like any other."""
     if isinstance(value, dict):
+        state = _STATE_FIELDS if path.endswith(".generation") else ()
         for key, item in value.items():
-            if egress._is_identifier_key(key):
+            if key not in state and names_a_page(key):
                 yield from ((f"{path}.{key}", text) for text in _strings(item) if text)
             else:
                 yield from _identifiers(item, f"{path}.{key}")
     elif isinstance(value, list):
         for item in value:
             yield from _identifiers(item, f"{path}[]")
+
+
+def only_named(reply: Any, other: Any) -> list[str]:
+    """Each page, unit or path that ``reply`` names and ``other`` does not carry anywhere."""
+    carried = "\n".join(_strings(other))
+    return list(dict.fromkeys(name for _, name in _identifiers(reply) if name not in carried))
 
 
 def governance(

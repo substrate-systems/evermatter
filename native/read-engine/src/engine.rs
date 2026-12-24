@@ -14,6 +14,7 @@ use serde_json::{json, Map, Value};
 
 use crate::ask::{self, Asked, Asks, Client};
 use crate::frame::{decode_object, FrameError, Line, Next, MAX_REQUEST_BYTES};
+use crate::listing::KEPT;
 use crate::protocol::{Op, Reason, Reply, Request, Status, Timings, PROTOCOL_VERSION};
 use crate::read;
 use crate::recall;
@@ -199,6 +200,7 @@ impl Engine {
             "id": id, "op": "status", "status": "ok",
             "store": self.store_state(),
             "resident": self.resident.report(),
+            "listing": KEPT.state(),
             "connections": self.connections.load(Ordering::Acquire),
             "saves": self.saves.status(),
             "counters": {"served": counters.served, "not_served": counters.not_served, "error": counters.error},
@@ -241,7 +243,9 @@ impl Engine {
             wall_ms: received.elapsed().as_secs_f64() * 1000.0,
             cpu_ms: (thread_cpu_ms() - cpu_started).max(0.0),
         };
-        self.count(&reply, client.asked());
+        if !request.rehearsal {
+            self.count(&reply, client.asked());
+        }
         reply
     }
 

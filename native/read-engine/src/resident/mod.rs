@@ -2,7 +2,8 @@
 //!
 //! Both take seconds to load, so a request that finds one missing starts the load on a thread of its own and
 //! refuses; Python answers until it is there. A small vault's load ends while the request can wait for it. Everything
-//! here together stays within the memory grant.
+//! here together stays within the memory grant: a load starts only when there is room for it, and what a request brings
+//! to a later state of its file is counted anew.
 
 pub mod matrix;
 pub mod pictures;
@@ -207,13 +208,14 @@ impl Resident {
                 let next = Arc::new(next);
                 let mut held = self.lock();
                 // Another request may have caught up further meanwhile.
-                if let State::Ready(newest) = &held.pages.state {
-                    if held.pages.key.as_ref() == Some(&place) && next.token.follows(&newest.token) {
-                        held.pages.bytes = next.bytes() as u64;
-                        held.pages.state = State::Ready(next.clone());
-                    }
+                let newer = matches!(&held.pages.state, State::Ready(newest) if next.token.follows(&newest.token));
+                if !newer || held.pages.key.as_ref() != Some(&place) {
+                    return Ok(next);
                 }
-                return Ok(next);
+                held.pages.state = State::Ready(next.clone());
+                if self.recount(&mut held, PAGES, next.bytes() as u64) {
+                    return Ok(next);
+                }
             }
             // This request reads an older state than another one already did: the rows are not at fault.
             if matrix.token.follows(&now) {
@@ -322,7 +324,8 @@ impl Resident {
     }
 
     /// What `read` makes of a value of the store that `follow` brings to the request's own state. A value that it
-    /// cannot bring there is loaded anew, by `load`, within the `size` that a request can tell before.
+    /// cannot bring there, or that grew past the grant, is loaded anew, by `load`, within the `size` that a request can
+    /// tell before.
     fn followed<V: Send + 'static, T>(
         self: &Arc<Self>,
         which: Which<Place, Mutex<V>>,
@@ -335,9 +338,10 @@ impl Resident {
         let place = store.place(Path::new(STORE_FILE));
         if let Some(value) = self.known(which, &place)? {
             // The lock is kept while it is read, so that no other recall moves it on meanwhile.
-            let mut value = value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-            match follow(&mut value)? {
-                Stand::Current => return read(&value),
+            let mut now = value.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            match follow(&mut now)? {
+                Stand::Moved(bytes) if !self.counted(which, &value, bytes) => {}
+                Stand::Current | Stand::Moved(_) => return read(&now),
                 Stand::Older => return Err(Reason::Warming),
                 Stand::Lost => {}
             }
@@ -349,6 +353,30 @@ impl Resident {
             // The room was made for so much, and no more.
             if held > bytes { Err(Reason::MemoryGrant) } else { Ok((Mutex::new(value), held)) }
         }))
+    }
+
+    /// Count a held `value` that a request has just changed at its `bytes`. False when it had to go.
+    fn counted<V>(&self, which: Which<Place, V>, value: &Arc<V>, bytes: u64) -> bool {
+        let mut held = self.lock();
+        // A value that another request has let go meanwhile is no longer held, only read.
+        let holds = matches!(&which(&mut held).state, State::Ready(kept) if Arc::ptr_eq(kept, value));
+        !holds || self.recount(&mut held, which, bytes)
+    }
+
+    /// Count what `which` holds at `bytes`. When the grant has no room for so many it is let go, and the answer is
+    /// false: a new load may take less, and it tells the request when there is no room for that either.
+    fn recount<K, V>(&self, held: &mut Held, which: Which<K, V>, bytes: u64) -> bool {
+        which(held).bytes = bytes;
+        let fits = self.fits(held, 0);
+        if !fits {
+            *which(held) = Slot::default();
+        }
+        fits
+    }
+
+    /// Whether the grant has room for `more` bytes beside what is held. An engine without a grant holds nothing.
+    fn fits(&self, held: &Held, more: u64) -> bool {
+        RESERVE + held.bytes() + more <= self.grant.unwrap_or(0)
     }
 
     /// Whether a search has met pictures, so that the next one needs its query among them.
@@ -405,8 +433,7 @@ impl Resident {
         }
         // The old value goes first, so that a new load never holds two.
         *slot = Slot::default();
-        // An engine without a grant holds nothing.
-        if self.grant.unwrap_or(0) < RESERVE + held.bytes() + bytes {
+        if !self.fits(&held, bytes) {
             return Reason::MemoryGrant;
         }
         *which(&mut held) = Slot { key: Some(key.clone()), state: State::Loading, bytes, loaded_ms: 0 };
@@ -434,8 +461,9 @@ mod tests {
     use std::path::PathBuf;
     use std::sync::mpsc::channel;
 
-    use crate::protocol::FileIdentity;
+    use crate::protocol::{FileIdentity, GateRef};
 
+    use super::matrix::tests::{put, sidecar, WIDTH};
     use super::*;
 
     fn place(ino: u64) -> Place {
@@ -479,6 +507,78 @@ mod tests {
                 *since -= PAUSE;
             }
             assert_eq!(asked(), Ok(()));
+        }
+    }
+
+    /// The two resident things that follow the store, each as a request reads it, with a grant that has so much room beside
+    /// what was loaded: how many bytes count as loaded, what a read finds before and after a save, and how many count then.
+    fn followed_with(room: u64) -> [(u64, [Result<usize, Reason>; 2], u64); 2] {
+        let control = Control::until(Instant::now() + Duration::from_secs(20));
+        let gate = GateRef { lock: PathBuf::new(), state: PathBuf::new() };
+        let (store_id, instance_id) = (String::new(), String::new());
+        let store = StoreRef { root: PathBuf::from("vault"), store_id, instance_id, gate, files: BTreeMap::new() };
+        let resident = |bytes: u64| Resident::new(Arc::new(Store::new()), Some(RESERVE + bytes + room));
+
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE pages (path TEXT, in_kb INTEGER); CREATE TABLE fts (stemmed TEXT);
+             CREATE TABLE catalogue_changes (seq INTEGER PRIMARY KEY, path TEXT, stamp BLOB DEFAULT x'01');",
+        )
+        .unwrap();
+        for (event, row) in [("insert", "new"), ("update", "new"), ("delete", "old")] {
+            conn.execute_batch(&format!(
+                "CREATE TRIGGER catalogue_change_pages_{event} AFTER {event} ON pages
+                     BEGIN INSERT INTO catalogue_changes (path) VALUES ({row}.path); END;"
+            ))
+            .unwrap();
+        }
+        conn.execute_batch("INSERT INTO pages VALUES ('page 1', 1); INSERT INTO fts VALUES ('tide');").unwrap();
+        let words = PageLoad::new(Vec::new()).read(&conn, &control).unwrap();
+        let bytes = words.pages.bytes();
+        let held = resident(bytes);
+        let (key, state) = (Some(store.place(Path::new(STORE_FILE))), State::Ready(Arc::new(Mutex::new(words))));
+        held.lock().page_words = Slot { key, state, bytes, loaded_ms: 0 };
+        let read = || held.page_words(&conn, &store, &[], &control, |pages| Ok(pages.frequency("ebb")));
+        let before = read();
+        conn.execute_batch("UPDATE fts SET stemmed = 'tide ebb'; UPDATE pages SET in_kb = 1;").unwrap();
+        let found = [before, read()];
+        let words = (bytes, found, held.lock().page_words.bytes);
+
+        let (conn, file) = (sidecar(), Path::new("rows"));
+        let rows = Partial::new(WIDTH).read(&conn, usize::MAX, &control).unwrap();
+        let bytes = rows.bytes() as u64;
+        let held = resident(bytes);
+        let (key, state) = (Some(store.place(file)), State::Ready(Arc::new(rows)));
+        held.lock().pages = Slot { key, state, bytes, loaded_ms: 0 };
+        let read = || {
+            let new = |rows: Arc<Matrix>| rows.spans().filter(|(path, _)| *path == "a new page.md").count();
+            held.pages(&conn, &store, file, WIDTH, &control).map(new)
+        };
+        let before = read();
+        put(&conn, "a new page.md", 0, 5001);
+        conn.execute_batch(
+            "INSERT INTO chunk_path_log VALUES ('a new page.md', 8);
+             UPDATE meta SET value = 8 WHERE key IN ('generation', 'chunk_path_log_upto');",
+        )
+        .unwrap();
+        let found = [before, read()];
+        let rows = (bytes, found, held.lock().pages.bytes);
+        [words, rows]
+    }
+
+    /// A value grows with the saves that it follows. Counted at the size of its load, it takes the engine past its grant,
+    /// and the status shows nothing of it.
+    #[test]
+    fn what_follows_the_store_is_counted_anew_and_goes_when_the_grant_has_no_room_for_it() {
+        if !matrix::halves() {
+            return;
+        }
+        for (loaded, found, counted) in followed_with(1 << 20) {
+            assert_eq!(found, [Ok(0), Ok(1)]);
+            assert!(counted > loaded, "{counted} after {loaded}");
+        }
+        for (_, found, counted) in followed_with(0) {
+            assert_eq!((found, counted), ([Ok(0), Err(Reason::MemoryGrant)], 0));
         }
     }
 

@@ -97,8 +97,11 @@ class ReadDoorSupervisor(ReadEngineSupervisor):
 
     def _answered(self, found: dict[str, Any]) -> None:
         self.reason = found.get("waiting")
-        self._advertise(
-            *(read_door.Routes.from_json(found.get(asked)) for asked in ("routes", "shadowed")), found.get("release"))
+        routes, shadowed = (read_door.Routes.from_json(found.get(asked)) for asked in ("routes", "shadowed"))
+        if routes is not None and (routes.tools or routes.paths) and not found.get("keeps_samples"):
+            # A door of an earlier release, after the worker went back to one: nothing would compare what it serves.
+            routes, self.reason = None, "door_keeps_no_samples"
+        self._advertise(routes, shadowed, found.get("release"))
 
 
 def _path(python: str | None) -> Path | None:
@@ -141,10 +144,12 @@ def status(manager: Any) -> dict[str, Any]:
         for command, reasons in (door.get("on_unproven") or {}).items():
             found["summary"] += f"; {command} is on, and its comparisons in this release forbid that: {'; '.join(reasons)}"
         for command, gone in (door.get("withdrawn") or {}).items():
-            found["summary"] += (
-                f"; the worker answers {command} since {gone['since']}, because a served reply was wrong and a second read"
-                f" confirmed it ({'; '.join(gone['classes'])}): the door serves it again in another release, or once the"
-                " owner clears it")
+            why = "its owner asked for that" if gone["classes"] == [read_door.OWNER] else (
+                f"a served reply was wrong and a second read confirmed it ({'; '.join(gone['classes'])})")
+            until = "the door serves it again in another release, or once the owner clears it"
+            if command in (door.get("withdrawn_unkept") or ()):
+                until = "the store did not take that, so a door that starts again serves it"
+            found["summary"] += f"; the worker answers {command} since {gone['since']}, because {why}: {until}"
         ingress = manager.ingress.door.status()
         for command, rest in (ingress.get("resting") or {}).items():
             found["summary"] += (

@@ -156,6 +156,7 @@ class PublicationBatch:
         self.source_manifests = {}
         self.foreign_discovered = False
         self.business_started = False
+        self.plans_moved = False  # a transaction of a Planning collection is in it
         self.deferred_create = None
         # path -> digests of bytes the store adopted or preserved, so displacing them loses nothing.
         self.accepted = {}

@@ -13,6 +13,7 @@ are the worker's alone: the engine refuses a recall that may carry one. The voca
 from __future__ import annotations
 
 import functools
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -63,6 +64,60 @@ def withheld(root: Path, answer: read_engine_client.EngineReply) -> list[str]:
             if ownership.owned(root, path) is not None:
                 egress.release_level_for(root, path)
     return kept_back
+
+
+def let_go(answer: read_engine_client.EngineReply) -> Callable[[str], bool]:
+    """Whether ``withheld`` decided the release of a page that the reply names by this name, when it kept nothing back, or
+    the name is of no page. False when nothing here can tell.
+
+    The map and its parts by topic are lists, and each page on one is an entry of its own. A profile is about its anchor.
+    The engine shows the path of an entry's page, and records that page, so an anchor's entry without a path has none: a
+    project that only the registry knows. A reference or a path still needs a record there. A short id stands beside the
+    reference of the page or the collection that it is of, which is decided by itself.
+
+    The owner of a collection names its fields, so a value of a row can stand under a name such as ``to``. The engine serves
+    only fields that the manifest types as plain values, and never a link. Such a value is the collection's own and leaves
+    with it, also one with a slash in it. One that is spelled as a reference, a wikilink, a Markdown file or a path below
+    the managed root can still name a page, and nothing here tells which."""
+    from . import context_refs, context_views, kbdir, memory_refs, page_ids, structured_collections
+    from .governance import egress
+
+    def owner(name: str) -> str:
+        """The page or collection that the name belongs to: its id for a reference to it, to a unit or to a row of it."""
+        page = name.partition("#")[0]
+        row = structured_collections.parse_row_ref(page)
+        return memory_refs.parse_memory_ref(page) or (row[1] if row else name)
+
+    def entries(block: str, member: str) -> list[dict[str, Any]]:
+        return ((answer.reply or {}).get(block) or {}).get(member) or []
+
+    def spells_a_page(value: str) -> bool:
+        """Whether a value of a row is spelled as a page. The slash of a plain text is no sign of one."""
+        return (context_refs.parse_ref(value.strip()) is not None or value.strip().startswith(f"{kbdir.kb_dirname()}/")
+                or egress._is_page_shaped(value.replace("/", " ")))  # noqa: SLF001 - the filter's own word for a page's name
+
+    released = frozenset(owner(str(record[key])) for record in answer.records for key in ("path", "unit") if record.get(key))
+    without_a_page = {
+        str(entry["ref"]) for block in ("map", "turn_slice") for entry in entries(block, "items")
+        if entry.get("kind") == context_views.KIND_ANCHOR and entry.get("ref") and not entry.get("path")
+        and not egress._is_page_shaped(str(entry["ref"]))}  # noqa: SLF001 - as above
+    for block, rows in (("records", "rows"), ("subject_records", "newest")):
+        for entry in entries(block, "entries"):
+            if owner(str((entry.get("collection") or {}).get("ref"))) in released:
+                # The units of the fields stand under the same names.
+                for fields in (entry.get("units"), entry.get("unresolved_units"),
+                               *(row.get("values") for row in entry.get(rows) or ())):
+                    without_a_page |= {value for value in (fields or {}).values()
+                                       if isinstance(value, str) and not spells_a_page(value)}
+
+    def lets_go(name: str) -> bool:
+        view = context_views.parse_view_ref(name)
+        if view is not None:
+            return (view.kind in (context_views.VIEW_MAP, context_views.VIEW_TOPIC, context_views.VIEW_UNFILED)
+                    or view.kind == context_views.PROFILE_ANCHOR and lets_go(view.key))
+        return owner(name) in released or page_ids.is_page_id(name) or name in without_a_page
+
+    return lets_go
 
 
 def told_once(attempt: read_door.Attempt, root: Path, answer: read_engine_client.EngineReply, session: Any) -> None:

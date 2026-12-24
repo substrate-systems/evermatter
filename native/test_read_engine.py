@@ -182,6 +182,7 @@ def test_the_handshake_greets_and_a_request_reads_only_inside_a_granted_window(e
     assert (inside.status, inside.reason, inside.revision) == ("not_served", UNREAD, 0)
     assert not inside.served and inside.intents == [] and inside.records == []
     assert inside.timings["wall_ms"] >= 0
+    assert ask(client, pin(), rehearsal=True).reason == UNREAD  # and no count of it
     counters = read_engine_client.probe(socket_path)["counters"]
     assert counters["not_served"] == {"store_closed": 1, UNREAD: 1}
     assert client.status()["state"] == "healthy"
@@ -207,6 +208,32 @@ def test_a_mismatched_store_epoch_or_file_is_refused_without_reading(engine, sto
         reply = ask(client, store_ref)
         assert (reply.status, reply.reason) == ("not_served", "identity_mismatch"), store_ref
     assert read_engine_client.probe(socket_path)["counters"]["not_served"] == {"identity_mismatch": 3}
+
+
+def test_a_request_that_the_engine_cannot_read_leaves_the_engine_to_the_others(engine, store):
+    """Catches one call with a number past the largest float that sends every call of the next second to Python."""
+    _, socket_path = engine
+    _, pin = store
+    client = read_engine_client.ReadEngineClient(socket_path, retry_after=HANG_SECONDS, **PATIENT)
+    client.reopen_store(1)
+    unread = client.request("read", {"page": "Notes/Absent.md", "start": 10**309}, principal=OWNER, budget_ms=20_000,
+                            guard_reserve_ms=100, store=pin(), **page_read())
+    assert (unread.status, unread.reason) == ("fallback", "bad_frame")
+    assert ask(client, pin()).reason == UNREAD
+    assert client.status()["state"] == "healthy"
+
+
+def test_the_request_after_one_of_a_wrong_shape_gets_its_answer(engine, store):
+    """Catches a client that keeps the connection which the engine ended with its refusal: the next request fails on it."""
+    _, socket_path = engine
+    _, pin = store
+    client = read_engine_client.ReadEngineClient(socket_path, retry_after=HANG_SECONDS, **PATIENT)
+    client.reopen_store(1)
+    assert ask(client, pin()).reason == UNREAD
+    misshapen = ask(client, pin(), principal=None)
+    assert (misshapen.served, misshapen.reason) == (False, "bad_frame")
+    assert ask(client, pin()).reason == UNREAD
+    assert client.status()["state"] == "healthy"
 
 
 def test_close_ends_every_window_drops_every_connection_and_refuses_until_reopen(engine, store):

@@ -253,6 +253,8 @@ class _Connection:
             except OSError as error:
                 raise EngineFailure("engine_exit") from error
             reply = _receive(self.sock, deadline)
+            if reply.get("id") is None and reply.get("reason") == "bad_frame":
+                raise EngineFailure("bad_frame")
             if reply.get("id") != frame.get("id"):
                 raise EngineFailure("engine_protocol")
             if answer is None or reply.get("op") != "ask":
@@ -445,11 +447,12 @@ class ReadEngineClient:
         state: dict[str, Any] | None = None,
         wait_ms: int | None = None,
         answer: Callable[[str, Any], Any] | None = None,
+        rehearsal: bool = False,
     ) -> EngineReply:
         """Send one read request. Past its budget plus the hard bound, or past ``wait_ms``, it is given up.
 
         ``answer`` takes a question that the engine asks before it replies, and what the question is about. None from
-        it, or an exception, says that nobody could look.
+        it, or an exception, says that nobody could look. The engine's status does not count a ``rehearsal``.
         """
         wait_ms = budget_ms + self.hard_bound_ms if wait_ms is None else wait_ms
         deadline = time.monotonic() + wait_ms / 1000
@@ -465,19 +468,31 @@ class ReadEngineClient:
             "digests": {"due_state": None, "governance": None, "access": None, "registry": None, **(digests or {})},
             "state": state or {},
             "answers": answer is not None,
+            "rehearsal": rehearsal,
         }
         connection = None
         try:
             connection = self._checkout(deadline)
             told = connection.call(frame, deadline, answer)
         except EngineFailure as failure:
-            return self._fail(connection, failure.reason)
+            if connection is None or failure.reason != "bad_frame":
+                return self._fail(connection, failure.reason)
+            # This one request is not JSON to the engine, such as one with a number past the largest float. The engine
+            # is well, so the other requests keep it.
+            connection.close()
+            with self._lock:
+                self._counts[failure.reason] += 1
+            return _fallback(failure.reason)
         except OSError:
             return self._fail(connection, "engine_exit")
         status, reason = told.get("status"), told.get("reason")
         if status not in {"served", "not_served", "error"}:  # nosemgrep: ep-word-membership -- the wire's closed status set
             return self._fail(connection, "engine_protocol")
-        self._checkin(connection)
+        if reason == "bad_frame":
+            # The engine ends the connection after this refusal, also when it could read the id of the request.
+            connection.close()
+        else:
+            self._checkin(connection)
         with self._lock:
             self._counts["served" if status == "served" else str(reason)] += 1
         return EngineReply(
@@ -489,6 +504,11 @@ class ReadEngineClient:
             revision=told.get("revision"),
             timings=dict(told.get("timings") or {}),
         )
+
+    def listing(self) -> str | None:
+        """What the engine says of the vault's folder listing: ``kept``, also where the walk has not ended yet, ``walks``
+        while every read walks, ``busy`` or ``none``. Raises ``EngineFailure``."""
+        return probe(self.socket_path).get("listing")
 
     # -- the store grant ---------------------------------------------------------------------------------
 

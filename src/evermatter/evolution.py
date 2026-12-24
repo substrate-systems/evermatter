@@ -26,7 +26,7 @@ import os
 from collections.abc import Callable
 from pathlib import Path
 
-from . import context_pack, get_page, source_corrections
+from . import access, context_pack, get_page, source_corrections
 from . import find as find_module
 from . import vault as vault_module
 from .find import Hit, ParsedPage
@@ -55,7 +55,8 @@ def _load_link(vault_root: Path, raw_wikilink: str, keep: Keep = None) -> Parsed
     """Resolve a `supersedes`/`superseded_by` wikilink to its parsed page (or None).
 
     `keep` is the caller's release decision (`None` for the owner): a page it
-    refuses reads as a link to nothing, so a chain never crosses it. So does a replaced Source.
+    refuses reads as a link to nothing, so a chain never crosses it. So does a replaced Source, and
+    so does a page that the access rules exclude, for the owner too.
     """
     replaced = source_corrections.silence(vault_root)
 
@@ -66,6 +67,7 @@ def _load_link(vault_root: Path, raw_wikilink: str, keep: Keep = None) -> Parsed
         return next((
             page for rel in written
             if (page := find_module._CACHE.get(vault_root / rel, vault_root)) is not None
+            and access.is_indexable(vault_root, page.rel_path)
             and (keep is None or keep(page.rel_path)) and not replaced.covers_page(page)
         ), None)
 
