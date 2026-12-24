@@ -1,0 +1,142 @@
+"""A path in an `excluded` folder of `_access.yaml` answers at every door as a path that does not exist, and no
+door changes a page in an `excluded` or `readonly` folder. The owner is the caller: no caller may do more.
+
+The twins have the same `_access.yaml` and the same folders. Twin A holds the excluded pages and twin B does not.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import page_bytes
+from _vault_backend import vault_backend as vault_backend
+from test_derived_identifier_egress import KB, NOTES, _call, _filler, _materialize, _page
+
+from evermatter.governance.principal import owner_principal
+from evermatter.vault_store import read
+
+HIDDEN = f"{NOTES}/Closed/hidden.md"
+SOURCE = f"{KB}/Sources/Articles/Closed/hidden.md"
+OUTSIDE = "Outside/hidden.md"
+FROZEN = f"{NOTES}/Frozen/still.md"
+OPEN = f"{NOTES}/lonely.md"
+ID = "6f1f3a52-3c55-4d0b-9a53-0c4f6b0f7a11"
+SECRET = "marmalade"
+RULES = "excluded:\n  - Notes/Closed\n  - Sources/Articles/Closed\n  - Outside\nreadonly:\n  - Notes/Frozen\n"
+
+EXCLUDED = {
+    HIDDEN: _page("Hidden", f"{SECRET}\n\n- [fact] {SECRET} ^u1", type="insight", exomem_id=ID),
+    SOURCE: _page("Hidden Source", SECRET, type="source", source_type="article"),
+    OUTSIDE: _page("Hidden Outside", SECRET, type="insight"),
+}
+#: Other spellings that lead to the hidden page: through a parent folder, without the root, by memory id, by a link.
+SPELLINGS = (HIDDEN, f"{NOTES}/x/../Closed/hidden.md", "Notes/Closed/hidden", f"evermatter://memory/{ID}", f"{NOTES}/alias.md")
+_RUN_VALUES = re.compile(r"[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{12,}\b|\d\d:\d\d:\d\d[.\d]*")
+
+
+def _build(root: Path, pages: dict[str, str]) -> Path:
+    files = {
+        **_filler(), f"{KB}/_access.yaml": RULES, FROZEN: _page("Still", "Frozen words.", type="insight"),
+        f"{KB}/_trash/t/lonely.md": _page("Thrown away", "Old words.", type="insight"),
+        **{f"{Path(rel).parent.as_posix()}/.keep": "" for rel in EXCLUDED}, **pages,
+    }
+    (root / NOTES).mkdir(parents=True)
+    (root / NOTES / "alias.md").symlink_to("Closed/hidden.md")
+    return _materialize(root, files, "external")
+
+
+def _owner(vault: Path, command: str, arguments: dict[str, Any]) -> Any:
+    return _call(vault, owner_principal(surface="mcp"), command, **arguments)
+
+
+def _edits(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    replace = {"kind": "replace_string", "old_string": SECRET, "new_string": "x"}
+    for operation in (
+        replace, {**replace, "validate_only": True},
+        {"kind": "batch_replace", "edits": [{"old_string": SECRET, "new_string": "x"}]},
+        {"kind": "patch_frontmatter", "field": "status", "value": "active"}, {"kind": "replace_tags", "tags": ["a"]},
+    ):
+        yield "edit_memory", {"path": path, "why": "w", "operation": operation}
+    yield "observe_memory", {"path": path, "operation": "add", "category": "fact", "content": "new"}
+    yield "replace_memory", {"old_path": path, "content": "# T\n\nBody", "title": "Fresh page", "reason": "r"}
+
+
+def _file(operation: str, **arguments: Any) -> tuple[str, dict[str, Any]]:
+    return "manage_memory_file", {"operation": operation, **arguments}
+
+
+def _changes(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every call that writes, moves, deletes or overwrites `path`."""
+    yield from _edits(path)
+    yield _file("create", path=path, content="# X\n\nx", overwrite=True)
+    yield _file("append", path=path, content="x")
+    yield _file("move", old_path=path, new_path=f"{NOTES}/moved.md")
+    yield _file("move", old_path=OPEN, new_path=path)
+    yield _file("delete", path=path, confirm=True)
+    yield _file("delete", path=Path(path).parent.as_posix(), confirm=True, recursive=True)
+    yield _file("recover", trash_path=f"{KB}/_trash/t/lonely.md", restore_path=path)
+
+
+def _doors(path: str) -> Iterator[tuple[str, dict[str, Any]]]:
+    """Every call that takes `path`: the reads and the previews, then the calls that would change it."""
+    yield "read_memory", {"path": path}
+    yield "maintain_memory", {"mode": "curation", "curation_action": "work-item", "paths": [path]}
+    yield "maintain_memory", {"mode": "curation", "curation_action": "relocate", "pages": [path], "folder": "Notes/Other"}
+    yield _file("move", old_path=path, new_path=f"{NOTES}/moved.md", validate_only=True)
+    yield _file("move", old_path=OPEN, new_path=path, validate_only=True)
+    yield _file("delete", path=path)
+    yield _file("delete", path=f"{path}/", confirm=True, recursive=True)
+    yield _file("propose-reclassification", path=path, source_kind="paper")
+    yield _file("reclassify", path=path, source_kind="paper", reason="r")
+    yield _file("revert-reclassification", path=path, reason="r")
+    yield _file("classify", path=path, sensitivity=[], reason="r")
+    yield from _changes(path)
+
+
+def _state(vault: Path, rels: tuple[str, ...]) -> dict[str, tuple[bytes | None, bytes | None]]:
+    """The bytes that the vault serves for each page, and the bytes of its file."""
+    return {rel: (
+        page_bytes(vault, rel) if read.holds_file(vault, rel) else None,
+        (vault / rel).read_bytes() if (vault / rel).is_file() else None,
+    ) for rel in rels}
+
+
+def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: Path) -> None:
+    with_page, without = _build(tmp_path / "A" / "vault", EXCLUDED), _build(tmp_path / "B" / "vault", {})
+    watched = (*EXCLUDED, OPEN)
+    before = {vault: _state(vault, watched) for vault in (with_page, without)}
+    faults = []
+    for path in (*SPELLINGS, SOURCE, OUTSIDE):
+        for command, arguments in _doors(path):
+            present, absent = (
+                _RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in (with_page, without)
+            )
+            if present != absent or SECRET in present.replace(json.dumps(arguments), ""):
+                faults.append((command, arguments, present[:400], absent[:400]))
+            changed = [vault.parent.name for vault, state in before.items() if _state(vault, watched) != state]
+            assert not changed, (command, arguments, present[:400], changed)
+    assert not faults, "\n".join(map(str, faults))
+
+
+def test_a_read_only_page_is_read_and_never_changed(tmp_path: Path) -> None:
+    vault = _build(tmp_path / "vault", {})
+    before = _state(vault, (FROZEN, OPEN))
+    for command, arguments in _changes(FROZEN):
+        answer = _owner(vault, command, arguments)
+        assert "READONLY_PROTECTED" in answer.get("message", ""), (command, arguments, answer)
+        assert _state(vault, (FROZEN, OPEN)) == before, (command, arguments)
+    assert "Frozen words." in json.dumps(_owner(vault, "read_memory", {"path": FROZEN}))
+
+
+def test_a_folder_that_holds_a_protected_folder_is_not_deleted(tmp_path: Path) -> None:
+    """The refusal is the same whether the excluded folder holds a page, so it tells nothing about it."""
+    vaults = _build(tmp_path / "A" / "vault", EXCLUDED), _build(tmp_path / "B" / "vault", {})
+    before = _state(vaults[0], (*EXCLUDED, FROZEN))
+    answers = [_owner(vault, *_file("delete", path=NOTES, confirm=True, recursive=True, force_orphan=True)) for vault in vaults]
+    assert "READONLY_PROTECTED" in answers[0]["message"] and answers[0] == answers[1]
+    assert _state(vaults[0], (*EXCLUDED, FROZEN)) == before
