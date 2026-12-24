@@ -60,6 +60,8 @@ pub enum Reason {
     RegistrySkew,
     /// A page waits to be derived, and the reply depends on its derived rows.
     DerivationBehind,
+    /// The store has another schema than the one that this engine knows.
+    StoreSchema,
     /// The derived rows are of another parser, schema or admission rule than the worker's.
     RowsOutdated,
     /// A vocabulary or a convention changed, and the rows that were read by it are not derived again yet.
@@ -166,6 +168,7 @@ impl Reason {
             Reason::Replaced => "replaced",
             Reason::RegistrySkew => "registry_skew",
             Reason::DerivationBehind => "derivation_behind",
+            Reason::StoreSchema => "store_schema",
             Reason::RowsOutdated => "rows_outdated",
             Reason::RegistryBehind => "registry_behind",
             Reason::LinksBehind => "links_behind",

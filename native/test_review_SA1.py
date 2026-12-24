@@ -772,8 +772,8 @@ def cut(rig: Rig, fault: str, call: tuple[str, dict[str, Any]], key: str, *actio
      "UPDATE store_meta SET value = rtrim(value, 'x') WHERE key = 'instance_id'", "identity_mismatch"),
     ("UPDATE store_meta SET value = value || 'x' WHERE key = 'store_id'",
      "UPDATE store_meta SET value = rtrim(value, 'x') WHERE key = 'store_id'", "identity_mismatch"),
-    ("UPDATE store_meta SET value = value || '0' WHERE key = 'schema_version'",
-     "UPDATE store_meta SET value = substr(value, 1, 2) WHERE key = 'schema_version'", "store_schema"),
+    ("UPDATE store_meta SET value = value + 1 WHERE key = 'schema_version'",
+     "UPDATE store_meta SET value = value - 1 WHERE key = 'schema_version'", "store_schema"),
 ], ids=["diverged", "left the store", "another copy", "another store", "newer schema"])
 @unhurried
 def test_a_store_that_became_another_one_before_the_commit_gets_no_save_of_the_core(shared, mark, back, reason):

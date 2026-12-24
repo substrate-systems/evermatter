@@ -295,11 +295,10 @@ def test_a_store_whose_rows_follow_another_category_limit_is_pythons_to_save(tem
 
 
 def test_the_engine_writes_the_schema_that_python_writes():
-    """Catches a schema change in Python after which the engine would refuse every save."""
+    """Catches a schema change in Python after which the engine would refuse every read and every save."""
     from evermatter import lexstore
     from evermatter.collection_store import schema
 
-    for name, version in {"txn.rs": schema.SCHEMA_VERSION, "derived.rs": lexstore.SCHEMA_VERSION}.items():
-        source = (ROOT / "native/read-engine/src/save" / name).read_text(encoding="utf-8")
-        stated = re.search(r"_SCHEMAS?: .+ = (.+);", source)[1]
-        assert f'"{version}"' in stated, name
+    for name, version in {"store.rs": schema.SCHEMA_VERSION, "save/derived.rs": lexstore.SCHEMA_VERSION}.items():
+        source = (ROOT / "native/read-engine/src" / name).read_text(encoding="utf-8")
+        assert re.search(r'_SCHEMA: &str = "(\d+)"', source)[1] == str(version), name

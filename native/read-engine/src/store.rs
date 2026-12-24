@@ -24,6 +24,9 @@ use crate::protocol::{FileIdentity, Reason, StoreRef};
 /// The worker's collection store, which holds the store identity (`connection.STORE_FILENAME` in Python).
 /// The integration test reads that constant and fails when the two disagree.
 pub const STORE_FILE: &str = "collections.sqlite";
+/// `schema.SCHEMA_VERSION`: the one store that this engine reads and writes. A test compares the two. A store with
+/// another number may hold what the engine does not know, so Python answers there.
+pub const STORE_SCHEMA: &str = "25";
 /// The table of the custody mark file that holds a row once the worker has seen custody
 /// (`session_emission.CUSTODY_TABLE`).
 const CUSTODY_TABLE: &str = "custody";
@@ -357,10 +360,13 @@ impl Store {
             }
         }
         let main = window.read(Path::new(STORE_FILE))?;
-        let (store_id, instance_id, commit_seq) =
+        let (store_id, instance_id, commit_seq, schema) =
             read_identity(main).map_err(|error| window.failure(&error))?;
         if store_id != store.store_id || instance_id != store.instance_id {
             return Err(Reason::IdentityMismatch);
+        }
+        if schema.as_deref() != Some(STORE_SCHEMA) {
+            return Err(Reason::StoreSchema);
         }
         window.commit_seq = commit_seq;
         Ok(window)
@@ -398,17 +404,22 @@ impl Store {
     }
 }
 
-fn read_identity(connection: &Connection) -> rusqlite::Result<(String, String, Option<i64>)> {
+/// The store's two ids, how many commits it counts, and the number of its schema.
+type Identity = (String, String, Option<i64>, Option<String>);
+
+fn read_identity(connection: &Connection) -> rusqlite::Result<Identity> {
     connection.query_row(
         "SELECT (SELECT value FROM store_meta WHERE key = 'store_id'), \
                 (SELECT value FROM store_meta WHERE key = 'instance_id'), \
-                (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq')",
+                (SELECT CAST(value AS INTEGER) FROM store_meta WHERE key = 'commit_seq'), \
+                (SELECT value FROM store_meta WHERE key = 'schema_version')",
         [],
         |row| {
             Ok((
                 row.get::<_, Option<String>>(0)?.unwrap_or_default(),
                 row.get::<_, Option<String>>(1)?.unwrap_or_default(),
                 row.get(2)?,
+                row.get(3)?,
             ))
         },
     )
@@ -594,7 +605,8 @@ mod tests {
             .execute_batch(
                 "PRAGMA journal_mode=WAL;
                  CREATE TABLE store_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) STRICT;
-                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7');",
+                 INSERT INTO store_meta VALUES ('store_id','s-1'),('instance_id','i-1'),('commit_seq','7'),
+                     ('schema_version','25');",
             )
             .unwrap();
         let store = Arc::new(Store::new());
