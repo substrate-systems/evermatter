@@ -237,7 +237,7 @@ RETAGGABLE = f"{ELIGIBLE}/harrow-mill-ledger-27.md"
 PRIVATE_PAGE = f"{ELIGIBLE}/harrow-mill-ledger-private.md"
 
 
-def test_a_frame_leaves_the_next_requests_carry_when_its_video_is_withheld(vault: Path) -> None:
+def test_a_frame_leaves_the_released_set_when_its_video_is_withheld(vault: Path) -> None:
     """Catches a verdict kept by the frame's own bytes: withholding the video changes no byte of the frame."""
     _write(vault / f"{VIDEO}.md", _video_page())
     _write(vault / FRAME, _frame_page())
@@ -248,12 +248,21 @@ def test_a_frame_leaves_the_next_requests_carry_when_its_video_is_withheld(vault
         encoding="utf-8",
     )
     _reset_caches()
-    assert FRAME in _carry(vault, _external())[0]
+
+    def released() -> set[str]:
+        store = lexstore.get_store(vault)
+        checkpoint = store.published_recall_checkpoint("kb")
+        with request_scope(_external()):
+            admission = egress.restricted_release_filter(vault).admission
+            return set(store.published_admitted_paths(
+                "kb", checkpoint, admission, set(store.recall_admitted_paths("kb", checkpoint)), live=frozenset()))
+
+    assert {FRAME, SHARED} <= released()
 
     _write(vault / f"{VIDEO}.md", _video_page(PRIVATE_PROJECT))
     _republish(vault)
 
-    assert FRAME not in _carry(vault, _external())[0]
+    assert {FRAME, SHARED} & released() == {SHARED}
 
 
 def _eligible_page(index: int, project: str = "open-project") -> str:
@@ -388,13 +397,19 @@ def test_a_page_retagged_into_a_denied_scope_leaves_the_set_the_next_request_ran
 def test_a_frame_leaves_the_set_the_next_request_ranks_when_its_video_is_denied(
     vault: Path, boundary: Path, warm_managed_cell
 ) -> None:
+    def served() -> dict[str, bool]:
+        ranked = FRAME in _published(vault)
+        with request_scope(_limited_client()):
+            hits = commands.op_find(vault, query="quorvel tansid survey", mode="keyword", scope="kb-only", graph=False)["hits"]
+        return {"ranked": ranked, "found": FRAME in {hit["path"] for hit in hits}}
+
     _write(vault / f"{VIDEO}.md", _video_page())
     _edit_and_republish(vault, warm_managed_cell, FRAME, _frame_page())
-    assert FRAME in _published(vault)
+    assert served() == {"ranked": True, "found": True}
 
     _edit_and_republish(vault, warm_managed_cell, f"{VIDEO}.md", _video_page(PRIVATE_PROJECT))
 
-    assert FRAME not in _published(vault)
+    assert served() == {"ranked": False, "found": False}
 
 
 def test_a_page_retagged_out_of_a_denied_scope_joins_the_next_filtered_request(
