@@ -2173,8 +2173,9 @@ def test_only_the_principal_that_started_a_job_continues_it_from_a_current_login
     committed = count(store.connection)
     asyncio.run(login.authority.revoke_bearer(login.bearer, reason="test logout"))
     run(store)
-    for other in (OTHER, owner_principal(surface="mcp")):
-        assert refused(call, store, other, mode="start", continuation=job["continuation"]).code == "IMPORT_JOB_NOT_FOUND"
+    # A collection that the caller may not see answers as an absent one, whatever job the call names.
+    for other, code in ((OTHER, "COLLECTION_NOT_FOUND"), (owner_principal(surface="mcp"), "IMPORT_JOB_NOT_FOUND")):
+        assert refused(call, store, other, mode="start", continuation=job["continuation"]).code == code
     assert status(store, job, login.who)["state"] == "partial" and count(store.connection) == committed
     resumed = call(store, login.sign_in(), mode="start", continuation=job["continuation"])
     assert resumed["state"] == "running"

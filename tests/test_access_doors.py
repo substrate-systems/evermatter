@@ -9,7 +9,6 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import time
 from collections.abc import Iterable, Iterator
 from contextlib import nullcontext
 from pathlib import Path
@@ -126,14 +125,9 @@ def _regraph(vault: Path) -> None:
     find.clear_cache()
     if mode.store_mode_for_reads(vault):
         return
-    for _ in range(300):  # The write of a collection starts a rebuild of its own.
-        try:
-            with library_scope():
-                epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
-            return
-        except graph_sync.GraphRebuildInProgress:
-            time.sleep(0.1)
-    raise AssertionError("the graph rebuild of the set-up never ended")
+    graph_sync.await_active_rebuild(vault)  # The write of a collection starts a rebuild of its own.
+    with library_scope():
+        epistemic_graph.EpistemicGraphIndex(vault).rebuild_all()
 
 
 def _make(vault: Path, calls: Iterable[tuple[str, dict[str, Any]]]) -> None:
@@ -510,7 +504,7 @@ def test_the_name_of_an_excluded_page_leads_nowhere(tmp_path: Path) -> None:
     assert pages_of[0] == pages_of[1]
     for rel in pages_of[0]:
         texts = [_scrubbed(json.dumps(_owner(vault, "read_memory", {"path": rel}), sort_keys=True)) for vault in vaults]
-        assert texts[0] == texts[1], rel
+        assert texts[0] == texts[1], (rel, _from_the_difference(*texts), _from_the_difference(*reversed(texts)))
 
 
 def _twins(tmp_path: Path, rules: str, closed: dict[str, str], both: dict[str, str] | None = None) -> tuple[Path, Path]:
@@ -627,6 +621,7 @@ def test_a_web_address_does_not_lead_to_a_closed_source(tmp_path: Path) -> None:
     for vault in vaults:
         with pytest.MonkeyPatch.context() as patch:
             patch.setenv("EVERMATTER_LEXICAL_BACKEND", "fts5")  # As `prepare_vault` builds its rows.
+            graph_sync.await_active_rebuild(vault)  # It reads the catalogue that this replaces.
             assert lexstore.get_store(vault).rebuild_atomic()
     found = _owner(vaults[0], "inspect_source_url", address)
     assert found["count"] == 1 and found["sources"][0]["path"].startswith(f"{KB}/Sources/Articles/"), found
