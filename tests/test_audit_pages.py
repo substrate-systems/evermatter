@@ -268,3 +268,46 @@ def test_a_link_to_a_unit_gives_the_same_answer_from_packed_and_plain_rows() -> 
     # A changed page answers with its new units.
     packed["a.md"] = {"units": [row("page-a#new", "first")], "kind_traits": {}}
     assert packed.unit_ref("a.md", "^first") == "page-a#new" and packed.unit_ref("a.md", "one") is None
+
+
+def test_a_trial_page_reads_each_linking_page_once_for_all_its_candidates(
+    vault: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pairs, linking = 12, 5
+    trial = "Notes/Experiments/bench"
+    _write(
+        vault, f"{trial}.md",
+        f"type: experiment\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, trial)}\ntitle: Bench\nstatus: active\n"
+        "started: 2025-01-01\nduration: 14d\nupdated: 2025-01-01\n",
+        "\n".join(
+            f"- [procedure] Use this method to clamp gauge {pair} (bench {pair}) ^m{pair}\n"
+            f"- [result] The gauge clamp {pair} worked well [[{trial}#^m{pair}]] (bench {pair}) ^r{pair}"
+            for pair in range(pairs)
+        ) + "\n",
+    )
+    for note in range(linking):
+        name = f"Notes/Insights/reader-{note}"
+        _write(
+            vault, f"{name}.md",
+            f"type: insight\nexomem_id: {uuid.uuid5(uuid.NAMESPACE_URL, name)}\ntitle: Reader {note}\nstatus: active\n"
+            "updated: 2025-01-01\n",
+            f"- [finding] Reading {note} of the bench [[{trial}#^r{note}]] ^u0\n",
+        )
+    # No two pages fit at a time, so each read of another page unpacks it.
+    monkeypatch.setattr(artifact_role_state, "_UNPACKED_ROWS", 1)
+    read, held, unpacked = artifact_role_state._PackedPages.__getitem__, [], []
+
+    def counted(self, path):
+        page = read(self, path)
+        if not any(page is earlier for earlier in held):
+            held.append(page)
+            unpacked.append(path)
+        return page
+
+    monkeypatch.setattr(artifact_role_state._PackedPages, "__getitem__", counted)
+    with library_scope():
+        index = audit_module.audit(vault, categories=["artifact_role_promotion"], today=TODAY).role_state
+    assert len(index["origins"][f"Knowledge Base/{trial}.md"]["candidates"]) >= pairs
+    reads = [unpacked.count(f"Knowledge Base/Notes/Insights/reader-{note}.md") for note in range(linking)]
+    # A few reads for each pass over the pages, and none more for each candidate.
+    assert 0 < min(reads) and max(reads) < pairs

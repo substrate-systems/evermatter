@@ -432,19 +432,26 @@ def _origin(index: dict[str, Any], path: str, *, bounded: bool = False) -> dict[
     )
     _checkpoint(index)
     rows = []
+    covered = []
     for candidate in result.candidates:
         row = _candidate_row(candidate)
         row["supports"] = []
         if candidate.family == sensor.FAMILIES[0]:
-            for dest in destinations:
-                _checkpoint(index)
-                if index.get("_authorize") is not None and not index["_authorize"](dest):
-                    continue
-                destination = index["pages"].get(dest)
-                support = _covers(index, path, row, destination) if destination else None
-                if support:
-                    row["supports"].append(support)
+            covered.append(row)
         rows.append(row)
+    # Page by page, not candidate by candidate: each linking page is read once for all candidates.
+    for dest in destinations if covered else ():
+        _checkpoint(index)
+        if index.get("_authorize") is not None and not index["_authorize"](dest):
+            continue
+        fields = _fields(index, dest)
+        if not fields or not fields["complete"] or fields["trial"]:
+            continue
+        destination = index["pages"][dest]
+        for row in covered:
+            _checkpoint(index)
+            if support := _covers(index, path, row, destination):
+                row["supports"].append(support)
     return {"epoch": index["support_epoch"], "coverage": dict(result.coverage), "candidates": rows}
 
 
