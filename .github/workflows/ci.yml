@@ -1031,6 +1031,8 @@ jobs:
       # The full run at the release PR's base already built the engine at that tree.
       - name: Build and verify the optional read engine
         if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'
+        # An engine that hangs ends here and not at the six hours that a job has.
+        timeout-minutes: 90
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/native-target
         run: |
@@ -1039,12 +1041,15 @@ jobs:
           uv build --wheel native/read-engine --out-dir "$RUNNER_TEMP/wheels"
           wheel=$(echo "$RUNNER_TEMP"/wheels/evermatter_core-*.whl)
           uv run --no-project --script native/check_wheel.py native/read-engine "$wheel"
-          uv sync --frozen
+          uv sync --frozen --extra embeddings-onnx
           # The engine goes into its own folder beside the release, by the step that docs/release.md gives.
           folder=$(.venv/bin/python -c 'from evermatter import read_engine_client as c; print(c.engine_binary().parents[1])')
           uv pip install --python .venv/bin/python --target "$folder" --no-deps --no-index "$wheel"
           export EVERMATTER_READ_ENGINE_BINARY="$folder/bin/evermatter-read"
           echo "EVERMATTER_READ_ENGINE_BINARY=$EVERMATTER_READ_ENGINE_BINARY" >> "$GITHUB_ENV"
+          # The vector comparison builds its small encoders with onnx, at the version that the lock names.
+          uv export --frozen --extra embeddings --no-hashes --no-emit-project > "$RUNNER_TEMP/locked.txt"
+          uv pip install --python .venv/bin/python onnx --constraints "$RUNNER_TEMP/locked.txt"
           EVERMATTER_READ_ENGINE=on EVERMATTER_READ_ENGINE_MEMORY_MB=64 .venv/bin/python -c \
             'from evermatter import read_engine_client as c; a = c.availability(); assert a.state is None, a'
           .venv/bin/python -m pytest -q native/test_read_engine.py
@@ -1058,9 +1063,13 @@ jobs:
           # The comparisons with Python build their stores and vaults with the service tests' fixtures.
           PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest "${timed[@]/#/--deselect=}" native/test_read_page_parity.py native/test_cited_by_parity.py native/test_title_parity.py \
               native/test_operand_proof.py native/test_query_records_parity.py native/test_page_links_parity.py native/test_page_roles_parity.py \
-              native/test_read_units_parity.py
+              native/test_read_units_parity.py native/test_search_parity.py native/test_vector_search_parity.py \
+              native/test_recall_*parity.py native/test_folded_names_parity.py native/test_search_hunt.py native/test_recall_hunt.py \
+              native/test_recall_day_hunt.py native/test_review_R1.py native/test_review_R2.py native/test_review_R3.py native/test_review_R4.py \
+              native/test_review_L1.py native/test_recheck_L1.py
           # The read door in the real service, and the owner steps that replace a store the engine holds open.
-          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_engine_store_swap.py
+          PYTHONPATH=tests .venv/bin/python -m pytest -q -p conftest native/test_read_door_service.py native/test_read_door_search.py \
+              native/test_read_door_recall.py native/test_review_H1.py native/test_read_engine_store_swap.py
       # The conformance scoreboard's public half: fails on any difference, on a refusal that the baseline does not name and on a lost match.
       - name: Compare the read engine's replies with Python's
         if: needs.scope.outputs.native == 'true' && needs.scope.outputs.release != 'true'

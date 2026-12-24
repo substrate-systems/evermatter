@@ -5591,8 +5591,6 @@ def guard_working_set(
         record="all",
     )
     if intent_resolution is not None and intent_resolution.witnesses:
-        from ..vault_store import read as store_read
-
         # The slice checks lexical refusals. The final map guard must still catch later withdrawals.
         witness = {"anchors": intent_resolution.witnesses}
         # Checking a page for the status does not serve the page.
@@ -5602,10 +5600,8 @@ def guard_working_set(
             record="withheld",
         )
         _paths, _names, interpretations, invalid = _working_set_paths(witness)
-        # A saved page stands in the store before its file is written.
-        held = store_read.held_lookup(vault_root, frozenset().union(*interpretations.values()))
-        if invalid or not all(
-            any((vault_root / reading).is_file() if (stored := held(reading)) is None else stored for reading in readings)
+        if invalid or any(
+            not any((vault_root / reading).is_file() for reading in readings)
             for readings in interpretations.values()
         ) or (intent_ctx is not None and any(
             _guarded_anchor(item, intent_ctx.frozen, intent_ctx.decisions,

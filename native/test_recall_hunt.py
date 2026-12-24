@@ -27,8 +27,8 @@ from _public_call import public_call  # noqa: E402
 from test_managed_collections_migration import loopback_coordinator  # noqa: E402
 from test_read_page_parity import call  # noqa: E402
 from test_recall_parity import (  # noqa: E402
+    FOLLOWED,
     at_one_time,
-    behind,
     built_engine,  # noqa: F401
     difference,
     engine,  # noqa: F401
@@ -447,7 +447,7 @@ async def compared(client, engine_client, root: Path, packets: list, args: dict)
         took = time.perf_counter() - started
         if served.reason == "warming":
             await asyncio.sleep(0.1)
-        elif behind(served):
+        elif served.reason in FOLLOWED:
             await asyncio.sleep(0.3)
             await asyncio.to_thread(indexed, root)
         elif served.reason == "due_state_behind":
