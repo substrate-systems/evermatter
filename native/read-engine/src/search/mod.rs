@@ -986,7 +986,7 @@ impl Run<'_> {
         }
         let Some((source, held)) = lifted else { return Ok(()) };
         // `transcript_passages.preferred_position`
-        let links = links::Links::new(self.reader, self.pages.silence()?, self.pages.behind()?, &self.search.passages);
+        let links = links::Links::new(self.reader, self.pages.silence()?, self.pages.behind()?, &self.search.passages).with_files();
         let at = selected.iter().position(|held| held.path == *source);
         let mut to = at.unwrap_or(selected.len()).min(NEUTRAL - 1);
         for (above, note) in selected[..to].iter().enumerate() {
@@ -1014,7 +1014,7 @@ impl Run<'_> {
     ) -> Result<(), Reason> {
         let Run { reader, search, pages, meaning, .. } = *self;
         let Some(meaning) = meaning else { return Ok(()) };
-        let links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages);
+        let links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages).with_files();
         let returned = selected.len().min(self.query.shown);
         let mut notes = Vec::new();
         let mut shown = Vec::new();
@@ -1235,7 +1235,7 @@ impl Run<'_> {
         // A vault without collections says nothing of citations.
         let kept = !selected.is_empty() && reader.has_table("collections")? && reader.has_table("collection_manifests")?;
         let citations = if kept { Some(Citations::open(reader.conn, reader.control)?) } else { None };
-        let mut links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages);
+        let mut links = links::Links::new(reader, pages.silence()?, pages.behind()?, &search.passages).with_files();
         let linking: Vec<_> =
             selected.iter().map(|held| (held.path.as_str(), &*held.page, held.stored.attributed)).collect();
         let pointed = search.pictures.attach(reader, pages, &links, &linking)?;

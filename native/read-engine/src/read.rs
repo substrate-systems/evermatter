@@ -411,7 +411,7 @@ impl State {
         self.store.parser_version
     }
 
-    fn loose_rule(&self) -> loose::Rule<'_> {
+    pub(crate) fn loose_rule(&self) -> loose::Rule<'_> {
         loose::Rule {
             root: Path::new(&self.vault.root),
             managed: self.vault.managed_prefix.trim_end_matches('/'),
