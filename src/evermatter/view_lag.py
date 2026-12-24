@@ -263,11 +263,14 @@ def plans_only_withheld(
 ) -> bool:
     """Whether the Planning collections `behind`, which `index` trails, changed only in items this caller may not see.
 
-    A changed item counts when the store releases it to the caller as it is now. It counts too when `visible` admits
-    the page that the index holds for it: that page may be gone, and `visible` keeps a path that is no page any more.
-    A change of the plan itself counts. So does a change that the plan's history does not tell in few entries.
+    A changed item with a page of its own counts when `visible` admits that page, as the index has it or as it is now.
+    A page that the vault does not hold does not count: `visible` keeps a path that is no page, and the commit that
+    writes or takes a page moves the freshness key, so the pages' own lag tells of it. An item without a page counts
+    when the store releases it to the caller. A change of the plan itself counts. So does a change that the plan's
+    history does not tell in few entries.
     """
     from . import plan_row_release, record_governance, working_set_index
+    from .vault_store import read as store_read
 
     try:
         rows = getattr(visible, "plan_rows", None) or plan_row_release.PlanRowRelease(vault_root)
@@ -283,10 +286,16 @@ def plans_only_withheld(
             changes = record_governance.stored_plan_changes(vault_root, path, read.get(path, ""), left)
             if changes is None:
                 return False
-            collection_id, keys = changes
-            left -= len(keys)
-            held = (pages.get(working_set_index.plan_anchor_id(path, key)) for key in keys)
-            if any(page and visible(page) for page in held) or rows.may_read_any(collection_id, keys):
+            collection_id, items = changes
+            left -= len(items)
+            unpaged = set()
+            for key, page in items.items():
+                own = {one for one in (page, pages.get(working_set_index.plan_anchor_id(path, key))) if one}
+                if any(store_read.holds_file(vault_root, one) and visible(one) for one in own):
+                    return False
+                if not own:
+                    unpaged.add(key)
+            if unpaged and rows.may_read_any(collection_id, frozenset(unpaged)):
                 return False
         return True
     except Exception as error:  # noqa: BLE001 - a lag that cannot be decided is reported, as in `withheld_lag`

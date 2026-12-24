@@ -13,6 +13,7 @@ import json
 import random
 import sqlite3
 import threading
+import time
 from collections import Counter
 from contextlib import closing
 
@@ -39,9 +40,16 @@ from test_plan_items_in_recall import (  # noqa: F401 - the vault fixture and wh
 from test_relation_endpoints import _served
 from test_working_set_withheld_twins import _withhold
 
-from evermatter import planning, record_governance, working_set_index, working_set_runtime
+from evermatter import (
+    plan_row_release,
+    planning,
+    record_governance,
+    working_set_index,
+    working_set_runtime,
+)
 from evermatter.collection_store import runtime
 from evermatter.collection_store.connection import CollectionStoreError
+from evermatter.collection_store.preview import bound_writer
 from evermatter.structured_collections import CollectionError
 
 pytestmark = pytest.mark.timeout(300)  # a store with its whole service starts slowly on a busy machine
@@ -92,6 +100,28 @@ def _hide(kept, strategy: str, title: str) -> None:
     _reset_caches()
 
 
+class _Bound:
+    """The store's writer for a request that the store is bound to: it decides its rows for that request's caller."""
+
+    def __init__(self, root) -> None:
+        self.root = root
+
+    def released_item_keys(self, collection_id: str, keys: frozenset[str]) -> frozenset[str]:
+        return runtime.read_served(
+            self.root, lambda: bound_writer(self.root).released_item_keys(collection_id, keys), queue=True)
+
+
+def _rests(kept, monkeypatch) -> bool:
+    """Whether the vault's background slot runs out of builds. One that asks for its own next build never does."""
+    for _look in range(1200):
+        with working_set_runtime._CACHE_LOCK:
+            if kept.root.absolute() not in working_set_runtime._BUILDS:
+                return True
+        time.sleep(0.05)
+    _freeze(monkeypatch)  # or the end of the test would wait for it without end
+    return False
+
+
 def _behind(kept) -> frozenset[str]:
     with closing(working_set_index.WorkingSetIndex(kept.root)) as index:
         return index.plans_behind()
@@ -101,16 +131,22 @@ def _behind(kept) -> frozenset[str]:
 
 
 @nested
-@pytest.mark.parametrize("strategy", [*PLANS])
-def test_a_change_of_a_hidden_item_in_a_plan_that_is_shown_is_not_told(kept, monkeypatch, strategy):
+@pytest.mark.parametrize(("strategy", "bound"), [("markdown-items", False), ("sqlite", False), ("sqlite", True)])
+def test_a_change_of_a_hidden_item_in_a_plan_that_is_shown_is_not_told(kept, monkeypatch, strategy, bound):
     """Catches a lag that is asked per plan: the owner finishes an item that is hidden from a caller who may read its
-    plan, and the caller's recall has no map until the next pass, which is a sign that a hidden thing changed."""
+    plan, and the caller's recall has no map until the next pass, which is a sign that a hidden thing changed.
+
+    An item without a page is decided by the store. A recall that the store is not bound to names none to such a
+    caller, so there no change of one is a lag for him."""
     plan = PLANS[strategy]
+    seen = {plan.renamed, plan.archived, plan.kept} if strategy == "markdown-items" or bound else set()
+    if bound:
+        monkeypatch.setattr(plan_row_release, "bound_writer", lambda _root: _Bound(kept.root))
     _hide(kept, strategy, plan.finished)
     kept.warm()
     _recall(kept.root, "", _external())
     before = _without_name(_recall(kept.root, "", _external()))
-    assert _listed(before, kept, strategy).keys() == {plan.renamed, plan.archived, plan.kept}, "control"
+    assert _listed(before, kept, strategy).keys() == seen, "control"
     assert _without_name(_recall(kept.root, "", _external())) == before, "control: nothing changed, nothing differs"
     _freeze(monkeypatch)
 
@@ -121,9 +157,35 @@ def test_a_change_of_a_hidden_item_in_a_plan_that_is_shown_is_not_told(kept, mon
     assert after == before
 
     _add(kept, strategy, plan.added)
-    kept.write_files()
-    later = _recall(kept.root, "", _external())
-    assert "map" not in later or later["map"]["stale"] is True, "an item that the caller may read is missing"
+    if strategy == "markdown-items":
+        kept.write_files()  # an item with a page is there for him once its page is
+    later = _without_name(_recall(kept.root, "", _external()))
+    if seen:
+        assert "map" not in later or later["map"]["stale"] is True, "an item that the caller may read is missing"
+    else:
+        assert later == before
+
+
+@nested
+def test_a_new_item_in_a_hidden_place_is_not_told_before_its_page_is_there(kept, monkeypatch):
+    """Catches a page that the vault does not hold yet taken for one that the caller may see: his recall would lose
+    its map with the owner's save, though the item's place is hidden from him."""
+    plan, strategy = PLANS["markdown-items"], "markdown-items"
+    _withhold(kept.root, _path(kept, strategy).replace("_collection.md", f"Items/{plan.added}.md"), ceiling=0)
+    _reset_caches()
+    kept.warm()
+    _recall(kept.root, "", _external())
+    before = _without_name(_recall(kept.root, "", _external()))
+    assert _listed(before, kept, strategy).keys() == {*plan[2:6]}, "control"
+    with monkeypatch.context() as held:
+        _freeze(held)
+        _add(kept, strategy, plan.added)
+        assert _behind(kept) == {_path(kept, strategy)}, "control"
+        assert _without_name(_recall(kept.root, "", _external())) == before
+        kept.write_files()
+    kept.warm()
+    assert plan.added in _listed(_recall(kept.root, ""), kept, strategy), "control: the owner has it"
+    assert plan.added not in _listed(_recall(kept.root, "", _external()), kept, strategy), "control: it is hidden"
 
 
 @nested
@@ -245,18 +307,46 @@ def test_a_vault_of_files_shows_a_changed_item_as_it_is_now(tmp_path, monkeypatc
 
 
 @nested
-def test_a_recall_that_misses_a_new_item_says_so_until_the_items_page_is_written(kept):
+def test_a_recall_that_misses_a_new_item_says_so_until_the_items_page_is_written(kept, monkeypatch):
     """The pass has read a new item, whose page is not written yet, so the release check keeps the item from the recall.
-    Catches a recall that says that it is current then: an open item is missing without a word."""
+    Catches a recall that says that it is current then: an open item is missing without a word. The plan stays behind
+    until the page is there. Catches too a pass that asks for the next one because of that, and so never ends."""
     kept.warm()
     plan = PLANS["markdown-items"]
     _add(kept, "markdown-items", plan.added)
-    working_set_runtime.join_builds(kept.root)
+    assert _rests(kept, monkeypatch), "the slot asks for its own next build"
     for _turn in range(3):
         packet = _recall(kept.root, "")
-        working_set_runtime.join_builds(kept.root)
+        assert _rests(kept, monkeypatch), "the slot asks for its own next build"
 
     assert packet["map"]["stale"] or plan.added in _listed(packet, kept, "markdown-items")
+
+
+@nested
+def test_a_plan_that_no_pass_can_read_does_not_keep_the_map_from_the_other_saves(kept, monkeypatch):
+    """One plan changed and cannot be read any more, so it stays behind for good. Catches a map that waits for a build
+    that has read every plan: it would never have an item that was added to another plan."""
+    kept.warm()
+    _recall(kept.root, "")
+    broken, whole = PLANS["markdown-items"], PLANS["sqlite"]
+    with monkeypatch.context() as held:
+        _freeze(held)
+        _change(kept, "markdown-items", broken.renamed, title=broken.new_name)
+    query, path = planning.query, _path(kept, "markdown-items")
+
+    def refused(root, collection, **asked):
+        if getattr(collection, "path", None) == path:
+            raise CollectionError("INVALID_PLAN", "This plan cannot be read.")
+        return query(root, collection, **asked)
+
+    monkeypatch.setattr(planning, "query", refused)
+    _add(kept, "sqlite", whole.added)
+    for _turn in range(2):
+        assert _rests(kept, monkeypatch), "the slot asks for its own next build"
+        packet = _recall(kept.root, "")
+
+    assert _behind(kept) == {path}, "control"
+    assert packet["map"]["stale"] is True and whole.added in _listed(packet, kept, "sqlite")
 
 
 @nested
