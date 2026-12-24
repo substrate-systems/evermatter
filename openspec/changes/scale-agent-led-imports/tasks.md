@@ -67,4 +67,4 @@
   - an unread value is `null` and never passes;
   - the kernel log is saved on a pass;
   - the planned phases fit the deadline that the run gets.
-- [ ] 5.4 Dispatch one full run on the branch before the release that contains the search fix. The release needs the verdict `pass`. The rule on meaning search fails only when there is no progress at all. If it fails, build 7.2 of `keep-recall-available-during-pending-recovery` and run again before the release.
+- [x] 5.4 Dispatch one full run on the branch before the release that contains the search fix. The release needs the verdict `pass`. The rule on meaning search fails only when there is no progress at all. If it fails, build 7.2 of `keep-recall-available-during-pending-recovery` and run again before the release. Done: run 51544678787 on `4d2375aff0`, verdict `pass`, no finding.
