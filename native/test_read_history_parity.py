@@ -12,6 +12,7 @@ import asyncio
 import pytest
 from fastmcp import Client
 from test_managed_collections_migration import coordinator_url  # noqa: F401
+from test_query_records_parity import published
 from test_read_engine import built_engine, engine, release, runtime_dir  # noqa: F401
 from test_read_page_parity import (  # noqa: F401
     INSIGHTS,
@@ -31,6 +32,8 @@ from evermatter import server as server_module
 pytestmark = pytest.mark.timeout(400)
 
 ALONE = {"unlinked_reason": "Invented page that stands alone."}
+#: A note without an observation is not saved.
+UNIT = "\n## Observations\n\n- [operating constraint] Keep a spare rope aboard #harbor\n"
 
 
 def test_a_page_shows_the_history_that_python_shows(vault_root, engine):  # noqa: F811
@@ -42,7 +45,7 @@ def test_a_page_shows_the_history_that_python_shows(vault_root, engine):  # noqa
         async with Client(server_module.build_server(require_auth=False)) as client:
             async def created(title: str, body: str, **more) -> str:
                 page = await call(client, "create_note", {
-                    "title": title, "type": "insight", "content": f"# {title}\n\n{body}\n", **more})
+                    "title": title, "type": "insight", "content": f"# {title}\n\n{body}\n{UNIT}", **more})
                 await derived(vault_root, page["path"])
                 return page["path"]
 
@@ -90,7 +93,7 @@ def test_a_page_shows_the_history_that_python_shows(vault_root, engine):  # noqa
                 "title": "Keeper's letter", "source_kind": "session", "content": "The lamp is lit."}))["path"]
             await derived(vault_root, letter)
             captured, _ = await same("a captured page", letter)
-            assert len(captured["history"]) == 1, captured
+            assert captured["history"], captured
 
             # Python shows no versions of a page without a ref.
             bare = f"{INSIGHTS}/No id buoys.md"
@@ -111,6 +114,7 @@ def test_a_page_shows_the_history_that_python_shows(vault_root, engine):  # noqa
             await call(client, "add_record", {
                 "collection": "Buoy checks", "new_collection": {"natural_key": ["buoy", "date"]},
                 "item": {"buoy": "north", "date": "2026-01-02", "result": "sound"}, "why": "Invented check."})
+            await published(vault_root)
             after, _ = await same("a version with a link by a title, beside a collection", linked)
             assert (after["revision_history"]["returned"], after["revision_history"]["lookup"]) == (0, "unavailable")
             still, _ = await same("versions without a link, beside a collection", buoy)

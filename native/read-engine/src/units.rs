@@ -107,13 +107,20 @@ impl Vocabulary {
 
     /// Whether a page with this status is a superseded one (`lifecycle_statuses.Basis.classify`).
     fn superseded(&self, status: Option<&Y>) -> Result<bool, Reason> {
-        let Some(Y::Str(status)) = status else { return Ok(false) };
-        let folded = fold::casefold(status.trim_matches(is_space)).ok_or(Reason::PageUnported)?;
-        let parts: Vec<&str> =
-            folded.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|part| !part.is_empty()).collect();
-        let class = self.statuses.as_ref().ok_or(Reason::RegistrySkew)?.get(&parts.join("-"));
-        Ok(class.is_some_and(|class| class == "superseded"))
+        Ok(status_class(self.statuses.as_ref(), status)? == Some("superseded"))
     }
+}
+
+/// The lifecycle class that a registry gives a status. None for a page without one and for a status that no registry has.
+pub(crate) fn status_class<'a>(
+    known: Option<&'a HashMap<String, String>>, status: Option<&Y>,
+) -> Result<Option<&'a str>, Reason> {
+    let Some(Y::Str(status)) = status else { return Ok(None) };
+    let folded = fold::casefold(status.trim_matches(is_space)).ok_or(Reason::PageUnported)?;
+    // `registry.token`.
+    let parts: Vec<&str> =
+        folded.split(|c: char| !(c.is_ascii_lowercase() || c.is_ascii_digit())).filter(|part| !part.is_empty()).collect();
+    Ok(known.ok_or(Reason::RegistrySkew)?.get(&parts.join("-")).map(String::as_str))
 }
 
 /// `semantic_language_registry.normalize_label`. A label that folds here otherwise than in the worker refuses.

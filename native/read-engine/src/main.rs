@@ -36,6 +36,8 @@ mod skill;
 mod skill_files;
 mod store;
 mod units;
+// Only the tests read a registry pack: the frame carries what a read needs of the registries.
+#[allow(dead_code)]
 mod yaml;
 
 use std::io::Read;

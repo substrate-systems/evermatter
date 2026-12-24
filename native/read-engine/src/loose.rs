@@ -3,8 +3,8 @@
 //! by a walk of the vault for each lookup (`semantic_contract._disk_page_census`). So does this one. The walk lists
 //! names only, and a file is read again only when its signature changed.
 //!
-//! The walk may list a file that Python leaves out, never the reverse: a file found here only stops the engine from
-//! answering, so one file too many costs a refusal and one too few would name the wrong page.
+//! The walk may list a file that Python leaves out, never the reverse: one file too few would name the wrong page. A
+//! file found here either stops the engine from answering, or `Reader::outside_file` is sure that Python takes it too.
 
 use std::collections::HashMap;
 use std::fs;
