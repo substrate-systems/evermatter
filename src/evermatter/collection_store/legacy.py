@@ -62,6 +62,8 @@ CREATE TABLE findings (
 SOURCE_CHANGED = "COLLECTION_LEGACY_IMPORT_SOURCE_CHANGED"
 #: Code of a refusal whose cause is an audit input that the first pass did not find; its reason names the input.
 INPUT_MISSING = "COLLECTION_LEGACY_AUDIT_INPUT_MISSING"
+#: Code of a refusal whose cause is only that a store-mode vault has not written its files out yet; it ends on its own.
+LOG_UNWRITTEN = "COLLECTION_LEGACY_AUDIT_LOG_UNWRITTEN"
 
 
 def _invalid() -> CollectionStoreError:
@@ -699,6 +701,16 @@ class LegacyAuditSpool:
             )
             selected = self._event(profile, collection_id, manifest.audit_head or "")
             if selected is None:
+                from ..vault_store import mode
+
+                if mode.projections_queued(self._root):
+                    raise CollectionStoreError(
+                        LOG_UNWRITTEN,
+                        "the store is still writing its files, and the log does not hold this collection's last "
+                        "change yet; try again in a moment",
+                    )
+                # A log that was written since the scan reads as a change, so the caller scans again.
+                self._recheck()
                 raise CollectionStoreError(
                     "COLLECTION_LEGACY_AUDIT_UNREPRESENTABLE",
                     "audit head has no finite representation",

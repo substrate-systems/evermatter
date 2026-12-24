@@ -74,6 +74,8 @@ def _blocker(error) -> dict:
              "reason": getattr(error, "reason", None) or getattr(error, "detail", None) or str(error)}
     if isinstance(error, legacy_import.LegacyProofError):
         found["check"] = error.check
+    if found["code"] == legacy.LOG_UNWRITTEN:
+        found["retryable"] = True
     return found
 
 
