@@ -62,6 +62,26 @@ def test_a_map_from_older_rows_names_the_state_of_those_rows(served, monkeypatch
     assert marks() == older, "from that map, after one more save"
 
 
+def test_a_catalogue_built_behind_an_index_build_records_its_state(served):  # noqa: F811
+    """Catches a first build that names no state: the next recall then says that rows which follow the vault are old."""
+    served.warm()
+    with closing(working_set_index.WorkingSetIndex(served.root)) as index:
+        current = index.freshness_stamp()
+    with closing(context_catalogue.ContextCatalogue(served.root)) as catalogue:
+        catalogue.reset()
+        assert catalogue.readable() and not catalogue.built(), "control: the next fold is the first build"
+
+    context_catalogue.follow_index_build(served.root)
+    working_set_runtime.join_builds(served.root)
+
+    with closing(context_catalogue.ContextCatalogue(served.root)) as catalogue:
+        assert catalogue.built() and catalogue.freshness_stamp() == current != "", "the first build names its state"
+    _hold_no_map()
+    packet = _recall(served.root, "")
+    assert packet["generation"]["freshness_key"] == current and "index_stale" not in packet["generation"], packet["generation"]
+    assert packet["map"]["stale"] is False
+
+
 def _key(revision: int) -> str:
     """The recorded state of a store, as a recall makes it."""
     return working_set_runtime._key_text((read._stamped_triple(12, revision, "7"), "rules", "access"))
