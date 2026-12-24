@@ -80,6 +80,7 @@ from .vault import (
     batch_atomic_write,
     content_hash,
     document_newline,
+    iter_wikilinks,
     kb_root,
     normalize_body_wikilinks,
     normalize_wikilink,
@@ -158,7 +159,7 @@ def _normalize_frontmatter_wikilinks(
     warnings: list[str] = []
     quoting = header_links.LinkQuoting(fm_text, span=(0, len(fm_text)))
     edits: list[tuple[int, int, str]] = []
-    for m in reversed(list(_YAML_WIKILINK.finditer(fm_text))):
+    for m in reversed(list(iter_wikilinks(_YAML_WIKILINK, fm_text))):
         start, end = m.start() + 2, m.end() - 2
         written = quoting.read(m.start(), fm_text[start:end])
         target, bar, label = written.partition("|")

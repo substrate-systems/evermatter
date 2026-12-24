@@ -925,11 +925,12 @@ def _deferred_capture_reminder(data: object) -> str:
             age = time.time() - marker.stat().st_mtime
         except OSError:
             return ""  # nothing is waiting, the usual case
+        reason = _state_core().read_nudge_file(marker, 16_384).decode("utf-8")
         # Deleted before anything is delivered, so a marker that cannot be deleted is not repeated.
         _state_core().unlink_nudge_file(marker)
         if age > _DEFERRED_REMINDER_MAX_AGE_SEC:
             return ""
-        return _capture_hook().deferred_reminder()
+        return _capture_hook().deferred_reminder(reason)
     except Exception:  # noqa: BLE001 - hook must never break prompt submission
         return ""
 

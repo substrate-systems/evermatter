@@ -140,6 +140,7 @@ import yaml
 
 from . import (
     access,
+    audit_pages,
     call_spans,
     capabilities,
     context_refs,
@@ -368,7 +369,8 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RELEVANCE_LOGS_DIR = logging_config.resolve_log_dir()
 _RELEVANCE_GOLDEN = _REPO_ROOT / "tests" / "golden" / "queries.yaml"
 
-# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths.
+# Matches [[Target]] or [[Target|Alias]]. Target may contain '/' for paths. Scan with
+# `vault.iter_wikilinks`, never `finditer`.
 WIKILINK_PATTERN = re.compile(r"\[\[([^\]\|\n]+?)(?:\|[^\]\n]*)?\]\]")
 
 # Counts row in index.md. Captures (label, optional-subcategory, count).
@@ -796,7 +798,7 @@ def audit(
     with stage('tag_inconsistency') as run:
         if run:
             replaced = source_corrections.silence(vault_root)  # The finding lists every page that uses the tag.
-            findings.extend(_check_tag_inconsistency([page for page in pages if not replaced.covers_page(page)]))
+            findings.extend(_check_tag_inconsistency(page for page in pages if not replaced.covers_page(page)))
     with stage('frontmatter_compliance') as run:
         if run:
             findings.extend(_check_frontmatter_compliance(pages, vault_root, status_basis=status_basis))
@@ -2922,7 +2924,7 @@ def _parse_all(
     keep: Any = _AUDIT_RELEASE_DEFAULT,
     append_only: bool = False,
     select: Callable[[str, bytes | None], bool] | None = None,
-) -> list[find_module.ParsedPage]:
+) -> audit_pages.HeldPages:
     """Parse the admitted Markdown pages in the knowledge base.
 
     `select` runs before authorization: an unselected page is never admitted
@@ -2936,9 +2938,11 @@ def _parse_all(
     admitted = (
         egress.restricted_release_filter(vault_root) if keep is _AUDIT_RELEASE_DEFAULT else keep
     )
-    from . import find_corpus
+    from . import find_corpus, semantic_contract
 
-    pages: list[find_module.ParsedPage] = []
+    pages = audit_pages.HeldPages()
+    # A page's text that the resident semantic corpus already holds is not held again.
+    resident = semantic_contract.resident_pages(vault_root)
     corpus = find_corpus.corpus_pages(
         vault_root, "kb", lambda **walk: find_module._walk_md(kb, **walk),
         lambda path: find_module._parse_page(path, path.stat().st_mtime, vault_root),
@@ -2953,7 +2957,8 @@ def _parse_all(
     for page in foreground_priority.yielding_in_bulk(corpus):
         # A hidden part page is its Source's own text, so no check counts or flags it as a memory.
         if page.part_of is None:
-            pages.append(page)
+            state = resident.get(page.rel_path)
+            pages.append(page, None if state is None else state.body)
     return pages
 
 
@@ -3049,7 +3054,7 @@ def _named_page_lookup(
 
     who = effective_principal()
     admitted = egress.restricted_release_filter(vault_root)
-    parsed = {page.rel_path: page for page in pages}
+    parsed = audit_pages.by_path(pages)
     resolved: dict[str, find_module.ParsedPage | None] = {}
     listings: dict[Path, frozenset[str] | None] = {}
 
@@ -3120,7 +3125,8 @@ def _check_unregistered_entity_types(
     """Surface authored entity kinds/folders absent from the active registry."""
     registry = entity_types_module.load_entity_types(vault_root)
     prefix = managed_join("Entities/")
-    entities: list[tuple[find_module.ParsedPage, str]] = []
+    entities: list[tuple[str, str]] = []
+    page_at = audit_pages.by_path(pages)
     for page in pages:
         request_budget.checkpoint()
         if not page.rel_path.startswith(prefix):
@@ -3128,7 +3134,7 @@ def _check_unregistered_entity_types(
         remainder = page.rel_path[len(prefix):]
         folder, separator, _tail = remainder.partition("/")
         if separator and folder:
-            entities.append((page, folder))
+            entities.append((page.rel_path, folder))
 
     def definition_payload(
         definition: entity_types_module.EntityTypeDefinition,
@@ -3237,23 +3243,26 @@ def _check_unregistered_entity_types(
             return label
         return f"{label}s"
 
-    folder_pages: dict[str, list[find_module.ParsedPage]] = {}
+    folder_paths: dict[str, list[str]] = {}
     folder_spelling: dict[str, str] = {}
     authored_type_counts: dict[str, int] = {}
     authored_type_folder_counts: dict[str, dict[str, int]] = {}
     authored_type_folder_spelling: dict[tuple[str, str], str] = {}
-    unknown_entities: list[tuple[find_module.ParsedPage, str, str]] = []
-    for page, folder in sorted(entities, key=lambda item: item[0].rel_path):
+    unknown_entities: list[tuple[str, str, str]] = []
+    # The folders that an unknown entity type's own finding already exposes.
+    reported_folders: set[str] = set()
+    for path, folder in sorted(entities, key=lambda item: item[0]):
         request_budget.checkpoint()
         key = folder.casefold()
-        folder_pages.setdefault(key, []).append(page)
+        folder_paths.setdefault(key, []).append(path)
         folder_spelling.setdefault(key, folder)
-        raw_type = page.frontmatter.get("entity_type")
+        raw_type = page_at[path].frontmatter.get("entity_type")
         if isinstance(raw_type, str):
             type_id = entity_types_module.normalize_entity_token(raw_type)
             authored_type_counts[type_id] = authored_type_counts.get(type_id, 0) + 1
             if registry.resolve(raw_type) is None:
-                unknown_entities.append((page, folder, type_id))
+                unknown_entities.append((path, folder, type_id))
+                reported_folders.add(key)
                 folder_counts = authored_type_folder_counts.setdefault(type_id, {})
                 folder_counts[key] = folder_counts.get(key, 0) + 1
                 authored_type_folder_spelling.setdefault((type_id, key), folder)
@@ -3275,9 +3284,9 @@ def _check_unregistered_entity_types(
     }
 
     carrier_path_by_type_folder: dict[tuple[str, str], str] = {}
-    for page, folder, type_id in unknown_entities:
+    for path, folder, type_id in unknown_entities:
         request_budget.checkpoint()
-        carrier_path_by_type_folder.setdefault((type_id, folder.casefold()), page.rel_path)
+        carrier_path_by_type_folder.setdefault((type_id, folder.casefold()), path)
 
     def proposal_meta(
         *,
@@ -3321,8 +3330,9 @@ def _check_unregistered_entity_types(
         )
 
     findings: list[AuditFinding] = []
-    for page, folder, type_id in unknown_entities:
+    for path, folder, type_id in unknown_entities:
         request_budget.checkpoint()
+        page = page_at[path]
         raw_type = str(page.frontmatter["entity_type"])
         label = type_id.replace("-", " ").title()
         entry, proposal, reason = proposed_entry(
@@ -3350,22 +3360,17 @@ def _check_unregistered_entity_types(
             )
         )
 
-    for key in sorted(folder_pages):
+    for key in sorted(folder_paths):
         request_budget.checkpoint()
-        members = sorted(folder_pages[key], key=lambda page: page.rel_path)
-        if len(members) < 3 or registry.by_folder.get(key) is not None:
+        paths = sorted(folder_paths[key])
+        if len(paths) < 3 or registry.by_folder.get(key) is not None:
             continue
         # Page-level unknown-type findings already expose this folder. The
         # threshold signal is for registered-looking pages stored under a new
         # folder, so do not duplicate the same proposal on one attention pass.
-        if any(
-            isinstance(page.frontmatter.get("entity_type"), str)
-            and registry.resolve(str(page.frontmatter["entity_type"])) is None
-            for page in members
-        ):
+        if key in reported_folders:
             continue
         folder = folder_spelling[key]
-        paths = [page.rel_path for page in members]
         signal = content_hash("\n".join(paths))[:16]
         type_id = entity_types_module.normalize_entity_token(folder)
         entry, proposal, reason = proposed_entry(
@@ -3536,7 +3541,7 @@ def _check_wikilinks(
         # `[[:space:]]` and similar regex/bash snippets aren't real links.
         request_budget.checkpoint()
         body_masked = _mask_code_spans(page.body)
-        for match in WIKILINK_PATTERN.finditer(body_masked):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, body_masked):
             request_budget.checkpoint()
             target = match.group(1).strip()
             if target.endswith("/"):
@@ -3668,7 +3673,8 @@ def _check_unresolved_source_citations(
     resolver = find_module.writer_resolver_snapshot(root)
     type_basis = note_types.Basis(root)
     findings: list[AuditFinding] = []
-    for page in sorted(pages, key=lambda item: item.rel_path.encode("utf-8")):
+    # Text order is the order of the UTF-8 bytes.
+    for page in audit_pages.in_path_order(pages):
         request_budget.checkpoint()
         if not type_basis.selects(page.page_type, note_types.compiled) or not page.frontmatter.get(
             "sources"
@@ -3826,7 +3832,7 @@ def _extract_wikilinks_from_value(value) -> list[str]:
     """Pull `[[...]]` strings out of a frontmatter value (string / list / nested)."""
     out: list[str] = []
     if isinstance(value, str):
-        for m in WIKILINK_PATTERN.finditer(value):
+        for m in vault_module.iter_wikilinks(WIKILINK_PATTERN, value):
             out.append(m.group(1).strip())
     elif isinstance(value, list):
         for item in value:
@@ -3878,7 +3884,7 @@ def _check_unprocessed_sources(
     type_basis = note_types.Basis(vault_root)
     visible = vault_module.writer_link_visibility(vault_root)
     if lookup is None:
-        lookup = {page.rel_path: page for page in pages}.get
+        lookup = audit_pages.by_path(pages).get
 
     if resolver is None:
 
@@ -4187,7 +4193,7 @@ def _extract_tags(value) -> list[str]:
 
 @call_spans.timed("audit.tag_inconsistency")
 def _check_tag_inconsistency(
-    pages: list[find_module.ParsedPage],
+    pages: Iterable[find_module.ParsedPage],
 ) -> list[AuditFinding]:
     """Detect variant clusters: distinct raw tags that normalize to the same
     key (e.g. `move_in_checklist` vs `move-in-checklist` vs
@@ -5482,7 +5488,8 @@ def _check_derivation_double_counting(
     direct_sources, raw_by_key = _derivation_direct_sources(
         vault_root, pages, resolver or (lambda: find_module.shared_resolver(vault_root))
     )
-    pages_by_canon = {_relevance_canon(page.rel_path): page for page in pages}
+    paths_by_canon = {_relevance_canon(page.rel_path): page.rel_path for page in pages}
+    page_at = audit_pages.by_path(pages)
     max_depth, max_edges = _derivation_traversal_limits()
     budget = _DerivationBudget(max_edges)
     walk_cache: dict[str, _DerivationWalk] = {}
@@ -5499,9 +5506,9 @@ def _check_derivation_double_counting(
         return walk_cache[key]
 
     def display_path(key: str) -> str:
-        page = pages_by_canon.get(key)
-        if page is not None:
-            return page.rel_path
+        path = paths_by_canon.get(key)
+        if path is not None:
+            return path
         raw = raw_by_key.get(key)
         return _derivation_best_effort_path(raw) if raw else key
 
@@ -5518,7 +5525,7 @@ def _check_derivation_double_counting(
         if identity in cycles_reported:
             continue
         cycles_reported.add(identity)
-        origin_page = pages_by_canon.get(key)
+        origin_page = page_at.get(paths_by_canon.get(key, ""))
         cycle_display = [display_path(k) for k in result.cycle_path]
         findings.append(
             AuditFinding(
@@ -6647,8 +6654,8 @@ def _link_targets_observation(
             continue
         if context_refs.stored(text) in aliases or _relevance_canon(text) in path_keys:
             return True
-        wikilinks = WIKILINK_PATTERN.findall(text)
-        if any(_relevance_canon(target) in path_keys for target in wikilinks):
+        wikilinks = vault_module.iter_wikilinks(WIKILINK_PATTERN, text)
+        if any(_relevance_canon(link.group(1)) in path_keys for link in wikilinks):
             return True
     return False
 
@@ -6798,7 +6805,7 @@ def _check_unreflected_observations(
         }
     historical_pages: dict[str, tuple[str, str, Any]] = {}
     compiled_prefixes = _compiled_area_prefixes(root)
-    for page in sorted(pages, key=lambda page: page.rel_path):
+    for page in audit_pages.in_path_order(pages):
         request_budget.checkpoint()
         if not (
             page.rel_path.startswith(compiled_prefixes)
@@ -7979,7 +7986,7 @@ def _check_supersession_integrity(
         return None
 
     findings: list[AuditFinding] = []
-    in_scope: list[find_module.ParsedPage] = []
+    in_scope: list[str] = []
     resolved_edges: list[tuple[str, str]] = []  # (older, newer)
 
     for page in pages:
@@ -7988,7 +7995,7 @@ def _check_supersession_integrity(
             continue
         if access.access_tier(vault_root, page.rel_path) != access.TIER_READ_WRITE:
             continue
-        in_scope.append(page)
+        in_scope.append(page.rel_path)
         for pointer in _SUPERSESSION_POINTERS:
             request_budget.checkpoint()
             for raw in getattr(page, pointer):
@@ -8043,7 +8050,7 @@ def _check_supersession_integrity(
                     resolved_edges.append((older, newer))
 
     findings.extend(_multi_headed_chain_findings(
-        in_scope, resolved_edges, source_corrections.silence(vault_root)))
+        audit_pages.by_path(pages, in_scope), resolved_edges, source_corrections.silence(vault_root)))
     # Deterministic: path, then the partition that distinguishes two defects on
     # one page. Nothing here has an age or an urgency to order by.
     findings.sort(key=lambda f: (f.path, str((f.meta or {}).get("review_partition"))))
@@ -8051,7 +8058,7 @@ def _check_supersession_integrity(
 
 
 def _multi_headed_chain_findings(
-    pages: list[find_module.ParsedPage],
+    by_path: Mapping[str, find_module.ParsedPage],
     edges: list[tuple[str, str]],
     replaced: source_corrections.Silence,
 ) -> list[AuditFinding]:
@@ -8061,7 +8068,6 @@ def _multi_headed_chain_findings(
     """
     if not edges:
         return []
-    by_path = {page.rel_path: page for page in pages}
     parent: dict[str, str] = {}
 
     def _find(node: str) -> str:
@@ -8193,7 +8199,7 @@ def _inbound_degree(pages: list[find_module.ParsedPage]) -> dict[str, int]:
             continue
         self_key = _relevance_canon(page.rel_path)
         targets: set[str] = set()
-        for match in WIKILINK_PATTERN.finditer(page.body):
+        for match in vault_module.iter_wikilinks(WIKILINK_PATTERN, page.body):
             target = managed_relative(match.group(1).strip()).lstrip("/")
             if target:
                 targets.add(_relevance_canon(target))
@@ -8687,7 +8693,7 @@ def _asserted_fix() -> str:
 
 
 def _asserted_contradictions(
-    eligible: dict[str, find_module.ParsedPage],
+    eligible: Mapping[str, find_module.ParsedPage],
     pairs: list[tuple[str, str]],
 ) -> tuple[list[AuditFinding], set[tuple[str, str]]]:
     """Authored `contradicts` edges as contradiction findings, plus their pair keys.
@@ -9275,13 +9281,13 @@ def _check_corpus_contradictions(
         # the eligibility walk this category used to skip entirely.
         return []
     type_basis = note_types.Basis(vault_root)
-    eligible: dict[str, find_module.ParsedPage] = {
-        page.rel_path: page
+    eligible = audit_pages.by_path(pages, [
+        page.rel_path
         for page in pages
         if _is_active_compiled_rw(
             vault_root, page, status_basis=status_basis, type_basis=type_basis
         )
-    }
+    ])
     asserted, asserted_keys = _asserted_contradictions(eligible, pairs)
     return asserted + _proximity_contradictions(
         vault_root, eligible, today=today, exclude=asserted_keys, sense_scope=sense_scope
@@ -9290,7 +9296,7 @@ def _check_corpus_contradictions(
 
 def _proximity_contradictions(
     vault_root: Path,
-    eligible: dict[str, find_module.ParsedPage],
+    eligible: Mapping[str, find_module.ParsedPage],
     *,
     today: dt.date | None = None,
     exclude: set[tuple[str, str]] | None = None,

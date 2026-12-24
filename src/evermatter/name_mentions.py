@@ -23,9 +23,8 @@ from functools import cache
 from pathlib import Path
 from typing import Any
 
-from linkify_it import LinkifyIt
-
 from . import entity_recurrence, entity_types, markdown_regions, media_engines
+from .address_spans import address_spans
 from .governance.principal import owner_local_producer
 from .vocabulary import instances
 from .vocabulary.registry import RegistryError
@@ -314,20 +313,9 @@ def prose_regions(text: str, *, excluded: Sequence[Span] = ()) -> ProseRegions:
         *markup.prose_exclusions,
         *(match.span() for match in links),
         *((marker.start, marker.end) for marker in markers),
-        *((match.index, match.last_index) for match in (_linkify().match(text) or ())),
+        *address_spans(text),
     ]
     return ProseRegions(merge_masks(spans), tuple(match.group(1).strip() for match in links))
-
-
-_THREAD = threading.local()
-
-
-def _linkify() -> LinkifyIt:
-    """This thread's matcher. Building one costs a regex compile, and match state lives on the instance."""
-    matcher = getattr(_THREAD, "linkify", None)
-    if matcher is None:
-        matcher = _THREAD.linkify = LinkifyIt()
-    return matcher
 
 
 def merge_masks(spans: Iterable[Span]) -> tuple[Span, ...]:

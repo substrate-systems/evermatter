@@ -185,7 +185,7 @@ def _rewrite_links(
     # An origin carrier is recorded data: a link inside one keeps its bytes.
     inside_carrier = provenance.in_carrier(text)
 
-    for match in semantic_writes.MOVE_WIKILINK_PATTERN.finditer(text):
+    for match in vault.iter_wikilinks(semantic_writes.MOVE_WIKILINK_PATTERN, text):
         if inside_carrier(match.start(), match.end()):
             continue
         raw = quoting.read(match.start(), match.group(1)).strip()

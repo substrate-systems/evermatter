@@ -8,6 +8,7 @@ and an `sh` that is the shell under test.
 from __future__ import annotations
 
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -22,9 +23,13 @@ SOURCE = package_skills._SKILL_SRC / "references" / "upload-block.md"
 URL_WORD, TICKET_WORD, FILE_WORD = "'URL'", "'TICKET'", "'/absolute/path/of/the/file'"
 
 
-def built() -> str:
-    """The reference as a build writes it: constants and digest filled."""
-    return package_skills.render_shipped_markdown(SOURCE.read_text(encoding="utf-8"))
+def built(change: tuple[str, str] | None = None) -> str:
+    """The reference as a build writes it: constants and digest filled. `change` makes it another version's."""
+    text = SOURCE.read_text(encoding="utf-8")
+    if change is not None:
+        assert text.count(change[0]) == 1, change[0]
+        text = text.replace(*change)
+    return package_skills.render_shipped_markdown(text)
 
 
 def run_command(markdown: str) -> str:
@@ -54,7 +59,10 @@ class Sandbox:
 
     @property
     def block_file(self) -> Path:
-        return self.home / ".evermatter" / "upload-block.sh"
+        """The private file that this skill's run command reads."""
+        name = re.search(r'f="\$HOME/\.evermatter/([^"/]+)"', run_command(self.markdown))
+        assert name, self.markdown
+        return self.home / ".evermatter" / name.group(1)
 
     def install(self, text: str | None = None, *, newline: str = "\n") -> Path:
         """What the agent does on first use: the private folder, then the block's text into its file."""
