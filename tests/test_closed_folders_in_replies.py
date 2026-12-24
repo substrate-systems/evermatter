@@ -11,7 +11,15 @@ from typing import Any
 
 from _vault_backend import coordinator_url as coordinator_url
 from _vault_backend import vault_backend as vault_backend
-from test_access_doors import _from_the_difference, _logged, _owner, _scrubbed, _told, _twins
+from test_access_doors import (
+    _from_the_difference,
+    _logged,
+    _owner,
+    _regraph,
+    _scrubbed,
+    _told,
+    _twins,
+)
 from test_derived_identifier_egress import KB, NOTES, _page
 
 from evermatter import context_views
@@ -117,3 +125,36 @@ def test_an_import_run_answers_for_a_file_closed_after_the_scan_as_for_one_that_
     assert not parted, "\n\n".join(f"step {step}: {_from_the_difference(told[0][step], told[1][step])}\n  gone: "
                                    f"{_from_the_difference(told[1][step], told[0][step])}" for step in parted)
     assert (vaults[0] / draft).read_text(encoding="utf-8") == files[draft]
+
+
+LISTS = [
+    *(("review_memory", {"mode": mode, "limit": 50}) for mode in (
+        "attention", "activation", "stale", "contradiction", "unprocessed-sources", "relation-debt", "relation-queue")),
+    ("review_memory", {"mode": "audit", "detail": "full"}),
+    ("review_memory", {"mode": "upkeep"}),
+    ("review_memory", {"mode": "evolution", "query": "harbour"}),
+    *(("maintain_memory", {"mode": mode, "dry_run": True}) for mode in ("fix", "backfill-ids")),
+    *(("maintain_memory", {"mode": mode}) for mode in ("capture-metadata", "tag-variants", "path-variants")),
+    ("manage_memory_file", {"operation": "list", "path": KB, "recursive": True}),
+]
+
+
+def test_a_list_answers_for_a_page_closed_later_as_for_one_that_is_gone(tmp_path: Path) -> None:
+    """Each list read the page before. An index row that is left behind may still name it, as for a deleted page."""
+    link = "See [[missing-page]] and [[lantern]].\n\n- [decision] Tide is at noon. ^one"
+    closed = {
+        CLOSED: _page("Harbour", f"{SECRET}. {link}", type="insight", status="active", updated="2020-01-01", tags=["quays"]),
+        f"{KB}/Sources/Articles/Closed/tide.md": _page("Tide", SECRET, type="source"),
+    }
+    rules = RULES + "  - Sources/Articles/Closed\n"
+    vaults = tuple(_twins(tmp_path / name, "readonly: []\n", closed, _open())[0] for name in ("closed", "gone"))
+    for vault in vaults:
+        answers = [_owner(vault, *call) for call in LISTS]
+        assert "Closed/" in json.dumps(answers), "the lists must know the page before"
+        (vault / KB / "_access.yaml").write_text(rules, encoding="utf-8")
+    for path in closed:
+        (vaults[1] / path).unlink()
+    for vault in vaults:
+        _regraph(vault)
+    faults = _told(vaults, LISTS)
+    assert not faults, "\n\n".join(faults)

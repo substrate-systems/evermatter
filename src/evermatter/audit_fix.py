@@ -408,11 +408,9 @@ def _plan_sidecar_repairs(
         # layer refuses (excluded/readonly) rather than the stricter read-write
         # test the compiled-page passes use, or this would skip every sidecar. The
         # binary itself — the actual evidence — is never touched.
-        if access.access_tier(vault_root, rel) in (
-            access.TIER_EXCLUDED,
-            access.TIER_READONLY,
-        ):
-            report.skipped_readonly += 1
+        tier = access.access_tier(vault_root, rel)
+        if tier in (access.TIER_EXCLUDED, access.TIER_READONLY):
+            report.skipped_readonly += tier == access.TIER_READONLY  # An excluded page is in no count.
             continue
         try:
             original, guard = read_guarded_text(vault_root, sidecar)
@@ -571,10 +569,9 @@ def _plan_content(vault_root: Path, report: AuditFixReport, today_iso: str) -> l
         # so a handful of readonly pages blocked every writeable page beside
         # them, leaving the fixer permanently unusable on any vault that
         # marks a subtree readonly.
-        if access.access_tier(vault_root, md.relative_to(vault_root).as_posix()) != (
-            access.TIER_READ_WRITE
-        ):
-            report.skipped_readonly += 1
+        tier = access.access_tier(vault_root, md.relative_to(vault_root).as_posix())
+        if tier != access.TIER_READ_WRITE:
+            report.skipped_readonly += tier != access.TIER_EXCLUDED  # An excluded page is in no count.
             continue
         try:
             original, original_guard = read_guarded_text(vault_root, md)

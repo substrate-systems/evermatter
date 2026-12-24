@@ -2683,9 +2683,24 @@ def purge_corrupt_semantic_recall_isolation_rows(
 def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
     findings: list[AuditFinding] = []
     census = semantic_recall_isolation_census(vault_root)
+    indexable = access.indexable_filter(vault_root)[1]
+
+    def missing(path: str, component: str) -> AuditFinding:
+        return AuditFinding(
+            category="semantic_recall_isolation",
+            severity="warn",
+            path=path,
+            detail="missing Markdown remains in a semantic sidecar",
+            proposed_fix="Run `reconcile` to purge stale derived rows.",
+            meta={"component": component, "state": "missing"},
+        )
+
     for item in census.safe_dicts():
         request_budget.checkpoint()
         component = item["component"]
+        if indexable is not None and not indexable(item["path"]):
+            findings.append(missing(item["path"], component))
+            continue
         findings.append(
             AuditFinding(
                 category="semantic_recall_isolation",
@@ -2710,16 +2725,7 @@ def _check_semantic_recall_isolation(vault_root: Path) -> list[AuditFinding]:
         )
     for row in census.missing_rows:
         request_budget.checkpoint()
-        findings.append(
-            AuditFinding(
-                category="semantic_recall_isolation",
-                severity="warn",
-                path=str(row.path),
-                detail="missing Markdown remains in a semantic sidecar",
-                proposed_fix="Run `reconcile` to purge stale derived rows.",
-                meta={"component": row.component, "state": "missing"},
-            )
-        )
+        findings.append(missing(str(row.path), row.component))
     for component, remaining in census.truncation.items():
         request_budget.checkpoint()
         findings.append(
@@ -3503,7 +3509,13 @@ def _check_wikilinks(
     names_to_paths: dict[str, list[str]] = {}  # bare filename (no ext) → vault-rel paths
     titles_to_paths: dict[str, list[str]] = {}  # title_key(frontmatter title) → paths
     from . import find_corpus
+    from .governance import egress
 
+    # A page that the caller may not see, or that lies in an `excluded` folder, is no target: a link to it is a link
+    # to a page that does not exist.
+    visible = access.outside_excluded(vault_root, (
+        egress.restricted_release_filter(vault_root) if egress.caller_restricted(vault_root) else None
+    ))
     for source in find_corpus.corpus_sources(
         vault_root, "vault", lambda **walk: vault_module.walk_vault_md(vault_root, **walk)
     ):
@@ -3512,6 +3524,8 @@ def _check_wikilinks(
         try:
             rel = md_path.relative_to(vault_root).as_posix()
         except ValueError:
+            continue
+        if visible is not None and not visible(rel):
             continue
         no_ext = rel.removesuffix(".md")
         full_paths.add(no_ext)
@@ -3528,15 +3542,7 @@ def _check_wikilinks(
         if isinstance(title, str) and title.strip():
             titles_to_paths.setdefault(vault_module.title_key(title), []).append(no_ext)
 
-    from .governance import egress
-
-    # A path that a moved page left resolves to that page, as the resolver's own step decides,
-    # among the pages the caller may see.
-    visible = (
-        egress.restricted_release_filter(vault_root)
-        if egress.caller_restricted(vault_root)
-        else None
-    )
+    # A path that a moved page left resolves to that page, as the resolver's own step decides.
     resolver: vault_module.WikilinkResolver | None = None
 
     def prior_claimants(target: str) -> list[str]:
