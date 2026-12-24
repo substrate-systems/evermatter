@@ -12,7 +12,7 @@ A small test gave agents the best word matches of the named pages in place of th
 
 - **A recall gives fitting lines of the first pages that it names.** A new block `page_lines` holds the lines of up to eight named pages that share the rarest words with the request, the strongest first.
 - **A line is a whole list item or paragraph.** One that is too long is cut between sentences and marked. Each page says whether it holds more than is shown.
-- **The cut to size keeps the lines longest.** They take at most two fifths of the reply. A page that gives lines is not listed a second time.
+- **The cut to size stays as it is, and the lines come after it.** They take the room of leads: a page that gives lines is not listed a second time, and other leads shrink to their title and ref. When that is too little, the agenda shows its counts. Rules, rows, positions, limits and skills never give way.
 - **The next step points at the lines.** It lets a listed skill that covers the turn go first. Then it says to answer from a line that settles the request, and to open the page before relying on a part or saying that memory does not hold it.
 - **A line keeps its standing.** A replaced, expired, unsure or disputed line says so. A caller gets no line that a read of the page would withhold.
 - **It ships off.** One setting switches the block and its next step together, for both engines.
@@ -26,8 +26,8 @@ A small test gave agents the best word matches of the named pages in place of th
 
 ## Impact
 
-- `src/evermatter/page_lines.py` (new) builds the block in `commands.op_activate_context`, before the next step is chosen and before the terminal filter.
-- `recall_summary` keeps the block with its marks in the compact reply, `recall_fit` cuts it by lines and last, and `read_next_action` gains one state.
+- `src/evermatter/page_lines.py` (new) builds the block in `commands.op_activate_context`, before the terminal filter.
+- `recall_summary` keeps the block with its marks in the compact reply, `recall_fit` puts it into the reply that it has cut, and `read_next_action` gains one state.
 - The hook that prints a recall into a session prints the lines.
 - The engine gains the same part in `native/read-engine/src/recall/lines.rs`. Until it exists there, an activation with the setting on is served by Python.
 - No tool argument and no stored format changes.

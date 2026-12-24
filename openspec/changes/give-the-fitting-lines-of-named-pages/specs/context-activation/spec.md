@@ -68,33 +68,61 @@ The block SHALL be built before the terminal filter, and the filter SHALL decide
 - **WHEN** a page's release is withdrawn after its lines were read and before the reply leaves
 - **THEN** the reply holds none of its lines
 
-### Requirement: A cut reply keeps the lines longest
+### Requirement: Lines come after the cut and push out no rule, row or limit
 
-When the connector cuts a reply to `max_chars`, `page_lines` SHALL take at most two fifths of it and SHALL yield by single lines, the weakest first, after every lead. A lead or slice item whose page has lines SHALL yield before any other. Rows and positions SHALL be the ones that the cut reply holds with the setting off. No other block SHALL change in a reply that is not cut.
+The connector's compact reply with lines SHALL be the reply with the setting off with `page_lines` put into it, at most `max_chars` long. `page_lines` SHALL take at most two fifths of `max_chars`. Only the leads, the slice and the agenda SHALL give room. Every other field except `next_action` and the continuity token SHALL be equal in both replies.
 
 #### Scenario: A default reply
 
 - **WHEN** a recall at the default size names six pages and one line on the third answers the request
 - **THEN** the reply holds that line whole and is at most `max_chars` long
 
+#### Scenario: Rules in force
+
+- **WHEN** the reply with the setting off holds three rules in force and fills `max_chars`
+- **THEN** the reply with lines holds the same three rules with the same text
+
+#### Scenario: No line fits
+
+- **WHEN** not even the strongest line fits by these steps
+- **THEN** the reply is the one with the setting off
+
+### Requirement: Leads and then the agenda give room to the lines
+
+Room SHALL come in this order, and only as far as more lines fit by it. A lead or slice item whose page has a line in the reply leaves its list, and its entry carries the lead's links, recording passage and marks. The other leads and slice items lose descriptions and links, and the links are counted as omitted. The agenda shows its counts and is named in `omitted`.
+
 #### Scenario: A page gives lines
 
-- **WHEN** a reply is cut and a lead's page has lines
-- **THEN** the page stands in `page_lines` and not a second time among the leads
+- **WHEN** a lead with links and a recording passage has a line in the reply
+- **THEN** the page stands in `page_lines` with these links and that passage, and not a second time among the leads
 
-#### Scenario: Full detail
+#### Scenario: A lead without lines
 
-- **WHEN** a caller asks for `response_detail="full"` and the reply holds lines
-- **THEN** the skills list, the slice and the leads are whole
+- **WHEN** the lines need the room of a lead whose own page gave no line
+- **THEN** the lead keeps its title, its ref and its marks, and its links are counted as omitted
+
+#### Scenario: The agenda gives way
+
+- **WHEN** more lines fit only with the agenda as its counts
+- **THEN** the agenda shows its counts, `limits` says so, and `omitted` names it
 
 #### Scenario: A new memory with few pages
 
 - **WHEN** a memory holds five pages and no skills, and a named page holds the answer in a list item
 - **THEN** the first reply holds that list item
 
+### Requirement: A reply that is not cut keeps every other block
+
+For REST, the CLI and full detail, `page_lines` SHALL be added to the reply and no other block SHALL change.
+
+#### Scenario: Full detail
+
+- **WHEN** a caller asks for `response_detail="full"` and the reply holds lines
+- **THEN** the skills list, the slice, the leads and the agenda are whole
+
 ### Requirement: The next step points at the lines
 
-When the reply holds `page_lines` and no state above `skill_check` applies, `next_action.state` SHALL be `page_lines`. Its text SHALL let a listed skill that covers the turn go first, say to answer from a line that settles the request, and say to open the page before relying on a part or calling the answer absent.
+The next step SHALL be chosen without regard to the lines. When the final reply holds a line and the chosen step sends the agent to the catalogue, to a lead, to a related page or to a second recall for what was cut, `next_action.state` SHALL be `page_lines` instead. Any other step SHALL stay. The text SHALL let a listed skill that covers the turn go first, say to answer from a line that settles the request, and say to open the page before relying on a part or calling the answer absent.
 
 #### Scenario: Pages and no fitting method
 
@@ -106,18 +134,23 @@ When the reply holds `page_lines` and no state above `skill_check` applies, `nex
 - **WHEN** a reply holds lines and a method was selected for the turn
 - **THEN** `next_action.state` is `method_selected`
 
+#### Scenario: A cut reply
+
+- **WHEN** the reply with the setting off says to ask again with more `max_chars`, and lines are put into it
+- **THEN** `next_action.state` is `page_lines`, and `limits` still says that the reply was cut
+
 ### Requirement: A reply without lines speaks of none
 
-When no line is left after the filter or the cut, the next step SHALL be the one of the same reply with the setting off. While the reply holds lines, `user_summary` SHALL NOT say that nothing was found.
+When no line is left after the filter or none fits, the reply SHALL be the one with the setting off, with the same next step, at every door. While the reply holds lines, `user_summary` SHALL NOT say that nothing was found.
 
 #### Scenario: The filter withholds every line
 
-- **WHEN** the terminal filter removes all lines of the block
+- **WHEN** the terminal filter removes all lines of the block in a REST reply
 - **THEN** `next_action.state` is the state that the same reply has with the setting off
 
 ### Requirement: The session hook prints page lines
 
-The hook that prints a recall into a session SHALL print the lines of `page_lines` with their page and their marks, at most 1,500 characters, and SHALL say how many it left out.
+The hook that prints a recall into a session SHALL print the lines of `page_lines` with their page and their marks, at most 1,500 characters beside the room of the other blocks, and SHALL say how many it left out.
 
 #### Scenario: A session that recalls through the hook
 

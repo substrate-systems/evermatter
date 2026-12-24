@@ -4,7 +4,7 @@
 
 ### Requirement: The catalogue's turn points the agent at it
 
-On the turn that lists catalogue items, `next_action` SHALL point to the catalogue with `skill_check` unless a higher priority action applies. With `page_lines`, the state SHALL be `page_lines`. Resets, review-due stances, cut reads of strongly reached Records collections, selected items and budget cuts of task context, positions or topic profiles take priority. Such a budget cut SHALL give `task_refresh` instead, or `search_memory` when the recall found no lead and kept nothing earlier.
+On the turn that lists catalogue items, `next_action` SHALL point to the catalogue with `skill_check` unless a higher priority action applies. When the final reply holds `page_lines`, their state SHALL take the place of `skill_check`. Resets, review-due stances, cut reads of strongly reached Records collections, selected items and budget cuts of task context, positions or topic profiles take priority. Such a budget cut SHALL give `task_refresh` instead, or `search_memory` when the recall found no lead and kept nothing earlier.
 
 #### Scenario: The catalogue's turn points at the catalogue
 
