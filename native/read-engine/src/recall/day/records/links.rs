@@ -1,10 +1,10 @@
 //! The Records collections that the pages of a recall's leads link (`records_digest.linked_collections`).
 //!
 //! Python compares the leads' links with the names of every Records manifest on each recall. Here those names are held
-//! until the activation index changes.
+//! as long as the anchors that they come from.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use rusqlite::OptionalExtension;
 use serde::Deserialize;
@@ -31,8 +31,8 @@ pub struct Rules {
 }
 
 /// The names and the paths of the Records manifests that the activation index knows.
+#[derive(Default)]
 struct Names {
-    token: (i64, i64, i64),
     paths: Vec<String>,
     /// By the title and by the folder's name, normalized.
     by_name: HashMap<String, BTreeSet<usize>>,
@@ -40,14 +40,16 @@ struct Names {
     by_path: HashMap<String, Vec<(usize, bool)>>,
 }
 
-fn names(anchors: &Anchors) -> Arc<Names> {
-    static KNOWN: Mutex<Option<Arc<Names>>> = Mutex::new(None);
+fn names(anchors: &Arc<Anchors>) -> Arc<Names> {
+    type Known = Option<(Weak<Anchors>, Arc<Names>)>;
+    static KNOWN: Mutex<Known> = Mutex::new(None);
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(held) = known.as_ref().filter(|held| held.token == anchors.token) {
-        return held.clone();
+    if let Some((of, held)) = &*known {
+        if of.upgrade().is_some_and(|of| Arc::ptr_eq(&of, anchors)) {
+            return held.clone();
+        }
     }
-    let mut names =
-        Names { token: anchors.token, paths: Vec::new(), by_name: HashMap::new(), by_path: HashMap::new() };
+    let mut names = Names::default();
     for anchor in anchors.rows.iter().filter(|anchor| anchor.kind == "collection" && !anchor.path.is_empty()) {
         let at = names.paths.len();
         let folder = anchor.path.contains('/').then(|| folder(&anchor.path)).unwrap_or_default();
@@ -65,7 +67,7 @@ fn names(anchors: &Anchors) -> Arc<Names> {
         names.paths.push(anchor.path.clone());
     }
     let names = Arc::new(names);
-    *known = Some(names.clone());
+    *known = Some((Arc::downgrade(anchors), names.clone()));
     names
 }
 

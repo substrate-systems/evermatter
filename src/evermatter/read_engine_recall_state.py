@@ -377,6 +377,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
         read_engine_recall_day,
         read_engine_recall_units,
         read_engine_recall_work,
+        read_engine_settings,
         working_set_index,
     )
     from .governance import egress
@@ -389,6 +390,7 @@ def recall_frame_state(root: Path, args: Mapping[str, Any]) -> dict[str, Any]:
     with read.request_snapshot(root), prominence.request_scope(root), basis(root) as schema:
         return {
             "schema": schema,
+            "left_by": read_engine_settings.leaves_recall(),
             "files": {"activation": working_set_index.SIDECAR_NAME, "catalogue": context_catalogue.SIDECAR_NAME},
             "stamp": _stamp(root),
             "language": _language(root),

@@ -257,6 +257,16 @@ pub struct StoreRef {
     pub files: BTreeMap<PathBuf, FileIdentity>,
 }
 
+/// Where a file lies, and which one it is: a file that is renamed to that path is another one.
+pub type Place = (PathBuf, Option<FileIdentity>);
+
+impl StoreRef {
+    /// The place of the file `name`. What is kept of its rows between requests is kept under it.
+    pub fn place(&self, name: &Path) -> Place {
+        (self.root.join(name), self.files.get(name).copied())
+    }
+}
+
 /// The files of a vault's read gate (`read_gate` in Python).
 #[derive(Clone, Debug, Deserialize)]
 pub struct GateRef {

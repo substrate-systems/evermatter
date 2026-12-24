@@ -25,9 +25,11 @@ _WHOLE = ("anchor", "pending_write_refs", "include_timings")  # nosemgrep: ep-wo
 
 def known_refusal(arguments: dict[str, Any]) -> str | None:
     """Why the engine refuses this recall whatever the vault holds, or why this door cannot frame it. Otherwise None."""
-    from . import read_door_state
+    from . import read_door_state, read_engine_settings
     from .read_door_process import DOOR
 
+    if read_engine_settings.leaves_recall():
+        return "surface"
     # An empty anchor is one that Python reads too.
     if any(arguments.get(name) not in (None, False) for name in _WHOLE):
         return "args_unported"

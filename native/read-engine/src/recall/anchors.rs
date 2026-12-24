@@ -1,6 +1,6 @@
 //! The activation index (`working_set_index.py`): the anchors a turn can reach, by the words that name them.
 //!
-//! Loaded whole and kept until the sidecar's write token changes, as Python keeps its rows.
+//! Loaded whole and kept until the sidecar's write token changes, as Python keeps its rows, or another file is there.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
@@ -8,9 +8,8 @@ use std::sync::{Arc, Mutex};
 use rusqlite::{Connection, OptionalExtension};
 use serde::Deserialize;
 
-use crate::protocol::Reason;
-
-use super::catalogue::token;
+use crate::protocol::{Place, Reason};
+use crate::resident::matrix::Token;
 
 /// `read_engine_recall_state._anchors`.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
@@ -45,7 +44,7 @@ pub struct Anchor {
 }
 
 pub struct Anchors {
-    pub token: (i64, i64, i64),
+    pub token: Token,
     /// In `anchor_id` order.
     pub rows: Vec<Anchor>,
     at: HashMap<String, usize>,
@@ -57,16 +56,11 @@ impl Anchors {
     pub fn get(&self, id: &str) -> Option<&Anchor> {
         self.at.get(id).map(|&at| &self.rows[at])
     }
-
-    /// `json.dumps(list(index.token()))`, the form that the catalogue records.
-    pub fn written_token(&self) -> String {
-        let (epoch, generation, instance) = self.token;
-        format!("[{epoch}, {generation}, {instance}]")
-    }
 }
 
-pub fn anchors(conn: &Connection, shape: &Shape) -> Result<Arc<Anchors>, Reason> {
-    static KNOWN: Mutex<Option<(Shape, Arc<Anchors>)>> = Mutex::new(None);
+pub fn anchors(conn: &Connection, place: &Place, shape: &Shape) -> Result<Arc<Anchors>, Reason> {
+    type Known = Option<(Place, Shape, Arc<Anchors>)>;
+    static KNOWN: Mutex<Known> = Mutex::new(None);
     let lost = |_: rusqlite::Error| Reason::StoreError;
     let schema: Option<i64> = conn
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |row| row.get(0))
@@ -75,15 +69,15 @@ pub fn anchors(conn: &Connection, shape: &Shape) -> Result<Arc<Anchors>, Reason>
     if schema != Some(shape.schema) {
         return Err(Reason::VersionMismatch);
     }
-    let token = token(conn).map_err(lost)?;
+    let token = Token::read(conn).map_err(lost)?;
     let known = || KNOWN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    if let Some((by, anchors)) = known().as_ref() {
-        if anchors.token == token && by == shape {
+    if let Some((from, by, anchors)) = known().as_ref() {
+        if from == place && anchors.token == token && by == shape {
             return Ok(anchors.clone());
         }
     }
     let read = Arc::new(load(conn, shape, token).map_err(lost)?);
-    *known() = Some((shape.clone(), read.clone()));
+    *known() = Some((place.clone(), shape.clone(), read.clone()));
     Ok(read)
 }
 
@@ -101,7 +95,7 @@ pub fn behind(conn: &Connection, freshness_key: &str, projects: &str) -> Result<
         || meta("store_unread")?.is_some_and(|unread| !unread.is_empty()))
 }
 
-fn load(conn: &Connection, shape: &Shape, token: (i64, i64, i64)) -> rusqlite::Result<Anchors> {
+fn load(conn: &Connection, shape: &Shape, token: Token) -> rusqlite::Result<Anchors> {
     let mut aliases = lists(conn, "SELECT anchor_id, alias FROM anchor_aliases ORDER BY anchor_id, alias")?;
     let mut categories = lists(conn, "SELECT anchor_id, category FROM anchor_categories ORDER BY anchor_id, category")?;
     let mut terms = lists(conn, "SELECT anchor_id, term FROM anchor_term_rows ORDER BY anchor_id, term")?;
@@ -171,4 +165,50 @@ fn lists(conn: &Connection, sql: &str) -> rusqlite::Result<HashMap<String, Vec<S
         held.entry(row.get(0)?).or_default().push(row.get(1)?);
     }
     Ok(held)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use crate::protocol::FileIdentity;
+
+    use super::*;
+
+    /// An index with one anchor. Its state is the same whatever the anchor's title.
+    fn index(title: &str, schema: i64) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(&format!(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY, value);
+             INSERT INTO meta VALUES ('schema_version', 7), ('epoch', 1), ('generation', 4), ('instance', 9);
+             CREATE TABLE anchor_aliases (anchor_id TEXT, alias TEXT);
+             CREATE TABLE anchor_categories (anchor_id TEXT, category TEXT);
+             CREATE TABLE anchor_term_rows (anchor_id TEXT, term TEXT);
+             CREATE TABLE anchor_entity_types (anchor_id TEXT, entity_type TEXT);
+             CREATE TABLE anchor_relationships (anchor_id TEXT, relationship TEXT);
+             CREATE TABLE anchor_rows (anchor_id TEXT, row_ref TEXT);
+             CREATE TABLE anchor_links (anchor_id TEXT, other_path TEXT, relation_type TEXT, direction TEXT);
+             CREATE TABLE term_anchor_counts (term TEXT, anchor_count INTEGER);
+             CREATE TABLE anchors (anchor_id TEXT, path TEXT, ref TEXT, title TEXT, kind TEXT, lifecycle TEXT, signature TEXT);
+             INSERT INTO anchors VALUES ('oil', 'oil.md', NULL, '{title}', 'entity', 'active', '');
+             PRAGMA schema_version = {schema};",
+        ))
+        .unwrap();
+        conn
+    }
+
+    /// An index that is put back from a copy counts on to a number that it had before. Rows that are kept by the number
+    /// alone hide each page that was saved since, and the reply says that nothing is missing.
+    #[test]
+    fn the_anchors_are_kept_for_one_file_and_for_its_own_schema_number() {
+        let shape = Shape { schema: 7, not_neighbours: HashSet::new() };
+        let title = |conn: &Connection, ino: u64| {
+            let place = (PathBuf::from("index"), Some(FileIdentity { dev: 1, ino }));
+            anchors(conn, &place, &shape).unwrap().rows[0].title.clone()
+        };
+        assert_eq!(title(&index("Sable oil", 40), 1), "Sable oil");
+        assert_eq!(title(&index("Ivory oil", 40), 1), "Sable oil", "control: nothing tells these two states apart");
+        assert_eq!(title(&index("Ivory oil", 41), 1), "Ivory oil", "put back into the same file");
+        assert_eq!(title(&index("Amber oil", 41), 2), "Amber oil", "another file at the same path");
+    }
 }
