@@ -290,12 +290,20 @@ in `known` and up to ten `wordings` in which it is stored. It answers only the o
 1. Read every text under `to_read` yourself, and call again with `next` until none is left. A linked text can say
    the same in other words, which no search for letters finds.
 2. Drop lookalikes, such as a person with a similar name.
-3. Mark the exact sentence in each place and leave the others. The wordings themselves also go, as whole words, from
-   the titles and file names of the pages you mark, from links to them, and from logs and stored replies that nobody
-   marks, so tell the person. A longer word that holds them stays: give each form with an ending as a wording.
-4. Show the person what you marked, what would remain, and how many files were not checked.
+3. Mark the exact sentence in each place whose text is shown and leave the others. The wordings themselves also go, as
+   whole words, from the titles and file names of the pages you mark, from links to them, and from logs and stored
+   replies that nobody marks, so tell the person. A longer word that holds them stays: give each form with an ending as
+   a wording. Keys, tokens and places whose text is never shown are also found by whole words alone.
+4. No sentence can be cut in a place that is named without its text because a folder is closed. Tell the person how
+   many there are and the two ways out. Either the owner opens the folder and you search again; while it is open, every
+   assistant that uses this memory can read and find everything in it. Or a save, a bin entry or another thing that may
+   go whole is marked whole, unseen. A removal never changes or deletes a file that stands in a closed or
+   write-protected folder: the owner lifts the protection first.
+5. Show the person what you marked, what would remain, each found place that you left unmarked, and how many files were
+   not checked.
 
 This release can find but not yet remove, so say that nothing was removed. Do not save the words again, nor a note
-that the person asked. The most you may ever claim, once a removal has run: the words are gone wherever they were
-found as whole words; a text without a link to these pages that says it in other words could still be there and was
-not read.
+that the person asked. The most you may ever claim, once a removal has run: the words are gone from the places that
+were marked, and as whole words from the logs and lists that the program cleans itself. Each found place that was left
+unmarked still holds them, so name it. A text without a link to these pages that says it in other words could still be
+there and was not read.
