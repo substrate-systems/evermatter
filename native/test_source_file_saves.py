@@ -9,6 +9,7 @@ Run it with the engine that ``EVERMATTER_READ_ENGINE_BINARY`` names:
 from __future__ import annotations
 
 import base64
+import hashlib
 import io
 import json
 import os
@@ -281,6 +282,8 @@ def test_a_save_whose_end_is_unknown_leaves_the_upload_for_a_retry(root: Path, l
 def test_a_file_whose_title_is_near_to_a_source_says_so(root: Path, monkeypatch: pytest.MonkeyPatch, is_on: bool) -> None:
     """The core has no vectors: without this the person hears nothing of a Source that they have already."""
     near = "Sources/winches-of-old.csv.md"
+    digest = hashlib.sha256(b"winch\n4\n").hexdigest()
+    told = f"- Original filename: `winch-list.csv`\n- SHA-256: `{digest}`\n- Bytes: 8"
     asked: list[Any] = []
 
     def cosines(_root: Path, **draft: Any) -> dict[str, float]:
@@ -310,7 +313,7 @@ def test_a_file_whose_title_is_near_to_a_source_says_so(root: Path, monkeypatch:
     said = [f"near-duplicate: {near}"] if is_on else []
     assert row["warnings"] == ["a name was cut", *said, "the job waits"], "Python words them in this order"
     assert terminal["warnings_count"] == len(row["warnings"])
-    assert asked == ([{"title": "Winch list", "body": "", "strict": True}] if is_on else [])
+    assert asked == ([{"title": "Winch list", "body": told, "strict": True}] if is_on else [])
 
 
 def test_the_hook_is_the_one_of_the_route() -> None:

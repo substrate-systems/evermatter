@@ -102,9 +102,12 @@ def listed(vault_root: Path, _store: sqlite3.Connection) -> dict[str, Any]:
     return {**found, "is_in_step": is_same and not writes}
 
 
-def others(vault_root: Path) -> object:
-    """The Markdown files that an editor lists besides the pages, where a link is the shortest text that names its page."""
-    return save_state_notes.editor(vault_root)["others"] if bound().layout is Layout.ROOT else []
+def others(vault_root: Path, store: sqlite3.Connection) -> list[str]:
+    """The files besides the pages with rows that share their names with a new page, where a link is the shortest text that
+    names it (`WikilinkResolver.short_link`): those that a writer's link may name, and those that only an editor lists."""
+    if bound().layout is not Layout.ROOT:
+        return []
+    return sorted({*save_state_notes.loose(vault_root, store), *save_state_notes.editor(vault_root)["others"]})
 
 
 def state(vault_root: Path) -> dict[str, object]:

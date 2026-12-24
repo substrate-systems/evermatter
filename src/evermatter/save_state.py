@@ -112,6 +112,10 @@ def _loose(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
         f" EXCEPT SELECT path FROM {pages} WHERE in_vault = 1) ORDER BY path"))  # the store's own table names
 
 
+def _beside(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
+    return *_editor(root, view), *_loose(root, view)
+
+
 def _registries(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     """The vault's own vocabularies and projects, how its folders and its access policy are set, and which folder an
     editor opens."""
@@ -225,7 +229,7 @@ def _parts() -> tuple[_Part, ...]:
         _Part("note", "new", _new, lambda root, _store: notes.new(root), only_for="new_page"),
         _Part("note", "listing", _listing, notes.listing, only_for="new_page"),
         _Part("source", None, _registries, lambda root, _store: sources.state(root)),
-        _Part("source", "others", _editor, lambda root, _store: sources.others(root)),
+        _Part("source", "others", _beside, sources.others),
         _Part("source", "on_disk", _source_folders, lambda root, _store: sources.on_disk(root)),
         _Part("source", "listed", _listings, sources.listed),
         _Part("source", "originals", originals.basis, lambda root, _store: originals.state(root)),

@@ -149,8 +149,10 @@ def _follower(
         leaf = terminal["leaf_result"]
         [row] = leaf["files"]
         borrowed.refusals[0] = row  # the file is stored from here on, whatever fails below
-        # The core has no vectors, so what the title is near to is found here. The page describes a file and is no text.
-        row["warnings"] += corpus_aware.capture_warnings(root, self_path=row["page"], title=wire["title"], body="")
+        # The core has no vectors, so what the page is near to is found here, by the text that `add.add` gives a file.
+        row["warnings"] += corpus_aware.capture_warnings(
+            root, self_path=row["page"], title=wire["title"],
+            body=add._describe_artifact(artifact.filename, artifact.sha256, artifact.size))
         client_artifacts._schedule_media(
             manager, root, row["stored_path"], row["warnings"], kept="the original", operation="capture_source_media")
         terminal["warnings_count"] = mutation_terminal._warning_count(leaf)

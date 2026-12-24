@@ -161,15 +161,10 @@ fn shortest<'a>(path: &str, others: impl Iterator<Item = &'a String>) -> String 
     text[unique.map_or(0, |(at, _)| at) + 1..].to_owned()
 }
 
-/// The text of a link to the page at `path`, which a save is about to add (`indexes._landing_resolver`). `loose` and
-/// `others` are the files besides the pages that an editor lists. None while a page of the same name still waits for its
+/// The text of a link to the page at `path`, which a save is about to add (`indexes._landing_resolver`). `others`
+/// are the files besides the pages with rows that Python counts. None while a page of the same name still waits for its
 /// rows: it can be on its way in or out.
-pub fn landing(
-    store: &Connection,
-    path: &str,
-    loose: &BTreeSet<String>,
-    others: &[String],
-) -> Derived<Option<String>> {
+pub fn landing(store: &Connection, path: &str, others: &[String]) -> Derived<Option<String>> {
     let key = basename(path);
     let mut waiting = store.prepare("SELECT path FROM store_derivation_queue").map_err(unanswered)?;
     let waiting: Vec<String> =
@@ -178,8 +173,7 @@ pub fn landing(
         return Ok(None);
     }
     let listing = Listing::of(store).map_err(unanswered)?;
-    let loose = loose.iter().filter(|file| is_listed(file));
-    Ok(Some(shortest(path, group(&listing.basenames, &key).iter().chain(loose).chain(others))))
+    Ok(Some(shortest(path, group(&listing.basenames, &key).iter().chain(others))))
 }
 
 fn basename(path: &str) -> String {

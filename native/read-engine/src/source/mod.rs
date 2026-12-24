@@ -312,7 +312,7 @@ fn activity(
 ) -> Result<Vec<Write>, Refusal> {
     let (kind, page) = (&rules.kind, path.strip_suffix(".md").unwrap_or(path));
     let link = if inputs.layout.is_root() {
-        landing(store, path, &inputs.loose_files, &rules.others)?.ok_or_else(|| back(DerivationBehind))?
+        landing(store, path, &rules.others)?.ok_or_else(|| back(DerivationBehind))?
     } else {
         inputs.layout.linked(path, rules.is_inside).to_owned()
     };

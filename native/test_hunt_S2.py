@@ -36,7 +36,7 @@ pytestmark = [
 
 #: What tells a child of this file its case, and the first instant of its clock.
 SPEC, CLOCK = "HUNT_S2_CASE", "HUNT_S2_CLOCK"
-#: What a test makes of the generator. It takes less than a minute for each layout.
+#: What a test makes of the generator.
 SEED, COUNT = 12, 6
 #: The vault of `write_conformance` that every case starts from.
 FIXTURE = "open"
@@ -77,6 +77,28 @@ def by_hand(change: Callable[[dict[str, str]], dict[str, str | None]]) -> Step:
     return Step("search_memory", arguments, READ)
 
 
+def on_disk(files: Callable[[dict[str, str]], dict[str, str]]) -> Step:
+    """Files that a person puts into the vault's folder: from all pages by path, to the text of each file."""
+    def arguments(_replies: list[Any]) -> dict[str, Any]:
+        from write_conformance import between
+
+        vault, pages = Path(os.environ["EVERMATTER_VAULT_PATH"]), {}
+        between.with_writer(vault, lambda writer: pages.update(
+            writer.connection.execute("SELECT path, CAST(body AS TEXT) FROM store_pages")))
+        for path, text in files(pages).items():
+            (vault / path).parent.mkdir(parents=True, exist_ok=True)
+            (vault / path).write_text(text, encoding="utf-8")
+        return {"query": "zzqx"}
+
+    return Step("search_memory", arguments, READ)
+
+
+def of_letter(pages: dict[str, str]) -> str:
+    """The file name of the letter that a case kept first. A page of the same title and day would have the same one."""
+    [name] = [path.rpartition("/")[2] for path in pages if path.endswith("-rope-price-list.md")]
+    return name
+
+
 RAW = "---\n{front}---\n\n# A page by hand\n\n## Capture\n\n{text}\n"
 HEAD = "type: source\nevermatter_id: 00000000-0000-4000-8000-0000000{n:05x}\ntitle: Page {n}\nsource_type: app-note\ncaptured: 2026-03-09T10:00:00Z\n"
 
@@ -89,7 +111,7 @@ TITLES = [
 PIECES = [
     "Plain words of rope.", "- [finding] the rope is wet #harbor (yard)", "- [decision] sell tar ^b1", "## Observations", "## Relations", "- relates_to Harbor tide log", "| a | b |\n|---|---|\n| 1 | 2 |",
     "```\n- [finding] in a fence\n```", "---\ntitle: x\ntitle: y\n---", "# Heading", "#tag and #tag/sub", "see [text](https://h.invalid/a_(b)?q=1)", "> quote", "\tindent", "e\u0301 and é",
-    "\u05e9\u05dc\u05d5\u05dd", "港口は開いている", "", "", "1,5", "a, b", "\ufeffbom", "x\x0by", "1" * 80, "Mira Tamm met the pilot.", "due 2026-12-31", "*bold* _it_ ~~no~~", "$x$ %%y%%", "<b>html</b>", "- [ ] task",
+    "\u05e9\u05dc\u05d5\u05dd", "港口は開いている", "", "", "1,5", "a, b", "\ufeffbom", "x\x0by", "1" * 80, "The keeper met the pilot.", "due 2026-12-31", "*bold* _it_ ~~no~~", "$x$ %%y%%", "<b>html</b>", "- [ ] task",
     "supersedes:: x", "key: value", "## Capture", "<!-- note -->", "1. one\n2. two", "a\\\nb", "\u202eflip", "\U0001f331\U0001f469\u200d\U0001f680", "word " * 400,
 ]
 RARE = ["\u2028", "a\x85b", "[md](Harbor%20tide%20log.md)", "https://i.invalid/%41b", "\\[[not", "[[Harbor tide log]]"]
@@ -222,6 +244,20 @@ def slug_of(title: str) -> str:
 
 CHOSEN = {
     "two_kinds": (keep("Rope price list", "Two coins."), keep("Rope price list", "Three coins.", kind="correspondence")),
+    "excluded_twin": (
+        on_disk(lambda _pages: {"_access.yaml": "excluded: [Private]\n"}),
+        keep("Rope price list", "Two coins.", kind="correspondence"),
+        by_hand(lambda pages: {
+            next(path for path in pages if path.endswith(of_letter(pages))): None,
+            f"Private/{of_letter(pages)}": "Another price.\n"}),
+        keep("Rope price list", "Three coins."),
+    ),
+    "loose_twin": (
+        keep("Rope price list", "Two coins.", kind="correspondence"),
+        on_disk(lambda pages: {f"Records/Harbor charts/_archive/{of_letter(pages)}": "A copy.\n"}),
+        by_hand(lambda pages: {next(path for path in pages if path.endswith(of_letter(pages))): None}),
+        keep("Rope price list", "Three coins."),
+    ),
     "wide_apostrophe": (keep("Tar\uff07s price", "Tar cost two coins."),),
     "line_separator": (keep("Rope ladder", "The first line.\u2028The second line."),),
 }
@@ -310,6 +346,24 @@ def test_a_title_kept_under_two_kinds_is_listed_with_two_links(vault: Vault) -> 
     run = vault.compared("two_kinds")
     assert by_core(run) == 2
     assert differences(run, "vault.bytes") == []
+    assert differences(run) == []
+
+
+@in_a("root")
+def test_a_page_in_an_excluded_folder_keeps_the_link_long(vault: Vault) -> None:
+    """A person keeps a folder out of Evermatter's reach, and a page in it has the name of a new one. An editor still lists
+    both, so a short link in the list of sources can open the wrong one."""
+    run = vault.compared("excluded_twin")
+    assert differences(run) == []
+    assert by_core(run) == 2
+
+
+@in_a("root")
+def test_a_file_that_python_does_not_list_leaves_the_link_short(vault: Vault) -> None:
+    """A person has a copy of a page in an archive folder of a collection, which neither Python nor an editor's link counts.
+    A longer link in the list of sources would be another text than Python's for the same save."""
+    run = vault.compared("loose_twin")
+    assert by_core(run) == 2
     assert differences(run) == []
 
 
