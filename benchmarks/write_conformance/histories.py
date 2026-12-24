@@ -95,6 +95,7 @@ class _Page:
     #: that Python refuses the name once another hand has changed or renamed the page.
     anchored: set[str] = field(default_factory=set)
     links: bool = False  # it names another page
+    named: list[tuple[_Page, str | None]] = field(default_factory=list)  # the pages it names, each with its file name then
     cites: bool = False  # it names a source, which names it back
     replaced: bool = False  # another page took its place, so Python refuses to change it
     #: The text and the claims before the last save, while nothing but that save has changed the page since.
@@ -267,6 +268,11 @@ class _Vault:
         """The pages that this history made."""
         return [page for page in self.current() if page.made is not None]
 
+    def is_connected(self, page: _Page) -> bool:
+        """Whether one of the pages that it names still stands. When none does, Python wants a reason with the next save, for
+        which an append has no place."""
+        return not page.named or any(each in self.pages and each.file == file for each, file in page.named)
+
     def replace(self, page: _Page) -> None:
         page.replaced, page.before = True, None
         self._forget_changes(page)
@@ -417,7 +423,7 @@ class _Writer:
         """What the second writer commits inside the save that is drawn now: nothing, unless a commit is due.
 
         ``page`` is the page that the save changes, ``link`` one that it links to, and ``title`` a new page's.
-        ``by_path`` says that the call names the page by its path.
+        ``by_path`` says that the call names the page by its path, as an append does. Then the pages that this one names stay.
         The model takes the commit as made before the save, as it is in Python's twin.
         """
         if not self._inside_due:
@@ -425,12 +431,13 @@ class _Writer:
         vault = self.vault
         # A save that names its page by path would no longer mean this page once it has another file name.
         by_title = page is not None and not page.fixed and not by_path and vault.twins(page.title) == 1
+        others = self._movable(page, link, *(each for each, _file in (page.named if page and by_path else ())))
 
         def able(kind: str) -> bool:
             return {
                 "same_page": page is not None, "linked_page": link is not None, "other_page": True, "row": True,
                 "same_name": title is not None and not vault.twins(title),
-                "rename": by_title or bool(self._movable(page, link)), "removal": bool(self._movable(page, link)),
+                "rename": by_title or bool(others), "removal": bool(others),
             }[kind]
 
         if (kind := self._next_other(_INSIDE, able)) is None:
@@ -445,7 +452,6 @@ class _Writer:
             return (self._page_of_another(title),)  # type: ignore[arg-type]
         if kind == "row":
             return (self._other_row(self.draw.choice([None, *vault.rows])),)
-        others = self._movable(page, link)
         if kind == "rename":
             return (self._renamed(page if by_title and (not others or self.draw.random() < 0.5) else self.draw.choice(others)),)  # type: ignore[arg-type]
         if may_go and by_title and page in self._movable() and self.draw.random() < 0.5:
@@ -482,6 +488,7 @@ class _Writer:
             page.versions.append(step)
             if link:
                 page.links = True
+                page.named.append((link, link.file))
                 return True
             if text in page.claims:
                 page.claims.remove(text)  # it stands there twice now, so no edit can name it by its words
@@ -564,7 +571,7 @@ class _Writer:
             return True
         taken = vault.twins(title)
         page = _Page(title, None if taken else title, step, type=kind, text=text, claims=[claim],
-                     links=link is not None or bool(more), cites="sources" in more)
+                     links=link is not None or bool(more), named=[(link, link.file)] if link else [], cites="sources" in more)
         vault.freed = [each for each in vault.freed if each != title]
         vault.pages.append(page)
         return True
@@ -614,7 +621,8 @@ class _Writer:
         step = self._call("supersede_note", SAVED, meanwhile, note=name, title=title, type=kind, why="An invented change.",
                           content=f"{text}.\n{_HEADING}- [finding] {claim} #harbor", unlinked_reason=cases._ALONE)
         vault.replace(page)
-        vault.pages.append(_Page(title, None if vault.twins(title) else title, step, type=kind, text=text, claims=[claim], links=True))
+        vault.pages.append(_Page(title, None if vault.twins(title) else title, step, type=kind, text=text, claims=[claim], links=True,
+                                 named=[(page, page.file)]))
         return True
 
     # -- edits
@@ -726,7 +734,7 @@ class _Writer:
     def _appended_text(self) -> bool:
         """A claim at the end of a page, under a heading of its own, so that no later save of another section takes it away."""
         vault = self.vault
-        pages = vault.own()
+        pages = [page for page in vault.own() if vault.is_connected(page)]
         if not pages:
             return False
         page = self.draw.choice(pages)

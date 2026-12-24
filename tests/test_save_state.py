@@ -41,6 +41,7 @@ from evermatter.collection_store import admission, capability, connection, repli
 from evermatter.governance.principal import owner_principal, request_scope
 from evermatter.vault import kb_root
 from evermatter.vault_store import projector, read, rederive, write
+from evermatter.vocabulary import instances
 
 FAUNA = manifest_path().replace("Work", "Fauna")
 WHY = "an invented census"
@@ -272,6 +273,46 @@ def test_the_engine_gets_a_category_of_the_vault_only_when_it_reads_it_as_python
     assert named == (["weather", "extension"] if is_known else None)
 
 
+def govern(door: Door, overlay: Path, document: dict[str, Any]) -> None:
+    """Write a registry of the vault as another writer does."""
+    path = overlay.relative_to(door.root).as_posix()
+    projector.store_thread_runner(door.root, operation="test")(lambda writer: write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, WHY, puts=(write.PagePut(path, json.dumps(document).encode()),))))
+
+
+def test_a_vault_whose_pages_differ_in_their_registries_gives_its_own_words_to_python(door, monkeypatch):
+    """Catches a page that has registries of its own, whose units the engine files by the words of the public ones."""
+    govern(door, kb_root(door.root) / "_Schema/semantic-language-registry.yaml", {
+        "schema_version": 1, "kinds": {}, "categories": {"weather": {"description": "What the sky did"}}})
+    govern(door, relation_registry.extension_registry_path(door.root), {
+        "schema_version": 1, "extensions": {"vault.leans_on": LEANS_ON}})
+    public = door.now()
+    assert "weather" in public["categories"] and public["own_categories"] == []
+    assert public["own_relations"]["vault.leans_on"]["semantic_relation"]["status"] == "extension"
+
+    def bound(_root: Path) -> dict[str, Any]:
+        return {"public": {}, "private": {"an-invented-scope": {}}}
+
+    with monkeypatch.context() as patched:
+        patched.setattr(instances, "configuration", bound)
+        assert not instances.is_every_page_public(door.root)
+    monkeypatch.setattr(instances, "is_every_page_public", lambda _root: False)
+    private = Door(door.root).now()
+
+    assert "weather" not in private["categories"] and private["own_categories"] == ["weather"]
+    assert private["own_relations"] == {"vault.leans_on": {}}
+    assert private["is_sound"]  # a save without such a word still goes to the engine
+
+
+def test_a_vault_that_no_owner_has_assigned_yet_is_all_public(tmp_path, monkeypatch):
+    """Catches a vault that never goes to the engine with its own words, though each page there reads the public ones."""
+    def unassigned(_root: Path) -> None:
+        raise instances.AssignmentRequired("an invented vault")
+
+    monkeypatch.setattr(instances, "configuration", unassigned)
+    assert instances.is_every_page_public(tmp_path)
+
+
 def test_a_kind_that_the_vault_adds_sends_its_next_save_to_python(door):
     """Catches a vault that still goes to the engine after its owner gave it a kind of its own."""
     assert door.settled()["is_sound"]
@@ -309,6 +350,49 @@ def test_a_warning_about_the_vaults_relations_leaves_its_saves_with_the_engine(t
 
     assert sorted(finding["code"] for finding in relations.findings) == found
     assert save_state_notes._lets_the_engine_relate(relations, save_state_notes._own_relations(relations)) is lets
+
+
+@pytest.mark.parametrize(("extension", "is_known"), [
+    ({}, True),
+    ({"parent": "derived_from"}, True),
+    ({"parent": "relates_to"}, True),
+    ({"parent": "supersedes"}, False),
+    ({"scope": {"projects": ["burrows"]}}, False),
+    ({"scope": {"page_types": ["insight"]}}, False),
+    ({"source_kinds": ["page"]}, False),
+    ({"target_kinds": ["page"]}, False),
+    ({"status": "deprecated", "replaced_by": "vault.rests_on"}, False),
+])
+def test_the_engine_gets_a_relation_of_the_vault_only_when_it_reads_it_as_python_does(tmp_path, extension, is_known):
+    """Catches a relation that the engine counts on a page where Python does not, or whose older note it leaves as it is."""
+    overlay = relation_registry.extension_registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(json.dumps({"schema_version": 1, "extensions": {
+        "vault.leans_on": {**LEANS_ON, "aliases": ["lies_against"], **extension}, "vault.rests_on": LEANS_ON}}), encoding="utf-8")
+    relations = relation_registry.load_registry(tmp_path)
+    assert not relations.findings
+
+    own = save_state_notes._own_relations(relations)
+
+    assert set(own) == {"vault.leans_on", "vault.rests_on", "lies_against"}
+    named = {label: meanings.get("semantic_relation") for label, meanings in own.items()}
+    whole = {"canonical": "vault.leans_on", "parent": extension.get("parent", "supports"), "replacement": None, "findings": []}
+    assert named["vault.leans_on"] == ({**whole, "status": "extension"} if is_known else None)
+    assert named["lies_against"] == ({**whole, "status": "alias"} if is_known else None)
+    assert named["vault.rests_on"]["status"] == "extension"
+
+
+def test_a_relation_that_a_place_does_not_allow_says_so_there(tmp_path):
+    """Catches a relation that the engine counts at a place where the vault does not allow it."""
+    overlay = relation_registry.extension_registry_path(tmp_path)
+    overlay.parent.mkdir(parents=True)
+    overlay.write_text(json.dumps({"schema_version": 1, "extensions": {
+        "vault.leans_on": {**LEANS_ON, "origins": ["markdown_relation"]}}}), encoding="utf-8")
+
+    (own,) = save_state_notes._own_relations(relation_registry.load_registry(tmp_path)).values()
+
+    assert {origin: meaning["status"] for origin, meaning in own.items() if meaning["status"] != "scope_violation"} \
+        == {"markdown_relation": "extension"}
 
 
 def test_a_warning_about_the_vaults_relations_is_stated_with_the_next_save(door):

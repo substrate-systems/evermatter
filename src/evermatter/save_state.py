@@ -112,9 +112,16 @@ def _loose(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
         f" EXCEPT SELECT path FROM {pages} WHERE in_vault = 1) ORDER BY path"))  # the store's own table names
 
 
+def _boundary(root: Path) -> str:
+    """Which vocabulary a page of the vault belongs to, as text, since dicts are no marks."""
+    from .governance import connector_boundary
+
+    return json.dumps(connector_boundary.read_requirement(root), sort_keys=True)
+
+
 def _registries(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
-    """The vault's own vocabularies and projects, how its folders and its access policy are set, and which folder an
-    editor opens."""
+    """The vault's own vocabularies and projects and which pages have others, how its folders and its access policy are
+    set, and which folder an editor opens."""
     from . import (
         access,
         kbdir,
@@ -142,6 +149,7 @@ def _registries(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
         kbdir.managed_state(),
         vault.obsidian_uses_kb_root(root),
         _file(root, view, project_keys.registry_relpath(root)),
+        _boundary(root),
         registry.generation(),  # last, since each load above may move it
     )
 
@@ -170,16 +178,14 @@ def _entities(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
 def _entity_types(root: Path, view: StoreSnapshot) -> tuple[object, ...]:
     """The types of Entities, the folder that they stand below, and which vocabulary a page of the vault belongs to."""
     from . import entity_types, kbdir
-    from .governance import connector_boundary
     from .vocabulary.registry import RegistryError
 
-    requirement = json.dumps(connector_boundary.read_requirement(root), sort_keys=True)  # as text, since dicts are no marks
     try:
         # The types themselves: the registries' generation moves only once somebody loads them.
         types = entity_types.load_entity_types(root).fingerprint_value
     except RegistryError:
         types = None  # `save_state_entity_names.stated` then states none
-    return types, kbdir.managed_state(), requirement
+    return types, kbdir.managed_state(), _boundary(root)
 
 
 def _outside(root: Path, view: StoreSnapshot) -> tuple[object, ...]:

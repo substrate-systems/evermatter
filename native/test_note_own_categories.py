@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -33,6 +34,7 @@ from test_note_plans import (
     shown,
 )
 from write_conformance import cli, served
+from write_conformance.cases import Case
 from write_conformance.cases_own_categories import CASES, OTHERS, registered
 
 __all__ = ["binary"]  # a fixture of that module
@@ -92,29 +94,29 @@ CALLS: dict[str, dict[str, list[Step]]] = {
             reworded(f"Pier of {word}", "[finding]", f"[{word}]", "page_unported"))],
     },
 }
-STEPS = {tool: {case: {at: back for at, (used, _, back) in enumerate(steps) if used == tool} for case, steps in calls.items()}
-         for tool, calls in CALLS.items()}
 
 
-@pytest.mark.parametrize("tool", CALLS)
-@pytest.mark.parametrize("layout", plans.LAYOUTS)
-def test_the_calls_are_planned_as_python_plans_them_or_given_back(
-    binary: str, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, layout: str, tool: str,
+def compared(
+    monkeypatch: pytest.MonkeyPatch, made: Callable[[], dict[tuple[str, int], dict[str, Any]]],
+    calls: dict[str, dict[str, list[Step]]], layout: str, tool: str,
 ) -> None:
-    """Catches a category of the vault that the answer calls unknown, a unit that Python files elsewhere or warns of, and
-    a call that comes back under another name. One test for all of a tool's calls, since one recording serves them."""
-    monkeypatch.setattr(plans, "CALLS", CALLS)
-    monkeypatch.setattr(plans, "STEPS", STEPS)
-    made = plans.recorded(binary, tmp_path_factory, layout, tool)
+    """Compare each of these calls of a tool with Python's: its plan and its stored answer, or the reason that it gives.
+
+    One test for all of a tool's calls, since one recording serves them."""
+    steps = {name: {case: {at: back for at, (used, _, back) in enumerate(given) if used == name} for case, given in cases.items()}
+             for name, cases in calls.items()}
+    monkeypatch.setattr(plans, "CALLS", calls)
+    monkeypatch.setattr(plans, "STEPS", steps)
+    held = made()
 
     def captures(_layout: str, _tool: str) -> dict[tuple[str, int], dict[str, Any]]:
-        return made
+        return held
 
     plans.test_every_call_of_the_cases_is_compared(captures, layout, tool)
     faults = []
-    for (case, step), call in made.items():
+    for (case, step), call in held.items():
         proofs = [plans.test_a_call_is_planned_as_python_plans_it_or_given_back]
-        if STEPS[tool][case][step] is None:
+        if steps[tool][case][step] is None:
             if "plan" not in call:
                 faults.append(f"Python itself saves nothing in {case} {step}: {call['error']} {call['reply']}")
                 continue
@@ -128,6 +130,28 @@ def test_the_calls_are_planned_as_python_plans_them_or_given_back(
     assert not faults, "\n\n".join(faults)
 
 
+def served_alike(cases: tuple[Case, ...], layout: str, out: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Store and answer these cases as Python does, and leave none of their saves of a note to Python."""
+    asked = [part for case in cases for part in ("--case", case.id)]
+    cli.main(["--candidate", "served", *asked, "--layout", layout, "--out", str(out)])
+    board = json.loads((out / "conformance.json").read_text(encoding="utf-8"))
+    assert (board["different"], board["broken"]) == (0, []), "\n".join(capsys.readouterr())
+    made, tools = board["layouts"][layout]["commits"], (ADD, CREATE, EDIT)
+    saves = [step for case in cases for step in case.steps if step.tool in tools]
+    assert made.pop("core") >= len(saves), made  # the save of the vault's own words may be the engine's too
+    assert not [reason for reason in made if any(tool in reason for tool in tools)]
+
+
+@pytest.mark.parametrize("tool", CALLS)
+@pytest.mark.parametrize("layout", plans.LAYOUTS)
+def test_the_calls_are_planned_as_python_plans_them_or_given_back(
+    binary: str, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch, layout: str, tool: str,
+) -> None:
+    """Catches a category of the vault that the answer calls unknown, a unit that Python files elsewhere or warns of, and
+    a call that comes back under another name."""
+    compared(monkeypatch, lambda: plans.recorded(binary, tmp_path_factory, layout, tool), CALLS, layout, tool)
+
+
 @pytest.mark.parametrize("layout", plans.LAYOUTS)
 @pytest.mark.skipif(served.BINARY not in os.environ, reason=f"{served.BINARY} names no engine")
 def test_the_service_stores_and_answers_the_case_as_python_does(
@@ -135,11 +159,4 @@ def test_the_service_stores_and_answers_the_case_as_python_does(
 ) -> None:
     """Catches a wrong row of a unit under a category of the vault, which no plan shows, and a save that the engine
     leaves to Python although it knows each category of the page."""
-    asked = [part for case in CASES for part in ("--case", case.id)]
-    cli.main(["--candidate", "served", *asked, "--layout", layout, "--out", str(tmp_path)])
-    board = json.loads((tmp_path / "conformance.json").read_text(encoding="utf-8"))
-    assert (board["different"], board["broken"]) == (0, []), "\n".join(capsys.readouterr())
-    made = board["layouts"][layout]["commits"]
-    saves = [step for case in CASES for step in case.steps if step.tool in CALLS]
-    assert made.pop("core") >= len(saves), made  # the save of the categories may be the engine's too
-    assert not [reason for reason in made if any(tool in reason for tool in CALLS)]
+    served_alike(CASES, layout, tmp_path, capsys)

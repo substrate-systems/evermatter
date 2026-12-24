@@ -12,7 +12,7 @@ import itertools
 import json
 import os
 import sqlite3
-from collections.abc import Mapping
+from collections.abc import Collection, Mapping
 from dataclasses import replace
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
@@ -68,7 +68,7 @@ from .governance import policy, scrubber
 from .kbdir import managed_join, managed_relative
 from .vault_store import ownership
 from .vault_store.read import snapshot
-from .vocabulary import registry
+from .vocabulary import instances, registry
 
 if TYPE_CHECKING:
     from .vault_store.read import StoreSnapshot
@@ -102,16 +102,20 @@ def _reads_as_shipped(language: semantic_language_registry.SemanticLanguageRegis
     return not language.findings and not any(own)
 
 
-def _own_categories(language: semantic_language_registry.SemanticLanguageRegistry) -> tuple[set[str], list[str]]:
+def _own_categories(
+    language: semantic_language_registry.SemanticLanguageRegistry, *, is_public: bool = True,
+) -> tuple[set[str], list[str]]:
     """The categories of the vault that the engine knows as Python does, and the spellings of all others.
 
     A category is known when it is active, holds for every page, has one name, and has only traits that the engine's part
     of a save does not read. Another trait may change the claim by which its page is compared with other pages.
+    ``is_public`` says that each page reads these registries. Elsewhere the engine cannot tell which page does.
     """
     unread = {positions.TRAIT, standing_rules.TRAIT}
     known = {
         key for key, definition in language.categories.items()
-        if language.resolve_category(key).status == "extension" and not definition.aliases and definition.traits <= unread
+        if is_public and language.resolve_category(key).status == "extension"
+        and not definition.aliases and definition.traits <= unread
     }
     return known, sorted({*language.categories, *language.category_aliases} - known)
 
@@ -150,6 +154,7 @@ def _relations(relations: relation_registry.RelationRegistry) -> dict[str, dict[
     return {
         key: {
             "family": relation.family,
+            "instance": "core" if key in relations.core else instances.PUBLIC_INSTANCE,
             "unfit": unfit(key, relation),
             "unfit_in_header": unfit(key, relation, in_header=True),
             "is_generic": relation.generic,
@@ -161,20 +166,46 @@ def _relations(relations: relation_registry.RelationRegistry) -> dict[str, dict[
             "symmetric": relation.direction == "symmetric",
             "endpoints": fitting(key),
         }
-        for key, relation in relations.core.items()
+        for key, relation in {**relations.core, **relations.extensions}.items()
         # An alias that the vault adds may take a shipped spelling for its own relation.
         if relation.status == "active" and relations.resolve(key, origin="semantic_relation").canonical == key
     }
 
 
-def _own_relations(relations: relation_registry.RelationRegistry) -> list[str]:
-    """The spellings that this vault reads in another way than the shipped registry, which the inputs hold."""
-    shipped = relation_registry.core_registry()
-    spellings = {*relations.aliases, *relations.extensions}
-    return sorted(label for label in spellings if relations.resolve(label) != shipped.resolve(label))
+def relation_meaning(registry: relation_registry.RelationRegistry, spelling: str, origin: str) -> dict[str, object]:
+    """What the registry makes of a spelling at an origin, as `derive::inputs::Meaning` reads it."""
+    found = registry.resolve(spelling, origin=origin)
+    return {
+        "canonical": found.canonical, "parent": found.parent, "status": found.status,
+        "replacement": found.replacement, "findings": list(found.findings),
+    }
 
 
-def _lets_the_engine_relate(relations: relation_registry.RelationRegistry, own: list[str]) -> bool:
+def _own_relations(
+    relations: relation_registry.RelationRegistry, *, is_public: bool = True,
+) -> dict[str, dict[str, dict[str, object]]]:
+    """The spellings that this vault reads in another way than the shipped registry, which the inputs hold.
+
+    Each one has its meaning by the origin at which a page states it. Without any, Python alone judges it: the relation is
+    no longer in use, holds for some pages only, or says which note replaces which. ``is_public`` is as in
+    `_own_categories`.
+    """
+    shipped, origins = relation_registry.core_registry(), sorted(relation_registry.WRITTEN_ORIGINS)
+
+    def is_known(label: str) -> bool:
+        definition = relations.resolve(label).definition
+        return is_public and definition is not None and definition.status == "active" \
+            and not (definition.projects or definition.page_types or definition.source_kinds or definition.target_kinds) \
+            and not relations.has(definition.key, "replaces")
+
+    return {
+        label: {origin: relation_meaning(relations, label, origin) for origin in origins} if is_known(label) else {}
+        for label in sorted({*relations.aliases, *relations.extensions})
+        if relations.resolve(label) != shipped.resolve(label)
+    }
+
+
+def _lets_the_engine_relate(relations: relation_registry.RelationRegistry, own: Collection[str]) -> bool:
     """Whether a save may go to the engine beside what is wrong with the vault's relations.
 
     Python saves with a warning and says so in its answer (`registry_findings`). It refuses a new note for an error, and
@@ -544,8 +575,9 @@ def _heading(
 def rules(vault_root: Path) -> dict[str, object]:
     """What the registries and the layout say, whatever the store holds."""
     language, relations = semantic_language_registry.load_registry(vault_root), relation_registry.load_registry(vault_root)
-    own_relations, basis = _own_relations(relations), note_types.Basis(vault_root)
-    known_categories, other_categories = _own_categories(language)
+    is_public, basis = instances.is_every_page_public(vault_root), note_types.Basis(vault_root)
+    own_relations = _own_relations(relations, is_public=is_public)
+    known_categories, other_categories = _own_categories(language, is_public=is_public)
     statuses = registry.load(lifecycle_statuses.SPEC, None).entries
     manifest = activation_manifest.manifest_path(vault_root)
     return {

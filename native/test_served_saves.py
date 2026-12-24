@@ -39,13 +39,14 @@ CORE = {"manage_memory_file": "manage_memory_file/append_archived"}
     ("add_observation", {"args_unported", "move_pending", "name_unresolved", "not_owner", "page_unported", "registry_skew",
                          "Python: create_note page_unported", "Python: edit_note page_unported",
                          "Python: save_episode derivation_behind",
-                         # The save of the vault's own categories, which some cases then name.
+                         # The save of the vault's own categories, which a case then names, and below of its own relations.
                          "Python: schema_memory args_unported"}),
     # So does a page that states a relation to the note which no registry holds, whoever wrote it.
     ("create_note", {"args_unported", "derivation_behind", "page_unported", "vault_layout",
                      "Python: add_observation page_unported", "Python: add_observation registry_skew",
                      # A title or a tag with a tab in it.
-                     "Python: edit_note args_unported", "Python: supersede_note args_unported"}),
+                     "Python: edit_note args_unported", "Python: supersede_note args_unported",
+                     "Python: schema_memory args_unported"}),
     # A page that becomes one whose relations are reviewed stays with Python.
     ("edit_note", {"args_unported", "derivation_behind", "name_unresolved", "not_owner", "page_unported",
                    "vault_layout", "Python: create_note vault_layout"}),

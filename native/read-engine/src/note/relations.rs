@@ -8,7 +8,7 @@ use rusqlite::{params, Connection, OptionalExtension, Row, Rows};
 use super::entity;
 use super::page::{links_in, stored, with, Named, Side};
 use super::review::{CONNECTIVITY, TYPED};
-use super::rules::Rules;
+use super::rules::{self, Rules};
 use super::{back, is_reserved, require};
 use crate::derive::edges::{CANDIDATE, FRONTMATTER, NAME_MENTION, OF_PAGE, SEMANTIC_RELATION, STORED, WIKILINK};
 use crate::derive::graph::path_keys;
@@ -335,7 +335,7 @@ fn shown(parts: [Option<&str>; 4]) -> String {
 fn active<'i>(label: &str, inputs: &'i Inputs, rules: &Rules) -> Option<&'i str> {
     let meaning = inputs.relations.meaning(label, SEMANTIC_RELATION)?;
     let is_active = meaning.status == CORE && meaning.replacement.is_none() && meaning.findings.is_empty();
-    (is_active && !rules.own_relations.contains(label)).then_some(meaning.canonical.as_str())
+    (is_active && !rules.own_relations.contains_key(label)).then_some(meaning.canonical.as_str())
 }
 
 /// The page's unit with this name, for the first time with an identity.
@@ -478,7 +478,8 @@ fn said(edge: &Edge, note: &Side, others: &mut Others) -> Result<Said, Refusal> 
         kind: &source.unit(&edge.source.1)?.kind,
         label: &edge.label,
         canonical,
-        family: &relation.family,
+        status: CORE,
+        relation,
         origin: SEMANTIC_RELATION,
         source: (&source.path, Some(source.reference(Some(&edge.source.1)))),
         target: (&target.path, Some(target.reference(fragment))),
@@ -515,7 +516,9 @@ pub struct Fact<'a> {
     pub kind: &'a str,
     pub label: &'a str,
     pub canonical: &'a str,
-    pub family: &'a str,
+    /// How the registry knows the label.
+    pub status: &'a str,
+    pub relation: &'a rules::Relation,
     pub origin: &'a str,
     /// Its ends: a path, and the reference of what is there.
     pub source: (&'a str, Option<String>),
@@ -537,7 +540,7 @@ pub struct Reached<'a> {
     pub kind: &'a str,
 }
 
-/// `RelationFact.as_dict` of an active relation of the shipped vocabulary.
+/// `RelationFact.as_dict` of a relation that is in use.
 pub fn told(fact: &Fact) -> J {
     let text = |value: Option<&str>| value.map_or(J::Null, J::str);
     let Reached { status, path, fragment, alias, note_type, unit, kind } = &fact.reached;
@@ -560,13 +563,13 @@ pub fn told(fact: &Fact) -> J {
         ("target_page_type", text(*note_type)),
         ("raw_relation", J::str(fact.label)),
         ("canonical_relation", J::str(fact.canonical)),
-        ("family", J::str(fact.family)),
-        ("registry_status", J::str(CORE)),
+        ("family", J::str(&fact.relation.family)),
+        ("registry_status", J::str(fact.status)),
         ("origin", J::str(fact.origin)),
         ("authored", J::Bool(true)),
         ("reviewer_accepted", J::Bool(false)),
         ("target_status", J::str(*status)),
-        ("registry_instance", J::str("core")),
+        ("registry_instance", J::str(&fact.relation.instance)),
         ("logical_source_ref", text(fact.source.1.as_deref())),
         ("logical_target_ref", text(fact.target.1.as_deref())),
         ("target_unit_status", text(found)),

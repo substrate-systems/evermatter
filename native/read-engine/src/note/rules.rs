@@ -11,6 +11,7 @@ use super::naming::Naming;
 use super::page::stored;
 use super::routing::Routing;
 use super::require;
+use crate::derive::inputs::Meaning;
 use crate::derive::unicode::{casefold, strip};
 use crate::protocol::Reason::{DerivationBehind, VaultLayout};
 use crate::save::secrets::Secrets;
@@ -39,8 +40,9 @@ pub struct Rules {
     /// The spellings that the vault adds and Python alone judges (`save_state_notes._own_categories`).
     own_categories: BTreeSet<String>,
     pub relations: BTreeMap<String, Relation>,
-    /// The spellings of relations to which the vault gives a meaning of its own.
-    pub own_relations: BTreeSet<String>,
+    /// The spellings of relations to which the vault gives a meaning of its own, each with this meaning by the origin of
+    /// the relation. One without any is Python's alone (`save_state_notes._own_relations`).
+    pub own_relations: BTreeMap<String, BTreeMap<String, Meaning>>,
     /// The folders of the pages that a note may cite.
     pub citable: Vec<String>,
     /// The types of Entity that each relation takes. None where Python cannot read the types of the vault.
@@ -216,6 +218,8 @@ impl Known {
 #[derive(Deserialize)]
 pub struct Relation {
     pub family: String,
+    /// The registry that holds it, as an answer names it: the shipped one, or the public one of the vault.
+    pub instance: String,
     /// Why such a relation connects no note, whatever its ends are: when a unit states it, and when a field of the
     /// header does.
     pub unfit: Vec<String>,
