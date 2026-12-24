@@ -928,7 +928,7 @@ def test_an_answer_budget_bounds_the_reads_of_an_unread_claim(
         writer._capture_queue.leave(ahead)
     assert waited < 1.5, waited
     assert (refused.value.code, refused.value.details["committed"]) == ("QUEUED_WRITE_STATUS_UNAVAILABLE", None)
-    assert "This send saved nothing" in refused.value.remediation and "receipt" not in refused.value.remediation
+    assert "this send saved nothing" in refused.value.message and "receipt" not in refused.value.remediation
     assert _queue_listing(vault) == [] and _kept_rows(vault) == []
 
 

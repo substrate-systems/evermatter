@@ -5930,8 +5930,10 @@ def _scoped_retry_unavailable() -> _ScopedRetryUnavailable:
 def _claim_unread() -> _ScopedRetryUnavailable:
     """The refusal of a call that ran nothing and could not learn whether an earlier send of it was saved."""
     return _ScopedRetryUnavailable(
-        "QUEUED_WRITE_STATUS_UNAVAILABLE", "the service could not check whether this save landed before",
-        "This send saved nothing. Send the same call again shortly, with the same idempotency key if it carried one.",
+        "QUEUED_WRITE_STATUS_UNAVAILABLE",
+        # In the message, because a reply that names a retry leaves out the remediation.
+        "this send saved nothing, and the service could not check whether an earlier send of this save landed",
+        "Send the same call again shortly, with the same idempotency key if it carried one.",
         details={"status": "retryable", "committed": None},
     )
 
