@@ -850,7 +850,9 @@ CALLS[EDIT] = {
         reworded("Twinned pier", "holds ^bell-rope", "frays ^bell-rope"),
         reworded("Twinned pier", "frays", "chafes"),
         reworded("Twinned pier", "chafes", "holds"),
-        corrected("Twinned pier", shown(1, "unnamed_id"), "The second rope frays"),
+        corrected("Twinned pier", shown(1, "unnamed_id"), "The second rope frays", "name_unresolved"),  # the page moved on
+        ("read_page", {"page": "Twinned pier", "part": "units"}, None),
+        corrected("Twinned pier", shown(6, "unnamed_id"), "The second rope frays"),
         note("Paired pier", "Seen from the pier.", "\n\n## Observations\n- [finding] The rope holds\n- [finding] The rope holds ^bell-rope"),
         reworded("Paired pier", "Seen from", "Heard from"),
         reworded("Paired pier", "holds ^bell-rope", "frays ^bell-rope"),
