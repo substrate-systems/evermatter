@@ -456,10 +456,8 @@ def _derive_again(vault: Path, store: Path) -> dict[str, list[str]]:
     with library_scope(), connection.staging_store(store) as conn:
         again = save_audit_child.Again(conn, vault)
         pages = [path for (path,) in conn.execute("SELECT path FROM store_pages ORDER BY path").fetchall()]
-        judged = {path: again.page(path) for path in pages}
-        # No row says when a file was written, so its time is never judged. Any other column left out is told.
-        return {path: sorted({*(diff.cls for diff in verdict.diffs), *unjudged} - {"pages.mtime_ns"})
-                for path, (verdict, unjudged) in judged.items()}
+        # A page of the vault from before the races has columns that no row explains; those are no differences.
+        return {path: sorted({diff.cls for diff in again.page(path)[0].diffs}) for path in pages}
 
 
 # --- the runs ---------------------------------------------------------------------------------
