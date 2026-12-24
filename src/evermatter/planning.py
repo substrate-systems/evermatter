@@ -1848,6 +1848,10 @@ def _valid_inspection_audit(value: Any) -> bool:
         return False
     status = value.get("status")
     expected = {"status", "gaps"}
+    if "words_removed" in value:
+        if not record_governance.valid_words_removed(value["words_removed"]):
+            return False
+        expected.add("words_removed")
     if status == "acknowledged_gap":
         expected |= {"discontinuity", "discontinuities"}
     if (

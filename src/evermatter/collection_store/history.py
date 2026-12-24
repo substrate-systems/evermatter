@@ -6,12 +6,13 @@ import datetime as dt
 import hashlib
 import json
 from collections import OrderedDict, deque
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from itertools import islice
 from pathlib import Path
 
 from .. import context_refs, mutation_terminal, records
-from . import chain, timeline, tokens, typed_storage, types, version_sources
+from . import chain, removals, timeline, tokens, typed_storage, types, version_sources
 
 # A6 fixes the generated history page limits.
 MAIN_ENTRIES = 200
@@ -39,6 +40,9 @@ class PrefixProofs:
     def clear(self):
         self.store = (0, None)
         self.collections = OrderedDict()
+        # Each collection's removal events up to `store`. A collection's own proof can be older than `store`, or
+        # leave the bounded table, so these stay.
+        self.removals = {}
 
     def remember(self, cid, proof):
         self.collections[cid] = proof
@@ -71,8 +75,10 @@ def _refuse_unbound_effects(conn, txn):
         _fail(txn, reason[0])
 
 
-def _effect_material(conn, txn, *, check=None):
+def _effect_material(conn, txn, *, removed=False, check=None):
     """Each effect's key, hash and sources, proving its stored version decodes to the hash it names.
+
+    For a ``removed`` event the stored version may differ from that hash, and its own number joins as ``values``.
 
     Reads one statement per payload layout that the event's versions use, in ordinal order, never one
     per effect. Every row's descriptor, epoch and format are read once for the whole event.
@@ -113,10 +119,12 @@ def _effect_material(conn, txn, *, check=None):
                     raise typed_storage.TypedStorageError("typed version payload is absent")
                 body = stored[0]
                 values = typed_storage.decode_row(layout, stored[1:-1], connection=conn, metadata=metadata)
-            if payload_hash != hash_after or tokens.payload_hash(schema_version, key, values, body) != payload_hash:
+            stored_number = tokens.payload_hash(schema_version, key, values, body)
+            if payload_hash != hash_after or not removed and stored_number != payload_hash:
                 _fail(txn, "immutable version differs from its audit effect")
             material[ordinal] = {"key": key, "payload_hash": hash_after,
-                                 "sources": [ref for _, ref in sorted(json.loads(sources))]}
+                                 "sources": [ref for _, ref in sorted(json.loads(sources))],
+                                 **({"values": stored_number} if removed else {})}
     return [material[ordinal] for ordinal in sorted(material)]
 
 
@@ -140,8 +148,51 @@ def _retract_material(conn, txn):
     return {"key": key, "retracted_version": version, "payload_hash": digest}
 
 
-def effects(conn, txn, *, check=None):
-    """Reconstruct precisely the native v1 event's effect material."""
+@dataclass(frozen=True)
+class _Form:
+    """What an event of one kind writes. A named event must hold each part of it, and nothing beside it.
+
+    ``receipts`` are the names that its receipt can give the write, ``effects`` the kinds that its effects can have.
+    An event with effects has exactly one, or with ``many`` one for each row that its receipt lists. With ``versions``
+    each effect stores a version, and only such an event can bind sources and state time facts. An event is ``first``
+    when no description stands before it, a ``control`` event leaves the collection's generation as it is, and an event
+    from an older history keeps its ``original`` text.
+    """
+
+    receipts: tuple[str | None, ...]
+    effects: tuple[str, ...] = ()
+    many: bool = False
+    versions: bool = False
+    first: bool = False
+    control: bool = False
+    original: bool = False
+
+
+#: Every kind of event that a store can hold, by its operation and by whether it brings a collection description.
+#: An event that a removal names and that is not listed here is refused, so a new kind of event joins this list.
+_FORMS = {
+    ("create", True): _Form(("create",), first=True),
+    ("revise", True): _Form(("revise",)),
+    ("append", False): _Form(("append", "add"), ("insert", "resume"), versions=True),
+    ("update", False): _Form(("update",), ("update", "resume"), versions=True),
+    ("triage", False): _Form(("triage",), ("update", "resume"), versions=True),
+    ("bulk_upsert", False): _Form(("bulk_upsert",), ("insert", "update"), many=True, versions=True),
+    # An edited view changes a row, or the description when it is the view of that.
+    ("view_edit", False): _Form(("update", "triage"), ("update", "resume"), versions=True),
+    ("view_edit", True): _Form(("revise",)),
+    ("retract", False): _Form(("retract",), ("retract",)),
+    ("view_move", False): _Form(("update",), ("update",)),
+    ("view_frame_edit", False): _Form(("view_frame_edit",)),
+    ("rebaseline", False): _Form(("rebaseline",)),
+    # An import brings each event of the older history, then the checkpoint that wrote the rows without an effect.
+    ("legacy_import", False): _Form((None,), first=True, original=True),
+    ("legacy_import", True): _Form((None,), first=True),
+    **{(operation, False): _Form((operation,), control=True) for operation in mutation_terminal.CONTROL_OPERATIONS},
+}
+
+
+def effects(conn, txn, *, removed=False, check=None):
+    """Reconstruct precisely the native v1 event's effect material; see `_effect_material` for ``removed``."""
     receipt = json.loads(txn["receipt_json"])
     if txn["operation"] == "retract":
         return _retract_material(conn, txn)
@@ -158,66 +209,355 @@ def effects(conn, txn, *, check=None):
             raise IndexError("a view move has no effect")
         return {"old_path": receipt["affected_paths"][0], "path": receipt["affected_paths"][1],
                 "generation": txn["generation_before"], "version": first[0]}
-    material = _effect_material(conn, txn, check=check)
+    material = _effect_material(conn, txn, removed=removed, check=check)
+    if txn["operation"] != "bulk_upsert" and len(material) > 1:
+        # Its number reads the first one only, so a second one would be proven by nothing.
+        _fail(txn, "an event that changes one row has several effects")
     return material if txn["operation"] == "bulk_upsert" else material[0] if material else None
+
+
+def _imported_envelope(conn, txn, *, removed=False):
+    """An imported event's envelope, proven against its transaction row and its kept original text.
+
+    A removal can cut that original, so a ``removed`` event's original need not fit the number in the envelope.
+    """
+    envelope = json.loads(txn["receipt_json"])
+    original = txn["legacy_event_json"]
+    if original is not None:
+        event = json.loads(original)
+        profile = "planning" if txn["profile_operation"] is not None else "records"
+        if (not records._valid_audit_event(event, profile)
+                or not removed and envelope["legacy_event_sha256"] != hashlib.sha256(original.encode()).hexdigest()
+                or event["transition_id"] != txn["transition_id"]):
+            _fail(txn, "imported original envelope differs")
+    for name in ("collection_id", "transition_id", "generation_before", "generation_after",
+                 "manifest_version_before", "manifest_version_after", "prev_event_hash", "actor", "why",
+                 "profile_operation"):
+        if envelope[name] != txn[name]:
+            _fail(txn, "imported envelope binding differs")
+    if envelope["imported_at"] != txn["committed_at"]:
+        _fail(txn, "imported time binding differs")
+    if txn.get("timeline_version") is not None:
+        _fail(txn, "an imported event carries a timeline marker")
+    return envelope
+
+
+def _imported_versions(conn, txn, *, check=None):
+    """Each version an import checkpoint created: its key, version, stored number and the number of its values."""
+    if txn["legacy_event_json"] is not None:
+        return
+    for row_id, key, version, payload, schema_version in conn.execute(
+            "SELECT v.row_id,i.item_key,v.row_version,v.payload_hash,v.schema_version FROM version_identity v "
+            "JOIN item_rows i ON i.row_id=v.row_id WHERE v.txn_id=?", (txn["txn_id"],)):
+        if check is not None:
+            check()
+        values, body = typed_storage.version_values(conn, row_id, version)
+        yield row_id, key, version, payload, tokens.payload_hash(schema_version, key, values, body)
+
+
+def _event_material(conn, txn, *, removed=False, check=None):
+    """The fields that a native event's own number covers, rebuilt from the stored rows."""
+    manifest = conn.execute(
+        "SELECT manifest_hash FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+        (txn["collection_id"], txn["manifest_version_after"])).fetchone()
+    if manifest is None:
+        _fail(txn, "event manifest is absent")
+    event = {name: txn[name] for name in
+             ("transition_id", "collection_id", "operation", "generation_before", "generation_after",
+              "manifest_version_before", "manifest_version_after", "prev_event_hash", "committed_at",
+              "why", "request_hash")}
+    event.update(manifest_hash=manifest[0], effects=effects(conn, txn, removed=removed, check=check))
+    if txn.get("event_version", 1) == 2:
+        event.update(version_sources.event_fields(conn, txn))
+    if txn.get("timeline_version") is not None:
+        # `verify` finds a fact whose transaction carries no marker, set-based.
+        event["timeline"] = timeline.stored_member(conn, txn)
+    return event
+
+
+@contextmanager
+def _material(txn):
+    """Report stored material that cannot be read as a defect of the event it belongs to."""
+    try:
+        yield
+    except (KeyError, IndexError, TypeError, ValueError) as error:
+        _fail(txn, f"invalid event material ({type(error).__name__})")
 
 
 def verify_event(conn, txn, *, check=None):
     """Verify one immutable envelope without reading any activity file."""
-    try:
+    with _material(txn):
         if txn["operation"] == "legacy_import":
             from . import legacy_import
 
-            envelope = json.loads(txn["receipt_json"])
-            digest = legacy_import._event_hash(envelope)
-            original = txn["legacy_event_json"]
-            if original is not None:
-                event = json.loads(original)
-                profile = "planning" if txn["profile_operation"] is not None else "records"
-                if (not records._valid_audit_event(event, profile)
-                        or envelope["legacy_event_sha256"] != hashlib.sha256(original.encode()).hexdigest()
-                        or event["transition_id"] != txn["transition_id"]):
-                    _fail(txn, "imported original envelope differs")
-            for name in ("collection_id", "transition_id", "generation_before", "generation_after",
-                         "manifest_version_before", "manifest_version_after", "prev_event_hash", "actor", "why",
-                         "profile_operation"):
-                if envelope[name] != txn[name]:
-                    _fail(txn, "imported envelope binding differs")
-            if envelope["imported_at"] != txn["committed_at"]:
-                _fail(txn, "imported time binding differs")
-            if txn.get("timeline_version") is not None:
-                _fail(txn, "an imported event carries a timeline marker")
-            if original is None:
-                for row_id, key, version, payload, schema_version in conn.execute(
-                    "SELECT v.row_id,i.item_key,v.row_version,v.payload_hash,v.schema_version FROM version_identity v "
-                    "JOIN item_rows i ON i.row_id=v.row_id WHERE v.txn_id=?", (txn["txn_id"],)):
-                    if check is not None:
-                        check()
-                    values, body = typed_storage.version_values(conn, row_id, version)
-                    if tokens.payload_hash(schema_version, key, values, body) != payload:
-                        _fail(txn, "imported version payload differs")
+            digest = legacy_import._event_hash(_imported_envelope(conn, txn))
+            for _, _, _, payload, stored in _imported_versions(conn, txn, check=check):
+                if stored != payload:
+                    _fail(txn, "imported version payload differs")
         else:
-            manifest = conn.execute(
-                "SELECT manifest_hash FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
-                (txn["collection_id"], txn["manifest_version_after"])).fetchone()
-            if manifest is None:
-                _fail(txn, "event manifest is absent")
-            event = {name: txn[name] for name in
-                     ("transition_id", "collection_id", "operation", "generation_before", "generation_after",
-                      "manifest_version_before", "manifest_version_after", "prev_event_hash", "committed_at",
-                      "why", "request_hash")}
-            event.update(manifest_hash=manifest[0], effects=effects(conn, txn, check=check))
-            version = txn.get("event_version", 1)
-            if version == 2:
-                event.update(version_sources.event_fields(conn, txn))
-            if txn.get("timeline_version") is not None:
-                # `verify` finds a fact whose transaction carries no marker, set-based.
-                event["timeline"] = timeline.stored_member(conn, txn)
-            digest = tokens.event_hash(event, version=version)
+            digest = tokens.event_hash(_event_material(conn, txn, check=check), version=txn.get("event_version", 1))
         if digest != txn["event_hash"]:
             _fail(txn, "event hash differs from immutable material")
-    except (KeyError, IndexError, TypeError, ValueError) as error:
-        _fail(txn, f"invalid event material ({type(error).__name__})")
+
+
+def removed_event_number(conn, txn):
+    """The number of what the store holds of ``txn``'s event now, for a removal that names it.
+
+    The fixed list of format 1: the event's stored number and the fields that number covers; its effects, each
+    version by its stored number and the number of its values, with its sources; its time facts; and for an
+    imported event the number of its original text. Each is read by name and by value, so a column or another
+    stored form of values that a later schema brings leaves the number as it is.
+    """
+    with _material(txn):
+        if txn["operation"] == "legacy_import":
+            original = txn["legacy_event_json"]
+            material = {
+                "event": _imported_envelope(conn, txn, removed=True),
+                "original": None if original is None else hashlib.sha256(original.encode()).hexdigest(),
+                "versions": sorted(({"key": key, "version": version, "payload_hash": payload, "values": stored,
+                                     "sources": [ref for ref, in conn.execute(
+                                         "SELECT source_ref FROM item_sources WHERE row_id=? AND row_version=? "
+                                         "ORDER BY ordinal", (row_id, version))]}
+                                    for row_id, key, version, payload, stored in _imported_versions(conn, txn)),
+                                   key=lambda entry: (entry["key"], entry["version"])),
+            }
+        else:
+            material = {"event": _event_material(conn, txn, removed=True)}
+        return removals.number("event", {"stored": txn["event_hash"], "version": txn.get("event_version", 1),
+                                         **material})
+
+
+def _descriptions(conn, cid, versions):
+    """The stored collection descriptions of ``versions``, by version."""
+    return {version: {"collection_id": cid, "manifest_version": version, "text": text, "stored": digest,
+                      "fields": fields, "natural_key": natural, "txn_id": txn_id}
+            for version, text, digest, fields, natural, txn_id in conn.execute(
+                "SELECT manifest_version,manifest_text,manifest_hash,schema_json,natural_key_json,txn_id "
+                "FROM collection_manifests WHERE collection_id=? "
+                "AND manifest_version IN (SELECT value FROM json_each(?))", (cid, json.dumps(sorted(versions))))}
+
+
+def removed_description_number(conn, cid, version):
+    """The number of what the store holds of one collection description now: its text and its declared fields."""
+    found = _descriptions(conn, cid, (version,)).get(version)
+    if found is None:
+        raise ValueError("the collection has no such description")
+    return _description_number(found)
+
+
+def _description_number(found):
+    return removals.number("description", {
+        "collection_id": found["collection_id"], "version": found["manifest_version"], "stored": found["stored"],
+        "text": found["text"], "fields": json.loads(found["fields"]),
+        "natural_key": None if found["natural_key"] is None else json.loads(found["natural_key"])})
+
+
+def _verify_description(conn, txn, version):
+    """Prove that the text of the description ``txn`` introduced fits its stored number.
+
+    Every writer that ever stored a description stored the SHA-256 of that text, so no form is excepted.
+    """
+    found = _descriptions(conn, txn["collection_id"], (version,)).get(version)
+    if found is None:
+        _fail(txn, "event manifest is absent")
+    if hashlib.sha256(found["text"].encode()).hexdigest() != found["stored"]:
+        _fail(txn, "a collection description differs from its stored number")
+
+
+#: The other side of `_FORMS`: each stored part has the event and the row that it belongs to. A statement finds a part
+#: without them. It takes the collection, the transaction that is not stored yet, the numbers of the named events, and
+#: the operations of which no form has an effect or a version.
+_LOOSE = {
+    "a stored row is without its versions": (
+        "SELECT 1 FROM item_rows i WHERE i.collection_id=:cid AND (NOT EXISTS (SELECT 1 FROM version_identity v "
+        "WHERE v.row_id=i.row_id AND v.row_version=i.row_version AND v.payload_hash=i.payload_hash "
+        "AND v.schema_version=i.schema_version) OR EXISTS (SELECT 1 FROM version_identity v WHERE v.row_id=i.row_id "
+        "AND (v.row_version>i.row_version OR v.schema_version<>i.schema_version))) LIMIT 1"),
+    # CROSS JOIN reads the versions once: no index finds them by their event.
+    "a stored version is without its row": (
+        "SELECT 1 FROM version_identity v CROSS JOIN txns t ON t.txn_id=v.txn_id WHERE t.collection_id=:cid "
+        "AND NOT EXISTS (SELECT 1 FROM item_rows i WHERE i.row_id=v.row_id AND i.collection_id=:cid) LIMIT 1"),
+    "a stored version does not follow the one before it": (
+        "SELECT 1 FROM item_rows i JOIN version_identity v ON v.row_id=i.row_id WHERE i.collection_id=:cid "
+        "AND v.row_version>1 AND NOT EXISTS (SELECT 1 FROM version_identity p WHERE p.row_id=v.row_id "
+        "AND p.row_version=v.row_version-1 AND p.txn_id<v.txn_id) LIMIT 1"),
+    # The own number of an import covers none of the versions that it wrote, so only a removal's number can.
+    "no event's number reads a stored version": (
+        "SELECT 1 FROM item_rows i JOIN version_identity v ON v.row_id=i.row_id "
+        "LEFT JOIN txns t ON t.txn_id=v.txn_id AND t.collection_id=i.collection_id "
+        "LEFT JOIN audit_effects e ON e.txn_id=v.txn_id AND e.row_id=v.row_id AND e.version_after=v.row_version "
+        "WHERE i.collection_id=:cid AND v.txn_id IS NOT :unstored AND NOT CASE WHEN t.operation IS NULL THEN 0 "
+        "WHEN t.operation='legacy_import' THEN t.legacy_event_json IS NULL AND v.row_version=1 "
+        "AND t.event_hash IN (SELECT value FROM json_each(:named)) "
+        "ELSE e.txn_id IS NOT NULL AND t.operation NOT IN (SELECT value FROM json_each(:versionless)) END LIMIT 1"),
+    "no event's number reads a stored description": (
+        "SELECT 1 FROM collection_manifests m LEFT JOIN txns t ON t.txn_id=m.txn_id AND t.collection_id=m.collection_id "
+        "WHERE m.collection_id=:cid AND m.txn_id IS NOT :unstored AND (t.manifest_version_after IS NOT m.manifest_version "
+        "OR t.manifest_version_before IS t.manifest_version_after) LIMIT 1"),
+    # A source that a write bound outside a wider operation names that write, so it cannot stand under another one.
+    "no event's number reads a stored source": (
+        "SELECT 1 FROM item_rows i JOIN version_source_bindings b ON b.row_id=i.row_id "
+        "LEFT JOIN txns t ON t.txn_id=b.auth_txn_id AND t.collection_id=i.collection_id "
+        "WHERE i.collection_id=:cid AND b.auth_txn_id IS NOT :unstored AND (t.event_version IS NOT 2 "
+        "OR t.operation='legacy_import' OR EXISTS (SELECT 1 FROM txns o WHERE o.transition_id=b.dep_operation "
+        "AND o.txn_id<>b.auth_txn_id)) UNION ALL SELECT 1 FROM txns t JOIN version_source_bindings b "
+        "ON b.auth_txn_id=t.txn_id WHERE t.collection_id=:cid "
+        "AND (t.event_version IS NOT 2 OR t.operation='legacy_import') LIMIT 1"),
+    # A row is away exactly while the event that took it out names its newest version, and one that came back names the
+    # version that was out.
+    "no event's number reads a retraction": (
+        "SELECT 1 FROM item_rows i WHERE i.collection_id=:cid "
+        "AND (i.retracted_txn IS NULL OR i.retracted_txn IS NOT :unstored) "
+        "AND i.retracted_txn IS NOT (SELECT t.txn_id FROM audit_effects e JOIN txns t ON t.txn_id=e.txn_id "
+        "WHERE e.row_id=i.row_id AND e.version_before=i.row_version AND t.operation='retract') "
+        "UNION ALL SELECT 1 FROM item_rows i JOIN audit_effects e ON e.row_id=i.row_id "
+        "WHERE i.collection_id=:cid AND e.effect='insert' AND e.version_before IS NOT NULL AND NOT EXISTS ("
+        "SELECT 1 FROM audit_effects b JOIN txns t ON t.txn_id=b.txn_id WHERE b.row_id=e.row_id "
+        "AND b.txn_id<e.txn_id AND b.version_before=e.version_before AND t.operation='retract') LIMIT 1"),
+    "no event's number reads a stored effect": (
+        "SELECT 1 FROM txns t JOIN audit_effects e ON e.txn_id=t.txn_id WHERE t.collection_id=:cid "
+        "AND t.operation IN (SELECT value FROM json_each(:effectless)) UNION ALL SELECT 1 FROM item_rows i "
+        "JOIN audit_effects e ON e.row_id=i.row_id LEFT JOIN txns t ON t.txn_id=e.txn_id "
+        "AND t.collection_id=i.collection_id WHERE i.collection_id=:cid AND e.txn_id IS NOT :unstored "
+        "AND t.txn_id IS NULL LIMIT 1"),
+}
+
+
+def _operations_without(part):
+    """The operations of which no form in `_FORMS` has ``part``, for a statement of `_LOOSE`."""
+    having = {operation for (operation, _), form in _FORMS.items() if getattr(form, part)}
+    return json.dumps(sorted({operation for operation, _ in _FORMS} - having))
+
+
+def _verify_belongs(conn, cid, commit_seq, named, pending=None):
+    """Prove that every part of the collection's history has its event and its row, once a removal stands in it.
+
+    Without a removal the own number of each event proves that. A named event is proven in the form that it has now.
+    If it was given another operation, or lost an effect or a whole row, it would still fit a number made for that form,
+    and what it wrote would be free. What the ``pending`` transaction writes is read here only once that is stored.
+    """
+    known = {"cid": cid, "unstored": None if pending is None else pending["txn_id"], "named": json.dumps(sorted(named)),
+             "effectless": _operations_without("effects"), "versionless": _operations_without("versions")}
+    for reason, statement in _LOOSE.items():
+        if conn.execute(statement, known).fetchone() is not None:
+            raise chain.StoreChainError(commit_seq, reason)
+
+
+def _verify_form(conn, txn):
+    """Prove that a named event has written exactly what `_FORMS` says of its kind.
+
+    A removal's number is made over what the event holds now, so it cannot show that a part is gone or was added.
+    An event that was rewritten whole into another complete kind still passes: only its first number proved the kind,
+    and nobody can make that number again once a removal has replaced a word of the event.
+    """
+    before, after = txn["manifest_version_before"], txn["manifest_version_after"]
+    describes = before != after
+    form = _FORMS.get((txn["operation"], describes))
+    if form is None or (txn["legacy_event_json"] is not None) != form.original:
+        _fail(txn, "a removal names an event of no known form")
+    previous = conn.execute(
+        "SELECT manifest_version_after FROM txns WHERE collection_id=? AND txn_id<? ORDER BY txn_id DESC LIMIT 1",
+        (txn["collection_id"], txn["txn_id"])).fetchone()
+    if (before != (None if previous is None else previous[0]) or (before is None) != form.first
+            or describes and after != (before or 0) + 1
+            or txn["generation_after"] != txn["generation_before"] + (not form.control)):
+        _fail(txn, "an event does not follow the one before it")
+    if describes and conn.execute(
+            "SELECT txn_id FROM collection_manifests WHERE collection_id=? AND manifest_version=?",
+            (txn["collection_id"], after)).fetchone() != (txn["txn_id"],):
+        _fail(txn, "an event is without the description that it brought")
+    effects = conn.execute(
+        "SELECT ordinal,item_key,effect,dependency_current_complete IS NOT NULL,dependency_prior_complete IS NOT NULL "
+        "FROM audit_effects WHERE txn_id=? ORDER BY ordinal", (txn["txn_id"],)).fetchall()
+    if len(effects) > 1 and not form.many:
+        _fail(txn, "an event that changes one row has several effects")
+    if (bool(effects) != bool(form.effects) or [ordinal for ordinal, *_ in effects] != list(range(len(effects)))
+            or any(effect not in form.effects for _, _, effect, *_ in effects)):
+        _fail(txn, "an event has other effects than an event of its form")
+    receipt = json.loads(txn["receipt_json"])
+    if (receipt.get("operation") not in form.receipts or not (form.many or txn["operation"] == "legacy_import")
+            and receipt.get("audit_correlation", receipt.get("transition_id")) != txn["transition_id"]):
+        _fail(txn, "an event has another form than its receipt")
+    if form.many:
+        listed = [row["item_key"] for row in receipt["rows"] if row.get("transition_id") == txn["transition_id"]]
+    else:
+        listed = [receipt.get("item_key", receipt.get("plan_id"))] if form.effects else []
+    if sorted(listed) != sorted(key for _, key, *_ in effects):
+        _fail(txn, "an event has other rows than its receipt")
+    version = txn.get("event_version", 1)
+    if (version not in (1, 2) or version == 2 and not form.versions
+            or any(flag != (version == 2) for *_, current, prior in effects for flag in (current, prior))):
+        _fail(txn, "an event has another version than its effects")
+    marker = txn.get("timeline_version")
+    if marker is not None and (marker != timeline.EVENT_VERSION or not form.versions
+                               or not timeline.stored_member(conn, txn)):
+        _fail(txn, "an event is without the time facts that it marks")
+
+
+def _verify_removed(conn, cid, removed, *, pending=None, check=None):
+    """Prove every event and description that a complete removal names against its newest number."""
+    if removed.events or removed.descriptions:
+        _verify_belongs(conn, cid, max(
+            named.commit_seq for named in (*removed.events.values(), *removed.descriptions.values())), removed.events, pending)
+    if removed.events:
+        found = {}
+        for txn in _rows(conn.execute(
+                "SELECT * FROM txns WHERE collection_id=? AND event_hash IN (SELECT value FROM json_each(?))",
+                (cid, json.dumps(sorted(removed.events))))):
+            # Every event with a named number is proven here and nowhere else, and the store does not keep numbers unique.
+            if found.setdefault(txn["event_hash"], txn) is not txn:
+                _fail(txn, "two events hold one stored number")
+        for old, named in removed.events.items():
+            if check is not None:
+                check()
+            txn = found.get(old)
+            if txn is None or txn["txn_id"] >= named.before:
+                raise chain.StoreChainError(named.commit_seq, "a removal names no earlier event of its collection")
+            if txn["operation"] == removals.OPERATION:
+                raise chain.StoreChainError(named.commit_seq, "a removal names a removal")
+            with _material(txn):
+                _verify_form(conn, txn)
+            if removed_event_number(conn, txn) != named.new:
+                _fail(txn, "event differs from what its removal left")
+    if removed.descriptions:
+        found = _descriptions(conn, cid, removed.descriptions)
+        for version, named in removed.descriptions.items():
+            description = found.get(version)
+            if description is None or description["txn_id"] >= named.before:
+                raise chain.StoreChainError(named.commit_seq, "a removal names no earlier description of its collection")
+            try:
+                fits = description["stored"] == named.old and _description_number(description) == named.new
+            except ValueError:
+                fits = False
+            if not fits:
+                raise chain.StoreChainError(named.commit_seq, "a description differs from what its removal left")
+
+
+def _removal_part(txn):
+    with _refused_list(txn):
+        return removals.part(txn)
+
+
+@contextmanager
+def _refused_list(txn):
+    try:
+        yield
+    except (AttributeError, KeyError, TypeError) as error:
+        _fail(txn, f"invalid removal ({type(error).__name__})")
+    except ValueError as error:
+        _fail(txn, str(error))
+
+
+def _load_removals(conn, txn_ids):
+    """What the removal events ``txn_ids`` of one collection name together, and each one's part of its list."""
+    if not txn_ids:
+        return removals.Removed(), {}
+    rows = list(_rows(conn.execute(
+        "SELECT txn_id,commit_seq,receipt_json FROM txns WHERE txn_id IN (SELECT value FROM json_each(?)) "
+        "ORDER BY txn_id", (json.dumps(txn_ids),))))
+    parts = [_removal_part(row) for row in rows]
+    with _refused_list(rows[-1]):
+        return removals.combine(parts), {found.txn_id: found for found in parts}
 
 
 def verify(conn, cid, *, proofs=None, pending=None, check=None):
@@ -225,10 +565,16 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
 
     The persisted watermark is derived evidence. A cold handle verifies from genesis;
     an invalid watermark never turns intact canonical history into a reported gap.
+
+    An event or description that a stored removal names is proven against the newest removal's number, whether
+    it lies before the watermark or after it. A removal counts once its last part is stored. A pending or open
+    removal does not count, because its cut follows it, and the watermark stays before it, so the next call
+    proves what the cut left.
     ``check`` raises to stop between events; ``proofs`` then keeps only what an earlier whole pass proved.
     """
     proofs = proofs if proofs is not None else PrefixProofs()
     sequence, head = proofs.store
+    noted = dict(proofs.removals)
     for txn in _rows(conn.execute("SELECT * FROM txns WHERE commit_seq>? ORDER BY commit_seq", (sequence,))):
         if check is not None:
             check()
@@ -241,6 +587,8 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
             _fail(txn, "malformed store hash")
         if head != txn["store_head_hash"]:
             _fail(txn, "store head differs")
+        if txn["operation"] == removals.OPERATION:
+            noted[txn["collection_id"]] = (*noted.get(txn["collection_id"], ()), txn["txn_id"])
     if chain.recorded_head(conn) != (sequence, head):
         raise chain.StoreChainError(sequence, "store_meta head disagrees with txns")
     prefix = proofs.collections.get(cid, (0, None, 0))
@@ -249,14 +597,30 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
     if watermark is not None and conn.execute(
             "SELECT 1 FROM txns WHERE txn_id=? AND collection_id=?", (watermark, cid)).fetchone() is None:
         through, business, generation = 0, None, 0
+    removed, parts = _load_removals(conn, [txn_id for txn_id in noted.get(cid, ()) if txn_id > through])
+    proven, cold, described, last = (through, business, generation), through == 0, set(), None
     txns = conn.execute("SELECT * FROM txns WHERE collection_id=? AND txn_id>? ORDER BY txn_id", (cid, through))
     # A store before the timeline schema has no marker column and no facts.
     unmarked = (timeline.unmarked_facts(conn, cid, through)
                 if any(column[0] == "timeline_version" for column in txns.description) else frozenset())
+
+    def describe(txn):
+        # An imported event from before its checkpoint stands under no stored description; the checkpoint has version 1.
+        version = txn["manifest_version_after"]
+        if version is not None and version not in described and (cold or version != txn["manifest_version_before"]):
+            described.add(version)
+            if version not in removed.descriptions:
+                _verify_description(conn, txn, version)
+
     for txn in _rows(txns):
         if check is not None:
             check()
-        verify_event(conn, txn, check=check)
+        if txn["event_hash"] not in removed.events:
+            verify_event(conn, txn, check=check)
+        describe(txn)
+        if last is not None and not last.last and txn["txn_id"] not in parts:
+            _fail(txn, "a removal's list is not complete")
+        last = parts.get(txn["txn_id"])
         if txn["txn_id"] in unmarked:
             _fail(txn, "a timeline fact without its marker")
         if txn["prev_event_hash"] != business or txn["generation_before"] != generation:
@@ -266,24 +630,35 @@ def verify(conn, cid, *, proofs=None, pending=None, check=None):
                 _fail(txn, "collection generation gap")
             business, generation = txn["event_hash"], txn["generation_after"]
         through = txn["txn_id"]
+        if removed.open_at is None or through < removed.open_at:
+            proven = through, business, generation
+    _verify_removed(conn, cid, removed, pending=pending, check=check)
     if pending is not None:
         verify_event(conn, pending)
+        describe(pending)
+        if pending["operation"] == removals.OPERATION:
+            if not _removal_part(pending).follows(last):
+                _fail(pending, "a removal's list is not complete")
+            noted[cid] = (*noted.get(cid, ()), pending["txn_id"])
+        elif last is not None and not last.last:
+            _fail(pending, "a removal's list is not complete")
         if (pending["commit_seq"] != sequence + 1 or pending["prev_event_hash"] != business
                 or pending["generation_before"] != generation
                 or pending["store_head_hash"] != tokens.store_head_hash(head, sequence + 1, pending["event_hash"])):
             _fail(pending, "pending predecessor differs")
-        through = pending["txn_id"]
         if pending["generation_after"] != generation:
             if pending["generation_after"] != generation + 1:
                 _fail(pending, "pending generation gap")
             business, generation = pending["event_hash"], pending["generation_after"]
+        if pending["operation"] != removals.OPERATION:
+            proven = pending["txn_id"], business, generation
         sequence, head = pending["commit_seq"], pending["store_head_hash"]
     current = conn.execute("SELECT audit_head,generation FROM collections WHERE collection_id=?", (cid,)).fetchone()
     if tuple(current) != (business, generation):
         raise chain.StoreChainError(sequence, "collection head disagrees with transactions")
-    proofs.store = sequence, head
-    proofs.remember(cid, (through, business, generation))
-    return through
+    proofs.store, proofs.removals = (sequence, head), noted
+    proofs.remember(cid, proven)
+    return proven[0]
 
 
 def transactions(conn, cid, *, newest=True, after=0, ids=None, through=None):
@@ -313,8 +688,9 @@ def audit(writer, row, *, complete=True):
     incomplete = {"status": "history_incomplete", "gaps": []}
     if not complete:
         return incomplete
+    standing = _standing_on_removals(writer, row["collection_id"])
     if row["legacy_audit_status"] is None:
-        return {"status": "ok" if row["audit_head"] else "baseline", "gaps": []}
+        return {"status": "ok" if row["audit_head"] else "baseline", "gaps": [], **standing}
     checkpoint = writer.connection.execute("SELECT receipt_json FROM txns WHERE txn_id=?", (row["created_txn"],)).fetchone()
     captured = json.loads(checkpoint[0])
     paths = captured.get("bounded_inspection_paths")
@@ -336,7 +712,17 @@ def audit(writer, row, *, complete=True):
         result["discontinuities"] = [result["discontinuity"]]
     elif result["status"] != row["legacy_audit_status"]:
         return incomplete
-    return result
+    return {**result, **standing}
+
+
+def _standing_on_removals(writer, cid):
+    """What the history no longer proves: that the events and descriptions which a removal names are as first saved."""
+    from .. import record_governance
+
+    removed, _parts = _load_removals(writer.connection, writer.handle.release_cache.history.removals.get(cid, ()))
+    if not removed.events and not removed.descriptions:
+        return {}
+    return {"words_removed": record_governance.words_removed(len(removed.events), len(removed.descriptions))}
 
 
 def event_paths(txn):
