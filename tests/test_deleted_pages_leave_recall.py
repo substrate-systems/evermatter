@@ -445,14 +445,17 @@ def test_a_save_leaves_the_names_of_the_other_pages_known(served, monkeypatch):
     _freeze(monkeypatch)
     monkeypatch.setattr(working_set_index, "READ_AGAIN_MAX", 0)
     monkeypatch.setenv("EVERMATTER_ACTIVATION_PACKET", "anchors")
-    _set(served, REWRITTEN, "summary", NEW)
 
     def known(turn: str) -> set[str]:
         """The pages that the index names for a turn. A search may still find the others, as a plain page."""
         return {item["path"] for item in _recall(served.root, turn)["anchors"] if item["kind"] != "page"}
 
-    changed = known("What does Ottoline Crabtree do?")
-    assert REWRITTEN not in changed, "control: a recall compares the pages, and may read none again"
+    asked = "What does Ottoline Crabtree do?"
+    assert REWRITTEN in known(asked), "control: the index names the page"
+
+    _set(served, REWRITTEN, "summary", NEW)
+
+    assert REWRITTEN not in known(asked), "control: a recall compares the pages, and may read none again"
     assert DELETED in known("What does Quillon Harrow do?")
 
 
