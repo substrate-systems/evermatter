@@ -7,7 +7,9 @@ The twins have the same `_access.yaml` and the same folders. Twin A holds the ex
 from __future__ import annotations
 
 import difflib
+import hashlib
 import json
+import os
 import re
 import shutil
 from collections.abc import Iterable, Iterator
@@ -49,6 +51,7 @@ from test_derived_identifier_egress import (
 from test_upload_endpoint import _client
 
 from evermatter import (
+    artifact_recovery,
     commands,
     deferred_index,
     delete_directory,
@@ -58,18 +61,23 @@ from evermatter import (
     lexstore,
     originals,
     page_ids,
+    preserve,
     records,
+    title_occupancy,
     writer_lease,
 )
 from evermatter.collection_store import preview
 from evermatter.domain_packs import source as pack_source
 from evermatter.domain_packs.errors import PackError
+from evermatter.governance import egress
 from evermatter.governance.principal import (
     RequestPrincipal,
     library_scope,
     owner_principal,
+    request_scope,
 )
 from evermatter.structured_collections import CollectionError
+from evermatter.vault import WikilinkResolver
 from evermatter.vault_store import mode, read
 
 HIDDEN = f"{NOTES}/Closed/hidden.md"
@@ -281,7 +289,8 @@ def test_an_excluded_page_answers_as_an_absent_one_and_never_changes(tmp_path: P
                 _RUN_VALUES.sub("#", json.dumps(_owner(vault, command, arguments), sort_keys=True)) for vault in (with_page, without)
             )
             if present != absent or SECRET in present.replace(json.dumps(arguments), ""):
-                faults.append((command, arguments, present[:400], absent[:400]))
+                at = max(0, len(os.path.commonprefix((present, absent))) - 100)
+                faults.append((command, arguments, present[at : at + 400], absent[at : at + 400]))
             changed = [vault.parent.name for vault, state in before.items() if _state(vault, watched) != state]
             assert not changed, (command, arguments, present[:400], changed)
     assert not faults, "\n".join(map(str, faults))
@@ -567,6 +576,62 @@ def test_a_rule_that_names_one_file_holds_for_every_spelling_of_its_name(tmp_pat
         ("read_memory", "caf\u00e9.md"), ("read_memory", "\uff54ide.md"), ("query_dataset", "\uff54able.csv"))
     for command, name in found:
         assert SECRET in json.dumps(_owner(vaults[0], command, {"path": f"{folder}/{name}"})), ascii(name)
+
+
+def test_the_functions_behind_the_doors_answer_a_closed_place_as_an_absent_one(tmp_path: Path) -> None:
+    """More than one door calls each of them, so each holds the rules itself."""
+    stored = pages("rows", "Check")
+    [path, record] = stored
+    plain = f"{NOTES}/Closed/plain.md"  # In the store, a page without links or units is admitted by its stored facts.
+    digest = hashlib.sha256(stored[path]).hexdigest()
+    calls = {
+        "released": lambda vault: sorted(egress.full_release_among(vault, [plain, record])),
+        "original": lambda vault: originals.resolve_original_path(vault, path)[1],
+        "original name": lambda vault: originals.resolve_original_relative(vault, path),
+        "record": lambda vault: artifact_recovery._companion(vault, path)[0],
+        "stored": lambda vault: preserve.stored_artifact(
+            vault, scope="Closed", category="Check", filename="rows.csv", sha256=digest) is not None,
+        "taken": lambda vault: getattr(preserve.taken_name_refusal(vault, vault / path), "code", None),
+        "admitted": lambda vault: preserve.admit_destination(vault, vault / path),
+    }
+
+    def answers(vault: Path) -> dict[str, str]:
+        found = {}
+        with request_scope(owner_principal(surface="mcp")), read.request_snapshot(vault):
+            for name, call in calls.items():
+                try:
+                    found[name] = repr(call(vault))
+                except Exception as error:  # noqa: BLE001 - the refusal is the answer
+                    found[name] = f"{getattr(error, 'code', '')} {error}".replace(str(vault), "")
+        return found
+
+    closed = {rel: data.decode() for rel, data in stored.items()} | {plain: _page("Plain", SECRET, type="insight")}
+    with_file, without = _twins(tmp_path, "excluded: []\n", closed)
+    seen = answers(with_file)
+    assert [name for name, told in answers(without).items() if told == seen[name]] == ["admitted"], seen
+
+    for vault in (with_file, without):
+        (vault / KB / "_access.yaml").write_text("excluded:\n  - Evidence/Closed\n  - Notes/Closed\n", encoding="utf-8")
+    told = answers(with_file)
+    assert told == answers(without)
+    assert [name for name, answer in told.items() if answer == seen[name]] == []
+
+    (with_file / KB / "_access.yaml").write_text("excluded:\n  - Evidence/Closed/Check/rows.csv.md\n", encoding="utf-8")
+    assert answers(with_file)["record"] == told["record"]
+
+
+def test_a_closed_page_holds_no_name_for_another_page(tmp_path: Path) -> None:
+    """The writer's resolver read the vault before the folder was closed, so it still knows the page."""
+    closed = f"{NOTES}/Closed/tide.md"
+    vault, _ = _twins(tmp_path, "excluded: []\n", {closed: _page(TITLE, SECRET, type="insight")})
+    resolver = WikilinkResolver(vault)
+    assert title_occupancy.owned_pages(vault)(closed)
+    assert title_occupancy.TitleCheck(vault, None, resolver=lambda: resolver, rename=True).name_held("tide.md")
+
+    (vault / KB / "_access.yaml").write_text("excluded:\n  - Notes/Closed\n", encoding="utf-8")
+
+    assert not title_occupancy.owned_pages(vault)(closed)
+    assert not title_occupancy.TitleCheck(vault, None, resolver=lambda: resolver, rename=True).name_held("tide.md")
 
 
 def test_the_index_work_of_a_closed_page_is_that_of_an_absent_one(vault: Path) -> None:
