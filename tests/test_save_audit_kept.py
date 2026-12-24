@@ -266,6 +266,22 @@ def test_a_page_that_the_core_changed_without_naming_it_is_reported(stored, writ
     assert (made["state"], made["commands"]["create_note"]["text"]["classes"]) == (save_audit.DIFFERENT, {"unnamed": 1})
 
 
+def test_a_file_is_named_by_the_page_beside_it(stored, writer, clock):  # noqa: F811
+    """Catches an audit that takes each file of a save for an unnamed page, and one that lets every file pass."""
+    file, page = GAMMA.removesuffix(".md") + ".csv", GAMMA.removesuffix(".md") + ".csv.md"
+    write.commit(writer, write.StoreChange(
+        write.Origin.GOVERNED, "save_source", puts=(write.PagePut(page, body("A log", "The tide table.")),),
+        binaries=(write.BinaryRecord(file, "a" * 64, 9), write.BinaryRecord(DELTA.removesuffix(".md") + ".csv", "b" * 64, 9))))
+    (revision,), = rows(stored, "SELECT max(revision) FROM store_audit")
+    token = save_protocol.new_token()
+    result = {"terminal": {"path": None}, "intents": [{"wrote": [page], "created": [page]}], "revision": revision}
+    spoil(writer, ("INSERT INTO store_meta(key, value) VALUES (?, ?), (?, ?)", (
+        save_settle.OUTCOME + token, save_settle.SAVED, save_settle.RESULT + token, json.dumps(result))))
+    derivation.drain(stored, writer)
+    unnamed = [example["page"] for example in night(stored)["examples"] if "unnamed" in example["classes"]]
+    assert unnamed == [DELTA.removesuffix(".md") + ".csv"]
+
+
 # --- 3: what an audit did not reach -------------------------------------------------------------
 
 

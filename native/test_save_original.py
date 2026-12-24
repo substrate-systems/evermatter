@@ -262,7 +262,7 @@ def test_a_file_that_is_not_the_cores_stays_when_its_token_is_cancelled(service)
 
 def test_the_audit_judges_the_file_of_a_save(service):  # noqa: F811
     """Catches an audit that stops at a journal with a file, and one that takes the file for a page that is gone."""
-    from evermatter import save_audit, save_audit_child
+    from evermatter import save_audit, save_audit_child, save_audit_saves
     from evermatter.collection_store import connection
 
     running, _restarted = service
@@ -270,16 +270,18 @@ def test_the_audit_judges_the_file_of_a_save(service):  # noqa: F811
     token, said = files.save("Kelp tally", "none")
     assert "revision" in said
     (store,) = (files.vault.parent / "state").rglob(connection.STORE_FILENAME)
-    journals = store.with_name(save_audit.JOURNAL_DIRNAME)
-    order = type("Order", (), {"since_ms": 0, "until_ms": 1 << 62, "journals": str(journals)})()
+    order = save_audit.Order(
+        vault=str(files.vault), store=str(store), journals=str(store.with_name(save_audit.JOURNAL_DIRNAME)),
+        since_ms=0, until_ms=1 << 62, base_seq=0, base_head=None, pages=1, own_pages=0, seconds=60.0)
     with connection.staging_store(store) as conn:
-        (save,), unread, _pages = save_audit_child._saves(conn, order)
-        assert not unread
+        read = save_audit_saves.read(conn, order)
+        [save] = read.window
+        assert not read.unread
         assert list(save.originals) == [files.path("Kelp tally")]
-        found = {line["page"]: line for line in save_audit_child._text(conn, save, said["revision"], {})}
+        found = {line["page"]: line for line in save_audit_child._text(conn, save, said["revision"], {}, {})}
         assert found[files.path("Kelp tally")] == {"page": files.path("Kelp tally"), "classes": []}
         wrong = dataclasses.replace(save, originals={files.path("Kelp tally"): "0" * 64})
-        found = {line["page"]: line for line in save_audit_child._text(conn, wrong, said["revision"], {})}
+        found = {line["page"]: line for line in save_audit_child._text(conn, wrong, said["revision"], {}, {})}
         assert found[files.path("Kelp tally")]["classes"] == [save_audit_child.stored_rows.UNPROVED]
 
 

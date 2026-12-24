@@ -101,6 +101,7 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
     """Each page that a save of the core changed and did not name. The service follows a save by the pages that it names.
 
     A commit has a revision of its own, so a page or a row of the trail at a core save's revision is that save's.
+    A save that places a file names the page beside it, which has the file's name and ``.md``.
     """
     named: defaultdict[int, set[str]] = defaultdict(set)
     tokens: dict[int, Save] = {}
@@ -114,7 +115,7 @@ def unnamed(conn: sqlite3.Connection, order: Order, saves: list[Save]) -> Iterat
     found: set[tuple[int, str]] = set()
     for source in ("SELECT revision, path FROM store_audit WHERE path IS NOT NULL", "SELECT revision, path FROM store_pages"):
         found.update((revision, path) for revision, path in conn.execute(source)
-                     if revision in tokens and path not in named[revision])
+                     if revision in tokens and named[revision].isdisjoint({path, f"{path}.md"}))
     for revision, path in sorted(found):
         save = tokens[revision]
         yield {"text": command_of(order, save.token), "token": save.token, "page": path, "classes": ["unnamed"]}
