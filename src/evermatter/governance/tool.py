@@ -847,18 +847,6 @@ class _FileMembership:
             return decisions.Decision(policy_module.DISCLOSURE_MIN)
         return decisions.decide(self.scope_ids, audience=audience, purpose=purpose, policy=policy)
 
-    def outcomes(
-        self, cases: Sequence[tuple[str, ...]], *, audience: str, purpose: str | None, policy: policy_module.Policy
-    ) -> list[decisions.Decision]:
-        """What the reader gets now, then what they would get with the classes of each of ``cases``."""
-        now = self.decide(audience=audience, purpose=purpose, policy=policy)
-        scopes = [self.assumed.get(classes, self.scope_ids) for classes in cases]
-        # Unknown scopes withhold the file from the same readers as unproven classes do.
-        return [now] + [
-            now if found is None else decisions.decide(found, audience=audience, purpose=purpose, policy=policy)
-            for found in scopes
-        ]
-
 
 def _class_cases(*policies: policy_module.Policy) -> tuple[tuple[str, ...], ...]:
     """The classes that a file with unproven classes is compared with: none, each one that a policy names, and all."""
@@ -875,14 +863,30 @@ def _outcome_pairs(
     A file whose classes are unproven is withheld until the store has read it, before and after the change alike.
     That comparison alone would hide what the change opens or closes once the classes are known, so each class
     that a policy names is compared too.
+
+    Where nothing can tell the file's scopes, each scope is compared alone. A decision is the strictest of its scopes'
+    decisions, so a change that opens the file in any set of scopes opens it in one of them. When the scopes themselves
+    change, the file can also leave or enter each of them.
     """
     (old_file, old_policy), (new_file, new_policy) = before, after
     cases = _class_cases(old_policy, new_policy) if old_file.unproven or new_file.unproven else ()
-    return list(zip(
-        old_file.outcomes(cases, audience=audience, purpose=before_purpose, policy=old_policy),
-        new_file.outcomes(cases, audience=audience, purpose=after_purpose, policy=new_policy),
-        strict=True,
-    ))
+    sets = [(old_file.assumed.get(case, old_file.scope_ids), new_file.assumed.get(case, new_file.scope_ids)) for case in cases]
+    known = [(old, new) for old, new in sets if old is not None and new is not None]
+    if len(known) < len(sets):
+        nowhere: frozenset[str] = frozenset()
+        for key in sorted({*old_policy.scopes, *new_policy.scopes}):
+            alone = frozenset((key,))
+            old, new = alone & old_policy.scopes.keys(), alone & new_policy.scopes.keys()
+            known.append((old, new))
+            if old_policy.scopes != new_policy.scopes:
+                known += [(old, nowhere), (nowhere, new)]
+
+    def decided(scope_ids: frozenset[str], purpose: str | None, policy: policy_module.Policy) -> decisions.Decision:
+        return decisions.decide(scope_ids, audience=audience, purpose=purpose, policy=policy)
+
+    now = (old_file.decide(audience=audience, purpose=before_purpose, policy=old_policy),
+           new_file.decide(audience=audience, purpose=after_purpose, policy=new_policy))
+    return [now, *((decided(old, before_purpose, old_policy), decided(new, after_purpose, new_policy)) for old, new in known)]
 
 
 def _file_membership(

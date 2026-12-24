@@ -596,18 +596,26 @@ def test_a_path_rule_counts_a_file_whose_classes_are_unproven(served, writer):  
     assert asked["consequences"]["widened"] >= len(covered) > 0
 
 
-def test_a_page_with_a_broken_header_does_not_stop_a_rule_about_another_folder(served, writer):  # noqa: F811
-    """Its tags are unknown, so a tag scope can not place it. It counts as possibly covered and stays withheld."""
+def test_a_page_with_a_broken_header_counts_in_each_scope_that_it_can_be_in(served, writer):  # noqa: F811
+    """Its tags are unknown, so a tag scope can not place it. That refuses no change, and it hides no opening of the page."""
     only_markdown = 'tags: [harbour]\nexclude:\n  paths: ["**/*.png", "**/*.csv", "**/*.pdf", "**/*.jpg", "**/*.bin", "**/*.yaml"]'
     write_policy(served, {"scopes/secret.yaml": scope_text(CLASS_SCOPE, HEALTH),
                           "scopes/tag.yaml": scope_text(SECOND, only_markdown),
-                          "scopes/place.yaml": scope_text(PLACE, 'paths: ["Notes/Sealed/**"]')})
-    put(served, writer, {"Knowledge Base/Notes/Header.md": b"---\ntitle: [Header\ntype: note\n---\n\nWords.\n"})
+                          "scopes/place.yaml": scope_text(PLACE, 'paths: ["Notes/Sealed/**"]'),
+                          "rules/place.yaml": rule(PLACE, "external")})
+    put(served, writer, {"Knowledge Base/Notes/Sealed/Header.md": b"---\ntitle: [Header\ntype: note\n---\n\nWords.\n"})
     settled(served, writer)
-    with request_scope(OWNER), reserved_paths._owner_authority_scope("govern_memory"):
-        asked = op_govern_memory(served, operation="propose", intent="Close", principal=OWNER,
-                                 documents={"rules/place.yaml": rule(PLACE, "external")})
-    assert (asked["consequences"]["direction"], asked["consequences"]["widened"]) == ("narrowing", 0)
+
+    def direction(**documents):
+        named = {f"{folder}/{name}.yaml": text for folder, files in documents.items() for name, text in files.items()}
+        with request_scope(OWNER), reserved_paths._owner_authority_scope("govern_memory"):
+            asked = op_govern_memory(served, operation="propose", intent="Change", principal=OWNER, documents=named)
+        return asked["consequences"]["direction"], asked["consequences"]["widened"]
+
+    assert direction(rules={"place": rule(PLACE, "external", ceiling=6)}) == ("widening", 1)
+    second = rule(SECOND, "external", identity="01ARZ3NDEKTSV4RRFFQ69G5FC9")
+    assert direction(rules={"tag": second}) == ("narrowing", 0)
+    assert direction(scopes={"place": scope_text(PLACE, 'paths: ["Notes/Elsewhere/**"]')}) == ("widening", 1)
 
 
 def test_a_grant_for_a_file_whose_classes_are_unproven_names_the_scopes_that_the_read_uses(served, writer, monkeypatch):  # noqa: F811
