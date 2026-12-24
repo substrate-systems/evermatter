@@ -1,0 +1,80 @@
+"""A scene of an excluded video, or a part of an excluded Source, answers as if that video or Source were missing.
+
+Such a page takes its scopes from its parent. The scopes of a missing parent are unknown, so the page is withheld. An
+excluded parent must lend none either: `_access.yaml` names only the parent, and the child lies beside it.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+from _vault_backend import coordinator_url as coordinator_url
+from _vault_backend import vault_backend as vault_backend
+from test_access_doors import _scrubbed
+from test_derived_identifier_egress import (
+    KB,
+    NOTES,
+    _call,
+    _filler,
+    _materialize,
+    _page,
+    _principal,
+    _text,
+)
+
+from evermatter.extraction_parts import part_path
+
+VIDEO, SOURCE = f"{NOTES}/Reef/clip.mp4.md", f"{NOTES}/Reef/long.md"
+SCENE = f"{VIDEO[:-3]}.frames/scene-0001.jpg.md"
+PART = part_path(Path(SOURCE), 2).as_posix()
+WORDS = {SCENE: "marmalade", PART: "quincetree"}
+RULES = "excluded:\n  - Notes/Reef/clip.mp4.md\n  - Notes/Reef/long.md\n"
+READS = [
+    *((command, {"path": path}) for command in ("read_memory", "get") for path in WORDS),
+    *((command, {"query": word, **extra}) for command in ("find", "ask_memory") for word in WORDS.values()
+      for extra in ({}, {"mode": "keyword"}, {"limit": 1})),
+    ("find", {"query": "marmalade", "result_level": "unit"}),
+    ("activate_context", {"turn": "What do we know about marmalade?"}),
+    ("browse_memory", {"path": f"{NOTES}/Reef"}),
+    ("graph_context", {"path": SCENE}),
+    ("overview", {}),
+]
+
+
+def _vault(root: Path, *, parents: bool, rules: str, scope: str) -> Path:
+    pages = {
+        **_filler(),
+        SCENE: _page("Scene", "- [fact] marmalade on the reef. ^fruit", type="source", parent_media=VIDEO[:-3]),
+        PART: _page("Long 2", "quincetree in the second part.", type="source", part_of=SOURCE),
+    }
+    if parents:
+        pages[VIDEO] = _page("Clip", "The clip.", type="source", media_type="video")
+        pages[SOURCE] = _page("Long", "The first part.", type="source")
+    if rules:
+        pages[f"{KB}/_access.yaml"] = rules
+    return _materialize(root / "vault", pages, "external", scope)
+
+
+def _answers(vault: Path) -> dict[str, str]:
+    return {f"{command} {asked}": _scrubbed(_text(_call(vault, _principal("external"), command, **asked)))
+            for command, asked in READS}
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["from-the-start", "after-the-build"])
+def test_a_child_of_an_excluded_parent_answers_as_one_of_a_missing_parent(tmp_path: Path, late: bool) -> None:
+    rules = "" if late else RULES
+    excluded, missing = (
+        _vault(tmp_path / name, parents=name == "excluded", rules=rules, scope="Notes/Sealed/**")
+        for name in ("excluded", "missing")
+    )
+    if late:
+        before = _answers(excluded)
+        assert any("marmalade on the reef" in text for text in before.values()), "the control: the scene is open"
+        _answers(missing)
+        for vault in (excluded, missing):
+            (vault / KB / "_access.yaml").write_text(RULES, encoding="utf-8")
+    one, two = _answers(excluded), _answers(missing)
+    told = {read: (one[read][:600], two[read][:600]) for read in one if one[read] != two[read]}
+    assert not told, told
+    assert not any("marmalade on" in text or "quincetree in" in text for text in one.values())

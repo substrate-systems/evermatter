@@ -331,6 +331,16 @@ class AdmittedView:
             excluded = self._excluded[path] = not self._indexable(path)
         return excluded
 
+    def parent_excluded(self, parent: str | None) -> bool:
+        """Whether a page takes its scopes from `parent`, a page that the access file excludes.
+
+        An excluded parent counts as a missing one, whose child has no level (`membership._require_open_parent`).
+        The stored scope set holds the parent's scopes, so the view asks at read time. A policy without scopes
+        reads no parent, and there the child stands on its own.
+        """
+        return (parent is not None and self._basis is not None and bool(self._basis.policy.scopes)
+                and self.recall_excluded(parent))
+
     def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut:
         """The page cut at `floor` for this request, kept with the other floors' cuts until the view closes.
 

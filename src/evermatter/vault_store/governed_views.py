@@ -212,6 +212,7 @@ class Admitted(Protocol):
     def include_sensitivity(self) -> bool: ...
     def stale_level(self, path: str, subject: str, classes: str | None) -> int: ...
     def recall_excluded(self, path: str) -> bool: ...
+    def parent_excluded(self, parent: str | None) -> bool: ...
     def cut(self, floor: str, read: Callable[[], dict[str, frozenset[str]]], store: tuple | None = None) -> PageCut: ...
 
 
@@ -271,6 +272,7 @@ def install(conn: sqlite3.Connection) -> None:
         "exomem_gv_stale", 3, lambda path, subject, classes: bound().stale_level(path, subject, classes),
     )
     conn.create_function("exomem_recall_excluded", 1, lambda path: int(bound().recall_excluded(path)))
+    conn.create_function("exomem_parent_excluded", 1, lambda parent: int(bound().parent_excluded(parent)))
     # `ctl`, `lv` and `ov` are materialized once for each statement, and the joins to them are index probes (an
     # automatic index with a bloom filter), so a page that no override names and whose row answers runs no Python.
     # An unfiltered or withheld caller (`fill` set) probes no row at all. A row that fails only the epoch check
@@ -297,7 +299,7 @@ def install(conn: sqlite3.Connection) -> None:
         SELECT p.path, p.revision, p.sha256, p.size, p.mtime_ns, p.frontmatter_json,
                CASE
                  WHEN CASE WHEN (SELECT shut FROM ctl)
-                           THEN exomem_recall_excluded(p.path) END THEN 0
+                           THEN exomem_recall_excluded(p.path) OR exomem_parent_excluded(s.inherit_path) END THEN 0
                  WHEN ov.path IS NOT NULL THEN ov.level
                  WHEN (SELECT fill FROM ctl) IS NOT NULL THEN (SELECT fill FROM ctl)
                  WHEN s.epoch = (SELECT epoch FROM ctl) THEN COALESCE(lv.level, 0)
