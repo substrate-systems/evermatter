@@ -82,6 +82,16 @@ DECISIONS: dict[str, Callable[[Path, str], bool]] = {
 }
 
 
+#: These read the page or its level, and a page in an excluded folder is gone for the owner too.
+READERS = {
+    "duplicates.withheld",
+    "full_release_among",
+    "release_allows_download",
+    "release_download_filter",
+    "release_level_for",
+}
+
+
 def _shown(vault: Path, who, path: str) -> set[str]:
     _reset()
     with request_scope(who):
@@ -110,8 +120,9 @@ def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(
 
     assert _shown(vault, _principal("external"), HIDDEN) == set()
     assert _shown(vault, _principal("external"), OPEN) == set(DECISIONS)
-    # The unrestricted owner's answers do not change.
-    assert _shown(vault, owner_principal(), HIDDEN) == set(DECISIONS)
+    # A rule changes no answer of the unrestricted owner.
+    for_owner = set(DECISIONS) - (READERS if hidden_by == "excluded" else set())
+    assert _shown(vault, owner_principal(), HIDDEN) == for_owner
     assert (
         _verdict_on_a_link(vault, HIDDEN)
         == _verdict_on_a_link(vault, ABSENT)
@@ -127,7 +138,7 @@ def test_every_decision_withholds_a_hidden_page_from_a_restricted_caller(
         named = {"classify_units", "filter_withheld_entries"}
         assert _shown(vault, _principal("external"), HIDDEN) == named
         assert _shown(vault, _principal("external"), OPEN) == set(DECISIONS)
-        assert _shown(vault, owner_principal(), HIDDEN) == set(DECISIONS)
+        assert _shown(vault, owner_principal(), HIDDEN) == for_owner
         assert (
             _verdict_on_a_link(vault, HIDDEN)
             == _verdict_on_a_link(vault, ABSENT)
