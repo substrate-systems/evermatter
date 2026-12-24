@@ -110,6 +110,8 @@ def test_a_search_straight_after_a_save_of_the_engine_finds_it(service: Service,
     def listed(reply) -> list[str] | None:
         """The pages that the reply lists. None where the worker says that it cannot search yet, as just after its start."""
         said = result_of(reply)["structuredContent"]
+        # The MCP library wraps this tool's reply, the engine's as Python's: its schema names no object.
+        said = said.get("result", said)
         assert "error" in said or "hits" in said, reply.text
         return None if "error" in said else [hit["path"] for hit in said["hits"]]
 

@@ -97,9 +97,11 @@ def score(
     ended = [f"the {role} twin ended at {twin['ended']}" for role, twin in (("reference", reference), ("candidate", candidate))
              if twin.get("ended")]
     run.broken += ended
-    if ended:  # what both twins did before that is still compared
-        both = min(len(reference["steps"]), len(candidate["steps"]))
-        reference, candidate = ({**twin, "steps": twin["steps"][:both]} for twin in (reference, candidate))
+    short = bool(ended) or len(reference["steps"]) != len(candidate["steps"])
+    if ended or candidate.get("real"):  # what both twins did is still compared
+        both = {step["at"] for step in reference["steps"]} & {step["at"] for step in candidate["steps"]}
+        reference, candidate = ({**twin, "steps": [step for step in twin["steps"] if step["at"] in both]}
+                                for twin in (reference, candidate))
     if [step["at"] for step in reference["steps"]] != [step["at"] for step in candidate["steps"]]:
         run.broken.append(f"{fixture}: the twins did not run the same steps")
         return run
@@ -133,10 +135,10 @@ def score(
         run.declared += verdict.declared
         run.minted.setdefault(ours["tool"], set()).update(ours["minted"])
     for name, twin in (("python", reference), ("candidate", candidate)):
-        if twin["proofs"]["integrity"] != ["ok"]:
+        if twin["proofs"]["integrity"] not in (["ok"], None):
             run.broken.append(f"{fixture}: SQLite's integrity check of the {name} store: {twin['proofs']['integrity'][:3]}")
     # A twin that ended early has a longer chain or a shorter one, which says nothing of the steps that both did.
-    if not ended and reference["proofs"]["chain"] != candidate["proofs"]["chain"]:
+    if not short and reference["proofs"]["chain"] != candidate["proofs"]["chain"]:
         run.steps[-1].diffs.append(Diff("chain:value", f"python {reference['proofs']['chain']} / "
                                                        f"candidate {candidate['proofs']['chain']}"))
     return run

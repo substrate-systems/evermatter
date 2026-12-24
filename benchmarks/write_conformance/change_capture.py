@@ -7,13 +7,14 @@ are read by key from both. The saves stay in the write-ahead log: no connection 
 the automatic checkpoint is off and the held reader blocks every other one. Dropping the log is then the whole undo
 of the store, and `Undo` proves by the main file's hash that nothing got through.
 
-A core on its own connection uses the same `stored_rows.trigger_statements`, with a function of the name `REPORT`
-registered.
+The engine saves on a connection of its own, which holds no trigger of this process. For it `note` puts triggers into the
+copy's store itself, which write each key into a table there. They stay silent on the connections that `Watch` watches.
 """
 
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import sqlite3
@@ -33,13 +34,19 @@ from evermatter.stored_rows import (
     Row,
     Rows,
     reader,
+    reports,
     tables,
     trigger_statements,
 )
 
-from .image import Camera, change_journal, changed
+from .image import NOTED, Camera, change_journal, changed
 
 _SIDES = ("-wal", "-shm", "-journal")
+
+
+#: A function of SQLite's own that no statement of the product calls. A watched connection has another one in its place,
+#: by which the triggers of `note` tell it from the engine's.
+_TELLS = "sqlite_source_id"
 
 
 class CopySpent(RuntimeError):
@@ -71,6 +78,7 @@ class Watch:
     def attach(self, conn: sqlite3.Connection) -> None:
         conn.execute("PRAGMA wal_autocheckpoint=0")
         conn.create_function(REPORT, -1, self._report)
+        conn.create_function(_TELLS, 0, lambda: "")
         for statement in list(trigger_statements(conn)):
             conn.execute(statement)
         found = frozenset(tables(conn))
@@ -91,6 +99,19 @@ class Watch:
             return {table: frozenset(keys) for table, keys in self._keys.items()}
 
 
+def note(store: Path) -> None:
+    """Have the store note the key of each row that a connection touches which no `Watch` watches."""
+    with closing(sqlite3.connect(store, isolation_level=None)) as conn:
+        found = list(reports(conn))
+        conn.execute("BEGIN IMMEDIATE")
+        conn.execute(f"CREATE TABLE {NOTED} (key TEXT NOT NULL)")
+        for number, (table, holder, operation, keys) in enumerate(found):
+            told = " ".join(f"INSERT INTO {NOTED} VALUES (json_array('{table}', {', '.join(f'quote({part})' for part in key)}));"
+                            for key in keys)
+            conn.execute(f'CREATE TRIGGER {NOTED}_{number} AFTER {operation} ON "{holder}" WHEN {_TELLS}() <> \'\' BEGIN {told} END')
+        conn.execute("COMMIT")
+
+
 class Captured:
     """Reads only the rows and files that each step changes. ``kept`` names a file's copy from before the run."""
 
@@ -107,12 +128,17 @@ class Captured:
         self.opening: Rows = {}
         self.before: Rows = {}
         self._held: sqlite3.Connection | None = None
+        with closing(reader(store)) as conn:
+            self._notes = NOTED in tables(conn)
+        self._noted = 0
 
     def ready(self) -> None:
         """Open the reader whose snapshot is the store before the next step."""
         self._held = reader(self._store)
         self._held.execute("BEGIN")
         self._camera.skip_journal(self._held)  # the first read opens the snapshot
+        if self._notes:
+            self._noted = self._held.execute(f"SELECT coalesce(max(rowid), 0) FROM {NOTED}").fetchone()[0]
         self._watch.clear()
 
     def look(self) -> dict[Address, Row | None]:
@@ -124,7 +150,10 @@ class Captured:
             was, new = _definitions(held), _definitions(now)
             # A table that the step made or rebuilt has no trigger of its own, so it is read whole.
             whole = {name for name in new if was.get(name) != new[name] or name not in self._watch.covered}
-            wanted: dict[str, Keys] = {**self._watch.keys(), **dict.fromkeys(whole - {change_journal()})}
+            touched = self._watch.keys()
+            for table, keys in self._keys_noted(now).items():
+                touched[table] = touched.get(table, frozenset()) | keys
+            wanted: dict[str, Keys] = {**touched, **dict.fromkeys(whole - {change_journal()})}
             before = self._camera.read(held, STORE, wanted) | self._camera.journal()
             after = self._camera.read(now, STORE, {**wanted, change_journal(): None})
         signs = self._camera.signs()
@@ -144,9 +173,24 @@ class Captured:
         return moved
 
 
+    def _keys_noted(self, conn: sqlite3.Connection) -> dict[str, set[Row]]:
+        """The keys that the store noted since `ready`, by table. SQLite reads back what its `quote` wrote."""
+        found: dict[str, set[Row]] = {}
+        if self._notes:
+            for (line,) in conn.execute(f"SELECT DISTINCT key FROM {NOTED} WHERE rowid > ?", (self._noted,)).fetchall():
+                table, *parts = json.loads(line)
+                found.setdefault(table, set()).add(conn.execute(f"SELECT {', '.join(parts)}").fetchone())
+        return found
+
+
 def _definitions(conn: sqlite3.Connection) -> dict[str, str]:
     found = tables(conn)
     return {name: sql for name, sql in conn.execute("SELECT name, sql FROM sqlite_master WHERE type = 'table'") if name in found}
+
+
+def _fixed(file: Path) -> bool:
+    """Whether the file is mounted so that nobody can write it, as a start script does with the large ones."""
+    return bool(os.statvfs(file).f_flag & os.ST_RDONLY)
 
 
 def _digest(path: Path) -> str:
@@ -183,7 +227,7 @@ class Undo:
     compares its bytes. The other files below the ``roots`` are copied to ``keep`` once, and each call puts all of them
     back. The product records a file's inode number and change time, which no undo can return, so a run undoes once
     before its first twin too: both then start from files that were just put back. Every process that had the store open
-    has ended by then.
+    has ended by then. A file on a read-only mount stays where it is, and only a link to it is kept.
     """
 
     def __init__(self, roots: Sequence[Path], store: Path, keep: Path) -> None:
@@ -193,6 +237,11 @@ class Undo:
         self._own = {store, *(Path(f"{store}{side}") for side in _SIDES)}
         self._folders = {folder for root in roots for folder, _, _ in os.walk(root)}
         copy = kept_copy(keep, roots)
+        self._fixed = {file for file in self._files() if not file.is_symlink() and _fixed(file)}
+        for file in self._fixed:
+            (kept := copy(file)).parent.mkdir(parents=True, exist_ok=True)
+            kept.symlink_to(file)
+        self._own |= self._fixed
         self._kept = {file: copy(file) for file in self._files()}
         for file, kept in self._kept.items():
             kept.parent.mkdir(parents=True, exist_ok=True)

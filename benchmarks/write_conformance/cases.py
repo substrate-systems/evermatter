@@ -10,7 +10,8 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable, Sequence
-from functools import partial
+from functools import partial, reduce
+from operator import getitem
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -18,6 +19,8 @@ from read_conformance.fixtures import FOLDERS, LAYOUTS, NESTED
 
 SAVED = "saved"
 READ = "read"
+#: A step of a drawn case: whatever Python answers, the engine has to answer too.
+ANY = "any"
 OPEN, GOVERNED = "open", "governed"
 _ALONE = "Invented standalone page for the conformance cases."
 TIDE = _TIDE = "Harbor tide log"
@@ -221,7 +224,7 @@ def saves(file: Path) -> list[Case]:
     """The cases of a private JSONL file, for a run on a copy of a real store.
 
     A line is `{"id": "<command>/<name>", "steps": [{"tool", "arguments", "expect", "external"}]}`, where an argument
-    `{"$reply": [<step>, "<field>"]}` stands for a field of an earlier reply.
+    `{"$reply": [<step>, "<field>", ...]}` stands for a field of an earlier reply.
     """
     cases = []
     for number, line in enumerate(file.read_text(encoding="utf-8").splitlines(), 1):
@@ -245,8 +248,8 @@ def _filled(value: Any, replies: Replies) -> Any:
     if not isinstance(value, dict):
         return value
     if value.keys() == {"$reply"}:
-        step, field = value["$reply"]
-        return replies[step][field]
+        step, *path = value["$reply"]
+        return reduce(getitem, path, replies[step])
     return {name: _filled(item, replies) for name, item in value.items()}
 
 
