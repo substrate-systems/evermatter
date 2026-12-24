@@ -4,7 +4,7 @@ Python is the oracle. The first three tests each hold one difference that a run 
 shows it, and fail until the engine answers as Python does or refuses. The generator asks both sides about random
 vaults, in both layouts, and passes.
 
-``PYTHONPATH=tests:native pytest -p conftest native/test_hunt_R2.py`` as an ordinary user. A longer search:
+``PYTHONPATH=tests:native pytest -p conftest native/test_approval_list_generated.py`` as an ordinary user. A longer search:
 ``HUNT_SEED=7 HUNT_SECONDS=300`` before the same command, with ``-k random``.
 """
 

@@ -363,7 +363,7 @@ def test_a_folder_that_was_exchanged_gets_no_file(binary, tmp_path):  # noqa: F8
     moved = store.path.parent.rename(store.path.parent.with_name("moved"))
     store.path.parent.mkdir()
     engine.go_on()
-    assert engine.ended() == [{"name": "0", "refused": "state_unsafe"}]
+    assert engine.ended() == [{"name": "0", "refused": "state_changed"}]
     assert not store.path.exists() and (moved / store.path.name).read_bytes() == OLD
 
 
