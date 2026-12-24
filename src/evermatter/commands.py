@@ -11765,6 +11765,20 @@ del _titled
 _DOWNLOAD_BATCH_MAX = public_tools_module.DOWNLOAD_BATCH_MAX
 
 
+#: What a Cloud person can do about a file without a link; the skill's "Recover a stored original" says the same.
+_CLOUD_WITHOUT_LINK = ('"Export everything" under "Your data" on your Home page holds every stored original, '
+                       "when Home offers it.")
+#: What the person does with a download link, wherever it stands.
+_CLOUD_LINK_STEPS = "If it asks you to sign in, sign in; if the download does not start, open the link again."
+
+
+def _passes_egress(text: str) -> bool:
+    """Whether the output scrubber hands `text` on as it is written."""
+    from .governance import scrubber
+
+    return not scrubber.scrub_text(text)[1]
+
+
 def _download_outcome(handoffs: list[dict]) -> str:
     """One line the agent can repeat to the person: how each file opens, its proof, and every refused page."""
     ready = [h for h in handoffs if "error" not in h]
@@ -11774,23 +11788,32 @@ def _download_outcome(handoffs: list[dict]) -> str:
         f"; {len(refused)} could not be found or opened ({', '.join(refused)})." if refused else ".")]
     if later:
         lines.append(f"{len(later)} not tried yet for lack of time; ask for {', '.join(later)} again.")
+    without_link = False
     for h in ready:
         found = h.get("artifact") or {}
+        name = found.get("file_name") or h["page"]
         if h.get("link"):
-            # The link is the one way to the bytes on Cloud: it carries no command for the agent to run.
-            lines.append(
-                f"Open this link while signed in to Evermatter to download "
-                f"{found.get('file_name') or h['page']} ({found.get('size')} bytes): {h['link']} "
-                "If it asks you to sign in, sign in; if the download does not start, open the link again.")
-            continue
+            # The link carries no command: the skill's own text writes the one that fetches it.
+            line = (f"Open this link while signed in to Evermatter to download {name} ({found.get('size')} bytes): "
+                    f"{h['link']} {_CLOUD_LINK_STEPS}")
+            if _passes_egress(line):
+                lines.append(line)
+                continue
+            # The scrubber reads this line as prose and would cut the address, which the field beside it may keep.
+            if _passes_egress(h["link"]):
+                lines.append(f"The download link for {name} ({found.get('size')} bytes) is beside this line. "
+                             f"Open it while signed in to Evermatter. {_CLOUD_LINK_STEPS}")
+                continue
         if "https" in (h.get("deliveries") or {}):
             how = "opens from its link on your own device"
         elif "deliveries" in h:
             how = "is readable here"
         else:
-            how = "can be opened in the person's own client; this server offers no link for it"
-        lines.append(f"{found.get('file_name') or h['page']} {how} ({found.get('size')} bytes, "
-                     f"SHA-256 {found.get('sha256')}).")
+            how = "has no download link here"
+            without_link = True
+        lines.append(f"{name} {how} ({found.get('size')} bytes, SHA-256 {found.get('sha256')}).")
+    if without_link:
+        lines.append(_CLOUD_WITHOUT_LINK)
     return " ".join(lines)
 
 
@@ -12003,9 +12026,9 @@ def op_transfer_artifact(
 
         from . import artifact_recovery, cloud_origin, command_surface
 
-        # A person gets the signed-in route's link, which grants nothing without their own session. The reply
-        # names no command: the agent has no route to the bytes on Cloud, and no bearer link or native
-        # resource ever leaves the cell.
+        # The signed-in route's link grants nothing without the person's own session. The reply names no
+        # command: the skill's own text writes the one that fetches the link under that sign-in, and no bearer
+        # link or native resource ever leaves the cell.
         found = artifact_recovery.describe(vault_root, artifact, expected_sha256=expected_sha256)
         reply = {
             "handoff_status": "handoff_prepared",
@@ -12014,14 +12037,17 @@ def op_transfer_artifact(
         }
         app_origin = command_surface.gateway_app_origin()
         # A cell registers its gateway-proved /download only with uploads on; without it the link would be dead.
+        link = None
         if app_origin is not None and cloud_origin.upload_enabled():
-            reply["link"] = (f"{app_origin}/api/evermatter/cloud/download"
-                             f"?path={quote(found['path'], safe='')}")
+            link = f"{app_origin}/api/evermatter/cloud/download?path={quote(found['path'], safe='')}"
+            reply["link"] = link
+        # A link that the output scrubber blanks reaches nobody, so it counts as none.
+        if link is not None and _passes_egress(link):
             reply["outcome"] = (f"The original {found['path']} is kept. The person downloads it through `link` "
                                 "while signed in.")
         else:
-            reply["outcome"] = (f"The original {found['path']} is kept. The person can open it in their own client; "
-                                "this server offers no download link for it.")
+            reply["outcome"] = (f"The original {found['path']} is kept. It has no download link here. "
+                                f"{_CLOUD_WITHOUT_LINK}")
         return reply
     if hold:
         if operation != "upload" or artifact is not None or expected_sha256 is None:
@@ -12862,7 +12888,7 @@ def op_read_media(
             # The refusal names no command: the paths ride as data, and the person opens the original themselves.
             raise OpError(
                 "IMAGE_VIEW_UNAVAILABLE",
-                "images are not shown here yet. The person can open the original in their own client, "
+                "images are not shown here yet. The person can take the original from the export of their memory, "
                 "or the operator can turn images on.",
                 details={"path": asked[0]} if len(asked) == 1 else {"paths": asked},
             )
