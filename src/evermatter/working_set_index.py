@@ -42,6 +42,7 @@ from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, S
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -156,8 +157,11 @@ log = logging.getLogger(__name__)
 #: v15 (`fix/recall-plan-anchor-row-release`) stores the canonical row ref of a plan anchor whose row lives in the
 #: collection store in `anchor_rows`: recall releases that anchor through the store's row decision, so an older
 #: sidecar holds no identity and must rebuild once.
-# Refresh project membership even when the page bytes have not changed.
-SCHEMA_VERSION = 16
+#: v16 refreshes project membership even when the page bytes have not changed.
+#: v17 names a plan anchor by its collection and the item's own key instead of its title, and signs it with the item's
+#: version: in an older sidecar two items that differ only in capitals are one, and a recall that trails the index
+#: leaves out each item with a page of its own, so it must rebuild once.
+SCHEMA_VERSION = 17
 SIDECAR_NAME = ".working-set.sqlite"
 DISABLE_ENV = "EVERMATTER_DISABLE_WORKING_SET"
 _TRUE = frozenset({"1", "true", "yes", "on"})
@@ -2819,7 +2823,8 @@ _AnchorRows = tuple[frozenset[Any], ...]
 def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
     """Record, inside the caller's transaction, whether this build missed store collections (`store_unread`), and the
     state of each Planning collection that it read (`plans_behind`). A build that missed some carried the rows of
-    before, so the states of before stand too. So does the state of one that it could not read whole."""
+    before, so the states of before stand too. So does the state of one that it could not read whole, with the
+    time since when the index is behind it."""
     if found.store_unread:
         conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('store_unread', '1')")
         return
@@ -2835,6 +2840,22 @@ def _record_discovery(conn: sqlite3.Connection, found: _Discovery) -> None:
             "INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plan_heads', ?)",
             (json.dumps(heads, sort_keys=True),),
         )
+        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plans_behind_since'").fetchone()
+        since, now = json.loads(row[0]) if row else {}, datetime.now(UTC).isoformat(timespec="seconds")
+        behind = {path: since.get(path, now) for path in sorted(found.plans_failed)
+                  if heads.get(path) != found.plan_heads.get(path)}
+        conn.execute("INSERT OR REPLACE INTO index_meta (key, value) VALUES ('plans_behind_since', ?)",
+                     (json.dumps(behind),))
+
+
+def plans_behind_since(vault_root: Path) -> dict[str, str]:
+    """The Planning collections that the builds since this time could not read whole, by manifest path. For the
+    owner's doctor alone: no reply may name one, for its caller may not be allowed to know of it."""
+    if not (path := sidecar_path(vault_root)).is_file():
+        return {}
+    with closing(sqlite3.connect(f"{path.absolute().as_uri()}?mode=ro", uri=True)) as conn:
+        row = conn.execute("SELECT value FROM index_meta WHERE key = 'plans_behind_since'").fetchone()
+    return json.loads(row[0]) if row else {}
 
 
 def _begin_discovery(vault_root: Path) -> _Discovery:
