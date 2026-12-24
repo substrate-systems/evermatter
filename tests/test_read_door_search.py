@@ -13,7 +13,12 @@ import os
 
 import pytest
 from test_browse_listing_pages import _deny_unrelated_folder_to_owner
-from test_read_door_serve import OTHER, PAGE, ask  # noqa: F401 - the fixture is used by name
+from test_read_door_serve import (  # noqa: F401 - the fixture is used by name
+    OTHER,
+    PAGE,
+    ask,
+    replaces_a_source,
+)
 from test_read_door_shadow import halves, mcp, shadow  # noqa: F401 - the fixtures are used by name
 
 from evermatter import (
@@ -155,6 +160,13 @@ def test_a_replaced_source_that_a_hit_names_keeps_no_search_back(search, vault):
     assert search(reply=found, hits=[PAGE], beside=[OTHER])[0] == "served"
 
 
+def test_a_source_that_is_replaced_during_a_search_keeps_the_search_back(search, vault):
+    """Catches a hit, or a line quoted in one, of a Source that was replaced after the engine had read which ones are."""
+    assert search()[0] == "served"
+    assert search(meanwhile=lambda: replaces_a_source(vault))[::2] == ("corrections_moved", [])
+    assert search()[0] == "served", "control: the receipt itself does not hold this search back"
+
+
 def test_values_of_a_dataset_leave_only_where_the_whole_file_may(search, vault, monkeypatch):
     """Catches rows of a file that its reader may only be shown an excerpt of."""
     _deny_unrelated_folder_to_owner(vault)
@@ -217,9 +229,10 @@ def test_a_deep_search_gets_the_workers_pack_of_the_engines_hits(ask, search, va
     way, reply, receipts = asked()
     assert (way, reply, len(receipts)) == ("served", own, 1)
     assert "deep" not in ask.frames[-1]["args"], "the engine is asked for the hits alone"
-    for saved in ((2, 1), (1, 2)):
+    # The third look is the one after the pack was made.
+    for looks in (((2, 1),), ((1, 2),), ((1, 1), (2, 1)), ((1, 1), (1, 2))):
         with monkeypatch.context() as patch:
-            seen = iter(((1, 1), saved))
+            seen = iter(((1, 1), *looks))
             patch.setattr(read_door_search, "commits", lambda _root, seen=seen: next(seen))
             assert asked()[::2] == ("store_moved", [])
     assert asked(meanwhile=lambda: _deny_unrelated_folder_to_owner(vault))[::2] == ("withheld", [])
@@ -240,6 +253,17 @@ def test_a_search_leaves_a_slot_to_the_page_reads(ask, search, vault):  # noqa: 
     assert search()[0] == "served", "both slots are free again"
 
 
+@pytest.mark.parametrize(("command", "caller", "copy"), [
+    ("ask_memory", 2000, 5000), (read_door.RECALL, 2000, 5000), ("read_memory", 1000, 1000), ("record_memory", 1000, 1000)])
+def test_each_command_has_its_own_limit_and_the_status_names_it(shadow, command, caller, copy):  # noqa: F811
+    """Catches a limit that moves for every command when it was decided for one, and a status that leaves its reader to
+    guess which of the four limits is in force."""
+    assert (read_door.budget_ms(command), read_door.budget_ms(command, copy=True)) == (caller, copy)
+    shadow.keep([Read(command, compared=read_door_shadow.Compared("same"), input="a", worker_ms=900, door_ms=100)], [])
+    waited = shadow.summary()[command]["if_on_ms"]
+    assert f"in this release is {caller} ms" in waited["means"] and f"budget_{caller}" in waited
+
+
 def test_a_copy_may_take_longer_than_a_caller_waits(monkeypatch):
     """Catches a shadow that learns only that a search was late, and never which budget would do."""
     monkeypatch.setattr(read_door, "BUDGETS_MS", {"ask_memory": (700, 9000)})
@@ -251,13 +275,30 @@ def test_a_copy_may_take_longer_than_a_caller_waits(monkeypatch):
 def test_the_status_says_what_a_caller_would_wait_with_the_door_on(shadow):  # noqa: F811
     """Catches a budget that is chosen by the engine's times alone: a late engine costs its wait and the worker's time."""
     shadow.keep([
-        Read("ask_memory", compared=read_door_shadow.Compared("same"), input="a", worker_ms=1000, door_ms=1500),
+        Read("ask_memory", compared=read_door_shadow.Compared("same"), input="a", worker_ms=1000, door_ms=1500,
+             timings={"frame": 50, "engine": 1400}),
         Read("ask_memory", reason="reranker", input="b", worker_ms=1000, door_ms=10)], [])
     found = shadow.summary()["ask_memory"]["if_on_ms"]
     assert found["worker"] == {"p50": 1000, "p95": 1000}
     late = 500 + read_door.SILENCE_MS + 1000
     assert found["budget_500"] == {"p50": late, "p95": late}, "it is worse than without a door"
-    assert found["budget_2000"] == {"p50": 1500, "p95": 1500} and found["budget_250"]["p50"] == 250 + read_door.SILENCE_MS + 1000
+    assert found["budget_2000"] == {"p50": 1500, "p95": 1500}
+
+
+def test_a_copy_counts_as_served_only_within_the_time_that_a_live_engine_gets(shadow):  # noqa: F811
+    """Catches a budget that looks long enough because a copy's engine may answer in the time that a live read keeps for
+    the release and the receipt, and a budget in the list that leaves a live engine nothing."""
+    kept = read_door_serve.RELEASE_MS + read_door.ENGINE_LATE_MS
+    waited = {}
+    for late, name in enumerate(("read_memory", "ask_memory")):
+        shadow.keep([Read(name, compared=read_door_shadow.Compared("same"), input="a", worker_ms=3000, door_ms=700,
+                          timings={"frame": 20, "engine": 1000 - kept - 20 + late})], [])
+        waited[name] = shadow.summary()[name]["if_on_ms"]
+    assert waited["read_memory"]["budget_1000"]["p50"] == 700
+    assert waited["ask_memory"]["budget_1000"]["p50"] == 700 + 3000, "the engine was one millisecond late"
+    assert waited["ask_memory"]["budget_2000"]["p50"] == 700
+    budgets = [int(name.removeprefix("budget_")) for name in waited["ask_memory"] if name.startswith("budget_")]
+    assert min(budgets) > kept and f"{kept} ms less" in waited["ask_memory"]["means"]
 
 
 def test_searches_that_are_late_do_not_end_the_shadow_of_the_page_reads(halves, monkeypatch):  # noqa: F811

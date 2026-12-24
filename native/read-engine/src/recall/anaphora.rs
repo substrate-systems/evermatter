@@ -94,11 +94,12 @@ fn forms(word: &str) -> Words {
     out
 }
 
+/// `working_set_anaphora._PUNCTUATION`.
+const PUNCTUATION: [&str; 15] =
+    ["/", "|", ".", "!", "?", ";", ":", "=", ",", "\n", "\r", "\u{2013}", "\u{2014}", "->", "\u{2192}"];
+
 fn punctuation(word: &str) -> bool {
-    matches!(
-        word,
-        "/" | "|" | "." | "!" | "?" | ";" | ":" | "=" | "," | "\n" | "\r" | "\u{2013}" | "\u{2014}" | "->" | "\u{2192}"
-    )
+    PUNCTUATION.contains(&word)
 }
 
 fn joins(word: &str) -> bool {

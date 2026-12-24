@@ -63,8 +63,13 @@ def _attribute_strings(value: object) -> tuple[str, ...]:
 
 
 def attribute_fields(definition: EntityTypeDefinition) -> list[str]:
-    """The fields of a type whose values are a record's ``attributes``. The other two have a place of their own in it."""
-    return [field for field in definition.optional_frontmatter if field not in {"relationship", "affiliation"}]
+    """The fields of a type whose values are a record's ``attributes``. The other two have a place
+    of their own in it."""
+    return [
+        field
+        for field in definition.optional_frontmatter
+        if field not in {"relationship", "affiliation"}
+    ]
 
 
 def _build_registry(

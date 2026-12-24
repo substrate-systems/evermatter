@@ -282,6 +282,34 @@ def test_a_link_to_a_replaced_source_leaves_the_page_to_the_worker(ask, vault):
     assert not kept_back.keys() & _workers_marks(vault, PAGE)
 
 
+def replaces_a_source(vault, number=1):
+    """What a correction leaves behind: a receipt that names the Source which another one replaced."""
+    receipts = source_corrections.receipt_root(vault)
+    receipts.mkdir(parents=True, exist_ok=True)
+    (receipts / f"00000000-0000-4000-8000-0000000000e{number}.json").write_text("", encoding="utf-8")
+
+
+def test_a_source_that_is_replaced_while_the_door_answers_holds_the_reply_back(ask, door, vault):
+    """Catches a reply that names or quotes a Source which was replaced after the engine had read which ones are, also
+    when the correction lands while the receipt waits, and one that a correction of long ago holds back for good."""
+    rows = {"collection_id": CID, "rows": [], "truncated": False}
+    for number, asked in enumerate((door, lambda **steps: ask("record_memory", QUERY, rows, **steps)), 1):
+        assert asked()[0] == "served"
+        assert asked(meanwhile=lambda number=number: replaces_a_source(vault, number))[::2] == ("corrections_moved", [])
+        assert asked()[0] == "served", "control: the receipt itself does not hold this reply back"
+    assert door(before_append=lambda: replaces_a_source(vault, 3))[::2] == ("corrections_moved", [])
+
+
+def test_the_ids_alone_tell_of_a_receipt_that_landed_within_one_tick_of_the_clock(vault):
+    """Catches a correction that the times of the folder do not show, because the file system's clock had not moved."""
+    assert source_corrections.receipts_stamp(vault) == (None, frozenset())
+    replaces_a_source(vault, 1)
+    before = source_corrections.receipts_stamp(vault)
+    assert source_corrections.receipts_stamp(vault) == before
+    replaces_a_source(vault, 2)
+    assert len(source_corrections.receipts_stamp(vault)[1] - before[1]) == 1
+
+
 def test_a_page_with_links_is_decided_over_one_opened_store(ask, vault, monkeypatch):
     """Catches a filter that opens the store once for each page that a page links, which a page with twenty links does
     not finish in time, and a linked page that is withheld and whose title leaves in a link."""
